@@ -2261,7 +2261,8 @@ fn registry_schema_fields_match_structs() {
             }
             "thread.status" => fields::<api::ThreadStatusArgs>(e),
             "origin.report" => fields::<api::OriginReportArgs>(e),
-            "thread.send" => fields::<api::ThreadSendArgs>(e),
+            // The second example sets the reply wait fields, which are omitted when absent.
+            "thread.send" => fields_of::<api::ThreadSendArgs>(e, e["examples"][1]["args"].clone()),
             "worktree.list" => fields::<api::WorktreeListArgs>(e),
             "thread.send_attachments" => fields::<api::ThreadSendAttachmentsArgs>(e),
             "attachment.prepare_upload" => fields::<api::AttachmentPrepareUploadArgs>(e),
@@ -2307,7 +2308,8 @@ fn registry_schema_fields_match_structs() {
             "thread.list" => fields::<api::ThreadListArgs>(e),
             "thread.wait" => fields_of::<api::ThreadWaitArgs>(
                 e,
-                json!({"threadId": "<threadId>", "timeoutMs": 60000, "host": "peer-a"}),
+                json!({"threadId": "<threadId>", "timeoutMs": 60000, "host": "peer-a",
+                    "afterSeq": 41, "inputId": "<inputId>", "returnReply": true}),
             ),
             // The second example names a host, so every optional field is set.
             "thread.stop" => fields_of::<api::ThreadStopArgs>(e, e["examples"][1]["args"].clone()),

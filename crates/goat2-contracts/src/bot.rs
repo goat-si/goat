@@ -93,6 +93,60 @@ pub struct ChannelListBotNotesResult {
     pub truncated: bool,
 }
 
+crate::open_enum! {
+    /// [BotWorkRow::state]: where a bot's piece of work stands (PRD part7/multi-bot "screens").
+    pub enum BotWorkState {
+        /// Waiting for a free lane (the ledger's `maxLanes` queue).
+        Queued => "queued",
+        Working => "working",
+        /// The worker has an open question or approval for a person.
+        WaitingForYou => "waiting_for_you",
+        /// The worker's provider hit a usage limit; it waits for the limit to reset.
+        WaitingReset => "waiting_reset",
+        /// No progress for the stall threshold (20 minutes) and not waited on.
+        NoProgress => "no_progress",
+        /// The worker's run ended.
+        Done => "done",
+    }
+}
+
+/// [BotWorkRow::deliverables]: how many of the work's deliverables are done.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotWorkDeliverables {
+    pub done: u32,
+    pub total: u32,
+}
+
+/// One piece of a bot's delegated work, from the host's work ledger (`bot_work_changed`,
+/// `list_bot_work`): the rows of the bot's Work list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotWorkRow {
+    /// The ledger's key for the work (normalized title).
+    pub work_key: String,
+    /// The worker thread; absent while the work is queued or its worker is being made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_id: Option<ThreadId>,
+    pub title: String,
+    pub state: BotWorkState,
+    /// RFC 3339: when the row entered `state` (for `no_progress`, the last activity).
+    pub since: String,
+    /// The machine the work runs on (its name), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub machine: Option<String>,
+    /// `waiting_reset`: when the provider's limit resets and the work resumes, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resume_at: Option<String>,
+    /// Deliverables done of total, when the work names them (not produced yet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deliverables: Option<BotWorkDeliverables>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

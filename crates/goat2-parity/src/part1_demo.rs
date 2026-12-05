@@ -839,7 +839,7 @@ const RESTART_PAIRS: usize = 7;
 
 /// One start of the host: every goat.jsonl aged first; once the first cards arrive, file access
 /// times tell which logs the start read (the host settles and rebuilds before its ready line).
-fn measure_start(env: &HostEnv, title: &str) -> Result<Value, String> {
+fn measure_start(env: &HostEnv, fixture_ids: &HashSet<&str>) -> Result<Value, String> {
     let logs = age_logs(env.data)?;
     let mut host = Host::start(env)?;
     if !host.pump(WAIT, |h| h.cards_caught_up.is_some()) {
@@ -854,7 +854,7 @@ fn measure_start(env: &HostEnv, title: &str) -> Result<Value, String> {
         "firstCardsFrameMs": ms(host.first_card.unwrap() - host.spawned),
         "cardsCaughtUpMs": ms(host.cards_caught_up.unwrap() - host.spawned),
         "cards": host.cards.len(),
-        "createdThreadCards": host.cards.values().filter(|c| c["title"].as_str().is_some_and(|t| t.starts_with(title))).count(),
+        "createdThreadCards": host.cards.keys().filter(|id| fixture_ids.contains(id.as_str())).count(),
     });
     host.stop()?;
     let open = store_opens(env.data).last().cloned().unwrap_or(Value::Null);
@@ -864,7 +864,7 @@ fn measure_start(env: &HostEnv, title: &str) -> Result<Value, String> {
         open["fields"].clone()
     };
     Ok(
-        json!({"start": start, "storeOpen": {"threads": report["threads"], "logsOpened": report["logsOpened"], "settled": report["settled"].as_array().map_or(0, Vec::len), "index": report["index"], "timings": report["timings"]}}),
+        json!({"start": start, "storeOpen": {"threads": report["threads"], "logsOpened": report["logsOpened"], "settled": report["settled"].as_array().map_or(0, Vec::len), "settledRuns": report["settled"], "index": report["index"], "timings": report["timings"]}}),
     )
 }
 
@@ -1007,7 +1007,8 @@ fn c1(ctx: &Ctx) -> Result<Criterion, String> {
                 max_runs: None,
                 hold: false,
             };
-            samples[k].push(measure_start(&env, "startup thread ")?);
+            let fixture_ids = s.ids.iter().map(String::as_str).collect();
+            samples[k].push(measure_start(&env, &fixture_ids)?);
         }
     }
     let paired: Vec<f64> = samples[0]
@@ -1084,6 +1085,7 @@ fn c1(ctx: &Ctx) -> Result<Criterion, String> {
     host.kill9();
     release(&cfake, u64::MAX);
     std::thread::sleep(Duration::from_millis(500));
+    let fixture_ids = ids.iter().map(String::as_str).collect();
     let mut crash = Vec::new();
     for k in 0..5 {
         let sdir = ctx.root.join(format!("c1-crash-start-{k}"));
@@ -1097,12 +1099,19 @@ fn c1(ctx: &Ctx) -> Result<Criterion, String> {
             max_runs: None,
             hold: false,
         };
-        crash.push(measure_start(&env, "startup thread ")?);
+        crash.push(measure_start(&env, &fixture_ids)?);
     }
     let crash_read = most_read(&crash);
     let crash_settled = crash.iter().all(|s| {
-        s["storeOpen"]["settled"].as_u64() == Some(OPEN_RUNS as u64)
-            && s["start"]["createdThreadCards"].as_u64() == Some(1000)
+        let settled = s["storeOpen"]["settledRuns"].as_array();
+        s["start"]["createdThreadCards"].as_u64() == Some(1000)
+            && settled.is_some_and(|runs| {
+                runs.len() == OPEN_RUNS
+                    && targets.iter().all(|id| {
+                        runs.iter()
+                            .any(|r| r["threadId"] == *id && r["outcome"] == "interrupted")
+                    })
+            })
     });
     let crash_ok = crash_settled && crash_read <= STARTUP_LOG_BOUND + OPEN_RUNS as u64;
     evidence.insert("threads1000OpenRuns5".into(), json!({"shutdown": "SIGKILL with 5 runs open", "openRunThreads": targets, "restarts": crash, "mostLogsReadAtOneStart": crash_read, "medianFirstCardsFrameMs": median_of(&crash, "firstCardsFrameMs"), "everyStartSettledTheOpenRuns": crash_settled, "withinReadLimit": crash_read <= STARTUP_LOG_BOUND + OPEN_RUNS as u64}));
@@ -1239,15 +1248,25 @@ fn c2(ctx: &Ctx) -> Result<Criterion, String> {
 }
 
 /// Criterion 3: A message into a running thread, sent with the card's followUpMode as the composer does:
-/// a person thread steers into the running turn, a bot thread queues it as the next run.
+/// a person steers, a bot requests followup but is effectively steered, and an explicit
+/// followup on a non-bot starts a second run.
 fn c3(ctx: &Ctx) -> Result<Criterion, String> {
     let (steer_rec, steer_texts) = ctx.recording("live_steer_applied")?;
     let (queue_rec, queue_texts) = ctx.recording("followup_queued_in_order")?;
     let person = sessions(&steer_rec).remove(0);
-    let bot = remap(&sessions(&queue_rec).remove(0), 40, &HashSet::new());
+    let mut bot = remap(&sessions(&steer_rec).remove(0), 40, &HashSet::new());
+    // The bot fast tier decorates its first human input; compare the entire engine input.
+    let hint = "[Quick message: if this conversation already answers it, reply now with one goat_send_to_user {kind: \"result\"} and no other tool calls.]";
+    for record in &mut bot {
+        if record["type"] == "expect_outbound" && record["frame"]["method"] == "turn/start" {
+            record["frame"]["params"]["input"][0]["text"] =
+                json!(format!("{hint}\n\n{}", steer_texts[0]));
+        }
+    }
+    let queued = remap(&sessions(&queue_rec).remove(0), 41, &HashSet::new());
     let (data, fake, ws) = ctx.dir("c3")?;
     let tp = fake.join("transcript.ndjson");
-    write_transcript(&tp, &steer_rec[0], &[person, bot], &ws)?;
+    write_transcript(&tp, &steer_rec[0], &[person, bot, queued], &ws)?;
     let env = HostEnv {
         data: &data,
         fake: &fake,
@@ -1267,18 +1286,21 @@ fn c3(ctx: &Ctx) -> Result<Criterion, String> {
     )?;
     host.subscribe(&p)?;
     host.wait_for("run.accepted", &p, |l| l["type"] == "run.accepted")?;
-    let person_mode = host
-        .cards
-        .get(&p)
-        .and_then(|c| c["followUpMode"].as_str())
-        .unwrap_or("")
-        .to_owned();
-    let mode = if person_mode == "steer" {
-        InputMode::Steer
-    } else {
-        InputMode::Followup
-    };
-    let sent = send_input(&mut host, "c3-person-2", &p, &steer_texts[1], mode)?;
+    if !host.pump(WAIT, |h| {
+        h.cards
+            .get(&p)
+            .is_some_and(|c| c["followUpMode"] == "steer")
+    }) {
+        return Err("person's steer card did not arrive".into());
+    }
+    let person_mode = host.cards[&p]["followUpMode"].clone();
+    let sent = send_input(
+        &mut host,
+        "c3-person-2",
+        &p,
+        &steer_texts[1],
+        InputMode::Steer,
+    )?;
     let input = sent["inputId"].as_str().unwrap_or("").to_owned();
     host.wait_for("input.delivered", &p, |l| {
         l["type"] == "input.delivered" && l["inputId"] == input.as_str()
@@ -1297,63 +1319,127 @@ fn c3(ctx: &Ctx) -> Result<Criterion, String> {
         "c3-bot",
         ThreadKind::Bot,
         Some(&bot_id),
+        &model_of(&steer_rec[0]),
+        &ws,
+        Some(&steer_texts[0]),
+    )?;
+    host.subscribe(&b)?;
+    host.wait_for("run.accepted", &b, |l| l["type"] == "run.accepted")?;
+    if !host.pump(WAIT, |h| {
+        h.cards
+            .get(&b)
+            .is_some_and(|c| c["followUpMode"] == "followup")
+    }) {
+        return Err("bot's followup card did not arrive".into());
+    }
+    let bot_mode = host.cards[&b]["followUpMode"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    let sent = send_input(
+        &mut host,
+        "c3-bot-2",
+        &b,
+        &steer_texts[1],
+        InputMode::Followup,
+    )?;
+    let bot_input = sent["inputId"].as_str().unwrap_or("").to_owned();
+    host.wait_for("bot input.delivered", &b, |l| {
+        l["type"] == "input.delivered" && l["inputId"] == bot_input.as_str()
+    })?;
+    let bot_accepted = host
+        .events(&b)
+        .into_iter()
+        .find(|l| l["type"] == "input.accepted" && l["inputId"] == bot_input.as_str())
+        .unwrap_or(Value::Null);
+    let bot_delivery = host
+        .events(&b)
+        .into_iter()
+        .find(|l| l["type"] == "input.delivered" && l["inputId"] == bot_input.as_str())
+        .unwrap_or(Value::Null);
+    release(&fake, 2);
+    host.wait_for("bot run.finished", &b, |l| l["type"] == "run.finished")?;
+
+    let q = start_thread(
+        &mut host,
+        "c3-queued",
+        ThreadKind::User,
+        None,
         &model_of(&queue_rec[0]),
         &ws,
         Some(&queue_texts[0]),
     )?;
-    host.subscribe(&b)?;
-    host.wait_for("run.accepted", &b, |l| l["type"] == "run.accepted")?;
-    let bot_mode = host
-        .cards
-        .get(&b)
-        .and_then(|c| c["followUpMode"].as_str())
-        .unwrap_or("")
-        .to_owned();
-    let mode = if bot_mode == "followup" {
-        InputMode::Followup
-    } else {
-        InputMode::Steer
-    };
-    let sent = send_input(&mut host, "c3-bot-2", &b, &queue_texts[1], mode)?;
-    let bot_input = sent["inputId"].as_str().unwrap_or("").to_owned();
-    host.wait_for("input.accepted", &b, |l| {
-        l["type"] == "input.accepted" && l["inputId"] == bot_input.as_str()
+    host.subscribe(&q)?;
+    host.wait_for("queued run.accepted", &q, |l| l["type"] == "run.accepted")?;
+    let sent = send_input(
+        &mut host,
+        "c3-queued-2",
+        &q,
+        &queue_texts[1],
+        InputMode::Followup,
+    )?;
+    let queued_input = sent["inputId"].as_str().unwrap_or("").to_owned();
+    host.wait_for("queued input.accepted", &q, |l| {
+        l["type"] == "input.accepted" && l["inputId"] == queued_input.as_str()
     })?;
-    let _ = host.pump(Duration::from_millis(300), |_| false);
-    let steered_into_run1 = host.has(&b, |l| {
-        l["type"] == "input.delivered" && l["inputId"] == bot_input.as_str() && l["as"] == "steer"
-    });
-    release(&fake, 3);
-    if !host.pump(WAIT, |h| h.count(&b, "run.finished") == 2) {
-        return Err("bot thread: second run did not finish".into());
+    release(&fake, 4);
+    if !host.pump(WAIT, |h| h.count(&q, "run.finished") == 2) {
+        return Err("queued thread: second run did not finish".into());
     }
-    let runs: Vec<Value> = host
-        .events(&b)
+    let queued_runs: Vec<Value> = host
+        .events(&q)
         .into_iter()
         .filter(|l| l["type"] == "run.started")
         .collect();
-    let second_takes_it = runs
+    let second_takes_it = queued_runs
         .get(1)
-        .is_some_and(|r| r["inputIds"] == json!([bot_input]));
+        .is_some_and(|r| r["inputIds"] == json!([queued_input]));
     let person_log: Vec<Value> = host.events(&p).iter().map(brief).collect();
     let bot_log: Vec<Value> = host.events(&b).iter().map(brief).collect();
+    let queue_log: Vec<Value> = host.events(&q).iter().map(brief).collect();
+    let bot_runs = host.count(&b, "run.started");
+    let bot_completed = host.has(&b, |l| {
+        l["type"] == "run.finished" && l["outcome"] == "completed"
+    });
+    let queue_completed = host
+        .events(&q)
+        .iter()
+        .filter(|l| l["type"] == "run.finished" && l["outcome"] == "completed")
+        .count()
+        == 2;
     host.stop()?;
-    let mm = mismatches(&fake_reports(&fake));
+    let reports = fake_reports(&fake);
+    let mm = mismatches(&reports);
+    let consumed = reports.len() == 3
+        && reports.iter().all(|r| {
+            r["significantTotal"]
+                .as_u64()
+                .is_some_and(|n| n > 0 && r["significantConsumed"].as_u64() == Some(n))
+        });
     let person_ok = person_mode == "steer"
         && person_delivery["as"] == "steer"
         && person_delivery["outcome"] == "accepted"
         && person_runs == 1;
-    let bot_ok = bot_mode == "followup" && !steered_into_run1 && second_takes_it;
+    let bot_ok = bot_mode == "followup"
+        && bot_accepted["mode"] == "steer"
+        && bot_delivery["as"] == "steer"
+        && bot_delivery["outcome"] == "accepted"
+        && bot_runs == 1
+        && bot_completed;
     Ok(Criterion {
         n: 3,
-        title: "Extra message into a running thread follows the fixed default (steer for a person, followup for a bot)",
-        pass: person_ok && bot_ok && mm.is_empty(),
+        title: "Running thread input: person steer, bot followup overridden to steer, explicit user followup queued",
+        pass: person_ok
+            && bot_ok
+            && second_takes_it
+            && queue_completed
+            && mm.is_empty()
+            && consumed,
         summary: format!(
-            "person thread: default {person_mode}, delivered as {} ({}) into the running turn, 1 run; bot thread: default {bot_mode}, not steered, became run 2 after run 1: {second_takes_it}",
-            person_delivery["as"].as_str().unwrap_or("?"),
-            person_delivery["outcome"].as_str().unwrap_or("?")
+            "person default {person_mode}: accepted steer in {person_runs} run; bot default {bot_mode}, requested followup, recorded mode {}, effective {} ({}), {bot_runs} completed run: {bot_completed}; user explicit followup starts second run: {second_takes_it}, both completed: {queue_completed}",
+            bot_accepted["mode"], bot_delivery["as"], bot_delivery["outcome"]
         ),
-        evidence: json!({"person": {"thread": p, "followUpMode": person_mode, "delivery": person_delivery, "runs": person_runs, "log": person_log}, "bot": {"thread": b, "botId": bot_id, "followUpMode": bot_mode, "secondRunInputs": runs.get(1).map(|r| r["inputIds"].clone()), "log": bot_log}, "fakeMismatches": mm}),
+        evidence: json!({"person": {"thread": p, "followUpMode": person_mode, "delivery": person_delivery, "runs": person_runs, "log": person_log}, "bot": {"thread": b, "botId": bot_id, "followUpMode": bot_mode, "requestedMode": "followup", "recordedInput": brief(&bot_accepted), "delivery": bot_delivery, "runs": bot_runs, "completed": bot_completed, "log": bot_log}, "queuedUser": {"thread": q, "requestedMode": "followup", "secondRunInputs": queued_runs.get(1).map(|r| r["inputIds"].clone()), "bothCompleted": queue_completed, "log": queue_log}, "fakeMismatches": mm, "fakeConsumed": consumed, "fakeReports": reports}),
     })
 }
 
@@ -1379,7 +1465,16 @@ fn child_wake_fixture(ctx: &Ctx, second_parent_turn: bool) -> Result<ChildWake, 
     let prompt = turn_text(&base).remove(0);
     let parent = remap(&base, 10, &HashSet::new());
     let parent_native = native_thread(&parent).ok_or("no native thread")?;
-    let (pre, turn) = split_first_turn(&parent);
+    let (pre, mut turn) = split_first_turn(&parent);
+    host_text(
+        &mut turn,
+        &[
+            "## Standing instructions",
+            "You are GOAT Bot's working session",
+            "## Current message",
+            &prompt,
+        ],
+    );
     let call = json!({"path": "thread.start", "args": {"task": prompt, "mode": "async", "clientRequestId": "part1-demo-worker"}});
     let mut parent_session = pre;
     parent_session.extend(with_mcp_call(&turn, "goat_call", call));
@@ -1391,6 +1486,15 @@ fn child_wake_fixture(ctx: &Ctx, second_parent_turn: bool) -> Result<ChildWake, 
     }
     let mut worker = remap(&base, 20, &HashSet::new());
     set_answer(&mut worker, RECORDED_ANSWER, WORKER_RESULT);
+    host_text(
+        &mut worker,
+        &[
+            &prompt,
+            "This work came in through GOAT",
+            "Leave the bot's notes unchanged",
+            "thread.report_result",
+        ],
+    );
     Ok(ChildWake {
         parent_session,
         worker,
@@ -1407,6 +1511,44 @@ fn host_texts(reports: &[Value]) -> Vec<String> {
         .flat_map(|r| r["hostTexts"].as_array().cloned().unwrap_or_default())
         .filter_map(|t| t.as_str().map(str::to_owned))
         .collect()
+}
+
+fn report_texts(reports: &[Value], file: &str) -> Vec<String> {
+    reports
+        .iter()
+        .filter(|r| r["file"] == file)
+        .flat_map(|r| host_texts(std::slice::from_ref(r)))
+        .collect()
+}
+
+fn initial_prompts_ok(
+    parent: &[String],
+    worker: &[String],
+    prompt: &str,
+    parent_id: &str,
+    child_id: &str,
+) -> bool {
+    let Some(p) = parent.first() else {
+        return false;
+    };
+    let Some(w) = worker.first() else {
+        return false;
+    };
+    let headings = [
+        "## Standing instructions",
+        "## Standing notes",
+        "## Journal",
+        "## Recent conversation",
+        "## Open work",
+        "## Current message",
+    ];
+    let ordered_sections = p.lines().filter(|line| headings.contains(line));
+    ordered_sections.eq(headings) && p.contains("You are GOAT Bot's working session")
+        && p.ends_with(&format!("## Current message\n{prompt}"))
+        && w.contains(&format!("[GOAT: the agent in GOAT thread \"{parent_id}\" sent this message, not the user.]\n\n{prompt}\n\n---\nThis work came in through GOAT from GOAT as worker thread {child_id}."))
+        && w.contains("Leave the bot's notes unchanged")
+        && w.contains("thread.report_result")
+        && w.contains("Personal data rule: read browser memory or history")
 }
 
 /// A wake carries the result when the stored wake input has it and the one host-written engine
@@ -1429,6 +1571,45 @@ fn main_bot(host: &mut Host) -> Result<String, String> {
         .and_then(|b| b["botId"].as_str())
         .unwrap_or("")
         .to_owned())
+}
+
+fn start_main_bot(
+    host: &mut Host,
+    header: &Value,
+    prompt: &str,
+) -> Result<(String, String), String> {
+    let bot = main_bot(host)?;
+    let profile = host
+        .bots
+        .iter()
+        .find(|b| b["botId"] == bot)
+        .ok_or("missing main bot")?;
+    let parent = profile["sessionThreadId"]
+        .as_str()
+        .ok_or("main bot has no sessionThreadId")?
+        .to_owned();
+    host.command(
+        "configure-main",
+        &ClientFrame::UpdateBot {
+            req_id: "configure-main".into(),
+            client_request_id: "configure-main".into(),
+            bot_id: bot.clone().into(),
+            name: None,
+            purpose: None,
+            face: None,
+            default_model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: model_of(header),
+                options: None,
+            }),
+            instructions: None,
+            exclude_shared_memory: None,
+            approved_fallbacks: None,
+        },
+    )?;
+    host.subscribe(&parent)?;
+    send_input(host, "main-input", &parent, prompt, InputMode::Followup)?;
+    Ok((bot, parent))
 }
 
 fn child_of(host: &Host, parent: &str) -> String {
@@ -1460,17 +1641,7 @@ fn c4(ctx: &Ctx) -> Result<(Criterion, PathBuf, PathBuf, PathBuf), String> {
         hold: false,
     };
     let mut host = Host::start(&env)?;
-    let bot = main_bot(&mut host)?;
-    let parent = start_thread(
-        &mut host,
-        "c4-parent",
-        ThreadKind::Bot,
-        Some(&bot),
-        &model_of(&fx.header),
-        &ws,
-        Some(&fx.prompt),
-    )?;
-    host.subscribe(&parent)?;
+    let (bot, parent) = start_main_bot(&mut host, &fx.header, &fx.prompt)?;
     host.wait_for("child.started", &parent, |l| l["type"] == "child.started")?;
     let child = child_of(&host, &parent);
     host.subscribe(&child)?;
@@ -1516,11 +1687,15 @@ fn c4(ctx: &Ctx) -> Result<(Criterion, PathBuf, PathBuf, PathBuf), String> {
         .flat_map(|r| r["mcpCalls"].as_array().cloned().unwrap_or_default())
         .collect();
     let wake_text = wake["text"].as_str().unwrap_or("").to_owned();
-    let sent = host_texts(&reports);
+    let parent_texts = report_texts(&reports, "report-0.json");
+    let worker_texts = report_texts(&reports, "report-1.json");
+    let prompts_ok = initial_prompts_ok(&parent_texts, &worker_texts, &fx.prompt, &parent, &child);
+    let sent = parent_texts.iter().skip(1).cloned().collect::<Vec<_>>();
     let must = [WORKER_RESULT, "finished: completed"];
     let result_delivered =
         reported["summary"] == WORKER_RESULT && wake_reaches_engine(&wake_text, &sent, &must);
     let pass = !child.is_empty()
+        && prompts_ok
         && child_done
         && reported["status"] == "completed"
         && result_delivered
@@ -1538,7 +1713,7 @@ fn c4(ctx: &Ctx) -> Result<(Criterion, PathBuf, PathBuf, PathBuf), String> {
                 mcp.len(),
                 reported["status"].as_str().unwrap_or("?")
             ),
-            evidence: json!({"parentThread": parent, "workerThread": child, "parentNative": fx.parent_native, "note": TASK_NOTE, "workerResult": WORKER_RESULT, "mcpCalls": mcp, "childReported": reported, "wakeInputText": wake_text, "engineReceivedWake": sent, "resultDelivered": result_delivered, "wakeInput": brief(&wake), "logs": logs, "fakeMismatches": mm}),
+            evidence: json!({"parentThread": parent, "botId": bot, "workerThread": child, "expectedAuthoredText": fx.prompt, "parentInitialPrompt": parent_texts.first(), "workerInitialPrompt": worker_texts.first(), "promptsOk": prompts_ok, "parentNative": fx.parent_native, "note": TASK_NOTE, "workerResult": WORKER_RESULT, "mcpCalls": mcp, "childReported": reported, "wakeInputText": wake_text, "engineReceivedWake": sent, "resultDelivered": result_delivered, "wakeInput": brief(&wake), "logs": logs, "fakeMismatches": mm}),
         },
         data,
         fake,
@@ -1576,17 +1751,7 @@ fn c5(ctx: &Ctx) -> Result<Criterion, String> {
     };
     release(&fake, 1);
     let mut host = Host::start(&env)?;
-    let bot = main_bot(&mut host)?;
-    let parent = start_thread(
-        &mut host,
-        "c5-parent",
-        ThreadKind::Bot,
-        Some(&bot),
-        &model_of(&fx.header),
-        &ws,
-        Some(&fx.prompt),
-    )?;
-    host.subscribe(&parent)?;
+    let (bot, parent) = start_main_bot(&mut host, &fx.header, &fx.prompt)?;
     host.wait_for("child.started", &parent, |l| l["type"] == "child.started")?;
     let child = child_of(&host, &parent);
     host.subscribe(&child)?;
@@ -1639,11 +1804,15 @@ fn c5(ctx: &Ctx) -> Result<Criterion, String> {
     let extra_session = fake.join(format!("report-{claims}.json")).exists();
     let reports = fake_reports(&fake);
     let mm = mismatches(&reports);
-    let sent = host_texts(&reports);
+    let parent_texts = report_texts(&reports, "report-0.json");
+    let worker_texts = report_texts(&reports, "report-1.json");
+    let prompts_ok = initial_prompts_ok(&parent_texts, &worker_texts, &fx.prompt, &parent, &child);
+    let sent = report_texts(&reports, "report-2.json");
     let wake_delivered =
         wake_reaches_engine(&wake_text, &sent, &["finished: interrupted_by_restart"]);
     let not_resent = child_runs == 1 && after == before && !extra_session;
-    let pass = interrupted
+    let pass = prompts_ok
+        && interrupted
         && not_resent
         && reported["status"] == "interrupted_by_restart"
         && wake_delivered
@@ -1657,7 +1826,7 @@ fn c5(ctx: &Ctx) -> Result<Criterion, String> {
             "after SIGKILL and restart the worker's run ended interrupted: {interrupted}; worker runs {child_runs}, worker engine requests {before} before and {after} after (no re-send, watched 1.5 s after the wake); bot got child.reported {} and woke into a new run: {woke}; its resumed engine session received that wake word for word: {wake_delivered}",
             reported["status"].as_str().unwrap_or("?")
         ),
-        evidence: json!({"parentThread": parent, "workerThread": child, "storeOpenAfterRestart": opens.last(), "childReported": reported, "wakeInputText": wake_text, "engineReceivedWake": sent, "wakeDelivered": wake_delivered, "noResendWatchMs": 1500, "workerRunsStarted": child_runs, "workerEngineRequestsBeforeKill": before, "workerEngineRequestsAfter": after, "extraEngineSession": extra_session, "logs": {"parent": plog.iter().map(brief).collect::<Vec<_>>(), "worker": clog.iter().map(brief).collect::<Vec<_>>()}, "fakeMismatches": mm}),
+        evidence: json!({"parentThread": parent, "botId": bot, "workerThread": child, "expectedAuthoredText": fx.prompt, "parentInitialPrompt": parent_texts.first(), "workerInitialPrompt": worker_texts.first(), "promptsOk": prompts_ok, "storeOpenAfterRestart": opens.last(), "childReported": reported, "wakeInputText": wake_text, "engineReceivedWake": sent, "wakeDelivered": wake_delivered, "noResendWatchMs": 1500, "workerRunsStarted": child_runs, "workerEngineRequestsBeforeKill": before, "workerEngineRequestsAfter": after, "extraEngineSession": extra_session, "logs": {"parent": plog.iter().map(brief).collect::<Vec<_>>(), "worker": clog.iter().map(brief).collect::<Vec<_>>()}, "fakeMismatches": mm}),
     })
 }
 
@@ -2183,7 +2352,7 @@ pub fn main_with_args(args: &[String]) -> Result<bool, String> {
     }
     md.push_str("\nHow each criterion is measured: the doc comment of its function in `crates/goat2-parity/src/part1_demo.rs`. ");
     md.push_str("Recordings (GOAT v1 916b5ccc, as parity scenario / v1 fixture): `simple_turn` / `simple` (criteria 1, 2, 4, 5), `live_steer_applied` / `message_steering` and `followup_queued_in_order` / `queued_turn` (3), `restart_idle_resume` / `provider_thread_resume` (5, the bot's resumed session), `part1-demo/bytes_multi_turn` / `multi_turn` (7), composed per criterion with fresh native ids. ");
-    md.push_str("Engine prompts the host writes (the child result in 4, the restart wake in 5) must equal the wake input stored in the bot's log word for word and contain the worker's answer or the restart status; every other prompt must equal the recording. ");
+    md.push_str("In conditions 4 and 5, the replay checks the recorded task text within the registered bot and worker briefs, including the sender and worker IDs. The subsequent wake prompt must equal the stored wake input and contain the worker answer or restart status. ");
     md.push_str("In criteria 4 and 5 the agent's tool call is the fake Codex calling the host's MCP endpoint with the URL and bearer token GOAT passed it in thread/start. ");
     md.push_str(&format!("Criterion 1 counts the goat.jsonl files each start reads from file access times; its limits are +{NEAR_EQUAL_MS} ms and {STARTUP_LOG_BOUND} logs. Criterion 7's GOAT 1 side is v1's orchestration and persistence layer in its replay harness, not a full v1 server.\n"));
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
@@ -2279,6 +2448,55 @@ mod tests {
         assert!(!other.exists());
         assert!(remove_owned(&live));
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn initial_briefs_reject_surrogates_and_changed_authored_text() {
+        let prompt = "synthetic task";
+        let p = "## Standing instructions\nYou are GOAT Bot's working session\n## Standing notes\n(none)\n## Journal\n(none)\n## Recent conversation\n(none)\n## Open work\n(none)\n## Current message\nsynthetic task".to_owned();
+        let w = "[GOAT: the agent in GOAT thread \"parent\" sent this message, not the user.]\n\nsynthetic task\n\n---\nThis work came in through GOAT from GOAT as worker thread child.\nLeave the bot's notes unchanged\nthread.report_result\nPersonal data rule: read browser memory or history".to_owned();
+        assert!(initial_prompts_ok(
+            std::slice::from_ref(&p),
+            std::slice::from_ref(&w),
+            prompt,
+            "parent",
+            "child"
+        ));
+        assert!(!initial_prompts_ok(
+            &[prompt.into()],
+            std::slice::from_ref(&w),
+            prompt,
+            "parent",
+            "child"
+        ));
+        assert!(!initial_prompts_ok(
+            std::slice::from_ref(&p),
+            std::slice::from_ref(&w),
+            "different",
+            "parent",
+            "child"
+        ));
+        assert!(!initial_prompts_ok(
+            std::slice::from_ref(&p),
+            &[w.replace("thread.report_result", "missing")],
+            prompt,
+            "parent",
+            "child"
+        ));
+        assert!(!initial_prompts_ok(
+            std::slice::from_ref(&p),
+            &[w.replace("Personal data rule:", "missing:")],
+            prompt,
+            "parent",
+            "child"
+        ));
+        assert!(!initial_prompts_ok(
+            &[p],
+            &[w],
+            prompt,
+            "other-parent",
+            "child"
+        ));
     }
 
     /// Review r1: a wrong worker result (or wake text) must fail criteria 4 and 5.

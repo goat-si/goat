@@ -69,7 +69,7 @@ import { ProvidersProvider, useProviderEntries } from "./providers/context.tsx";
 import { useMachineProviders } from "./providers/machineProviders.ts";
 import { setProvidersOpener } from "./providers/navigation.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "./host/followUpMode.ts";
-import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
+import { hasActiveLocalRunningThread, readGoat2DesktopBridge, useDesktopBridges } from "./desktop/useDesktopBridges.ts";
 import { appendSnapShotContextToMessage } from "./desktop/snapShot.ts";
 import { startTrayMenuFeed } from "./desktop/trayMenuFeed.ts";
 import { useDesktopStrings } from "./desktop/useDesktopStrings.ts";
@@ -957,15 +957,19 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   );
 }
 
-/** Card-driven effects of the workspace, in a child that renders nothing, so their cards subscription re-renders only
- * this (PERF-P0-05): thread read baselines (threads/readState.ts), remote threads' read marks sent to the machine that
+/** Card-driven workspace effects subscribe to the host directly: thread read baselines (threads/readState.ts), remote threads' read marks sent to the machine that
  * owns them (threads/useRemoteReadSync.ts), and the desktop bridges (deep links, the power-save hold while a local run
  * is active). */
 function WorkspaceCardSync({ ui, setUi, rows }: { ui: ReturnType<typeof useUi>[0]; setUi: ReturnType<typeof useUi>[1]; rows: BotRowData[] }) {
+  const client = useClient();
   useReadBaselines(ui, setUi);
-  const cards = useHostSelector((s) => s.state.cards, Object.is);
-  useRemoteReadSync(cards, ui.readPositions);
-  useDesktopBridges({ cards, rows, activeThreadId: ui.mode === "threads" ? ui.threadId : null, setUi });
+  useRemoteReadSync(ui.readPositions);
+  const tracksPower = Boolean(readGoat2DesktopBridge()?.setPowerSaveBlock);
+  const hasRunningLocal = useHostSelector((s) => tracksPower && hasActiveLocalRunningThread(s.state.cards), Object.is);
+  useDesktopBridges({
+    readCards: () => client.getSnapshot().state.cards,
+    hasRunningLocal, rows, activeThreadId: ui.mode === "threads" ? ui.threadId : null, setUi,
+  });
   return null;
 }
 
