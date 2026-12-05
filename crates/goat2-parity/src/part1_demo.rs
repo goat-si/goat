@@ -2350,7 +2350,7 @@ pub fn main_with_args(args: &[String]) -> Result<bool, String> {
     }
     md.push_str("\nHow each criterion is measured: the doc comment of its function in `crates/goat2-parity/src/part1_demo.rs`. ");
     md.push_str("Recordings (GOAT v1 916b5ccc, as parity scenario / v1 fixture): `simple_turn` / `simple` (criteria 1, 2, 4, 5), `live_steer_applied` / `message_steering` and `followup_queued_in_order` / `queued_turn` (3), `restart_idle_resume` / `provider_thread_resume` (5, the bot's resumed session), `part1-demo/bytes_multi_turn` / `multi_turn` (7), composed per criterion with fresh native ids. ");
-    md.push_str("Engine prompts the host writes (the child result in 4, the restart wake in 5) must equal the wake input stored in the bot's log word for word and contain the worker's answer or the restart status; every other prompt must equal the recording. ");
+    md.push_str("In conditions 4 and 5, the replay checks the recorded task text within the registered bot and worker briefs, including the sender and worker IDs. The subsequent wake prompt must equal the stored wake input and contain the worker answer or restart status. ");
     md.push_str("In criteria 4 and 5 the agent's tool call is the fake Codex calling the host's MCP endpoint with the URL and bearer token GOAT passed it in thread/start. ");
     md.push_str(&format!("Criterion 1 counts the goat.jsonl files each start reads from file access times; its limits are +{NEAR_EQUAL_MS} ms and {STARTUP_LOG_BOUND} logs. Criterion 7's GOAT 1 side is v1's orchestration and persistence layer in its replay harness, not a full v1 server.\n"));
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
