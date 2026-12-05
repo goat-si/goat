@@ -16,8 +16,19 @@ class Socket {
 }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); Socket.instances = []; });
 describe("desktop wake transport", () => {
-  async function flushMicrotasks() {
-    for (let i = 0; i < 6; i++) await Promise.resolve();
+  // Waits on what the transport did, polling with the real timer: vi.waitFor would advance the fake clock on
+  // every check and could let a backoff timer satisfy an "at once" assertion. The count of microtasks a
+  // fetch Response takes to resolve differs between Node versions (8 on v22, 4 on v26), so none is assumed.
+  const realSetTimeout = globalThis.setTimeout;
+  async function until(check: () => boolean, what: string, timeoutMs = 2000): Promise<void> {
+    for (let waited = 0; !check(); waited += 5) {
+      if (waited >= timeoutMs) throw new Error("timed out after " + timeoutMs + " ms waiting for " + what);
+      await new Promise((resolve) => realSetTimeout(resolve, 5));
+    }
+  }
+  // Lets every queued continuation (fetch, body read) run before asserting that something did NOT happen.
+  async function drainEventLoop(): Promise<void> {
+    for (let i = 0; i < 10; i++) await new Promise((resolve) => realSetTimeout(resolve, 0));
   }
   async function setup() {
     vi.useFakeTimers();
@@ -27,12 +38,13 @@ describe("desktop wake transport", () => {
       vi.fn(async () => new Response(JSON.stringify({ ticket: "test-ticket" }), { status: 200 })),
     );
     const transport = new WebSocketTransport("ws://localhost", "token");
-    await flushMicrotasks();
+    await until(() => Socket.instances.length > 0, "the first socket");
     return transport;
   }
   it("reconnects immediately on long resume while in backoff", async () => {
     const transport = await setup(); Socket.instances[0]!.close();
-    transport.wake("application-active-long"); await flushMicrotasks(); expect(Socket.instances).toHaveLength(2);
+    transport.wake("application-active-long"); await until(() => Socket.instances.length > 1, "the resumed socket");
+    expect(Socket.instances).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(1000); expect(Socket.instances).toHaveLength(2); transport.close();
   });
   it("keeps an open socket receiving a frame after a probe", async () => {
@@ -44,7 +56,7 @@ describe("desktop wake transport", () => {
   it("replaces a silent socket once", async () => {
     const transport = await setup(), socket = Socket.instances[0]!; socket.open();
     transport.wake("application-active-probe"); await vi.advanceTimersByTimeAsync(33000);
-    await flushMicrotasks();
+    await until(() => Socket.instances.length > 1, "the replacement socket");
     expect(socket.readyState).toBe(3); expect(Socket.instances).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(1000); expect(Socket.instances).toHaveLength(2); transport.close();
   });
