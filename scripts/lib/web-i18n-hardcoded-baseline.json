@@ -600,9 +600,6 @@
     "Fork created",
     "Could not fork thread"
   ],
-  "apps/web/src/v1/seam/goat2/rightPanel/V1ThreadRightPanel.tsx": [
-    "Path copied"
-  ],
   "apps/web/src/v1/seam/goat2/sidebar/Goat2SidebarLaunchGroup.tsx": [
     "Launched threads: {}. {}",
     "Launched threads: {}",

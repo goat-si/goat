@@ -1,3 +1,4 @@
+import { webT } from "../../../../i18n/index";
 import { findThreadCard } from "../../../../host/threadIdentity.ts";
 // Right-panel mount for GOAT 2 threads.
 // Connects per-thread right-panel surfaces (Browser, Terminal, Files, Changes, Pull Requests,
@@ -830,8 +831,8 @@ function PresentRightPanel(
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Failed to copy path",
-          description: "Clipboard API unavailable.",
+          title: webT("rightPanel.pathCopyFailed"),
+          description: webT("browser.clipboardUnavailable"),
         }),
       );
       return;
@@ -844,7 +845,7 @@ function PresentRightPanel(
       () => {
         toastManager.add({
           type: "success",
-          title: "Path copied",
+          title: webT("rightPanel.pathCopied"),
           description: clipboardPath,
         });
       },
@@ -852,8 +853,8 @@ function PresentRightPanel(
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: "Failed to copy path",
-            description: error instanceof Error ? error.message : "An error occurred.",
+            title: webT("rightPanel.pathCopyFailed"),
+            description: error instanceof Error ? error.message : webT("settings.archived.errorGeneric"),
           }),
         );
       },

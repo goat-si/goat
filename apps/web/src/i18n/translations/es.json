@@ -4637,5 +4637,7 @@
   "rightPanel.actionMissing": "La acción ya no existe.",
   "rightPanel.actionDeleteFailed": "No se pudo eliminar la acción",
   "rightPanel.startThreadToRun": "Inicia un hilo para ejecutar «{name}»",
-  "rightPanel.startThreadScriptHelp": "Envía un mensaje para iniciar el hilo y ejecuta los scripts del proyecto en su terminal."
+  "rightPanel.startThreadScriptHelp": "Envía un mensaje para iniciar el hilo y ejecuta los scripts del proyecto en su terminal.",
+  "rightPanel.pathCopyFailed": "No se pudo copiar la ruta",
+  "rightPanel.pathCopied": "Ruta copiada"
 }

@@ -4637,5 +4637,7 @@
   "rightPanel.actionMissing": "アクションはもう存在しません。",
   "rightPanel.actionDeleteFailed": "アクションを削除できませんでした",
   "rightPanel.startThreadToRun": "「{name}」を実行するにはスレッドを開始",
-  "rightPanel.startThreadScriptHelp": "メッセージを送信してスレッドを開始し、ターミナルでプロジェクトスクリプトを実行してください。"
+  "rightPanel.startThreadScriptHelp": "メッセージを送信してスレッドを開始し、ターミナルでプロジェクトスクリプトを実行してください。",
+  "rightPanel.pathCopyFailed": "パスをコピーできませんでした",
+  "rightPanel.pathCopied": "パスをコピーしました"
 }

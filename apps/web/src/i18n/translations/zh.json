@@ -4637,5 +4637,7 @@
   "rightPanel.actionMissing": "操作已不存在。",
   "rightPanel.actionDeleteFailed": "无法删除操作",
   "rightPanel.startThreadToRun": "启动线程以运行“{name}”",
-  "rightPanel.startThreadScriptHelp": "发送消息以启动此线程，然后在其终端中运行项目脚本。"
+  "rightPanel.startThreadScriptHelp": "发送消息以启动此线程，然后在其终端中运行项目脚本。",
+  "rightPanel.pathCopyFailed": "无法复制路径",
+  "rightPanel.pathCopied": "路径已复制"
 }

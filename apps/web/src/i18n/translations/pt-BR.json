@@ -4637,5 +4637,7 @@
   "rightPanel.actionMissing": "A ação não existe mais.",
   "rightPanel.actionDeleteFailed": "Não foi possível excluir a ação",
   "rightPanel.startThreadToRun": "Inicie uma conversa para executar \"{name}\"",
-  "rightPanel.startThreadScriptHelp": "Envie uma mensagem para iniciar a conversa e execute os scripts do projeto no terminal."
+  "rightPanel.startThreadScriptHelp": "Envie uma mensagem para iniciar a conversa e execute os scripts do projeto no terminal.",
+  "rightPanel.pathCopyFailed": "Não foi possível copiar o caminho",
+  "rightPanel.pathCopied": "Caminho copiado"
 }

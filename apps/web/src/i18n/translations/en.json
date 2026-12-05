@@ -4637,5 +4637,7 @@
   "rightPanel.actionMissing": "Action no longer exists.",
   "rightPanel.actionDeleteFailed": "Failed to delete action",
   "rightPanel.startThreadToRun": "Start a thread to run \"{name}\"",
-  "rightPanel.startThreadScriptHelp": "Send a message to start this thread, then run project scripts in its terminal."
+  "rightPanel.startThreadScriptHelp": "Send a message to start this thread, then run project scripts in its terminal.",
+  "rightPanel.pathCopyFailed": "Failed to copy path",
+  "rightPanel.pathCopied": "Path copied"
 }

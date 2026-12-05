@@ -4637,5 +4637,7 @@
   "rightPanel.actionMissing": "L’action n’existe plus.",
   "rightPanel.actionDeleteFailed": "Impossible de supprimer l’action",
   "rightPanel.startThreadToRun": "Démarrez un fil pour exécuter « {name} »",
-  "rightPanel.startThreadScriptHelp": "Envoyez un message pour démarrer ce fil, puis exécutez les scripts du projet dans son terminal."
+  "rightPanel.startThreadScriptHelp": "Envoyez un message pour démarrer ce fil, puis exécutez les scripts du projet dans son terminal.",
+  "rightPanel.pathCopyFailed": "Impossible de copier le chemin",
+  "rightPanel.pathCopied": "Chemin copié"
 }
