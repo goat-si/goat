@@ -142,3 +142,45 @@ it("submits the person's own words instead of the option when the host takes the
   });
 });
 
+
+it("never carries typed words over to the next decision", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const onSubmit = vi.fn();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const render = (item: Extract<DecisionItem, { kind: "decision" }>) =>
+    act(() =>
+      root.render(
+        <DecisionDurableCard
+          item={item}
+          draft={undefined}
+          disabled={false}
+          responding={false}
+          freeText
+          onChange={() => {}}
+          onSubmit={onSubmit}
+        />,
+      ),
+    );
+  const first = decision(null);
+  await render(first);
+  const box = () => container.querySelector<HTMLTextAreaElement>('[aria-label="Or write your own answer"]')!;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  await act(() => {
+    setValue.call(box(), "Words for the first decision");
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  // The inbox moves on to another decision in the same card.
+  const next = decision("pg");
+  await render({ ...next, id: "decision-row-2", decision: { ...next.decision, id: "decision:2" } });
+  expect(box().value).toBe("");
+  const submit = [...container.querySelectorAll("button")].find((b) => b.textContent === "Submit decision")!;
+  await act(() => submit.click());
+  expect(decodeAnswer(onSubmit.mock.calls[0]?.[0])).toEqual({
+    id: "decision:2",
+    optionId: "pg",
+    reason: "Chose Postgres.",
+  });
+  await act(() => root.unmount());
+});
+

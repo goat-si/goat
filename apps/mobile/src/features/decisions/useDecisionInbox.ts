@@ -192,25 +192,30 @@ export function useDecisionInbox(
     "decision question response",
   );
   const answerDecision = useAtomCommand(serverEnvironment.answerDecision, "decision answer");
-  // GOAT 2: hosts that take a durable decision in the person's own words (host_status decisionFreeText). Only a
-  // true answer is kept: a read before the host's first status says false and is asked again for the next decision.
+  // GOAT 2: hosts that take a durable decision in the person's own words (host_status decisionFreeText), read again
+  // for every decision shown, so a host that reconnects older or newer is seen at the next decision.
   const readDecisionFreeText = useAtomCommand(readHostDecisionFreeTextCommand, { reportFailure: false });
-  const [freeTextHosts, setFreeTextHosts] = useState<Readonly<Record<string, true>>>({});
+  const [freeTextHosts, setFreeTextHosts] = useState<Readonly<Record<string, boolean>>>({});
   const decisionEnvironment = current?.kind === "decision" ? current.ref.environmentId : null;
   useEffect(() => {
-    if (decisionEnvironment === null || freeTextHosts[decisionEnvironment]) return;
+    if (decisionEnvironment === null) return;
     let live = true;
     void Promise.resolve(readDecisionFreeText({ environmentId: decisionEnvironment, input: {} })).then(
       (result) => {
-        if (live && result !== undefined && AsyncResult.isSuccess(result) && result.value === true)
-          setFreeTextHosts((previous) => ({ ...previous, [decisionEnvironment]: true }));
+        if (!live || result === undefined || !AsyncResult.isSuccess(result)) return;
+        const takes = result.value === true;
+        setFreeTextHosts((previous) =>
+          previous[decisionEnvironment] === takes
+            ? previous
+            : { ...previous, [decisionEnvironment]: takes },
+        );
       },
       () => {},
     );
     return () => {
       live = false;
     };
-  }, [decisionEnvironment, currentId, freeTextHosts, readDecisionFreeText]);
+  }, [decisionEnvironment, currentId, readDecisionFreeText]);
   const decisionFreeText = useCallback(
     (environmentId: string) => freeTextHosts[environmentId] === true,
     [freeTextHosts],

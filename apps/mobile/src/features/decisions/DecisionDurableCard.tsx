@@ -25,7 +25,14 @@ export function DecisionDurableCard(props: {
   readonly onSubmit: (answer: DecisionAnswerInput) => void;
 }) {
   const { decision } = props.item;
-  const [typed, setTyped] = useState("");
+  // Typed words belong to the decision they were written for: when the card moves on to another decision they are
+  // gone, never sent as that decision's answer.
+  const [draftText, setDraftText] = useState<{ readonly id: string; readonly text: string }>({
+    id: decision.id,
+    text: "",
+  });
+  const typed = draftText.id === decision.id ? draftText.text : "";
+  const setTyped = (text: string) => setDraftText({ id: decision.id, text });
   const typing = props.freeText === true && typed.trim().length > 0;
   const optionId = typing ? null : (props.draft?.optionId ?? decision.recommended);
   const chosen = decision.options.find((option) => option.id === optionId);
