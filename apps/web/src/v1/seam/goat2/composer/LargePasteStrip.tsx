@@ -40,7 +40,7 @@ export function LargePasteStrip(props: {
                 type="button"
                 className="inline-flex min-w-0 items-center gap-1 text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 aria-expanded={expanded}
-                aria-label={`${expanded ? "Hide" : "Preview"} ${paste.label}`}
+                aria-label={t(expanded ? "composer.hidePreview" : "composer.preview", { label: paste.label })}
                 onClick={() => setPreviewId((current) => (current === paste.id ? null : paste.id))}
               >
                 <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -56,14 +56,14 @@ export function LargePasteStrip(props: {
                   type="button"
                   data-large-paste-inline={paste.id}
                   className="shrink-0 rounded px-1 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
-                  title="Expand into editor"
-                  aria-label={`Expand ${paste.label} into editor`}
+                  title={t("composer.expandIntoEditor")}
+                  aria-label={t("composer.expandPaste", { label: paste.label })}
                   onClick={() => {
                     if (previewId === paste.id) setPreviewId(null);
                     onExpandInline(paste.id);
                   }}
                 >
-                  Inline
+                  {t("composer.inline")}
                 </button>
               ) : null}
               {!disabled ? (
@@ -71,7 +71,7 @@ export function LargePasteStrip(props: {
                   type="button"
                   data-large-paste-remove={paste.id}
                   className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-                  aria-label={`Remove ${paste.label}`}
+                  aria-label={t("composer.remove", { label: paste.label })}
                   onClick={() => {
                     if (previewId === paste.id) setPreviewId(null);
                     onRemove(paste.id);

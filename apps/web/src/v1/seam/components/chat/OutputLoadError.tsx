@@ -8,6 +8,6 @@ export const OUTPUT_NOT_KEPT = "This run's output wasn't kept.";
 
 export function OutputLoadError(props: { readonly error: unknown }) {
   const t = useWebT();
-  if (props.error === OUTPUT_NOT_KEPT) return <div data-output-not-kept="" className="text-muted-foreground italic">{OUTPUT_NOT_KEPT}</div>;
+  if (props.error === OUTPUT_NOT_KEPT) return <div data-output-not-kept="" className="text-muted-foreground italic">{t("chat.outputNotKept")}</div>;
   return <div className="text-destructive">{t("chat.outputLoadError", { error: String(props.error) })}</div>;
 }

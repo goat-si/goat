@@ -1,3 +1,4 @@
+import { webT, type WebTranslationKey } from "../../../../i18n/index.ts";
 // P0 "A turn waits forever when the model never answers": the thread card's providerWait as one
 // composer banner (cause, attempt, next try; Retry and Change model once the host gave up). The
 // phone shows the same words (apps/mobile/src/features/threads/providerWait.ts).
@@ -11,16 +12,16 @@ export interface ProviderWaitPresentation {
   readonly offerRecovery: boolean;
 }
 
-const RETRYING_TITLES: Readonly<Record<string, string>> = {
-  transport_error: "Reconnecting to the model",
-  usage_limit: "The provider is rate limiting",
-  permission_error: "The provider refused the request",
+const RETRYING_TITLES: Readonly<Record<string, WebTranslationKey>> = {
+  transport_error: "composer.waitReconnecting",
+  usage_limit: "composer.waitRateLimit",
+  permission_error: "composer.waitRefused",
 };
 
-const EXHAUSTED_TITLES: Readonly<Record<string, string>> = {
-  transport_error: "Lost the connection to the model",
-  usage_limit: "Still rate limited by the provider",
-  permission_error: "The provider refused the request",
+const EXHAUSTED_TITLES: Readonly<Record<string, WebTranslationKey>> = {
+  transport_error: "composer.waitLost",
+  usage_limit: "composer.waitStillLimited",
+  permission_error: "composer.waitRefused",
 };
 
 /** Local wall-clock time of a host timestamp (the raw text when it does not parse). */
@@ -43,20 +44,20 @@ export function presentProviderWait(
       const retry = wait.retry;
       const attempt = retry
         ? retry.maxAttempts !== null && retry.maxAttempts !== undefined
-          ? `Attempt ${retry.attempt} of ${retry.maxAttempts}`
-          : `Attempt ${retry.attempt}`
+          ? webT("composer.waitAttemptOf", { attempt: retry.attempt, max: retry.maxAttempts })
+          : webT("composer.waitAttempt", { attempt: retry.attempt })
         : null;
       const detail = [
         attempt,
-        wait.nextRetryAt ? `next try at ${formatTime(wait.nextRetryAt)}` : null,
-        wait.givesUpAt ? `gives up at ${formatTime(wait.givesUpAt)}` : null,
+        wait.nextRetryAt ? webT("composer.waitNext", { time: formatTime(wait.nextRetryAt) }) : null,
+        wait.givesUpAt ? webT("composer.waitGivesUp", { time: formatTime(wait.givesUpAt) }) : null,
         message || null,
       ]
         .filter((part): part is string => part !== null)
         .join(" · ");
       return {
         tone: "warning",
-        title: RETRYING_TITLES[cause] ?? "The provider is failing; retrying",
+        title: webT(RETRYING_TITLES[cause] ?? "composer.waitRetrying"),
         detail,
         offerRecovery: false,
       };
@@ -64,14 +65,14 @@ export function presentProviderWait(
     case "silent":
       return {
         tone: "warning",
-        title: "No response from the model",
-        detail: `Nothing since ${formatTime(wait.since)}. Stop ends the turn.`,
+        title: webT("composer.waitSilent"),
+        detail: webT("composer.waitSilentDetail", { time: formatTime(wait.since) }),
         offerRecovery: false,
       };
     case "exhausted":
       return {
         tone: "error",
-        title: EXHAUSTED_TITLES[cause] ?? "The provider did not recover",
+        title: webT(EXHAUSTED_TITLES[cause] ?? "composer.waitExhausted"),
         detail: message,
         offerRecovery: true,
       };

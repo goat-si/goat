@@ -22,12 +22,13 @@ export function UserMessageContextReferenceChip(props: {
   const record = props.record;
   if (record?.kind === "capability") {
     const isBrowser = record.capability === "browser";
+    const label = record.label === "Browser" ? t("settings.skillsMcp.builtin.browser.label") : record.label === "Computer" ? t("composer.computer") : record.label;
     return (
       <ContextChip
         kind="capability"
         dir="ltr"
         data-capability-reference={record.contextId}
-        aria-label={t("chat.capabilityLabel", { label: record.label })}
+        aria-label={t("chat.capabilityLabel", { label })}
       >
         {isBrowser ? (
           <GlobeIcon aria-hidden="true" />
@@ -35,7 +36,7 @@ export function UserMessageContextReferenceChip(props: {
           <MonitorIcon aria-hidden="true" />
         )}
         {/* Icon + label without '@', as v1's CapabilityContextChip draws it in sent messages (CapabilityContextChip.tsx:27-57). */}
-        <ContextChipLabel>{record.label}</ContextChipLabel>
+        <ContextChipLabel>{label}</ContextChipLabel>
       </ContextChip>
     );
   }
@@ -47,7 +48,7 @@ export function UserMessageContextReferenceChip(props: {
         render={
           <span
             data-review-comment-reference={record.contextId}
-            aria-label={`Review comment, ${label}`}
+            aria-label={t("chat.reviewComment", { label })}
             className="inline-flex max-w-64 items-center gap-1 rounded-md border border-border bg-muted/40 px-1.5 py-0.5 align-middle text-xs text-foreground"
           />
         }

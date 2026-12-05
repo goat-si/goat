@@ -1,3 +1,4 @@
+import { webT } from "../../../i18n/index.ts";
 // Seam (G20) for v1 apps/web/src/lib/copyThreadReference.ts @916b5ccc1b2:
 // Copies thread ID or thread reference to the clipboard with v1 toast feedback.
 import type { ThreadReferenceCopyTarget } from "@goat/client-runtime/thread-reference";
@@ -18,19 +19,19 @@ export function threadIdCopyAction(threadId: ThreadId, icon: ReactNode) {
     kind: "action" as const,
     value: "action:copy-thread-id",
     searchTerms: ["copy", "thread", "id"],
-    title: "Copy thread ID",
+    title: webT("toast.copyThreadId"),
     description: threadId,
     icon,
     run: async () => {
       try {
         if (await copyText(threadId)) {
-          toastManager.add({ type: "success", title: "Copied thread ID" });
+          toastManager.add({ type: "success", title: webT("toast.copiedThreadId") });
         }
       } catch (error) {
         toastManager.add({
           type: "error",
-          title: "Could not copy thread ID",
-          description: error instanceof Error ? error.message : "Clipboard unavailable",
+          title: webT("toast.copyThreadIdFailed"),
+          description: error instanceof Error ? error.message : webT("app.errorBoundary.copyFailed"),
         });
       }
     },
@@ -46,7 +47,7 @@ export async function copyThreadReference(target: ThreadReferenceCopyTarget): Pr
     toastManager.add({
       type: "error",
       title: target.failureTitle,
-      description: error instanceof Error ? error.message : "Clipboard unavailable",
+      description: error instanceof Error ? error.message : webT("app.errorBoundary.copyFailed"),
     });
   }
 }

@@ -54,7 +54,7 @@ it("localizes the stash badge in Korean", () => {
 });
 it("localizes a capability chip in Korean", () => {
   mount(<UserMessageContextReferenceChip record={{ kind: "capability", capability: "browser", contextId: "x", label: "Browser" } as never} onExpandImage={() => {}} onExpandVideo={() => {}} onOpenFile={() => {}} />);
-  expect(container.querySelector("[data-capability-reference]")?.getAttribute("aria-label")).toBe(catalog(ko, "chat.capabilityLabel").replace("{label}", "Browser"));
+  expect(container.querySelector("[data-capability-reference]")?.getAttribute("aria-label")).toBe(catalog(ko, "chat.capabilityLabel").replace("{label}", ko["settings.skillsMcp.builtin.browser.label"]));
 });
 
 it("localizes code approval details in Korean", () => {

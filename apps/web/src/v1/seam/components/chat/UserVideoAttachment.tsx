@@ -71,7 +71,7 @@ export function UserVideoAttachment({ file }: { readonly file: ChatFileAttachmen
         className="flex aspect-[4/3] w-full flex-col items-center justify-center gap-1.5 rounded-lg border border-border/80 bg-black px-2 py-3 text-center text-2xs text-white/75"
       >
         <span className="truncate max-w-full font-medium">{file.name}</span>
-        <span className="text-white/60">Loading video…</span>
+        <span className="text-white/60">{t("chat.loadingVideo")}</span>
       </div>
     );
   }
@@ -96,7 +96,7 @@ export function UserVideoAttachment({ file }: { readonly file: ChatFileAttachmen
             className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-white/20 px-2 py-0.5 text-2xs text-white/85 transition-colors hover:bg-white/10 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-white"
           >
             <RotateCwIcon aria-hidden="true" className="size-3" />
-            <span>{retrying ? "Retrying…" : "Retry"}</span>
+            <span>{t(retrying ? "search.retrying" : "status.action.retry")}</span>
           </button>
         ) : null}
       </div>
@@ -122,11 +122,11 @@ export function UserVideoAttachment({ file }: { readonly file: ChatFileAttachmen
         <button
           type="button"
           onClick={handleExpand}
-          aria-label={`Expand ${file.name}`}
+          aria-label={t("chat.expandMedia", { name: file.name })}
           data-video-expand-button=""
           className="absolute top-1.5 right-1.5 cursor-pointer rounded-md bg-black/70 px-1.5 py-0.5 text-3xs font-medium text-white/90 transition-colors hover:bg-black/90 focus-visible:outline-2 focus-visible:outline-white"
         >
-          Expand
+          {t("previewSessions.expand")}
         </button>
       ) : null}
     </div>
