@@ -24,7 +24,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-#[cfg(test)]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -68,6 +67,14 @@ pub struct VcsStatusUpdate {
 pub struct VcsBranchUpdate {
     pub ref_name: Option<String>,
     pub is_repo: bool,
+}
+
+/// Raw OS watcher callbacks received so far by the live watchers of one repository; `None` when
+/// no subscription of that kind is active for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VcsWatcherEventCounts {
+    pub status: Option<u64>,
+    pub branch: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -117,6 +124,8 @@ pub(super) struct StatusEntry {
     pub(super) wake: Arc<Notify>,
     pub(super) updates: broadcast::Sender<VcsStatusUpdate>,
     pub(super) snapshot: Mutex<StatusSnapshotState>,
+    /// Raw OS watcher callbacks received (before classification); see `watcher_event_counts`.
+    pub(super) watcher_events: Arc<AtomicU64>,
     pub(super) repo_paths: Arc<Mutex<Option<RepoPaths>>>,
     pub(super) noisy_dir_policies: Arc<Mutex<NoisyDirMap>>,
     pub(super) watcher: Arc<Mutex<Option<WatcherBundle>>>,
@@ -134,6 +143,8 @@ pub(super) struct BranchEntry {
     pub(super) wake: Arc<Notify>,
     pub(super) updates: broadcast::Sender<VcsBranchUpdate>,
     pub(super) snapshot: Mutex<BranchSnapshotState>,
+    /// Raw OS watcher callbacks received (before classification); see `watcher_event_counts`.
+    pub(super) watcher_events: Arc<AtomicU64>,
     pub(super) repo_paths: Arc<Mutex<Option<RepoPaths>>>,
     pub(super) watcher: Arc<Mutex<Option<WatcherBundle>>>,
     pub(super) config: BroadcasterConfig,
@@ -373,6 +384,29 @@ impl VcsStatusBroadcaster {
             entry.pending.store(true, Ordering::Release);
             entry.wake.notify_one();
         }
+    }
+
+    /// Raw OS watcher callbacks received so far by the active status and branch watchers for
+    /// `cwd`. Observability only: live tests wait for this count to move after poking the
+    /// repository's `.git` directory, which proves the OS watcher is delivering events, before
+    /// they arm a deadline on a live update. On macOS `FSEventStreamStart` returns before
+    /// fseventsd delivers to the new stream, so the readiness barrier alone does not prove it.
+    #[doc(hidden)]
+    pub fn watcher_event_counts(&self, cwd: &Path) -> VcsWatcherEventCounts {
+        let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        let status = self
+            .status_entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&canonical)
+            .map(|entry| entry.watcher_events.load(Ordering::Acquire));
+        let branch = self
+            .branch_entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&canonical)
+            .map(|entry| entry.watcher_events.load(Ordering::Acquire));
+        VcsWatcherEventCounts { status, branch }
     }
 
     /// Run an explicit non-interactive isolated upstream fetch for `cwd` (bypassing automatic
@@ -654,6 +688,7 @@ impl VcsStatusBroadcaster {
             wake: Arc::new(Notify::new()),
             updates,
             snapshot: Mutex::new(StatusSnapshotState::default()),
+            watcher_events: Arc::new(AtomicU64::new(0)),
             repo_paths: Arc::new(Mutex::new(None)),
             noisy_dir_policies: Arc::new(Mutex::new(NoisyDirMap::new())),
             watcher: Arc::new(Mutex::new(None)),
@@ -738,6 +773,7 @@ impl VcsStatusBroadcaster {
             wake: Arc::new(Notify::new()),
             updates,
             snapshot: Mutex::new(BranchSnapshotState::default()),
+            watcher_events: Arc::new(AtomicU64::new(0)),
             repo_paths: Arc::new(Mutex::new(None)),
             watcher: Arc::new(Mutex::new(None)),
             config: self.config,

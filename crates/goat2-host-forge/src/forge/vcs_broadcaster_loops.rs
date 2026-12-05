@@ -235,6 +235,7 @@ pub(super) async fn run_status_debouncer(
     let invalidate_noisy = Arc::clone(&entry.invalidate_noisy_cache);
     let pending_noisy = Arc::clone(&entry.pending_noisy_checks);
     let wake = Arc::clone(&entry.wake);
+    let watcher_events = Arc::clone(&entry.watcher_events);
     let watcher_slot = Arc::clone(&entry.watcher);
     let canonical_for_setup = entry.canonical_cwd.clone();
     let repo_for_setup = initial_repo.clone();
@@ -249,6 +250,7 @@ pub(super) async fn run_status_debouncer(
             return true;
         }
         let watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
+            watcher_events.fetch_add(1, Ordering::AcqRel);
             let Ok(event) = res else {
                 pending_local.store(true, Ordering::Release);
                 wake.notify_one();
@@ -776,6 +778,7 @@ pub(super) async fn run_branch_debouncer(
     let repo_for_cb = Arc::clone(&entry.repo_paths);
     let pending = Arc::clone(&entry.pending);
     let wake = Arc::clone(&entry.wake);
+    let watcher_events = Arc::clone(&entry.watcher_events);
     let watcher_slot = Arc::clone(&entry.watcher);
     let canonical_for_setup = entry.canonical_cwd.clone();
     let repo_for_setup = initial_repo.clone();
@@ -789,6 +792,7 @@ pub(super) async fn run_branch_debouncer(
             return true;
         }
         let watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
+            watcher_events.fetch_add(1, Ordering::AcqRel);
             let Ok(event) = res else {
                 pending.store(true, Ordering::Release);
                 wake.notify_one();
