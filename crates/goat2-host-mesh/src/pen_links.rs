@@ -2376,7 +2376,12 @@ impl PenLinks {
         // admission, OR when the remote itself failed to answer for at least
         // `MIN_REMOTE_TIMEOUT_OBSERVATION` after gate admission. Local DialGate/dial_lock delays,
         // retries, or legacy fallbacks that leave inadequate remote budget never poison a healthy peer.
-        let (result, should_mark_unreachable) = match tokio::time::timeout_at(deadline, run).await {
+        let (result, should_mark_unreachable) = match tokio::time::timeout_at(
+            deadline,
+            self.guard_peer_rpc(pen_node_id, device_id, member_gen, run),
+        )
+        .await
+        {
             Ok(Ok(status)) => (Ok(status), false),
             Ok(Err(err)) => {
                 let mark = matches!(err, PeerStatusError::Unreachable(_))
@@ -2457,14 +2462,19 @@ impl PenLinks {
         let obs_seq = self.next_gen();
         let result = tokio::time::timeout(
             HOST_STATUS_RPC_TIMEOUT,
-            self.fetch_host_status_legacy_admitted(
+            self.guard_peer_rpc(
                 pen_node_id,
                 device_id,
                 member_gen,
-                obs_seq,
-                &target,
-                false,
-                slot,
+                self.fetch_host_status_legacy_admitted(
+                    pen_node_id,
+                    device_id,
+                    member_gen,
+                    obs_seq,
+                    &target,
+                    false,
+                    slot,
+                ),
             ),
         )
         .await
@@ -2573,6 +2583,9 @@ impl PenLinks {
         };
 
         let _slot = self.links.gate().admit(DialRank::Direct).await;
+        if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
+            return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
+        }
         if let Some(tracker) = tracker {
             tracker.mark_started();
         }
@@ -2806,6 +2819,9 @@ impl PenLinks {
         count_as_activity: bool,
     ) -> Result<PeerHostStatus, PeerStatusError> {
         let slot = self.links.gate().admit(DialRank::Direct).await;
+        if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
+            return Err(PeerStatusError::NotFound);
+        }
         tracker.mark_started();
         self.fetch_host_status_legacy_admitted(
             pen_node_id,
@@ -2830,6 +2846,9 @@ impl PenLinks {
         count_as_activity: bool,
         _slot: goat2_mesh::connect::DialSlot,
     ) -> Result<PeerHostStatus, PeerStatusError> {
+        if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
+            return Err(PeerStatusError::NotFound);
+        }
         let mut socket = dial_path(&self.transport, target, PEER_HOST_STATUS_PATH)
             .await
             .map_err(|e| PeerStatusError::Unreachable(e.to_string()))?;
@@ -2899,6 +2918,30 @@ impl PenLinks {
             return Err(PeerStatusError::NotFound);
         }
         Ok(status)
+    }
+
+    // Fence the entire outbound future, including time queued on the shared dial gate.
+    async fn guard_peer_rpc<T>(
+        &self,
+        node: &str,
+        device: &str,
+        generation: u64,
+        future: impl Future<Output = Result<T, PeerStatusError>>,
+    ) -> Result<T, PeerStatusError> {
+        let mut changed = self.state_tx.subscribe();
+        if !self.is_valid_rpc_incarnation(node, device, generation) {
+            return Err(PeerStatusError::NotFound);
+        }
+        tokio::pin!(future);
+        loop {
+            tokio::select! {
+                biased;
+                result = changed.changed() => {
+                    if result.is_err() || !self.is_valid_rpc_incarnation(node, device, generation) { return Err(PeerStatusError::NotFound); }
+                }
+                result = &mut future => return if self.is_valid_rpc_incarnation(node, device, generation) { result } else { Err(PeerStatusError::NotFound) },
+            }
+        }
     }
 
     /// Caller must hold `self.reconcile_lock`.
@@ -3062,6 +3105,9 @@ impl PenLinks {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
         let run = async {
             let _slot = self.links.gate().admit(DialRank::Direct).await;
+            if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
+                return Err(PeerStatusError::NotFound);
+            }
             let mut socket = dial_path(&self.transport, &target, peer_usage_path(refresh))
                 .await
                 .map_err(|e| PeerStatusError::Unreachable(e.to_string()))?;
@@ -3124,13 +3170,16 @@ impl PenLinks {
             }
             Ok(usage)
         };
-        tokio::time::timeout_at(deadline, run)
-            .await
-            .unwrap_or_else(|_| {
-                Err(PeerStatusError::Unreachable(
-                    "remote host usage request timed out".into(),
-                ))
-            })
+        tokio::time::timeout_at(
+            deadline,
+            self.guard_peer_rpc(pen_node_id, device_id, member_gen, run),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(PeerStatusError::Unreachable(
+                "remote host usage request timed out".into(),
+            ))
+        })
     }
 
     /// Attaches the live [`crate::ws::peer::PeerAccess`] table so outbound `/mesh/memory`

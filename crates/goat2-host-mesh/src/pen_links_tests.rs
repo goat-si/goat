@@ -2366,3 +2366,132 @@ async fn disabling_revokes_resolved_outbound_streams_but_preserves_inbound_autho
     assert!(pen.resolve_peer("device-a").is_some());
     pen.stop();
 }
+
+#[tokio::test]
+async fn disabling_cancels_queued_and_open_status_and_usage_rpcs() {
+    struct HoldingTransport {
+        opened: Arc<AtomicU64>,
+        peers: Mutex<Vec<tokio::io::DuplexStream>>,
+    }
+    impl PeerTransport for HoldingTransport {
+        fn open(&self, _: ServiceTarget) -> TransportFuture {
+            self.opened.fetch_add(1, Ordering::SeqCst);
+            let (client, peer) = tokio::io::duplex(4096);
+            self.peers.lock().unwrap().push(peer);
+            Box::pin(async move { Ok(Box::pin(client) as PeerIo) })
+        }
+    }
+    let mut failures = Vec::new();
+    for path in ["usage", "legacy", "mux"] {
+        for queued in [true, false] {
+            let opened = Arc::new(AtomicU64::new(0));
+            let transport = Arc::new(HoldingTransport {
+                opened: opened.clone(),
+                peers: Mutex::new(Vec::new()),
+            });
+            let bindings = Arc::new(Bindings::in_memory());
+            bindings.check_and_bind("device-a", A, T).unwrap();
+            let remote = RemoteLinks::new();
+            let pen = PenLinks::with_transport(
+                transport,
+                "self".into(),
+                remote.clone(),
+                bindings,
+                Arc::new(IdentityAlerts::default()),
+                None,
+            );
+            pen.sync(&[member(A)]);
+            if path == "legacy" {
+                pen.mux_pool.lock().unwrap().legacy_no_mux.insert(A.into());
+            }
+            let mut slots = Vec::new();
+            if queued {
+                for _ in 0..goat2_mesh::connect::DIAL_SLOTS {
+                    slots.push(remote.gate().admit(DialRank::Direct).await);
+                }
+            }
+            let rpc = async {
+                if path == "usage" {
+                    pen.fetch_host_usage_for_member(A, "device-a")
+                        .await
+                        .map(|_| ())
+                } else {
+                    pen.fetch_host_status_for_member(A, "device-a")
+                        .await
+                        .map(|_| ())
+                }
+            };
+            tokio::pin!(rpc);
+            assert!(
+                futures_util::poll!(&mut rpc).is_pending(),
+                "{path}: must be in flight"
+            );
+            assert_eq!(
+                opened.load(Ordering::SeqCst),
+                u64::from(!queued),
+                "{path}: actual open state"
+            );
+            pen.set_machine_enabled("device-a", false).unwrap();
+            let completed = futures_util::poll!(&mut rpc);
+            if !matches!(
+                completed,
+                std::task::Poll::Ready(Err(PeerStatusError::NotFound))
+            ) {
+                failures.push(format!("{path} queued={queued}: not cancelled"));
+            }
+            drop(slots);
+            if queued {
+                if completed.is_pending() {
+                    let _ = futures_util::poll!(&mut rpc);
+                }
+                if opened.load(Ordering::SeqCst) != 0 {
+                    failures.push(format!("{path}: dial after disable"));
+                }
+            }
+            pen.stop();
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join(", "));
+}
+
+#[tokio::test]
+async fn disabling_cancels_open_unlinked_probe_without_marking_unreachable() {
+    struct HoldingTransport {
+        opened: Arc<AtomicU64>,
+        peers: Mutex<Vec<tokio::io::DuplexStream>>,
+    }
+    impl PeerTransport for HoldingTransport {
+        fn open(&self, _: ServiceTarget) -> TransportFuture {
+            self.opened.fetch_add(1, Ordering::SeqCst);
+            let (client, peer) = tokio::io::duplex(4096);
+            self.peers.lock().unwrap().push(peer);
+            Box::pin(async move { Ok(Box::pin(client) as PeerIo) })
+        }
+    }
+    let opened = Arc::new(AtomicU64::new(0));
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(HoldingTransport {
+            opened: opened.clone(),
+            peers: Mutex::new(Vec::new()),
+        }),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    let probe = pen.probe_unlinked_host_status(A, "device-a");
+    tokio::pin!(probe);
+    assert!(futures_util::poll!(&mut probe).is_pending());
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+    pen.set_machine_enabled("device-a", false).unwrap();
+    assert!(
+        futures_util::poll!(&mut probe).is_ready(),
+        "probe must cancel promptly"
+    );
+    assert!(!pen.members.lock().unwrap().get(A).unwrap().host_unreachable);
+    pen.stop();
+}
