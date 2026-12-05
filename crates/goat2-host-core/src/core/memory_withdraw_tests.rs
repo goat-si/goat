@@ -290,6 +290,21 @@ async fn a_failed_withdrawal_counts_as_failed_and_stops_the_session() {
         }
     );
     assert_eq!(withdrawals_of(&fake, &thread).len(), 1);
+    // The host.diagnostics snapshot (MCP host.diagnostics, the WS diagnostics read) carries it.
+    let snapshot = WsHost::diagnostics_snapshot(&host, Default::default())
+        .await
+        .expect("diagnostics");
+    assert_eq!(
+        snapshot.memory_withdrawals,
+        Some(MemoryWithdrawalCounts {
+            pending: 0,
+            failed: 1
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(&snapshot).unwrap()["memoryWithdrawals"],
+        serde_json::json!({ "pending": 0, "failed": 1 })
+    );
     host.shutdown().await;
 }
 
