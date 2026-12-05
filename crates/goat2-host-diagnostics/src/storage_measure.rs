@@ -290,26 +290,25 @@ mod unix {
             report.status = ScanStatus::Partial;
             return report;
         }
-        walk(
-            dir,
-            0,
-            None,
-            None,
-            s.st_dev,
+        let boundary = Boundary {
+            device: s.st_dev,
             #[cfg(target_os = "macos")]
-            &mount,
-            &limits,
-            &mut report,
-        );
+            mount,
+        };
+        walk(dir, 0, None, None, &boundary, &limits, &mut report);
         report
+    }
+    struct Boundary {
+        device: libc::dev_t,
+        #[cfg(target_os = "macos")]
+        mount: MountIdentity,
     }
     fn walk(
         dir: OwnedFd,
         depth: usize,
         category_in: Option<Category>,
         thread: Option<OsString>,
-        device: libc::dev_t,
-        #[cfg(target_os = "macos")] mount: &MountIdentity,
+        boundary: &Boundary,
         limits: &ScanLimits,
         out: &mut Measurement,
     ) {
@@ -396,7 +395,7 @@ mod unix {
             if s.st_mode & libc::S_IFMT == libc::S_IFLNK {
                 continue;
             }
-            if s.st_dev != device {
+            if s.st_dev != boundary.device {
                 out.status = ScanStatus::Partial;
                 continue;
             }
@@ -444,31 +443,32 @@ mod unix {
                     match open_confined(fd, name, libc::O_RDONLY | libc::O_DIRECTORY) {
                         Ok(child) => match stat(child.as_raw_fd()) {
                             Ok(opened)
-                                if opened.st_dev == device && opened.st_ino == s.st_ino && {
-                                    #[cfg(target_os = "macos")]
-                                    {
-                                        mount_identity(child.as_raw_fd()).ok().as_ref()
-                                            == Some(mount)
-                                    }
-                                    #[cfg(target_os = "linux")]
-                                    {
-                                        true
-                                    }
-                                } =>
+                                if opened.st_dev == boundary.device
+                                    && opened.st_ino == s.st_ino
+                                    && {
+                                        #[cfg(target_os = "macos")]
+                                        {
+                                            mount_identity(child.as_raw_fd()).ok().as_ref()
+                                                == Some(&boundary.mount)
+                                        }
+                                        #[cfg(target_os = "linux")]
+                                        {
+                                            true
+                                        }
+                                    } =>
                             {
-                                if depth == 1 && cat == Category::Threads {
-                                    if let Some(id) = &child_thread {
-                                        out.threads.entry(id.clone()).or_default();
-                                    }
+                                if depth == 1
+                                    && cat == Category::Threads
+                                    && let Some(id) = &child_thread
+                                {
+                                    out.threads.entry(id.clone()).or_default();
                                 }
                                 walk(
                                     child,
                                     depth + 1,
                                     Some(cat),
                                     child_thread,
-                                    device,
-                                    #[cfg(target_os = "macos")]
-                                    mount,
+                                    boundary,
                                     limits,
                                     out,
                                 )
