@@ -12,7 +12,9 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use goat2_contracts::{Epoch, ThreadCard, ThreadId};
+use goat2_contracts::{
+    Epoch, MachineLinkPhase, MachineLinkReason, MachineLinkStatus, ThreadCard, ThreadId,
+};
 use rand::Rng as _;
 
 use crate::cards::{CardChange, MachineCards};
@@ -66,11 +68,39 @@ pub enum LinkError {
 /// The machine's card stream, opened by the host (WebSocket to the remote goat2-host, over Pen or a test URL).
 pub trait CardSource: Send + 'static {
     type Conn: CardConn;
+    fn link_status_changed(&self, _status: MachineLinkStatus) {}
     /// Connect and subscribe from `after` (the remote's own cursor; none: from the start).
     fn open(
         &mut self,
         after: Option<(Epoch, u64)>,
     ) -> impl Future<Output = Result<Self::Conn, LinkError>> + Send;
+}
+
+/// Wakes only an active retry wait; requests outside a wait are discarded.
+#[derive(Clone, Default)]
+pub struct RetryWake(Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>);
+
+impl RetryWake {
+    pub fn request(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+            .is_some_and(|tx| tx.send(()).is_ok())
+    }
+
+    fn register(&self) -> (RetryWait, tokio::sync::oneshot::Receiver<()>) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(tx);
+        (RetryWait(self.clone()), rx)
+    }
+}
+
+struct RetryWait(RetryWake);
+impl Drop for RetryWait {
+    fn drop(&mut self) {
+        self.0.0.lock().unwrap_or_else(|p| p.into_inner()).take();
+    }
 }
 
 pub trait CardConn: Send {
@@ -173,12 +203,25 @@ pub async fn run_link<S: CardSource>(
 /// As [run_link], plus a wakeup handle that interrupts retry backoff to dial immediately (used by
 /// `open_machine` / elevated interest without tearing down the feed or losing its card cursor).
 pub async fn run_link_with_wake<S: CardSource>(
+    feed: Feed,
+    source: S,
+    gate: DialGate,
+    rank: DialRank,
+    stats: Arc<Mutex<LinkStats>>,
+    wake: Arc<tokio::sync::Notify>,
+) {
+    run_link_with_retry(feed, source, gate, rank, stats, wake, RetryWake::default()).await
+}
+
+/// As [run_link_with_wake], with a per-run explicit retry handle.
+pub async fn run_link_with_retry<S: CardSource>(
     mut feed: Feed,
     mut source: S,
     gate: DialGate,
     rank: DialRank,
     stats: Arc<Mutex<LinkStats>>,
     wake: Arc<tokio::sync::Notify>,
+    retry: RetryWake,
 ) {
     // An aborted link (the machine left) settles its last dial and its connected flag (review of de97d66fbab, P2 2).
     let _settle = Settle(stats.clone());
@@ -186,6 +229,12 @@ pub async fn run_link_with_wake<S: CardSource>(
     let mut established = false;
     let mut first = true;
     let mut immediate = false;
+    let mut reason = None;
+    source.link_status_changed(MachineLinkStatus {
+        phase: MachineLinkPhase::Connecting,
+        retry_at: None,
+        reason: None,
+    });
     loop {
         let wait = if first {
             FIRST_DIAL_JITTER.mul_f64(rand::rng().random::<f64>())
@@ -199,12 +248,29 @@ pub async fn run_link_with_wake<S: CardSource>(
                 false,
             )
         };
+        let initial = first;
         first = false;
         if !immediate {
+            let (_registration, requested) = retry.register();
+            if !initial {
+                source.link_status_changed(MachineLinkStatus {
+                    phase: MachineLinkPhase::Reconnecting,
+                    retry_at: Some(now_ms().saturating_add(wait.as_millis() as u64)),
+                    reason: reason.clone(),
+                });
+            }
             tokio::select! {
                 _ = tokio::time::sleep(wait) => {}
                 _ = wake.notified() => { failures = 0; }
+                _ = requested => { failures = 0; }
             }
+        }
+        if !initial {
+            source.link_status_changed(MachineLinkStatus {
+                phase: MachineLinkPhase::Reconnecting,
+                retry_at: None,
+                reason: reason.clone(),
+            });
         }
         // Only the first reconnect after a requested replay skips backoff. If that dial fails,
         // the normal retry delay applies rather than spinning on an unavailable peer.
@@ -247,7 +313,12 @@ pub async fn run_link_with_wake<S: CardSource>(
         }
         let mut conn = match opened {
             Ok(conn) => conn,
-            Err(_) => {
+            Err(error) => {
+                reason = Some(match error {
+                    LinkError::Unreachable => MachineLinkReason::Unreachable,
+                    LinkError::Refused => MachineLinkReason::Refused,
+                    LinkError::Timeout => MachineLinkReason::Timeout,
+                });
                 // a replay staged for this attempt is dropped now (review of de97d66fbab, P3 4)
                 feed.apply(|p| {
                     p.disconnected();
@@ -270,9 +341,15 @@ pub async fn run_link_with_wake<S: CardSource>(
             s.connected = true;
         }
         feed.set_reachable(true);
+        source.link_status_changed(MachineLinkStatus {
+            phase: MachineLinkPhase::Connected,
+            retry_at: None,
+            reason: None,
+        });
         failures = 0;
         established = true;
         immediate = pump(&mut feed, &mut conn).await;
+        reason = Some(MachineLinkReason::Disconnected);
         feed.apply(|p| {
             p.disconnected();
             (Vec::new(), ())

@@ -4227,6 +4227,36 @@
     },
     {
       "additionalProperties": false,
+      "description": "Retry a supported bound remote machine immediately; advertised by its link status.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "retry_machine",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "machine"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Subscribe to the entire live fleet snapshot, on subscribe and on change.",
       "properties": {
         "subId": {

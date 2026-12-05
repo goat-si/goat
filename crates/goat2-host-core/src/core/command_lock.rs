@@ -59,6 +59,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
     match frame {
         crate::api::Command::GetMachineNewThreadOptions { .. } => "GetMachineNewThreadOptions",
         crate::api::Command::OpenMachine { .. } => "OpenMachine",
+        crate::api::Command::RetryMachine { .. } => "RetryMachine",
         crate::api::Command::LocateThread { .. } => "LocateThread",
         crate::api::Command::SetMachineInterest { .. } => "SetMachineInterest",
         crate::api::Command::SetMachineEnabled { .. } => "SetMachineEnabled",

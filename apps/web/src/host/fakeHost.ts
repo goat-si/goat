@@ -2130,6 +2130,7 @@ export class FakeHost implements Transport {
           ? this.ok()
           : this.fail("not_available", "This machine is not available in the demo.");
       case "set_machine_enabled":
+      case "retry_machine":
         return this.fail("not_available", "This machine setting is not available in the demo.");
       case "terminal_open_tui":
         return this.openTui(frame);

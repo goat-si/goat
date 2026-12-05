@@ -2247,6 +2247,16 @@ export const client_frame__resync_item = {
   "type": "resync_item"
 } satisfies ClientFrame;
 
+export const client_frame__retry_machine = {
+  "clientRequestId": "retry-1",
+  "machine": {
+    "name": "Mac",
+    "nodeId": "remote"
+  },
+  "reqId": "r",
+  "type": "retry_machine"
+} satisfies ClientFrame;
+
 export const client_frame__retry_thread = {
   "clientRequestId": "c",
   "reqId": "r",
@@ -11153,6 +11163,19 @@ export const machine_status__example = {
     "nodeId": "node-1"
   },
   "state": "online"
+} satisfies MachineStatus;
+
+export const machine_status__link = {
+  "link": {
+    "phase": "reconnecting",
+    "reason": "timeout",
+    "retryAt": 1700000000000
+  },
+  "machine": {
+    "name": "Mac",
+    "nodeId": "remote"
+  },
+  "state": "offline"
 } satisfies MachineStatus;
 
 export const mcp_app_request_error_reason__session_stopped = "session-stopped" satisfies McpAppRequestErrorReason;

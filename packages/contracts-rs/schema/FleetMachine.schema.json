@@ -359,6 +359,60 @@
       ],
       "type": "object"
     },
+    "MachineLinkPhase": {
+      "anyOf": [
+        {
+          "enum": [
+            "idle",
+            "connecting",
+            "connected",
+            "reconnecting"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MachineLinkReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "unreachable",
+            "timeout",
+            "refused",
+            "disconnected"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MachineLinkStatus": {
+      "description": "Link state is present when retry is supported for this bound remote machine.",
+      "properties": {
+        "phase": {
+          "$ref": "#/$defs/MachineLinkPhase"
+        },
+        "reason": {
+          "$ref": "#/$defs/MachineLinkReason"
+        },
+        "retryAt": {
+          "description": "Next retry as a JSON-safe UNIX timestamp in milliseconds.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "phase"
+      ],
+      "type": "object"
+    },
     "MachinePath": {
       "anyOf": [
         {
@@ -433,6 +487,10 @@
             "string",
             "null"
           ]
+        },
+        "link": {
+          "$ref": "#/$defs/MachineLinkStatus",
+          "description": "Presence advertises retry support for this bound remote; omitted for local and older hosts."
         },
         "machine": {
           "$ref": "#/$defs/MachineRef"

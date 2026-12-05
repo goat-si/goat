@@ -591,6 +591,19 @@ pub enum ClientFrame {
         machine: crate::MachineRef,
         enabled: bool,
     },
+    /// Retry a supported bound remote machine immediately; advertised by its link status.
+    #[serde(deserialize_with = "closed_retry_machine")]
+    #[schemars(extend("additionalProperties" = false))]
+    RetryMachine {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(with = "ClosedMachineRef")]
+        machine: crate::MachineRef,
+    },
     /// Subscribe to the entire live fleet snapshot, on subscribe and on change.
     #[serde(deserialize_with = "closed_subscribe_fleet")]
     #[schemars(extend("additionalProperties" = false))]
@@ -6622,6 +6635,9 @@ impl ClientFrame {
             | Self::SetMachineInterest {
                 client_request_id, ..
             }
+            | Self::RetryMachine {
+                client_request_id, ..
+            }
             | Self::SetMachineEnabled {
                 client_request_id, ..
             }
@@ -9798,6 +9814,9 @@ closed_frame!(closed_refresh_providers, (String, String, Option<ProviderInstance
 closed_frame!(closed_set_machine_interest, (String, String, crate::MachineRef, MachineInterest), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef, level: MachineInterest
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine, r.level));
+closed_frame!(closed_retry_machine, (String, String, crate::MachineRef), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef
+}, |r: Raw| (r.req_id, r.client_request_id, r.machine));
 closed_frame!(closed_set_machine_enabled, (String, String, crate::MachineRef, bool), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef, enabled: bool
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine, r.enabled));

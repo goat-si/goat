@@ -14368,6 +14368,7 @@ mod tests {
                 enabled: None,
                 path: Some(goat2_contracts::MachinePath::Direct),
                 direct_route: None,
+                link: None,
                 last_seen_at: Some("2026-12-01T12:00:00Z".into()),
                 version: Some("0.9.0".into()),
             },

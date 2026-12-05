@@ -2875,6 +2875,7 @@ async fn handle_merge_back_inner(
             | Command::RespondWorktreeCleanupPreview { .. }
             // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
             | Command::OpenMachine { .. }
+            | Command::RetryMachine { .. }
             | Command::SetMachineInterest { .. }
             | Command::SetMachineEnabled { .. }
             | Command::StartThread { machine: Some(_), .. }
@@ -4299,6 +4300,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::TrustMachine { .. }
         | Command::WorkspaceWriteFile { .. } => 0,
         Command::OpenMachine { .. }
+        | Command::RetryMachine { .. }
         | Command::LocateThread { .. }
         | Command::GetMachineNewThreadOptions { .. }
         | Command::SetMachineInterest { .. }
@@ -5460,6 +5462,48 @@ async fn execute_1(
 ) -> Executed {
     let store = host.inner.store.clone();
     match frame {
+        Command::RetryMachine { machine, .. } => {
+            if crate::api::WsHost::this_machine(host)
+                .is_some_and(|local| local.node_id == machine.node_id)
+            {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "the local machine cannot be retried",
+                )
+                .into());
+            }
+            let links = host.inner.pen_links.lock().expect("pen links").clone();
+            let Some(links) = links else {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "remote machines are not available on this host now",
+                ));
+            };
+            match links.retry_machine(&machine.node_id) {
+                Ok(()) => Ok(CommandValue::default()),
+                Err(crate::pen_links::MachineOpError::NotFound) => Err(command_error(
+                    Reason::MachineNotFound,
+                    "no authorized remote machine matches that device id",
+                )
+                .into()),
+                Err(crate::pen_links::MachineOpError::IdentityMismatch) => Err(command_error(
+                    Reason::IdentityChanged,
+                    "the remote machine failed Pen 2 identity verification",
+                )
+                .into()),
+                Err(crate::pen_links::MachineOpError::VersionMismatch) => Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "the remote machine runs an incompatible mesh protocol version",
+                )),
+                Err(
+                    crate::pen_links::MachineOpError::Unreachable
+                    | crate::pen_links::MachineOpError::InvalidInterest,
+                ) => Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "the remote machine cannot be retried",
+                )),
+            }
+        }
         Command::SetMachineEnabled {
             machine, enabled, ..
         } => {

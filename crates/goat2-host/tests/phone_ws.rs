@@ -840,6 +840,23 @@ async fn paired_phone_succeeds_on_machine_memory_usage_and_compact_fleet_summary
     assert_eq!(denied["error"]["code"], "permission_denied", "{denied}");
     assert_eq!(denied["error"]["reason"], "not_authorized", "{denied}");
 
+    ws.send(Message::text(
+        json!({
+            "type": "retry_machine", "reqId": "req-retry-denied",
+            "clientRequestId": "cid-retry-denied",
+            "machine": { "nodeId": ENV_ID, "name": ENV_LABEL }
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (denied, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-retry-denied"
+    })
+    .await;
+    assert_eq!(denied["ok"], false, "{denied}");
+    assert_eq!(denied["error"]["reason"], "not_authorized", "{denied}");
+
     // 2. SetMachineInterest (local machine ref) -> ok: true.
     ws.send(Message::text(
         json!({

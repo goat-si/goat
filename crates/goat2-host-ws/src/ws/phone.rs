@@ -1050,6 +1050,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // - Desktop screen relay
         ClientFrame::DesktopScreenAttach { .. }
         | ClientFrame::SetMachineEnabled { .. }
+        | ClientFrame::RetryMachine { .. }
         | ClientFrame::ScreenTabReply { .. }
         | ClientFrame::PermissionGuideReply { .. }
         | ClientFrame::ScreenTabEvent { .. }

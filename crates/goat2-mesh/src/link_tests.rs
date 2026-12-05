@@ -89,6 +89,199 @@ fn start(
 
 const T: &str = "2026-11-30T00:00:00Z";
 
+struct ObservedSource {
+    inner: Fake,
+    statuses: mpsc::UnboundedSender<MachineLinkStatus>,
+}
+
+impl CardSource for ObservedSource {
+    type Conn = FakeConn;
+    fn link_status_changed(&self, status: MachineLinkStatus) {
+        self.statuses.send(status).unwrap();
+    }
+    async fn open(&mut self, after: Option<(Epoch, u64)>) -> Result<FakeConn, LinkError> {
+        self.inner.open(after).await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_wakes_only_the_current_backoff_and_reports_its_deadline() {
+    let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
+    let (inner, _opened) = fake(true, Duration::ZERO);
+    let (tx, mut statuses) = mpsc::unbounded_channel();
+    let retry = RetryWake::default();
+    let stats = Arc::new(Mutex::new(LinkStats::default()));
+    let task = tokio::spawn(run_link_with_retry(
+        hub.attach(machine("m")).unwrap(),
+        ObservedSource {
+            inner,
+            statuses: tx,
+        },
+        DialGate::default(),
+        DialRank::Direct,
+        stats.clone(),
+        Arc::new(tokio::sync::Notify::new()),
+        retry.clone(),
+    ));
+    assert_eq!(
+        statuses.recv().await.unwrap().phase,
+        MachineLinkPhase::Connecting
+    );
+    let backoff = statuses.recv().await.unwrap();
+    assert_eq!(backoff.phase, MachineLinkPhase::Reconnecting);
+    assert_eq!(backoff.reason, Some(MachineLinkReason::Unreachable));
+    let delta = backoff.retry_at.unwrap().saturating_sub(now_ms());
+    assert!((999..=2000).contains(&delta), "{delta}");
+    assert!(retry.request());
+    assert!(!retry.request());
+    let dialing = statuses.recv().await.unwrap();
+    assert_eq!(dialing.phase, MachineLinkPhase::Reconnecting);
+    assert_eq!(dialing.retry_at, None);
+    let next = statuses.recv().await.unwrap();
+    assert!(next.retry_at.is_some());
+    assert_eq!(stats.lock().unwrap().dials, 2);
+    tokio::time::advance(Duration::from_millis(500)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(stats.lock().unwrap().dials, 2, "no stale permit");
+    task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn explicit_retry_resets_escalated_backoff() {
+    let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
+    let (inner, _) = fake(true, Duration::ZERO);
+    let (tx, mut statuses) = mpsc::unbounded_channel();
+    let retry = RetryWake::default();
+    let task = tokio::spawn(run_link_with_retry(
+        hub.attach(machine("m")).unwrap(),
+        ObservedSource {
+            inner,
+            statuses: tx,
+        },
+        DialGate::default(),
+        DialRank::Direct,
+        Arc::new(Mutex::new(LinkStats::default())),
+        Arc::new(tokio::sync::Notify::new()),
+        retry.clone(),
+    ));
+    statuses.recv().await.unwrap();
+    for _ in 0..3 {
+        assert!(statuses.recv().await.unwrap().retry_at.is_some());
+        assert!(statuses.recv().await.unwrap().retry_at.is_none());
+    }
+    let escalated = statuses
+        .recv()
+        .await
+        .unwrap()
+        .retry_at
+        .unwrap()
+        .saturating_sub(now_ms());
+    assert!(escalated >= 8000, "{escalated}");
+    let before = tokio::time::Instant::now();
+    assert!(retry.request());
+    assert!(statuses.recv().await.unwrap().retry_at.is_none());
+    assert_eq!(before.elapsed(), Duration::ZERO);
+    let next = statuses
+        .recv()
+        .await
+        .unwrap()
+        .retry_at
+        .unwrap()
+        .saturating_sub(now_ms());
+    assert!((999..=2000).contains(&next), "{next}");
+    task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn reported_deadline_tracks_the_timer_that_actually_fires() {
+    let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
+    let (inner, _) = fake(true, Duration::ZERO);
+    let (tx, mut statuses) = mpsc::unbounded_channel();
+    let task = tokio::spawn(run_link_with_retry(
+        hub.attach(machine("m")).unwrap(),
+        ObservedSource {
+            inner,
+            statuses: tx,
+        },
+        DialGate::default(),
+        DialRank::Direct,
+        Arc::new(Mutex::new(LinkStats::default())),
+        Arc::new(tokio::sync::Notify::new()),
+        RetryWake::default(),
+    ));
+    statuses.recv().await.unwrap();
+    let backoff = statuses.recv().await.unwrap();
+    let remaining = backoff.retry_at.unwrap().saturating_sub(now_ms());
+    let start = tokio::time::Instant::now();
+    let dialing = statuses.recv().await.unwrap();
+    let elapsed = start.elapsed().as_millis() as u64;
+    assert_eq!(dialing.retry_at, None);
+    assert!(
+        elapsed.abs_diff(remaining) <= 10,
+        "elapsed={elapsed} reported={remaining}"
+    );
+    task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn connected_and_resumed_link_reports_clean_state_and_no_stale_retry() {
+    let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
+    let (inner, mut opened) = fake(false, Duration::ZERO);
+    let (tx, mut statuses) = mpsc::unbounded_channel();
+    let retry = RetryWake::default();
+    let task = tokio::spawn(run_link_with_retry(
+        hub.attach(machine("m")).unwrap(),
+        ObservedSource {
+            inner,
+            statuses: tx,
+        },
+        DialGate::default(),
+        DialRank::Direct,
+        Arc::new(Mutex::new(LinkStats::default())),
+        Arc::new(tokio::sync::Notify::new()),
+        retry.clone(),
+    ));
+    assert_eq!(
+        statuses.recv().await.unwrap().phase,
+        MachineLinkPhase::Connecting
+    );
+    let (_, frames) = opened.recv().await.unwrap();
+    let connected = statuses.recv().await.unwrap();
+    assert_eq!(
+        connected,
+        MachineLinkStatus {
+            phase: MachineLinkPhase::Connected,
+            retry_at: None,
+            reason: None
+        }
+    );
+    assert!(!retry.request());
+    frames
+        .send(SourceFrame::CaughtUp {
+            epoch: Epoch::new("e"),
+            card_seq: 7,
+        })
+        .unwrap();
+    let mut events = hub.subscribe();
+    while !matches!(
+        events.recv().await.unwrap(),
+        RemoteEvent::Changes { synced: true, .. }
+    ) {}
+    drop(frames);
+    let backoff = statuses.recv().await.unwrap();
+    assert_eq!(backoff.reason, Some(MachineLinkReason::Disconnected));
+    let delta = backoff.retry_at.unwrap().saturating_sub(now_ms());
+    assert!((124..=250).contains(&delta), "{delta}");
+    assert!(retry.request());
+    let dialing = statuses.recv().await.unwrap();
+    assert_eq!(dialing.retry_at, None);
+    let (cursor, _frames) = opened.recv().await.unwrap();
+    assert_eq!(cursor, Some((Epoch::new("e"), 7)));
+    assert_eq!(statuses.recv().await.unwrap(), connected);
+    assert!(!retry.request());
+    task.abort();
+}
+
 /// The first dial replays (no cursor); after the link drops, the next dial resumes from the remote's last
 /// caught_up cursor, never re-snapshotting the machine (lane E's S9 condition).
 #[tokio::test(start_paused = true)]

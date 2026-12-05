@@ -15,7 +15,7 @@ use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{CardCursor, ClientFrame, Epoch, HostFrame, MachineRef};
 use goat2_mesh::connect::{DialGate, DialRank};
 use goat2_mesh::link::{
-    CardConn, CardSource, LinkError, LinkStats, SourceFrame, run_link_with_wake,
+    CardConn, CardSource, LinkError, LinkStats, RetryWake, SourceFrame, run_link_with_retry,
 };
 use goat2_mesh::remote::{AttachError, RemoteCards};
 use tokio::sync::mpsc;
@@ -47,6 +47,7 @@ struct Link {
     task: JoinHandle<()>,
     stats: Arc<Mutex<LinkStats>>,
     wake: Arc<tokio::sync::Notify>,
+    retry: RetryWake,
 }
 
 impl RemoteLinks {
@@ -82,13 +83,15 @@ impl RemoteLinks {
         let feed = self.hub.attach(machine.clone())?;
         let stats = Arc::new(Mutex::new(LinkStats::default()));
         let wake = Arc::new(tokio::sync::Notify::new());
-        let task = tokio::spawn(run_link_with_wake(
+        let retry = RetryWake::default();
+        let task = tokio::spawn(run_link_with_retry(
             feed,
             source,
             self.gate.clone(),
             rank,
             stats.clone(),
             wake.clone(),
+            retry.clone(),
         ));
         links.insert(
             machine.node_id.clone(),
@@ -97,6 +100,7 @@ impl RemoteLinks {
                 task,
                 stats,
                 wake,
+                retry,
             },
         );
         Ok(())
@@ -124,6 +128,13 @@ impl RemoteLinks {
         } else {
             false
         }
+    }
+
+    /// Wake only an active retry wait; never retain a wake for a future wait.
+    pub fn request_retry(&self, node_id: &str) -> bool {
+        self.lock()
+            .get(node_id)
+            .is_some_and(|link| link.retry.request())
     }
 
     /// Whether a link task is currently registered for this remote machine device id.
