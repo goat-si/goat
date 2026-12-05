@@ -4464,3 +4464,9 @@ GOAT 1 `apps/server/src/mcp/WorktreeInventoryService.ts:412-440` scans registere
 
 GOAT 1 had no equivalent: thread launch required a project (`apps/server/src/mcp/ThreadLaunchMcpService.ts:377-389`) and inventory scanned registered projects (`apps/server/src/mcp/WorktreeInventoryService.ts:412-440`) at `916b5ccc1b2`. GOAT 2's one-time adoption follows the owner decision of 2026-12-05.
 | `apps/web/src/ui-state/v1ShortcutsDispatch.ts` (inbox and needs-answer shortcuts) | `apps/web/src/components/sidebar/DestinationRail.tsx:359-375`, `packages/shared/src/keybindings.ts:259` @ 916b5ccc1b2 | New GOAT 2 shortcuts: v1 opens the decisions inbox from its rail, and its Goat Bot next ask is a different command. GOAT 2 cycles mounted request panes per Part 6. |
+
+## Sidebar row tooltip deferral (goat2_ts_web_perf_2 Q21)
+
+| GOAT 2 | GOAT 1 | Adaptation |
+|---|---|---|
+| `apps/web/src/v1/components/sidebar/SidebarThreadRow.tsx` tooltip roots | `apps/web/src/components/sidebar/SidebarThreadRow.tsx:1023,1193` @ 916b5ccc1b2 | Adapted: preserve each v1 tooltip root and trigger while mounting its popup only after first open, retaining it for exit transitions and reopening. |
