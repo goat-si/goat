@@ -173,7 +173,7 @@ pub fn adopt_once(data: &Path, cards: Vec<goat2_contracts::ThreadCard>) -> io::R
                 }
                 Some(out.stdout.trim().to_owned())
             };
-            if query(&path, &["symbolic-ref", "--short", "HEAD"])? != branch {
+            if query(&path, &["symbolic-ref", "HEAD"])? != format!("refs/heads/{branch}") {
                 return None;
             }
             let common = query(&source, &["rev-parse", "--git-common-dir"])?;
