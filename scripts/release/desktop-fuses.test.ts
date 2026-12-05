@@ -16,7 +16,7 @@ import {
   verifyDesktopFuses,
   withElectronFuseWire,
 } from "./desktop-fuses.ts";
-import { cliArchiveFileName, desktopPackageFileName, shortShaOf, type CommandRunner, type CrossPlatform, type PlatformVerifyReport } from "./release-types.ts";
+import { cliArchiveFileName, desktopPackageFileName, linuxDebFileName, shortShaOf, type CommandRunner, type CrossPlatform, type PlatformVerifyReport } from "./release-types.ts";
 import { buildMinimalElfBuffer, buildMinimalNsisPeBuffer, buildMinimalPeBuffer } from "./verify-binary-format.ts";
 import { verifyPlatformArtifacts } from "./verify-release-artifacts.ts";
 
@@ -169,9 +169,14 @@ describe("verify-release-artifacts platform: Electron fuses of the shipped deskt
       const stem = desktopName.replace(/\.tar\.gz$/u, "");
       await writeFile(join(dir, desktopName), platform === "windows" ? buildMinimalNsisPeBuffer("x86") : Buffer.from("tar"));
       await writeFile(join(dir, cliArchiveFileName(platform, "x64")), Buffer.from("cli"));
+      if (platform === "linux") await writeFile(join(dir, linuxDebFileName("stable", VERSION, shortShaOf(SHA), "x64")), "deb");
       const stagedAppDir = join(work, "installed");
       if (platform === "windows") await stageDesktopAppFixture(stagedAppDir, "windows", "GOAT 2.exe", buildMinimalPeBuffer("x64"), fused);
       const runner: CommandRunner = async (program, args) => {
+        if (program === "python3") return { exitCode: 0, stdout: "", stderr: "" };
+        if (program === "dpkg-deb" && args[0] === "--extract") {
+          await stageDesktopAppFixture(join(args[2] ?? "", "opt", "goat2-desktop"), "linux", "goat2-desktop", buildMinimalElfBuffer("x64"), fused);
+        }
         if (program === "tar" && args[0] === "-tzf" && args[1]?.endsWith(desktopName)) return { exitCode: 0, stdout: `${stem}/\n${stem}/goat2-desktop\n`, stderr: "" };
         if (program === "tar" && args[0] === "-xzf" && args[1]?.endsWith(desktopName)) {
           await stageDesktopAppFixture(join(args[3] ?? "", stem), "linux", "goat2-desktop", buildMinimalElfBuffer("x64"), fused);
@@ -193,8 +198,10 @@ describe("verify-release-artifacts platform: Electron fuses of the shipped deskt
     const ok = await report("linux", true);
     assert.deepEqual(ok.problems.filter((p) => /Electron fuse|app\.asar/u.test(p)), []);
     assert.ok(ok.checks.some((c) => /linux-x64\.tar\.gz: Electron fuses: RunAsNode=ENABLE, EnableCookieEncryption=ENABLE/u.test(c)), ok.checks.join("\n"));
+    assert.ok(ok.checks.some((c) => /linux-x64\.deb: Electron fuses: RunAsNode=ENABLE, EnableCookieEncryption=ENABLE/u.test(c)), ok.checks.join("\n"));
     const bad = await report("linux", false);
     assert.match(bad.problems.join("\n"), /linux-x64\.tar\.gz: Electron fuse OnlyLoadAppFromAsar: actual DISABLE, expected ENABLE/u);
+    assert.match(bad.problems.join("\n"), /linux-x64\.deb: Electron fuse OnlyLoadAppFromAsar: actual DISABLE, expected ENABLE/u);
   });
 
   it("windows: the installed exe is checked for fuses and the integrity resource; an unfused one is refused", async () => {

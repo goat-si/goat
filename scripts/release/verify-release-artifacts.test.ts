@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   DEFAULT_ED25519_SIGNING_KEY_ENV, GOAT2_APPLE_TEAM_ID, GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, GOAT2_RELEASES_REPO, GOAT2_SERVER_HELPERS,
   cliArchiveFileName, cliArchiveStem, desktopPackageFileName, expectedCuHelperBundleId, expectedDesktopBundleId,
-  macDmgFileName, macZipFileName, parseSha256Sums, releaseManifestFileName, requiredServerArchiveEntries,
+  linuxDebFileName, macDmgFileName, macZipFileName, parseSha256Sums, releaseManifestFileName, requiredServerArchiveEntries,
   verifyEd25519Base64, verifyReportFileName,
   type CommandResult, type CommandRunner, type CrossArch, type CrossPlatform, type MacVerifyReport, type PlatformVerifyReport, type ReleasePlatform,
 } from "./release-types.ts";
@@ -304,6 +304,7 @@ function createMockPlatformRunner(params: {
   readonly badDesktopEntries?: readonly string[];
   readonly desktopExecLine?: string;
   readonly pubKeyPem?: string;
+  readonly debKeyPem?: string;
   readonly winZipLines?: readonly string[];
   readonly omitServerPieces?: readonly string[];
   readonly serverKeyPem?: string;
@@ -317,7 +318,16 @@ function createMockPlatformRunner(params: {
   const expectedBins = params.platform === "windows" ? GOAT2_CLI_BINARIES.map((b) => `${b}.exe`) : [...GOAT2_CLI_BINARIES];
   const manifestBins = [...expectedBins, params.platform === "windows" ? "goat2-pen.exe" : "goat2-pen"];
 
-  return async (program, args, options): Promise<CommandResult> => {
+  const runner: CommandRunner = async (program, args, options): Promise<CommandResult> => {
+    if (program === "python3") return { exitCode: 0, stdout: "", stderr: "" };
+    if (program === "dpkg-deb" && args[0] === "--extract") {
+      const dest = args[2] ?? "";
+      await runner("tar", ["-xzf", desktopPackageFileName(params.channel, params.version, params.shortSha, "linux", params.arch), "-C", dest]);
+      await mkdir(join(dest, "opt"), { recursive: true });
+      await rename(join(dest, desktopStem), join(dest, "opt", linuxExe));
+      if (params.debKeyPem !== undefined) await writeFile(join(dest, "opt", linuxExe, "resources", "release-public-key.pem"), params.debKeyPem);
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
     if ((program.endsWith("/node/bin/node") || program.endsWith("node.exe")) && args[0] === "--version") {
       return { exitCode: 0, stdout: params.nodeVersionStdout ?? "v26.12.1\n", stderr: "" };
     }
@@ -414,6 +424,7 @@ function createMockPlatformRunner(params: {
     }
     return { exitCode: 0, stdout: "ok", stderr: "" };
   };
+  return runner;
 }
 
 async function seedWindowsStagedApp(
@@ -479,6 +490,7 @@ async function seedAllFiveTargets(
       t.platform === "windows" ? buildMinimalNsisPeBuffer("x86") : Buffer.from(`linux-desktop-${t.arch}`),
     );
     await writeFile(join(dir, cliName), Buffer.from(`host-${t.platform}-${t.arch}`));
+    if (t.platform === "linux") await writeFile(join(dir, linuxDebFileName(channel, version, shortSha, t.arch)), "deb");
     let stagedAppDir: string | undefined;
     if (t.platform === "windows") {
       stagedAppDir = join(workDir, `staged-${t.key}`);
@@ -710,6 +722,7 @@ describe("verifyPlatformArtifacts (Linux & Windows, R2 binary/NSIS/desktop/key c
       const linuxDesktop = desktopPackageFileName("stable", STABLE_VERSION, TEST_SHORT_SHA, "linux", "x64");
       const linuxCli = cliArchiveFileName("linux", "x64");
       await writeFile(join(dir, linuxDesktop), Buffer.from("tar-desktop"));
+      await writeFile(join(dir, linuxDebFileName("stable", STABLE_VERSION, TEST_SHORT_SHA, "x64")), "deb");
       await writeFile(join(dir, linuxCli), Buffer.from("tar-cli"));
 
       const okReport = await verifyPlatformArtifacts(
@@ -719,6 +732,10 @@ describe("verifyPlatformArtifacts (Linux & Windows, R2 binary/NSIS/desktop/key c
       assert.equal(okReport.ok, true);
       assert.equal(okReport.bundledPublicKeySha256, publicKeyPemSha256(pubPem));
       assert.ok(okReport.checks.some((c) => c.endsWith(`resources/bin/goat2-pen version (pen ${STABLE_VERSION})`)), okReport.checks.join("\n"));
+      await assert.rejects(() => verifyPlatformArtifacts(
+        { platform: "linux", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath: join(work, "deb-key.json") },
+        createMockPlatformRunner({ platform: "linux", arch: "x64", version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, shortSha: TEST_SHORT_SHA, pubKeyPem: pubPem, debKeyPem: otherPem }),
+      ), /bundled public key differs from portable tar/u);
 
       // Reject bare Exec=goat2 %U, wrong ELF arch (arm64 in x64 package), and mismatched bundled public key.
       await assert.rejects(() =>
@@ -748,6 +765,7 @@ describe("verifyPlatformArtifacts server archive pieces", () => {
       const dir = join(work, "artifacts");
       await mkdir(dir, { recursive: true });
       await writeFile(join(dir, desktopPackageFileName("stable", STABLE_VERSION, TEST_SHORT_SHA, "linux", "x64")), Buffer.from("tar-desktop"));
+      await writeFile(join(dir, linuxDebFileName("stable", STABLE_VERSION, TEST_SHORT_SHA, "x64")), "deb");
       await writeFile(join(dir, cliArchiveFileName("linux", "x64")), Buffer.from("tar-cli"));
       const base = { platform: "linux", arch: "x64", version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, shortSha: TEST_SHORT_SHA } as const;
 
@@ -859,11 +877,14 @@ describe("assembleReleaseArtifacts (P1-2, R2-P1-2, R2-P1-4, P2-2, 5 targets)", (
       assert.equal(assembled.signedFeed, true);
       assert.equal(assembled.manifest.promotedFromTag, `goat2-v${NIGHTLY_VERSION}`);
       assert.equal(assembled.manifest.promotedFromVersion, NIGHTLY_VERSION);
-      assert.equal(assembled.manifest.assets.length, 11);
+      assert.equal(assembled.manifest.assets.length, 13);
       assert.equal(await readFile(assembled.latestPath, "utf8"), `goat2-v${STABLE_VERSION}\n`);
 
       const expectedDesktopKeys = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64", "win32-arm64"];
       assert.deepEqual(Object.keys(assembled.feed.platforms).sort(), expectedDesktopKeys.sort());
+      for (const arch of ["x64", "arm64"] as const) {
+        assert.equal(assembled.feed.platforms[`linux-${arch}`]?.fileName, linuxDebFileName("stable", STABLE_VERSION, TEST_SHORT_SHA, arch));
+      }
       for (const k of expectedDesktopKeys) {
         const entry = assembled.feed.platforms[k];
         assert.ok(entry !== undefined && typeof entry.signature === "string");
@@ -874,10 +895,10 @@ describe("assembleReleaseArtifacts (P1-2, R2-P1-2, R2-P1-4, P2-2, 5 targets)", (
       const expectedHostKeys = ["darwin-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"];
       assert.deepEqual(Object.keys(assembled.hostFeed.archives).sort(), expectedHostKeys.sort());
 
-      // SHA256SUMS covers 15 files (excludes SHA256SUMS and SHA256SUMS.sig).
+      // SHA256SUMS covers 17 files (excludes SHA256SUMS and SHA256SUMS.sig).
       const sumsBytes = await readFile(assembled.sha256SumsPath);
       const sums = parseSha256Sums(sumsBytes.toString("utf8"));
-      assert.equal(sums.length, 15);
+      assert.equal(sums.length, 17);
       const names = sums.map((s) => s.name);
       assert.ok(names.includes("latest") && names.includes("latest.json") && names.includes("host-latest.json"));
       assert.ok(names.includes(releaseManifestFileName("stable", STABLE_VERSION, TEST_SHORT_SHA)));
@@ -887,6 +908,15 @@ describe("assembleReleaseArtifacts (P1-2, R2-P1-2, R2-P1-4, P2-2, 5 targets)", (
       assert.equal(assembled.sha256SumsSigPath, join(dir, "SHA256SUMS.sig"));
       const sumsSig = (await readFile(join(dir, "SHA256SUMS.sig"), "utf8")).trim();
       assert.equal(verifyEd25519Base64(sumsBytes, sumsSig, publicPem), true);
+
+      const linuxReportPath = join(reportsDir, verifyReportFileName("linux-x64"));
+      const linuxReport = JSON.parse(await readFile(linuxReportPath, "utf8")) as { inputs: Array<{ name: string }> };
+      linuxReport.inputs = linuxReport.inputs.filter((input) => !input.name.endsWith(".deb"));
+      await writeFile(linuxReportPath, JSON.stringify(linuxReport));
+      await assert.rejects(() => assembleReleaseArtifacts({
+        dir, reportsDir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA,
+        tag: `goat2-v${STABLE_VERSION}`, repo: GOAT2_RELEASES_REPO, env: {},
+      }), /missing.*input/iu);
     } finally {
       await rm(work, { recursive: true, force: true });
     }

@@ -4,6 +4,7 @@
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import * as rt from "./release-types.ts";
 import type {
   AssetDigest, CommandRunner, CrossArch, CrossPlatform, HostReleaseFeed, HostReleaseFeedArchive,
@@ -495,6 +496,7 @@ export async function verifyPlatformArtifacts(
 
   const dir = resolve(options.dir);
   const desktopName = rt.desktopPackageFileName(options.channel, version, shortSha, platform, arch);
+  const debName = platform === "linux" ? rt.linuxDebFileName(options.channel, version, shortSha, arch) : undefined;
   const cliStem = rt.cliArchiveStem(platform, arch);
   const cliName = rt.cliArchiveFileName(platform, arch);
   const expectedBins = platform === "windows" ? rt.GOAT2_CLI_BINARIES.map((b) => `${b}.exe`) : [...rt.GOAT2_CLI_BINARIES];
@@ -502,7 +504,7 @@ export async function verifyPlatformArtifacts(
   const problems: string[] = [];
   const checks: string[] = [];
   let bundledPublicKeySha256: string | null = null;
-  const expectedNames = options.hostOnly === true ? [cliName] : [desktopName, cliName];
+  const expectedNames = options.hostOnly === true ? [cliName] : [desktopName, ...(debName ? [debName] : []), cliName];
   const { inputs, present } = await collectExpectedArtifacts(dir, expectedNames, problems, checks);
 
   if (present.has(desktopName)) {
@@ -567,6 +569,29 @@ export async function verifyPlatformArtifacts(
         const { checkDesktopFuses } = await import("./desktop-fuses.ts");
         await checkDesktopFuses({ platform: "windows", appDir: stagedAppDir, exeName, label: `${desktopName} installed ${exeName}`, problems, checks });
       }
+    }
+  }
+
+  if (debName && present.has(debName)) {
+    const debPath = join(dir, debName);
+    const packageName = rt.linuxDebPackageName(options.channel);
+    const audit = await runner("python3", [fileURLToPath(new URL("./verify-deb.py", import.meta.url)), debPath, packageName, rt.linuxDebVersion(version), arch === "x64" ? "amd64" : "arm64"]);
+    if (audit.exitCode !== 0) problems.push(`${debName}: Debian archive audit failed: ${(audit.stderr || audit.stdout).trim()}`);
+    else {
+      checks.push(`${debName}: Debian control, paths, ownership and modes`);
+      const tempDeb = await mkdtemp(join(tmpdir(), "goat2-verify-deb-"));
+      try {
+        const extracted = await runner("dpkg-deb", ["--extract", debPath, tempDeb]);
+        if (extracted.exitCode !== 0) problems.push(`${debName}: extraction failed: ${(extracted.stderr || extracted.stdout).trim()}`);
+        else {
+          const appRoot = join(tempDeb, "opt", packageName);
+          const tree = await inspectLinuxDesktopTree({ extractRoot: tempDeb, appRoot, label: debName, channel: options.channel, arch, problems, checks });
+          if (tree.bundledPublicKeySha256 !== bundledPublicKeySha256) problems.push(`${debName}: bundled public key differs from portable tar`);
+          else checks.push(`${debName}: bundled public key matches portable tar`);
+          const { checkDesktopFuses } = await import("./desktop-fuses.ts");
+          await checkDesktopFuses({ platform: "linux", appDir: appRoot, exeName: packageName, label: debName, problems, checks });
+        }
+      } finally { await removeTempTree(tempDeb); }
     }
   }
 
@@ -741,8 +766,9 @@ export async function assembleReleaseArtifacts(options: AssembleReleaseOptions):
     }
     const desktopName = rt.desktopPackageFileName(options.channel, version, shortSha, target.platform, target.arch);
     const cliName = rt.cliArchiveFileName(target.platform, target.arch);
-    verifiedInputs.push(...validateReportInputsExact(reportName, platReport.inputs, [desktopName, cliName]));
-    desktopPub.push({ feedKey: rt.desktopFeedPlatformKey(target.platform, target.arch), fileName: desktopName });
+    const debName = target.platform === "linux" ? rt.linuxDebFileName(options.channel, version, shortSha, target.arch) : undefined;
+    verifiedInputs.push(...validateReportInputsExact(reportName, platReport.inputs, [desktopName, ...(debName ? [debName] : []), cliName]));
+    desktopPub.push({ feedKey: rt.desktopFeedPlatformKey(target.platform, target.arch), fileName: debName ?? desktopName });
     hostPub.push({ hostKey: rt.hostFeedPlatformKey(target.platform, target.arch), fileName: cliName });
     loadedKeyReports.push({ fileName: reportName, bundledPublicKeySha256: extractReportBundledKeySha(platReport, reportName) });
   }
