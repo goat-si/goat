@@ -1,3 +1,5 @@
+import { t, type WebLocale } from "../../i18n/index.ts";
+
 export type SecretScope = "global" | "project" | "provider" | "mcp" | "webhook";
 export type SecretScopeFilter = "all" | SecretScope;
 export type SecretSourceKind = "local_vault" | "secret_reference";
@@ -140,12 +142,12 @@ export function countSecretsByScope(
   return counts;
 }
 
-export function formatSecretTimestamp(iso: string | null | undefined, locale: "en" | "ko"): string {
-  if (!iso) return locale === "ko" ? "기록 없음" : "Never";
+export function formatSecretTimestamp(iso: string | null | undefined, locale: WebLocale): string {
+  if (!iso) return t("settings.secrets.never", undefined, locale);
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return iso;
   try {
-    return new Intl.DateTimeFormat(locale === "ko" ? "ko-KR" : "en-US", {
+    return new Intl.DateTimeFormat(locale, {
       year: "numeric",
       month: "short",
       day: "numeric",

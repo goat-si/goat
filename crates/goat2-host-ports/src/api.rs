@@ -475,33 +475,37 @@ pub trait WsHost: Send + Sync + 'static {
         ))
     }
 }
-/// `html.render` / `html_render` (v1 apps/server/src/mcp/toolkits/html/tools.ts:66-99 @916b5ccc1b2):
-/// exactly one of `html` and `path` (checked by the host, as v1's handler does).
+/// `html.render` / `html_render` (Part 12 Visualize, Clean-Slate):
+/// exactly one of `html` (fragment <= 256 KiB) and `path` (full-access threads only).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HtmlRenderArgs {
     /// An absolute .html file, at most 4096 UTF-16 units; only a full-access thread may pass one.
     #[serde(default)]
     pub path: Option<String>,
-    /// Inline HTML, 1 to 512000 UTF-16 units.
+    /// Inline HTML fragment, 1 to 262144 UTF-8 bytes (256 KiB).
     #[serde(default)]
     pub html: Option<String>,
     /// 1 to 200 UTF-16 units; trimmed when kept ("HTML" when only spaces).
     pub title: String,
-    /// An integer; clamped to 80-2000 when kept.
-    pub height: f64,
+    /// Optional initial height hint in CSS pixels (clamped to 80-2000 when kept); omit to auto-measure.
+    #[serde(default)]
+    pub height: Option<f64>,
+    /// Optional display width mode (`inline` | `wide`). Defaults to `inline`.
+    #[serde(default)]
+    pub mode: Option<goat2_contracts::WidgetDisplayMode>,
     #[serde(default)]
     pub client_request_id: Option<String>,
 }
 
 impl HtmlRenderArgs {
-    /// v1's Schema checks (tools.ts:18-20, 72-82): lengths in UTF-16 units, height an integer.
+    /// Validate lengths, UTF-8 fragment cap (256 KiB), and optional finite height.
     pub fn check(&self) -> Result<(), String> {
         let units = |s: &str| s.encode_utf16().count();
         if let Some(html) = &self.html
-            && !(1..=crate::html_render::MAX_HTML_LENGTH).contains(&units(html))
+            && (html.is_empty() || html.len() > goat2_contracts::limits::WIDGET_STREAM_MAX_BYTES)
         {
-            return Err("html must be 1 to 512000 characters".into());
+            return Err("html must be 1 to 262144 bytes (256 KiB)".into());
         }
         if let Some(path) = &self.path
             && units(path) > crate::html_render::MAX_PATH_LENGTH
@@ -511,11 +515,10 @@ impl HtmlRenderArgs {
         if !(1..=crate::html_render::MAX_TITLE_LENGTH).contains(&units(&self.title)) {
             return Err("title must be 1 to 200 characters".into());
         }
-        if !self.height.is_finite()
-            || self.height.fract() != 0.0
-            || self.height.abs() > 9_007_199_254_740_991.0
+        if let Some(height) = self.height
+            && (!height.is_finite() || height.abs() > 9_007_199_254_740_991.0)
         {
-            return Err("height must be an integer".into());
+            return Err("height must be a finite number".into());
         }
         Ok(())
     }

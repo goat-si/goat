@@ -115,6 +115,16 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
      gate on the combined tip, one push, one CI run for the whole train. Red gate: it bisects by squash, names the
      squash that broke and pushes nothing; the desk drops that branch (and branches stacked on it) and reruns. A red
      CI on a pushed train is bisected the same way, by squash commit.
+     **Precheck first (owner 2026-12-05):** before the long macOS gate the desk runs `scripts/train-precheck.sh
+     <branch>@<sha> ...` on an idle Linux machine (cc-12/13/14, GOAT task): the same squashes on origin/goat2, only
+     the compile and the cheap combined checks (contracts tests, typecheck, ratchets, v1 lift, markers), every
+     offender named and dropped; no lock, no push. The desk bounces the offenders and gates the rest. The gate itself
+     runs that cheap stage right after `cargo check` and before clippy and the long tests (landing-speed.md 4.4).
+     **Desk B pre-gates on Desk A's candidate (owner 2026-12-05):** Desk A runs every train with
+     `--publish-candidate deskA`; an idle Desk B gates the next Rust train with `--batch --on-candidate deskA ...`
+     on top of Desk A's in-flight tip and lands it as a fast-forward, without re-gating, only if goat2 becomes exactly
+     that candidate; otherwise it prints DISCARDED, pushes nothing (exit 5) and reruns as a normal train
+     (landing-speed.md 4.8). Flake rule unchanged: isolated 3x rerun, then `GOAT2_MERGE_SKIP_TESTS` + a deflake lane.
   4. **Push early when others depend on you.** A lane whose work other lanes build on pushes its branch as soon as
      the shared part is stable, so dependents start from it; after it lands they rebase onto goat2.
   5. **Do not wait for CI on a base that is red for a recorded reason** (the failing job and the lane fixing it are

@@ -976,7 +976,7 @@ async fn a_finished_run_reads_as_waiting_until_its_capture_is_done() {
     write(&fx.repo, "b.txt", "two\n");
     // Another capture holds the folder: the end capture of run-2 stays queued, and after_run does
     // not wait for it.
-    let held = fx.svc.lock_for(&fx.repo).lock_owned().await;
+    let held = fx.svc.lock_for(&fx.repo).await.lock_owned().await;
     let started = std::time::Instant::now();
     fx.svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-2"));
     // Waiting for the held lock would never return; the bound only allows for a loaded machine.
@@ -1008,7 +1008,7 @@ async fn a_baseline_behind_a_busy_folder_gives_up_within_its_budget() {
     let fx = Fixture::new();
     let svc =
         CheckpointService::with_baseline_budget(&fx.data, std::time::Duration::from_millis(300));
-    let held = svc.lock_for(&fx.repo).lock_owned().await;
+    let held = svc.lock_for(&fx.repo).await.lock_owned().await;
     let started = std::time::Instant::now();
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-2"))
         .await;
@@ -1100,7 +1100,7 @@ async fn a_seal_still_running_at_the_next_start_is_cancelled_not_fed_the_next_ru
     write(&fx.repo, "a.txt", "run one\n");
     // The folder is busy, so run-1's seal cannot start before run-2 does; run-2's start gives up on
     // it after a short budget (the held lock makes that wait a timeout every time).
-    let held = svc.lock_for(&fx.repo).lock_owned().await;
+    let held = svc.lock_for(&fx.repo).await.lock_owned().await;
     svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
     svc.set_baseline_budget(std::time::Duration::from_millis(300));
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-2"))
@@ -1181,7 +1181,7 @@ async fn a_seal_is_settled_before_the_next_start_even_when_baselines_are_skipped
     let fx = Fixture::new();
     let svc =
         CheckpointService::with_baseline_budget(&fx.data, std::time::Duration::from_millis(200));
-    let held = svc.lock_for(&fx.repo).lock_owned().await;
+    let held = svc.lock_for(&fx.repo).await.lock_owned().await;
     // Two baseline timeouts in a row: baselines on this folder are skipped from now on.
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("t1"))
         .await;
@@ -1555,7 +1555,7 @@ async fn thread_scope_without_the_first_baseline_is_unavailable_never_short() {
     let svc =
         CheckpointService::with_baseline_budget(&fx.data, std::time::Duration::from_millis(200));
     // The first baseline times out (the folder is busy), the end checkpoint succeeds.
-    let held = svc.lock_for(&fx.repo).lock_owned().await;
+    let held = svc.lock_for(&fx.repo).await.lock_owned().await;
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-1"))
         .await;
     drop(held);
@@ -1891,7 +1891,7 @@ async fn after_repeated_baseline_timeouts_a_run_still_starts_from_the_previous_r
     let svc =
         CheckpointService::with_baseline_budget(&fx.data, std::time::Duration::from_millis(200));
     // Two baseline timeouts in a row on this folder (another capture holds it).
-    let held = svc.lock_for(&fx.repo).lock_owned().await;
+    let held = svc.lock_for(&fx.repo).await.lock_owned().await;
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("t1"))
         .await;
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("t2"))
@@ -2643,7 +2643,7 @@ async fn live_vcs_diff_coalesces_concurrent_requests_under_folder_lock() {
     write(&fx.repo, "b.txt", "live-concurrent-edit\n");
 
     // Hold the folder lock so the leader waits on lock_for(cwd) while 3 peer callers coalesce.
-    let folder_lock = fx.svc.lock_for(&fx.repo);
+    let folder_lock = fx.svc.lock_for(&fx.repo).await;
     let held_guard = folder_lock.lock().await;
 
     let mut handles = Vec::new();
@@ -2823,7 +2823,7 @@ async fn diff_list_bounds_restore_safety_by_baseline_budget() {
         .set_baseline_budget(std::time::Duration::from_millis(100));
 
     // Hold lock_for(cwd) so restore_safety cannot acquire it within the short budget.
-    let held = fx.svc.lock_for(&fx.repo).lock_owned().await;
+    let held = fx.svc.lock_for(&fx.repo).await.lock_owned().await;
     let started = std::time::Instant::now();
     let list = fx.list(DiffScope::Turn).await;
     assert!(
@@ -3110,7 +3110,7 @@ async fn a_restore_waits_for_an_overlapping_run_start_under_way() {
     let sub = fx.repo.join("sub");
     std::fs::create_dir_all(&sub).unwrap();
     std::fs::create_dir_all(fx.data.join("threads").join("thread-2")).unwrap();
-    let lock = fx.svc.lock_for(&sub);
+    let lock = fx.svc.lock_for(&sub).await;
     let idle = std::sync::Arc::strong_count(&lock);
     let held = lock.clone().lock_owned().await;
     let start = {
@@ -3257,4 +3257,283 @@ fn checkpoint_files_go_through_the_thread_write_gate_and_never_recreate_a_remove
     mode.store(2, Ordering::SeqCst);
     svc.update_index(&thread, |index| index.turns.clear());
     assert!(!folder.exists(), "the removed thread folder was made again");
+}
+
+/// P0 2026-12-05 (review r2): a run start in a folder that never answers (a TCC prompt, a stuck
+/// mount) used to canonicalize it on the runtime worker in wait_while_restoring and park it. Now
+/// the probe is bounded and off the worker: the worker keeps serving and the wait returns.
+#[test]
+fn a_run_start_in_a_folder_that_never_answers_never_parks_a_worker() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let stuck = dir.path().join("stuck");
+    std::fs::create_dir_all(&stuck).unwrap();
+    let svc = CheckpointService::new(dir.path().join("data"));
+    let folder = goat2_engine_api::fs_gate::test_hooks::stick(&stuck);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let asked = std::time::Instant::now();
+    let (wait_svc, wait_folder) = (svc.clone(), stuck.to_string_lossy().into_owned());
+    rt.spawn(async move {
+        wait_svc.wait_while_restoring(&wait_folder).await;
+        let _ = done_tx.send(());
+    });
+    // Wait (bounded) until the probe is parked in the folder, then arm the bounds.
+    assert!(folder.wait_entered(1, Duration::from_secs(10)));
+    let (ping_tx, ping_rx) = std::sync::mpsc::channel();
+    rt.spawn(async move {
+        let _ = ping_tx.send(());
+    });
+    assert!(
+        ping_rx.recv_timeout(Duration::from_secs(3)).is_ok(),
+        "the folder parked the runtime worker"
+    );
+    let bound = goat2_engine_api::fs_gate::PROBE_TIMEOUT + Duration::from_secs(10);
+    done_rx
+        .recv_timeout(bound.saturating_sub(asked.elapsed()))
+        .expect("the run start never got past the restore wait");
+    drop(folder);
+    rt.shutdown_timeout(Duration::from_secs(5));
+}
+
+/// A folder key that is unknown (its folder did not answer) overlaps every folder: a run start
+/// waits for every restore and a restore for every such start (fail closed).
+#[test]
+fn an_unknown_folder_key_overlaps_every_folder() {
+    let (a, b) = (Path::new("/a/repo"), Path::new("/b"));
+    assert!(!super::overlaps_key(Some(a), Some(b)));
+    assert!(super::overlaps_key(Some(a), Some(Path::new("/a"))));
+    assert!(super::overlaps_key(None, Some(a)));
+    assert!(super::overlaps_key(Some(a), None));
+}
+
+/// A checkpoint write or restore for a thread the store deleted never brings its folder back.
+/// The store deletes a thread by renaming `threads/<id>` to `threads/.trash-<id>-<hex>`; a
+/// folder recreated by a late checkpoint write would hold no `goat.jsonl` and no index row.
+mod deleted_thread {
+    use super::*;
+    use goat2_thread_store::contract as c;
+    use goat2_thread_store::{Store, StoreOptions};
+
+    struct StoreFixture {
+        _dir: tempfile::TempDir,
+        data: PathBuf,
+        repo: PathBuf,
+        thread: ThreadId,
+        store: Arc<Store>,
+        svc: Arc<CheckpointService>,
+    }
+
+    fn created(cwd: &str) -> c::ThreadCreated {
+        c::ThreadCreated {
+            kind: c::ThreadKind::User,
+            title: "t".into(),
+            project_id: None,
+            bot_id: None,
+            bot_work_kind: None,
+            side_chat_of: None,
+            forked_from: None,
+            engine_ref: None,
+            workspace: None,
+            client_request_id: None,
+            request_hash: None,
+            parent: None,
+            launched_by: None,
+            engine: c::EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: c::ProviderInstanceId::new("codex"),
+                model_selection: c::ModelSelection {
+                    instance_id: c::ProviderInstanceId::new("codex"),
+                    model: "gpt-test".into(),
+                    options: None,
+                },
+                runtime_mode: c::RuntimeMode::FullAccess,
+                cwd: cwd.into(),
+            },
+            follow_up_mode: c::FollowUpMode::Steer,
+        }
+    }
+
+    impl StoreFixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let data = dir.path().join("data");
+            let repo = dir.path().join("repo");
+            std::fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "-q"]);
+            write(&repo, "a.txt", "one\n");
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-q", "-m", "base"]);
+            let (store, _) = Store::open(&data, StoreOptions::default()).unwrap();
+            let thread = ThreadId::new("thread-1");
+            store
+                .create_thread(Some(thread.clone()), created(repo.to_str().unwrap()))
+                .unwrap();
+            let svc = CheckpointService::new(&data);
+            Self {
+                _dir: dir,
+                data,
+                repo,
+                thread,
+                store: Arc::new(store),
+                svc,
+            }
+        }
+
+        fn cwd(&self) -> &str {
+            self.repo.to_str().unwrap()
+        }
+
+        fn thread_dir(&self) -> PathBuf {
+            self.data.join("threads").join(self.thread.as_str())
+        }
+
+        /// The store's own delete: the folder goes to trash, the row is removed.
+        fn delete_thread(&self) {
+            assert!(self.thread_dir().join("goat.jsonl").is_file());
+            self.store.delete_thread(&self.thread).unwrap();
+            assert!(!self.thread_dir().exists());
+        }
+
+        async fn run_turn(&self, run: &str) {
+            self.svc
+                .before_run_with(
+                    &self.thread,
+                    self.cwd(),
+                    &RunId::new(run),
+                    PreviousRun::None,
+                )
+                .await;
+            write(&self.repo, "a.txt", "edited\n");
+            self.svc
+                .after_run(&self.thread, self.cwd(), &RunId::new(run));
+            self.svc.settled(&self.thread).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_checkpoint_write_after_the_delete_leaves_the_thread_folder_gone() {
+        let fx = StoreFixture::new();
+        fx.delete_thread();
+        fx.run_turn("run-1").await;
+        assert!(
+            !fx.thread_dir().exists(),
+            "a checkpoint write recreated the deleted thread's folder"
+        );
+    }
+
+    #[test]
+    fn a_checkpoint_file_write_for_a_deleted_thread_answers_thread_gone() {
+        let fx = StoreFixture::new();
+        fx.delete_thread();
+        for (name, stem) in [("index.json", "index"), (reverts::FILE, "reverts")] {
+            let written = fx.svc.write_checkpoint_file(&fx.thread, name, stem, b"{}");
+            assert!(
+                matches!(written, Err(CheckpointWriteError::ThreadGone)),
+                "{written:?}"
+            );
+        }
+        assert!(!fx.thread_dir().exists());
+    }
+
+    #[tokio::test]
+    async fn a_delete_between_the_folder_check_and_the_index_write_is_not_undone() {
+        let fx = StoreFixture::new();
+        fx.svc
+            .before_run_with(
+                &fx.thread,
+                fx.cwd(),
+                &RunId::new("run-1"),
+                PreviousRun::None,
+            )
+            .await;
+        assert!(fx.thread_dir().join("checkpoints").is_dir());
+        // The delete lands inside the next index write (after_run's reservation), after the
+        // write saw the thread folder.
+        let (store, thread) = (fx.store.clone(), fx.thread.clone());
+        *fx.svc.write_hook.lock().unwrap() = Some(Box::new(move || {
+            store.delete_thread(&thread).unwrap();
+        }));
+        fx.svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
+        fx.svc.settled(&fx.thread).await;
+        assert!(fx.svc.write_hook.lock().unwrap().is_none(), "hook ran");
+        assert!(
+            !fx.thread_dir().exists(),
+            "the index write recreated the deleted thread's folder"
+        );
+        // The same id can be created again (no orphan folder answers ThreadExists).
+        fx.store
+            .create_thread(Some(fx.thread.clone()), created(fx.cwd()))
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_restore_for_a_deleted_thread_is_refused_and_touches_nothing() {
+        let fx = StoreFixture::new();
+        fx.run_turn("run-1").await;
+        write(&fx.repo, "a.txt", "after\n");
+        fx.delete_thread();
+        let restored = fx.svc.restore_checkpoint(&fx.thread, fx.cwd(), 0).await;
+        assert!(
+            matches!(restored, Err(RestoreCheckpointError::ThreadGone)),
+            "{restored:?}"
+        );
+        assert!(!fx.thread_dir().exists());
+        assert_eq!(
+            std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
+            "after\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_delete_while_a_restore_waits_for_its_locks_refuses_the_restore() {
+        let fx = StoreFixture::new();
+        fx.run_turn("run-1").await;
+        write(&fx.repo, "a.txt", "after\n");
+        // The restore stops after its locks and idle check; the delete lands there.
+        let (entered, release) = fx.svc.arm_restore_pause();
+        let restore = {
+            let (svc, thread, cwd) = (fx.svc.clone(), fx.thread.clone(), fx.cwd().to_owned());
+            tokio::spawn(async move { svc.restore_checkpoint(&thread, &cwd, 0).await })
+        };
+        entered.await.unwrap();
+        fx.delete_thread();
+        release.send(()).unwrap();
+        let restored = restore.await.unwrap();
+        assert!(
+            matches!(restored, Err(RestoreCheckpointError::ThreadGone)),
+            "{restored:?}"
+        );
+        assert!(!fx.thread_dir().exists());
+        assert_eq!(
+            std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
+            "after\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_delete_during_the_restores_marker_write_is_not_undone() {
+        let fx = StoreFixture::new();
+        fx.run_turn("run-1").await;
+        write(&fx.repo, "a.txt", "after\n");
+        // The files are restored first; the delete lands in the revert marker write after them.
+        let (store, thread) = (fx.store.clone(), fx.thread.clone());
+        *fx.svc.write_hook.lock().unwrap() = Some(Box::new(move || {
+            store.delete_thread(&thread).unwrap();
+        }));
+        let restored = fx.svc.restore_checkpoint(&fx.thread, fx.cwd(), 0).await;
+        assert!(fx.svc.write_hook.lock().unwrap().is_none(), "hook ran");
+        assert!(restored.is_ok(), "{restored:?}");
+        assert!(
+            !fx.thread_dir().exists(),
+            "the revert marker write recreated the deleted thread's folder"
+        );
+        assert_eq!(
+            std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
+            "one\n"
+        );
+    }
 }

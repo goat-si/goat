@@ -270,7 +270,7 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
                 const isConfirming = confirmDeleteId === rowKey;
                 const isDeleting = deletingIds.has(rowKey);
                 const archivedAt = c.archivedAt
-                  ? new Date(c.archivedAt).toLocaleString(locale === "ko" ? "ko-KR" : undefined)
+                  ? new Date(c.archivedAt).toLocaleString(locale)
                   : "";
                 return (
                   <div key={rowKey} data-archived-thread={c.id} style={{ alignItems: "center", borderBottom: "1px solid var(--goat2-line, #F0F0F0)", display: "flex", gap: 12, paddingBlock: 8 }}>

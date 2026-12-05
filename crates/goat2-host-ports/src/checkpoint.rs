@@ -21,7 +21,7 @@ pub async fn serve_diff(
     base_ref: Option<&str>,
 ) -> Option<DiffList> {
     let card = store.card(thread_id)?;
-    let cwd = match crate::worktree::wiring::resolve_existing_thread_cwd(&card) {
+    let cwd = match crate::worktree::wiring::resolve_thread_cwd(&card).await {
         Ok(cwd) => cwd,
         Err(err) => {
             return Some(DiffList {
@@ -103,9 +103,19 @@ pub async fn serve_patch(
     let Some(card) = store.card(thread_id) else {
         return Err(("thread_not_found", "no such thread".to_owned()));
     };
-    let cwd = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
-        .map_err(|err| ("worktree_missing", err.to_string()))?;
+    let cwd = crate::worktree::wiring::resolve_thread_cwd(&card)
+        .await
+        .map_err(cwd_error_code)?;
     serve_patch_in_cwd(svc, thread_id, &cwd, from, to, paths, ignore_whitespace).await
+}
+
+/// The `error` frame code for a thread folder that did not resolve.
+fn cwd_error_code(err: crate::worktree::wiring::WorktreeCwdError) -> (&'static str, String) {
+    let code = match err {
+        crate::worktree::wiring::WorktreeCwdError::NotResponding(_) => "workspace_not_responding",
+        _ => "worktree_missing",
+    };
+    (code, err.to_string())
 }
 
 /// `vcs_diff_file_contents` for the WebSocket; errors are (`error` frame code, message).
@@ -123,8 +133,9 @@ pub async fn serve_diff_file_contents(
     let Some(card) = store.card(thread_id) else {
         return Err(("thread_not_found", "no such thread".to_owned()));
     };
-    let cwd = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
-        .map_err(|err| ("worktree_missing", err.to_string()))?;
+    let cwd = crate::worktree::wiring::resolve_thread_cwd(&card)
+        .await
+        .map_err(cwd_error_code)?;
     serve_diff_file_contents_in_cwd(
         svc,
         thread_id,

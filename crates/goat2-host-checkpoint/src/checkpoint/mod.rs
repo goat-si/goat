@@ -157,6 +157,21 @@ fn valid_relative_git_path(path: &str) -> bool {
             .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
+/// Why a file in a thread's `checkpoints` folder (index, revert markers) was not written.
+#[derive(Debug, thiserror::Error)]
+pub enum CheckpointWriteError {
+    /// The thread folder is gone (the store deleted the thread): nothing was written and the
+    /// folder was not made again.
+    #[error("the thread folder is gone")]
+    ThreadGone,
+    /// The thread store refused the write (goat2_win_store_write_gate): a read-only data folder,
+    /// or the thread's hot log could not be checked. Nothing was written.
+    #[error("the thread store refused the write")]
+    Refused,
+    #[error("checkpoint write i/o: {0}")]
+    Io(#[from] std::io::Error),
+}
+
 /// Errors `vcs_patch` answers with (the WebSocket sends them as `error` frames).
 #[derive(Debug, thiserror::Error)]
 pub enum PatchError {
@@ -200,16 +215,6 @@ pub type FolderClaim =
 /// refused. The host wires it at start; unset (unit tests) writes run ungated.
 pub type ThreadWriteGate = Arc<dyn Fn(&ThreadId, &mut dyn FnMut()) -> bool + Send + Sync>;
 
-/// Make `dir` (one level) when missing; its parent must already exist, so a removed thread folder
-/// is never recreated around it (`create_dir_all` would).
-fn create_dir_in_existing_parent(dir: &Path) -> std::io::Result<()> {
-    match std::fs::create_dir(dir) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
 /// The checkpoint service: one per host.
 pub struct CheckpointService {
     data_dir: PathBuf,
@@ -249,7 +254,9 @@ pub struct CheckpointService {
     /// Folders whose run start (`before_run_with`: undo refs, baseline) is under way, each with a
     /// flag set when it ends. A restore waits for every one that overlaps its folder (GOAT 1 #3703,
     /// v1 `reserveTurnStart`). Locked only while `restoring` is held, never across an await.
-    starting: Mutex<Vec<(u64, PathBuf, tokio::sync::watch::Receiver<bool>)>>,
+    /// Run starts under way by folder key; `None`: a folder that did not answer, which overlaps
+    /// every folder (fail closed).
+    starting: Mutex<Vec<StartMark>>,
     next_start: std::sync::atomic::AtomicU64,
     /// Threads whose unreadable revert markers were already reported (one warning each).
     reverts_warned: Mutex<std::collections::HashSet<ThreadId>>,
@@ -271,6 +278,10 @@ pub struct CheckpointService {
     live_capture_count: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     live_waiter_count: std::sync::atomic::AtomicUsize,
+    /// Test-only step run once by the next write into the thread's `checkpoints` folder (index
+    /// or revert markers), where the thread folder may disappear under it (a store delete).
+    #[cfg(test)]
+    write_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 struct LiveInflightGuard<'a> {
@@ -293,8 +304,28 @@ impl Drop for LiveInflightGuard<'_> {
     }
 }
 
-fn canonical_folder_key(cwd: &Path) -> PathBuf {
-    std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf())
+/// The folder's canonical path as a lock and overlap key (else its path as written), probed off
+/// the runtime workers and bounded (fs_gate, P0 2026-12-05: a folder that never answers must not
+/// park a worker at run start). `None` when the folder does not answer in time.
+async fn folder_key(cwd: &Path) -> Option<PathBuf> {
+    let probe = cwd.to_path_buf();
+    goat2_engine_api::fs_gate::probe(cwd, move || {
+        std::fs::canonicalize(&probe).unwrap_or_else(|_| probe.clone())
+    })
+    .await
+    .ok()
+}
+
+/// A run start under way: its id, its folder key (`None`: did not answer) and its end.
+type StartMark = (u64, Option<PathBuf>, tokio::sync::watch::Receiver<bool>);
+
+/// A key overlaps another unless both are known and neither holds the other (an unknown folder
+/// may be any folder).
+fn overlaps_key(a: Option<&Path>, b: Option<&Path>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => overlaps(a, b),
+        _ => true,
+    }
 }
 
 /// `a` and `b` are the same folder or one holds the other, by whole components.
@@ -417,6 +448,8 @@ impl CheckpointService {
             live_capture_count: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             live_waiter_count: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            write_hook: Mutex::new(None),
         })
     }
 
@@ -477,9 +510,9 @@ impl CheckpointService {
         if cwd.trim().is_empty() {
             return;
         }
-        let key = canonical_folder_key(Path::new(cwd));
+        let key = folder_key(Path::new(cwd)).await;
         loop {
-            let rx = self.overlapping_restore(&key);
+            let rx = self.overlapping_restore(key.as_deref());
             let Some(mut rx) = rx else {
                 return;
             };
@@ -489,12 +522,15 @@ impl CheckpointService {
 
     /// A restore in progress over `key`, a folder inside it or one around it (GOAT 1 #3703: a run
     /// starting in any of them waits, as v1 `reserveTurnStart`).
-    fn overlapping_restore(&self, key: &Path) -> Option<tokio::sync::watch::Receiver<bool>> {
+    fn overlapping_restore(
+        &self,
+        key: Option<&Path>,
+    ) -> Option<tokio::sync::watch::Receiver<bool>> {
         self.restoring
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .find(|(held, _)| overlaps(held, key))
+            .find(|(held, _)| overlaps_key(Some(held), key))
             .map(|(_, rx)| rx.clone())
     }
 
@@ -505,11 +541,14 @@ impl CheckpointService {
         if cwd.trim().is_empty() {
             return None;
         }
-        let key = canonical_folder_key(Path::new(cwd));
+        let key = folder_key(Path::new(cwd)).await;
         loop {
             let waiting = {
                 let restoring = self.restoring.lock().unwrap_or_else(|e| e.into_inner());
-                match restoring.iter().find(|(held, _)| overlaps(held, &key)) {
+                match restoring
+                    .iter()
+                    .find(|(held, _)| overlaps_key(Some(held), key.as_deref()))
+                {
                     Some((_, rx)) => rx.clone(),
                     None => {
                         let id = self
@@ -519,7 +558,7 @@ impl CheckpointService {
                         self.starting
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .push((id, key, rx));
+                            .push((id, key.clone(), rx));
                         return Some(StartingGuard {
                             svc: self,
                             id,
@@ -570,9 +609,12 @@ impl CheckpointService {
     }
 
     /// One capture at a time per working folder (v1 `withWorkspaceLock`).
-    fn lock_for(&self, cwd: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    /// The key is worked out (bounded, off the workers) before the map's lock is taken; a folder
+    /// that does not answer is keyed by its path as written (its git work then times out).
+    async fn lock_for(&self, cwd: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        let key = folder_key(cwd).await.unwrap_or_else(|| cwd.to_path_buf());
         let mut locks = self.locks.lock().unwrap_or_else(|e| e.into_inner());
-        locks.entry(canonical_folder_key(cwd)).or_default().clone()
+        locks.entry(key).or_default().clone()
     }
 
     fn thread_lock(&self, thread: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
@@ -582,6 +624,106 @@ impl CheckpointService {
 
     fn thread_dir(&self, thread: &ThreadId) -> PathBuf {
         self.data_dir.join("threads").join(thread.as_str())
+    }
+
+    /// The thread's `checkpoints` folder, made when missing by a non-recursive create under the
+    /// thread folder. The store deletes a thread by renaming `threads/<id>` to `.trash-*`; a
+    /// recursive create after that would make a folder without `goat.jsonl` or an index row (an
+    /// orphan that a same-id create then refuses), so a missing thread folder is `ThreadGone`.
+    fn checkpoints_dir(&self, thread: &ThreadId) -> Result<PathBuf, CheckpointWriteError> {
+        let dir = self.thread_dir(thread).join("checkpoints");
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(CheckpointWriteError::ThreadGone);
+            }
+            Err(e) => return Err(e.into()),
+        }
+        if dir.is_dir() {
+            Ok(dir)
+        } else if self.thread_dir(thread).is_dir() {
+            Err(std::io::Error::other("checkpoints is not a folder").into())
+        } else {
+            Err(CheckpointWriteError::ThreadGone)
+        }
+    }
+
+    /// Writes `checkpoints/<name>` atomically under the thread store's write gate
+    /// (goat2_win_store_write_gate decision 2): the store holds the thread's lock and its hot log
+    /// passed the append's identity check for the whole write. A refusal is `Refused`, or
+    /// `ThreadGone` when the thread folder is gone.
+    fn write_checkpoint_file(
+        &self,
+        thread: &ThreadId,
+        name: &str,
+        tmp_stem: &str,
+        bytes: &[u8],
+    ) -> Result<(), CheckpointWriteError> {
+        let mut written = None;
+        if !self.gated(thread, || {
+            written = Some(self.write_checkpoint_file_gated(thread, name, tmp_stem, bytes));
+        }) {
+            return Err(if self.thread_dir(thread).is_dir() {
+                CheckpointWriteError::Refused
+            } else {
+                CheckpointWriteError::ThreadGone
+            });
+        }
+        written.unwrap_or(Err(CheckpointWriteError::Refused))
+    }
+
+    /// [Self::write_checkpoint_file] inside the gate (temp file `.<tmp_stem>-<uuid>.json`, then
+    /// rename). No step creates a parent folder, so a thread deleted at any point is never brought
+    /// back: a write that fails because the thread folder went away is `ThreadGone`.
+    fn write_checkpoint_file_gated(
+        &self,
+        thread: &ThreadId,
+        name: &str,
+        tmp_stem: &str,
+        bytes: &[u8],
+    ) -> Result<(), CheckpointWriteError> {
+        #[cfg(test)]
+        self.run_write_hook();
+        let dir = self.checkpoints_dir(thread)?;
+        let tmp = dir.join(format!(".{tmp_stem}-{}.json", uuid::Uuid::new_v4()));
+        let written =
+            std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, dir.join(name)));
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(if self.thread_dir(thread).is_dir() {
+                e.into()
+            } else {
+                CheckpointWriteError::ThreadGone
+            });
+        }
+        Ok(())
+    }
+
+    /// Logs a write that was not made: a deleted thread is a fact worth a line, an i/o error a
+    /// warning. The run (or restore) that wrote it goes on either way.
+    fn note_write(thread: &ThreadId, what: &str, written: Result<(), CheckpointWriteError>) {
+        match written {
+            Ok(()) => {}
+            Err(CheckpointWriteError::ThreadGone) => {
+                tracing::info!(thread = %thread.as_str(), file = what, "checkpoint file not written: the thread was deleted");
+            }
+            Err(e) => {
+                tracing::warn!(thread = %thread.as_str(), file = what, error = %e, "checkpoint file write failed");
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn run_write_hook(&self) {
+        let hook = self
+            .write_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 
     fn index_path(&self, thread: &ThreadId) -> PathBuf {
@@ -640,29 +782,13 @@ impl CheckpointService {
         };
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut markers = self.read_reverts(thread);
-        if !change(&mut markers) || !self.thread_dir(thread).is_dir() {
+        if !change(&mut markers) {
             return;
         }
-        let path = self.reverts_path(thread);
-        let write = || -> std::io::Result<()> {
-            let dir = path.parent().expect("markers have a parent");
-            // Only `checkpoints/` itself: a thread folder removed meanwhile is never made again.
-            create_dir_in_existing_parent(dir)?;
-            let tmp = dir.join(format!(".reverts-{}.json", uuid::Uuid::new_v4()));
-            std::fs::write(
-                &tmp,
-                serde_json::to_vec(&markers).map_err(std::io::Error::other)?,
-            )?;
-            std::fs::rename(&tmp, &path).inspect_err(|_| {
-                let _ = std::fs::remove_file(&tmp);
-            })
-        };
-        let mut result = Ok(());
-        if !self.gated(thread, || result = write()) {
-            tracing::warn!(thread = %thread.as_str(), "checkpoint revert markers not written: the thread store refused the write");
-        } else if let Err(e) = result {
-            tracing::warn!(thread = %thread.as_str(), error = %e, "checkpoint revert markers write failed");
-        }
+        let written = serde_json::to_vec(&markers)
+            .map_err(|e| std::io::Error::other(e).into())
+            .and_then(|bytes| self.write_checkpoint_file(thread, reverts::FILE, "reverts", &bytes));
+        Self::note_write(thread, reverts::FILE, written);
     }
 
     fn read_index_file(&self, thread: &ThreadId) -> Option<ThreadIndex> {
@@ -685,29 +811,10 @@ impl CheckpointService {
             turns: Vec::new(),
         });
         let result = change(&mut index);
-        if !self.thread_dir(thread).is_dir() {
-            return result;
-        }
-        let path = self.index_path(thread);
-        let write = || -> std::io::Result<()> {
-            let dir = path.parent().expect("index has a parent");
-            // Only `checkpoints/` itself: a thread folder removed meanwhile is never made again.
-            create_dir_in_existing_parent(dir)?;
-            let tmp = dir.join(format!(".index-{}.json", uuid::Uuid::new_v4()));
-            std::fs::write(
-                &tmp,
-                serde_json::to_vec(&index).map_err(std::io::Error::other)?,
-            )?;
-            std::fs::rename(&tmp, &path).inspect_err(|_| {
-                let _ = std::fs::remove_file(&tmp);
-            })
-        };
-        let mut written = Ok(());
-        if !self.gated(thread, || written = write()) {
-            tracing::warn!(thread = %thread.as_str(), "checkpoint index not written: the thread store refused the write");
-        } else if let Err(e) = written {
-            tracing::warn!(thread = %thread.as_str(), error = %e, "checkpoint index write failed");
-        }
+        let written = serde_json::to_vec(&index)
+            .map_err(|e| std::io::Error::other(e).into())
+            .and_then(|bytes| self.write_checkpoint_file(thread, "index.json", "index", &bytes));
+        Self::note_write(thread, "index.json", written);
         result
     }
 
@@ -978,7 +1085,7 @@ impl CheckpointService {
         }
         let thread_lock = self.thread_lock(thread);
         let _thread_guard = thread_lock.lock().await;
-        let lock = self.lock_for(cwd);
+        let lock = self.lock_for(cwd).await;
         let _guard = lock.lock().await;
         // Starting a new run invalidates any prior rollback undo snapshot so clicking Undo later
         // cannot silently overwrite the new turn's edits, while keeping the commit in a rescue ref.
@@ -1129,7 +1236,7 @@ impl CheckpointService {
                 let _ = registered.await;
                 let thread_lock = this.thread_lock(&thread);
                 let _thread_guard = thread_lock.lock().await;
-                let lock = this.lock_for(&cwd);
+                let lock = this.lock_for(&cwd).await;
                 let _guard = lock.lock().await;
                 this.seal_turn_end(&thread, &cwd, &run_id, turn, start)
                     .await
@@ -1899,7 +2006,7 @@ impl CheckpointService {
                 let live_ref = format!("{}/live", thread_refs_prefix(thread.as_str()));
                 let prev = checkpoint_ref(thread.as_str(), start);
                 let work = async {
-                    let lock = self.lock_for(cwd);
+                    let lock = self.lock_for(cwd).await;
                     let _guard = lock.lock().await;
                     #[cfg(test)]
                     self.live_capture_count
@@ -2147,7 +2254,7 @@ impl CheckpointService {
                 "Checkpoint capture is still in progress.".into(),
             ));
         }
-        let lock = self.lock_for(cwd);
+        let lock = self.lock_for(cwd).await;
         let _guard = lock.lock().await;
         let last_restored = self
             .last_restored
@@ -2294,7 +2401,7 @@ impl CheckpointService {
         // Fail closed before acquiring locks or writing refs if `cwd` is outside `expected_root`
         // or the thread's workspace directory is missing. `restore_worktree_to_commit` enforces
         // the exact same check again right before `git restore` and `git clean -fd`.
-        restore::validate_restore_directory(&cwd, &expected_root)?;
+        restore::validate_restore_directory_bounded(&cwd, &expected_root).await?;
         // Wait for any pending end-of-turn seal before taking locks (lock order: thread, folder).
         self.wait_for_pending_seal(thread).await;
         let thread_lock = self.thread_lock(thread);
@@ -2306,7 +2413,13 @@ impl CheckpointService {
         // the restore waits for them (GOAT 1 #3703, v1 `checkpointRestoreReservation.ts:34-41`)
         // before it takes this folder's lock, which such a start may be holding.
         let (done_tx, done_rx) = tokio::sync::watch::channel(false);
-        let restore_key = canonical_folder_key(&cwd);
+        // A folder that stopped answering since the check above refuses (fail closed).
+        let restore_key = folder_key(&cwd).await.ok_or_else(|| {
+            RestoreCheckpointError::Unsupported(
+                "Cannot restore files because this thread's workspace folder is not responding. Rewinding the conversation still works; only files are not restored."
+                    .into(),
+            )
+        })?;
         let starts: Vec<tokio::sync::watch::Receiver<bool>> = {
             let mut restoring = self.restoring.lock().unwrap_or_else(|e| e.into_inner());
             restoring.insert(restore_key.clone(), done_rx);
@@ -2314,7 +2427,7 @@ impl CheckpointService {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .iter()
-                .filter(|(_, folder, _)| overlaps(folder, &restore_key))
+                .filter(|(_, folder, _)| overlaps_key(folder.as_deref(), Some(&restore_key)))
                 .map(|(_, _, rx)| rx.clone())
                 .collect()
         };
@@ -2326,7 +2439,7 @@ impl CheckpointService {
         for mut start in starts {
             let _ = start.wait_for(|done| *done).await;
         }
-        let lock = self.lock_for(&cwd);
+        let lock = self.lock_for(&cwd).await;
         let _guard = lock.lock().await;
 
         // GOAT 1 #3703: the folder claim keeps runs inside this folder, removals and other
@@ -2350,6 +2463,13 @@ impl CheckpointService {
                 let _ = entered_tx.send(());
                 let _ = release_rx.await;
             }
+        }
+
+        // A thread the store deleted (its folder renamed to trash) restores nothing: the work
+        // tree is left as it is. A delete after this point still never brings the folder back
+        // (the revert markers below are written without creating it).
+        if !self.thread_dir(thread).is_dir() {
+            return Err(RestoreCheckpointError::ThreadGone);
         }
 
         if !capture::is_work_tree(&cwd).await {

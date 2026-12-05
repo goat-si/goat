@@ -10,6 +10,7 @@ import {
   captureDesktopSnapShot,
   dismissSnapShotFeedback,
   formatSnapShotContextBlock,
+  formatSnapShotErrorMessage,
   formatSnapShotShortcutLabel,
   getDesktopSnapShotPlatformInfo,
   getSnapShotUiState,
@@ -23,6 +24,7 @@ import {
   type SnapShotBridge,
   type SnapShotCaptureSuccess,
 } from "./snapShot.ts";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 
 // Minimal 8-byte PNG header in base64: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
 const PNG_HEADER_BASE64 = "iVBORw0KGgo=";
@@ -460,5 +462,21 @@ describe("desktop/snapShot store & helpers", () => {
     } finally {
       Object.defineProperty(window, "AudioContext", { configurable: true, writable: true, value: origAudioContext });
     }
+  });
+});
+
+describe("SnapShot copy in another language", () => {
+  afterEach(() => {
+    setWebLocaleForTest(null);
+  });
+
+  it("reads unsupported reasons and errors from the ko catalog", async () => {
+    setWebLocaleForTest("ko");
+    await loadWebLocale("ko");
+    expect(getDesktopSnapShotPlatformInfo(null).unsupportedReason).toBe(
+      "데스크톱 스냅샷은 macOS의 GOAT 데스크톱 앱에서 쓸 수 있어요.",
+    );
+    expect(formatSnapShotErrorMessage("CAPTURE_BUSY")).toBe("다른 스냅샷을 찍고 있어요. 먼저 끝내거나 취소해 주세요.");
+    expect(formatSnapShotErrorMessage("CAPTURE_FAILED", "boom")).toBe("스냅샷을 찍지 못했어요: boom");
   });
 });

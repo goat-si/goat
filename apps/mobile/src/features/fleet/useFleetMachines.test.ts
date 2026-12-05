@@ -148,6 +148,31 @@ it("lists fleet peers even without cards and uses their own online states", () =
   ]);
 });
 
+// Fleet of 100 (owner 2026-12-05, docs/lanes/goat2_fleet_scale_100.md M1): a remote machine whose threads are not loaded
+// on the phone still shows the running and waiting counts its host maintains (FleetMachineWork), and loaded threads
+// never lower them.
+it("shows each of 100 fleet machines' host-maintained running and waiting counts without its threads loaded", () => {
+  const environmentId = EnvironmentId.make("paired");
+  const machines = [
+    { status: { machine: { nodeId: "paired", name: "Paired" }, state: "online" } },
+    ...Array.from({ length: 100 }, (_, n) => ({
+      status: { machine: { nodeId: "m" + String(n).padStart(3, "0"), name: "Worker " + n }, state: "online" },
+      work: { running: n >= 90 ? 2 : 0, attention: n >= 95 ? 1 : 0, agents: [] },
+    })),
+  ];
+  const summaries = buildFleetMachineSummaries(
+    fleetSnapshotEnvironments(
+      [{ environmentId, label: "Paired", connectionState: "connected" }],
+      [{ environmentId, localNodeId: "paired", machines } as never],
+    ),
+  );
+  const byLabel = new Map(summaries.map((s) => [s.label, s]));
+  expect(summaries).toHaveLength(101);
+  expect(byLabel.get("Worker 92")).toMatchObject({ runningCount: 2, waitingCount: 0 });
+  expect(byLabel.get("Worker 97")).toMatchObject({ runningCount: 2, waitingCount: 1 });
+  expect(byLabel.get("Worker 10")).toMatchObject({ runningCount: 0, waitingCount: 0 });
+});
+
 function makeWireThreadShell(input: {
   readonly id: string;
   readonly status: "idle" | "running" | "waiting";
