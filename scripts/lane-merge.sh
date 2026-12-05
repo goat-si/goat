@@ -44,8 +44,9 @@
 #     Lanes on every machine gate in parallel.
 #  3. Takes the machine lock + the cross-machine ref lock only to push (seconds, not minutes).
 #     - origin/goat2 unchanged since the gates -> push the gated commit.
-#     - origin moved, and the new commits and yours touch no common path, no shared manifest
-#       (Cargo.toml/Cargo.lock/package.json/pnpm-lock.yaml/rust-toolchain.toml) and not both crates/goat2-contracts
+#     - origin moved, and the new commits and yours touch no common path, no manifest of the same class on both sides
+#       (Rust: Cargo.toml/Cargo.lock/rust-toolchain.toml; Node: package.json/pnpm-lock.yaml/pnpm-workspace.yaml) and
+#       not both crates/goat2-contracts
 #       -> cherry-pick onto the new origin cleanly and push WITHOUT re-gating, then a post-push compile check.
 #     - otherwise -> release, re-gate on the new origin outside the lock, try again (max 4 rounds).
 #  4. Resets/replants your lane branch on the new goat2 (squash leaves your old commits behind) and pushes it.
@@ -134,12 +135,21 @@ ME="$BR $$ $(hostname -s)"; [ -n "$BATCH" ] && ME="batch(${SQBR[*]}) $$ $(hostna
 L=/tmp/goat2-merge.lock; [ -n "${GOAT2_MERGE_DRY:-}" ] && L=/tmp/goat2-merge-dry.lock
 RL=refs/locks/goat2-merge; [ -n "$DRY" ] && RL=refs/locks/goat2-merge-dry
 RLV=""
-SHARED='^(Cargo\.toml|Cargo\.lock|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|rust-toolchain\.toml|[^/]+/[^/]+/Cargo\.toml|[^/]+/[^/]+/package\.json)$'
+# The shared manifests fall in two classes (Desk B 2026-12-05): the fast path is refused only when both sides touch
+# the same class. The Node manifests that Rust tests read count in both: pnpm-lock.yaml, pnpm-workspace.yaml and the
+# helpers' package.json (goat2-engine-sdk tests/support and goat2-host tests/forge_helper run a filtered frozen pnpm
+# install from them; goat2-contracts tests/generated.rs checks the workspace file; goat2-host-service packs the
+# helpers), and packages/secret-redaction/package.json (goat2-secret-redaction asserts its name). Any other
+# package.json moving during a Rust train (or the reverse) changes nothing the other side
+# builds or tests, and the post-push compile check (cargo check + pnpm -r typecheck) still runs after a fast path.
+RUST_MANIFEST='^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|[^/]+/[^/]+/Cargo\.toml|pnpm-lock\.yaml|pnpm-workspace\.yaml|apps/[^/]+-helper/package\.json|packages/secret-redaction/package\.json)$'
+NODE_MANIFEST='^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|[^/]+/[^/]+/package\.json)$'
 
 # Paths no Rust build or test reads (crates include files from pen/, scripts/, packages/secret-redaction/,
 # apps/server/, run apps/*-helper and embed their own *.md, so none of those are here). A goat2 move inside these
-# keeps a cargo pass valid.
-RUST_FREE='^(apps/web/|apps/mobile/|apps/desktop/src/|packages/v1/|docs/|design/)'
+# keeps a cargo pass valid. From scripts/ only data no crate reads (checked with rg over crates/): the v1 lift lists
+# and their checker, the Paper board parts and renderer.
+RUST_FREE='^(apps/web/|apps/mobile/|apps/desktop/src/|packages/v1/|docs/|design/|scripts/v1-lift\.d/|scripts/v1-lift\.py$|scripts/paper/|scripts/paper-parts\.d/|scripts/paper-parts\.py$)'
 NO_CARGO=""; CARGO_BASE=""; CHECK_ONLY=""; CHEAP_ONLY=${PRECHECK:+1}
 back() { git checkout -q "$ORIG_REF" 2>/dev/null || true; }
 markers() { git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design' && return 1; return 0; }
@@ -581,7 +591,8 @@ PY
   # cherry-pick below must still apply cleanly (PROVENANCE/structure appends merge as union via .gitattributes).
   OVER=$(comm -12 <(echo "$THEIRS") <(echo "$MINE") | grep -Ev '^docs/|\.md$|(^|/)AGENTS\.md$' || true)
   RISK=""
-  grep -Eq "$SHARED" <<<"$THEIRS" && grep -Eq "$SHARED" <<<"$MINE" && RISK="both touch a manifest/lockfile"
+  grep -Eq "$RUST_MANIFEST" <<<"$THEIRS" && grep -Eq "$RUST_MANIFEST" <<<"$MINE" && RISK="both touch a Rust manifest or a Node manifest Rust tests read"
+  grep -Eq "$NODE_MANIFEST" <<<"$THEIRS" && grep -Eq "$NODE_MANIFEST" <<<"$MINE" && RISK="${RISK:+$RISK; }both touch a Node manifest (package.json/pnpm-lock.yaml/pnpm-workspace.yaml)"
   grep -Eq '^crates/goat2-contracts/' <<<"$THEIRS" && grep -Eq '^crates/goat2-contracts/' <<<"$MINE" && RISK="both touch goat2-contracts"
   # BASE..CAND is the whole train (one commit for a single branch); each squash keeps its own commit.
   if [ -z "$OVER" ] && [ -z "$RISK" ] && git checkout -q --detach "$NEW" && G cherry-pick "$BASE..$CAND" >/dev/null && markers; then

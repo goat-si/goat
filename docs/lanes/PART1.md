@@ -197,8 +197,10 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   2. runs **the diff-scoped smart gate with no lock held** in your own worktree (Speed rule 2 above;
      `--full-tests` for the whole workspace), so every machine gates in parallel;
   3. takes this machine's lock + the cross-machine ref lock **only to push** (seconds). If goat2 moved meanwhile and
-     the new commits share **no path** with yours, no shared manifest/lockfile on both sides
-     (`Cargo.toml`, `Cargo.lock`, `package.json`, `pnpm-lock.yaml`, `rust-toolchain.toml`) and not
+     the new commits share **no path** with yours, no manifest of the same class on both sides (Rust: `Cargo.toml`,
+     `Cargo.lock`, `rust-toolchain.toml`; Node: `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`; the Node
+     files Rust tests read, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `apps/*-helper/package.json` and
+     `packages/secret-redaction/package.json`, count in both classes; Desk B 2026-12-05) and not
      `crates/goat2-contracts/` on both sides, it cherry-picks onto the new goat2 and pushes **without re-gating**,
      then runs a post-push compile check (`cargo check --workspace --all-targets`, `pnpm -r typecheck`). Otherwise it
      re-gates on the new goat2 (outside the lock) and retries, up to 4 rounds;
