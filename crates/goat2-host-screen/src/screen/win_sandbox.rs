@@ -1510,28 +1510,49 @@ mod tests {
     /// code (stderr goes to NUL inside the sandbox, so the code is the only evidence).
     #[cfg(windows)]
     #[tokio::test]
-    async fn sandboxed_child_says_hello_on_windows() {
-        use tokio::io::AsyncBufReadExt;
+    async fn sandboxed_child_completes_the_handshake_on_windows() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         let helper = crate::screen::test_support::ensure_helper();
-        let child = platform::spawn_sandboxed(&helper).expect("sandboxed spawn");
+        let mut child = platform::spawn_sandboxed(&helper).expect("sandboxed spawn");
         let mut out = tokio::io::BufReader::new(child.stdout);
-        let mut line = String::new();
-        let read =
-            tokio::time::timeout(std::time::Duration::from_secs(20), out.read_line(&mut line))
-                .await;
-        if !line.contains("hello") {
-            let process = child.process.raw();
-            // SAFETY: valid owned process handle.
+        let exit_code = |process: windows_sys::Win32::Foundation::HANDLE| {
+            // SAFETY: valid owned process handle and out pointer.
             unsafe {
                 windows_sys::Win32::System::Threading::WaitForSingleObject(process, 5_000);
-            }
-            let mut code = 0u32;
-            // SAFETY: valid process handle and out pointer.
-            unsafe {
+                let mut code = 0u32;
                 windows_sys::Win32::System::Threading::GetExitCodeProcess(process, &mut code);
+                code
             }
-            panic!("no hello frame (read: {read:?}, line: {line:?}); child exit code 0x{code:08x}");
-        }
+        };
+        let mut hello = String::new();
+        let read = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            out.read_line(&mut hello),
+        )
+        .await;
+        assert!(
+            hello.contains("hello"),
+            "no hello frame (read: {read:?}, line: {hello:?}); child exit code 0x{:08x}",
+            exit_code(child.process.raw())
+        );
+        child
+            .stdin
+            .write_all(b"{\"t\":\"boot\",\"version\":1}\n")
+            .await
+            .unwrap();
+        child.stdin.flush().await.unwrap();
+        let mut ready = String::new();
+        let read = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            out.read_line(&mut ready),
+        )
+        .await;
+        assert!(
+            ready.contains("ready"),
+            "no ready frame after boot (read: {read:?}, line: {ready:?}); child exit code 0x{:08x} \
+             (1 = the cell's own isolation check refused its environment, token, job or mitigations)",
+            exit_code(child.process.raw())
+        );
     }
 
     /// Each spawn registers its own profile and deletes it with the child's job.
