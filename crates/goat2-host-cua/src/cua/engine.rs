@@ -15487,12 +15487,17 @@ while True:
             .unwrap();
         // Each fake driver proves it reached its phase with a marker file, then blocks on stdin
         // (it exits when the engine drops it; kill_on_drop also stops it) and never advances.
-        // The test waits, bounded and while the call is pending, for the marker and for the engine
-        // to report the intended phase; only then can the call deadline fire. The deadline (8 s)
-        // stays below the daemon handshake limit (DAEMON_START_TIMEOUT, 10 s) so the error is the
-        // startup timeout that names the phase, and above the readiness bound (6 s).
-        const CALL_DEADLINE: Duration = Duration::from_secs(8);
-        const READY_BOUND: Duration = Duration::from_secs(6);
+        // The test waits in real time, bounded and while the call is pending, for the marker and
+        // for the engine to report the intended phase; only then can the call deadline fire.
+        // Ordering: readiness bound (30 s) < call deadline (40 s) < daemon handshake limit (60 s,
+        // raised from 10 s for this thread only) so the error is the startup timeout naming the
+        // phase. Once readiness is proven the phase cannot change, so the test pauses tokio's
+        // clock and the deadline arrives in virtual time instead of 40 real seconds.
+        const READY_BOUND: Duration = Duration::from_secs(30);
+        const CALL_DEADLINE: Duration = Duration::from_secs(40);
+        crate::cua::driver::set_daemon_start_timeout_for_current_thread(Some(
+            Duration::from_secs(60),
+        ));
 
         // Phase 1: spawned, never binds its socket -> endpoint_ready timeout.
         let started = dir.path().join("slow-endpoint.started");
@@ -15537,7 +15542,9 @@ select.select([sys.stdin], [], [], 60)
             ),
             seen = ready1 => seen.expect("fake driver did not start within the readiness bound"),
         }
+        tokio::time::pause();
         let err1 = call1.await.unwrap_err();
+        tokio::time::resume();
         assert_eq!(
             engine1.last_startup_phase(),
             DriverStartupPhase::EndpointReady
@@ -15594,7 +15601,10 @@ select.select([sys.stdin], [], [], 60)
             ),
             seen = ready2 => seen.expect("fake driver did not bind within the readiness bound"),
         }
+        tokio::time::pause();
         let err2 = call2.await.unwrap_err();
+        tokio::time::resume();
+        crate::cua::driver::set_daemon_start_timeout_for_current_thread(None);
         assert_eq!(engine2.last_startup_phase(), DriverStartupPhase::Metadata);
         assert!(
             err2.message().contains("metadata"),
