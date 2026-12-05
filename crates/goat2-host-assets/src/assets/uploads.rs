@@ -754,6 +754,11 @@ impl AttachmentUploads {
                     GateRefusal::Refused => CreateError::Storage,
                 })?;
         }
+        // The draft area, by `None` or by the explicit sentinel id: the data folder's refusal
+        // (review R2 delta P2).
+        if self.assets.write_refusal().is_some() {
+            return Err(CreateError::Storage);
+        }
         self.create_unlocked(thread_id, caller, client_request_id, request)
     }
 

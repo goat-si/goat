@@ -283,7 +283,9 @@ fn snapshot(dir: &Path) -> std::collections::BTreeMap<String, (Vec<u8>, std::tim
         for entry in std::fs::read_dir(dir).unwrap() {
             let entry = entry.unwrap();
             let path = entry.path();
-            let meta = entry.metadata().unwrap();
+            // Read from the file itself: a listing's times can lag on Windows (NTFS updates the
+            // copy in the parent's index lazily).
+            let meta = std::fs::metadata(&path).unwrap();
             let rel = path
                 .strip_prefix(root)
                 .unwrap()
@@ -444,5 +446,60 @@ fn a_read_only_data_folder_is_not_swept_and_takes_no_draft() {
     assert!(
         draft.is_err() && drafted.is_empty(),
         "a draft was written in the read-only data folder: {draft:?} {drafted:?}"
+    );
+}
+
+/// Review R2 delta P2: the draft sentinel id passed explicitly (`create(Some(".draft"))`,
+/// `create_for_caller(".draft", ..)`) takes the data folder's refusal like `create(None)`: in a
+/// read-only data folder no draft record is written. Before, only `None` was checked.
+#[test]
+fn an_explicit_draft_id_takes_the_read_only_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let store = Arc::new(store);
+        let threads = dir.path().join("threads");
+        let assets = Arc::new(AssetService::new(
+            threads.clone(),
+            store,
+            Some(dir.path().to_path_buf()),
+        ));
+        let uploads = AttachmentUploads::new(threads, assets, Arc::new(now_ms));
+        // The draft area exists (a draft was made while the folder was writable).
+        uploads.create(None, "first", request()).unwrap();
+    }
+    let (store, _) = LaneAStore::open_with_options(
+        dir.path(),
+        goat2_thread_store::StoreOptions {
+            faults: StoreFaults {
+                fake_unsupported_volume: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let threads = dir.path().join("threads");
+    let assets = Arc::new(AssetService::new(
+        threads.clone(),
+        Arc::new(store),
+        Some(dir.path().to_path_buf()),
+    ));
+    let uploads = AttachmentUploads::new(threads, assets, Arc::new(now_ms));
+    std::thread::sleep(Duration::from_millis(20));
+    let before = snapshot(dir.path());
+    let sentinel = ThreadId::from(".draft");
+    let direct = uploads.create(Some(&sentinel), "second", request());
+    let as_caller =
+        uploads.create_for_caller(&sentinel, &ThreadId::from("caller"), "third", request());
+    let after = snapshot(dir.path());
+    let changed: Vec<&String> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|k| before.get(*k) != after.get(*k))
+        .collect();
+    assert!(
+        direct.is_err() && as_caller.is_err() && changed.is_empty(),
+        "a draft was written through the explicit sentinel: {direct:?} {as_caller:?} {changed:?}"
     );
 }

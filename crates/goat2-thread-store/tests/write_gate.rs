@@ -527,7 +527,9 @@ fn snapshot(dir: &Path) -> std::collections::BTreeMap<String, (Vec<u8>, std::tim
         for entry in std::fs::read_dir(dir).unwrap() {
             let entry = entry.unwrap();
             let path = entry.path();
-            let meta = entry.metadata().unwrap();
+            // Read from the file itself: a listing's times can lag on Windows (NTFS updates the
+            // copy in the parent's index lazily).
+            let meta = std::fs::metadata(&path).unwrap();
             let rel = path
                 .strip_prefix(root)
                 .unwrap()
