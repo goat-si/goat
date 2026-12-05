@@ -158,6 +158,7 @@ export function ChangesFilterToolbar({
   onSelectFile,
   trailingAction,
 }: ChangesFilterToolbarProps) {
+  const t = useWebT();
   const filter = useChangesFilterStore((state) => selectChangesFilter(state.byThreadId, threadId));
   const setQuery = useChangesFilterStore((state) => state.setQuery);
   const setStatus = useChangesFilterStore((state) => state.setStatus);
@@ -181,13 +182,13 @@ export function ChangesFilterToolbar({
     <div
       data-changes-frontier-filters=""
       role="region"
-      aria-label="Find changed files"
+      aria-label={t("changes.findFiles")}
       className="flex shrink-0 flex-col gap-1.5 border-b border-border/60 bg-background px-2.5 py-1.5 text-xs"
     >
       <div className="flex flex-wrap items-center gap-1.5">
         <input
           type="search"
-          aria-label="Find changed files"
+          aria-label={t("changes.findFiles")}
           placeholder="Find changed files..."
           value={filter.query}
           onChange={(event) => setQuery(threadId, event.currentTarget.value)}

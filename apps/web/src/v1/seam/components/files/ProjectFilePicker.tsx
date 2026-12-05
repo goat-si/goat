@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index";
 import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 // Seam (G20) for v1 apps/web/src/components/files/ProjectFilePicker.tsx @916b5ccc1b2:
 // Live workspace file quick-picker (Cmd+P) backed by host workspace_search_entries.
@@ -48,6 +49,7 @@ function splitEntryPath(entryPath: string): { readonly fileName: string; readonl
 }
 
 export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => void }) {
+  const t = useWebT();
   const port = usePalettePort();
   const hostClient = useOptionalHostClient();
   const { activeThreadId, cwd, machine } = resolveActiveThreadCwd(port);
@@ -197,7 +199,7 @@ export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => 
           aria-activedescendant={activeEntry ? `project-file-option-${activeIndex}` : undefined}
           aria-controls="project-file-picker-list"
           aria-expanded={entries.length > 0}
-          aria-label="Search files"
+          aria-label={t("files.searchFiles")}
           autoFocus
           className="h-7 w-full min-w-0 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder disabled:cursor-not-allowed disabled:opacity-60"
           disabled={!canSearch || isOffline}

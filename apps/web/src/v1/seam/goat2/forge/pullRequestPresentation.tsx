@@ -2,7 +2,7 @@
 // (:78-290), `PullRequestChecksPopover.tsx` (:56-129), `pullRequestDetail.logic.ts` (:52-116),
 // and `PullRequestListRow.tsx` (:15-135) @ 916b5ccc1b2, typed against `@goat2/contracts-rs`.
 import { useState } from "react";
-import { webT } from "../../../../i18n/index.ts";
+import { webT, useWebT } from "../../../../i18n/index.ts";
 import type {
   MergeCapabilities,
   PullRequestCheck,
@@ -315,6 +315,7 @@ export function PullRequestChecksList({
   readonly checks: ReadonlyArray<PullRequestCheck>;
   readonly onOpenExternal?: ((url: string) => void) | undefined;
 }) {
+  const t = useWebT();
   const [showAll, setShowAll] = useState(false);
   const { attention, running, completed } = groupPullRequestChecks(checks);
   const canCollapse = attention.length + running.length > 0 && completed.length > 0;
@@ -322,7 +323,7 @@ export function PullRequestChecksList({
   const hasDetails = visibleChecks.some((check) => check.url !== null);
 
   if (checks.length === 0) {
-    return <p className="text-muted-foreground text-xs">No checks reported</p>;
+    return <p className="text-muted-foreground text-xs">{t("pullRequest.noChecks")}</p>;
   }
 
   return (

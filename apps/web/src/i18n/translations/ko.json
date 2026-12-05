@@ -4438,5 +4438,19 @@
   "sideChat.parentNeedsInput": "입력 필요",
   "sideChat.parentStarting": "시작 중",
   "sideChat.parentGoalPaused": "목표 일시 정지됨",
-  "sideChat.parentInterrupted": "중단됨"
+  "sideChat.parentInterrupted": "중단됨",
+  "files.searchFiles": "파일 검색",
+  "search.workspaceContents": "작업 공간 내용 검색",
+  "changes.findFiles": "변경된 파일 찾기",
+  "pullRequest.noChecks": "보고된 검사가 없어요",
+  "forge.initializeGit": "Git 초기화",
+  "changes.lineCommentsToSend": "보낼 줄 댓글",
+  "changes.removeComment": "{label}의 댓글 삭제",
+  "changes.lineCommentOne": "줄 댓글 {count}개",
+  "changes.lineCommentOther": "줄 댓글 {count}개",
+  "changes.commentSummary": "{text} · {comments}",
+  "forge.pulledRef": "{ref}을(를) 가져왔어요",
+  "forge.alreadyUpToDate": "이미 최신 상태예요",
+  "forge.pullFailed": "Git pull에 실패했어요",
+  "forge.unableToPull": "가져오지 못했어요."
 }

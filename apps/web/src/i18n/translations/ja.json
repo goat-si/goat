@@ -4438,5 +4438,19 @@
   "sideChat.parentNeedsInput": "入力が必要です",
   "sideChat.parentStarting": "起動中",
   "sideChat.parentGoalPaused": "目標を一時停止中",
-  "sideChat.parentInterrupted": "中断されました"
+  "sideChat.parentInterrupted": "中断されました",
+  "files.searchFiles": "ファイルを検索",
+  "search.workspaceContents": "ワークスペースの内容を検索",
+  "changes.findFiles": "変更されたファイルを検索",
+  "pullRequest.noChecks": "報告されたチェックはありません",
+  "forge.initializeGit": "Git を初期化",
+  "changes.lineCommentsToSend": "送信する行コメント",
+  "changes.removeComment": "{label} のコメントを削除",
+  "changes.lineCommentOne": "行コメント {count} 件",
+  "changes.lineCommentOther": "行コメント {count} 件",
+  "changes.commentSummary": "{text} · {comments}",
+  "forge.pulledRef": "{ref} を取得しました",
+  "forge.alreadyUpToDate": "既に最新です",
+  "forge.pullFailed": "Git pull に失敗しました",
+  "forge.unableToPull": "取得できませんでした。"
 }

@@ -4438,5 +4438,19 @@
   "sideChat.parentNeedsInput": "需要输入",
   "sideChat.parentStarting": "正在启动",
   "sideChat.parentGoalPaused": "目标已暂停",
-  "sideChat.parentInterrupted": "被打断"
+  "sideChat.parentInterrupted": "被打断",
+  "files.searchFiles": "搜索文件",
+  "search.workspaceContents": "搜索工作区内容",
+  "changes.findFiles": "查找已更改的文件",
+  "pullRequest.noChecks": "未报告任何检查",
+  "forge.initializeGit": "初始化 Git",
+  "changes.lineCommentsToSend": "待发送的行评论",
+  "changes.removeComment": "删除 {label} 上的评论",
+  "changes.lineCommentOne": "{count} 条行评论",
+  "changes.lineCommentOther": "{count} 条行评论",
+  "changes.commentSummary": "{text} · {comments}",
+  "forge.pulledRef": "已拉取 {ref}",
+  "forge.alreadyUpToDate": "已经是最新状态",
+  "forge.pullFailed": "Git 拉取失败",
+  "forge.unableToPull": "无法拉取。"
 }

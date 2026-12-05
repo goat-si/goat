@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index";
 import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 // Seam (G20) for v1 apps/web/src/components/search/ProjectContentSearchDialog.tsx @916b5ccc1b2:
 // Live workspace content search (Cmd+Shift+F) backed by host workspace_search_contents.
@@ -117,6 +118,7 @@ function renderHighlightedLine(
 export function ProjectContentSearchDialog(props: {
   readonly onOpenChange: (open: boolean) => void;
 }) {
+  const t = useWebT();
   const port = usePalettePort();
   const hostClient = useOptionalHostClient();
   const { activeThreadId, cwd, machine } = resolveActiveThreadCwd(port);
@@ -273,7 +275,7 @@ export function ProjectContentSearchDialog(props: {
           aria-activedescendant={activeMatch ? `project-content-option-${activeIndex}` : undefined}
           aria-controls="project-content-search-list"
           aria-expanded={matches.length > 0}
-          aria-label="Search workspace contents"
+          aria-label={t("search.workspaceContents")}
           autoFocus
           className="h-7 w-full min-w-0 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder disabled:cursor-not-allowed disabled:opacity-60"
           disabled={!canSearch || isOffline}

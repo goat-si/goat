@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index";
 import { useState } from "react";
 import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope, EnvironmentId, ThreadId } from "@goat/contracts";
 import { isAtomCommandInterrupted, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
@@ -361,6 +362,7 @@ export function DefaultBranchActionDialog({
 
 /** v1 GitActionsControl.tsx:759-778,928-941 @ 916b5ccc1b2. */
 export function InitializeGitRow({ run, disabled }: { readonly run: () => Promise<void>; readonly disabled: boolean }) {
+  const t = useWebT();
   const canWrite = useEnvironmentScope(GOAT2_ENVIRONMENT_ID, AuthSourceControlWriteScope);
   const [pending, setPending] = useState(false);
   const initialize = async () => {
@@ -372,6 +374,6 @@ export function InitializeGitRow({ run, disabled }: { readonly run: () => Promis
   };
   return <ThreadDetailsControl size="xs" variant="ghost" part="row" panel disabled={disabled || !canWrite || pending} onClick={() => { void initialize(); }}>
     <GitBranchPlusIcon className="size-3.5" aria-hidden />
-    <span className={cn("ml-0.5", THREAD_DETAILS_PANEL_LABEL_CLASS)}>{pending ? "Initializing..." : "Initialize Git"}</span>
+    <span className={cn("ml-0.5", THREAD_DETAILS_PANEL_LABEL_CLASS)}>{pending ? "Initializing..." : t("forge.initializeGit")}</span>
   </ThreadDetailsControl>;
 }

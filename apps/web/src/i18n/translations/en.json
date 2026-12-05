@@ -4438,5 +4438,19 @@
   "sideChat.parentNeedsInput": "Needs input",
   "sideChat.parentStarting": "Starting",
   "sideChat.parentGoalPaused": "Goal paused",
-  "sideChat.parentInterrupted": "Interrupted"
+  "sideChat.parentInterrupted": "Interrupted",
+  "files.searchFiles": "Search files",
+  "search.workspaceContents": "Search workspace contents",
+  "changes.findFiles": "Find changed files",
+  "pullRequest.noChecks": "No checks reported",
+  "forge.initializeGit": "Initialize Git",
+  "changes.lineCommentsToSend": "Line comments to send",
+  "changes.removeComment": "Remove comment on {label}",
+  "changes.lineCommentOne": "{count} line comment",
+  "changes.lineCommentOther": "{count} line comments",
+  "changes.commentSummary": "{text} · {comments}",
+  "forge.pulledRef": "Pulled {ref}",
+  "forge.alreadyUpToDate": "Already up to date",
+  "forge.pullFailed": "Git pull failed",
+  "forge.unableToPull": "Unable to pull."
 }

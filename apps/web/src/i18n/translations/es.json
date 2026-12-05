@@ -4438,5 +4438,19 @@
   "sideChat.parentNeedsInput": "Necesita información",
   "sideChat.parentStarting": "Iniciando",
   "sideChat.parentGoalPaused": "Objetivo en pausa",
-  "sideChat.parentInterrupted": "Interrumpido"
+  "sideChat.parentInterrupted": "Interrumpido",
+  "files.searchFiles": "Buscar archivos",
+  "search.workspaceContents": "Buscar en el espacio de trabajo",
+  "changes.findFiles": "Buscar archivos modificados",
+  "pullRequest.noChecks": "No se han registrado comprobaciones",
+  "forge.initializeGit": "Inicializar Git",
+  "changes.lineCommentsToSend": "Comentarios de línea para enviar",
+  "changes.removeComment": "Eliminar comentario en {label}",
+  "changes.lineCommentOne": "{count} comentario de línea",
+  "changes.lineCommentOther": "{count} comentarios de línea",
+  "changes.commentSummary": "{text} · {comments}",
+  "forge.pulledRef": "Se obtuvo {ref}",
+  "forge.alreadyUpToDate": "Ya está actualizado",
+  "forge.pullFailed": "Falló git pull",
+  "forge.unableToPull": "No se pudo obtener."
 }

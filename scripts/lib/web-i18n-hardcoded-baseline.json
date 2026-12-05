@@ -364,7 +364,6 @@
     "Context handoff"
   ],
   "apps/web/src/v1/seam/components/files/ProjectFilePicker.tsx": [
-    "Search files",
     "Search files...",
     "Searching files",
     "Open a thread with a workspace folder to search files.",
@@ -385,7 +384,6 @@
     "Link"
   ],
   "apps/web/src/v1/seam/components/search/ProjectContentSearchDialog.tsx": [
-    "Search workspace contents",
     "Search workspace contents...",
     "Searching workspace contents",
     "Search options",
@@ -560,8 +558,6 @@
     "Remove preview annotation {}"
   ],
   "apps/web/src/v1/seam/goat2/changes/V1ChangesSurface.tsx": [
-    "Find changed files",
-    "Find changed files",
     "Find changed files...",
     "Find by change status",
     "Hide generated",
@@ -570,10 +566,6 @@
     "No matching files in this diff",
     "Reset",
     "Matching changed files"
-  ],
-  "apps/web/src/v1/seam/goat2/changes/threadReviewComments.tsx": [
-    "Line comments to send",
-    "Remove comment on {}"
   ],
   "apps/web/src/v1/seam/goat2/composer/ComposerAttachmentStrip.tsx": [
     "Preview {}",
@@ -680,8 +672,7 @@
     "Abort",
     "Continue",
     "Check out feature branch &amp; continue",
-    "Initializing...",
-    "Initialize Git"
+    "Initializing..."
   ],
   "apps/web/src/v1/seam/goat2/forge/V1GitActionsControl.tsx": [
     "Version control unavailable",
@@ -784,16 +775,9 @@
     "Showing pull requests linked to this thread."
   ],
   "apps/web/src/v1/seam/goat2/forge/pullRequestPresentation.tsx": [
-    "No checks reported",
     "Details",
     "Show less",
     "Show all ({})"
-  ],
-  "apps/web/src/v1/seam/goat2/forge/runGitPull.ts": [
-    "Pulled {}",
-    "Already up to date",
-    "Git pull failed",
-    "Unable to pull."
   ],
   "apps/web/src/v1/seam/goat2/forkOperation.ts": [
     "Fork outcome unknown",

@@ -4438,5 +4438,19 @@
   "sideChat.parentNeedsInput": "Требуется ввод данных",
   "sideChat.parentStarting": "Запускается",
   "sideChat.parentGoalPaused": "Цель приостановлена",
-  "sideChat.parentInterrupted": "Прервано"
+  "sideChat.parentInterrupted": "Прервано",
+  "files.searchFiles": "Поиск файлов",
+  "search.workspaceContents": "Поиск в рабочей области",
+  "changes.findFiles": "Найти изменённые файлы",
+  "pullRequest.noChecks": "Проверки не представлены",
+  "forge.initializeGit": "Инициализировать Git",
+  "changes.lineCommentsToSend": "Комментарии к строкам для отправки",
+  "changes.removeComment": "Удалить комментарий к {label}",
+  "changes.lineCommentOne": "{count} комментарий к строке",
+  "changes.lineCommentOther": "{count} комментариев к строкам",
+  "changes.commentSummary": "{text} · {comments}",
+  "forge.pulledRef": "Получено: {ref}",
+  "forge.alreadyUpToDate": "Уже обновлено",
+  "forge.pullFailed": "Ошибка git pull",
+  "forge.unableToPull": "Не удалось получить изменения."
 }
