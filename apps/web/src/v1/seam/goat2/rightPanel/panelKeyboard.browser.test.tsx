@@ -257,3 +257,16 @@ it("runs a custom maximize binding and forwards it to the page", async () => {
   await userEvent.keyboard("{Meta>}{Shift>}y{/Shift}{/Meta}");
   await expect.poll(() => panel(ref).maximized).toBe(true);
 });
+
+it("forwards the next waiting pane shortcut and the user's Inbox shortcut from the browser", async () => {
+  expect(upsertLocalKeybindingRule({ command: "inbox.open", key: "mod+alt+i" }).ok).toBe(true);
+  openGoat2BrowserTab(ref, "inbox-shortcut-tab", "https://example.com/");
+  useRightPanelStore.getState().openBrowser(ref, "inbox-shortcut-tab");
+  useRightPanelStore.getState().setMaximized(ref, true);
+  const setUi = await mount(THREAD);
+  await expect.poll(forwardedChords).toEqual(expect.arrayContaining([
+    "workspace.nextNeedsAnswer=mod+shift+u", "inbox.open=mod+alt+i",
+  ]));
+  pressInPage("inbox.open");
+  expect(setUi).toHaveBeenCalledWith({ mode: "inbox" });
+});
