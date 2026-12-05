@@ -212,12 +212,13 @@ mod tests {
             ThreadKind,
         };
         let dir = tempfile::tempdir().unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let root = dir.path().join("repo");
         let data = dir.path().join("data");
         let wt = data.join("worktrees/project/checkout");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
-        use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
         let git = |args: &[&str]| {
             let result = goat2_host_testkit::git()
@@ -310,6 +311,11 @@ mod tests {
             branch: "cleanup".into(),
         };
         crate::worktree::ownership_receipt::record(&data, &owner, &root, &checkout).unwrap();
+        assert_eq!(
+            crate::worktree::ownership_receipt::check(&data, &owner, &root, &checkout),
+            crate::worktree::ownership_receipt::Ownership::Confirmed,
+            "fixture ownership receipt was not recorded"
+        );
         let host = Host::open_with_factories(
             crate::core::HostOptions::new(
                 data.clone(),
