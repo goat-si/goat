@@ -6276,5 +6276,6 @@
   "chat.mediaThumbStripAria": "媒体缩略图",
   "chat.mediaSelectIndex": "查看第 {index}/{total} 项：{name}",
   "chat.mediaZoomableAria": "{name}，可缩放图片",
-  "chat.mediaZoomableDesc": "点击可放大或恢复适应窗口。双指捏合或按住 Ctrl 滚动缩放，滚动或拖动平移。按 Enter 切换缩放，按 +/- 调整倍率，按 0 恢复默认。"
+  "chat.mediaZoomableDesc": "点击可放大或恢复适应窗口。双指捏合或按住 Ctrl 滚动缩放，滚动或拖动平移。按 Enter 切换缩放，按 +/- 调整倍率，按 0 恢复默认。",
+  "chat.playVideo": "播放 {name}"
 }

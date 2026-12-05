@@ -213,7 +213,7 @@ export function ZoomableImage({
           maxWidth,
           maxHeight,
           cursor: zoom > 1 ? (dragging ? "grabbing" : "grab") : "zoom-in",
-          touchAction: "none",
+          touchAction: zoom > 1 ? "none" : "pan-y",
         }}
         onClick={(event) => {
           if (suppressClickRef.current || event.detail > 1) return;
@@ -248,7 +248,20 @@ export function ZoomableImage({
             touchesRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
             if (touchesRef.current.size === 1) {
               suppressClickRef.current = false;
+              if (zoomRef.current > 1 && !dragRef.current) {
+                const viewport = event.currentTarget;
+                dragRef.current = {
+                  pointerId: event.pointerId,
+                  x: event.clientX,
+                  y: event.clientY,
+                  left: viewport.scrollLeft,
+                  top: viewport.scrollTop,
+                };
+                setDragging(true);
+              }
             } else if (touchesRef.current.size === 2) {
+              dragRef.current = null;
+              setDragging(false);
               const pts = [...touchesRef.current.values()];
               const a = pts[0];
               const b = pts[1];
@@ -295,6 +308,15 @@ export function ZoomableImage({
                 const center = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
                 changeZoom(pinchRef.current.startZoom * (dist / pinchRef.current.distance), center);
               }
+              return;
+            }
+            const touchDrag = dragRef.current;
+            if (touchDrag && touchDrag.pointerId === event.pointerId && zoomRef.current > 1) {
+              if (Math.hypot(event.clientX - touchDrag.x, event.clientY - touchDrag.y) > 4) {
+                suppressClickRef.current = true;
+              }
+              event.currentTarget.scrollLeft = touchDrag.left - (event.clientX - touchDrag.x);
+              event.currentTarget.scrollTop = touchDrag.top - (event.clientY - touchDrag.y);
             }
             return;
           }
@@ -310,6 +332,10 @@ export function ZoomableImage({
           if (event.pointerType === "touch") {
             touchesRef.current.delete(event.pointerId);
             if (touchesRef.current.size < 2) pinchRef.current = null;
+            if (dragRef.current?.pointerId === event.pointerId) {
+              dragRef.current = null;
+              setDragging(false);
+            }
             return;
           }
           if (dragRef.current?.pointerId !== event.pointerId) return;

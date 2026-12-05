@@ -6276,5 +6276,6 @@
   "chat.mediaThumbStripAria": "Medienvorschauen",
   "chat.mediaSelectIndex": "{index} von {total} anzeigen: {name}",
   "chat.mediaZoomableAria": "{name}, zoombares Bild",
-  "chat.mediaZoomableDesc": "Klicken zum Vergrößern oder Einpassen. Mit Fingern oder Strg+Scrollen zoomen, zum Verschieben scrollen oder ziehen. Enter schaltet Zoom um, +/- zoomt, 0 passt an."
+  "chat.mediaZoomableDesc": "Klicken zum Vergrößern oder Einpassen. Mit Fingern oder Strg+Scrollen zoomen, zum Verschieben scrollen oder ziehen. Enter schaltet Zoom um, +/- zoomt, 0 passt an.",
+  "chat.playVideo": "{name} abspielen"
 }

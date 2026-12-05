@@ -6276,5 +6276,6 @@
   "chat.mediaThumbStripAria": "미디어 썸네일",
   "chat.mediaSelectIndex": "{total}개 중 {index}번 보기: {name}",
   "chat.mediaZoomableAria": "{name}, 확대 가능한 이미지",
-  "chat.mediaZoomableDesc": "클릭해 확대하거나 화면에 맞춥니다. 핀치 또는 Ctrl+스크롤로 확대/축소하고, 스크롤이나 드래그로 이동합니다. Enter로 확대 전환, +/-로 배율 조절, 0으로 화면 맞춤을 할 수 있습니다."
+  "chat.mediaZoomableDesc": "클릭해 확대하거나 화면에 맞춥니다. 핀치 또는 Ctrl+스크롤로 확대/축소하고, 스크롤이나 드래그로 이동합니다. Enter로 확대 전환, +/-로 배율 조절, 0으로 화면 맞춤을 할 수 있습니다.",
+  "chat.playVideo": "{name} 재생"
 }

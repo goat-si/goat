@@ -6276,5 +6276,6 @@
   "chat.mediaThumbStripAria": "Miniaturas de mídia",
   "chat.mediaSelectIndex": "Mostrar {index} de {total}: {name}",
   "chat.mediaZoomableAria": "{name}, imagem com zoom",
-  "chat.mediaZoomableDesc": "Clique para aproximar ou ajustar. Faça pinça ou Ctrl+rolagem para dar zoom, role ou arraste para mover. Use Enter para alternar o zoom, +/- para ajustar e 0 para redefinir."
+  "chat.mediaZoomableDesc": "Clique para aproximar ou ajustar. Faça pinça ou Ctrl+rolagem para dar zoom, role ou arraste para mover. Use Enter para alternar o zoom, +/- para ajustar e 0 para redefinir.",
+  "chat.playVideo": "Reproduzir {name}"
 }

@@ -6276,5 +6276,6 @@
   "chat.mediaThumbStripAria": "Media thumbnails",
   "chat.mediaSelectIndex": "Show {index} of {total}: {name}",
   "chat.mediaZoomableAria": "{name}, zoomable image",
-  "chat.mediaZoomableDesc": "Click to zoom in or return to fit. Pinch or Ctrl+scroll to zoom, scroll or drag to pan. Use Enter to toggle zoom, plus or minus to zoom, and 0 to fit."
+  "chat.mediaZoomableDesc": "Click to zoom in or return to fit. Pinch or Ctrl+scroll to zoom, scroll or drag to pan. Use Enter to toggle zoom, plus or minus to zoom, and 0 to fit.",
+  "chat.playVideo": "Play {name}"
 }

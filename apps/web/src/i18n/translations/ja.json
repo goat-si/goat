@@ -6276,5 +6276,6 @@
   "chat.mediaThumbStripAria": "メディアサムネイル",
   "chat.mediaSelectIndex": "{total}件中{index}件目を表示: {name}",
   "chat.mediaZoomableAria": "{name}、拡大可能な画像",
-  "chat.mediaZoomableDesc": "クリックで拡大または画面合わせを切り替えます。ピンチまたはCtrl+スクロールで拡大・縮小し、スクロールまたはドラッグで移動できます。Enterで切替、+/-で倍率変更、0でリセットします。"
+  "chat.mediaZoomableDesc": "クリックで拡大または画面合わせを切り替えます。ピンチまたはCtrl+スクロールで拡大・縮小し、スクロールまたはドラッグで移動できます。Enterで切替、+/-で倍率変更、0でリセットします。",
+  "chat.playVideo": "{name} を再生"
 }

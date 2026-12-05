@@ -3,13 +3,15 @@ import { useWebT } from "../../../../i18n/index.ts";
 // Adapted from GOAT v1 apps/web/src/components/chat/ComposerAttachmentStrip.tsx (:110-308 image row, :406-500 file list).
 import { useState } from "react";
 import { formatAttachmentSize } from "@goat/client-runtime/state/attachments";
-import { CircleAlertIcon, TextIcon, XIcon } from "../../../components/solar";
+import { videoMimeType } from "@goat/shared/video";
+import { CircleAlertIcon, PlayIcon, TextIcon, XIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../../../components/ui/popover";
 import { RefreshIcon } from "../../../components/ui/refresh-icon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { PierreEntryIcon } from "../../../components/chat/PierreEntryIcon";
 import { formatAttachmentUploadProgress } from "../../../lib/attachmentUploadState";
+import { prepareVideoFirstFrame } from "../../../lib/videoFirstFrame";
 import { ExpandedImageDialog } from "../../components/chat/ExpandedImageDialog.tsx";
 import type { ExpandedImagePreview } from "../../components/chat/ExpandedImagePreview.tsx";
 import { useTheme } from "../../hooks/useTheme";
@@ -29,8 +31,10 @@ export function ComposerAttachmentStrip(props: {
   if (items.length === 0) return null;
 
   const images = items.filter((item) => item.type === "image");
-  const files = items.filter((item) => item.type === "file");
-  const failedImageReason = images.find((item) => item.status === "failed" && item.reason)?.reason ?? null;
+  const videos = items.filter((item) => item.type === "file" && videoMimeType(item) !== null);
+  const files = items.filter((item) => item.type === "file" && videoMimeType(item) === null);
+  const failedMediaReason =
+    [...images, ...videos].find((item) => item.status === "failed" && item.reason)?.reason ?? null;
 
   const openImagePreview = (clickedId: string) => {
     const previewable = images
@@ -40,8 +44,8 @@ export function ComposerAttachmentStrip(props: {
     if (index < 0) return;
     setExpandedPreview({
       images: previewable.map(({ item, safeSrc }) => ({
-        key: item.id,
         name: item.name,
+        mimeType: item.mimeType,
         src: safeSrc,
         ownsSrc: false,
       })),
@@ -49,9 +53,27 @@ export function ComposerAttachmentStrip(props: {
     });
   };
 
+  const openVideoPreview = (video: ComposerUploadItem) => {
+    const safeSrc = sanitizeMediaUrl(video.previewUrl, "video");
+    if (!safeSrc) return;
+    setExpandedPreview({
+      images: [
+        {
+          name: video.name,
+          mimeType: video.mimeType,
+          type: "video",
+          src: safeSrc,
+          ownsSrc: false,
+          autoPlay: true,
+        },
+      ],
+      index: 0,
+    });
+  };
+
   return (
     <div data-composer-attachments="true">
-      {images.length > 0 ? (
+      {images.length > 0 || videos.length > 0 ? (
         <div
           data-composer-attachment-images="true"
           className="mb-3 flex max-w-full flex-wrap gap-2"
@@ -206,11 +228,94 @@ export function ComposerAttachmentStrip(props: {
             </div>
             );
           })}
+          {videos.map((video) => {
+            const safeVideoUrl = sanitizeMediaUrl(video.previewUrl, "video");
+            return (
+              <div
+                key={video.id}
+                data-composer-attachment={video.id}
+                data-attachment-type="video"
+                data-attachment-status={video.status}
+                className="group/attachment relative h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-border/80 bg-black"
+              >
+                <button
+                  type="button"
+                  disabled={!safeVideoUrl}
+                  className="relative flex h-full w-full cursor-zoom-in items-center justify-center text-white disabled:cursor-default"
+                  aria-label={t("chat.playVideo", { name: video.name })}
+                  onClick={() => openVideoPreview(video)}
+                >
+                  {safeVideoUrl ? (
+                    <>
+                      <video
+                        src={safeVideoUrl}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+                        onLoadedMetadata={(event) => prepareVideoFirstFrame(event.currentTarget)}
+                      />
+                      <span className="pointer-events-none absolute inset-0 bg-linear-to-t from-black/70 via-black/15 to-black/10" />
+                    </>
+                  ) : null}
+                  <PlayIcon aria-hidden="true" className="relative z-10 size-3.5 fill-current drop-shadow-md" />
+                </button>
+                {video.status === "uploading" ? (
+                  <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-background/85 px-1 text-center text-3xs text-foreground">
+                    {formatAttachmentUploadProgress(video.progress ?? 0)}
+                  </span>
+                ) : null}
+                {video.status === "failed" && video.retryable && onRetry ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          variant="overlay"
+                          size="icon-xs"
+                          className="absolute bottom-1 left-1"
+                          onClick={() => onRetry(video.id)}
+                          aria-label={t("composer.retryUpload", { name: video.name })}
+                        />
+                      }
+                    >
+                      <RefreshIcon />
+                    </TooltipTrigger>
+                    <TooltipPopup side="top">{video.reason ?? t("composer.uploadFailed")}</TooltipPopup>
+                  </Tooltip>
+                ) : video.status === "failed" ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <span
+                          role="img"
+                          aria-label={video.reason ?? t("composer.attachmentFailed")}
+                          className="absolute bottom-1 left-1 inline-flex items-center justify-center rounded bg-background/85 p-0.5 text-destructive"
+                        >
+                          <CircleAlertIcon className="size-3" />
+                        </span>
+                      }
+                    />
+                    <TooltipPopup side="top">{video.reason ?? t("composer.attachmentFailed")}</TooltipPopup>
+                  </Tooltip>
+                ) : null}
+                <Button
+                  variant="media-close"
+                  size="icon-xs"
+                  className="absolute right-1 top-1"
+                  onClick={() => onRemove(video.id)}
+                  aria-label={t("composer.remove", { label: video.name })}
+                >
+                  <XIcon />
+                </Button>
+              </div>
+            );
+          })}
         </div>
       ) : null}
-      {failedImageReason ? (
+      {failedMediaReason ? (
         <p role="alert" data-composer-attachment-error="true" className="mb-2 text-xs text-destructive">
-          {failedImageReason}
+          {failedMediaReason}
         </p>
       ) : null}
       {files.length > 0 ? (
