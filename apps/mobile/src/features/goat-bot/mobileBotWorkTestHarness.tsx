@@ -79,8 +79,15 @@ vi.mock("react-native", () => ({
       ))}
     </div>
   ),
-  Modal: ({ children, visible }: { children?: ReactNode; visible: boolean }) =>
-    visible ? <div>{children}</div> : null,
+  Modal: ({
+    children,
+    visible,
+    animationType,
+  }: {
+    children?: ReactNode;
+    visible: boolean;
+    animationType?: string;
+  }) => (visible ? <div data-animation={animationType}>{children}</div> : null),
   Alert: { alert: vi.fn() },
   Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   Pressable: ({
@@ -156,7 +163,18 @@ const state = vi.hoisted(() => ({
   lookup: vi.fn(),
   readApprovalAtoms: false,
   update: vi.fn(),
+  // What the sheet asked the server for: a live routines subscription, the Library and the notes.
+  routinesAsked: vi.fn(),
+  libraryAsked: vi.fn(),
+  notesAsked: vi.fn(),
+  /** The phone's computers as Home lists them; null while the saved list loads. */
+  computers: [] as unknown[] | null,
+  /** The server has the Library and notes. */
+  libraryCapable: false,
+  /** The system's Reduce Motion setting. */
+  reduceMotion: false,
 }));
+vi.mock("./useMobileBotComputers", () => ({ useMobileBotComputers: () => state.computers }));
 
 // The real face module draws the chip's face; only its native drawing and styling stand in.
 vi.mock("react-native-reanimated", () => {
@@ -175,7 +193,7 @@ vi.mock("uniwind", () => ({
 }));
 vi.mock("../../lib/appState", () => ({
   useAppActive: () => true,
-  useReduceMotionEnabled: () => false,
+  useReduceMotionEnabled: () => state.reduceMotion,
 }));
 vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
 vi.mock("../../state/entities", () => ({
@@ -247,7 +265,14 @@ vi.mock("../../state/channels", () => ({
     snoozeBotTask: { permissionAtom: () => "permission" },
     unsnoozeBotTask: { permissionAtom: () => "permission" },
     listChildWork: () => "child",
-    listBotArtifacts: () => "artifacts",
+    listBotArtifacts: (target: unknown) => {
+      state.libraryAsked(target);
+      return "artifacts";
+    },
+    listBotNotes: (target: unknown) => {
+      state.notesAsked(target);
+      return "notes";
+    },
     readBotArtifact: {},
     listTasks: () => "computer",
     updateTaskView: { label: "update", permissionAtom: () => "permission", run: state.update },
@@ -261,7 +286,10 @@ vi.mock("../../state/channels", () => ({
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
     botTriggerSettingsPermissionAtom: () => "permission",
-    scheduledTasksLive: () => "routines",
+    scheduledTasksLive: (target: unknown) => {
+      state.routinesAsked(target);
+      return "routines";
+    },
     setScheduledTaskEnabled: {
       label: "set enabled",
       permissionAtom: () => "permission",
@@ -290,6 +318,8 @@ vi.mock("../../state/environments", () => ({
                 goatBotMembers: true,
                 goatBotTaskLookupSearch: state.lookupCapable,
                 goatBotTaskChanges: state.lookupCapable,
+                goatBotLibrary: state.libraryCapable,
+                goatBotNotes: state.libraryCapable,
               },
             },
           },
@@ -388,6 +418,12 @@ function reset() {
   state.lookup.mockReset();
   state.readApprovalAtoms = false;
   state.update.mockReset();
+  state.routinesAsked.mockClear();
+  state.libraryAsked.mockClear();
+  state.notesAsked.mockClear();
+  state.computers = [];
+  state.libraryCapable = false;
+  state.reduceMotion = false;
 }
 async function render(
   taskId?: ChannelTaskId,
