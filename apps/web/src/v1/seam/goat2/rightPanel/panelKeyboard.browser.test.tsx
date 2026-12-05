@@ -41,6 +41,8 @@ const { rightPanelThreadRef, V1ThreadRightPanel } = await import("./V1ThreadRigh
 const { Goat2BrowserHost } = await import("../browser/Goat2BrowserHost");
 const { openGoat2BrowserTab } = await import("../../previewStateStore");
 const { dispatchDailyShortcut, dispatchForwardedCommand, liveDailyShortcutLookup } = await import("../../../../ui-state/v1ShortcutsDispatch");
+const { startWorkspaceFocus, workspaceAreaProps } = await import("../../../lib/workspaceFocus");
+const { upsertLocalKeybindingRule, __resetKeybindingsForTests } = await import("../keybindingsStore");
 const { DEFAULT_UI } = await import("../../../../ui-state/uiState");
 const { scopedThreadKey } = await import("@goat/client-runtime/environment");
 
@@ -55,6 +57,7 @@ afterEach(() => {
   useRightPanelStore.getState().removeThread(ref);
   useRightPanelStore.getState().removeThread(otherRef);
   useClosedViewStore.setState({ entries: [] });
+  __resetKeybindingsForTests();
 });
 
 /** Mounts the panel of `shownThread` and the app's keydown -> dispatchDailyShortcut route; returns the setUi spy. */
@@ -63,6 +66,7 @@ async function mount(shownThread: string) {
   row.style.cssText = "display:flex;width:1100px;height:600px";
   document.body.append(row);
   const root = createRoot(row);
+  const stopFocus = startWorkspaceFocus();
   const setUi = vi.fn();
   const deps = () => ({
     state: { ui: { ...DEFAULT_UI, mode: "threads" as const, threadId: shownThread }, rows: [], main: null, bot: null, cards: { [THREAD]: card(THREAD), [OTHER]: card(OTHER) }, projects: [] },
@@ -80,11 +84,14 @@ async function mount(shownThread: string) {
   cleanups.push(() => {
     window.removeEventListener("keydown", onKey);
     unsubscribeForwarded();
+    stopFocus();
     root.unmount();
     row.remove();
   });
   root.render(
     <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
+      <div {...workspaceAreaProps("conversation", 1, "Conversation")}><button>Conversation control</button></div>
+      <div {...workspaceAreaProps("composer", 2, "Composer")}><button>Composer control</button></div>
       <Goat2BrowserHost />
       <V1ThreadRightPanel threadId={shownThread} cwd="/tmp/p3rs" container={row} />
     </V1Boundary>,
@@ -213,4 +220,40 @@ it("a chord forwarded from the page does not act behind an open dialog (same gua
   dialog.remove();
   pressInPage("rightPanel.close");
   await expect.poll(() => tabs().length).toBe(0);
+});
+
+it("forwards workspace focus and maximizes the open panel", async () => {
+  openGoat2BrowserTab(ref, "tab-1", "https://example.com/");
+  useRightPanelStore.getState().openBrowser(ref, "tab-1");
+  await mount(THREAD);
+  await expect.poll(forwardedChords).toEqual(expect.arrayContaining(["workspace.focusNext=f6", "workspace.focusPrevious=shift+f6"]));
+  await expect.poll(() => document.querySelector('[data-workspace-area="panel"]') !== null).toBe(true);
+  const before = document.activeElement;
+  pressInPage("workspace.focusNext");
+  expect(document.activeElement).toBe(before);
+  pressInPage("rightPanel.toggleMaximized");
+  await expect.poll(() => panel(ref).maximized).toBe(true);
+  await expect.poll(() => !!document.querySelector('[aria-label="Restore panel size"]')).toBe(true);
+  await expect.poll(() => document.activeElement?.closest("[data-workspace-area]")?.getAttribute("data-workspace-area")).toBe("panel");
+  pressInPage("workspace.focusNext");
+  await expect.poll(() => document.activeElement?.getAttribute("data-workspace-area")).toBe("conversation");
+  await userEvent.keyboard("{F6}");
+  expect(document.activeElement?.textContent).toBe("Composer control");
+  await userEvent.keyboard("{Shift>}{F6}{/Shift}");
+  expect(document.activeElement?.getAttribute("data-workspace-area")).toBe("conversation");
+  pressInPage("workspace.focusPrevious");
+  await expect.poll(() => document.activeElement?.textContent).toBe("Composer control");
+  pressInPage("rightPanel.toggleMaximized");
+  await expect.poll(() => Boolean(panel(ref).maximized)).toBe(false);
+  await expect.poll(() => !!document.querySelector('[aria-label="Maximize panel"]')).toBe(true);
+});
+
+it("runs a custom maximize binding and forwards it to the page", async () => {
+  expect(upsertLocalKeybindingRule({ command: "rightPanel.toggleMaximized", key: "mod+shift+y" }).ok).toBe(true);
+  openGoat2BrowserTab(ref, "tab-1", "https://example.com/");
+  useRightPanelStore.getState().openBrowser(ref, "tab-1");
+  await mount(THREAD);
+  await expect.poll(forwardedChords).toContain("rightPanel.toggleMaximized=mod+shift+y");
+  await userEvent.keyboard("{Meta>}{Shift>}y{/Shift}{/Meta}");
+  await expect.poll(() => panel(ref).maximized).toBe(true);
 });

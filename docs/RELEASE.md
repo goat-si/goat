@@ -60,6 +60,12 @@ Desktop installers and release manifests carry both `<channel>` (`nightly` or `s
     - `install-goat2-server.sh` and `install-goat2-server.ps1` — also synced to `goat-si/goat2-releases` `main` (skipping unchanged blobs via Git blob SHA-1)
     - `SHA256SUMS` and `SHA256SUMS.sig` (detached Ed25519 signature over `SHA256SUMS`, required on all production publishes and consumed by `crates/goat2-host/src/update.rs`)
 
+### Start the Linux desktop
+
+Extract the desktop tarball as your normal user. From the extracted directory, run `./goat2-desktop-nightly.sh` for Nightly or `./goat2-desktop.sh` for stable.
+
+The launcher uses Electron’s normal sandbox when the bundled helper is configured or the user can create namespaces. If the helper is unavailable and the user namespace probe fails, the launcher prints a warning and starts Electron with `--no-sandbox`. Chromium renderer processes then run without sandbox isolation. If the system lacks the util-linux `unshare` command, the launcher lets Electron attempt normal sandboxed startup.
+
 ### Headless Server Installer Commands & Runtime Inventory
 
 `install-goat2-server.sh` and `install-goat2-server.ps1` unpack the platform server core archive (`goat2-host-<os>-<arch>.{tar.gz,zip}`), verify its SHA-256 against `SHA256SUMS`, and install the complete GOAT 2 host runtime inventory (`goat2-host`, `goat2`, `goat2-acp-mcp-bridge`, `goat2-screen-cell` and the Pen 2 node `goat2-pen`, `.exe` on Windows, with the helpers, Node and `hc`) into the versioned prefix directory with `goat2-host` / `goat2` launchers. `goat2-pen` stays in the version folder beside `goat2-host` (no launcher on PATH, so a separately installed Pen 2 in `~/.local/bin` is never replaced); `goat2-host` runs that copy for the node in `<data dir>/pen`, and `--join <code>` joins with it (falling back to a `goat2-pen` on PATH only for a `--binary` install). Host self-updates (`crates/goat2-host/src/update.rs`) also verify `SHA256SUMS.sig` against the release Ed25519 public key.

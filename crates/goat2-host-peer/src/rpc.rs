@@ -221,6 +221,15 @@ pub enum PeerRpcBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ceiling: Option<RuntimeMode>,
     },
+    /// Agent-origin `thread.organize` with `host` ([crate::peer::MESH_CAP_REMOTE_ORGANIZE]): the
+    /// peer runs `input` (its `threadId` and `clientRequestId` set, `host` cleared) on its own
+    /// thread, for the thread's launcher or, on a full peer, any caller, never above
+    /// `callerRuntimeMode`.
+    OrganizeThread {
+        caller_thread_id: ThreadId,
+        caller_runtime_mode: RuntimeMode,
+        input: goat2_contracts::ThreadOrganizeInput,
+    },
     /// Agent-origin `decision.list` of the threads the caller launched on this peer
     /// ([crate::peer::MESH_CAP_REMOTE_DECISIONS]): their open items, or with `status` their
     /// history. Items above `callerRuntimeMode` (or the launch's ceiling) need the person.

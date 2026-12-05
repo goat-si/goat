@@ -257,3 +257,21 @@ func directURLs(m mesh.Member) []string {
 	}
 	return out
 }
+
+// DirectClass names the address class of a direct candidate's URL (`ws://<ip:port>`) for a pipe's path line (contract
+// "Exact dial and the ready line"): `tailscale` for Tailscale's ranges, `lan` for private, link-local and loopback
+// addresses, `other` for anything else (an address configured for the listener, or a URL that does not parse).
+func DirectClass(u string) string {
+	ap, err := netip.ParseAddrPort(strings.TrimPrefix(u, "ws://"))
+	if err != nil {
+		return "other"
+	}
+	ip := ap.Addr().Unmap()
+	switch {
+	case tailscaleV4.Contains(ip) || tailscaleV6.Contains(ip):
+		return "tailscale"
+	case ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLoopback():
+		return "lan"
+	}
+	return "other"
+}
