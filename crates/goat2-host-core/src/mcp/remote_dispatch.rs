@@ -342,6 +342,9 @@ pub struct PendingCancel {
     /// Not tried again before this time (Unix ms).
     #[serde(default)]
     pub next_attempt_at_ms: i64,
+    /// Time the cancellation was requested, for the missing-binding grace.
+    #[serde(default)]
+    pub requested_at_ms: i64,
 }
 
 /// How often the host looks at pending remote cancels.
@@ -530,6 +533,10 @@ impl Drop for RemoteViewHandle {
 
 /// Host-owned coordinator for Pen 2 remote dispatch, scope bindings, and origin report routing.
 pub struct RemoteDispatchService {
+    test_pause_origin: Mutex<Option<Arc<TestPause>>>,
+    test_pause_peer: Mutex<Option<Arc<TestPause>>>,
+    pub(crate) tools_epochs: Mutex<HashMap<goat2_contracts::BotId, u64>>,
+    peer_admissions: Mutex<HashMap<ThreadId, Arc<PeerAdmission>>>,
     state_path: Option<PathBuf>,
     ui_receipt_store_unreadable: bool,
     /// The state file exists but could not be read or moved aside: never overwrite it.
@@ -545,6 +552,21 @@ pub struct RemoteDispatchService {
     /// snapshot can never replace a newer one (a view closing, a launch and the periodic reconcile
     /// may refresh at once).
     child_refresh: Mutex<()>,
+}
+
+/// Synchronization point for deterministic remote launch race tests.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct TestPause {
+    pub entered: tokio::sync::Notify,
+    pub release: tokio::sync::Notify,
+    pub cancelled: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct PeerAdmission {
+    gate: tokio::sync::Mutex<()>,
+    cancelled: std::sync::atomic::AtomicBool,
 }
 
 impl RemoteDispatchService {
@@ -830,6 +852,10 @@ impl RemoteDispatchService {
                 _ => (PersistedState::default(), false, false),
             };
         Arc::new(Self {
+            test_pause_origin: Mutex::new(None),
+            test_pause_peer: Mutex::new(None),
+            tools_epochs: Mutex::new(HashMap::new()),
+            peer_admissions: Mutex::new(HashMap::new()),
             state_path,
             ui_receipt_store_unreadable,
             persist_blocked,
@@ -849,6 +875,16 @@ impl RemoteDispatchService {
             legacy_cancel_for_tests: std::sync::atomic::AtomicBool::new(false),
             child_refresh: Mutex::new(()),
         })
+    }
+
+    #[doc(hidden)]
+    pub fn set_test_pause_origin(&self, pause: Arc<TestPause>) {
+        *self.test_pause_origin.lock().unwrap() = Some(pause);
+    }
+
+    #[doc(hidden)]
+    pub fn set_test_pause_peer(&self, pause: Arc<TestPause>) {
+        *self.test_pause_peer.lock().unwrap() = Some(pause);
     }
 
     /// The receiving side of a person's attachments sent from another machine.
@@ -942,6 +978,7 @@ impl RemoteDispatchService {
                     stopped_by: stopped_by.clone(),
                     attempts: 0,
                     next_attempt_at_ms: 0,
+                    requested_at_ms: chrono::Utc::now().timestamp_millis(),
                 });
         }
         if ids.is_empty() {
@@ -993,6 +1030,7 @@ impl RemoteDispatchService {
                 stopped_by,
                 attempts: 0,
                 next_attempt_at_ms: 0,
+                requested_at_ms: chrono::Utc::now().timestamp_millis(),
             },
         );
         self.persist_locked(&guard.persisted);
@@ -1037,6 +1075,9 @@ impl RemoteDispatchService {
     fn cancel_failed(&self, correlation_id: &str, now_ms: i64) {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(c) = guard.persisted.pending_cancels.get_mut(correlation_id) {
+            if c.requested_at_ms == 0 {
+                c.requested_at_ms = now_ms;
+            }
             c.attempts = c.attempts.saturating_add(1);
             c.next_attempt_at_ms = cancel_retry_at(now_ms, c.attempts);
             self.persist_locked(&guard.persisted);
@@ -2249,8 +2290,22 @@ fn resolve_outside_client_model_selection(
 
 // ------------------------------------------------------------------ MCP Handlers (Caller / Local)
 
+fn tools_epoch(host: &Host, caller: &Caller) -> Option<(goat2_contracts::BotId, u64)> {
+    let epochs = host
+        .inner
+        .remote_dispatch
+        .tools_epochs
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let card = host.inner.store.card(&caller.thread_id)?;
+    let bot = crate::bot::tools::owner(host, &card)?;
+    let epoch = *epochs.get(&bot.bot_id).unwrap_or(&0);
+    Some((bot.bot_id, epoch))
+}
+
 /// `thread.launch` MCP handler (local + remote Pen 2 dispatch).
 pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs) -> SurfaceResult {
+    let tools_epoch = tools_epoch(host, caller);
     if args.interaction_mode == Some(goat2_contracts::LaunchInteractionMode::Plan)
         && !host.inner.opts.plan_mode_enabled
     {
@@ -2424,6 +2479,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             report_delivery,
             args.client_request_id,
             bot_work_kind,
+            tools_epoch,
         )
         .await;
     }
@@ -2729,6 +2785,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
 /// `task.create` MCP handler: local tasks delegate to `thread.start`, remote `target.host` / `host`
 /// / `machine` tasks route over Pen 2 peer RPC.
 pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> SurfaceResult {
+    let tools_epoch = tools_epoch(host, caller);
     if args.interaction_mode == Some(goat2_contracts::ChildInteractionMode::Plan)
         && !host.inner.opts.plan_mode_enabled
     {
@@ -2950,6 +3007,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             ReportDeliveryMode::Wake,
             args.client_request_id,
             bot_work_kind,
+            tools_epoch,
         )
         .await;
     }
@@ -3166,6 +3224,7 @@ async fn launch_on_remote_peer(
     report_delivery: ReportDeliveryMode,
     client_request_id: Option<String>,
     bot_work_kind: Option<goat2_contracts::BotWorkKind>,
+    tools_epoch: Option<(goat2_contracts::BotId, u64)>,
 ) -> SurfaceResult {
     // Check caller run liveness and IMMEDIATELY drop fence_lock before any network I/O (P0-1).
     if let Err(e) = verify_caller_active(host, caller).await {
@@ -3292,7 +3351,36 @@ async fn launch_on_remote_peer(
     }
     // Pre-register provisional dispatched entry pinned to exact `peer_node_id` before sending the
     // RPC frame so fast completion wakes cannot race ahead of the RPC reply.
+    let pause = host
+        .inner
+        .remote_dispatch
+        .test_pause_origin
+        .lock()
+        .unwrap()
+        .take();
+    if let Some(pause) = pause {
+        pause.entered.notify_one();
+        pause.release.notified().await;
+    }
     {
+        let epochs = host
+            .inner
+            .remote_dispatch
+            .tools_epochs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if tools_epoch
+            .as_ref()
+            .is_some_and(|(bot, epoch)| *epochs.get(bot).unwrap_or(&0) != *epoch)
+            || crate::bot::tools::narrowed_reason(host, &caller.thread_id).is_some()
+        {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "tools_changed",
+                "The bot tools changed during remote launch; retry the request.",
+                false,
+            );
+        }
         let mut guard = host
             .inner
             .remote_dispatch
@@ -3795,7 +3883,7 @@ pub(crate) async fn cancel_dispatched(
 
 /// Try the queued remote cancels once (`force`: whatever their backoff; tests and the answer of a
 /// launch that was in flight). Done: the peer cancelled it, the dispatch is gone, or a launch
-/// older than [LAUNCH_ANSWER_GRACE_MS] is not on its peer. Kept with backoff: a failure, a launch
+/// still missing after [LAUNCH_ANSWER_GRACE_MS] from cancellation. Kept with backoff: a failure, a launch
 /// not on its peer yet, or an older peer that could only stop the current run (the stop is
 /// repeated, so a queued follow-up that starts there is stopped again).
 pub async fn run_pending_cancels(host: &Host, now_ms: i64, force: bool) {
@@ -3808,10 +3896,9 @@ pub async fn run_pending_cancels(host: &Host, now_ms: i64, force: bool) {
         match cancel_dispatched(host, &d, &pending.reason, pending.stopped_by.clone()).await {
             Ok(CancelAttempt::Cancelled) => svc.cancel_done(&id),
             Ok(CancelAttempt::NotLaunched) => {
-                let launched_ms = chrono::DateTime::parse_from_rfc3339(&d.created_at)
-                    .map(|t| t.timestamp_millis())
-                    .unwrap_or(0);
-                if now_ms.saturating_sub(launched_ms) >= LAUNCH_ANSWER_GRACE_MS {
+                if pending.requested_at_ms != 0
+                    && now_ms.saturating_sub(pending.requested_at_ms) >= LAUNCH_ANSWER_GRACE_MS
+                {
                     svc.cancel_done(&id);
                 } else {
                     svc.cancel_failed(&id, now_ms);
@@ -7546,6 +7633,16 @@ async fn execute_remote_launch(
         }
     };
 
+    // Admission is installed before exposing the binding; cancellation marks it before waiting.
+    let admission = Arc::new(PeerAdmission::default());
+    let admission_guard = admission.gate.lock().await;
+    host.inner
+        .remote_dispatch
+        .peer_admissions
+        .lock()
+        .unwrap()
+        .insert(card.id.clone(), admission.clone());
+
     let binding = RemoteOriginBinding {
         thread_id: card.id.clone(),
         origin_peer_node_id: peer.node_id.clone(),
@@ -7577,10 +7674,39 @@ async fn execute_remote_launch(
     }
 
     // Subscribe to thread completion BEFORE dispatching initial input so fast runs are never missed.
+    let pause = host
+        .inner
+        .remote_dispatch
+        .test_pause_peer
+        .lock()
+        .unwrap()
+        .clone();
+    if let Some(pause) = pause {
+        pause.entered.notify_one();
+        pause.release.notified().await;
+    }
     if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
         spawn_remote_completion_watcher(host.clone(), binding);
     }
 
+    if admission
+        .cancelled
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        host.inner
+            .remote_dispatch
+            .peer_admissions
+            .lock()
+            .unwrap()
+            .remove(&card.id);
+        drop(admission_guard);
+        return SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "cancelled",
+            "Remote launch was cancelled before its first input",
+            false,
+        );
+    }
     let mut run_id: Option<RunId> = None;
     let mut launch_status: Option<&'static str> = None;
     if let Some(message) = message.filter(|m| !m.trim().is_empty()) {
@@ -7618,10 +7744,24 @@ async fn execute_remote_launch(
                 });
             }
             Err(r) => {
+                host.inner
+                    .remote_dispatch
+                    .peer_admissions
+                    .lock()
+                    .unwrap()
+                    .remove(&card.id);
                 return SurfaceResult::err(ErrorCode::Internal, "internal", r.message, false);
             }
         }
     }
+
+    host.inner
+        .remote_dispatch
+        .peer_admissions
+        .lock()
+        .unwrap()
+        .remove(&card.id);
+    drop(admission_guard);
 
     let mut out = json!({
         "threadId": card.id,
@@ -8180,6 +8320,33 @@ async fn handle_remote_cancel(
         Ok(c) => c,
         Err(e) => return *e,
     };
+    let admission = host
+        .inner
+        .remote_dispatch
+        .peer_admissions
+        .lock()
+        .unwrap()
+        .get(&card.id)
+        .cloned();
+    if let Some(admission) = &admission {
+        admission
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(pause) = host
+            .inner
+            .remote_dispatch
+            .test_pause_peer
+            .lock()
+            .unwrap()
+            .as_ref()
+        {
+            pause.cancelled.notify_one();
+        }
+    }
+    let _admission_guard = match &admission {
+        Some(admission) => Some(admission.gate.lock().await),
+        None => None,
+    };
     let outcome = match ask(host, &card.id, |tx| Msg::CancelTask {
         reason: reason.clone(),
         stopped_by: stopped_by.clone(),
@@ -8197,12 +8364,16 @@ async fn handle_remote_cancel(
     // (GOAT 1 asks for stopCascade, ChannelRemoteWorkers.ts:2673-2686).
     let descendants = descendants_here(host, &card.id);
     for child in &descendants {
-        let _ = ask(host, child, |tx| Msg::CancelTask {
+        if let Err(r) = ask(host, child, |tx| Msg::CancelTask {
             reason: reason.clone(),
             stopped_by: stopped_by.clone(),
             reply: tx,
         })
-        .await;
+        .await
+        {
+            let e = crate::api::command_error(r.code, r.message);
+            return SurfaceResult::err(e.code, e.reason, e.message, e.retryable);
+        }
     }
     SurfaceResult::ok(json!({
         "threadId": card.id,

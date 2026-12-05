@@ -7047,3 +7047,101 @@ async fn a_launcher_pages_through_more_remote_decisions_than_a_page_holds() {
     a.host.shutdown().await;
     b.host.shutdown().await;
 }
+
+async fn s1c_spawn_launch(
+    host: Host,
+    caller: Caller,
+    key: &'static str,
+) -> tokio::task::JoinHandle<SurfaceResult> {
+    tokio::spawn(async move {
+        host.thread_launch(
+            &caller,
+            ThreadLaunchArgs {
+                title: format!("S1c {key}"),
+                host: Some("peer-b".into()),
+                project_id: None,
+                cwd: Some("/tmp".into()),
+                scratch: Some(true),
+                generate_title: None,
+                model_selection: None,
+                runtime_mode: None,
+                interaction_mode: None,
+                workspace_strategy: None,
+                message: Some("Work until stopped".into()),
+                notify_on_completion: Some(false),
+                report_delivery: None,
+                client_request_id: Some(key.into()),
+                bot_work_kind: None,
+            },
+        )
+        .await
+    })
+}
+
+#[tokio::test]
+async fn s1c_cancel_after_binding_before_input_never_starts() {
+    let (a, b, _) = two_peers().await;
+    let caller = create_bot_thread(&a.host, &a.fake, "s1c-peer").await;
+    let pause = Arc::new(goat2_host::mcp::remote_dispatch::TestPause::default());
+    goat2_host::bot::tools::remote_dispatch_for_tests(&b.host).set_test_pause_peer(pause.clone());
+    let launch = s1c_spawn_launch(a.host.clone(), caller.clone(), "peer-gap").await;
+    tokio::time::timeout(Duration::from_secs(10), pause.entered.notified())
+        .await
+        .unwrap();
+    narrow_bot_tools(&a.host, &caller.thread_id, "s1c-peer-narrow").await;
+    tokio::time::timeout(Duration::from_secs(10), pause.cancelled.notified())
+        .await
+        .unwrap();
+    pause.release.notify_one();
+    let result = launch.await.unwrap();
+    let card = b
+        .host
+        .store()
+        .cards()
+        .into_iter()
+        .find(|c| c.title == "S1c peer-gap")
+        .unwrap();
+    assert!(
+        matches!(result, SurfaceResult::Error { .. }),
+        "cancelled launch admitted input: {result:?}"
+    );
+    assert_eq!(
+        runs_started(&b.host, &card.id),
+        0,
+        "cancelled launch started its first turn"
+    );
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn s1c_narrow_before_registration_never_starts() {
+    let (a, b, _) = two_peers().await;
+    let caller = create_bot_thread(&a.host, &a.fake, "s1c-origin").await;
+    let pause = Arc::new(goat2_host::mcp::remote_dispatch::TestPause::default());
+    goat2_host::bot::tools::remote_dispatch_for_tests(&a.host).set_test_pause_origin(pause.clone());
+    let launch = s1c_spawn_launch(a.host.clone(), caller.clone(), "origin-gap").await;
+    tokio::time::timeout(Duration::from_secs(10), pause.entered.notified())
+        .await
+        .unwrap();
+    narrow_bot_tools(&a.host, &caller.thread_id, "s1c-origin-narrow").await;
+    pause.release.notify_one();
+    let result = launch.await.unwrap();
+    let card = b
+        .host
+        .store()
+        .cards()
+        .into_iter()
+        .find(|c| c.title == "S1c origin-gap");
+    assert!(
+        matches!(result, SurfaceResult::Error { .. }),
+        "narrowed launch admitted input: {result:?}"
+    );
+    assert!(
+        card.as_ref()
+            .is_none_or(|c| runs_started(&b.host, &c.id) == 0),
+        "narrowed launch started its first turn"
+    );
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}

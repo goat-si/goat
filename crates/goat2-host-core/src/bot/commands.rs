@@ -351,33 +351,46 @@ pub(crate) async fn update_bot_with_memory_isolation(
     let mut tools_narrowed = false;
     // A model sent here is the person's choice, even one equal to the host's own pick.
     let model_selected = applied_selection.is_some();
-    let updated = registry::update_bot_selecting(host, bot_id, model_selected, |b| {
-        if let Some(name) = change.name {
-            b.name = name;
+    let updated = {
+        let mut epochs = host
+            .inner
+            .remote_dispatch
+            .tools_epochs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let updated = registry::update_bot_selecting(host, bot_id, model_selected, |b| {
+            if let Some(name) = change.name {
+                b.name = name;
+            }
+            if let Some(purpose) = change.purpose {
+                b.purpose = purpose;
+            }
+            if let Some(face) = change.face {
+                b.face = face;
+            }
+            if let Some(selection) = applied_selection {
+                b.default_model_selection = selection;
+            }
+            if let Some(text) = change.instructions {
+                b.instructions = (!text.trim().is_empty()).then_some(text);
+            }
+            if let Some(exclude) = exclude_shared_memory {
+                b.exclude_shared_memory = exclude;
+            }
+            if let Some(tools) = change.tools {
+                // v1 ChannelBotProfiles.ts:326: narrowed against the stored profile, under the write.
+                tools_narrowed =
+                    goat2_contracts::BotTools::narrowed(b.tools.as_ref(), Some(&tools));
+                b.tools = Some(tools);
+            }
+        })
+        .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+        .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
+        if tools_narrowed {
+            *epochs.entry(bot_id.clone()).or_default() += 1;
         }
-        if let Some(purpose) = change.purpose {
-            b.purpose = purpose;
-        }
-        if let Some(face) = change.face {
-            b.face = face;
-        }
-        if let Some(selection) = applied_selection {
-            b.default_model_selection = selection;
-        }
-        if let Some(text) = change.instructions {
-            b.instructions = (!text.trim().is_empty()).then_some(text);
-        }
-        if let Some(exclude) = exclude_shared_memory {
-            b.exclude_shared_memory = exclude;
-        }
-        if let Some(tools) = change.tools {
-            // v1 ChannelBotProfiles.ts:326: narrowed against the stored profile, under the write.
-            tools_narrowed = goat2_contracts::BotTools::narrowed(b.tools.as_ref(), Some(&tools));
-            b.tools = Some(tools);
-        }
-    })
-    .map_err(|e| command_error(Reason::Internal, e.to_string()))?
-    .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
+        updated
+    };
     // v1 ChannelBotMembers.ts:693-704: the bot's running work stops once the narrower tools are
     // saved; its session is replaced on its next start (brief::SessionRecord::tools).
     if tools_narrowed {
