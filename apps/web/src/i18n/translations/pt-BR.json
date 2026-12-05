@@ -4729,5 +4729,19 @@
   "forge.createUnavailable": "Criar {kind} está indisponível no momento.",
   "forge.prSingular": "pull request",
   "forge.mrSingular": "merge request",
-  "forge.actionWithReason": "{action}: {reason}"
+  "forge.actionWithReason": "{action}: {reason}",
+  "files.loadFolderFailed": "Não foi possível carregar a pasta.",
+  "files.listFolderFailed": "Não foi possível listar a pasta.",
+  "files.showFileFailed": "Não foi possível exibir o arquivo.",
+  "sideChat.startFailed": "Não foi possível iniciar o bate-papo paralelo.",
+  "sideChat.restoreFailed": "Não foi possível restaurar o bate-papo paralelo.",
+  "sideChat.closeFailed": "Não foi possível fechar o bate-papo paralelo.",
+  "forge.invalidResponse": "Resposta {operation} inválida do host.",
+  "forge.initializationError": "Falha ao inicializar Git.",
+  "forge.publishError": "Falha ao publicar o repositório.",
+  "forge.gitActionError": "Falha na ação do Git.",
+  "forge.gitPullError": "Falha no git pull.",
+  "forge.threadPrLoadFailed": "Não foi possível carregar a pull request da conversa.",
+  "forge.prLoadFailed": "Não foi possível carregar a pull request.",
+  "forge.providersLoadFailed": "Não foi possível carregar os provedores forge."
 }

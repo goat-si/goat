@@ -4729,5 +4729,19 @@
   "forge.createUnavailable": "{kind} kann derzeit nicht erstellt werden.",
   "forge.prSingular": "Pull Request",
   "forge.mrSingular": "Merge Request",
-  "forge.actionWithReason": "{action}: {reason}"
+  "forge.actionWithReason": "{action}: {reason}",
+  "files.loadFolderFailed": "Ordner konnte nicht geladen werden.",
+  "files.listFolderFailed": "Der Ordner konnte nicht aufgelistet werden.",
+  "files.showFileFailed": "Die Datei konnte nicht angezeigt werden.",
+  "sideChat.startFailed": "Nebenchat konnte nicht gestartet werden.",
+  "sideChat.restoreFailed": "Nebenchat konnte nicht wiederhergestellt werden.",
+  "sideChat.closeFailed": "Nebenchat konnte nicht geschlossen werden.",
+  "forge.invalidResponse": "Ungültige {operation}-Antwort vom Host.",
+  "forge.initializationError": "Git-Initialisierung fehlgeschlagen.",
+  "forge.publishError": "Repository-Veröffentlichung fehlgeschlagen.",
+  "forge.gitActionError": "Git-Aktion fehlgeschlagen.",
+  "forge.gitPullError": "Git Pull fehlgeschlagen.",
+  "forge.threadPrLoadFailed": "Pull Request des Threads konnte nicht geladen werden.",
+  "forge.prLoadFailed": "Pull Request konnte nicht geladen werden.",
+  "forge.providersLoadFailed": "Forge-Anbieter konnten nicht geladen werden."
 }

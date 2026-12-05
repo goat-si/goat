@@ -4729,5 +4729,19 @@
   "forge.createUnavailable": "Crear {kind} no está disponible actualmente.",
   "forge.prSingular": "pull request",
   "forge.mrSingular": "merge request",
-  "forge.actionWithReason": "{action}: {reason}"
+  "forge.actionWithReason": "{action}: {reason}",
+  "files.loadFolderFailed": "No se pudo cargar la carpeta.",
+  "files.listFolderFailed": "No se pudo listar la carpeta.",
+  "files.showFileFailed": "No se pudo mostrar el archivo.",
+  "sideChat.startFailed": "No se pudo iniciar el chat lateral.",
+  "sideChat.restoreFailed": "No se pudo restaurar el chat lateral.",
+  "sideChat.closeFailed": "No se pudo cerrar el chat lateral.",
+  "forge.invalidResponse": "Respuesta {operation} no válida del host.",
+  "forge.initializationError": "Falló la inicialización de Git.",
+  "forge.publishError": "Falló la publicación del repositorio.",
+  "forge.gitActionError": "Falló la acción de Git.",
+  "forge.gitPullError": "Falló git pull.",
+  "forge.threadPrLoadFailed": "No se pudo cargar la pull request del hilo.",
+  "forge.prLoadFailed": "No se pudo cargar la pull request.",
+  "forge.providersLoadFailed": "No se pudieron cargar los proveedores de forge."
 }

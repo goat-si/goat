@@ -4729,5 +4729,19 @@
   "forge.createUnavailable": "当前无法创建 {kind}。",
   "forge.prSingular": "拉取请求",
   "forge.mrSingular": "合并请求",
-  "forge.actionWithReason": "{action}：{reason}"
+  "forge.actionWithReason": "{action}：{reason}",
+  "files.loadFolderFailed": "无法加载文件夹。",
+  "files.listFolderFailed": "无法列出文件夹内容。",
+  "files.showFileFailed": "无法显示文件。",
+  "sideChat.startFailed": "无法启动侧边聊天。",
+  "sideChat.restoreFailed": "无法恢复侧边聊天。",
+  "sideChat.closeFailed": "无法关闭侧边聊天。",
+  "forge.invalidResponse": "主机返回的 {operation} 响应无效。",
+  "forge.initializationError": "Git 初始化失败。",
+  "forge.publishError": "仓库发布失败。",
+  "forge.gitActionError": "Git 操作失败。",
+  "forge.gitPullError": "Git 拉取失败。",
+  "forge.threadPrLoadFailed": "无法加载线程拉取请求。",
+  "forge.prLoadFailed": "无法加载拉取请求。",
+  "forge.providersLoadFailed": "无法加载 forge 提供商。"
 }

@@ -4729,5 +4729,19 @@
   "forge.createUnavailable": "現在 {kind} を作成できません。",
   "forge.prSingular": "プルリクエスト",
   "forge.mrSingular": "マージリクエスト",
-  "forge.actionWithReason": "{action}: {reason}"
+  "forge.actionWithReason": "{action}: {reason}",
+  "files.loadFolderFailed": "フォルダーを読み込めませんでした。",
+  "files.listFolderFailed": "フォルダーを一覧表示できませんでした。",
+  "files.showFileFailed": "ファイルを表示できませんでした。",
+  "sideChat.startFailed": "サイドチャットを開始できませんでした。",
+  "sideChat.restoreFailed": "サイドチャットを復元できませんでした。",
+  "sideChat.closeFailed": "サイドチャットを閉じられませんでした。",
+  "forge.invalidResponse": "ホストからの {operation} 応答が無効です。",
+  "forge.initializationError": "Git の初期化に失敗しました。",
+  "forge.publishError": "リポジトリの公開に失敗しました。",
+  "forge.gitActionError": "Git 操作に失敗しました。",
+  "forge.gitPullError": "Git pull に失敗しました。",
+  "forge.threadPrLoadFailed": "スレッドのプルリクエストを読み込めませんでした。",
+  "forge.prLoadFailed": "プルリクエストを読み込めませんでした。",
+  "forge.providersLoadFailed": "forge プロバイダーを読み込めませんでした。"
 }

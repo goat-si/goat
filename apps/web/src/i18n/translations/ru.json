@@ -4729,5 +4729,19 @@
   "forge.createUnavailable": "Создание {kind} сейчас недоступно.",
   "forge.prSingular": "pull request",
   "forge.mrSingular": "merge request",
-  "forge.actionWithReason": "{action}: {reason}"
+  "forge.actionWithReason": "{action}: {reason}",
+  "files.loadFolderFailed": "Не удалось загрузить папку.",
+  "files.listFolderFailed": "Не удалось получить список папки.",
+  "files.showFileFailed": "Не удалось показать файл.",
+  "sideChat.startFailed": "Не удалось начать боковой чат.",
+  "sideChat.restoreFailed": "Не удалось восстановить боковой чат.",
+  "sideChat.closeFailed": "Не удалось закрыть боковой чат.",
+  "forge.invalidResponse": "Недопустимый ответ {operation} от хоста.",
+  "forge.initializationError": "Ошибка инициализации Git.",
+  "forge.publishError": "Не удалось опубликовать репозиторий.",
+  "forge.gitActionError": "Ошибка действия Git.",
+  "forge.gitPullError": "Ошибка git pull.",
+  "forge.threadPrLoadFailed": "Не удалось загрузить pull request треда.",
+  "forge.prLoadFailed": "Не удалось загрузить pull request.",
+  "forge.providersLoadFailed": "Не удалось загрузить провайдеры forge."
 }

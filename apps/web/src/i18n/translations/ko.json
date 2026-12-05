@@ -4729,5 +4729,19 @@
   "forge.createUnavailable": "지금은 {kind}을(를) 만들 수 없어요.",
   "forge.prSingular": "풀 리퀘스트",
   "forge.mrSingular": "머지 리퀘스트",
-  "forge.actionWithReason": "{action}: {reason}"
+  "forge.actionWithReason": "{action}: {reason}",
+  "files.loadFolderFailed": "폴더를 불러오지 못했어요.",
+  "files.listFolderFailed": "폴더 목록을 불러오지 못했어요.",
+  "files.showFileFailed": "파일을 표시하지 못했어요.",
+  "sideChat.startFailed": "사이드 채팅을 시작하지 못했어요.",
+  "sideChat.restoreFailed": "사이드 채팅을 복원하지 못했어요.",
+  "sideChat.closeFailed": "사이드 채팅을 닫지 못했어요.",
+  "forge.invalidResponse": "호스트의 {operation} 응답이 올바르지 않아요.",
+  "forge.initializationError": "Git을 초기화하지 못했어요.",
+  "forge.publishError": "저장소를 게시하지 못했어요.",
+  "forge.gitActionError": "Git 작업에 실패했어요.",
+  "forge.gitPullError": "Git pull에 실패했어요.",
+  "forge.threadPrLoadFailed": "스레드의 풀 리퀘스트를 불러오지 못했어요.",
+  "forge.prLoadFailed": "풀 리퀘스트를 불러오지 못했어요.",
+  "forge.providersLoadFailed": "forge 제공자를 불러오지 못했어요."
 }
