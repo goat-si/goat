@@ -494,13 +494,6 @@
     "Previous agents list",
     "No previous agents yet."
   ],
-  "apps/web/src/v1/seam/goat2/browser/V1BrowserTab.tsx": [
-    "Unable to start element picker",
-    "Element attached (preview thumbnail unavailable)",
-    "Annotation attached to composer",
-    "Ask",
-    "This tab is open in the GOAT desktop app."
-  ],
   "apps/web/src/v1/seam/goat2/composer/ComposerAttachmentStrip.tsx": [
     "Preview {}",
     "View snapshot accessibility context",

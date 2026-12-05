@@ -4642,5 +4642,13 @@
   "rightPanel.pathCopied": "Chemin copié",
   "files.hideTree": "Masquer l’arborescence",
   "files.showTree": "Afficher l’arborescence",
-  "files.pickInTree": "Choisissez un fichier dans l’arborescence pour l’ouvrir ici."
+  "files.pickInTree": "Choisissez un fichier dans l’arborescence pour l’ouvrir ici.",
+  "browser.ask": "Demander",
+  "browser.pageUnreachable": "Page inaccessible",
+  "browser.loadToAnnotate": "Chargez une page pour l’annoter",
+  "browser.waitingPage": "En attente du chargement de la page",
+  "browser.pickerFailed": "Impossible de démarrer le sélecteur d’élément",
+  "browser.elementAttachedNoThumbnail": "Élément joint (miniature indisponible)",
+  "browser.annotationAttached": "Annotation jointe à la saisie",
+  "browser.desktopTab": "Cet onglet est ouvert dans l’application de bureau GOAT."
 }

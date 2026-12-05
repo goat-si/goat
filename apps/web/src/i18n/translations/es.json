@@ -4642,5 +4642,13 @@
   "rightPanel.pathCopied": "Ruta copiada",
   "files.hideTree": "Ocultar árbol de archivos",
   "files.showTree": "Mostrar árbol de archivos",
-  "files.pickInTree": "Selecciona un archivo del árbol para abrirlo aquí."
+  "files.pickInTree": "Selecciona un archivo del árbol para abrirlo aquí.",
+  "browser.ask": "Preguntar",
+  "browser.pageUnreachable": "No se puede acceder a la página",
+  "browser.loadToAnnotate": "Carga una página para anotarla",
+  "browser.waitingPage": "Esperando a que cargue la página",
+  "browser.pickerFailed": "No se pudo iniciar el selector de elementos",
+  "browser.elementAttachedNoThumbnail": "Elemento adjuntado (miniatura no disponible)",
+  "browser.annotationAttached": "Anotación adjuntada al editor",
+  "browser.desktopTab": "Esta pestaña está abierta en la aplicación de escritorio GOAT."
 }

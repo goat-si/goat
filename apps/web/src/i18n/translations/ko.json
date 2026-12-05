@@ -4642,5 +4642,13 @@
   "rightPanel.pathCopied": "경로를 복사했어요",
   "files.hideTree": "파일 트리 숨기기",
   "files.showTree": "파일 트리 표시",
-  "files.pickInTree": "트리에서 파일을 선택하면 여기에 열려요."
+  "files.pickInTree": "트리에서 파일을 선택하면 여기에 열려요.",
+  "browser.ask": "질문",
+  "browser.pageUnreachable": "페이지에 연결할 수 없어요",
+  "browser.loadToAnnotate": "주석을 달 페이지를 불러와 주세요",
+  "browser.waitingPage": "페이지가 로드되기를 기다리는 중",
+  "browser.pickerFailed": "요소 선택기를 시작하지 못했어요",
+  "browser.elementAttachedNoThumbnail": "요소를 첨부했어요 (미리보기 이미지를 사용할 수 없음)",
+  "browser.annotationAttached": "주석을 입력창에 첨부했어요",
+  "browser.desktopTab": "이 탭은 GOAT 데스크톱 앱에서 열려 있어요."
 }

@@ -4642,5 +4642,13 @@
   "rightPanel.pathCopied": "Pfad kopiert",
   "files.hideTree": "Dateibaum ausblenden",
   "files.showTree": "Dateibaum anzeigen",
-  "files.pickInTree": "Wähle eine Datei im Baum, um sie hier zu öffnen."
+  "files.pickInTree": "Wähle eine Datei im Baum, um sie hier zu öffnen.",
+  "browser.ask": "Fragen",
+  "browser.pageUnreachable": "Seite nicht erreichbar",
+  "browser.loadToAnnotate": "Lade eine Seite für Anmerkungen",
+  "browser.waitingPage": "Warten auf das Laden der Seite",
+  "browser.pickerFailed": "Elementauswahl konnte nicht gestartet werden",
+  "browser.elementAttachedNoThumbnail": "Element angehängt (Vorschaubild nicht verfügbar)",
+  "browser.annotationAttached": "Anmerkung an Eingabe angehängt",
+  "browser.desktopTab": "Dieser Tab ist in der GOAT-Desktop-App geöffnet."
 }

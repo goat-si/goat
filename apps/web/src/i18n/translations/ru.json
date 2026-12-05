@@ -4642,5 +4642,13 @@
   "rightPanel.pathCopied": "Путь скопирован",
   "files.hideTree": "Скрыть дерево файлов",
   "files.showTree": "Показать дерево файлов",
-  "files.pickInTree": "Выберите файл в дереве, чтобы открыть его здесь."
+  "files.pickInTree": "Выберите файл в дереве, чтобы открыть его здесь.",
+  "browser.ask": "Спросить",
+  "browser.pageUnreachable": "Страница недоступна",
+  "browser.loadToAnnotate": "Загрузите страницу для аннотации",
+  "browser.waitingPage": "Ожидание загрузки страницы",
+  "browser.pickerFailed": "Не удалось запустить выбор элемента",
+  "browser.elementAttachedNoThumbnail": "Элемент прикреплён (миниатюра недоступна)",
+  "browser.annotationAttached": "Аннотация прикреплена к полю ввода",
+  "browser.desktopTab": "Эта вкладка открыта в приложении GOAT для компьютера."
 }

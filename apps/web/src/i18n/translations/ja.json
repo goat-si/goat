@@ -4642,5 +4642,13 @@
   "rightPanel.pathCopied": "パスをコピーしました",
   "files.hideTree": "ファイルツリーを非表示",
   "files.showTree": "ファイルツリーを表示",
-  "files.pickInTree": "ツリーからファイルを選んでここで開きます。"
+  "files.pickInTree": "ツリーからファイルを選んでここで開きます。",
+  "browser.ask": "質問",
+  "browser.pageUnreachable": "ページにアクセスできません",
+  "browser.loadToAnnotate": "注釈するページを読み込んでください",
+  "browser.waitingPage": "ページの読み込みを待機中",
+  "browser.pickerFailed": "要素選択を開始できません",
+  "browser.elementAttachedNoThumbnail": "要素を添付しました（プレビュー画像なし）",
+  "browser.annotationAttached": "注釈を入力欄に添付しました",
+  "browser.desktopTab": "このタブは GOAT デスクトップアプリで開いています。"
 }

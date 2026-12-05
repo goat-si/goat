@@ -4642,5 +4642,13 @@
   "rightPanel.pathCopied": "路径已复制",
   "files.hideTree": "隐藏文件树",
   "files.showTree": "显示文件树",
-  "files.pickInTree": "在文件树中选择一个文件以在此打开。"
+  "files.pickInTree": "在文件树中选择一个文件以在此打开。",
+  "browser.ask": "提问",
+  "browser.pageUnreachable": "无法访问页面",
+  "browser.loadToAnnotate": "加载页面以添加批注",
+  "browser.waitingPage": "等待页面加载",
+  "browser.pickerFailed": "无法启动元素选择器",
+  "browser.elementAttachedNoThumbnail": "元素已附加（预览缩略图不可用）",
+  "browser.annotationAttached": "批注已附加到输入框",
+  "browser.desktopTab": "此标签页已在 GOAT 桌面应用中打开。"
 }
