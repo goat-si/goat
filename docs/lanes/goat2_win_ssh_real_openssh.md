@@ -46,3 +46,13 @@ change on this branch.
 - Proposed follow-up (reviewer to coordinator): a fresh lane stacked on this branch that, on Windows, takes the
   home for GOAT's SSH files from the profile folder (`SHGetKnownFolderPath(FOLDERID_Profile)`), the folder Windows
   OpenSSH uses, and fails closed when it cannot be read.
+
+
+## Follow-up: goat2_win_ssh_profile_home (stacked on this branch)
+
+On Windows every ssh path GOAT uses (the check before each ssh or scp, the connector's home, the fleet backend's
+`~/.ssh/config`) now comes from `config::ssh_home_dir`: the token user's
+`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\<SID>\ProfileImagePath`, as OpenSSH for Windows
+finds `~` (`contrib/win32/win32compat/pwd.c` `get_passwd`, PowerShell/openssh-portable @ 588d479731d6). `HOME` and
+`USERPROFILE` are never read for it; when the value cannot be read GOAT starts no ssh (OpenSSH itself would fall
+back to the Windows folder). `config::home_dir` (data dir, update prefix, leases, service) is unchanged.
