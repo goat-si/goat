@@ -10,7 +10,8 @@ use goat2_contracts::{
     ThreadId,
 };
 use goat2_host_diagnostics::storage_approval::{
-    Claim, ConsentLedger, ExecutionState, ItemOutcome, ItemResult, PlanItem, file_store, plan_hash,
+    Claim, ConsentLedger, ExecutionState, ItemOutcome, ItemResult, PlanItem, PlanTarget,
+    file_store, plan_hash,
 };
 
 use crate::core::Host;
@@ -40,6 +41,27 @@ fn stale() -> io::Error {
 
 fn now_ms() -> io::Result<u64> {
     u64::try_from(chrono::Utc::now().timestamp_millis()).map_err(io::Error::other)
+}
+
+async fn resolve_snapshot(host: &Host, item: &PlanItem, thread: &ThreadId) -> io::Result<PlanItem> {
+    let store = &host.inner.worktree_snapshots;
+    let row = super::storage_snapshot::resolve(
+        store,
+        chrono::Utc::now().timestamp_millis(),
+        &item.item_id,
+        thread.as_str(),
+    )
+    .map_err(|_| stale())?
+    .ok_or_else(stale)?;
+    let projected = super::storage_snapshot::project(&row).map_err(|_| stale())?;
+    if !store
+        .validate_exact(&crate::worktree::git::Git::default(), &row)
+        .await
+        .map_err(|_| stale())?
+    {
+        return Err(stale());
+    }
+    Ok(projected)
 }
 
 /// Return a handoff only for a current, unchanged ticket with a matching open request.
@@ -78,6 +100,9 @@ pub(crate) async fn pending_approval(
             ))
         })?;
     let request = RequestId::new(&request_id);
+    if items.is_empty() || items.len() > 100 {
+        return Err(stale());
+    }
     match super::storage_resolution::lookup(host, environment, &thread, &request, &items) {
         Err(super::storage_resolution::LookupError::Pending) => (),
         Ok(_) => return Ok(None),
@@ -93,6 +118,14 @@ pub(crate) async fn pending_approval(
         let remaining = deadline
             .checked_duration_since(Instant::now())
             .ok_or_else(stale)?;
+        if matches!(item.target, PlanTarget::Snapshot { .. }) {
+            observed.push(
+                tokio::time::timeout(remaining, resolve_snapshot(host, item, &thread))
+                    .await
+                    .map_err(|_| stale())??,
+            );
+            continue;
+        }
         let limits = ScanLimits {
             max_entries: 100_000,
             max_depth: 128,
@@ -125,6 +158,7 @@ pub(crate) async fn pending_approval(
             path,
             bytes: metadata.logical_bytes,
             mtime_hash: stamp,
+            target: PlanTarget::Worktree,
         });
     }
     if plan_hash(environment, &observed).map_err(|_| stale())? != saved_hash {
@@ -237,10 +271,29 @@ pub(crate) async fn claim(
         Ok(plan) => plan,
         Err(results) => return Ok(Admission::Finished(results)),
     };
-    let ids: Vec<_> = items.iter().map(|item| item.item_id.clone()).collect();
-    let observed = super::storage_cleanup::resolve_selection(host, &ids)
-        .await
-        .map_err(|_| stale())?;
+    if items.is_empty() || items.len() > 100 {
+        return Err(stale());
+    }
+    let observed = if matches!(
+        items.first().map(|item| &item.target),
+        Some(PlanTarget::Snapshot { .. })
+    ) {
+        let mut observed = Vec::with_capacity(items.len());
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        for item in &items {
+            observed.push(
+                tokio::time::timeout_at(deadline, resolve_snapshot(host, item, &thread))
+                    .await
+                    .map_err(|_| stale())??,
+            );
+        }
+        observed
+    } else {
+        let ids: Vec<_> = items.iter().map(|item| item.item_id.clone()).collect();
+        super::storage_cleanup::resolve_selection(host, &ids)
+            .await
+            .map_err(|_| stale())?
+    };
     let hash = plan_hash(&environment, &observed).map_err(|_| stale())?;
     let approval = super::storage_resolution::lookup(
         host,
@@ -306,6 +359,70 @@ pub(crate) async fn execute(
     let git = Git::default();
     let mut results = Vec::with_capacity(plan.items.len());
     for item in &plan.items {
+        if let PlanTarget::Snapshot {
+            repository_path,
+            ref_name,
+            sha,
+            owner_thread,
+        } = &item.target
+        {
+            let row = super::storage_snapshot::resolve(
+                &host.inner.worktree_snapshots,
+                chrono::Utc::now().timestamp_millis(),
+                &item.item_id,
+                plan.thread.as_str(),
+            )
+            .ok()
+            .flatten();
+            let outcome = if owner_thread != plan.thread.as_str() {
+                None
+            } else if let Some(row) =
+                row.filter(|row| super::storage_snapshot::project(row).ok().as_ref() == Some(item))
+            {
+                // The live host holds the data-home store lock. Part 5 reserves the
+                // exact ledger row across its Git compare-and-delete transaction.
+                Some(
+                    host.inner
+                        .worktree_snapshots
+                        .remove_exact(
+                            &git,
+                            std::path::Path::new(repository_path),
+                            owner_thread,
+                            ref_name,
+                            sha,
+                            &row,
+                        )
+                        .await,
+                )
+            } else {
+                None
+            };
+            let (outcome, reason, recoverable_bytes) = match outcome {
+                Some(Ok(true)) => (
+                    ItemOutcome::Deleted,
+                    "Snapshot reference removed; reclaimed bytes unknown",
+                    None,
+                ),
+                Some(Err(_)) => (
+                    ItemOutcome::Retained,
+                    "Snapshot outcome could not be verified",
+                    Some(0),
+                ),
+                Some(Ok(false)) | None => (
+                    ItemOutcome::Stale,
+                    "Snapshot changed or could not be verified",
+                    Some(0),
+                ),
+            };
+            results.push(ItemResult {
+                item_id: item.item_id.clone(),
+                outcome,
+                reason: reason.into(),
+                measured_bytes: Some(item.bytes),
+                recoverable_bytes,
+            });
+            continue;
+        }
         let card = host.inner.store.card_checked(&plan.thread).ok().flatten();
         let Some(card) = card else {
             results.push(ItemResult {
@@ -445,6 +562,7 @@ mod tests {
             path: "/fixture".into(),
             bytes: 7,
             mtime_hash: "fixture-stamp".into(),
+            target: PlanTarget::Worktree,
         }];
         let result = ItemResult {
             item_id: "fixture".into(),
@@ -649,7 +767,6 @@ mod tests {
             dir.path().display().to_string(),
         );
         opts.storage_cleanup_approval_enabled = true;
-        opts.storage_cleanup_backend_ready_for_test = true;
         let host = Host::open_with_factories(
             opts,
             store,
@@ -755,17 +872,78 @@ mod tests {
             result.items[0]
         );
         assert!(!wt.exists());
-        assert!(
-            host.inner
-                .worktree_snapshots
-                .latest_for_thread(&crate::worktree::git::Git::default(), owner.as_str())
-                .await
-                .is_some()
-        );
+        let snapshot = host
+            .inner
+            .worktree_snapshots
+            .latest_for_thread(&crate::worktree::git::Git::default(), owner.as_str())
+            .await
+            .unwrap();
         let retry = execute(&host, "retry", &accepted.token, Some(&owner))
             .await
             .unwrap();
         assert_eq!(retry, result);
+        let snapshot_item = super::super::storage_snapshot::project(&snapshot).unwrap();
+        let ticket =
+            super::super::storage_request::open(&host, &owner, "snapshot", &[snapshot_item])
+                .unwrap();
+        assert!(
+            pending_approval(&host, &ticket.token, Some(&owner))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        resolve(&ticket.request_id, RequestOutcome::Accept);
+        assert_ne!(snapshot.head_sha, snapshot.snapshot_sha);
+        git(&[
+            "update-ref",
+            &snapshot.snapshot_ref,
+            &snapshot.head_sha,
+            &snapshot.snapshot_sha,
+        ]);
+        assert!(
+            execute(&host, "snapshot-stale", &ticket.token, Some(&owner))
+                .await
+                .is_err()
+        );
+        assert!(
+            host.inner
+                .worktree_snapshots
+                .rows()
+                .unwrap()
+                .contains(&snapshot)
+        );
+        git(&[
+            "update-ref",
+            &snapshot.snapshot_ref,
+            &snapshot.snapshot_sha,
+            &snapshot.head_sha,
+        ]);
+        let deleted = execute(&host, "snapshot-execute", &ticket.token, Some(&owner))
+            .await
+            .unwrap();
+        assert_eq!(deleted.items[0].outcome, StorageCleanupItemStatus::Deleted);
+        assert_eq!(deleted.items[0].recoverable_bytes, None);
+        assert!(
+            !host
+                .inner
+                .worktree_snapshots
+                .rows()
+                .unwrap()
+                .contains(&snapshot)
+        );
+        let ref_check = goat2_host_testkit::git()
+            .args(["show-ref", "--verify", "--quiet", &snapshot.snapshot_ref])
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        assert!(!ref_check.success());
+        assert_eq!(
+            execute(&host, "snapshot-retry", &ticket.token, Some(&owner))
+                .await
+                .unwrap(),
+            deleted
+        );
+        assert!(root.join("file").exists());
         host.shutdown().await;
     }
 }
