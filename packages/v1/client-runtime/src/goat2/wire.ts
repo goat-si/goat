@@ -45,6 +45,8 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   fleet: true,
   fleet_delta: true,
   fleet_summary: true,
+  fleet_usage: true,
+  fleet_usage_delta: true,
   git_action_progress: true,
   host_status: true,
   inbox: true,

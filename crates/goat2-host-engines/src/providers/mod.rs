@@ -149,6 +149,7 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
 
 pub mod routes;
 pub mod settings;
+mod usage_account;
 pub mod usage_ledger;
 pub mod workspace;
 use workspace::{WorkspaceInventory, merge_workspace};
@@ -293,6 +294,11 @@ pub struct State {
     /// (launch arguments, say), so the row shows no limits until a session started after it
     /// reports.
     usage_epochs: HashMap<String, u64>,
+    /// Per instance, the account scope its limits are keyed with for the current usage epoch
+    /// (lane goat2_p6_fleet_usage): the signed-in email and the workspace id of the first probe
+    /// that named that email, kept until the account may change ([forget_usage]) or a probe names
+    /// another email, so a later probe that omits or adds the workspace never re-keys the row.
+    usage_scopes: HashMap<String, usage_account::Scope>,
     /// Per-instance generation, bumped by a settings change and by the start of each refresh: a
     /// probe result is applied only if its instance's generation did not move meanwhile.
     #[doc(hidden)]
@@ -437,6 +443,7 @@ impl Providers {
                 usage: HashMap::new(),
                 usage_seq: 0,
                 usage_epochs: HashMap::new(),
+                usage_scopes: HashMap::new(),
                 gens: HashMap::new(),
                 row_gens: HashMap::new(),
                 ready: false,
@@ -1005,7 +1012,7 @@ impl Providers {
                 // The result is written and published as soon as it is in; sign-in methods
                 // come after (a slow methods call must not keep a finished check hidden: item 3
                 // review r5 P2).
-                let applied = {
+                let (applied, renewed_epoch) = {
                     let mut state = self.state.lock().expect("providers");
                     if let Some(pending) = pending {
                         pending.lock().expect("pending").remove(&id);
@@ -1023,6 +1030,7 @@ impl Providers {
                     let marker = state.probes.get(&id).is_some_and(holds_no_result);
                     let applied = state.gens.get(&id) == Some(&generation)
                         || (marker && row_gen < generation);
+                    let mut renewed_epoch = None;
                     if applied {
                         let epoch = state.workspace_epochs.get(&id).copied().unwrap_or(0);
                         if i.enabled
@@ -1034,7 +1042,20 @@ impl Providers {
                         if probe.slash_commands.is_some() || probe.skills.is_some() {
                             state.probe_catalog_epochs.insert(id.clone(), epoch);
                         }
-                        state.probes.insert(id.clone(), sanitize_probe(probe));
+                        let probe = sanitize_probe(probe);
+                        if usage_account::note_scope(&mut state.usage_scopes, &id, &probe) {
+                            // Signed in as someone else outside GOAT (a CLI sign-in): the limits
+                            // held are the previous account's, and so are a running session's
+                            // reports. A new epoch drops them; this probe read the new login, so
+                            // its own reading lands in the new epoch (when no other change raced).
+                            let before = state.usage_epochs.get(&id).copied().unwrap_or(0);
+                            forget_usage(&mut state, &id);
+                            let _ = usage_account::note_scope(&mut state.usage_scopes, &id, &probe);
+                            if before == usage_epoch {
+                                renewed_epoch = state.usage_epochs.get(&id).copied();
+                            }
+                        }
+                        state.probes.insert(id.clone(), probe);
                         state.host_skills.insert(id.clone(), machine_skills);
                         state.row_gens.insert(id.clone(), generation);
                         if turned_off {
@@ -1042,8 +1063,9 @@ impl Providers {
                         }
                     }
                     self.update_ready(&mut state);
-                    applied
+                    (applied, renewed_epoch)
                 };
+                let usage_epoch = renewed_epoch.unwrap_or(usage_epoch);
                 if applied {
                     match usage_update {
                         ProbeUsageUpdate::Snapshot(mut snap) => {
@@ -2570,6 +2592,7 @@ impl Providers {
                 &probe,
                 host.plan_mode_enabled(),
             );
+            let usage = wire_usage_in(state, &instance.instance_id, &instance.driver, &probe);
             out.push(ServerProviderEntry {
                 show_interaction_mode_toggle: plan_mode.supported,
                 plan_mode,
@@ -2585,7 +2608,7 @@ impl Providers {
                 probe,
                 auth_flow: state.auth.get(&instance.instance_id).cloned(),
                 install: state.installs.get(&instance.driver).cloned(),
-                usage: latest_usage_in(state, &instance.instance_id).map(Into::into),
+                usage,
                 // Names only: values (paths, secrets) never go on the frame.
                 // `readMiniMaxCodeQuota` is exposed iff enabled (`"true"`), so the UI toggle
                 // matches host polling behavior 1:1 even if `"false"` was stored.
@@ -2894,6 +2917,7 @@ fn forget_usage(state: &mut State, instance_id: &str) {
     state
         .usage
         .retain(|(instance, _), _| instance != instance_id);
+    state.usage_scopes.remove(instance_id);
     *state
         .usage_epochs
         .entry(instance_id.to_owned())
@@ -2920,6 +2944,30 @@ fn latest_usage_in(
             account_id: None,
             ..usage.clone()
         })
+}
+
+/// The providers-list usage of an instance: the latest limits, account id cleared, with the
+/// account key and masked label of lane goat2_p6_fleet_usage's identity rule
+/// ([usage_account::identity]).
+fn wire_usage_in(
+    state: &State,
+    instance_id: &str,
+    driver: &str,
+    probe: &goat2_contracts::ProviderProbeResult,
+) -> Option<goat2_contracts::ProviderWireUsage> {
+    let mut wire: goat2_contracts::ProviderWireUsage = latest_usage_in(state, instance_id)?.into();
+    // Every account id the driver reported with this instance's limits, with its arrival order.
+    let reported = state
+        .usage
+        .iter()
+        .filter(|((instance, _), _)| instance == instance_id)
+        .map(|((_, account), (seq, _, _))| (*seq, account.as_deref()));
+    let workspace = usage_account::workspace(state.usage_scopes.get(instance_id), probe);
+    if let Some(id) = usage_account::identity(reported, driver, probe, workspace) {
+        wire.account_key = Some(id.key);
+        wire.account_label = Some(id.label);
+    }
+    Some(wire)
 }
 
 fn save(path: &Path, instances: &[ProviderInstance]) -> std::io::Result<()> {

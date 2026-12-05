@@ -55,6 +55,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_skills: false,
         checkpoint_revert_markers: false,
         remote_preview: false,
+        fleet_usage: false,
         sub_id: "hs-1".into(),
         provider_routes: Vec::new(),
         pressure: HostPressure {
