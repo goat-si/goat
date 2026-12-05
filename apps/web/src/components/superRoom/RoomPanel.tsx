@@ -56,10 +56,14 @@ const MAX_HEADER_AVATARS = 5;
 type Target = { environmentId: EnvironmentId; projectId: ProjectId; roomId?: string | undefined };
 
 function locate(list: HTMLOListElement | null, seq: number) {
-  const row = list?.querySelector<HTMLElement>(`[data-room-seq="${seq}"]`);
+  if (!list) return false;
+  const row = list.querySelector<HTMLElement>(`[data-room-seq="${seq}"]`);
   if (!row) return false;
   row.focus({ preventScroll: true });
-  row.scrollIntoView({ block: "center" });
+  const bounds = row.getBoundingClientRect();
+  const listTop = list.getBoundingClientRect().top + list.clientTop;
+  const inset = Math.max(0, (list.clientHeight - bounds.height) / 2);
+  list.scrollTop += bounds.top - listTop - inset;
   return true;
 }
 
