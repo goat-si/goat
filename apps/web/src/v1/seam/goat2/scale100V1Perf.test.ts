@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { AtomRegistry as Registry } from "effect/reactivity";
+import { threadKey } from "../../../host/threadIdentity.ts";
 import { HostClient } from "../../../host/client.ts";
 import { blankCard } from "../../../host/fakeHost.ts";
 import { HostProvider } from "../../../host/HostProvider.tsx";
@@ -137,38 +138,35 @@ describe("100-machine v1 seam renderer perf defenses", () => {
     vi.useRealTimers();
   });
 
-  // Fleet of 100 (docs/lanes/goat2_fleet_scale_100.md W2, 1924bfed795): remote waiting threads are listed in the
-  // inbox (unwatched), never watched; only local waiting cards call subscribe_thread, and remote cards that do not wait
-  // on the person never republish the source.
-  it("InboxBridge lists remote needs_you cards without subscribe_thread and ignores remote churn that is not waiting", () => {
+  it("InboxBridge watches the oldest waits per owner scope and ignores non-waiting remote churn", () => {
     vi.useFakeTimers();
-    const card = (id: string, cardSeq: number, patch: Partial<ThreadCard> = {}): ThreadCard => ({
-      ...blankCard(id, "thread", id, `2026-12-01T00:00:${String(cardSeq % 60).padStart(2, "0")}Z`, {
-        botId: null,
-        parent: null,
-        model: "m",
-        cwd: "/tmp",
-      }),
-      cardSeq,
-      ...patch,
-    });
     const transport = new ScriptedTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     transport.open();
-    const sub = transport.sent.find((f) => f.type === "subscribe_cards") as Extract<ClientFrame, { type: "subscribe_cards" }>;
-    transport.emit({ type: "card_changed", subId: sub.subId, card: card("local-wait", 1, { status: "needs_you", openAsks: 1 }) });
-    for (let i = 1; i <= 50; i++) {
-      transport.emit({
-        type: "card_changed",
-        subId: sub.subId,
-        card: card(`remote-wait-${i}`, i + 1, {
-          status: "needs_you",
-          openAsks: 1,
-          machine: { nodeId: `remote-${i}`, name: `Worker ${i}` },
-        }),
-      });
-    }
-    transport.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e", cardSeq: 51 } });
+    const sub = transport.sent.find((f) => f.type === "subscribe_cards")!;
+    let seq = 0;
+    const emit = (card: ThreadCard) => {
+      transport.emit({ type: "card_changed", subId: sub.subId, card: { ...card, cardSeq: ++seq } });
+    };
+    const local = Array.from({ length: 201 }, (_, i): ThreadCard => {
+      const at = new Date(Date.UTC(2026, 11, 1, 0, 0, i)).toISOString();
+      return {
+        ...blankCard(`wait-${i}`, "thread", `Wait ${i}`, at, { botId: null, parent: null, model: "m", cwd: "/tmp" }),
+        status: "needs_you", openAsks: 1, needsYouAt: at,
+      };
+    });
+    // Reuse the local thread IDs across 100 owners so dropping machine scope is observable.
+    const remote = local.map((card, i) => ({
+      ...card, machine: { nodeId: `remote-${i % 100}`, name: `Worker ${i % 100}` },
+    }));
+    const key = (card: ThreadCard) => threadKey(card.id, card.machine);
+    const route = (card: ThreadCard) => [card.machine?.nodeId, card.id];
+    const subscriptions = () => transport.sent
+      .filter((frame) => frame.type === "subscribe_thread")
+      .map((frame) => [frame.machine?.nodeId, frame.threadId]);
+    emit(local[0]!);
+    remote.slice(0, 50).forEach(emit);
+    transport.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e", cardSeq: seq } });
 
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -182,47 +180,42 @@ describe("100-machine v1 seam renderer perf defenses", () => {
       );
     });
 
-    const subscribedIds = transport.sent
-      .filter((f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread")
-      .map((f) => f.threadId);
-    expect(subscribedIds).toEqual(["local-wait"]);
-    const before = currentGoat2InboxSource();
-    expect(before.waiting).toEqual(["local-wait"]);
+    const initial = [local[0]!, ...remote.slice(0, 50)];
+    expect(subscriptions()).toEqual(initial.map(route));
+    expect(currentGoat2InboxSource().waiting).toEqual(initial.map(key));
 
     act(() => {
-      for (let i = 51; i <= 60; i++) {
-        transport.emit({
-          type: "card_changed",
-          subId: sub.subId,
-          card: card(`remote-wait-${i}`, i + 1, {
-            status: "needs_you",
-            openAsks: 2,
-            machine: { nodeId: `remote-${i}`, name: `Worker ${i}` },
-          }),
-        });
-      }
+      remote.slice(50, 60).forEach(emit);
       vi.advanceTimersByTime(50);
     });
+    const waiting = [local[0]!, ...remote.slice(0, 60)];
+    expect(subscriptions()).toEqual(waiting.map(route));
     const listed = currentGoat2InboxSource();
-    expect(listed.waiting).toEqual(["local-wait"]);
-    expect(listed.unwatched).toHaveLength(60);
-    expect(
-      transport.sent
-        .filter((f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread")
-        .map((f) => f.threadId),
-    ).toEqual(["local-wait"]);
+    expect(listed.waiting).toEqual(waiting.map(key));
 
+    const sentBeforeChurn = transport.sent.length;
     act(() => {
-      for (let i = 61; i <= 90; i++) {
-        transport.emit({
-          type: "card_changed",
-          subId: sub.subId,
-          card: card(`remote-busy-${i}`, i + 1, { status: "running", machine: { nodeId: `remote-${i}`, name: `Worker ${i}` } }),
-        });
+      for (const card of remote.slice(0, 30)) {
+        emit({ ...card, id: `busy-${card.id}`, status: "running", openAsks: 0, needsYouAt: null });
       }
       vi.advanceTimersByTime(50);
     });
     expect(currentGoat2InboxSource()).toBe(listed);
+    expect(transport.sent).toHaveLength(sentBeforeChurn);
+
+    act(() => {
+      // Newer cards arrive first. Each group's oldest 200 still get its watches.
+      local.slice(1).reverse().forEach(emit);
+      remote.slice(60).reverse().forEach(emit);
+      vi.advanceTimersByTime(50);
+    });
+    const capped = currentGoat2InboxSource();
+    const watched = [...local.slice(0, 200), ...remote.slice(0, 200)];
+    expect(capped.waiting).toEqual(watched.map(key));
+    expect([...(capped.unwatched ?? [])].sort()).toEqual([key(local[200]!), key(remote[200]!)].sort());
+    const sent = subscriptions();
+    expect(sent).toHaveLength(400);
+    expect(sent).toEqual(expect.arrayContaining(watched.map(route)));
 
     act(() => { root.unmount(); });
     container.remove();
