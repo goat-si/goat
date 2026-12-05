@@ -9,8 +9,9 @@
 //! - **RunawayFanout**: the bot's fan-out pause tripped ([super::work_ledger]).
 //!
 //! Each alert sets a flag stored with the ledger, so neither a later scan nor a restart repeats
-//! it. On the host ([start], switched on with `GOAT2_BOT_WATCHDOG=1` until the bot's
-//! delegation path calls [super::work_ledger::admit]) a supervisor follows the cards stream: a
+//! it. On the host ([start], switched on with `GOAT2_BOT_WATCHDOG=1`, the same switch that sends
+//! a bot's local `task.create` / `thread.start` through [super::work_ledger::admit_child_start])
+//! a supervisor follows the cards stream: a
 //! worker a bot started (direct child or `thread.launch` lineage) is tracked from its first run,
 //! every card change of a running worker is progress, its open asks come from its fold, the end
 //! of its run frees its lane, and a run the person stopped blocks the work for 24 hours. Alerts
@@ -259,7 +260,7 @@ fn mark_sent(l: &mut WorkLedger, id: String) {
     l.sent.drain(..over);
 }
 
-fn clock_text(ms: i64) -> String {
+pub(crate) fn clock_text(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms)
         .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
         .unwrap_or_else(|| ms.to_string())
@@ -308,7 +309,8 @@ pub fn bot_text(notice: &Notice) -> Option<String> {
         },
         Notice::Promoted { promotion } => {
             let mut text = format!(
-                "[GOAT work queue] A lane is free: start the queued work {} now.\nTask: {}",
+                "[GOAT work queue] A lane is free: start the queued work {} now with task.create, title {}.\nTask: {}",
+                json(&promotion.work_key),
                 json(&promotion.work_key),
                 promotion.task
             );
@@ -576,7 +578,13 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
         return false;
     };
     let thread = &card.id;
-    let tracked = work_ledger::with(host, |l| l.entry_for_thread(thread).map(|e| e.state));
+    // A tracked worker's state and whether its entry saw a run: a worker the ledger admitted
+    // and bound before its first run ([work_ledger::LaneHold]) shows idle cards that end
+    // nothing until it runs (a run it finished unseen is caught up from its log).
+    let tracked = work_ledger::with(host, |l| {
+        l.entry_for_thread(thread)
+            .map(|e| (e.state, e.run.is_some()))
+    });
     let mut structural = false;
     let mut progressed = false;
     let mut queued = false;
@@ -636,7 +644,7 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
                 l.set_run(thread, run)
             });
         }
-    } else if tracked == Some(WorkState::Running) {
+    } else if tracked == Some((WorkState::Running, true)) {
         structural = true;
         work_ledger::with(host, |l| {
             let run = l.entry_for_thread(thread).and_then(|e| e.run.clone());

@@ -4545,6 +4545,23 @@ impl McpHost for Host {
         {
             return *error;
         }
+        let title = args
+            .title
+            .clone()
+            .unwrap_or_else(|| clamp_chars(args.task.lines().next().unwrap_or("Task").trim(), 80));
+        // A bot's own delegation, with GOAT2_BOT_WATCHDOG=1: its work ledger decides first
+        // (maxLanes FIFO, STOPPED_AGAIN, JOINED_NOTE, fan-out pause). The lane is freed on any
+        // return before the child accepted its task.
+        let mut lane = match crate::bot::work_ledger::admit_child_start(
+            self,
+            &caller.thread_id,
+            &title,
+            &args.task,
+            args.client_request_id.as_deref(),
+        ) {
+            Ok(lane) => lane,
+            Err(answer) => return answer,
+        };
         let Some(reservation) = self.reserve_child(&caller.thread_id) else {
             return SurfaceResult::err(
                 ErrorCode::ResourceExhausted,
@@ -4566,10 +4583,6 @@ impl McpHost for Host {
                 .clone()
                 .unwrap_or_else(|| new_id("call"))
         ));
-        let title = args
-            .title
-            .clone()
-            .unwrap_or_else(|| clamp_chars(args.task.lines().next().unwrap_or("Task").trim(), 80));
         let child_cwd = match args.cwd.clone() {
             Some(explicit) => explicit,
             None => match crate::worktree::wiring::resolve_existing_thread_cwd(&parent) {
@@ -4621,6 +4634,9 @@ impl McpHost for Host {
             Ok(card) => card,
             Err(e) => return internal(e),
         };
+        if let Some(lane) = lane.as_mut() {
+            lane.bind(&child.id);
+        }
         if let Err(e) = self.append(
             &caller.thread_id,
             vec![LogEvent::ChildStarted(ChildStarted {
@@ -4679,6 +4695,9 @@ impl McpHost for Host {
         if let Err(r) = ask(self, &child.id, |tx| Msg::Input(input, tx)).await {
             record_child_not_started(self, &caller.thread_id, &child, &r.message);
             return internal(r.message);
+        }
+        if let Some(lane) = lane {
+            lane.started();
         }
         drop(reservation);
         drop(fenced);

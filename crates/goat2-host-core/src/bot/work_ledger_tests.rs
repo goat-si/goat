@@ -35,6 +35,7 @@ fn req(bot_id: &str, key: &str, origin: WorkOrigin) -> WorkRequest {
         task: format!("do {key}"),
         origin,
         resume: false,
+        request_id: None,
     }
 }
 
@@ -652,6 +653,7 @@ async fn host_admission_is_kept_on_disk_across_a_host_restart() {
         task: format!("do {key}"),
         origin: WorkOrigin::Bot,
         resume: false,
+        request_id: None,
     };
     for i in 0..4 {
         assert!(matches!(
@@ -1228,6 +1230,7 @@ async fn a_failed_write_leaves_no_decision_behind() {
         task: "deploy".into(),
         origin: WorkOrigin::Bot,
         resume: false,
+        request_id: None,
     };
     // The ledger is loaded, then its file cannot be written: a directory sits where it goes.
     work_ledger::with(&host, |_| ());
@@ -2139,4 +2142,229 @@ async fn catch_up_judges_each_unreported_run_of_a_gap() {
     want.sort();
     assert_eq!(silent_deaths(&alerts), want, "{alerts:?}");
     host.shutdown().await;
+}
+
+/// The bot's own thread as an MCP caller in a run.
+fn bot_caller(host: &Host, bot_thread: &ThreadId) -> crate::api::Caller {
+    let run = RunId::new("run_bot_1");
+    host.runtime_update(bot_thread, |rt| {
+        rt.kind = Some(ThreadKind::Bot);
+        rt.active_run = Some(run.clone());
+        rt.session_alive = true;
+        rt.process_generation = 1;
+    });
+    crate::api::Caller {
+        process_generation: 1,
+        thread_id: bot_thread.clone(),
+        run_id: run,
+        kind: ThreadKind::Bot,
+    }
+}
+
+fn ok_value(out: crate::api::SurfaceResult) -> serde_json::Value {
+    match out {
+        crate::api::SurfaceResult::Ok { value, .. } => value,
+        other => panic!("expected ok: {other:?}"),
+    }
+}
+
+fn error_reason(out: crate::api::SurfaceResult) -> String {
+    match out {
+        crate::api::SurfaceResult::Error { error } => error.reason,
+        other => panic!("expected an error: {other:?}"),
+    }
+}
+
+/// Blocker 3: with the switch on, a bot's production `task.create` goes through its work ledger
+/// (lanes held and freed, maxLanes FIFO, JOINED_NOTE, STOPPED_AGAIN, fan-out pause, keyed
+/// retries); with it off nothing changes.
+#[tokio::test]
+async fn a_bots_task_create_goes_through_its_work_ledger_only_with_the_switch() {
+    use crate::api::McpHost;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let main = host.bots_snapshot()[0].clone();
+    let b = main.bot_id.clone();
+    let bot_thread = main.session_thread_id.clone();
+    let caller = bot_caller(&host, &bot_thread);
+    let cwd = dir.path().display().to_string();
+    let args = |title: &str, key: &str| -> crate::api::TaskCreateArgs {
+        serde_json::from_value(serde_json::json!({
+            "task": format!("do {title}"), "title": title, "cwd": cwd, "clientRequestId": key
+        }))
+        .unwrap()
+    };
+    let children = |host: &Host| {
+        host.store()
+            .cards()
+            .iter()
+            .filter(|c| c.parent.as_ref().is_some_and(|p| p.thread_id == bot_thread))
+            .count()
+    };
+    work_ledger::with(&host, |l| l.set_max_lanes(&b, 1));
+
+    // Switch off: the ledger is not involved, its lane limit is not enforced.
+    for (title, key) in [("Off one", "off-1"), ("Off two", "off-2")] {
+        let out = ok_value(host.task_create(&caller, args(title, key)).await);
+        assert!(out["taskId"].is_string(), "{out}");
+    }
+    work_ledger::with(&host, |l| assert!(l.entries.is_empty()));
+
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    // Start: the lane is held by the child.
+    let first = ok_value(host.task_create(&caller, args("Lane A", "key-a")).await);
+    let a = ThreadId::new(first["taskId"].as_str().expect("started"));
+    work_ledger::with(&host, |l| {
+        let e = l.entry_for_thread(&a).expect("bound to its child");
+        assert_eq!(
+            (e.state, e.work_key.as_str()),
+            (WorkState::Running, "lane a")
+        );
+        assert_eq!(l.running(&b), 1);
+    });
+    // The child's cards from before its first run (created, task accepted) end nothing.
+    let mut before_run = host.store().card(&a).unwrap();
+    before_run.active_run_id = None;
+    before_run.active_run_started_at = None;
+    watchdog::observe(&host, &before_run, watchdog::now_ms());
+    work_ledger::with(&host, |l| {
+        assert_eq!(
+            l.entry_for_thread(&a).map(|e| e.state),
+            Some(WorkState::Running),
+            "the lane stays held"
+        );
+    });
+    // A keyed retry finds the same child and reserves nothing.
+    let again = ok_value(host.task_create(&caller, args("Lane A", "key-a")).await);
+    assert_eq!(again["taskId"], first["taskId"]);
+    work_ledger::with(&host, |l| assert_eq!(l.entries.len(), 1));
+
+    // Every lane busy: queued, nothing made; its retry gets the same answer.
+    let made = children(&host);
+    for _ in 0..2 {
+        let queued = ok_value(host.task_create(&caller, args("Lane B", "key-b")).await);
+        assert_eq!(queued["admission"], "QUEUED", "{queued}");
+        assert_eq!(queued["position"], 1);
+    }
+    assert_eq!(children(&host), made);
+    work_ledger::with(&host, |l| assert_eq!(l.queued(&b).len(), 1));
+
+    // The same work under another call: JOINED_NOTE to the worker that runs it.
+    let joined = ok_value(host.task_create(&caller, args("lane  A", "key-a2")).await);
+    assert_eq!(joined["admission"], "JOINED_NOTE", "{joined}");
+    assert_eq!(joined["existingThreadId"], a.as_str());
+    assert_eq!(children(&host), made);
+
+    // The person stops lane A: STOPPED_AGAIN for a day, and lane B gets the lane.
+    work_ledger::stop(&host, &b, "Lane A", watchdog::now_ms()).unwrap();
+    let stopped = host.task_create(&caller, args("Lane A", "key-a3")).await;
+    assert_eq!(error_reason(stopped), "stopped_again");
+    assert_eq!(children(&host), made);
+    // The promoted piece starts on the bot's next call for it.
+    let promoted = ok_value(host.task_create(&caller, args("Lane B", "key-b2")).await);
+    let lane_b = ThreadId::new(promoted["taskId"].as_str().expect("started"));
+    work_ledger::with(&host, |l| {
+        assert_eq!(
+            l.entry_for_thread(&lane_b).map(|e| e.state),
+            Some(WorkState::Running)
+        );
+        assert!(l.queued(&b).is_empty());
+        assert_eq!(l.running(&b), 1);
+    });
+
+    // A start that fails after its admission (the parent's child budget is full) frees its lane.
+    work_ledger::with(&host, |l| l.set_max_lanes(&b, 2));
+    let held: Vec<_> = std::iter::from_fn(|| host.reserve_child(&bot_thread)).collect();
+    let refused = host.task_create(&caller, args("Lane C", "key-c")).await;
+    assert_eq!(error_reason(refused), "child_budget");
+    drop(held);
+    work_ledger::with(&host, |l| {
+        assert_eq!(l.running(&b), 1, "lane C's lane was freed");
+        assert!(!l.entries.iter().any(|e| e.work_key == "lane c"));
+    });
+
+    // Runaway fan-out: automatic delegation is paused.
+    work_ledger::with(&host, |l| l.config.fanout_limit = 1);
+    let paused = host.task_create(&caller, args("Lane D", "key-d")).await;
+    assert_eq!(error_reason(paused), "fanout_paused");
+    assert!(!work_ledger::with(&host, |l| l
+        .entries
+        .iter()
+        .any(|e| e.work_key == "lane d")));
+
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    host.shutdown().await;
+}
+
+#[test]
+fn a_retry_gets_its_first_decision_and_a_promoted_piece_is_claimed_once() {
+    let mut l = WorkLedger::new(WorkConfig {
+        max_lanes: 1,
+        ..WorkConfig::default()
+    });
+    let keyed = |key: &str, id: &str| WorkRequest {
+        request_id: Some(id.into()),
+        ..req("b", key, WorkOrigin::Bot)
+    };
+    assert!(matches!(
+        l.request(keyed("one", "r1"), T0),
+        Admission::Start { .. }
+    ));
+    // A retry of the in-flight start: Start again, nothing new reserved.
+    assert!(matches!(
+        l.request(keyed("one", "r1"), T0 + 1),
+        Admission::Start { .. }
+    ));
+    assert_eq!(l.entries.len(), 1);
+    // Another call for it while the start is under way joins it.
+    assert_eq!(
+        l.request(keyed("one", "r1b"), T0 + 2),
+        Admission::JoinedNote {
+            existing_thread_id: None
+        }
+    );
+    assert_eq!(
+        l.request(keyed("two", "r2"), T0 + 3),
+        Admission::Queued { position: 1 }
+    );
+    assert_eq!(
+        l.request(keyed("two", "r2"), T0 + 4),
+        Admission::Queued { position: 1 },
+        "a queued retry keeps its place"
+    );
+    assert_eq!(l.entries.len(), 2);
+    // Its worker exists: a retry is told where it runs.
+    assert!(l.bind_request(&bot("b"), "r1", &thread("t1"), T0 + 5));
+    assert_eq!(
+        l.request(keyed("one", "r1"), T0 + 6),
+        Admission::JoinedNote {
+            existing_thread_id: Some(thread("t1"))
+        }
+    );
+    // The worker ends: "two" is promoted; one call claims it, the next joins it.
+    let p = l.ended(&thread("t1"), true, T0 + 7).expect("promoted");
+    assert_eq!(p.work_key, "two");
+    assert!(matches!(
+        l.request(keyed("two", "r3"), T0 + 8),
+        Admission::Start { .. }
+    ));
+    assert_eq!(
+        l.request(keyed("two", "r4"), T0 + 9),
+        Admission::JoinedNote {
+            existing_thread_id: None
+        }
+    );
+    // A start that never produced its worker within the stall window is presumed lost.
+    assert!(matches!(
+        l.request(keyed("two", "r5"), T0 + 8 + l.config.stall_ms),
+        Admission::Start { .. }
+    ));
+    // The lost start's late failure frees nothing it no longer holds.
+    assert_eq!(l.abandon_request(&bot("b"), "r3", T0 + HOUR), None);
+    assert_eq!(l.running(&bot("b")), 1);
+    assert!(l.abandon_request(&bot("b"), "r5", T0 + HOUR).is_none());
+    assert_eq!(l.running(&bot("b")), 0, "r5's lane freed");
 }
