@@ -97,6 +97,9 @@ pub struct Faults {
     /// Compaction stops after the segment is renamed into place, before `goat.jsonl` is swapped
     /// (as a crash there would).
     pub stop_compaction_before_swap: bool,
+    /// Reading the identity of an open `goat.jsonl` handle fails (as on a volume without stable
+    /// file ids, or a failed lookup).
+    pub fail_file_id: bool,
 }
 
 fn injected(what: &str) -> std::io::Error {
@@ -591,21 +594,45 @@ impl Drop for StoreLock {
 /// Unique keys for slots' append handles (see [Slot::log_key]).
 static NEXT_LOG_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Identity of an open file: (device, inode) on unix, (volume serial number, file id) on Windows.
-type FileId = (u64, u128);
+/// Identity of an open file. Each platform builds only its own variants, and identities compare
+/// only within one variant (derived PartialEq): a value from another scheme is never "the same".
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileId {
+    /// Unix: device and inode, from fstat of the open handle.
+    Unix { dev: u64, ino: u64 },
+    /// Windows `FileIdInfo`: 64-bit volume serial number and 128-bit file id (unique on NTFS
+    /// and ReFS).
+    WinIdInfo { serial: u64, id: u128 },
+    /// Windows, NTFS only, where `FileIdInfo` is unsupported: 32-bit volume serial number and
+    /// 64-bit file index (unique on NTFS; Microsoft documents it as not unique on ReFS).
+    WinNtfsIndex { serial: u32, index: u64 },
+}
+
+/// Why `GetFileInformationByHandleEx(FileIdInfo)` gave no answer.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileIdInfoError {
+    /// The file system does not implement the class (invalid parameter / function, not
+    /// supported).
+    Unsupported,
+    /// Any other error, possibly transient.
+    Failed,
+}
 
 /// Identity of the open handle `file`; `meta` must come from `file.metadata()`.
 /// Unix reads device and inode from `meta` (fstat of the same handle). Windows asks the handle
-/// itself: `GetFileInformationByHandleEx(FileIdInfo)` (64-bit volume serial, 128-bit file id,
-/// the only unique id on ReFS), else `GetFileInformationByHandle` (32-bit volume serial, 64-bit
-/// file index) on file systems without FileIdInfo. None where neither is available: the
-/// recovery check then refuses.
+/// itself (see [windows_identity]). None when the identity cannot be read with certainty: the
+/// store then fails closed (see [Store::writer] and `check_recovery_head`).
 fn file_id(file: &File, meta: &std::fs::Metadata) -> Option<FileId> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let _ = file;
-        Some((meta.dev(), u128::from(meta.ino())))
+        Some(FileId::Unix {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
     }
     #[cfg(windows)]
     {
@@ -619,18 +646,43 @@ fn file_id(file: &File, meta: &std::fs::Metadata) -> Option<FileId> {
     }
 }
 
+/// The Windows identity from the handle's answers (pure, so tests can inject them):
+/// `FileIdInfo` when it answers; the 64-bit file index only when `FileIdInfo` is unsupported
+/// AND the volume is NTFS; otherwise None. A failure of `FileIdInfo` on a volume that supports
+/// it never switches to the index. FAT/exFAT volumes and network shares may give no stable id;
+/// there the identity is None and the store fails closed: recovery-checked operations
+/// (merge-back, fork, recovery) refuse, and a reopened append handle is checked by length only
+/// until an identity was recorded (never on such a volume).
+#[allow(dead_code)]
+fn windows_identity(
+    file_id_info: std::result::Result<(u64, u128), FileIdInfoError>,
+    fs_name: impl FnOnce() -> Option<String>,
+    file_index: impl FnOnce() -> Option<(u32, u64)>,
+) -> Option<FileId> {
+    match file_id_info {
+        Ok((serial, id)) => Some(FileId::WinIdInfo { serial, id }),
+        Err(FileIdInfoError::Unsupported) if fs_name().as_deref() == Some("NTFS") => {
+            file_index().map(|(serial, index)| FileId::WinNtfsIndex { serial, index })
+        }
+        Err(_) => None,
+    }
+}
+
 #[cfg(windows)]
 fn windows_file_id(file: &File) -> Option<FileId> {
     use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    };
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandle,
-        GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_ID_128, FILE_ID_INFO, FileIdInfo,
+        GetFileInformationByHandle, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
     };
 
     let handle = file.as_raw_handle();
     let mut info = FILE_ID_INFO {
         VolumeSerialNumber: 0,
-        FileId: windows_sys::Win32::Storage::FileSystem::FILE_ID_128 {
+        FileId: FILE_ID_128 {
             Identifier: [0; 16],
         },
     };
@@ -644,26 +696,66 @@ fn windows_file_id(file: &File) -> Option<FileId> {
             std::mem::size_of::<FILE_ID_INFO>() as u32,
         )
     };
-    if ok != 0 {
-        return Some((
+    let file_id_info = if ok != 0 {
+        Ok((
             info.VolumeSerialNumber,
             u128::from_le_bytes(info.FileId.Identifier),
-        ));
-    }
-    // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is valid (integers and FILETIMEs only).
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    // SAFETY: `handle` is the open handle owned by `file`; `info` is writable.
-    let ok = unsafe { GetFileInformationByHandle(handle, &raw mut info) };
-    (ok != 0).then(|| {
-        (
-            u64::from(info.dwVolumeSerialNumber),
-            (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow),
-        )
-    })
+        ))
+    } else {
+        let code = std::io::Error::last_os_error()
+            .raw_os_error()
+            .map(|c| c as u32);
+        match code {
+            Some(ERROR_INVALID_PARAMETER | ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED) => {
+                Err(FileIdInfoError::Unsupported)
+            }
+            _ => Err(FileIdInfoError::Failed),
+        }
+    };
+    let fs_name = || {
+        let mut name = [0u16; 261];
+        // SAFETY: `handle` is open; every optional out pointer is null (not wanted) and `name`
+        // is writable for the length passed.
+        let ok = unsafe {
+            GetVolumeInformationByHandleW(
+                handle,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                name.as_mut_ptr(),
+                name.len() as u32,
+            )
+        };
+        (ok != 0).then(|| {
+            let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+            String::from_utf16_lossy(&name[..end])
+        })
+    };
+    let file_index = || {
+        // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is valid (integers and FILETIMEs only).
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: `handle` is the open handle owned by `file`; `info` is writable.
+        let ok = unsafe { GetFileInformationByHandle(handle, &raw mut info) };
+        (ok != 0).then(|| {
+            (
+                info.dwVolumeSerialNumber,
+                (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+            )
+        })
+    };
+    windows_identity(file_id_info, fs_name, file_index)
 }
 
 const REPLACED_OUTSIDE: &str = "goat.jsonl is shorter than the store wrote or is not the file it \
      wrote: replaced or truncated outside the store";
+
+/// A reopened append handle whose identity could not be read after the store had recorded one:
+/// the store cannot prove it is still the file it wrote, so nothing is appended. Not a
+/// quarantine: the next append tries again.
+const LOG_IDENTITY_UNAVAILABLE: &str = "the identity of goat.jsonl could not be read, so the \
+     store cannot prove it is the file it wrote: nothing appended";
 
 /// A read of the hot file that runs past its end: the store wrote more than the file now holds,
 /// so goat.jsonl was replaced or truncated outside the store (its append handle still points at
@@ -1262,6 +1354,14 @@ impl Store {
 
     fn faults(&self) -> Faults {
         *lock(&self.faults)
+    }
+
+    /// Identity of an open log handle (honours the injected lookup fault).
+    fn file_identity(&self, file: &File, meta: &std::fs::Metadata) -> Option<FileId> {
+        if self.faults().fail_file_id {
+            return None;
+        }
+        file_id(file, meta)
     }
 
     /// Open a log for reading (honours injected read faults).
@@ -2897,8 +2997,11 @@ impl Store {
         if metadata.len() != slot.len {
             return Err(corrupt("recovery log length changed"));
         }
-        if slot.log_file_id != file_id(&file, &metadata) || slot.log_file_id.is_none() {
-            return Err(corrupt("recovery log identity changed"));
+        match (slot.log_file_id, self.file_identity(&file, &metadata)) {
+            (Some(before), Some(now)) if before == now => {}
+            (Some(_), Some(_)) => return Err(corrupt("recovery log identity changed")),
+            // Never recorded, or not readable now: fail closed.
+            _ => return Err(corrupt("recovery log identity unavailable")),
         }
         let (header, start) = log::read_header(&file, metadata.len())
             .map_err(|_| corrupt("invalid recovery header"))?;
@@ -3559,6 +3662,13 @@ impl Store {
             {
                 return Err(quarantine(slot, e));
             }
+            // A handle refused because its identity could not be read wrote nothing: the outcome
+            // is certain (not written) and the next append tries again.
+            if let StoreError::CorruptLog { detail, .. } = &e
+                && detail == LOG_IDENTITY_UNAVAILABLE
+            {
+                return Err(e);
+            }
             slot.health = Health::Poisoned(e.to_string());
             return Err(e);
         }
@@ -3618,6 +3728,10 @@ impl Store {
     /// The slot's append handle: the open one, or a new one checked against what the store wrote
     /// (length `slot.len`, and the same file as before by [file_id]). A file that does not match
     /// was replaced or truncated outside the store: CorruptLog, and nothing is appended to it.
+    /// Fails closed: once an identity is recorded, a handle whose identity cannot be read is
+    /// refused and the recorded identity is kept. Only a slot with no identity yet (a new slot,
+    /// or right after this store's own compaction swap created the file) takes the length check
+    /// alone and records what it reads.
     fn writer(&self, slot: &mut Slot) -> Result<Arc<File>> {
         let key = (slot.log_key, slot.log_gen);
         if let Some(file) = lock(&self.writers).get(key) {
@@ -3625,10 +3739,16 @@ impl Store {
         }
         let file = log::open_append(&slot.log_path())?;
         let meta = file.metadata()?;
-        let id = file_id(&file, &meta);
+        let id = self.file_identity(&file, &meta);
         let same_file = match (slot.log_file_id, id) {
             (Some(before), Some(now)) => before == now,
-            _ => true,
+            (Some(_), None) => {
+                return Err(StoreError::CorruptLog {
+                    thread: slot.id.to_string(),
+                    detail: LOG_IDENTITY_UNAVAILABLE.into(),
+                });
+            }
+            (None, _) => true,
         };
         if meta.len() != slot.len || !same_file {
             return Err(StoreError::CorruptLog {
@@ -4582,6 +4702,13 @@ pub mod testing {
         *lock(&store.faults) = faults;
     }
 
+    /// The identity recorded for a thread's hot log (Debug text), if any.
+    pub fn log_identity(store: &Store, id: &ThreadId) -> Option<String> {
+        let entry = store.slot(id)?;
+        let slot = lock(&entry);
+        slot.log_file_id.map(|f| format!("{f:?}"))
+    }
+
     /// Drop the store without flushing batched card writes, as a crash would.
     pub fn crash(store: Store) {
         store
@@ -4639,6 +4766,59 @@ fn needs_startup_check(fold: &Fold, card: &ThreadCard) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Review R1 P1-b / P2: the Windows identity takes FileIdInfo; the 64-bit file index only on
+    /// NTFS when FileIdInfo is unsupported; anything else (ReFS, FAT, shares, a failed lookup on a
+    /// volume that has FileIdInfo) has no identity, so the store fails closed.
+    #[test]
+    fn windows_identity_falls_back_to_the_file_index_only_on_ntfs() {
+        let ntfs = || Some("NTFS".to_string());
+        let refs = || Some("ReFS".to_string());
+        let index = || Some((7u32, 42u64));
+        assert_eq!(
+            windows_identity(Ok((7, 42)), refs, index),
+            Some(FileId::WinIdInfo { serial: 7, id: 42 })
+        );
+        assert_eq!(
+            windows_identity(Err(FileIdInfoError::Unsupported), ntfs, index),
+            Some(FileId::WinNtfsIndex {
+                serial: 7,
+                index: 42
+            })
+        );
+        assert_eq!(
+            windows_identity(Err(FileIdInfoError::Unsupported), refs, index),
+            None
+        );
+        assert_eq!(
+            windows_identity(
+                Err(FileIdInfoError::Unsupported),
+                || Some("FAT32".to_string()),
+                index
+            ),
+            None
+        );
+        assert_eq!(
+            windows_identity(Err(FileIdInfoError::Unsupported), || None, index),
+            None
+        );
+        // A failure on a volume that implements FileIdInfo never switches to the index.
+        assert_eq!(
+            windows_identity(Err(FileIdInfoError::Failed), ntfs, index),
+            None
+        );
+        assert_eq!(
+            windows_identity(Err(FileIdInfoError::Unsupported), ntfs, || None),
+            None
+        );
+        // Schemes never compare equal, even with the same numbers.
+        assert_ne!(
+            FileId::WinIdInfo { serial: 7, id: 42 },
+            FileId::WinNtfsIndex {
+                serial: 7,
+                index: 42
+            }
+        );
+    }
 
     #[test]
     fn segment_read_decompressed_cap_scales_with_declared_record_count() {

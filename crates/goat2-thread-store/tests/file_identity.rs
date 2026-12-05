@@ -72,3 +72,83 @@ fn recovery_head_detects_a_truncated_log() {
     let err = store.recovery_boundary(&id).unwrap_err();
     assert_eq!(detail(err), "recovery log length changed");
 }
+
+fn open_capped(dir: &std::path::Path, cap: usize) -> goat2_thread_store::Store {
+    goat2_thread_store::Store::open(
+        dir,
+        goat2_thread_store::StoreOptions {
+            max_open_logs: cap,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .0
+}
+
+fn fail_file_id(store: &goat2_thread_store::Store, on: bool) {
+    goat2_thread_store::testing::set_faults(
+        store,
+        goat2_thread_store::Faults {
+            fail_file_id: on,
+            ..Default::default()
+        },
+    );
+}
+
+/// Review R1 P1-a: once the store recorded the hot log's identity, a reopened append handle whose
+/// identity cannot be read is refused (nothing appended) and the recorded identity is kept, so a
+/// file swapped in meanwhile is still caught once lookups work again.
+#[test]
+fn a_failed_identity_lookup_refuses_the_reopened_handle_and_keeps_the_identity() {
+    for replaced in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_capped(dir.path(), 1);
+        let (t, u) = (tid("t"), tid("u"));
+        store
+            .create_thread(Some(t.clone()), created("t", "/w"))
+            .unwrap();
+        store
+            .create_thread(Some(u.clone()), created("u", "/w"))
+            .unwrap();
+        store.append(&t, vec![input("i1", "one")]).unwrap();
+        let before = goat2_thread_store::testing::log_identity(&store, &t);
+        assert!(before.is_some(), "identity recorded on this platform");
+        // u's append closes t's handle.
+        store.append(&u, vec![input("j1", "one")]).unwrap();
+        let path = log_path(dir.path(), "t");
+        if replaced {
+            let copy = path.with_extension("copy");
+            std::fs::write(&copy, std::fs::read(&path).unwrap()).unwrap();
+            std::fs::rename(&copy, &path).unwrap();
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        fail_file_id(&store, true);
+        let err = store.append(&t, vec![input("i2", "two")]).unwrap_err();
+        assert!(
+            matches!(&err, StoreError::CorruptLog { detail, .. } if detail.contains("identity")),
+            "replaced={replaced}: {err:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "nothing appended");
+        assert_eq!(
+            goat2_thread_store::testing::log_identity(&store, &t),
+            before,
+            "recorded identity kept"
+        );
+        let err = store.recovery_boundary(&t).unwrap_err();
+        assert!(matches!(err, StoreError::CorruptLog { .. }), "{err:?}");
+        fail_file_id(&store, false);
+        let next = store.append(&t, vec![input("i3", "three")]);
+        if replaced {
+            let err = next.unwrap_err();
+            assert!(
+                matches!(&err, StoreError::CorruptLog { detail, .. } if detail.contains("outside the store")),
+                "{err:?}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), bytes, "nothing appended");
+        } else {
+            // A failed lookup is not a replacement: the thread appends again once it works.
+            next.unwrap();
+            store.recovery_boundary(&t).unwrap();
+        }
+    }
+}
