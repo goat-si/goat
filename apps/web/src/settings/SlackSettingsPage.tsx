@@ -562,7 +562,7 @@ export function SlackSettingsPage({
 
                 {connectionError ? (
                   <div role="alert" data-slack-connection-error="" style={{ ...rowBetween, ...boxStyle(DANGER_BORDER) }}>
-                    <span style={text(12, DANGER)}>{connectionError}</span>
+                    <span style={text(12, DANGER)}><HostErrorText message={connectionError} /></span>
                     {config && onReconnect ? (
                       <Button onClick={() => void runAction("reconnect")} disabled={busy} label={t("settings.slack.action.reconnectAfterErrorAria")}>{t("settings.slack.action.reconnect")}</Button>
                     ) : null}

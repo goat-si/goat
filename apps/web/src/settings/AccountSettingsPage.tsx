@@ -1,3 +1,4 @@
+import { HostErrorText } from "../i18n/HostErrorText";
 // Settings › Account (UX-P10-ACCOUNT): live local machine identity, linked machines & paired devices
 // summary from HostClient, honest Cloud sign-in planned state when cloud auth is not yet enabled,
 // and full interactive account profile + inline AccountSignInSheet when a session is supplied.
@@ -761,7 +762,7 @@ export function AccountSettingsMain({
 
           {actionError && effectiveSession.status !== "signing_in" ? (
             <div role="alert" data-account-action-error="" style={ALERT_BOX_STYLE}>
-              {actionError}
+              <HostErrorText message={actionError} />
             </div>
           ) : null}
         </section>
