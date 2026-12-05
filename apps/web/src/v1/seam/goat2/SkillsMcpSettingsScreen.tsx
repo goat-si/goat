@@ -659,7 +659,7 @@ function McpServerDialog({
 
             {error || serverError ? (
               <p role="alert" className="text-sm text-destructive">
-                {error || serverError}
+                {error ? <HostErrorText message={error} /> : serverError ? <HostErrorText message={serverError} /> : null}
               </p>
             ) : null}
           </form>
