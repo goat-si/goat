@@ -213,6 +213,7 @@ mod tests {
                 outcome: RunOutcome::Completed,
                 reason: None,
                 token_usage: None,
+                model_unavailable: None,
             }),
         )
     }
@@ -422,6 +423,7 @@ mod part2_tests {
             instructions,
             archived_at: None,
             exclude_shared_memory: false,
+            approved_fallbacks: Vec::new(),
         }
     }
 

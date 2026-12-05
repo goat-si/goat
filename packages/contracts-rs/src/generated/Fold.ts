@@ -46,6 +46,10 @@ import type { ThreadReport } from "./ThreadReport.ts";
  */
 export type Fold = {
 /**
+ * Once set, retained across runs and compaction to fence older readers.
+ */
+enhancedRecoverySeen?: boolean,
+/**
  * Latest run identity, retained after completion for recovery updates.
  */
 latestRecoveryRun?: RecoveryRunIdentity,

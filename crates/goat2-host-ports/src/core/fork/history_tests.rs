@@ -128,6 +128,7 @@ fn portable_history_includes_delivered_text_inputs_before_answers() {
                     source: None,
                     request_hash: None,
                     starts_run: true,
+                    model_override: None,
                 }),
                 LogEvent::RunStarted(goat2_contracts::RunStarted {
                     run_id: run_id.clone(),
@@ -157,6 +158,7 @@ fn portable_history_includes_delivered_text_inputs_before_answers() {
                     stopped_by: None,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )

@@ -251,6 +251,7 @@ async fn harness_with_store(
                         driver: EngineDriver::Codex,
                         id: "turn".into(),
                     },
+                    actual_execution: None,
                 }),
                 LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
                     run_id: RunId::new("run"),
@@ -288,6 +289,7 @@ async fn harness_with_store(
                     stopped_by: None,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )
@@ -2364,6 +2366,7 @@ async fn fork_historical_native_uses_old_ref_and_turn_without_head_hold() {
                         driver: EngineDriver::Codex,
                         id: "newer-turn".into(),
                     },
+                    actual_execution: None,
                 }),
                 LogEvent::RunFinished(RunFinished {
                     initial_recovery: None,
@@ -2372,6 +2375,7 @@ async fn fork_historical_native_uses_old_ref_and_turn_without_head_hold() {
                     stopped_by: None,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )
@@ -2569,6 +2573,7 @@ async fn fork_from_earlier_turn_slices_history_without_leaking_later_turns() {
                         driver: EngineDriver::Codex,
                         id: "turn-2".into(),
                     },
+                    actual_execution: None,
                 }),
                 LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
                     run_id: RunId::new("run-2"),
@@ -2634,6 +2639,7 @@ async fn fork_from_earlier_turn_slices_history_without_leaking_later_turns() {
                     stopped_by: None,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )
@@ -2730,6 +2736,7 @@ async fn fork_from_earlier_turn_succeeds_while_latest_turn_failed_or_worktree_fa
                     stopped_by: None,
                     reason: Some("boom".into()),
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )

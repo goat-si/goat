@@ -885,6 +885,7 @@ mod rc2_machine_tests {
                 source: None,
                 request_hash: None,
                 starts_run: false,
+                model_override: None,
             })
         };
         let (store, _) = Store::open(dir.path(), StoreOptions::default()).unwrap();
@@ -1217,6 +1218,7 @@ impl Store {
                 outcome: outcome.clone(),
                 reason: Some("The host restarted before the run finished.".into()),
                 token_usage: None,
+                model_unavailable: None,
             }));
             store.append_locked(&mut slot, events)?;
             report.settled.push(Settled {

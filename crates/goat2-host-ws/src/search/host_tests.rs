@@ -60,6 +60,7 @@ fn input(id: &str, text: &str) -> LogEvent {
         attachments: Vec::new(),
         client_request_id: format!("c-{id}"),
         starts_run: false,
+        model_override: None,
     })
 }
 
@@ -96,6 +97,7 @@ fn run_finished(run: &str) -> LogEvent {
         reason: None,
         token_usage: None,
         stopped_by: None,
+        model_unavailable: None,
     })
 }
 

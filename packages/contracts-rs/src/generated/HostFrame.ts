@@ -116,6 +116,12 @@ remoteThreadCommands?: boolean,
  */
 limitRecoveryCommands?: boolean,
 /**
+ * This host runs the bot model policy ([crate::BOT_MODEL_POLICY_CAPABILITY]): approved
+ * fallbacks, `send_input.modelOverride`, structured model refusals and
+ * `run.accepted.actualExecution`. Omitted when false.
+ */
+botModelPolicy?: boolean,
+/**
  * This host forwards `delete_thread` and `archive_thread` naming another machine to that
  * machine (a host before this field refuses the `machine` field). Omitted when false.
  */

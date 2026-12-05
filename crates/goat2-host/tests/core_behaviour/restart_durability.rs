@@ -229,6 +229,7 @@ fn accepted_input(id: &str) -> LogEvent {
         source: None,
         request_hash: None,
         starts_run: false,
+        model_override: None,
     })
 }
 
@@ -253,6 +254,7 @@ fn run_finished(run_id: &str, outcome: RunOutcome) -> LogEvent {
         stopped_by: None,
         reason: None,
         token_usage: None,
+        model_unavailable: None,
     })
 }
 

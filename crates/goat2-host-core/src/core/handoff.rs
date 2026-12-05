@@ -926,6 +926,7 @@ mod tests {
             created_by: None,
             creation_source: None,
             sender_thread_id: None,
+            model_override: None,
         })
     }
 
@@ -1045,6 +1046,7 @@ mod tests {
                         reason: None,
                         stopped_by: None,
                         token_usage: None,
+                        model_unavailable: None,
                     }),
                 ],
             )
@@ -1074,6 +1076,7 @@ mod tests {
             created_by: None,
             creation_source: None,
             sender_thread_id: None,
+            model_override: None,
         };
         assert!(is_deferred_slash_command(&[mk("/compact", false)]));
         assert!(is_deferred_slash_command(&[mk("/COMPACT focus", false)]));
@@ -1198,6 +1201,7 @@ mod tests {
                         reason: Some("hit limit".into()),
                         stopped_by: None,
                         token_usage: None,
+                        model_unavailable: None,
                     }),
                 ],
             )

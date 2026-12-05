@@ -114,6 +114,7 @@ fn input(id: &str) -> LogEvent {
         source: None,
         request_hash: None,
         starts_run: false,
+        model_override: None,
     })
 }
 
@@ -139,6 +140,7 @@ fn run_events(r: usize, done: bool, accepted: bool) -> Vec<LogEvent> {
                 driver: EngineDriver::Codex,
                 id: format!("turn-{r}"),
             },
+            actual_execution: None,
         }));
     }
     if done {
@@ -157,6 +159,7 @@ fn run_events(r: usize, done: bool, accepted: bool) -> Vec<LogEvent> {
             outcome: RunOutcome::Completed,
             reason: None,
             token_usage: None,
+            model_unavailable: None,
         }));
     }
     events
