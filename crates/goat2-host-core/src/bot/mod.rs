@@ -472,6 +472,7 @@ check $review"
         );
         let at = text.len() - "check $review".len();
         let mut input = EngineInput {
+            kind: goat2_engine_api::EngineInputKind::Prompt,
             input_id: "first".into(),
             text: text.clone(),
             authored_text: Some("check $review".into()),

@@ -27,6 +27,7 @@ const MEMORY: &str = "<goat_memory>Prefers Rust</goat_memory>";
 
 fn input(text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        kind: goat2_engine_api::EngineInputKind::Prompt,
         authored_text: None,
         authored_range: None,
         source_range: None,
