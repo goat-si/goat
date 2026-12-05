@@ -1226,3 +1226,40 @@ async fn an_invite_op_without_an_answer_ends_the_live_invite_and_registers_again
 fn second_is_none(case: &str) -> bool {
     case.starts_with("no answer")
 }
+
+/// GOAT 1 #3472/#3473 (P1-01.5): a Pen node (contract v1.8) tells a phone that its registration's applied list does not
+/// name it, which the phone takes as definite (it hides what it kept from this machine). A host that cannot read its
+/// phone list does not know its phones, so it sends no list at all: the node then refuses every phone with the plain
+/// 4401 the phones recheck, as when GOAT is not registered, and never tells a paired phone it is no longer listed.
+#[tokio::test]
+async fn an_unreadable_phone_list_sends_the_node_no_list() {
+    let dir = tempfile::tempdir().unwrap();
+    // phones.json is a folder: it cannot be read and is not missing, so the store is broken
+    std::fs::create_dir_all(dir.path().join("mesh/phones.json")).unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    assert!(matches!(phones.store, Store::Broken));
+    let (reg, mut lines) = node().await;
+    // attach returns once the node answered any list it was sent, so a sent list is in lines by now
+    phones.attach(reg).await;
+    assert!(
+        lines.try_recv().is_err(),
+        "an unreadable list must not go to the node as an empty one"
+    );
+    // a removal on the broken store sends nothing either
+    phones.remove(&[A.into()]).await.ok();
+    assert!(lines.try_recv().is_err());
+}
+
+/// The same host with a readable list that holds no phone (the last one was removed) sends the empty list: that
+/// answer is definite, and true.
+#[tokio::test]
+async fn an_empty_readable_phone_list_still_goes_to_the_node() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), &[]);
+    let phones = Arc::new(Phones::load(dir.path()));
+    let (reg, mut lines) = node().await;
+    phones.attach(reg).await;
+    let first = lines.try_recv().expect("the empty list is sent");
+    assert_eq!(first["op"], "service.clients");
+    assert!(ids(&first).is_empty());
+}

@@ -524,8 +524,14 @@ impl Phones {
     }
 
     /// Sends the current list to the node, when a registration is attached. True when the node took it (or no
-    /// registration exists: the next one gets the list in attach).
+    /// registration exists: the next one gets the list in attach). A store that cannot be read sends nothing: its
+    /// empty list is not this machine's, and a Pen node (contract v1.8) tells a phone that an applied list does not
+    /// name it is no longer listed, a definite answer the phone acts on. Without a list the node refuses every phone
+    /// with the plain 4401 the phones recheck (GOAT 1 #3472/#3473, #3584).
     async fn send(&self) -> bool {
+        if matches!(self.store, Store::Broken) {
+            return true;
+        }
         let registration = self
             .registration
             .lock()

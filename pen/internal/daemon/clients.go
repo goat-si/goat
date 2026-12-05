@@ -124,6 +124,11 @@ func (d *Daemon) admitClient(remote []byte, p session.Payload, conn relay.Conn) 
 		return clientAdmission{}, errNotAdmitted
 	}
 	if _, listed := reg.clients[key]; !listed {
+		if reg.gen > 0 {
+			// The program applied a list on this registration and it does not name the key: definite, explained to a
+			// phone that asks (contract v1.8). Before the first list (gen 0) the key may still be on it.
+			return clientAdmission{}, errUnlisted
+		}
 		return clientAdmission{}, errNotAdmitted
 	}
 	slot, ok := d.svc.reservePhoneLocked(relayOf(conn), key)
