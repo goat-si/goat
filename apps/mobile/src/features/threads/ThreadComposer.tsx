@@ -701,6 +701,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           onOpenModelSettings={openSettings}
           sendBlockedReason={hasContent ? sendBlockedReason : null}
           providerWait={props.isDraft ? undefined : props.selectedThread.source?.providerWait}
+          threadActivity={{ lastActivityAt: props.selectedThread.latestUserMessageAt }}
           onRetryProviderWait={
             isRemoteMachineThread(props.selectedThread) || !props.canOperateThread
               ? undefined

@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ThreadCard } from "@goat2/contracts-rs";
+import type { LogLine, ThreadCard, TurnItem } from "@goat2/contracts-rs";
 import { blankCard } from "../../../../host/fakeHost.ts";
 import { ThreadComposerBannerStack } from "./ThreadComposerBannerStack.tsx";
 
@@ -219,5 +219,66 @@ describe("ThreadComposerBannerStack", () => {
     });
     expect(host.textContent).not.toContain("Waiting for another Codex turn");
     expect(host.textContent).not.toContain("Stopping");
+  });
+
+  // Owner report 2026-12-05 (Desk A, viewed from the phone): "No response from the model ·
+  // Nothing since 6:27:47 PM" while the agent was working. The host ends silence with any event,
+  // so a silence notice this view already contradicts is stale and stays hidden.
+  it("hides a silence notice while an item runs or the thread worked after it, and shows a real stall", () => {
+    const props = {
+      threadId: "t-stack",
+      cards: {},
+      agents: [],
+      isRunning: true,
+      fenced: false,
+      parentAwaitingUser: false,
+      hasBlockingTopDrawer: false,
+      composerHasContent: false,
+      stoppingBackgroundWork: false,
+      currentCheckoutBranch: null,
+      restoringBranch: false,
+      onOpenThread: vi.fn(),
+      onStopBackgroundWork: vi.fn(async () => {}),
+      onSendGoalCommand: vi.fn(async () => {}),
+      onRestoreBranch: vi.fn(),
+      card: makeCard({ providerWait: { state: "silent", runId: "run-1", since: "2026-12-04T10:00:00.000Z" } }),
+    };
+    // The line of the event the host last saw lands a few milliseconds after "since".
+    const line = (at: string, type = "item.completed") =>
+      ({
+        v: 1,
+        seq: 7,
+        at,
+        type,
+        runId: "run-1",
+        item: { id: `exec-${at}`, type: "command_execution", status: "completed", input: "ls" },
+      }) as unknown as LogLine;
+    const lastSeen = [line("2026-12-04T10:00:00.004Z")];
+    const command = {
+      id: "exec-1",
+      type: "command_execution",
+      status: "running",
+      input: "cargo test",
+    } as unknown as TurnItem;
+    const retryRow = { id: "provider-retry:run-1:1", type: "error", status: "running" } as unknown as TurnItem;
+    const render = (lines: LogLine[], runningItems: Record<string, TurnItem>) =>
+      act(() => {
+        root.render(createElement(ThreadComposerBannerStack, { ...props, lines, runningItems }));
+      });
+
+    render(lastSeen, {});
+    expect(host.textContent).toContain("No response from the model");
+    // A provider retry row is no work of the agent.
+    render(lastSeen, { [retryRow.id]: retryRow });
+    expect(host.textContent).toContain("No response from the model");
+    // A command in flight.
+    render(lastSeen, { [command.id]: command });
+    expect(host.textContent).not.toContain("No response from the model");
+    // The agent kept working after "since" (a newer item).
+    render([...lastSeen, line("2026-12-04T10:04:30.000Z")], {});
+    expect(host.textContent).not.toContain("No response from the model");
+    // A pin or title change is no work of the thread.
+    render([...lastSeen, line("2026-12-04T10:04:30.000Z", "thread.changed")], {});
+    expect(host.textContent).toContain("No response from the model");
   });
 });
