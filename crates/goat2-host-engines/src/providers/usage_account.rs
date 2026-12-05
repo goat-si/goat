@@ -33,25 +33,31 @@ fn non_blank(value: Option<&str>) -> Option<&str> {
 /// fixes it for the usage epoch (the map entry goes when the account may change). A probe naming
 /// another email starts over; one naming the same email changes nothing, whatever workspace it
 /// names or omits, so the key cannot flip between email-only and email+workspace.
+///
+/// True when the probe names another email than the one recorded: the login changed without a
+/// GOAT sign-in or settings write (a CLI sign-in), so the limits the host holds are the previous
+/// account's. The caller forgets them (a new usage epoch) before keying anything with the new
+/// email, so they are never shown under the new account.
+#[must_use]
 pub(super) fn note_scope(
     scopes: &mut HashMap<String, Scope>,
     instance_id: &str,
     probe: &ProviderProbeResult,
-) {
+) -> bool {
     if probe.auth.status != ServerProviderAuthStatus::Authenticated {
-        return;
+        return false;
     }
     let Some(email) = normalized_email(probe) else {
-        return;
+        return false;
     };
-    if scopes
-        .get(instance_id)
-        .is_some_and(|scope| scope.email == email)
-    {
-        return;
-    }
+    let changed = match scopes.get(instance_id) {
+        Some(scope) if scope.email == email => return false,
+        Some(_) => true,
+        None => false,
+    };
     let workspace = non_blank(probe.auth.workspace_id.as_deref()).map(str::to_owned);
     scopes.insert(instance_id.to_owned(), Scope { email, workspace });
+    changed
 }
 
 /// The workspace to key with: the epoch's recorded one when it is for the probe's email, else the

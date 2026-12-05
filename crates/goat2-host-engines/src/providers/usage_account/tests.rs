@@ -19,7 +19,7 @@ fn with_org(email: &str, org: &str) -> ProviderProbeResult {
 
 /// Keys a probe the way the providers list does: through the epoch's recorded scope.
 fn claude_key(scopes: &mut HashMap<String, Scope>, probe: &ProviderProbeResult) -> Option<String> {
-    note_scope(scopes, "claude", probe);
+    let _ = note_scope(scopes, "claude", probe);
     identity(
         [],
         "claudeAgent",
@@ -125,14 +125,44 @@ fn the_first_probe_fixes_the_workspace_for_the_epoch() {
 
     // A signed-out probe records nothing.
     scopes.clear();
-    note_scope(
-        &mut scopes,
-        "claude",
-        &probe(
-            json!({"status": "unauthenticated", "email": "dev@example.com", "workspaceId": "org-1"}),
-        ),
+    let signed_out = probe(
+        json!({"status": "unauthenticated", "email": "dev@example.com", "workspaceId": "org-1"}),
     );
+    assert!(!note_scope(&mut scopes, "claude", &signed_out));
     assert!(scopes.is_empty());
+}
+
+/// Review r2 P1: a login that changes outside GOAT (another email in an applied probe) is
+/// reported, so the host forgets the previous account's limits before keying with the new email;
+/// the first email, the same email again and a probe without an email are no change.
+#[test]
+fn another_email_in_a_probe_is_an_account_change() {
+    let mut scopes = HashMap::new();
+    assert!(!note_scope(
+        &mut scopes,
+        "codex",
+        &signed_in("dev@example.com")
+    ));
+    assert!(!note_scope(
+        &mut scopes,
+        "codex",
+        &signed_in(" DEV@example.com")
+    ));
+    assert!(!note_scope(
+        &mut scopes,
+        "codex",
+        &probe(json!({"status": "authenticated"}))
+    ));
+    assert!(note_scope(
+        &mut scopes,
+        "codex",
+        &signed_in("ops@example.com")
+    ));
+    assert!(!note_scope(
+        &mut scopes,
+        "codex",
+        &signed_in("ops@example.com")
+    ));
 }
 
 #[test]

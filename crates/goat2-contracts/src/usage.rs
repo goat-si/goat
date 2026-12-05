@@ -487,6 +487,7 @@ pub fn is_usage_account_label(label: &str) -> bool {
     first.is_some_and(|c| !c.is_whitespace() && c != '@')
         && chars.by_ref().take(3).all(|c| c == '\u{2022}')
         && chars.next() == Some('@')
+        && !chars.clone().any(|c| c == '@')
         && label.chars().count() > 5
         && label.chars().count() <= MAX_USAGE_ACCOUNT_LABEL_CHARS
         && !label

@@ -124,6 +124,7 @@ fn the_label_masks_the_email_and_the_key_holds_none_of_it() {
     assert!(goat2_contracts::is_usage_account_label(&id.label));
     for raw in [
         "dev@example.com",
+        "d\u{2022}\u{2022}\u{2022}@dev@example.com",
         "d\u{2022}\u{2022}\u{2022}example.com",
         "@\u{2022}\u{2022}\u{2022}@x",
         "d\u{2022}\u{2022}\u{2022}@",

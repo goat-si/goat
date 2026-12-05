@@ -74,6 +74,9 @@ Root causes, in one line each:
    forgets an instance's usage when its account may change): the newest non-blank account id stays while readings
    lack one, and the workspace of the first probe that named the email holds until the epoch ends or another email
    signs in, so a probe that omits or adds the organization never re-keys the row (review r1 P1).
+   A probe that names another email than the recorded one is an account change made outside GOAT (a CLI sign-in):
+   the host starts a new usage epoch at once, dropping the previous account's readings and account id (and late
+   reports from its sessions), and keys only the new login's own readings with the new email (review r2 P1).
 3. **Key.** `acct1_` + the first 32 hex digits of SHA-256 over `goat2.usage-account.v1\0<driver>\0<email>\0<scope>`.
    Never the email, account id or a token. A future rule change uses `acct2_`; keys of different versions never merge.
    Privacy: the hash is unsalted, so someone who holds a key and guesses the email and scope can confirm the guess.

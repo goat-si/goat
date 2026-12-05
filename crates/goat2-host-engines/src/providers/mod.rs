@@ -993,7 +993,7 @@ impl Providers {
                 // The result is written and published as soon as it is in; sign-in methods
                 // come after (a slow methods call must not keep a finished check hidden: item 3
                 // review r5 P2).
-                let applied = {
+                let (applied, renewed_epoch) = {
                     let mut state = self.state.lock().expect("providers");
                     if let Some(pending) = pending {
                         pending.lock().expect("pending").remove(&id);
@@ -1011,9 +1011,21 @@ impl Providers {
                     let marker = state.probes.get(&id).is_some_and(holds_no_result);
                     let applied = state.gens.get(&id) == Some(&generation)
                         || (marker && row_gen < generation);
+                    let mut renewed_epoch = None;
                     if applied {
                         let probe = sanitize_probe(probe);
-                        usage_account::note_scope(&mut state.usage_scopes, &id, &probe);
+                        if usage_account::note_scope(&mut state.usage_scopes, &id, &probe) {
+                            // Signed in as someone else outside GOAT (a CLI sign-in): the limits
+                            // held are the previous account's, and so are a running session's
+                            // reports. A new epoch drops them; this probe read the new login, so
+                            // its own reading lands in the new epoch (when no other change raced).
+                            let before = state.usage_epochs.get(&id).copied().unwrap_or(0);
+                            forget_usage(&mut state, &id);
+                            let _ = usage_account::note_scope(&mut state.usage_scopes, &id, &probe);
+                            if before == usage_epoch {
+                                renewed_epoch = state.usage_epochs.get(&id).copied();
+                            }
+                        }
                         state.probes.insert(id.clone(), probe);
                         state.host_skills.insert(id.clone(), machine_skills);
                         state.row_gens.insert(id.clone(), generation);
@@ -1022,8 +1034,9 @@ impl Providers {
                         }
                     }
                     self.update_ready(&mut state);
-                    applied
+                    (applied, renewed_epoch)
                 };
+                let usage_epoch = renewed_epoch.unwrap_or(usage_epoch);
                 if applied {
                     match usage_update {
                         ProbeUsageUpdate::Snapshot(mut snap) => {
