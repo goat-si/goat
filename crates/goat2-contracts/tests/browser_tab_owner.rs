@@ -25,3 +25,12 @@ fn owner_replay_marker_preserves_the_host_epoch() {
     invalid["ownerEpoch"] = serde_json::Value::Null;
     assert!(serde_json::from_value::<HostFrame>(invalid).is_err());
 }
+
+#[test]
+fn agent_owner_metadata_round_trips() {
+    let value = json!({"type":"browser_tab_owner", "subId":"s", "threadId":"t", "tabId":"tab", "generation":1, "owner":"agent", "sequence":2, "title":"Example", "url":"https://example.test/"});
+    let frame: HostFrame = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(frame).unwrap(), value);
+    let schema = schemars::schema_for!(HostFrame);
+    assert!(jsonschema::validator_for(&serde_json::to_value(schema).unwrap()).unwrap().is_valid(&value));
+}
