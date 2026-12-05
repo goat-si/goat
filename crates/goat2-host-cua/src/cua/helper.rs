@@ -2325,6 +2325,8 @@ mod tests {
     /// Review r1 P2: where the installer keeps the installed generation (busy, rejected update),
     /// an older generation that lacks GOAT 2's features (its probe fails) gives way to GOAT 2's
     /// bundled helper in place; the installed copy is left untouched.
+    // Generation links (`previous` / `rejected`) are symlinks, written only on Unix.
+    #[cfg(unix)]
     #[tokio::test]
     async fn an_older_installed_generation_is_never_kept_in_place_of_the_bundled_helper() {
         let dir = tempfile::tempdir().unwrap();
@@ -2401,6 +2403,8 @@ mod tests {
         );
     }
 
+    // Generation links (`previous` / `rejected`) are symlinks, written only on Unix.
+    #[cfg(unix)]
     #[tokio::test]
     async fn developer_id_installer_stages_installs_upgrades_and_rolls_back_on_grant_loss() {
         let dir = tempfile::tempdir().unwrap();

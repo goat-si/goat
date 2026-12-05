@@ -865,4 +865,23 @@ describe("deriveWorkspaceMutationId", () => {
       null,
     );
   });
+
+  it("changes when an earlier running background command finishes after a later settled tool", () => {
+    const whileRunning = deriveWorkspaceMutationId(
+      [
+        item("bg", "command_execution", "running"),
+        item("check", "command_execution", "completed"),
+      ],
+      null,
+    );
+    const afterSettled = deriveWorkspaceMutationId(
+      [
+        item("bg", "command_execution", "completed"),
+        item("check", "command_execution", "completed"),
+      ],
+      null,
+    );
+    expect(whileRunning).not.toBe(afterSettled);
+    expect(afterSettled).toBe(JSON.stringify(["check", null]));
+  });
 });

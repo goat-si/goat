@@ -1290,3 +1290,15 @@ impl Drop for FreshAdmission {
 mod tests;
 #[cfg(test)]
 mod tombstone_tests;
+
+/// The user's home for test scratch folders (`~/.cache/goat2/scratch`): `HOME`, then
+/// `USERPROFILE` (Windows usually has no `HOME`), the order the host uses
+/// (`goat2_host_worktree::worktree::home_path::expand_home_path`).
+#[cfg(test)]
+pub(crate) fn test_home() -> std::path::PathBuf {
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|home| !home.is_empty()))
+        .map(std::path::PathBuf::from)
+        .expect("HOME or USERPROFILE is set")
+}

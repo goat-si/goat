@@ -171,6 +171,7 @@ async fn diagnostics_show_a_sessions_servers_processes_and_calls() {
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     })
     .await
     .unwrap();

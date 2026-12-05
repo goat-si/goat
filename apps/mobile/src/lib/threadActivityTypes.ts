@@ -28,6 +28,13 @@ import type { McpAppReference } from "@goat/shared/mcpApp";
 import type { ThreadActivityIcon } from "./threadActivityIcons";
 import type { ThinkingRow } from "./threadThinkingRow";
 
+export interface InlineToolOutputImageRef {
+  readonly threadId: ThreadId;
+  readonly itemId: TurnItemId;
+  readonly index: number;
+  readonly label: string;
+}
+
 export interface ThreadFeedActivity {
   readonly id: string;
   readonly createdAt: string;
@@ -161,12 +168,13 @@ type ThreadFeedEntryContent =
       readonly thought?: string;
     }
   | {
-      /** Images the agent opened in the tool group above, kept visible while the group is collapsed. */
+      /** Images the agent opened or generated in the tool group above, kept visible while the group is collapsed. */
       readonly type: "viewed-images";
       readonly id: string;
       readonly createdAt: string;
       readonly runId: RunId | null;
       readonly images: ReadonlyArray<ViewedImage>;
+      readonly toolImages?: ReadonlyArray<InlineToolOutputImageRef>;
     }
   | {
       readonly type: "run-fold";

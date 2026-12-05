@@ -30,6 +30,7 @@ pub mod memory_withdraw;
 mod memory_withdraw_tests;
 pub(crate) mod pr_sync;
 pub(crate) mod pr_watch;
+mod pressure_schedule;
 pub mod production;
 pub mod provider_wait;
 mod providers_host;
@@ -253,6 +254,11 @@ pub struct HostOptions {
     /// commands, MCP thread.start/thread.launch/task.create, remote launch/task), `default`/`inherit` are accepted,
     /// a thread saved in Plan is served and run as default, and providers report Plan unsupported. Tests turn it on.
     pub plan_mode_enabled: bool,
+    /// The host switch for bot tool limits (`GOAT2_BOT_TOOLS=1`; lane goat2_p7_host_events,
+    /// coordinator 2026-12-05): off by default. S1b cancels a narrowed bot's remote work, but two
+    /// races around a launch in flight are still open (S1b review R2), so it stays off until they
+    /// close. Off: `host_status.botTools` is false and `update_bot.tools` is refused.
+    pub bot_tools_enabled: bool,
     pub data_dir: PathBuf,
     pub clone_allowed_roots: Option<Vec<PathBuf>>,
     pub clone_git_bin: Option<PathBuf>,
@@ -357,6 +363,9 @@ pub struct HostOptions {
     /// Optional override for 7-day soft-delete receipts on a person's delete and for
     /// `host_status.softDeleteReceipts` (`None` reads `GOAT2_SOFT_DELETE_RECEIPTS`, default on).
     pub soft_delete_receipts: Option<bool>,
+    /// Optional override for the bot model policy (S5c-C1b, `host_status.botModelPolicy`);
+    /// `None` reads `GOAT2_BOT_OFFLINE_MODEL_POLICY` (on only when it is `1`).
+    pub bot_model_policy: Option<bool>,
     /// The clock attachment uploads read (URL expiry, the 24 h sweep); None is the system clock.
     /// Tests set one to move time without waiting.
     pub upload_clock: Option<crate::assets::uploads::Clock>,
@@ -499,6 +508,7 @@ impl HostOptions {
             stop_agents_wait: Duration::from_secs(10),
             provider_handoff: true,
             plan_mode_enabled: false,
+            bot_tools_enabled: std::env::var(crate::bot::tools::SWITCH_ENV).as_deref() == Ok("1"),
             auto_settle_after: Some(Duration::from_millis(
                 (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
                     * crate::thread_actions::rules::DAY_MS) as u64,
@@ -523,6 +533,7 @@ impl HostOptions {
             desktop_apps_provider: None,
             serves_desktop_apps: None,
             soft_delete_receipts: None,
+            bot_model_policy: None,
             upload_clock: None,
             forge: None,
             observed_check_timeout: crate::projects::scripts::OBSERVED_CHECK_TIMEOUT,
@@ -934,6 +945,7 @@ pub struct Inner {
     /// Set (under the `sessions` lock) when the host shuts down: an engine that finishes starting
     /// after that is shut down instead of registered.
     pub shutting_down: std::sync::atomic::AtomicBool,
+    worktree_adoption_started: std::sync::atomic::AtomicBool,
     /// Engine starts admitted before shutdown that are not registered or discarded yet (also
     /// those still waiting for a start slot), by start id. Changed under the `sessions` lock
     /// together with `shutting_down`: shutdown waits for them within its budget and kills the
@@ -1049,6 +1061,8 @@ pub struct Inner {
     shutdown_lock: tokio::sync::Mutex<()>,
     #[cfg(test)]
     merge_shutdown: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(crate) adoption_done: Arc<tokio::sync::Notify>,
     /// Per-thread lock held from a log write until its lines and card are broadcast, so live
     /// subscribers (whose cursor skips anything at or below the last seq they sent) see one
     /// thread's lines in seq order whichever task wrote them (actor, commands, auto-settle).
@@ -1150,6 +1164,7 @@ impl Inner {
         // another machine keeps the key its owner served: its folder is on that machine.
         if card.machine.is_none() {
             card.repository_key = self.repository_keys.key_for(&card);
+            card.checkout = self.repository_keys.checkout_for(&card);
         }
         card
     }
@@ -1323,6 +1338,9 @@ impl Host {
                 "workspace folder is not responding; its requests fail fast until it answers"
             );
         });
+        let bot_model_policy = opts
+            .bot_model_policy
+            .unwrap_or_else(crate::bot::model_policy::enabled_from_env);
         let providers = Arc::new(crate::providers::Providers::open(&opts.data_dir, factories));
         let projects = crate::projects::Projects::open(
             crate::projects::ProjectsOptions::for_data_dir(&opts.data_dir),
@@ -1463,6 +1481,7 @@ impl Host {
                 home,
                 Some(opts.data_dir.clone()),
             )
+            .with_process_env()
         });
         let usage_ledger = Arc::new(crate::providers::usage_ledger::UsageLedgerService::new(
             usage_ledger_config,
@@ -1687,11 +1706,12 @@ impl Host {
                 sessions: Mutex::new(HashMap::new()),
                 memory_withdrawals: Default::default(),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
+                worktree_adoption_started: std::sync::atomic::AtomicBool::new(false),
                 starting: Mutex::new(HashMap::new()),
                 start_seq: std::sync::atomic::AtomicU64::new(0),
                 starts_settled: tokio::sync::Notify::new(),
                 bots: Mutex::new(Vec::new()),
-                bot: crate::bot::BotState::default(),
+                bot: crate::bot::BotState::with_model_policy(bot_model_policy),
                 inbox_feed: inbox_feed::InboxFeed::default(),
                 dedupe: Mutex::new(commands::DedupeCache::new()),
                 held_queues: Mutex::new(held_queues),
@@ -1744,6 +1764,8 @@ impl Host {
                 shutdown_lock: tokio::sync::Mutex::new(()),
                 #[cfg(test)]
                 merge_shutdown: tokio::sync::Notify::new(),
+                #[cfg(test)]
+                adoption_done: Arc::new(tokio::sync::Notify::new()),
                 publish_order: Mutex::new(HashMap::new()),
                 keys: Mutex::new(None),
                 keys_refusal: Mutex::new(None),
@@ -1754,6 +1776,7 @@ impl Host {
             desk.attach(&host);
         }
         card_forward::spawn(&host.inner);
+        host.start_worktree_adoption();
         // Files of a thread on another machine are read from it over the peer link (H3).
         host.inner.assets.set_remote_reader(Arc::new(
             crate::mcp::remote_dispatch::PeerAssetReader {
@@ -1767,6 +1790,42 @@ impl Host {
             .screen_relay
             .set_on_change(Box::new(move || sched.touch()));
         Ok(host)
+    }
+
+    fn start_worktree_adoption(&self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if self
+            .inner
+            .worktree_adoption_started
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return;
+        }
+        let data = self.inner.opts.data_dir.clone();
+        let store = self.inner.store.clone();
+        #[cfg(test)]
+        let adoption_done = self.inner.adoption_done.clone();
+        runtime.spawn(async move {
+            let timeout = std::time::Duration::from_secs(30);
+            let deadline = std::time::Instant::now() + timeout;
+            let task = tokio::task::spawn_blocking(move || {
+                crate::worktree::managed_record::adopt_once(&data, store.cards(), deadline)
+            });
+            match tokio::time::timeout(timeout, task).await {
+                Ok(Ok(Ok(()))) => {}
+                Ok(Ok(Err(error))) => {
+                    tracing::debug!(%error, "managed worktree adoption failed")
+                }
+                Ok(Err(error)) => {
+                    tracing::debug!(%error, "managed worktree adoption worker failed")
+                }
+                Err(_) => tracing::debug!("managed worktree adoption timed out"),
+            }
+            #[cfg(test)]
+            adoption_done.notify_one();
+        });
     }
 
     /// The computer-use approval desk, when this host runs the real computer-use engine (C5-47).
@@ -2122,17 +2181,19 @@ impl Host {
     /// the memory sampler. Must run inside a tokio runtime.
     /// `settled`: threads whose runs the store settled when it opened (`StartupReport.settled`).
     pub async fn start(&self, settled: &[ThreadId]) -> StoreResult<()> {
+        self.start_worktree_adoption();
         let started = Instant::now();
         // Capture whether this data dir already held persisted threads BEFORE `load_bots` creates
         // the built-in bot thread on a brand-new host, so a fresh host never performs unnecessary
         // terminal-daemon IPC while every restarted host runs startup orphan terminal reaping.
-        let had_prior_threads = !self.inner.store.cards().is_empty();
+        let had_prior_threads = self.inner.store.card_count() != 0;
         // opencodex_sync reaches each OpenCodex Child's own host over Pen for its fenced sync (P1-03.1). Here, not in
         // open: its weak reference to the host would end Arc::get_mut(&mut host.inner) right after Host::open.
         self.fleet_updater()
             .set_child_syncer(crate::opencodex_child_sync::PeerChildSyncer::new(self));
         // Restore completion watchers BEFORE settle_and_resume resumes queued runs (P1-NEW-2).
         self.inner.remote_dispatch.restore_watchers(self);
+        crate::mcp::remote_dispatch::start_cancel_retries(self);
         settle::settle_and_resume(self, settled).await?;
         self.spawn_flusher();
         self.spawn_cursor_flusher();
@@ -2233,7 +2294,7 @@ impl Host {
         // (tests, parity replays) must not do.
         self.inner.stall.note(
             "startup",
-            serde_json::json!({ "ms": started.elapsed().as_millis() as u64, "threads": self.inner.store.cards().len() }),
+            serde_json::json!({ "ms": started.elapsed().as_millis() as u64, "threads": self.inner.store.card_count() }),
         );
         Ok(())
     }
@@ -5076,28 +5137,74 @@ impl Host {
                 Some(self.inner.stall.clone()),
             )),
         };
+        let configured = self.inner.opts.pressure_interval;
+        let adaptive = std::env::var_os("GOAT2_ADAPTIVE_PRESSURE_SAMPLING")
+            .is_some_and(|v| v == "1")
+            && configured == crate::pressure::SAMPLE_INTERVAL
+            && self.inner.opts.pressure_sampler.is_none();
+        let events = Arc::new(tokio::sync::Notify::new());
+        #[cfg(target_os = "linux")]
+        if adaptive {
+            let events = events.clone();
+            let watcher = tokio::spawn(goat2_host_kit::pressure_events::watch(events));
+            self.track(&watcher);
+        }
         let task = tokio::spawn(async move {
-            let interval = host.inner.opts.pressure_interval;
-            let mut tick = tokio::time::interval(interval);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            // A reading that hangs (a stuck volume) is given up after 10 s and the level stands;
-            // no new reading starts while it still runs, so stuck readings never pile up on
-            // the blocking pool.
-            let mut stuck: Option<tokio::task::JoinHandle<crate::pressure::Sample>> = None;
+            let mut schedule = pressure_schedule::Schedule::new(
+                tokio::time::Instant::now(),
+                (!adaptive).then_some(configured),
+            );
+            let mut active = host.inner.sched.watch_active();
+            let mut was_active = *active.borrow_and_update() > 0;
+            // At most one blocking read, including one that has timed out.
+            let mut stuck = None;
+            let mut last_start: Option<tokio::time::Instant> = None;
             loop {
-                tick.tick().await;
-                if stuck.as_ref().is_some_and(|read| !read.is_finished()) {
-                    continue;
+                if !pressure_schedule::wait_for_sample(
+                    &mut schedule,
+                    &mut active,
+                    &mut was_active,
+                    &events,
+                    adaptive,
+                    last_start,
+                    &mut stuck,
+                )
+                .await
+                {
+                    return;
                 }
+                last_start = Some(tokio::time::Instant::now());
                 let sampler = sampler.clone();
-                let mut read = tokio::task::spawn_blocking(move || sampler.sample());
-                match tokio::time::timeout(Duration::from_secs(10), &mut read).await {
-                    Ok(Ok(sample)) => {
-                        stuck = None;
-                        host.pressure_reading(&sample);
-                    }
-                    Ok(Err(_)) => stuck = None,
-                    Err(_) => stuck = Some(read),
+                let expected = schedule.interval();
+                let sample =
+                    pressure_schedule::read_once(&mut stuck, Duration::from_secs(10), move || {
+                        let sample = sampler.sample();
+                        let battery = if adaptive {
+                            goat2_host_kit::power::on_battery()
+                        } else {
+                            None
+                        };
+                        (sample, battery)
+                    })
+                    .await;
+                if let Some((sample, battery)) = sample {
+                    host.pressure_reading_at_interval(&sample, expected);
+                    let pending = adaptive
+                        && (crate::pressure::classify(
+                            &sample,
+                            &host.inner.opts.pressure_settings,
+                            1.0,
+                        )
+                        .0 != crate::pressure::Level::Ok
+                            || host.pressure().level != crate::pressure::Level::Ok
+                            || host
+                                .inner
+                                .pressure
+                                .has_pending_stalls(std::time::SystemTime::now()));
+                    was_active = *active.borrow_and_update() > 0;
+                    schedule.sampled(tokio::time::Instant::now(), was_active, pending, battery);
+                } else {
+                    schedule.defer(tokio::time::Instant::now());
                 }
             }
         });
@@ -5139,12 +5246,15 @@ impl Host {
 
     /// Feed one reading to the pressure monitor and admission.
     pub fn pressure_reading(&self, sample: &crate::pressure::Sample) {
+        self.pressure_reading_at_interval(sample, self.inner.opts.pressure_interval);
+    }
+
+    fn pressure_reading_at_interval(&self, sample: &crate::pressure::Sample, interval: Duration) {
         *self.inner.fleet_reading.lock().expect("fleet reading") = Some(sample.reading());
-        let snapshot = self.inner.pressure.feed(
-            sample,
-            self.inner.opts.pressure_interval,
-            std::time::SystemTime::now(),
-        );
+        let snapshot = self
+            .inner
+            .pressure
+            .feed(sample, interval, std::time::SystemTime::now());
         let before = self.inner.pressure_now.borrow().level;
         if snapshot.level != before {
             if snapshot.level == crate::pressure::Level::Ok {
@@ -5757,6 +5867,8 @@ mod command_tail_tests {
 
 #[cfg(test)]
 mod phone_invite_tests;
+#[cfg(test)]
+mod snapshot_reads_tests;
 #[cfg(test)]
 mod thread_start_replay_tests;
 
@@ -7099,6 +7211,7 @@ mod tool_output_seal_tests {
             .checkpoints
             .set_baseline_budget_for_test(Duration::from_millis(50));
         let (entered_rx, release_tx) = host.inner.checkpoints.arm_restore_pause();
+        let (_, card_updates) = store.subscribe_cards(None);
 
         // Start revert_checkpoint on t1 and pause it mid-restore after RestoringGuard is active.
         let revert_host = host.clone();
@@ -7148,17 +7261,32 @@ mod tool_output_seal_tests {
         assert!(revert_val.checkpoint_revert.unwrap().restored_files);
         assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "v1\n");
 
-        for _ in 0..100 {
-            if fake.turn_attempts().len() >= 2 {
-                break;
+        let expected = [t1.clone(), t2.clone()];
+        tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let mut completed = std::collections::HashSet::new();
+            while completed.len() < expected.len() {
+                let update = card_updates
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .expect("both waiting turns should complete after restore");
+                if let crate::store::StoreCardUpdate::Changed(card) = update
+                    && expected.contains(&card.id)
+                    && card.latest_run_outcome == Some(goat2_contracts::LatestRunOutcome::Completed)
+                {
+                    completed.insert(card.id.clone());
+                }
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        })
+        .await
+        .expect("wait for completed turns");
         assert_eq!(
             fake.turn_attempts().len(),
             2,
             "both waiting turns should start after restore completes"
         );
+        for thread in [&t1, &t2] {
+            assert!(fake.turn_attempts().iter().any(|(id, _)| id == thread));
+        }
 
         // Even with the tiny 50 ms baseline budget, t1's new turn invalidated the stale undo ref.
         for _ in 0..100 {

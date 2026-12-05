@@ -91,6 +91,7 @@ fn send(id: &ThreadId, key: &str) -> ClientFrame {
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     }
 }
 
@@ -486,6 +487,7 @@ fn send_text(id: &ThreadId, key: &str, text: &str) -> ClientFrame {
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     }
 }
 

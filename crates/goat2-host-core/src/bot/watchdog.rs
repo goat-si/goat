@@ -1,8 +1,11 @@
 //! Watchdog over a bot's delegated work (Wave 3 S3b), on top of [super::work_ledger].
 //!
 //! [scan] is pure: given the ledger and the time it reports, once each,
-//! - **Stalled**: a running worker with no progress for `stall_ms` (default 15 min) and no open
-//!   ask (waiting on a person is not a stall). Progress resets it.
+//! - **Stalled**: a running worker with no progress for `stall_ms` (default 20 min, GOAT 1
+//!   `STALLED_AFTER_MS`) and no open ask (waiting on a person is not a stall). Progress resets it.
+//!   A started run's stall is told to the person, not the bot (GOAT 1 `channelWorkerStall.ts:6-43`
+//!   @ 916b5ccc1b2): one `user.notified` notice per quiet stretch on the bot's thread, keyed
+//!   `stall:<threadId>:<runId>:<lastActivityAt>`, with Stop and Wait ([stall_wait]) beside it.
 //! - **SilentDeath**: a worker whose run ended without its result reaching the bot, after
 //!   `silent_grace_ms` (default 2 min; the report is written right after the run ends).
 //! - **OrphanedAsk**: a worker's question or approval open for `ask_orphan_ms` (default 30 min).
@@ -26,7 +29,8 @@
 use std::time::Duration;
 
 use goat2_contracts::{
-    BotId, InputSource, LatestRunOutcome, LogEvent, ThreadCard, ThreadId, ThreadKind,
+    BotId, InputSource, LatestRunOutcome, LogEvent, NotificationSource, NotifyKind, RunId,
+    ThreadCard, ThreadId, ThreadKind, UserNotified, WorkStall,
 };
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +59,10 @@ pub enum WatchdogAlert {
         seq: u64,
         thread_id: Option<ThreadId>,
         last_progress_at_ms: i64,
+        /// The worker's run (absent on alerts queued before it was kept, and on work whose
+        /// worker never started a run).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<String>,
     },
     SilentDeath {
         bot_id: BotId,
@@ -91,6 +99,16 @@ impl WatchdogAlert {
     /// Stable id of this alert (the wake's clientRequestId).
     pub fn id(&self) -> String {
         match self {
+            // GOAT 1 stallDelivery causeKey (channelWorkerStall.ts:25): one per quiet stretch.
+            Self::Stalled {
+                thread_id: Some(thread_id),
+                run_id: Some(run_id),
+                last_progress_at_ms,
+                ..
+            } => format!(
+                "stall:{thread_id}:{run_id}:{}",
+                activity_text(*last_progress_at_ms)
+            ),
             Self::Stalled {
                 seq,
                 last_progress_at_ms,
@@ -144,6 +162,7 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
                         seq: e.seq,
                         thread_id: e.thread_id.clone(),
                         last_progress_at_ms: e.last_progress_at_ms,
+                        run_id: e.run.as_ref().map(|r| r.run_id.clone()),
                     });
                 }
             }
@@ -266,6 +285,23 @@ pub(crate) fn clock_text(ms: i64) -> String {
         .unwrap_or_else(|| ms.to_string())
 }
 
+/// `lastActivityAt` of a stall (RFC 3339 with milliseconds, like GOAT 1's ISO times).
+fn activity_text(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        .unwrap_or_else(|| ms.to_string())
+}
+
+/// GOAT 1 `stallNotice` (`channelWorkerStall.ts:12-17`), adapted: GOAT 2 shows Stop and Wait
+/// next to it instead of asking the person to say "stop".
+pub fn stall_text(title: &str, stall_ms: i64) -> String {
+    format!(
+        "{} has made no progress for {} minutes. It may be stuck: stop it, or keep waiting.",
+        json(title),
+        stall_ms / 60_000
+    )
+}
+
 fn json(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_default()
 }
@@ -274,6 +310,12 @@ fn json(s: &str) -> String {
 pub fn bot_text(notice: &Notice) -> Option<String> {
     let text = match notice {
         Notice::Alert { alert } => match alert {
+            // A started run's stall is the person's (deliver writes the notice).
+            WatchdogAlert::Stalled {
+                thread_id: Some(_),
+                run_id: Some(_),
+                ..
+            } => return None,
             WatchdogAlert::Stalled {
                 work_key,
                 thread_id,
@@ -358,6 +400,13 @@ pub fn enabled() -> bool {
     std::env::var(SWITCH_ENV).ok().as_deref() == Some("1")
 }
 
+/// Whether this host serves bot work rows (`host_status.botWorkLedger`, `list_bot_work`, rows on
+/// cards answers): only while the watchdog runs. Switched off, a ledger saved by an earlier run is
+/// never read for them (S5 review R2 P1).
+pub(crate) fn serves_rows(host: &Host) -> bool {
+    super::work_ledger::admission_on(host)
+}
+
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -368,6 +417,9 @@ fn worker_bot(host: &Host, card: &ThreadCard) -> Option<(BotId, ThreadId)> {
         return None;
     }
     let parent = super::routing::parent_thread_id(host, card)?;
+    // Only the bot's session thread for now: work a bot starts from one of its conversations
+    // (Slack) does not go through the ledger's admission yet, so it is not watched (open item
+    // after review R2 of lane goat2_p7_host_events S2).
     let bot = super::registry::bot_of_thread(host, &parent)?;
     bot.archived_at.is_none().then_some((bot.bot_id, parent))
 }
@@ -532,7 +584,11 @@ fn open_asks(host: &Host, card: &ThreadCard) -> Vec<String> {
 /// tracked running one whose card went idle are caught up from the log first ([catch_up]);
 /// the card alone decides only when the log shows no run end at all.
 pub fn observe(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
-    observe_checked(host, card, now_ms).0
+    let queued = observe_checked(host, card, now_ms).0;
+    if worker_bot(host, card).is_some() {
+        publish_rows(host);
+    }
+    queued
 }
 
 /// [observe], also answering whether its catch-up could read the log (false: nothing about
@@ -703,6 +759,7 @@ pub fn removed(host: &Host, thread: &ThreadId, now_ms: i64) {
     if changed {
         persist(host, true);
     }
+    publish_rows(host);
 }
 
 /// Write the ledger after a decision; a progress-only change waits for the next tick.
@@ -1029,6 +1086,7 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
     });
     let dirty = host.inner.bot.work.lock().expect("work ledger").dirty;
     persist(host, dirty || !alerts.is_empty());
+    publish_rows(host);
     alerts
 }
 
@@ -1110,6 +1168,27 @@ where
 
 async fn deliver(host: &Host, o: &Outgoing) -> Result<(), String> {
     if let Notice::Alert {
+        alert:
+            WatchdogAlert::Stalled {
+                bot_id,
+                work_key,
+                thread_id: Some(thread_id),
+                run_id: Some(run_id),
+                last_progress_at_ms,
+                ..
+            },
+    } = &o.notice
+    {
+        return notify_stall(
+            host,
+            bot_id,
+            work_key,
+            thread_id,
+            run_id,
+            *last_progress_at_ms,
+        );
+    }
+    if let Notice::Alert {
         alert: WatchdogAlert::OrphanedAsk {
             item_id, thread_id, ..
         },
@@ -1155,11 +1234,115 @@ async fn deliver(host: &Host, o: &Outgoing) -> Result<(), String> {
         source: None,
         request_hash: None,
         target_boundary: None,
+        model_override: None,
     };
     crate::core::commands::ask(host, &bot.session_thread_id, |tx| Msg::Input(input, tx))
         .await
         .map(|_| ())
         .map_err(|e| e.message)
+}
+
+/// Bot-thread lines searched for a stall notice already written (a retried delivery).
+const STALL_DEDUPE_LINES: usize = 400;
+
+/// GOAT 1 `stallDelivery` (`channelWorkerStall.ts:20-43`): the person is told on the origin
+/// surface, here the bot's thread, as a `user.notified` notice (not an inbox item, not a wake of
+/// the bot). Nothing is written when the bot is gone or archived, or when the ledger no longer
+/// has this quiet stretch (the run ended or was replaced, or it made progress); a notice already
+/// on the thread is not written again.
+fn notify_stall(
+    host: &Host,
+    bot_id: &BotId,
+    work_key: &str,
+    thread_id: &ThreadId,
+    run_id: &str,
+    last_progress_at_ms: i64,
+) -> Result<(), String> {
+    let Some(bot) = host.bot(bot_id) else {
+        return Ok(());
+    };
+    if bot.archived_at.is_some() {
+        return Ok(());
+    }
+    let worker = host.store().card(thread_id);
+    // The work's origin: the thread that started the worker (the bot's thread or one of its
+    // conversations, e.g. Slack, whose user.notified lines go back to the person there).
+    let origin = worker
+        .as_ref()
+        .and_then(|c| worker_bot(host, c))
+        .map(|(_, parent)| parent)
+        .unwrap_or_else(|| bot.session_thread_id.clone());
+    let stall = WorkStall {
+        thread_id: thread_id.clone(),
+        run_id: RunId::new(run_id),
+        last_activity_at: activity_text(last_progress_at_ms),
+    };
+    if let Some(last) = host.store().last_seq(&origin) {
+        let (lines, _) = host
+            .store()
+            .read_page(&origin, last + 1, STALL_DEDUPE_LINES)
+            .map_err(|e| e.to_string())?;
+        let written = lines.iter().any(
+            |l| matches!(&l.event, LogEvent::UserNotified(n) if n.stall.as_ref() == Some(&stall)),
+        );
+        if written {
+            return Ok(());
+        }
+    }
+    let title = worker
+        .as_ref()
+        .map(|c| c.title.clone())
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| work_key.to_owned());
+    // Decided and written under the ledger lock, so the observer cannot record progress, an ask
+    // or the run's end in between; a worker card newer than the one the ledger saw means activity
+    // not observed yet, and the stretch is left to the observer.
+    work_ledger::with(host, |l| {
+        let unseen = worker.as_ref().map_or(0, |c| c.card_seq);
+        let quiet = l.entry_for_thread(thread_id).is_some_and(|e| {
+            e.state == WorkState::Running
+                && e.stall_alerted
+                && e.asks.is_empty()
+                && e.last_progress_at_ms == last_progress_at_ms
+                && e.last_card_seq >= unseen
+                && e.run.as_ref().is_some_and(|r| r.run_id == run_id)
+        });
+        if !quiet {
+            return Ok(());
+        }
+        host.append(
+            &origin,
+            vec![LogEvent::UserNotified(UserNotified {
+                run_id: None,
+                kind: NotifyKind::Notice,
+                text: stall_text(&title, l.config.stall_ms),
+                source: Some(NotificationSource::Watchdog),
+                stall: Some(stall),
+            })],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    })
+}
+
+/// `work_stall_wait`: the person waits on the stalled run `run_id` of worker `thread`. Its row
+/// leaves "no progress" and that quiet stretch is not reported again (progress starts a new
+/// one). False when no tracked worker is on that run.
+pub fn stall_wait(host: &Host, thread: &ThreadId, run_id: &RunId, last_activity_at: &str) -> bool {
+    let found = work_ledger::with(host, |l| {
+        let current = l
+            .entry_for_thread(thread)
+            .map(|e| activity_text(e.last_progress_at_ms));
+        if current.as_deref() != Some(last_activity_at) {
+            return false;
+        }
+        l.stall_wait(thread, run_id.as_str())
+    });
+    if found {
+        persist(host, true);
+        publish_rows(host);
+    }
+    found
 }
 
 /// Hook (host start): the supervisor, when the switch is on.
@@ -1236,5 +1419,106 @@ pub(crate) fn shutdown(host: &Host) {
     let dirty = host.inner.bot.work.lock().expect("work ledger").dirty;
     if dirty && let Err(err) = work_ledger::save(host) {
         tracing::warn!(%err, "bot work ledger not written at shutdown");
+    }
+}
+
+/// The bot's work rows (`list_bot_work`, `bot_work_changed`), oldest first: each ledger entry
+/// of the bot with its state read from the ledger and its worker's card (PRD part7/multi-bot
+/// "screens"). `no_progress` comes from the watchdog's stall (and leaves on Wait); `waiting_reset`
+/// from an open usage-limit request; `waiting_for_you` from any other open request or ask.
+pub fn work_rows(host: &Host, bot_id: &BotId) -> Vec<goat2_contracts::BotWorkRow> {
+    use goat2_contracts::{BotWorkRow, BotWorkState, RequestKind};
+    let entries: Vec<work_ledger::WorkEntry> = work_ledger::with(host, |l| {
+        l.entries
+            .iter()
+            .filter(|e| &e.bot_id == bot_id)
+            .cloned()
+            .collect()
+    });
+    let here = crate::api::WsHost::this_machine(host).map(|m| m.name);
+    entries
+        .into_iter()
+        .map(|e| {
+            let card = e.thread_id.as_ref().and_then(|t| host.store().card(t));
+            let (state, since_ms, since_text) = match e.state {
+                WorkState::Queued => (BotWorkState::Queued, e.requested_at_ms, None),
+                WorkState::Ended => (
+                    BotWorkState::Done,
+                    e.ended_at_ms.unwrap_or(e.last_progress_at_ms),
+                    None,
+                ),
+                WorkState::Running if e.stall_alerted && !e.stall_waited => {
+                    (BotWorkState::NoProgress, e.last_progress_at_ms, None)
+                }
+                WorkState::Running => {
+                    let needs = card.as_ref().and_then(|c| c.needs_you.as_ref());
+                    let started = e.started_at_ms.unwrap_or(e.requested_at_ms);
+                    match needs {
+                        Some(n) if n.kind == RequestKind::UsageLimit => (
+                            BotWorkState::WaitingReset,
+                            started,
+                            card.as_ref().and_then(|c| c.needs_you_at.clone()),
+                        ),
+                        Some(_) => (
+                            BotWorkState::WaitingForYou,
+                            started,
+                            card.as_ref().and_then(|c| c.needs_you_at.clone()),
+                        ),
+                        None if !e.asks.is_empty() => {
+                            let opened = e.asks.values().map(|a| a.opened_at_ms).min();
+                            (BotWorkState::WaitingForYou, opened.unwrap_or(started), None)
+                        }
+                        None => (BotWorkState::Working, started, None),
+                    }
+                }
+            };
+            BotWorkRow {
+                work_key: e.work_key.clone(),
+                thread_id: e.thread_id.clone(),
+                title: card
+                    .as_ref()
+                    .map(|c| c.title.clone())
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| e.work_key.clone()),
+                state,
+                since: since_text.unwrap_or_else(|| activity_text(since_ms)),
+                machine: card
+                    .as_ref()
+                    .and_then(|c| c.machine.as_ref().map(|m| m.name.clone()))
+                    .or_else(|| e.target_machine.clone())
+                    .or_else(|| here.clone()),
+                // The usage-limit request names no reset time yet.
+                resume_at: None,
+                deliverables: None,
+            }
+        })
+        .collect()
+}
+
+/// Send `bot_work_changed` for every bot whose rows differ from the ones last sent (a bot whose
+/// work left the ledger gets its empty list once).
+pub(crate) fn publish_rows(host: &Host) {
+    let mut bots: std::collections::BTreeSet<BotId> = work_ledger::with(host, |l| {
+        l.entries.iter().map(|e| e.bot_id.clone()).collect()
+    });
+    let mut sent = host.inner.bot.work_rows_sent.lock().expect("work rows");
+    bots.extend(sent.keys().cloned());
+    for bot in bots {
+        let rows = work_rows(host, &bot);
+        if sent.get(&bot) == Some(&rows) {
+            continue;
+        }
+        if rows.is_empty() {
+            sent.remove(&bot);
+        } else {
+            sent.insert(bot.clone(), rows.clone());
+        }
+        let _ = host
+            .inner
+            .cards_tx
+            .send(crate::api::CardUpdate::BotWorkChanged {
+                bot_id: bot,
+                rows: std::sync::Arc::new(rows),
+            });
     }
 }

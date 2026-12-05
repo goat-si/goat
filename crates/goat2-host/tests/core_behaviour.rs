@@ -16,6 +16,8 @@ mod launch_placement;
 mod provider_wait;
 #[path = "core_behaviour/queued_start.rs"]
 mod queued_start;
+#[path = "core_behaviour/reply_wait.rs"]
+mod reply_wait;
 #[path = "core_behaviour/restart_durability.rs"]
 mod restart_durability;
 #[path = "core_behaviour/reused_item_ids.rs"]
@@ -308,6 +310,7 @@ async fn merge_back_refuses_incomplete_run_and_invalid_lineage() {
                     stopped_by: None,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )
@@ -349,6 +352,7 @@ async fn merge_back_refuses_incomplete_run_and_invalid_lineage() {
                     stopped_by: None,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
                 LogEvent::RunStarted(goat2_contracts::RunStarted {
                     run_id: "new".into(),
@@ -507,6 +511,7 @@ async fn merge_back_durable_replay_and_busy_target() {
                     stopped_by: None,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )
@@ -690,6 +695,7 @@ async fn merge_back_expired_key_accepts_different_source_and_target() {
                         stopped_by: None,
                         reason: None,
                         token_usage: None,
+                        model_unavailable: None,
                     }),
                 ],
             )
@@ -921,6 +927,7 @@ async fn send(
             mode,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap()
@@ -1118,6 +1125,7 @@ async fn compact_guard_keeps_other_steers_and_non_codex_behavior() {
             mode: InputMode::Steer,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -1624,6 +1632,7 @@ async fn commands_are_deduped_by_client_request_id() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap_err();
@@ -1842,6 +1851,7 @@ async fn restart_settles_runs_and_wakes_parents() {
                         source: None,
                         request_hash: None,
                         starts_run: false,
+                        model_override: None,
                     })],
                 )
                 .unwrap();
@@ -2137,6 +2147,7 @@ async fn refused_steer_fails_closed_and_unknown_steer_asks_a_person() {
             mode: InputMode::Steer,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap_err();
@@ -2304,6 +2315,8 @@ async fn mcp_keys_survive_a_restart() {
                         text: "more".into(),
                         mode: None,
                         client_request_id: Some("send-key".into()),
+                        wait_for_reply: None,
+                        wait_timeout_ms: None,
                     },
                 )
                 .await;
@@ -2349,6 +2362,8 @@ async fn mcp_keys_survive_a_restart() {
                 text: "more".into(),
                 mode: None,
                 client_request_id: Some("send-key".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
             },
         )
         .await;
@@ -2520,6 +2535,8 @@ async fn keyed_send_is_found_past_the_recent_lines() {
                 text: "x".into(),
                 mode: Some(InputMode::Followup),
                 client_request_id: Some("far-key".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
             },
         )
         .await;
@@ -2542,6 +2559,8 @@ async fn keyed_send_is_found_past_the_recent_lines() {
                 text: "x".into(),
                 mode: Some(InputMode::Followup),
                 client_request_id: Some("far-key".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
             },
         )
         .await;
@@ -2618,6 +2637,7 @@ async fn recovery_tells_apart_two_results_of_the_same_child() {
                             source: None,
                             request_hash: None,
                             starts_run: false,
+                            model_override: None,
                         }),
                     ],
                 )
@@ -2739,6 +2759,8 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
                 text: "x".into(),
                 mode: Some(InputMode::Followup),
                 client_request_id: Some("ul-key".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
             },
         )
         .await;
@@ -5751,6 +5773,7 @@ fn send_frame(id: &ThreadId, key: &str, mode: InputMode) -> ClientFrame {
         mode,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     }
 }
 
@@ -5922,6 +5945,7 @@ async fn a_failed_log_write_fences_the_thread() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -6279,6 +6303,7 @@ async fn a_session_signin_left_by_a_restart_is_closed() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await;
     eventually("stale sign-in closed", || {
@@ -8101,6 +8126,7 @@ async fn every_start_without_a_mode_is_full_access() {
                 goat: false,
             },
             model_selection: selection(),
+            approved_fallbacks: None,
         })
         .await
         .unwrap()
@@ -10749,6 +10775,7 @@ async fn rebuilt_dedupe_across_restart_replays_matching_send_and_rejects_mismatc
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap_err();

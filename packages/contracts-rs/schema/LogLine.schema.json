@@ -15,6 +15,45 @@
         }
       ]
     },
+    "ActualExecution": {
+      "description": "`run.accepted.actualExecution`: what the reply ran on, as far as it is confirmed. `provider` is\nconfirmed by the provider session that accepted the turn and `machine` by the host that runs\nthat session; `model` and `options` are confirmed only when the driver reports them, and are\n`unknown` otherwise. `requested` is what the host asked the driver to run.",
+      "properties": {
+        "fallbackReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FallbackReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "machine": {
+          "$ref": "#/$defs/ExecutionText",
+          "description": "The machine's node id."
+        },
+        "model": {
+          "$ref": "#/$defs/ExecutionText"
+        },
+        "options": {
+          "$ref": "#/$defs/ExecutionOptions"
+        },
+        "provider": {
+          "$ref": "#/$defs/ExecutionText"
+        },
+        "requested": {
+          "$ref": "#/$defs/ModelSelection"
+        }
+      },
+      "required": [
+        "requested",
+        "provider",
+        "model",
+        "options",
+        "machine"
+      ],
+      "type": "object"
+    },
     "ApprovalDecision": {
       "anyOf": [
         {
@@ -135,6 +174,16 @@
           "type": "string"
         }
       ]
+    },
+    "CardCheckout": {
+      "description": "Checkout placement read in memory by the owning host, never stored.",
+      "properties": {
+        "mainRoot": {
+          "description": "Main checkout root, absent when the folder is outside a git work tree.",
+          "type": "string"
+        }
+      },
+      "type": "object"
     },
     "ChatAttachment": {
       "description": "v1 `ChatImageAttachment` / `ChatFileAttachment`, plus where the bytes live.",
@@ -870,6 +919,20 @@
       ],
       "type": "object"
     },
+    "ConsentScope": {
+      "anyOf": [
+        {
+          "enum": [
+            "bot_fallback",
+            "one_reply"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ContextHandoffId": {
       "description": "One move of a started thread to another provider instance (v1 `ContextHandoffId`). Host\nmade, 1..=256 UTF-16 units; the store refuses an empty or longer one on append.",
       "type": "string"
@@ -1082,6 +1145,117 @@
     "Epoch": {
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
+    },
+    "ExecutionOptions": {
+      "description": "[ExecutionText] for the options a reply ran with.",
+      "oneOf": [
+        {
+          "properties": {
+            "status": {
+              "const": "confirmed",
+              "type": "string"
+            },
+            "value": {
+              "items": {
+                "$ref": "#/$defs/ProviderOptionSelection"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "status",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "status": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ExecutionText": {
+      "description": "One fact about a reply: confirmed, or explicitly unknown. Never guessed.",
+      "oneOf": [
+        {
+          "properties": {
+            "status": {
+              "const": "confirmed",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "status": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FallbackKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "approved_fallback",
+            "reply_override"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "FallbackReason": {
+      "description": "`ActualExecution.fallbackReason`.",
+      "properties": {
+        "defaultSelection": {
+          "$ref": "#/$defs/ModelSelection",
+          "description": "The thread's own selection, which this reply did not run on."
+        },
+        "kind": {
+          "$ref": "#/$defs/FallbackKind"
+        },
+        "unavailable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelUnavailable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For `approved_fallback`: why the thread's own model could not run."
+        }
+      },
+      "required": [
+        "kind",
+        "defaultSelection"
+      ],
+      "type": "object"
     },
     "FenceReason": {
       "anyOf": [
@@ -1621,6 +1795,17 @@
           "$ref": "#/$defs/InputMode",
           "description": "The mode the sender asked for. What reached the engine is in `input.delivered`."
         },
+        "modelOverride": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReplyModelOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`send_input.modelOverride`: this input's reply runs on that model, alone in its run."
+        },
         "requestHash": {
           "description": "Keyed digest of canonical source, target and requested run arguments.",
           "pattern": "^[0-9a-f]{64}$",
@@ -1945,6 +2130,7 @@
             "failed",
             "interrupted",
             "stopped_by_person",
+            "tools_changed",
             "unknown"
           ],
           "type": "string"
@@ -2201,6 +2387,56 @@
       ],
       "type": "object"
     },
+    "ModelUnavailable": {
+      "description": "A structured refusal: the model that was checked and the one cause it cannot run. Sent in\n`CommandError.details` and on `run.finished.modelUnavailable`.",
+      "properties": {
+        "checkedAt": {
+          "description": "The provider check this was decided on (RFC 3339), when there was one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/ModelUnavailableReason"
+        },
+        "selection": {
+          "$ref": "#/$defs/ModelSelection"
+        },
+        "unsupportedOptions": {
+          "description": "For `options_unsupported`: the option ids the model does not offer with these values.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "reason",
+        "selection"
+      ],
+      "type": "object"
+    },
+    "ModelUnavailableReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "unauthenticated",
+            "not_installed",
+            "model_unavailable",
+            "options_unsupported",
+            "worker_only_model",
+            "offline",
+            "unknown",
+            "cross_provider_unsupported"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "NativeAgentSummary": {
       "description": "A bounded projection of a provider-native subagent. Status is the enclosing\n`TurnItem.status` (`turn_item.rs`, `TurnItemBody::Subagent`). Store contract: the thread-store\nfold clamps title and task to 200 characters and model to 64 before serialization; readers\nreject overlong values.",
       "properties": {
@@ -2374,7 +2610,8 @@
           "enum": [
             "session",
             "fallback",
-            "fixed"
+            "fixed",
+            "watchdog"
           ],
           "type": "string"
         },
@@ -2388,7 +2625,8 @@
         {
           "enum": [
             "ack",
-            "result"
+            "result",
+            "notice"
           ],
           "type": "string"
         },
@@ -2522,6 +2760,33 @@
     "ProjectId": {
       "description": "A project the thread belongs to (card index column).",
       "type": "string"
+    },
+    "ProviderBoundaryConsent": {
+      "description": "A person agreed that a bot's conversation may go to another provider (its data boundary\nchanges). It names exactly what was agreed: the provider it leaves, and the provider, model and\noptions it goes to. Changing any of them needs a new consent.",
+      "properties": {
+        "consentedAt": {
+          "description": "RFC 3339 time the person agreed.",
+          "type": "string"
+        },
+        "fromProvider": {
+          "$ref": "#/$defs/ProviderInstanceId",
+          "description": "The provider the conversation runs on when the person agreed."
+        },
+        "scope": {
+          "$ref": "#/$defs/ConsentScope"
+        },
+        "selection": {
+          "$ref": "#/$defs/ModelSelection",
+          "description": "The provider, model and options the person agreed to."
+        }
+      },
+      "required": [
+        "fromProvider",
+        "selection",
+        "consentedAt",
+        "scope"
+      ],
+      "type": "object"
     },
     "ProviderFailure": {
       "description": "v1 `OrchestrationV2ProviderFailure`. Producers redact credentials before construction.",
@@ -2949,6 +3214,17 @@
         "mode": {
           "$ref": "#/$defs/InputMode"
         },
+        "modelOverride": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReplyModelOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Copied from `input.accepted.modelOverride` and kept with the entry like the sender note."
+        },
         "senderThreadId": {
           "$ref": "#/$defs/ThreadId"
         },
@@ -2992,6 +3268,28 @@
       },
       "required": [
         "channelId"
+      ],
+      "type": "object"
+    },
+    "ReplyModelOverride": {
+      "description": "`SendInput.modelOverride`: this one reply runs on `selection`; the thread's and the bot's own\nmodel stay as they are, and so does every later reply. Bound to the input (and its\n`clientRequestId`): a retry with the same key and another override is `idempotency_conflict`.\nAn override on another provider than the thread's carries consent with scope `one_reply`.",
+      "properties": {
+        "consent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderBoundaryConsent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selection": {
+          "$ref": "#/$defs/ModelSelection"
+        }
+      },
+      "required": [
+        "selection"
       ],
       "type": "object"
     },
@@ -3347,6 +3645,17 @@
     "RunAccepted": {
       "description": "`run.accepted`: the engine acknowledged the turn. On restart, a run with `run.accepted` or\nany item/request settles as `interrupted`; a run with only `run.started` settles as\n`unknown` and is never re-sent automatically.",
       "properties": {
+        "actualExecution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ActualExecution"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What this run's reply runs on, written by a host with the bot model policy on."
+        },
         "engineTurnRef": {
           "$ref": "#/$defs/EngineTurnRef"
         },
@@ -3363,6 +3672,17 @@
     "RunFinished": {
       "description": "`run.finished`.",
       "properties": {
+        "modelUnavailable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelUnavailable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A run that failed before anything was sent because its model cannot run: the one cause."
+        },
         "outcome": {
           "$ref": "#/$defs/RunOutcome"
         },
@@ -3805,7 +4125,8 @@
           "enum": [
             "person",
             "host",
-            "engine"
+            "engine",
+            "tools_changed"
           ],
           "type": "string"
         },
@@ -3883,6 +4204,10 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "checkout": {
+          "$ref": "#/$defs/CardCheckout",
+          "description": "Checkout read by the owning host and served in memory; never stored.\nAn empty object means the folder exists outside a git work tree."
         },
         "children": {
           "$ref": "#/$defs/ChildCounts"
@@ -4007,6 +4332,13 @@
             }
           ],
           "description": "Outcome of the last finished run. Absent on old cached cards or before a run finishes;\nabsent means unknown."
+        },
+        "latestRunReason": {
+          "description": "The last finished run's `run.finished` reason, at most [LATEST_RUN_REASON_MAX_CHARS]\ncharacters; absent when it had none (or on cards folded before this field).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "latestUserMessageAt": {
           "$ref": "#/$defs/IsoDateTime",
@@ -6161,6 +6493,17 @@
             }
           ]
         },
+        "stall": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkStall"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A stalled worker this notice is about (`source: \"watchdog\"`): the UI offers Stop\n(`stop_thread`) and Wait (`work_stall_wait`) on it."
+        },
         "text": {
           "type": "string"
         }
@@ -6202,6 +6545,27 @@
         "wide"
       ],
       "type": "string"
+    },
+    "WorkStall": {
+      "description": "[UserNotified::stall]: a bot's worker run with no progress for 20 minutes (GOAT 1\n`channelWorkerStall.ts:6-43` @ 916b5ccc1b2). One notice per quiet stretch: its key is\n`stall:<threadId>:<runId>:<lastActivityAt>`.",
+      "properties": {
+        "lastActivityAt": {
+          "description": "The worker's last progress (RFC 3339): where the quiet stretch began.",
+          "type": "string"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "runId",
+        "lastActivityAt"
+      ],
+      "type": "object"
     },
     "WorkspaceNote": {
       "description": "Bounded display note; the runtime limit counts UTF-16 units.",

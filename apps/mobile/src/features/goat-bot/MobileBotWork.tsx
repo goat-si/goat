@@ -33,6 +33,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { mobileBotHomeListShown, pickMobileGoatBotHomeEnvironment } from "./goatBotHomeMode";
 import { MobileBotStatusCard } from "./MobileBotStatusCard";
+import { mobileBotChannelItems } from "./mobileBotChannelItems";
 import { mobileBotComputerItems } from "./mobileBotComputerItems";
 import { GoatBotFaceAvatar } from "./GoatBotFace";
 import { mobileBotLibraryItems } from "./mobileBotLibraryItems";
@@ -753,6 +754,7 @@ export function MobileBotWork(props: {
         onPair: openSettings("SettingsEnvironmentNew"),
       }),
     );
+    homeItems.push(...mobileBotChannelItems({ environmentId, onOpenChannels: openSettings("SettingsChannels") }));
   } else {
     homeItems.push(
       ...mobileBotLibraryItems({

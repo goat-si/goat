@@ -8,11 +8,16 @@ use std::path::{Path, PathBuf};
 /// expanded, on the host that runs it, never with the sender's home. Whitespace around a `~` value is
 /// dropped (v1 trims); any other value, or any value when no home is known, is returned as written.
 pub fn expand_home_path(raw: &str) -> PathBuf {
-    let home = std::env::var_os("HOME")
+    expand_with_home(raw, host_home().as_deref())
+}
+
+/// THIS host's home (v1 `os.homedir()`): `HOME`, else `USERPROFILE` (Windows, where `HOME` is
+/// usually unset), or `None` when neither is set.
+pub fn host_home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
         .or_else(|| std::env::var_os("USERPROFILE").filter(|h| !h.is_empty()))
-        .map(PathBuf::from);
-    expand_with_home(raw, home.as_deref())
+        .map(PathBuf::from)
 }
 
 /// [expand_home_path] for the folder a new thread's engine runs in, set once as the thread is

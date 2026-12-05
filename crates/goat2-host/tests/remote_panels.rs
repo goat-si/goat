@@ -372,6 +372,9 @@ async fn read_until(ws: &mut UiSocket, pred: impl Fn(&Value) -> bool) -> Value {
     .expect("timed out waiting for frame")
 }
 
+#[path = "support/vcs_ready.rs"]
+mod vcs_ready;
+
 #[tokio::test]
 async fn host_status_advertises_remote_panels_capability() {
     let mesh = Mesh::new(false).await;
@@ -2745,7 +2748,7 @@ async fn remote_subscribe_vcs_status_branch_and_refresh_upstream_stream_live() {
         init_status["machine"]["nodeId"], "device-b",
         "{init_status}"
     );
-    let rev1 = init_status["revision"].as_u64().unwrap();
+    let initial_revision = init_status["revision"].as_u64().unwrap();
     assert_eq!(init_status["status"]["hasWorkingTreeChanges"], false);
 
     send_json(
@@ -2768,6 +2771,16 @@ async fn remote_subscribe_vcs_status_branch_and_refresh_upstream_stream_live() {
         "{init_branch}"
     );
     assert_eq!(init_branch["refName"], "main", "{init_branch}");
+
+    let rev1 = vcs_ready::wait_live(
+        &mut ws,
+        &remote_repo,
+        "src/sub/app.txt",
+        "remote-vcs-status",
+        "remote-vcs-branch",
+    )
+    .await;
+    assert!(rev1 > initial_revision);
 
     // 3. Edit nested subdir file on Host B -> Host A receives live vcs_status_changed!
     std::fs::write(remote_repo.join("src/sub/app.txt"), "v2\n").unwrap();

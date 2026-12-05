@@ -1641,6 +1641,45 @@ describe("InboxTabScreen", () => {
     expect(container.textContent).toContain("Waiting for thread update…");
   });
 
+  it("answers Pen approval, question and resend while a same-id local request remains visible", async () => {
+    const remoteId = ThreadId.make("goat2-remote:peer-1:thread");
+    const local = approval();
+    const remoteApproval = approval(envA, remoteId);
+    const baseQuestion = userInput(envA, [question], remoteId);
+    const remoteQuestion = { ...baseQuestion, id: JSON.stringify([envA, remoteId, "remote-question"]), request: { ...baseQuestion.request, requestId: RuntimeRequestId.make("remote-question") } };
+    const resendQuestion: ThreadUserInputQuestion = {
+      id: "goat2:resend", header: "Delivery", question: "Resend the message?",
+      multiSelect: false, allowCustomAnswer: false,
+      options: [{ value: "resend", label: "Resend", description: "Send again" }, { value: "dropped", label: "Drop", description: "Discard" }],
+    };
+    const baseResend = userInput(envA, [resendQuestion], remoteId);
+    const resend = { ...baseResend, id: JSON.stringify([envA, remoteId, "resend:run"]), request: { ...baseResend.request, requestId: RuntimeRequestId.make("resend:run") } };
+    registry.set(fixture.summary!, { count: 2, refs: [remoteApproval.ref, local.ref] });
+    write([remoteApproval, local]);
+    await render(<InboxTabScreen onOpenAccountMenu={noop} />);
+    await click("Focus");
+    await click("Allow once");
+    expect(fixture.approval).toHaveBeenLastCalledWith({ environmentId: envA, input: { threadId: remoteId, requestId, decision: "accept" } });
+    await act(async () => { write([remoteQuestion, local]); });
+    await click("OneFirst");
+    await click("Submit answers");
+    expect(fixture.userInput).toHaveBeenLastCalledWith({ environmentId: envA, input: { threadId: remoteId, requestId: remoteQuestion.request.requestId, answers: { q: ["one"] } } });
+    await act(async () => { write([resend, local]); });
+    await click("ResendSend again");
+    await click("Submit answers");
+    expect(fixture.userInput).toHaveBeenLastCalledWith({ environmentId: envA, input: { threadId: remoteId, requestId: resend.request.requestId, answers: { "goat2:resend": "resend" } } });
+    await act(async () => {
+      registry.set(fixture.summary!, { count: 1, refs: [local.ref] });
+      write([local]);
+    });
+    expect(container.textContent).toContain("1 need you");
+    expect(container.textContent).not.toContain("Resend the message?");
+    await click("Allow once");
+    expect(fixture.approval).toHaveBeenLastCalledWith({ environmentId: envA, input: { threadId: local.ref.threadId, requestId, decision: "accept" } });
+    await act(async () => { registry.set(fixture.summary!, { count: 0, refs: [] }); write([]); });
+    expect(container.textContent).toContain("Nothing needs you");
+  });
+
   it("renders HumanHandoffCard with offline status and allows skipping a paused item when one answerable item remains", async () => {
     const handoff = makeHandoffItem(envA);
     registry.set(fixture.summary!, { count: 2, refs: [handoff.ref, b.ref] });

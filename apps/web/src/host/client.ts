@@ -1,4 +1,5 @@
 import { HostCapabilityFeed } from "./computerUsePermissions.ts";
+import { publishCardRevision } from "./cardRevisions.ts";
 import { RemoteSettingsFeedRegistry, remoteSettingsOutdatedError, type RemoteSettingsFeedState } from "./remoteSettingsFeeds.ts";
 import { HostStatusFeed, type HostStatus } from "./hostStatus.ts";
 import { findThreadCard, threadKey, threadKeyParts } from "./threadIdentity.ts";
@@ -156,7 +157,7 @@ export interface AgentCursorFrameEvent {
 }
 export type BrowserOwnerEvent = FrameOf<HostFrame, "browser_tab_owner" | "browser_tab_owners_caught_up"> | { type: "browser_tab_owners_reset"; threadId: string | null };
 
-type VcsAnswer = FrameOf<HostFrame, "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "error">;
+type VcsAnswer = FrameOf<HostFrame, "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "error">;
 
 export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
   /** Last lines of recently shown threads, so a cold start draws them at once. */
@@ -737,7 +738,7 @@ export class HostClient {
   // instead of 10,000, and a card that did not change keeps its object, so its row does not re-render. The resume cursor
   // still moves only at cards_caught_up: the host can send live cards out of cardSeq order (each thread publishes under
   // its own lock), so following the newest card could skip an older one for good across a reconnect.
-  private cardDraft: { cards: Record<string, ThreadCard>; ids: Set<string>; clearEnded: Map<string, ThreadCard> } | null = null;
+  private cardDraft: { cards: Record<string, ThreadCard>; ids: Set<string>; clearEnded: Map<string, ThreadCard>; orderChanged: boolean } | null = null;
   private cardPublishTimer: ReturnType<typeof setTimeout> | null = null;
   private cardPublishFrame: number | null = null;
   // Copy on write (owner 2026-11-30, P5-N's hidden-window find): the published card map is copied only if it left the
@@ -756,7 +757,9 @@ export class HostClient {
       cards: this.cardsShared ? { ...this.snapshot.state.cards } : this.snapshot.state.cards,
       ids: new Set(),
       clearEnded: new Map(),
+      orderChanged: false,
     });
+    if (prev === undefined || card === null) d.orderChanged = true;
     if (card) d.cards[id] = card;
     else delete d.cards[id];
     d.ids.add(id);
@@ -793,6 +796,7 @@ export class HostClient {
     if (!d) return;
     this.cardDraft = null;
     const s = this.snapshot.state;
+    publishCardRevision(s.cards, d.cards, d.orderChanged ? null : d.ids);
     this.cardChangeIds = d.ids;
     // The new map has not left the client yet (set it before setState: a listener may read it at once).
     this.cardsShared = false;
@@ -967,7 +971,7 @@ export class HostClient {
       const threads = { ...state.threads };
       for (const threadId of this.watched.keys()) {
         const prev = threads[threadId] ?? emptyThread(threadId, null);
-        threads[threadId] = { ...prev, subId: `thread-${++this.subCounter}`, caughtUp: false, pageReqId: null, subscriptionError: null };
+        threads[threadId] = { ...prev, subId: `thread-${++this.subCounter}`, caughtUp: false, pageReqId: null, subscriptionError: null, subscriptionErrorCode: null };
       }
       state = { ...state, threads };
       this.setState(state);
@@ -1261,6 +1265,7 @@ export class HostClient {
       return;
     }
     if (
+      frame.type === "vcs_commits" ||
       frame.type === "vcs_diff" ||
       frame.type === "vcs_patch" ||
       frame.type === "vcs_diff_file_contents" ||
@@ -1618,7 +1623,7 @@ export class HostClient {
     for (const [threadId, view] of Object.entries(s.threads)) {
       if (view.subscriptionError !== REMOTE_MACHINE_UNAVAILABLE || !view.subId || !this.watched.has(threadId)) continue;
       if (!s.cards[threadId]?.machine) continue;
-      (threads ??= { ...s.threads })[threadId] = this.subscribeThreadView({ ...view, subscriptionError: null });
+      (threads ??= { ...s.threads })[threadId] = this.subscribeThreadView({ ...view, subscriptionError: null, subscriptionErrorCode: null });
     }
     if (threads) this.setState({ ...this.snapshot.state, threads });
   }
@@ -2059,7 +2064,7 @@ export class HostClient {
     if (n === 0) {
       const subId = `thread-${++this.subCounter}`;
       const prev = this.snapshot.state.threads[threadId];
-      let view = prev ? { ...prev, subId, caughtUp: false, subscriptionError: null } : emptyThread(threadId, subId);
+      let view = prev ? { ...prev, subId, caughtUp: false, subscriptionError: null, subscriptionErrorCode: null } : emptyThread(threadId, subId);
       if (this.snapshot.connection === "open") view = this.subscribeThreadView(view);
       this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: view } });
     }
@@ -2194,6 +2199,18 @@ export class HostClient {
     return {};
   }
 
+  /** Commits authored in a thread or one of its turns. */
+  async vcsCommits(input: Omit<FrameOf<ClientFrame, "vcs_commits">, "type" | "reqId">): Promise<FrameOf<HostFrame, "vcs_commits">["list"]> {
+    const target = this.resolveThreadTarget(input.threadId, input.machine);
+    const frame = await this.vcsRequest({
+      type: "vcs_commits", reqId: newId(), ...input,
+      threadId: target.threadId,
+      ...(target.machine ? { machine: target.machine } : {}),
+    });
+    if (frame.type !== "vcs_commits") throw new Error("The host answered with the wrong frame.");
+    return frame.list;
+  }
+
   /** A thread's Changes tab list for one scope, without patches (lane P3-D, `vcs_diff`). */
   async vcsDiff(input: Omit<FrameOf<ClientFrame, "vcs_diff">, "type" | "reqId">): Promise<DiffList> {
     const target = this.resolveThreadTarget(input.threadId, input.machine);
@@ -2241,7 +2258,7 @@ export class HostClient {
   }
 
   private vcsRequest(
-    frame: FrameOf<ClientFrame, "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents">,
+    frame: FrameOf<ClientFrame, "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents">,
   ): Promise<VcsAnswer> {
     if (this.snapshot.connection !== "open") return Promise.reject(new Error("Not connected to the host."));
     if (frame.machine && !this.remotePanels) {
@@ -3219,6 +3236,12 @@ export class HostClient {
   watchRemoteThreadContextCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remoteThreadContext"); }
   /** host_status.keybindings: this host keeps Settings > Shortcuts' rules in <dataDir>/keybindings.json (P6-K). */
   watchKeybindingsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "keybindings"); }
+  /** Whether this host advertises storage measurement. */
+  watchStorageMeasureCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "storageMeasure"); }
+  /** Measures this host's storage without changing it. */
+  measureStorage(clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "measure_storage" }, clientRequestId, { readOnly: true });
+  }
   /** This machine's custom keybindings and the file that holds them (`keybindings_get`). */
   getKeybindings(clientRequestId = newId()): Promise<CommandResult> {
     return this.command({ type: "keybindings_get" }, clientRequestId, { readOnly: true });
