@@ -449,10 +449,10 @@ fn a_hostile_system_root_or_path_never_chooses_the_ssh() {
 }
 
 /// Real OpenSSH runs a flattened two-hop jump route whose hop program sits at a path with spaces (review R1 P2). The
-/// first hop dials 127.0.0.1 port 1, where nothing listens, so its refusal can only come from the inner hop having
-/// started with its quoted program path, options, -W and destination intact inside the outer hop's ProxyCommand
-/// (POSIX: through the shell; Windows OpenSSH: CommandLineToArgvW rules). No host is reached, so this proves the
-/// quoting and nesting run, not a host key check on a live hop.
+/// first hop dials a local listener that answers with an SSH banner: an OpenSSH banner arriving there can only come
+/// from the inner hop having started inside the outer hop's ProxyCommand with its quoted program path, options, -p and
+/// destination intact (POSIX: through the shell; Windows OpenSSH: CommandLineToArgvW rules). The listener is no SSH
+/// server, so this proves the quoting and nesting run, not a host key check on a live hop.
 #[tokio::test]
 async fn real_openssh_runs_a_nested_jump_route_from_a_path_with_spaces() {
     let Ok(program) = openssh_program("ssh") else {
@@ -509,9 +509,39 @@ async fn real_openssh_runs_a_nested_jump_route_from_a_path_with_spaces() {
             Ok(self.0.clone())
         }
     }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    // Set once ssh has ended: by then any dial by a hop is already queued, so one last accept settles it.
+    let ssh_ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ended = ssh_ended.clone();
+    let heard = std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(90) {
+            let last = ended.load(std::sync::atomic::Ordering::SeqCst);
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(20)))
+                        .unwrap();
+                    let _ = stream.write_all(b"SSH-2.0-goat2-test\r\n");
+                    let mut buf = [0u8; 255];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    return Some(String::from_utf8_lossy(&buf[..n]).into_owned());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && !last => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => return None,
+            }
+        }
+        None
+    });
     let opts = jump_options(
         &Hops(hop_program.clone()),
-        Some("ops@127.0.0.1:1,ops@hop2.invalid:2"),
+        Some(&format!("ops@127.0.0.1:{port},ops@hop2.invalid:2")),
     )
     .await
     .unwrap();
@@ -542,10 +572,12 @@ async fn real_openssh_runs_a_nested_jump_route_from_a_path_with_spaces() {
         .await
         .expect("ssh ended")
         .unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    ssh_ended.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(!out.status.success());
+    let banner = heard.join().unwrap();
     assert!(
-        stderr.contains("127.0.0.1 port 1"),
-        "the inner hop did not run as quoted: {stderr}"
+        banner.as_deref().is_some_and(|b| b.starts_with("SSH-2.0-")),
+        "the inner hop never dialed the listener ({banner:?}): {}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }
