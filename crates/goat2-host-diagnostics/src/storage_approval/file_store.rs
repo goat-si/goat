@@ -56,9 +56,10 @@ mod platform {
     fn name(s: &OsStr) -> io::Result<CString> {
         CString::new(s.as_bytes()).map_err(|_| invalid("NUL in path"))
     }
-    fn open_at(dir: RawFd, path: &OsStr, flags: i32, mode: libc::mode_t) -> io::Result<File> {
+    fn open_at(dir: RawFd, path: &OsStr, flags: i32, mode: libc::c_uint) -> io::Result<File> {
         let name = name(path)?;
         // SAFETY: name is NUL terminated; successful openat returns a new owned descriptor.
+        // C variadic arguments undergo integer promotion, including Darwin's u16 mode_t.
         let fd = unsafe { libc::openat(dir, name.as_ptr(), flags, mode) };
         if fd < 0 {
             Err(io::Error::last_os_error())
@@ -265,7 +266,9 @@ mod tests {
     };
 
     fn scratch() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
+        // On macOS the default temporary path can traverse /var -> /private/var.
+        let root = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let dir = tempfile::Builder::new().tempdir_in(root).unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
         dir
     }
