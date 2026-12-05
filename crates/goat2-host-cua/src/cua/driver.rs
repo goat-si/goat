@@ -77,7 +77,96 @@ const PASSED_ENV: &[&str] = &[
     "HYPRLAND_INSTANCE_SIGNATURE",
     "KDE_FULL_SESSION",
     "GNOME_SHELL_SESSION_MODE",
+    "AT_SPI_BUS_ADDRESS",
+    "NIRI_SOCKET",
+    "QT_ACCESSIBILITY",
+    "GTK_MODULES",
 ];
+
+/// Allowlisted Linux display/session/a11y variables hydrated from `systemctl --user
+/// show-environment` when running under SSH or a `systemd --user` service without `DISPLAY` or
+/// `WAYLAND_DISPLAY`. Never includes credentials or arbitrary environment variables.
+#[cfg(any(target_os = "linux", test))]
+const LINUX_SYSTEMD_HYDRATED_ENV: &[&str] = &[
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "XDG_RUNTIME_DIR",
+    "XDG_SESSION_TYPE",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_DESKTOP",
+    "DESKTOP_SESSION",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_DATA_HOME",
+    "SWAYSOCK",
+    "HYPRLAND_INSTANCE_SIGNATURE",
+    "NIRI_SOCKET",
+    "KDE_FULL_SESSION",
+    "GNOME_SHELL_SESSION_MODE",
+    "AT_SPI_BUS_ADDRESS",
+    "QT_ACCESSIBILITY",
+    "GTK_MODULES",
+];
+
+/// Parses `KEY=VALUE` lines from `systemctl --user show-environment` and fills ONLY missing
+/// allowlisted display/session/a11y keys into `env` when both `WAYLAND_DISPLAY` and `DISPLAY` are
+/// absent. Existing keys in `env` are never overwritten.
+#[cfg(any(target_os = "linux", test))]
+fn merge_linux_systemd_display_env(env: &mut Vec<(String, String)>, systemd_output: &str) {
+    let has_display = env
+        .iter()
+        .any(|(k, v)| (k == "WAYLAND_DISPLAY" || k == "DISPLAY") && !v.trim().is_empty());
+    if has_display {
+        return;
+    }
+    for line in systemd_output.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if value.is_empty() || !LINUX_SYSTEMD_HYDRATED_ENV.contains(&key) {
+            continue;
+        }
+        if env
+            .iter()
+            .any(|(existing, val)| existing == key && !val.is_empty())
+        {
+            continue;
+        }
+        env.retain(|(existing, _)| existing != key);
+        env.push((key.to_owned(), value.to_owned()));
+    }
+}
+
+/// Bounded (<= 500 ms), read-only `systemctl --user show-environment` probe used on Linux when
+/// `WAYLAND_DISPLAY` and `DISPLAY` are both unset (e.g. SSH or `systemd --user` service shells).
+#[cfg(target_os = "linux")]
+async fn hydrate_linux_display_env_if_needed(env: &mut Vec<(String, String)>) {
+    let has_display = env
+        .iter()
+        .any(|(k, v)| (k == "WAYLAND_DISPLAY" || k == "DISPLAY") && !v.trim().is_empty());
+    if has_display {
+        return;
+    }
+    let mut cmd = tokio::process::Command::new("systemctl");
+    cmd.args(["--user", "show-environment"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let Ok(child) = spawn_locked(|| cmd.spawn()) else {
+        return;
+    };
+    let Ok(Ok(output)) =
+        tokio::time::timeout(Duration::from_millis(500), child.wait_with_output()).await
+    else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    merge_linux_systemd_display_env(env, &text);
+}
 
 /// Environment variable naming a computer use helper app (`.app`), for a host outside an app
 /// bundle (cargo runs, the live tests). A packaged host uses only the helper in its own bundle.
@@ -104,10 +193,10 @@ pub const HELPER_BUNDLE_IDS: &[&str] = &[
     "si.goat.goat2.computer-use",
 ];
 
-/// True when `bundle_id` is accepted by pre-`HW-CR-01` `permissions.rs` tests.
+/// True when `bundle_id` is accepted by legacy `permissions.rs` compatibility checks.
 ///
-/// `HelperApp::at_with_mode` strictly accepts only [HELPER_BUNDLE_IDS]; `HW-CR-01` migrates
-/// `permissions.rs` directly to [HELPER_BUNDLE_IDS].
+/// `HelperApp::at_with_mode` strictly accepts only [HELPER_BUNDLE_IDS]; this temporary shim
+/// remains only until `permissions.rs` migrates directly to [HELPER_BUNDLE_IDS].
 #[doc(hidden)]
 pub fn is_accepted_helper_bundle_id(bundle_id: &str) -> bool {
     HELPER_BUNDLE_IDS.contains(&bundle_id)
@@ -858,6 +947,10 @@ async fn daemon_exchange_raw(
         .map_err(|e| DaemonExchangeError::Protocol(format!("serialize daemon request: {e}")))?
         + "\n";
 
+    // Strict pre-delivery vs post-delivery boundary: connect retries (Windows ERROR_PIPE_BUSY)
+    // occur strictly BEFORE any request bytes are written. Once bytes are written to the
+    // socket/pipe, any read EOF/error/timeout returns immediately with ZERO auto-retry or
+    // relaunch so side-effecting calls can never double-actuate.
     let exchange_fut = async {
         #[cfg(unix)]
         {
@@ -3007,7 +3100,10 @@ impl CuaDriver {
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
         let endpoint = prepare_daemon_endpoint(&launch.state_dir)
             .map_err(|e| CuaError::Start(format!("preparing embedded daemon endpoint: {e}")))?;
-        let env = launch.environment_with_extra(std::env::vars(), extra_env);
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut env = launch.environment_with_extra(std::env::vars(), extra_env);
+        #[cfg(target_os = "linux")]
+        hydrate_linux_display_env_if_needed(&mut env).await;
 
         let mut command = tokio::process::Command::new(&launch.executable);
         command
@@ -3245,7 +3341,10 @@ impl CuaDriver {
         } = callbacks;
         write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
-        let env = launch.environment_with_extra(std::env::vars(), extra_env);
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut env = launch.environment_with_extra(std::env::vars(), extra_env);
+        #[cfg(target_os = "linux")]
+        hydrate_linux_display_env_if_needed(&mut env).await;
         let _active_helper = launch.helper.is_some().then(ActiveHelperGuard::acquire);
         let hello: std::sync::Arc<std::sync::Mutex<Option<HelperHello>>> = Default::default();
         let overlay_acks: PendingOverlayAcks = Default::default();
@@ -5451,8 +5550,12 @@ for raw in sys.stdin:
             ("XDG_DATA_HOME", "/home/me/.local/share"),
             ("SWAYSOCK", "/run/user/1000/sway-ipc.sock"),
             ("HYPRLAND_INSTANCE_SIGNATURE", "sig-123"),
+            ("NIRI_SOCKET", "/run/user/1000/niri.sock"),
             ("KDE_FULL_SESSION", "true"),
             ("GNOME_SHELL_SESSION_MODE", "ubuntu"),
+            ("AT_SPI_BUS_ADDRESS", "unix:path=/run/user/1000/at-spi/bus"),
+            ("QT_ACCESSIBILITY", "1"),
+            ("GTK_MODULES", "gail:atk-bridge"),
             ("UNRELATED_SECRET", "drop-me"),
         ]
         .map(|(k, v)| (k.to_owned(), v.to_owned()));
@@ -5461,9 +5564,99 @@ for raw in sys.stdin:
         assert_eq!(get("XDG_DATA_HOME"), Some("/home/me/.local/share"));
         assert_eq!(get("SWAYSOCK"), Some("/run/user/1000/sway-ipc.sock"));
         assert_eq!(get("HYPRLAND_INSTANCE_SIGNATURE"), Some("sig-123"));
+        assert_eq!(get("NIRI_SOCKET"), Some("/run/user/1000/niri.sock"));
         assert_eq!(get("KDE_FULL_SESSION"), Some("true"));
         assert_eq!(get("GNOME_SHELL_SESSION_MODE"), Some("ubuntu"));
+        assert_eq!(
+            get("AT_SPI_BUS_ADDRESS"),
+            Some("unix:path=/run/user/1000/at-spi/bus")
+        );
+        assert_eq!(get("QT_ACCESSIBILITY"), Some("1"));
+        assert_eq!(get("GTK_MODULES"), Some("gail:atk-bridge"));
         assert_eq!(get("UNRELATED_SECRET"), None);
+    }
+
+    #[test]
+    fn linux_systemd_display_hydration_only_fills_missing_allowlisted_keys() {
+        let systemd_out = "\
+WAYLAND_DISPLAY=wayland-0
+DISPLAY=:0
+XAUTHORITY=/run/user/1000/.mutter-Xwaylandauth.ABC
+XDG_CURRENT_DESKTOP=ubuntu:GNOME
+AT_SPI_BUS_ADDRESS=unix:path=/run/user/1000/at-spi/bus
+GOAT2_MCP_TOKEN=must-never-leak
+SSH_AUTH_SOCK=/run/user/1000/ssh
+";
+        // When DISPLAY and WAYLAND_DISPLAY are unset, hydrate allowlisted keys only without
+        // overwriting pre-existing keys or leaking non-allowlisted secrets.
+        let mut env = vec![("XDG_CURRENT_DESKTOP".into(), "existing-desktop".into())];
+        merge_linux_systemd_display_env(&mut env, systemd_out);
+        let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+        assert_eq!(get("WAYLAND_DISPLAY"), Some("wayland-0"));
+        assert_eq!(get("DISPLAY"), Some(":0"));
+        assert_eq!(
+            get("XAUTHORITY"),
+            Some("/run/user/1000/.mutter-Xwaylandauth.ABC")
+        );
+        assert_eq!(get("XDG_CURRENT_DESKTOP"), Some("existing-desktop"));
+        assert_eq!(
+            get("AT_SPI_BUS_ADDRESS"),
+            Some("unix:path=/run/user/1000/at-spi/bus")
+        );
+        assert_eq!(get("GOAT2_MCP_TOKEN"), None);
+        assert_eq!(get("SSH_AUTH_SOCK"), None);
+
+        // When WAYLAND_DISPLAY is already set, hydration is a no-op.
+        let mut already_graphical = vec![("WAYLAND_DISPLAY".into(), "wayland-1".into())];
+        merge_linux_systemd_display_env(&mut already_graphical, systemd_out);
+        assert_eq!(already_graphical.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn embedded_daemon_never_retries_after_request_bytes_written() {
+        use tokio::io::AsyncBufReadExt as _;
+
+        let dir = tempfile::Builder::new()
+            .prefix("cua-no-retry-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let sock = dir.path().join("drop-after-read.sock");
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let accepts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let accepts_server = accepts.clone();
+        let server = tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                accepts_server.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut reader = tokio::io::BufReader::new(stream);
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line).await;
+                // Close connection immediately after reading request without answering.
+                drop(reader);
+            }
+        });
+
+        let req = DaemonRequest {
+            method: "call".into(),
+            name: Some("click".into()),
+            args: Some(json!({"x": 10, "y": 20})),
+            session_id: Some(HOST_CURSOR_SESSION.into()),
+            observation_origin: Some(DaemonObservationOrigin::Direct),
+        };
+        let err = daemon_exchange_raw(
+            sock.to_str().unwrap(),
+            &req,
+            tokio::time::Instant::now() + Duration::from_secs(2),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, DaemonExchangeError::Transport(_)), "{err:?}");
+        server.await.unwrap();
+        assert_eq!(
+            accepts.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "post-write transport drop must never auto-retry a daemon call"
+        );
     }
 
     #[test]
