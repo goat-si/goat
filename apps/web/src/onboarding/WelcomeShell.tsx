@@ -1,0 +1,42 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { V1BotFaceAt } from "@v1/surfaces";
+import { useWebT } from "../i18n/index.ts";
+import "./onboarding.css";
+
+export function WelcomeShell({ children, stage, machineName, onClose }: { readonly children: ReactNode; readonly stage: number; readonly machineName?: string | null | undefined; readonly onClose?: () => void }) {
+  const t = useWebT();
+  const dialog = useRef<HTMLDivElement>(null);
+  const previousFocus = useRef(document.activeElement as HTMLElement | null);
+  const [waking, setWaking] = useState(() => stage === 0 && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+  // oxlint-disable-next-line goat/react-effect-budget -- Clear the browser timer that wakes the greeting face on unmount.
+  useEffect(() => {
+    if (!waking) return;
+    const timer = window.setTimeout(() => setWaking(false), 800);
+    return () => window.clearTimeout(timer);
+  }, [waking]);
+  // oxlint-disable-next-line goat/react-effect-budget -- Move DOM focus into the modal and restore it when the modal closes.
+  useEffect(() => {
+    dialog.current?.focus();
+    return () => previousFocus.current?.focus();
+  }, []);
+  return <div className="welcome-backdrop">
+    <div className="welcome-shell" role="dialog" aria-modal="true" aria-label={t("welcome.flow.dialog")} tabIndex={-1} ref={dialog}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented && (event.target as HTMLElement).closest('[role="dialog"]') === event.currentTarget) { event.preventDefault(); event.stopPropagation(); onClose?.(); return; }
+        if (event.key !== "Tab" || event.defaultPrevented || (event.target as HTMLElement).closest('[role="dialog"]') !== event.currentTarget) return;
+        const focusable = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]')];
+        const first = focusable[0]; const last = focusable[focusable.length - 1];
+        if (!first || !last) { event.preventDefault(); return; }
+        if (event.shiftKey && (document.activeElement === first || document.activeElement === event.currentTarget)) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+      }}>
+      {onClose ? <button type="button" className="welcome-close" aria-label={t("settings.projects.close")} onClick={onClose}>×</button> : null}
+      <div className="welcome-constellation">
+        <div className="welcome-orbit" />
+        <div className="welcome-goat"><V1BotFaceAt shape="round" color="slate" main size={100} place="header" state={stage === 0 && waking ? "sleeping" : stage === 4 ? "finished" : "idle"} /><span>{t("welcome.flow.goat")}</span></div>
+        {stage > 0 && machineName ? <span className="welcome-machine">{t("welcome.flow.thisMachine", { name: machineName })}</span> : null}
+      </div>
+      <div className="welcome-content" aria-label={t("welcome.flow.conversation")}>{children}</div>
+    </div>
+  </div>;
+}

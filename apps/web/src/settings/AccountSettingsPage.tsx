@@ -12,7 +12,7 @@ import type { PhonesFeed } from "../host/phones.ts";
 import type { ConnectionState } from "../host/transport.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { useMachineIdentity } from "../identity/machineIdentity.ts";
-import { openIdentityEditor } from "../onboarding/FirstRunIdentityGate.tsx";
+import { openIdentityEditor } from "../onboarding/identityEditorStore.ts";
 import { INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { LaptopIcon, RefreshCwIcon, ShieldCheckIcon, SmartphoneIcon, UserRoundIcon } from "../v1/components/solar/index.tsx";
 import {

@@ -427,9 +427,8 @@ function ProjectDetails({
         />
 
         <SettingRow label={webT("settings.projects.modelLabel")} description={webT("settings.projects.modelDescription")} first>
-          {selection ? (
+          {selection || entries?.some((entry) => entry.enabled) ? (
             <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-              {!project.defaultModelSelection && <span style={text(12, FAINT)}>{webT("settings.projects.automatic")}</span>}
               <ModelChip
                 label={webT("settings.projects.projectLabel")}
                 variant="field"

@@ -9,6 +9,7 @@ import { ThreadColumn } from "./ThreadMode.tsx";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { hostProviderPort } from "../providers/hostProviderPort.ts";
+import { selectCodexModel } from "./testSelectModel.ts";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
@@ -577,6 +578,7 @@ describe("remote @thread mention wire flow through ThreadColumn", () => {
 
     const textbox = host.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
     expect(host.querySelector("[data-new-thread]")).not.toBeNull();
+    selectCodexModel(host);
 
     // 1. Type "@probe air"
     appendTextToEditor(textbox, "@probe air");

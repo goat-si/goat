@@ -529,7 +529,7 @@ describe("Settings > Projects", () => {
       const { container } = await renderPage(populatedHarness.client, { port: populatedHarness.port });
 
       const defaultsCard = container.querySelector("[data-project-defaults-card]")!;
-      expect(defaultsCard.textContent).toContain("Automatic");
+      expect(defaultsCard.textContent).toContain("Choose a model");
 
       await click(defaultsCard.querySelector<HTMLButtonElement>('button[aria-label^="Project model:"]')!);
       const panel = document.body.querySelector("[data-model-panel]")!;
@@ -548,7 +548,7 @@ describe("Settings > Projects", () => {
         projectId: "prj-1",
         defaultModelSelection: null,
       });
-      expect(defaultsCard.textContent).toContain("Automatic");
+      expect(defaultsCard.textContent).toContain("Choose a model");
     });
   });
 

@@ -11,7 +11,7 @@ import { useOptionalHostClient } from "../../../host/HostProvider";
 import type { ConnectionState } from "../../../host/transport";
 import { t as webT, useWebT, type WebLocale, type WebTranslationKey } from "../../../i18n/index.ts";
 import { avatarInitial, useMachineIdentity } from "../../../identity/machineIdentity.ts";
-import { openIdentityEditor } from "../../../onboarding/FirstRunIdentityGate.tsx";
+import { openIdentityEditor } from "../../../onboarding/identityEditorStore.ts";
 import {
   InfoIcon,
   KeyboardIcon,

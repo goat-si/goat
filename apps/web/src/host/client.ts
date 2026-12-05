@@ -539,6 +539,7 @@ export class HostClient {
   private readonly forwardReadReqIds = new Set<string>();
   /** In-flight appearance read/update reqIds isolated so an unsupported appearance `bad_frame` never fails concurrent skill/app reads. */
   private readonly appearanceReqIds = new Set<string>();
+  private readonly clientSettingsReqIds = new Map<string, "client_settings_get" | "client_settings_update">();
   /** In-flight fleet update reqIds mapped to command name so unscoped `bad_frame` matches accurately. */
   private readonly fleetUpdateReqIds = new Map<string, FleetUpdateCommandType>();
   private readonly pullRequestWatches = new Set<PullRequestWatch>();
@@ -1061,6 +1062,7 @@ export class HostClient {
       this.gitActionProgressListeners.clear();
       this.forwardReadReqIds.clear();
       this.appearanceReqIds.clear();
+      this.clientSettingsReqIds.clear();
       this.fleetUpdateReqIds.clear();
       for (const { reject, timer } of this.vcsPending.values()) {
         clearTimeout(timer);
@@ -1102,6 +1104,23 @@ export class HostClient {
       for (const [id, view] of Object.entries(this.snapshot.state.threads)) if (view.subId === frame.subId) this.clearBrowserOwners(id);
     }
     if (this.hostStatusFeed.onFrame(frame)) return;
+    if (frame.type === "error" && (frame.code === "bad_frame" || frame.code === "unknown_frame") && frame.reqId === undefined && frame.subId === undefined && this.clientSettingsReqIds.size > 0) {
+      const message = frame.message ?? "";
+      const rejectedType = /not a valid ([a-z_]+) frame/.exec(message)?.[1] ?? /unknown variant [`'"]([a-z_]+)[`'"]/.exec(message)?.[1];
+      const named = [...this.clientSettingsReqIds].find(([, type]) => rejectedType === type);
+      const sole = !rejectedType && this.pending.size === 1 ? this.clientSettingsReqIds.entries().next().value : undefined;
+      const target = named ?? sole;
+      if (target) {
+        const [reqId] = target;
+        this.clientSettingsReqIds.delete(reqId);
+        const resolve = this.pending.get(reqId);
+        this.pending.delete(reqId);
+        resolve?.({ type: "command_result", reqId, ok: false, error: { code: "unavailable", reason: "unsupported", message: message || "Unsupported command on this host.", retryable: false } });
+        return;
+      }
+      // An anonymous error without a command name cannot be attributed while requests overlap.
+      if (!rejectedType) return;
+    }
     if (frame.type === "error" && (frame.code === "bad_frame" || frame.code === "unknown_frame") && frame.reqId === undefined && frame.subId === undefined) {
       const msg = typeof frame.message === "string" ? frame.message : "";
       if (this.usageSubId !== null && msg.includes("subscribe_usage")) {
@@ -1118,7 +1137,7 @@ export class HostClient {
         return;
       }
     }
-    if (frame.type === "error" && frame.code === "bad_frame" && frame.reqId === undefined && frame.subId === undefined && this.appearanceReqIds.size > 0) {
+    if (frame.type === "error" && (frame.code === "bad_frame" || frame.code === "unknown_frame") && frame.reqId === undefined && frame.subId === undefined && this.appearanceReqIds.size > 0 && (this.clientSettingsReqIds.size === 0 || /(?:not a valid |unknown variant [`'\"])(?:read_appearance|update_appearance)/.test(frame.message ?? ""))) {
       for (const reqId of [...this.appearanceReqIds]) {
         this.appearanceReqIds.delete(reqId);
         const resolve = this.pending.get(reqId);
@@ -1175,7 +1194,7 @@ export class HostClient {
         return;
       }
     }
-    if (frame.type === "error" && frame.code === "bad_frame" && frame.reqId === undefined && frame.subId === undefined && this.forwardReadReqIds.size > 0) {
+    if (frame.type === "error" && frame.code === "bad_frame" && frame.reqId === undefined && frame.subId === undefined && this.forwardReadReqIds.size > 0 && (this.clientSettingsReqIds.size === 0 || /(?:not a valid |unknown variant [`'\"])(?:rescan_global_skills|list_desktop_apps)/.test(frame.message ?? ""))) {
       for (const reqId of [...this.forwardReadReqIds]) {
         this.forwardReadReqIds.delete(reqId);
         const resolve = this.pending.get(reqId);
@@ -3573,7 +3592,9 @@ export class HostClient {
     body:
       | CommandBody<"rescan_global_skills" | "list_desktop_apps">
       | { readonly type: "read_appearance" }
-      | ({ readonly type: "update_appearance" } & AppearanceSettingsPatch),
+      | ({ readonly type: "update_appearance" } & AppearanceSettingsPatch)
+      | { readonly type: "client_settings_get" }
+      | { readonly type: "client_settings_update"; readonly patch: import("../onboarding/welcomeSettings.ts").WelcomeSettingsPatch },
     clientRequestId = newId(),
   ): Promise<CommandResult> {
     const reqId = newId();
@@ -3587,7 +3608,9 @@ export class HostClient {
     }
     return new Promise((resolve) => {
       const reqSet =
-        body.type === "read_appearance" || body.type === "update_appearance"
+        body.type === "client_settings_get" || body.type === "client_settings_update"
+          ? this.clientSettingsReqIds
+          : body.type === "read_appearance" || body.type === "update_appearance"
           ? this.appearanceReqIds
           : this.forwardReadReqIds;
       const timer = setTimeout(() => {
@@ -3605,7 +3628,8 @@ export class HostClient {
           },
         });
       }, this.commandTimeoutMs);
-      reqSet.add(reqId);
+      if (reqSet instanceof Map) reqSet.set(reqId, body.type as "client_settings_get" | "client_settings_update");
+      else reqSet.add(reqId);
       this.pending.set(reqId, (r) => {
         clearTimeout(timer);
         reqSet.delete(reqId);
@@ -3613,6 +3637,10 @@ export class HostClient {
       });
       this.send({ ...body, reqId, clientRequestId } as ClientFrame);
     });
+  }
+
+  clientSettingsCommand(body: { readonly type: "client_settings_get" } | { readonly type: "client_settings_update"; readonly patch: import("../onboarding/welcomeSettings.ts").WelcomeSettingsPatch }): Promise<CommandResult> {
+    return this.forwardReadCommand(body);
   }
 
   /** Reads host-persisted client appearance settings (`themeMode`, `themeId`, `customThemes`, `environmentTheme`, `machineColor`).

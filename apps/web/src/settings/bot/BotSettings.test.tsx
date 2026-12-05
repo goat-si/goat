@@ -11,6 +11,7 @@ import { demoProviderEntries } from "../../host/fakeProviders.ts";
 import { memoryStorage } from "../../host/outbox.ts";
 import type { ConnectionState, Transport } from "../../host/transport.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "../../host/wire.ts";
+import * as welcomeSettings from "../../onboarding/welcomeSettings.ts";
 import { BotSettingsMain } from "../../providers/BotSettings.tsx";
 import { ProvidersProvider } from "../../providers/context.tsx";
 import type { HostProviderPort } from "../../providers/hostProviderPort.ts";
@@ -587,5 +588,35 @@ for (const order of ["bot-first", "result-first"] as const) {
     act(() => toggle.click());
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(picker.querySelector('[data-bot-id="old"]')).toBeNull();
+  });
+});
+
+
+describe("fresh main bot model settings", () => {
+  it("hides the host seed when onboarding skipped the model", async () => {
+    vi.spyOn(welcomeSettings, "readWelcomeSettings").mockResolvedValue({ ok: true, value: { onboardingCompletedAt: "2026-12-05", mainBotModelChosenByPerson: false } });
+    const { host, sent } = await mountFake();
+    const model = cardOf(host, "Model");
+    expect(model?.textContent).toContain("Choose a model");
+    expect(model?.textContent).not.toContain("gpt-6.1-sol");
+    expect(commands(sent, "update_bot")).toHaveLength(0);
+  });
+});
+
+
+describe("main bot settings read recovery", () => {
+  it("retries a failed read on the same connection", async () => {
+    vi.spyOn(welcomeSettings, "readWelcomeSettings")
+      .mockResolvedValueOnce({ ok: false, error: "Read failed", unsupported: false })
+      .mockResolvedValueOnce({ ok: true, value: { onboardingCompletedAt: "2026-12-05", mainBotModelChosenByPerson: false } });
+    const { host, sent } = await mountFake();
+    const model = cardOf(host, "Model")!;
+    expect(model.textContent).toContain("Read failed");
+    expect(model.textContent).not.toContain("gpt-6.1-sol");
+    const retry = button(model, "Retry");
+    expect(retry).not.toBeNull();
+    await act(async () => { retry!.click(); await Promise.resolve(); });
+    expect(model.textContent).toContain("Choose a model");
+    expect(commands(sent, "update_bot")).toHaveLength(0);
   });
 });

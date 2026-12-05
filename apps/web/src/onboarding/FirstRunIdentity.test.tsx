@@ -59,7 +59,7 @@ async function flush() {
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 }
 
-async function mountFirstRun(identity: MachineIdentity | null, machineIdentity = true) {
+async function mountFirstRun(identity: MachineIdentity | null, machineIdentity = true, greeting = false, unsupported = false) {
   const transport = new ScriptedTransport();
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
   const container = document.createElement("div");
@@ -80,7 +80,25 @@ async function mountFirstRun(identity: MachineIdentity | null, machineIdentity =
     act(() => transport.emit({ type: "command_result", reqId: read!.reqId, ok: true, value: { identity } }));
     await flush();
   }
+  if (identity?.needsConfirmation) {
+    const readSettings = transport.sent.find((f) => (f as { type: string }).type === "client_settings_get") as unknown as { reqId: string } | undefined;
+    expect(readSettings).toBeDefined();
+    act(() => transport.emit(unsupported
+      ? { type: "command_result", reqId: readSettings!.reqId, ok: false, error: { code: "unavailable", reason: "unsupported", message: "Unsupported", retryable: false } }
+      : { type: "command_result", reqId: readSettings!.reqId, ok: true, value: {} }));
+    await flush();
+    if (!greeting && !unsupported) await startWelcome(transport);
+  }
   return { transport, container };
+}
+
+// O1 writes onboardingStartedAt and moves on only after the host acknowledges that exact value.
+async function startWelcome(transport: ScriptedTransport) {
+  act(() => button("Use without an account · Tailscale only")!.click());
+  const update = transport.sent.find((f) => (f as { type: string }).type === "client_settings_update") as unknown as { reqId: string; patch: { onboardingStartedAt?: unknown } } | undefined;
+  expect(update?.patch.onboardingStartedAt, "O1 records when onboarding started").toEqual(expect.any(String));
+  act(() => transport.emit({ type: "command_result", reqId: update!.reqId, ok: true, value: { onboardingStartedAt: update!.patch.onboardingStartedAt } }));
+  await flush();
 }
 
 function screen(): HTMLElement | null {
@@ -108,6 +126,7 @@ function type(input: HTMLInputElement, value: string) {
 }
 
 beforeEach(() => {
+  window.matchMedia = () => ({ matches: true, media: "", onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; } });
   setWebLocaleForTest(null);
   localStorage.clear();
 });
@@ -126,10 +145,10 @@ describe("first run: owner name and this machine's name", () => {
   });
 
   it("shows the owner name from Tailscale, this machine's name, and the honest no-account state", async () => {
-    await mountFirstRun(fresh);
+    await mountFirstRun(fresh, true, false, true);
     const s = screen();
     expect(s, "first run is on screen").not.toBeNull();
-    expect(s!.getAttribute("role")).toBe("dialog");
+    expect(s!.closest('[role="dialog"]')).not.toBeNull();
     expect(s!.textContent).toContain("Name your machines");
     expect(field("Your name").value).toBe("Jun Kim");
     expect(field("This machine").value).toBe("juns-macbook-pro");
@@ -191,7 +210,7 @@ describe("first run: owner name and this machine's name", () => {
   });
 
   it("says when Tailscale is off, and keeps the screen with the host's reason when a save fails", async () => {
-    const { transport } = await mountFirstRun({ ...fresh, tailscale: "stopped", suggestedOwnerName: null });
+    const { transport } = await mountFirstRun({ ...fresh, tailscale: "stopped", suggestedOwnerName: null }, true, false, true);
     expect(screen()!.textContent).toContain("Turn on Tailscale to reach your other machines");
     expect(field("Your name").value).toBe("");
     type(field("Your name"), "Jun");
@@ -205,4 +224,22 @@ describe("first run: owner name and this machine's name", () => {
     expect(screen()).not.toBeNull();
     expect(screen()!.querySelector('[role="alert"]')?.textContent).toContain("already called");
   });
+});
+
+describe("welcome popup", () => {
+  it("greets a fresh user before asking for identity", async () => {
+    const { transport } = await mountFirstRun(fresh, true, true);
+    expect(document.body.textContent).toContain("Use without an account");
+    expect(document.body.querySelector('[data-welcome-step="greeting"]')).not.toBeNull();
+    expect(screen()).toBeNull();
+    await startWelcome(transport);
+    expect(screen()!.textContent).toContain("What should I call you and this computer?");
+    expect(screen()!.querySelector("[data-identity-account]")).toBeNull();
+  });
+});
+
+it("does not reopen welcome for an existing confirmed identity", async () => {
+  const { transport } = await mountFirstRun({ ...fresh, needsConfirmation: false });
+  expect(document.body.querySelector('[data-welcome-step]')).toBeNull();
+  expect(transport.sent.some((frame) => (frame as { type: string }).type === "client_settings_get")).toBe(false);
 });

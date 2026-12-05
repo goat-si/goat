@@ -6,14 +6,14 @@ import { selectUsage } from "./usageSelection.ts";
 /** Minimum interval between focus/visibilitychange refreshes so paired alt-tab events coalesce into one render. */
 export const USAGE_FOCUS_COALESCE_MS = 100;
 
-export function useProviderUsage(selection: Selection) {
+export function useProviderUsage(selection: Selection | null) {
   const entries = useProviderEntries();
   const feed = useProviderFeed();
   const [, tick] = useState(0);
   const lastFocusRefreshAtRef = useRef(-Infinity);
-  const entry = entries?.find((item) => item.instanceId === selection.instanceId);
-  const source = entry?.usage?.providerInstanceId === selection.instanceId ? entry.usage : undefined;
-  const result = selectUsage(source, selection.model);
+  const entry = entries?.find((item) => item.instanceId === selection?.instanceId);
+  const source = entry && entry.usage?.providerInstanceId === selection?.instanceId ? entry.usage : undefined;
+  const result = selectUsage(source, selection?.model ?? "");
   useEffect(() => {
     const refresh = () => tick((value) => value + 1);
     const onFocusOrVisible = () => {
@@ -35,7 +35,7 @@ export function useProviderUsage(selection: Selection) {
       window.removeEventListener("focus", onFocusOrVisible);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [result.resetsAt, source, selection.instanceId, selection.model, feed?.status]);
+  }, [result.resetsAt, source, selection?.instanceId, selection?.model, feed?.status]);
   if (feed?.status === "refused") return { ...result, state: "unavailable" as const };
   return { ...result, stale: result.stale || feed?.status !== "live" };
 }

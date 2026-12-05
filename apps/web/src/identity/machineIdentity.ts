@@ -6,6 +6,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import type { MachineIdentity } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
+import { observeFreshIdentity } from "../onboarding/freshIdentitySignal.ts";
 
 export type MachineIdentityState =
   | { readonly status: "unsupported" }
@@ -55,6 +56,7 @@ function storeFor(source: MachineIdentitySource): Store {
   if (existing) return existing;
   const set = (next: MachineIdentityState) => {
     store.state = next;
+    if (next.status === "ready" && (next.identity.needsConfirmation || next.identity.machineName != null)) observeFreshIdentity(source, next.identity.needsConfirmation);
     for (const listener of [...store.listeners]) listener();
   };
   const cancelRetry = () => {

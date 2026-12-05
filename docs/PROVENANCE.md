@@ -1,5 +1,13 @@
 # Provenance
 
+## Part 10 welcome popup (`goat2_onboarding_popup`, 2026-12-05)
+
+| GOAT 2 | GOAT 1 source at `916b5ccc1b2` | Relationship |
+| --- | --- | --- |
+| `apps/web/src/onboarding/WelcomeShell.tsx` | `apps/web/src/components/goatBot/GoatBotFace.tsx` | Reuses the existing v1 face seam rather than drawing a second GOAT. The constellation and conversational shell are new Part 10 work. |
+| `apps/web/src/onboarding/WelcomeProviders.tsx`, `apps/web/src/onboarding/welcomeProviders.logic.ts` | `apps/web/src/onboarding/providerReadiness.logic.ts:36–44`, `apps/web/src/components/onboarding/WelcomeWizard.tsx:749–827,890–904` | Adapted the probe-based readiness and setup/recheck flow to GOAT 2's provider catalog; no default inferred from catalog order. |
+| `apps/web/src/onboarding/WelcomePreferences.tsx`, `apps/web/src/onboarding/welcomeSettings.ts` | `apps/web/src/components/onboarding/WelcomeWizard.tsx:705–729,1190–1195,1417–1425`, `packages/contracts/src/settings.ts:368,1906` | Adapted the memory choice and completion timestamp. GOAT 2 does not copy the v1 import UI without its data service. |
+
 ## GOAT 1 import and attribution
 
 GOAT 2 restarted its history at [`3971402e59e`](https://github.com/goat-si/goat/commit/3971402e59ea2e08ffb6be1611f39ff10da85c3a); later lifts include the mobile import [`c8e1ace3556`](https://github.com/goat-si/goat/commit/c8e1ace35560922d3c40a32fd9668f2e47dbc1fb). To trace a carried file, inspect the import and its source pin, then run `git log origin/dev -- <GOAT 1 path>` on the GOAT 1 `dev` branch. Paths can move during a lift; check the recorded provenance for the corresponding source path.

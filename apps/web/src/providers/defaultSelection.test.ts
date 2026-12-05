@@ -10,40 +10,11 @@ const entry = (instanceId: string, driver: string, slugs: Array<[string, boolean
 }) as unknown as ServerProviderEntry;
 
 describe("defaultSelection", () => {
-  it("takes the Codex catalog's default model, never a slug the catalog does not list", () => {
-    expect(defaultSelection([entry("codex", "codex", [["gpt-6.1-terra"], ["gpt-6.2-astra", true]])])).toEqual({ instanceId: "codex", model: "gpt-6.2-astra" });
-    expect(defaultSelection([entry("codex", "codex", [["gpt-6.1-terra"], ["gpt-6.2-sol"]])])).toEqual({ instanceId: "codex", model: "gpt-6.1-terra" });
+  it("leaves a fresh selection empty while loading and after catalog discovery", () => {
+    expect(defaultSelection(null)).toBeNull();
+    expect(defaultSelection([entry("codex", "codex", [["gpt-6.1-terra", true]])])).toBeNull();
   });
-  it("falls back to another provider when Codex is off or empty, and to the built-in default only before the list arrives", () => {
-    expect(defaultSelection([entry("codex", "codex", [["x", true]], false), entry("claudeAgent", "claudeAgent", [["opus", true]])]))
-      .toEqual({ instanceId: "claudeAgent", model: "opus" });
-    expect(defaultSelection(null)).toEqual(DEFAULT_SELECTION);
-  });
-  it("finds nothing to run once the list has arrived without an enabled provider that reports a model", () => {
-    expect(defaultSelection([])).toBeNull();
-    expect(defaultSelection([entry("codex", "codex", [["x", true]], false)])).toBeNull();
-    expect(defaultSelection([entry("codex", "codex", [])])).toBeNull();
-  });
-  it("picks the first enabled ready provider without a Codex-first bias", () => {
-    const claudeFirst = [
-      entry("claudeAgent", "claudeAgent", [["claude-opus-5-5", true]]),
-      entry("codex", "codex", [["gpt-6.1-sol", true]]),
-    ];
-    expect(defaultSelection(claudeFirst)).toEqual({ instanceId: "claudeAgent", model: "claude-opus-5-5" });
 
-    // A ready non-Codex provider is chosen over a warning/unauthenticated Codex entry.
-    const unreadyCodex = {
-      ...entry("codex", "codex", [["gpt-6.1-sol", true]]),
-      probe: {
-        ...entry("codex", "codex", [["gpt-6.1-sol", true]]).probe,
-        status: "warning",
-      },
-    } as unknown as ServerProviderEntry;
-    expect(defaultSelection([unreadyCodex, entry("grok", "grok", [["grok-code", true]])])).toEqual({
-      instanceId: "grok",
-      model: "grok-code",
-    });
-  });
 });
 
 describe("startableSelection", () => {

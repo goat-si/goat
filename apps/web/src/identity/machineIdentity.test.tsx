@@ -7,6 +7,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MachineIdentity } from "@goat2/contracts-rs";
 import { useMachineIdentityFrom, type MachineIdentitySource, type UseMachineIdentity } from "./machineIdentity.ts";
+import { readFreshIdentityObserved } from "../onboarding/freshIdentitySignal.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -15,6 +16,30 @@ const penUp: MachineIdentity = { ...penStarting, machineName: "cursor", sharedNa
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); document.body.innerHTML = ""; });
+
+it("retains a fresh observation across capability loss and Pen startup, then clears on confirmed identity", async () => {
+  let capability: ((enabled: boolean | null) => void) | null = null;
+  let value = penUp;
+  const source: MachineIdentitySource = {
+    watchMachineIdentityCapability: (cb) => { capability = cb; return () => { capability = null; }; },
+    identityRead: async () => ({ ok: true, value }),
+    identitySet: async () => ({ ok: true, value: { ...penUp, needsConfirmation: false } }),
+  };
+  let current: UseMachineIdentity | null = null;
+  function Probe() { current = useMachineIdentityFrom(source); return null; }
+  const root = createRoot(document.createElement("div"));
+  act(() => root.render(createElement(Probe)));
+  await act(async () => { capability!(true); await Promise.resolve(); });
+  expect(readFreshIdentityObserved(source)).toBe(true);
+  act(() => capability!(false));
+  expect(readFreshIdentityObserved(source)).toBe(true);
+  value = penStarting;
+  await act(async () => { capability!(true); await Promise.resolve(); });
+  expect(readFreshIdentityObserved(source)).toBe(true);
+  await act(async () => { await current!.save({ machineName: "cursor" }); });
+  expect(readFreshIdentityObserved(source)).toBe(false);
+  act(() => root.unmount());
+});
 
 it("reads again until Pen answers with this machine's name, and stops when nobody listens", async () => {
   const answers = [penStarting, penStarting, penUp];

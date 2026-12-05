@@ -206,9 +206,11 @@ function Bolt({ ultra = false, size = 10, color = "currentColor" }: { ultra?: bo
   );
 }
 
-export function ModelChip({ selection, onChange, onSwitchNow = null, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, scopeKey = null, locked = null, variant = "composer", popupAlign, openRequestNonce, entriesOverride, lockedReason = null }: {
+const EMPTY_SELECTION: Selection = { instanceId: "", model: "" };
+
+export function ModelChip({ selection: selected, onChange, onSwitchNow = null, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, scopeKey = null, locked = null, variant = "composer", popupAlign, openRequestNonce, entriesOverride, lockedReason = null }: {
   entriesOverride?: ServerProviderEntry[] | null; /** Why the chip cannot change the model (a thread on another machine), shown on the chip. */ lockedReason?: string | null;
-  selection: Selection;
+  selection: Selection | null;
   /** A model change is waiting for the host: sending waits too, so the chip says why. */
   applying?: boolean;
   /** True when a cross-provider switch is staged on an idle thread and context will carry over on the next message. */
@@ -234,6 +236,7 @@ export function ModelChip({ selection, onChange, onSwitchNow = null, label, disa
   openRequestNonce?: number;
 }) {
   const t = useWebT();
+  const selection = selected ?? EMPTY_SELECTION;
   const localEntries = useProviderEntries();
   const entries = (entriesOverride === undefined ? localEntries : entriesOverride) ?? [];
   const [open, setOpen] = useState(false);
@@ -366,7 +369,7 @@ export function ModelChip({ selection, onChange, onSwitchNow = null, label, disa
   // chip's own box only shrinks: nowrap stays on the trigger, since the panel inside the chip wraps its text.
   const shrinkBox = { minWidth: 0, flexShrink: 1, overflow: "hidden", whiteSpace: "nowrap" } as const;
   const nameStyle = { ...text(13, INK, 500), minWidth: 0, flex: "1 1 auto", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } as const;
-  const shown = [...(composer ? [] : [entry ? title(entry) : selection.instanceId]), short, ...(!composer && effort ? [effort] : [])].join(" \u00b7 ");
+  const shown = selected ? [...(composer ? [] : [entry ? title(entry) : selection.instanceId]), short, ...(!composer && effort ? [effort] : [])].join(" \u00b7 ") : t("welcome.defaults.chooseModel");
   const reasoning = reasoningOf(model);
   const effortChoices = reasoning ? selectableProviderOptionChoices(reasoning) : [];
   const effortText = translateTrait(effort ?? "", t);
@@ -375,10 +378,10 @@ export function ModelChip({ selection, onChange, onSwitchNow = null, label, disa
     : { alignItems: "center", backgroundColor: bg, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", display: "flex", gap: 6, height: 30, paddingInline: 10 } as const;
   return (
     <div ref={ref} data-model-chip="" style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 2 : 8, minWidth: 0, flexShrink: 1 }}>
-      <button type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selection.model })} aria-haspopup="dialog" aria-expanded={open} disabled={off} title={lockedReason ?? undefined}
+      <button type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selected ? selection.model : shown })} aria-haspopup="dialog" aria-expanded={open} disabled={off} title={lockedReason ?? undefined}
         onClick={() => { setEffortOpen(false); setOpen((o) => !o); }} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
         <span data-model-chip-frame="" style={{ ...frame, ...shrinkBox }}>
-          {logo}<span data-model-chip-label="" title={shown} style={nameStyle}>{shown}</span>
+          {selected ? logo : null}<span data-model-chip-label="" title={shown} style={nameStyle}>{shown}</span>
           {tierChoice ? <span data-model-chip-speed={tierChoice.key} title={tierChoice.label} style={{ display: "flex", flexShrink: 0 }}><Bolt ultra={tierChoice.key === "ultrafast"} size={12} color={INK} /></span> : null}
         </span>
       </button>
