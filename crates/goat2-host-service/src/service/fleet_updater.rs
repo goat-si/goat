@@ -2374,10 +2374,13 @@ impl LiveFleetBackend {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let output = tokio::time::timeout(timeout, cmd.output())
-            .await
-            .map_err(|_| format!("command `{program}` timed out after {}s", timeout.as_secs()))?
-            .map_err(|e| format!("failed to execute `{program}`: {e}"))?;
+        let output = tokio::time::timeout(
+            timeout,
+            goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+        )
+        .await
+        .map_err(|_| format!("command `{program}` timed out after {}s", timeout.as_secs()))?
+        .map_err(|e| format!("failed to execute `{program}`: {e}"))?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         Ok((output.status.success(), stdout, stderr))
@@ -2410,15 +2413,18 @@ impl LiveFleetBackend {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-        let output = tokio::time::timeout(timeout, cmd.output())
-            .await
-            .map_err(|_| {
-                format!(
-                    "SSH command to `{host}` timed out after {}s",
-                    timeout.as_secs()
-                )
-            })?
-            .map_err(|e| format!("failed to invoke ssh for `{host}`: {e}"))?;
+        let output = tokio::time::timeout(
+            timeout,
+            goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+        )
+        .await
+        .map_err(|_| {
+            format!(
+                "SSH command to `{host}` timed out after {}s",
+                timeout.as_secs()
+            )
+        })?
+        .map_err(|e| format!("failed to invoke ssh for `{host}`: {e}"))?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         Ok((output.status.success(), stdout, stderr))
