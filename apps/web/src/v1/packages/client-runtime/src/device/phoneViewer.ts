@@ -152,7 +152,12 @@ export function createPhoneViewer(options: {
   let accessory: Awaited<ReturnType<typeof loadDeviceModel>> | null = null;
   let accessoryBounds: Box3 | null = null;
   let foldTurn: { from: number; to: number; startedAt: number } | null = null;
-  const rawAspect = () => options.source.width / options.source.height;
+  const rawAspect = () => {
+    const aspect = options.source.width / options.source.height;
+    return aspect > 1 && (screen?.orientation === "landscape_left" || screen?.orientation === "landscape_right")
+      ? 1 / aspect
+      : aspect;
+  };
   let foldAspect = isFoldInnerAspect(rawAspect()) ? rawAspect() : DEFAULT_FOLD_INNER_ASPECT;
   const createFoldScene = (angle: number, displayLayout = layout) =>
     createAndroidFoldScene(texture, displayLayout, angle, foldAspect);

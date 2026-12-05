@@ -7,6 +7,7 @@ import { FleetFilterBar } from "./FleetFilterBar";
 import { FleetHostMenu } from "./FleetHostMenu";
 import {
   FLEET_VIRTUALIZE_THRESHOLD,
+  fleetTableOrder,
   formatRelayBytes,
   machineMatchesQuery,
   machineMatchesStatusFilter,
@@ -71,6 +72,43 @@ function Bar({ value, dim }: { readonly value: number | null; readonly dim: bool
 }
 
 const line: CSSProperties = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 };
+
+/**
+ * How the host reaches a machine right now: "Direct" or "Relay" (GOAT 1 names the same two routes, HubLinkLines.tsx:14-26
+ * @ 916b5ccc1b2), with the relay bytes the host reports. The host sets the path only while a remote is connected, so this
+ * machine and a machine that is away show a dash.
+ */
+function ConnectionCell({
+  machineId,
+  path,
+  relayBytes,
+}: {
+  readonly machineId: string;
+  readonly path: string | null | undefined;
+  readonly relayBytes: number | undefined;
+}) {
+  const webT = useWebT();
+  const pathLabel =
+    path === "direct" ? webT("fleet.table.pathDirect") : path === "relay" ? webT("fleet.table.pathRelay") : null;
+  const bytes = relayBytes === undefined ? null : formatRelayBytes(relayBytes);
+  return (
+    <div
+      role="cell"
+      data-fleet-host-relay={machineId}
+      data-fleet-path={path ?? undefined}
+      style={{
+        ...text(12, 17, MUTED),
+        ...line,
+        fontVariantNumeric: "tabular-nums",
+        textAlign: "right",
+      }}
+    >
+      {pathLabel !== null && bytes !== null
+        ? webT("fleet.table.pathWithBytes", { path: pathLabel, bytes })
+        : (pathLabel ?? bytes ?? "—")}
+    </div>
+  );
+}
 
 /** "GOAT <v>" and, once the update check answered, whether a newer GOAT is out (v1 versionSkew.ts:47-75). */
 function VersionCell({ versions }: { readonly versions: FleetMachineVersions | undefined }) {
@@ -140,13 +178,14 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
 
   const allMachines = view.snapshot.machines;
   const showFilters = allMachines.length > FLEET_VIRTUALIZE_THRESHOLD;
+  const ordered = fleetTableOrder(allMachines, view.currentMachineId);
   const filteredMachines = showFilters
-    ? allMachines.filter(
+    ? ordered.filter(
         (machine) =>
           machineMatchesQuery(machine.label, machine.id, query) &&
           machineMatchesStatusFilter(view, machine.id, live, statusFilter),
       )
-    : allMachines;
+    : ordered;
 
   const renderRow = (machine: FleetMachine) => {
     const sample = view.samples.get(machine.id);
@@ -239,18 +278,11 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
         <VersionCell versions={versions} />
         <ProvidersCell versions={versions} />
 
-        <div
-          role="cell"
-          data-fleet-host-relay={machine.id}
-          style={{
-            ...text(12, 17, MUTED),
-            fontVariantNumeric: "tabular-nums",
-            textAlign: "right",
-            whiteSpace: "nowrap",
-          }}
-        >
-          {relayBytes === undefined ? "—" : formatRelayBytes(relayBytes)}
-        </div>
+        <ConnectionCell
+          machineId={machine.id}
+          path={answering ? view.records.get(machine.id)?.status.path : null}
+          relayBytes={relayBytes}
+        />
 
         <div role="cell" style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 6, justifyContent: "end" }}>
           <button
@@ -358,7 +390,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
             <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colDisk")}</div>
             <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colVersion")}</div>
             <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colProviders")}</div>
-            <div role="columnheader" style={{ ...text(12, 16, FAINT), textAlign: "right" }}>{webT("fleet.table.colRelay")}</div>
+            <div role="columnheader" style={{ ...text(12, 16, FAINT), textAlign: "right" }}>{webT("fleet.table.colConnection")}</div>
             <div role="columnheader" aria-label={webT("fleet.table.colActionsAria")} />
           </div>
         </div>

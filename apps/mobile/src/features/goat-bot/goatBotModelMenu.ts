@@ -1,5 +1,5 @@
 import type { deriveGoatBotModelSettings } from "@goat/client-runtime/goatBot";
-import type { ModelSelection, ServerSettingsPatch } from "@goat/contracts";
+import type { ModelSelection, ProviderDriverKind, ServerSettingsPatch } from "@goat/contracts";
 
 import type { GoatBotNextModel } from "./deferredProviderSwitch";
 
@@ -22,6 +22,11 @@ function providerLabelOf(state: GoatBotModelSettings, selection: ModelSelection)
     state.entries.find((entry) => entry.instanceId === selection.instanceId)?.displayName ??
     selection.instanceId
   );
+}
+
+/** The provider a selection runs on, for its icon; null when this machine does not list it. */
+function providerOf(state: GoatBotModelSettings, selection: ModelSelection): ProviderDriverKind | null {
+  return state.entries.find((entry) => entry.instanceId === selection.instanceId)?.driverKind ?? null;
 }
 
 /** The main bot's chosen model for its next turn; null while it follows Automatic. */
@@ -55,6 +60,7 @@ export function goatBotModelMenu(state: GoatBotModelSettings, botName = "GOAT Bo
   return {
     label: modelName,
     accessibilityLabel: `${botName} model: ${modelName}${state.separate ? "" : " (automatic)"}`,
+    provider: providerOf(state, state.selection),
     items,
     next: mainNextModel(state),
   };
@@ -109,6 +115,7 @@ export function goatBotMemberModelMenu(
   return {
     label,
     accessibilityLabel: `${member.name} model: ${label}${own === null ? ` (same as ${mainName})` : ""}`,
+    provider: providerOf(state, own ?? state.selection),
     items,
     // A member on the main bot's model takes the main bot's own menu's next model (goatBotModelPillMenu): this
     // machine's settings do not hold the main bot's profile model on a GOAT 2 host.

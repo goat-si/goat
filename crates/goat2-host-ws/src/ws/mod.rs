@@ -2809,6 +2809,7 @@ async fn host_status(
                         pressure: value.pressure.clone(),
                         disk: value.disk.clone(),
                         admission: value.admission.clone(),
+                        folders_not_responding: value.folders_not_responding.clone(),
                         // R-D phones: present when this host keeps a phone list, the same test subscribe_phones uses;
                         // without it the desktop's Settings > Devices pairing section stays Planned (apps/web DevicesSection).
                         phones: host.phones().map(|_| goat2_contracts::PhoneCapacity {
@@ -5221,6 +5222,8 @@ async fn thread(
     coalesce: Coalesce,
 ) {
     let full = tx.unbounded();
+    // While this subscription lives the thread is open: its remote children's machines stay linked.
+    let _view = host.open_thread_view(&id);
     let (mut rx, snapshot) = host.watch_thread(&id);
     let Some(mut sent) = do_replay(
         &host,
@@ -5252,7 +5255,12 @@ async fn thread(
     tx.burst_done();
     let mut tick = tokio::time::interval(coalesce.every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut widget_tick = tokio::time::interval(WIDGET_COALESCE_EVERY);
+    // Start widget coalescing after one full window (not immediately at t=0) and re-arm on the
+    // first delta of each fresh widget burst so idle gaps never cause a 0ms partial flush.
+    let mut widget_tick = tokio::time::interval_at(
+        tokio::time::Instant::now() + WIDGET_COALESCE_EVERY,
+        WIDGET_COALESCE_EVERY,
+    );
     widget_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         // Over the connection's queue cap a frame of this subscription was dropped: once the
@@ -5326,6 +5334,7 @@ async fn thread(
                         }
                     }
                     Ok(ThreadLive::Text { item_id, stream, offset, stream_kind, text }) => {
+                        let had_pending_widget = streams.has_pending_widget();
                         if !streams.append(item_id, stream, offset, stream_kind, text) {
                             // Refresh rather than retain an incomplete or divergent buffer: the
                             // resume's snapshot (offset 0) replaces the client's text of the item.
@@ -5333,6 +5342,8 @@ async fn thread(
                         } else if stream_kind == goat2_contracts::ContentStreamKind::WidgetHtml {
                             if streams.pending_widget_bytes >= WIDGET_COALESCE_BYTES {
                                 streams.flush_widget(host.as_ref(), &tx, &full, &sub, &id);
+                            } else if !had_pending_widget && streams.has_pending_widget() {
+                                widget_tick.reset();
                             }
                         } else if streams.pending_bytes >= coalesce.bytes {
                             streams.flush_non_widget(host.as_ref(), &tx, &full, &sub, &id);
@@ -10011,6 +10022,43 @@ mod tests {
         assert!(snap_text.ends_with(WIDGET_TRUNCATED_MARKER));
     }
 
+    #[tokio::test]
+    async fn widget_html_coalesces_fresh_burst_after_idle_gap() {
+        let (_dir, host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        subscribe_to_snapshot(&mut ws).await;
+
+        let kind = goat2_contracts::ContentStreamKind::WidgetHtml;
+        for (item_id, body) in [
+            ("widget-after-idle-1", "<p>Burst 1</p>"),
+            ("widget-after-idle-2", "<p>Burst 2</p>"),
+        ] {
+            // Stay idle past one full 120ms coalescing interval before starting a fresh burst;
+            // the first delta must re-arm the 120ms window instead of flushing on an expired tick.
+            tokio::time::sleep(WIDGET_COALESCE_EVERY + Duration::from_millis(40)).await;
+            let parts = ["<section>", body, "</section>"];
+            let mut off = 0u64;
+            for part in parts {
+                host.lines
+                    .send(ThreadLive::Text {
+                        stream: 1,
+                        item_id: ItemId::from(item_id),
+                        stream_kind: kind,
+                        offset: off,
+                        text: part.into(),
+                    })
+                    .unwrap();
+                off += part.encode_utf16().count() as u64;
+            }
+            let frame = read(&mut ws).await;
+            assert_eq!(frame["type"], "text_append");
+            assert_eq!(frame["itemId"], item_id);
+            assert_eq!(frame["streamKind"], "widget_html");
+            assert_eq!(frame["offset"], 0);
+            assert_eq!(frame["text"], format!("<section>{body}</section>"));
+        }
+    }
+
     /// Item B (v1 CommandOutputHub.ts): the subscription snapshot is a replace append, and a
     /// subscriber more than COMMAND_OUTPUT_BEHIND_UTF16 behind on a command's output gets the
     /// command's tail (a replace from its base) instead of every append.
@@ -13431,6 +13479,7 @@ mod tests {
                     waiting_thread_ids: Vec::new(),
                     max_runs: None,
                 },
+                folders_not_responding: Vec::new(),
             }),
             cached: None,
             work: Some(goat2_contracts::FleetMachineWork {

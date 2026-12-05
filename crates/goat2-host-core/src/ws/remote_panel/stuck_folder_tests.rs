@@ -113,6 +113,14 @@ fn a_stuck_thread_folder_does_not_stop_unrelated_requests() {
         .unwrap()
     };
 
+    // host_status names folders that stop answering (the watch Host::start runs).
+    let mut status = crate::api::WsHost::watch_host_status(&host).unwrap();
+    status.borrow_and_update();
+    {
+        let _guard = rt.enter();
+        host.spawn_folder_status_watch();
+    }
+
     // From here every probe of the stuck worktree hangs until the guard is released or dropped.
     let folder = stick(&stuck);
     let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<serde_json::Value, CommandError>>();
@@ -192,6 +200,29 @@ fn a_stuck_thread_folder_does_not_stop_unrelated_requests() {
         "{} probes parked on one folder",
         folder.parked()
     );
+    // Every client sees it: host_status (and the fleet sample) lists the folder with the host's hint,
+    // and the host_status feed woke for it.
+    let listed = crate::api::WsHost::host_status(&host)
+        .unwrap()
+        .folders_not_responding;
+    assert!(
+        listed
+            .iter()
+            .any(|f| f.path == stuck_s && !f.hint.is_empty()),
+        "{listed:?}"
+    );
+    assert_eq!(
+        listed.iter().any(|f| f.likely_macos_permission),
+        cfg!(target_os = "macos")
+    );
+    assert!(
+        rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), status.changed()).await
+        })
+        .is_ok_and(|changed| changed.is_ok()),
+        "host_status subscribers were not woken"
+    );
+
     // A later request does not wait again: the folder is known not to answer.
     let again = Instant::now();
     let reply = rt.block_on(super::execute_peer_panel_frame(

@@ -39,12 +39,29 @@ type UiSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 struct BoundHost {
     host: Host,
     binding: Mutex<Option<String>>,
+    /// What this owner answers a viewer's child_machines ask with.
+    child_machines: Mutex<Vec<Value>>,
     cards: Arc<goat2_mesh::remote::RemoteCards>,
     fleet_machines: Arc<Mutex<Vec<MachineRef>>>,
 }
 
 #[async_trait]
 impl WsHost for BoundHost {
+    fn thread_child_machines(&self, _thread_id: &ThreadId, devices: &[String]) -> Vec<Value> {
+        // As the real owner does: only the machines the ask named.
+        self.child_machines
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| {
+                entry["machine"]["nodeId"]
+                    .as_str()
+                    .is_some_and(|id| devices.iter().any(|d| d == id))
+            })
+            .take(64)
+            .cloned()
+            .collect()
+    }
     fn ui_token(&self) -> String {
         self.host.ui_token()
     }
@@ -306,6 +323,7 @@ impl Mesh {
             cards: cards.clone(),
             host: b.host.clone(),
             binding: Mutex::new(Some("device-a".into())),
+            child_machines: Mutex::new(Vec::new()),
         });
         let access = PeerAccess::new("node-b");
         access.set_members(
@@ -336,6 +354,7 @@ impl Mesh {
                 cards: cards.clone(),
                 host: a.host.clone(),
                 binding: Mutex::new(None),
+                child_machines: Mutex::new(Vec::new()),
             })
         } else {
             Arc::new(a.host.clone())
@@ -521,6 +540,148 @@ async fn remote_replay_live_page_and_unsubscribe() {
     );
     assert_eq!(barrier["lines"][0]["seq"], base + 5);
     drop(ws);
+    mesh.close().await;
+}
+
+/// P0 remote dispatch visible, review r2 P1: a person opens, through their own host A, a
+/// coordinator that runs on B and launched a child on machine C. A keeps a card link to C while the
+/// view is open (B links C only on its own host), from the thread_created item's targetMachine.
+#[tokio::test]
+async fn viewing_a_remote_coordinator_keeps_its_child_machines_linked_on_the_viewer_s_host() {
+    use goat2_host::pen_links::{
+        Bindings, IdentityAlerts, PeerTransport, PenLinks, TransportFuture,
+    };
+    use goat2_host::remote_links::RemoteLinks;
+
+    struct Pending;
+    impl PeerTransport for Pending {
+        fn open(&self, _target: goat2_mesh::pen::ServiceTarget) -> TransportFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+    let mesh = Mesh::new().await;
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind(
+            "device-c",
+            "cccccccccccccccccccccccccc",
+            "2026-12-05T00:00:00Z",
+        )
+        .unwrap();
+    let links = PenLinks::with_transport(
+        Arc::new(Pending),
+        "aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    *mesh.a.host.inner.pen_links.lock().unwrap() = Some(links.clone());
+
+    // The coordinator on B launched a child on C: its log holds the thread_created item.
+    let id = start_thread(&mesh.b.host).await;
+    let store = mesh.b.host.store();
+    let epoch = store.thread_epoch(&id).unwrap();
+    let base = store.read_after(&id, 0).unwrap().last().unwrap().seq;
+    let mut line: Value = serde_json::from_str(include_str!(
+        "../../goat2-contracts/tests/fixtures/log_line/item_thread_created.json"
+    ))
+    .unwrap();
+    line["item"]["threadId"] = json!(id.as_str());
+    line["item"]["targetMachine"] = json!({"nodeId": "device-c", "name": "cc-02"});
+    line["item"]["targetPeerNodeId"] = json!("cccccccccccccccccccccccccc");
+    let line: goat2_contracts::LogLine = serde_json::from_value(line).unwrap();
+    store.append(&id, vec![line.event]).unwrap();
+
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"subscribe_thread","subId":"s","threadId":id,"machine":remote(),"after":{"epoch":epoch,"seq":base}})).await;
+    let caught = caught_up(&mut ws, "s").await;
+    assert_eq!(caught["machine"]["nodeId"], "device-b");
+    until("A wants C while the coordinator is open", || {
+        (links.child_machines() == ["device-c"]).then_some(())
+    })
+    .await;
+    assert_eq!(
+        links.interest_level("device-c"),
+        goat2_contracts::MachineInterest::Visible
+    );
+
+    send(&mut ws, json!({"type":"unsubscribe","subId":"s"})).await;
+    until("A releases C when the view closes", || {
+        links.child_machines().is_empty().then_some(())
+    })
+    .await;
+    drop(ws);
+    links.stop();
+    mesh.close().await;
+}
+
+/// P0 remote dispatch visible 2, review r1 P1: the viewer's host asks the owner, on the open
+/// thread stream, for every machine the coordinator launched onto (its dispatch ledger), so a
+/// launch older than the replayed tail, or before a resumed subscription's cursor, still keeps a
+/// link; a machine the viewer's mesh has no binding for is ignored, and the answer never reaches
+/// the UI.
+#[tokio::test]
+async fn a_remote_view_asks_the_owner_for_every_machine_the_coordinator_launched_onto() {
+    use goat2_host::pen_links::{
+        Bindings, IdentityAlerts, PeerTransport, PenLinks, TransportFuture,
+    };
+    use goat2_host::remote_links::RemoteLinks;
+
+    struct Pending;
+    impl PeerTransport for Pending {
+        fn open(&self, _target: goat2_mesh::pen::ServiceTarget) -> TransportFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+    let mesh = Mesh::new().await;
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind(
+            "device-c",
+            "cccccccccccccccccccccccccc",
+            "2026-12-05T00:00:00Z",
+        )
+        .unwrap();
+    let links = PenLinks::with_transport(
+        Arc::new(Pending),
+        "aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    *mesh.a.host.inner.pen_links.lock().unwrap() = Some(links.clone());
+    // B's ledger: 300 newer launches onto machines A's mesh does not know, then one onto C (bound on
+    // A); B's history names none of them. A's ask names its bound machines, so unknown machines
+    // never hide C (final review P2).
+    let mut answer: Vec<Value> = (0..300)
+        .map(|i| json!({"machine": {"nodeId": format!("device-z{i:03}"), "name": "Z"}, "at": "2026-12-05T01:00:00Z"}))
+        .collect();
+    answer.push(
+        json!({"machine": {"nodeId": "device-c", "name": "cc-02"}, "at": "2026-11-20T00:00:00Z"}),
+    );
+    *mesh.bound.child_machines.lock().unwrap() = answer;
+    let id = start_thread(&mesh.b.host).await;
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"subscribe_thread","subId":"s","threadId":id,"machine":remote(),"after":null})).await;
+    caught_up(&mut ws, "s").await;
+    until("A learns C from B's ledger", || {
+        (links.child_machines() == ["device-c"]).then_some(())
+    })
+    .await;
+    // The answer stays between the hosts: the next frame the UI sees is the page it asks for.
+    send(&mut ws, json!({"type":"read_page","reqId":"page","threadId":id,"machine":remote(),"before":2,"limit":1})).await;
+    let page = receive(&mut ws).await;
+    assert_eq!(page["type"], "page", "{page}");
+
+    send(&mut ws, json!({"type":"unsubscribe","subId":"s"})).await;
+    until("A releases C when the view closes", || {
+        links.child_machines().is_empty().then_some(())
+    })
+    .await;
+    drop(ws);
+    links.stop();
     mesh.close().await;
 }
 
@@ -1726,6 +1887,95 @@ async fn locate(ws: &mut UiSocket, req: &str, key: &str, id: &ThreadId) -> Value
     command_result(ws, req).await
 }
 
+/// Fleet of 100 (owner 2026-12-05, docs/lanes/goat2_fleet_scale_100.md H9): with 99 other machines in the fleet, a
+/// remote child without a card is still found on its machine; before, more than 32 candidates were refused with
+/// too_many_machines. The 99 others never answer, so they come back as unreachable, within the 16-machine wire cap.
+#[tokio::test]
+async fn locate_finds_a_remote_child_in_a_fleet_of_100() {
+    let mesh = Mesh::new_with_fleet(true).await;
+    {
+        let mut fleet = mesh.fleet_machines.lock().unwrap();
+        for n in 0..99 {
+            // Node ids that sort before device-b, so it is never asked first by accident of order.
+            fleet.push(MachineRef {
+                node_id: format!("a-fleet-{n:03}"),
+                name: format!("Worker {n:03}"),
+            });
+        }
+        assert_eq!(fleet.len(), 100);
+    }
+    let lane = start_thread(&mesh.b.host).await;
+    let child = start_remote_child(&mesh.b.host, &lane).await;
+    let mut ws = mesh.connect().await;
+    let started = std::time::Instant::now();
+    let result = locate(&mut ws, "locate-100", "locate-100-key", &child).await;
+    let elapsed = started.elapsed();
+    assert_eq!(
+        result["value"]["threadLocation"]["outcome"], "remote",
+        "{result}"
+    );
+    assert_eq!(
+        result["value"]["threadLocation"]["machine"]["nodeId"],
+        "device-b"
+    );
+    let unreachable = result["value"]["threadLocation"]["unreachable"]
+        .as_array()
+        .expect("the 99 silent machines are reported");
+    assert_eq!(unreachable.len(), 16, "{result}");
+    eprintln!("locate over 100 machines: {elapsed:?}");
+}
+
+/// Every other machine takes this long to fail its dial (a relayed peer that never answers).
+struct SlowFleetDialer {
+    inner: Arc<LoopbackDialer>,
+    delay: Duration,
+}
+#[async_trait]
+impl PeerDialer for SlowFleetDialer {
+    fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
+        self.inner.resolve_ui_device(device_id)
+    }
+    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        if host == "device-b" {
+            return self.inner.open_rpc_stream(host).await;
+        }
+        tokio::time::sleep(self.delay).await;
+        Err(RemoteDialError::UnknownPeer(host.to_owned()))
+    }
+}
+
+/// Fleet of 100 with 300 ms dials and the owner ranked last (its node id sorts after the 99 others): every machine is
+/// still asked inside the 8 s budget, 8 at a time, so the owner is found (the old code refused past 32 candidates).
+#[tokio::test]
+async fn locate_in_a_slow_fleet_of_100_still_reaches_the_last_ranked_owner() {
+    let mesh = Mesh::new_with_fleet(true).await;
+    {
+        let mut fleet = mesh.fleet_machines.lock().unwrap();
+        for n in 0..99 {
+            fleet.push(MachineRef {
+                node_id: format!("a-fleet-{n:03}"),
+                name: format!("Worker {n:03}"),
+            });
+        }
+    }
+    let lane = start_thread(&mesh.b.host).await;
+    let child = start_remote_child(&mesh.b.host, &lane).await;
+    mesh.a.host.set_peer_dialer(Arc::new(SlowFleetDialer {
+        inner: mesh.dialer.clone(),
+        delay: Duration::from_millis(300),
+    }));
+    let mut ws = mesh.connect().await;
+    let started = std::time::Instant::now();
+    let result = locate(&mut ws, "slow-100", "slow-100-key", &child).await;
+    let elapsed = started.elapsed();
+    assert_eq!(
+        result["value"]["threadLocation"]["outcome"], "remote",
+        "{result}"
+    );
+    assert!(elapsed < Duration::from_secs(8), "{elapsed:?}");
+    eprintln!("locate over 100 machines at 300 ms per dial: {elapsed:?}");
+}
+
 #[tokio::test]
 async fn locate_remote_thread_without_a_card() {
     use std::sync::atomic::Ordering;
@@ -1968,7 +2218,7 @@ async fn locate_relayed_owner_still_probes_other_candidates_and_does_not_cache_i
 }
 
 #[tokio::test]
-async fn locate_reports_candidates_beyond_the_probe_limit() {
+async fn locate_asks_every_candidate_and_caps_only_the_reported_list() {
     let mesh = Mesh::new_with_fleet(true).await;
     let calls = Arc::new(Mutex::new(Vec::new()));
     mesh.a.host.set_peer_dialer(Arc::new(ExtraDialer {
@@ -1984,12 +2234,15 @@ async fn locate_reports_candidates_beyond_the_probe_limit() {
     let mut ws = mesh.connect().await;
     let missing: ThreadId = serde_json::from_value(json!("over-limit")).unwrap();
     let result = locate(&mut ws, "over", "over-key", &missing).await;
-    assert_eq!(calls.lock().unwrap().len(), 16);
+    // Every machine is asked (docs/lanes/goat2_fleet_scale_100.md H9); only the reported list keeps the 16-machine
+    // wire cap, best ranked first (here all equal, so by node id).
+    assert_eq!(calls.lock().unwrap().len(), 17);
     let unreachable = result["value"]["threadLocation"]["unreachable"]
         .as_array()
         .unwrap();
+    assert_eq!(unreachable.len(), 16, "{result}");
     assert!(
-        unreachable.iter().any(|m| m["nodeId"] == "node-16"),
+        unreachable.iter().any(|m| m["nodeId"] == "node-00"),
         "{result}"
     );
     *mesh.fleet_machines.lock().unwrap() = (0..33)
@@ -1999,9 +2252,12 @@ async fn locate_reports_candidates_beyond_the_probe_limit() {
         })
         .collect();
     let too_many: ThreadId = serde_json::from_value(json!("too-many")).unwrap();
-    let refused = locate(&mut ws, "too-many", "too-many-key", &too_many).await;
-    assert_eq!(refused["error"]["reason"], "too_many_machines", "{refused}");
-    assert_eq!(calls.lock().unwrap().len(), 16);
+    let asked = locate(&mut ws, "too-many", "too-many-key", &too_many).await;
+    assert_eq!(
+        asked["value"]["threadLocation"]["outcome"], "not_found",
+        "{asked}"
+    );
+    assert_eq!(calls.lock().unwrap().len(), 17 + 33);
     drop(ws);
     mesh.close().await;
 }

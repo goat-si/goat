@@ -4,27 +4,57 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { DeviceAssetSource } from "./model.ts";
 import { createDisplayProjection, updateDisplayUv, type PhoneDisplayLayout } from "./phoneScene.ts";
 
-const modelBytes = new Map<string, Promise<ArrayBuffer>>();
-function getModelBytes(url: string): Promise<ArrayBuffer> {
-  const cached = modelBytes.get(url);
-  if (cached) return cached;
-  const request = fetch(url).then((response) => {
+type ModelRequest = { promise: Promise<ArrayBuffer>; controller: AbortController; waiters: number; settled: boolean };
+const modelBytes = new Map<string, ModelRequest>();
+function getModelBytes(url: string, signal?: AbortSignal, passive = false): Promise<ArrayBuffer> {
+  signal?.throwIfAborted();
+  let entry = modelBytes.get(url);
+  if (!entry) {
+  const controller = new AbortController();
+  const request: ModelRequest = { controller, waiters: 0, settled: false, promise: Promise.resolve(new ArrayBuffer(0)) };
+  request.promise = fetch(url, { signal: controller.signal }).then((response) => {
     if (!response.ok) throw new Error(`Device model request failed: ${response.status}`);
     return response.arrayBuffer();
   }).catch((cause: unknown) => {
     if (modelBytes.get(url) === request) modelBytes.delete(url);
     throw cause;
+  }).finally(() => {
+    request.settled = true;
   });
   modelBytes.set(url, request);
+  entry = request;
   if (modelBytes.size > 8) {
     const oldest = modelBytes.keys().next().value;
     if (oldest !== undefined) modelBytes.delete(oldest);
   }
-  return request;
+  }
+  const current = entry;
+  if (passive) return current.promise;
+  current.waiters++;
+  return new Promise((resolve, reject) => {
+    let finished = false;
+    const finish = () => {
+      if (finished) return false;
+      finished = true;
+      signal?.removeEventListener("abort", onAbort);
+      current.waiters--;
+      return true;
+    };
+    const onAbort = () => {
+      if (!finish()) return;
+      if (!current.settled && current.waiters === 0) {
+        if (modelBytes.get(url) === current) modelBytes.delete(url);
+        current.controller.abort();
+      }
+      reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    current.promise.then((buffer) => { if (finish()) resolve(buffer); }, (cause: unknown) => { if (finish()) reject(cause); });
+  });
 }
 
 export function preloadDeviceModel(source: DeviceAssetSource | null): void {
-  if (source) void getModelBytes(source.url).catch(() => {});
+  if (source) void getModelBytes(source.url, undefined, true).catch(() => {});
 }
 
 /** GLB resources belong to one viewer; the live framebuffer texture belongs to its stream presentation. */
@@ -125,20 +155,7 @@ export function createImportedPhoneScene(
 
 export async function loadDeviceModel(source: DeviceAssetSource, signal: AbortSignal) {
   signal.throwIfAborted();
-  const cached = await new Promise<ArrayBuffer>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
-    signal.addEventListener("abort", onAbort, { once: true });
-    getModelBytes(source.url).then(
-      (buffer) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(buffer);
-      },
-      (cause: unknown) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(cause);
-      },
-    );
-  });
+  const cached = await getModelBytes(source.url, signal);
   signal.throwIfAborted();
   const data = cached.slice(0);
   const gltf = await new GLTFLoader().parseAsync(

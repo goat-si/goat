@@ -1,16 +1,16 @@
 //! The macOS computer use helper lifecycle:
 //! 1. Service mode protocol 1: hello handshake (`protocol == 1`, `bundleId`, `pid`) and
-//!    `permissions` grant probes.
-//! 2. Zero-regrant read-only adoption of an existing installed signed helper at
-//!    `~/.goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app` (then stable
-//!    `~/.goat/desktop/userdata/computer-use-helper/GOAT Computer Use.app`), verified strictly
-//!    BEFORE executing any binary: Developer ID team `U9ATA49N28` + `--verify --strict --deep`,
-//!    pinned `cua-driver` version (`cua/pin.rs`), and protocol 1 greeting. Never mutates the
-//!    existing shared helper folders.
-//! 3. Atomic update-and-rollback installer for GOAT 2's managed copy at
+//!    `permissions` grant probes. Every helper GOAT 2 runs advertises GOAT 2's hello features
+//!    ([GOAT2_HELPER_FEATURES]); an older generation is refused (owner 2026-12-05).
+//! 2. Atomic update-and-rollback installer for GOAT 2's managed copy at
 //!    `<dataDir>/computer-use-helper/GOAT Computer Use.app`, with active-restore on swap error
-//!    and private-dir ownership checks.
-//! 4. Fallback to the bundled helper in `Contents/Helpers/`.
+//!    and private-dir ownership checks, or the bundled helper in `Contents/Helpers/` in place.
+//! 3. Only when GOAT 2 has no usable helper of its own: read-only adoption of an installed signed
+//!    GOAT 1 helper at `~/.goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app`
+//!    (then stable `~/.goat/desktop/userdata/...`), verified strictly BEFORE executing any binary:
+//!    Developer ID team `U9ATA49N28` + `--verify --strict --deep`, pinned `cua-driver` version
+//!    (`cua/pin.rs`), then a protocol 1 greeting with GOAT 2's hello features. Never mutates the
+//!    existing shared helper folders.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -34,6 +34,61 @@ use super::pin;
 
 /// Protocol version spoken with `GOAT Computer Use.app` over stdio.
 pub const HELPER_PROTOCOL_VERSION: u64 = 1;
+
+/// Hello features every helper GOAT 2 runs must advertise (owner 2026-12-05: GOAT 2's own helper
+/// first, an older helper generation is refused, never used as a fallback):
+/// - `sessions`: agent sessions (GOAT 1's helper advertises it too: v1
+///   `computer-use-helper/main.swift:888-889` @ `916b5ccc1b2`).
+/// - `overlayAck`: fd-3 overlay acks carry `ok` (`OverlayHideSync.ackLine`); this is what tells
+///   GOAT 2's helper from GOAT 1's, which acks with a bare `{"ack":n}` (v1 `Overlay.swift:401`).
+///   That reads as an unconfirmed hide, so every screenshot failed with `cursor_hide_unconfirmed`.
+///
+/// A helper that advertises `frames` must also advertise `framesPrivacy`
+/// ([missing_goat2_helper_features]).
+pub const GOAT2_HELPER_FEATURES: &[&str] = &["sessions", "overlayAck"];
+
+/// The string entries of a hello's `features` array (absent or malformed: none).
+pub fn hello_features(hello: &Value) -> Vec<String> {
+    hello
+        .get("features")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The GOAT 2 helper features a hello lacks: [GOAT2_HELPER_FEATURES], plus `framesPrivacy` when it
+/// advertises `frames` (frames without live title privacy came from an older generation).
+pub fn missing_goat2_helper_features(features: &[String]) -> Vec<&'static str> {
+    let has = |name: &str| features.iter().any(|f| f == name);
+    let mut missing: Vec<&'static str> = GOAT2_HELPER_FEATURES
+        .iter()
+        .copied()
+        .filter(|name| !has(name))
+        .collect();
+    if has("frames") && !has("framesPrivacy") {
+        missing.push("framesPrivacy");
+    }
+    missing
+}
+
+/// Refuses a helper whose hello lacks GOAT 2's features, naming what is missing.
+pub fn require_goat2_helper_features(hello: &HelperHello) -> Result<(), String> {
+    let missing = missing_goat2_helper_features(&hello.features);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "the computer use helper {} is older than GOAT 2 needs (missing: {}); GOAT 2 uses its own GOAT Computer Use",
+        hello.bundle_id,
+        missing.join(", ")
+    ))
+}
 
 /// Fixed bundle directory name for managed helper installs.
 pub const MANAGED_HELPER_APP_NAME: &str = "GOAT Computer Use.app";
@@ -453,6 +508,7 @@ fn parse_greeting_line(
             Ok(HelperHello {
                 pid,
                 bundle_id: bundle_id.to_owned(),
+                features: hello_features(&value),
             })
         }
         other => Err(HelperProbeError::InvalidHello(format!(
@@ -538,13 +594,19 @@ pub async fn probe_grants(
             Ok(Some(line)) => line,
             Ok(None) | Err(_) => return Err(HelperProbeError::Closed { stderr: None }),
         };
-        parse_greeting_line(&first, &app.bundle_id).inspect_err(|err| {
-            tracing::warn!(
-                target: "goat2_host::cua::helper",
-                "helper greeting failed for {}: {err}",
-                app.bundle_id
-            );
-        })?;
+        // An older helper generation never gets the permissions request (with `prompt` it would
+        // put up macOS prompts for a helper GOAT 2 refuses to run).
+        parse_greeting_line(&first, &app.bundle_id)
+            .and_then(|hello| {
+                require_goat2_helper_features(&hello).map_err(HelperProbeError::InvalidHello)
+            })
+            .inspect_err(|err| {
+                tracing::warn!(
+                    target: "goat2_host::cua::helper",
+                    "helper greeting failed for {}: {err}",
+                    app.bundle_id
+                );
+            })?;
         let request =
             json!({"id": "grants", "method": "permissions", "params": {"prompt": prompt}});
         stdin
@@ -902,9 +964,13 @@ pub async fn adopt_shared_helper(
             ));
             continue;
         }
-        // Step (b): protocol 1 greeting must succeed.
+        // Step (b): protocol 1 greeting must succeed and speak GOAT 2's helper features.
         match ops.probe_protocol1(&executable, expected_bundle_id).await {
-            Ok(_hello) => {
+            Ok(hello) => {
+                if let Err(why) = require_goat2_helper_features(&hello) {
+                    diagnostics.push(format!("skipped shared signed helper: {why}"));
+                    continue;
+                }
                 return (
                     Some(HelperApp {
                         app: candidate,
@@ -1098,10 +1164,10 @@ impl InstallerOps for MacInstallerOps {
             .await
             .ok_or_else(|| "helper executable missing".to_owned())?;
         let deadline = tokio::time::Instant::now() + PROBE_DEADLINE;
-        probe_hello(&exe, bundle_id, deadline)
+        let hello = probe_hello(&exe, bundle_id, deadline)
             .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        require_goat2_helper_features(&hello)
     }
 
     async fn grants(&self, bundle: &Path, bundle_id: &str) -> Option<HelperGrants> {
@@ -1262,6 +1328,44 @@ struct StagingGuard(PathBuf);
 impl Drop for StagingGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Whether an installed generation speaks GOAT 2's helper features (the installer's probe gates
+/// them: [MacInstallerOps::probe]).
+async fn active_is_current(
+    ops: &dyn InstallerOps,
+    active: &Path,
+    bundle_id: &str,
+) -> Result<(), String> {
+    ops.probe(active, bundle_id).await
+}
+
+/// Keeps the installed generation where the installer would (busy, rejected update, failed swap)
+/// only while it is current; an older generation is never kept in place of GOAT 2's own helper
+/// (owner 2026-12-05), so GOAT 2's bundled helper runs in place instead, without touching the
+/// installed one.
+async fn keep_active_if_current(
+    ops: &dyn InstallerOps,
+    input: &HelperInstallInput,
+    active: PathBuf,
+    note: Option<String>,
+) -> HelperInstallResult {
+    match active_is_current(ops, &active, &input.bundle_id).await {
+        Ok(()) => HelperInstallResult::Found {
+            path: active,
+            source: HelperSource::Installed,
+            note,
+        },
+        // The probe's own reason says whether the installed copy is older than GOAT 2 needs or
+        // did not answer (review r1 P2: never call a transient failure an old generation).
+        Err(why) => HelperInstallResult::Found {
+            path: input.source.clone(),
+            source: HelperSource::Bundled,
+            note: Some(format!(
+                "Using GOAT 2's bundled {MANAGED_HELPER_APP_NAME}; the installed one failed its check ({why})."
+            )),
+        },
     }
 }
 
@@ -1450,6 +1554,13 @@ pub async fn install_managed_helper(
         && compare_helper_versions(source_version, floor) == Some(std::cmp::Ordering::Less)
     {
         if running.is_some() {
+            if let Err(why) = active_is_current(ops, &active, &input.bundle_id).await {
+                return HelperInstallResult::Unusable {
+                    message: format!(
+                        "Refused helper downgrade from {floor} to {source_version}, and the installed {MANAGED_HELPER_APP_NAME} failed its check ({why})."
+                    ),
+                };
+            }
             return HelperInstallResult::Found {
                 path: active,
                 source: HelperSource::Installed,
@@ -1475,11 +1586,7 @@ pub async fn install_managed_helper(
             };
         }
         if busy_now() || read_generation_link(&input.root, "rejected").as_deref() == Some(&wanted) {
-            return HelperInstallResult::Found {
-                path: active,
-                source: HelperSource::Installed,
-                note: gatekeeper_note.clone(),
-            };
+            return keep_active_if_current(ops, input, active, gatekeeper_note.clone()).await;
         }
     } else if busy_now() {
         // Busy while active copy is missing/invalid: fall back safely to the sealed bundled copy.
@@ -1558,11 +1665,7 @@ pub async fn install_managed_helper(
     // ditto/codesign/probe staging, so never replace `active` underneath a live helper.
     if busy_now() {
         return if running.is_some() {
-            HelperInstallResult::Found {
-                path: active,
-                source: HelperSource::Installed,
-                note: None,
-            }
+            keep_active_if_current(ops, input, active, None).await
         } else {
             HelperInstallResult::Found {
                 path: input.source.clone(),
@@ -1580,13 +1683,15 @@ pub async fn install_managed_helper(
     let mut moved_active_to_gen = false;
     if let Some(ref prev) = running {
         if let Err(err) = move_bundle(&active, &bundle_of(prev)) {
-            return HelperInstallResult::Found {
-                path: active,
-                source: HelperSource::Installed,
-                note: Some(format!(
+            return keep_active_if_current(
+                ops,
+                input,
+                active,
+                Some(format!(
                     "Kept existing installed helper; could not archive previous generation ({err})."
                 )),
-            };
+            )
+            .await;
         }
         kept = Some(prev.clone());
         moved_active_to_gen = true;
@@ -1614,13 +1719,15 @@ pub async fn install_managed_helper(
         // Restore previous active generation so we never leave the fixed path empty.
         if moved_active_to_gen && let Some(ref prev) = kept {
             let _ = move_bundle(&bundle_of(prev), &active);
-            return HelperInstallResult::Found {
-                path: active,
-                source: HelperSource::Installed,
-                note: Some(format!(
+            return keep_active_if_current(
+                ops,
+                input,
+                active,
+                Some(format!(
                     "Kept existing installed helper; atomic swap failed ({err})."
                 )),
-            };
+            )
+            .await;
         }
         return HelperInstallResult::Found {
             path: input.source.clone(),
@@ -1739,13 +1846,16 @@ pub struct HelperResolution {
     pub diagnostic_reason: Option<String>,
 }
 
-/// Resolves the active computer use helper for a host:
+/// Resolves the active computer use helper for a host (owner 2026-12-05: GOAT 2's own helper first,
+/// an older helper generation is refused and never used as a fallback):
 /// 1. Packaged host:
-///    - Read-only shared nightly helper (`~/.goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app`)
-///    - Read-only shared stable helper (`~/.goat/desktop/userdata/computer-use-helper/GOAT Computer Use.app`)
 ///    - GOAT 2's bundled helper (`<app>/Contents/Helpers/*.app`) installed atomically at
 ///      `<dataDir>/computer-use-helper/GOAT Computer Use.app` (for Developer ID builds), or run in
 ///      place (`Bundled`) for ad-hoc builds / busy-or-error fallback.
+///    - Only when GOAT 2 has no usable helper of its own: a read-only shared GOAT 1 helper
+///      (Nightly, then Stable) that speaks GOAT 2's helper features ([GOAT2_HELPER_FEATURES]).
+///      GOAT 1's current helper does not, so macOS asks once for GOAT 2's own helper's grants
+///      (Settings shows "Waiting for macOS permission grants" with that helper's name and path).
 /// 2. Unpackaged host: `GOAT2_CUA_HELPER` if set and valid.
 ///
 /// Serialized per process so concurrent status checks and engine starts never race installer directories.
@@ -1777,79 +1887,108 @@ pub async fn resolve_helper(
         };
     };
 
-    // 1. Try zero-regrant read-only adoption of an existing installed nightly / stable helper first.
+    let bundled = super::driver::find_bundled_helper(&app_bundle);
+    resolve_packaged_helper(
+        PackagedHelperInput {
+            app_bundle,
+            bundled,
+            data_dir,
+            home_dir,
+            busy,
+        },
+        &MacSharedHelperOps,
+        &MacInstallerOps,
+    )
+    .await
+}
+
+/// What [resolve_packaged_helper] needs about a packaged host.
+pub struct PackagedHelperInput<'a> {
+    /// The enclosing GOAT 2 `.app`.
+    pub app_bundle: PathBuf,
+    /// GOAT 2's own helper in `Contents/Helpers/`, if the bundle has one.
+    pub bundled: Option<HelperApp>,
+    pub data_dir: &'a Path,
+    pub home_dir: Option<&'a Path>,
+    pub busy: bool,
+}
+
+/// Packaged-host resolution order: GOAT 2's own helper (managed install or bundled in place), then,
+/// only when GOAT 2 has none that is usable, a shared GOAT 1 helper that passes every adoption check
+/// including GOAT 2's helper features. A shared helper is never started while GOAT 2's own is usable.
+pub async fn resolve_packaged_helper(
+    input: PackagedHelperInput<'_>,
+    shared_ops: &dyn SharedHelperOps,
+    installer_ops: &dyn InstallerOps,
+) -> HelperResolution {
     let mut notes = Vec::new();
-    if let Some(home) = home_dir {
-        let (adopted, note) = adopt_shared_helper(home, &MacSharedHelperOps).await;
-        if let Some(helper) = adopted {
-            return HelperResolution {
-                helper: Some(helper),
-                diagnostic_reason: None,
-            };
-        }
-        if let Some(note) = note {
-            notes.push(note);
-        }
-    }
 
-    // 2. Locate bundled helper inside <app_bundle>/Contents/Helpers/*.app.
-    let Some(bundled) = super::driver::find_bundled_helper(&app_bundle) else {
-        return HelperResolution {
-            helper: None,
-            diagnostic_reason: (!notes.is_empty()).then(|| notes.join("; ")),
+    // 1. GOAT 2's own helper: install/manage at the fixed user-data path (or run bundled in place
+    //    for ad-hoc / fallback).
+    if let Some(bundled) = input.bundled {
+        let install_input = HelperInstallInput {
+            app: input.app_bundle,
+            source: bundled.app.clone(),
+            bundle_id: bundled.bundle_id.clone(),
+            root: input.data_dir.join(MANAGED_HELPER_DIR),
+            busy: input.busy,
         };
-    };
-
-    // 3. Install/manage at fixed user-data path (or run bundled in place for ad-hoc / fallback).
-    let install_input = HelperInstallInput {
-        app: app_bundle,
-        source: bundled.app.clone(),
-        bundle_id: bundled.bundle_id.clone(),
-        root: data_dir.join(MANAGED_HELPER_DIR),
-        busy,
-    };
-    match install_managed_helper(&install_input, &MacInstallerOps).await {
-        HelperInstallResult::Found { path, source, note } => {
-            if let Some(note) = note {
-                notes.push(note);
-            }
-            let diagnostic_reason = (!notes.is_empty()).then(|| notes.join("; "));
-            if path == bundled.app {
-                HelperResolution {
-                    helper: Some(HelperApp { source, ..bundled }),
-                    diagnostic_reason,
+        match install_managed_helper(&install_input, installer_ops).await {
+            HelperInstallResult::Found { path, source, note } => {
+                if let Some(note) = note {
+                    notes.push(note);
                 }
-            } else if let Some(executable) = MacInstallerOps.resolve_executable(&path).await {
-                HelperResolution {
-                    helper: Some(HelperApp {
-                        app: path,
-                        executable,
-                        bundle_id: bundled.bundle_id,
-                        source,
-                    }),
-                    diagnostic_reason,
+                let diagnostic_reason = (!notes.is_empty()).then(|| notes.join("; "));
+                if path == bundled.app {
+                    return HelperResolution {
+                        helper: Some(HelperApp { source, ..bundled }),
+                        diagnostic_reason,
+                    };
                 }
-            } else {
+                if let Some(executable) = installer_ops.resolve_executable(&path).await {
+                    return HelperResolution {
+                        helper: Some(HelperApp {
+                            app: path,
+                            executable,
+                            bundle_id: bundled.bundle_id,
+                            source,
+                        }),
+                        diagnostic_reason,
+                    };
+                }
                 // Unexpected missing executable after install: fall back to bundled helper.
                 notes.push(
                     "installed helper executable was missing; fell back to bundled helper".into(),
                 );
-                HelperResolution {
+                return HelperResolution {
                     helper: Some(HelperApp {
                         source: HelperSource::Bundled,
                         ..bundled
                     }),
                     diagnostic_reason: Some(notes.join("; ")),
-                }
+                };
             }
+            HelperInstallResult::Unusable { message } => notes.push(message),
         }
-        HelperInstallResult::Unusable { message } => {
-            notes.push(message);
-            HelperResolution {
-                helper: None,
-                diagnostic_reason: Some(notes.join("; ")),
-            }
+    }
+
+    // 2. GOAT 2 has no usable helper of its own: a shared GOAT 1 helper, only if it speaks GOAT 2's
+    //    helper features (an older generation is refused).
+    if let Some(home) = input.home_dir {
+        let (adopted, note) = adopt_shared_helper(home, shared_ops).await;
+        if let Some(note) = note {
+            notes.push(note);
         }
+        if let Some(helper) = adopted {
+            return HelperResolution {
+                helper: Some(helper),
+                diagnostic_reason: (!notes.is_empty()).then(|| notes.join("; ")),
+            };
+        }
+    }
+    HelperResolution {
+        helper: None,
+        diagnostic_reason: (!notes.is_empty()).then(|| notes.join("; ")),
     }
 }
 
@@ -2038,6 +2177,7 @@ mod tests {
             Ok(HelperHello {
                 pid: 1,
                 bundle_id: SHARED_HELPER_CANDIDATES[0].1.into(),
+                features: goat2_features(),
             }),
         );
         ops.gatekeeper_rejected.store(true, Ordering::SeqCst);
@@ -2074,6 +2214,7 @@ mod tests {
             Ok(HelperHello {
                 pid: 100,
                 bundle_id: "si.goat.desktop.nightly.computer-use".into(),
+                features: goat2_features(),
             }),
         );
 
@@ -2158,6 +2299,7 @@ mod tests {
             Ok(HelperHello {
                 pid: 200,
                 bundle_id: "si.goat.desktop.nightly.computer-use".into(),
+                features: goat2_features(),
             }),
         );
 
@@ -2211,6 +2353,7 @@ mod tests {
             Ok(HelperHello {
                 pid: 300,
                 bundle_id: "si.goat.desktop.computer-use".into(),
+                features: goat2_features(),
             }),
         );
 
@@ -2222,6 +2365,195 @@ mod tests {
     }
 
     // ---- Atomic installer & rollback tests ----
+
+    /// GOAT 2's helper hello features (`main.swift` runService with frame capture available).
+    fn goat2_features() -> Vec<String> {
+        [
+            "watch",
+            "frames",
+            "framesPrivacy",
+            "captureCheck",
+            "sessions",
+            "overlayAck",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    }
+
+    fn signed_shared_candidate(
+        ops: &FakeSharedOps,
+        home: &Path,
+        index: usize,
+        features: Vec<String>,
+    ) -> PathBuf {
+        let (rel, id, _) = SHARED_HELPER_CANDIDATES[index];
+        let bundle = home.join(rel);
+        std::fs::create_dir_all(&bundle).unwrap();
+        ops.signed.lock().unwrap().insert(
+            bundle.clone(),
+            CodeSignatureInfo {
+                bundle_id: id.into(),
+                cdhash: format!("shared{index}"),
+                team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+            },
+        );
+        ops.driver_ok.lock().unwrap().insert(bundle.clone(), Ok(()));
+        ops.probe_ok.lock().unwrap().insert(
+            bundle.clone(),
+            Ok(HelperHello {
+                pid: 700 + index as u32,
+                bundle_id: id.into(),
+                features,
+            }),
+        );
+        bundle
+    }
+
+    #[test]
+    fn goat2_helper_features_name_what_an_older_generation_lacks() {
+        assert!(missing_goat2_helper_features(&goat2_features()).is_empty());
+        // GOAT 2's helper without frame capture: no frames, so framesPrivacy is not required.
+        let no_frames = ["watch", "sessions", "overlayAck"]
+            .map(str::to_owned)
+            .to_vec();
+        assert!(missing_goat2_helper_features(&no_frames).is_empty());
+        // GOAT 1's helper (v1 main.swift:888-889): bare fd-3 acks and frames without privacy.
+        let goat1 = ["watch", "frames", "captureCheck", "sessions"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(
+            missing_goat2_helper_features(&goat1),
+            vec!["overlayAck", "framesPrivacy"]
+        );
+        assert_eq!(
+            missing_goat2_helper_features(&[]),
+            vec!["sessions", "overlayAck"]
+        );
+        assert_eq!(
+            hello_features(&json!({"features": ["watch", 3, null, "sessions"]})),
+            vec!["watch".to_owned(), "sessions".to_owned()]
+        );
+        assert!(hello_features(&json!({"features": "watch"})).is_empty());
+    }
+
+    #[test]
+    fn greeting_parser_keeps_the_hello_features() {
+        let hello = parse_greeting_line(
+            r#"{"type":"hello","protocol":1,"pid":5,"bundleId":"si.goat.goat2.computer-use","features":["watch","sessions","overlayAck"]}"#,
+            "si.goat.goat2.computer-use",
+        )
+        .unwrap();
+        assert_eq!(hello.features, ["watch", "sessions", "overlayAck"]);
+        assert!(require_goat2_helper_features(&hello).is_ok());
+    }
+
+    /// Antigravity run on Nightly 3e6d0dcfa68e: GOAT 1's Nightly helper (signed, pinned driver,
+    /// protocol 1) was adopted, and every screenshot failed `cursor_hide_unconfirmed` while live
+    /// frames stayed unsupported. Its hello lacks GOAT 2's features, so it is refused.
+    #[tokio::test]
+    async fn shared_adoption_refuses_the_goat1_helper_generation() {
+        let home = tempfile::tempdir().unwrap();
+        let ops = FakeSharedOps::new();
+        let goat1 = ["watch", "frames", "captureCheck", "sessions"]
+            .map(str::to_owned)
+            .to_vec();
+        signed_shared_candidate(&ops, home.path(), 0, goat1.clone());
+        signed_shared_candidate(&ops, home.path(), 1, goat1);
+        let (adopted, note) = adopt_shared_helper(home.path(), &ops).await;
+        assert!(adopted.is_none(), "{adopted:?}");
+        let note = note.unwrap();
+        assert!(note.contains("older than GOAT 2 needs"), "{note}");
+        assert!(
+            note.contains("missing: overlayAck, framesPrivacy"),
+            "{note}"
+        );
+    }
+
+    /// Owner 2026-12-05: GOAT 2's own helper first. A valid shared helper is never even started
+    /// while GOAT 2's own helper is usable.
+    #[tokio::test]
+    async fn goat2_own_helper_wins_and_the_shared_helper_is_never_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("GOAT 2 (Dev).app");
+        let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
+        FakeInstallerOps::write_fake_bundle(
+            &source,
+            &FakeBundleMeta {
+                cdhash: "gen1".into(),
+                team: None,
+                bundle_id: "si.goat.goat2.dev.computer-use".into(),
+                driver: pin::DRIVER_VERSION.into(),
+                valid_seal: true,
+            },
+        );
+        let shared = FakeSharedOps::new();
+        signed_shared_candidate(&shared, dir.path(), 0, goat2_features());
+        let bundled = HelperApp {
+            app: source.clone(),
+            executable: source.join("Contents/MacOS/GOAT Computer Use"),
+            bundle_id: "si.goat.goat2.dev.computer-use".into(),
+            source: HelperSource::Bundled,
+        };
+        let data = dir.path().join("data");
+        let resolution = resolve_packaged_helper(
+            PackagedHelperInput {
+                app_bundle: app,
+                bundled: Some(bundled),
+                data_dir: &data,
+                home_dir: Some(dir.path()),
+                busy: false,
+            },
+            &shared,
+            &FakeInstallerOps::new(None),
+        )
+        .await;
+        let helper = resolution.helper.expect("GOAT 2 helper");
+        assert_eq!(helper.source, HelperSource::Bundled);
+        assert_eq!(helper.app, source);
+        assert_eq!(resolution.diagnostic_reason, None);
+        assert_eq!(shared.probe_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(shared.driver_calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// Without a usable GOAT 2 helper there is no fallback to an older generation: an old shared
+    /// helper is refused and nothing runs; only a shared helper with GOAT 2's features is adopted.
+    #[tokio::test]
+    async fn without_goat2_helper_only_a_goat2_generation_shared_helper_is_adopted() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("GOAT 2 (Dev).app");
+        let data = dir.path().join("data");
+        let shared = FakeSharedOps::new();
+        signed_shared_candidate(
+            &shared,
+            dir.path(),
+            0,
+            ["watch", "frames", "captureCheck", "sessions"]
+                .map(str::to_owned)
+                .to_vec(),
+        );
+        let input = || PackagedHelperInput {
+            app_bundle: app.clone(),
+            bundled: None,
+            data_dir: &data,
+            home_dir: Some(dir.path()),
+            busy: false,
+        };
+        let refused = resolve_packaged_helper(input(), &shared, &FakeInstallerOps::new(None)).await;
+        assert_eq!(refused.helper, None);
+        assert!(
+            refused
+                .diagnostic_reason
+                .as_deref()
+                .is_some_and(|n| n.contains("older than GOAT 2 needs")),
+            "{refused:?}"
+        );
+
+        let nightly = signed_shared_candidate(&shared, dir.path(), 0, goat2_features());
+        let adopted = resolve_packaged_helper(input(), &shared, &FakeInstallerOps::new(None)).await;
+        let helper = adopted.helper.expect("GOAT 2 generation shared helper");
+        assert_eq!(helper.source, HelperSource::SharedNightly);
+        assert_eq!(helper.app, nightly);
+    }
 
     struct FakeBundleMeta {
         cdhash: String,
@@ -2506,6 +2838,85 @@ mod tests {
             }
         );
         assert!(!root.exists(), "ad-hoc host creates no managed install dir");
+    }
+
+    /// Review r1 P2: where the installer keeps the installed generation (busy, rejected update),
+    /// an older generation that lacks GOAT 2's features (its probe fails) gives way to GOAT 2's
+    /// bundled helper in place; the installed copy is left untouched.
+    #[tokio::test]
+    async fn an_older_installed_generation_is_never_kept_in_place_of_the_bundled_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("GOAT 2 (Dev).app");
+        let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
+        let root = dir.path().join("userdata/computer-use-helper");
+        let active = root.join(MANAGED_HELPER_APP_NAME);
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let meta = |cdhash: &str| FakeBundleMeta {
+            cdhash: cdhash.into(),
+            team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+            bundle_id: bundle_id.into(),
+            driver: pin::DRIVER_VERSION.into(),
+            valid_seal: true,
+        };
+        let ops = FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM));
+        for (hash, version) in [("old1aaa", "1.0.0"), ("new2bbb", "2.0.0")] {
+            ops.versions
+                .lock()
+                .unwrap()
+                .insert(hash.into(), version.into());
+        }
+        let input = |busy| HelperInstallInput {
+            app: app.clone(),
+            source: source.clone(),
+            bundle_id: bundle_id.into(),
+            root: root.clone(),
+            busy,
+        };
+        FakeInstallerOps::write_fake_bundle(&source, &meta("old1aaa"));
+        assert_eq!(
+            install_managed_helper(&input(false), &ops).await,
+            HelperInstallResult::Found {
+                path: active.clone(),
+                source: HelperSource::Installed,
+                note: None,
+            }
+        );
+        // The installed generation is now older than GOAT 2 needs; GOAT 2 ships new2bbb.
+        *ops.fail_probe_cdhash.lock().unwrap() = Some("old1aaa".into());
+        FakeInstallerOps::write_fake_bundle(&source, &meta("new2bbb"));
+        let bundled = |result: HelperInstallResult| match result {
+            HelperInstallResult::Found {
+                path,
+                source: HelperSource::Bundled,
+                note: Some(note),
+            } => {
+                assert_eq!(path, source);
+                assert!(note.contains("failed its check (probe refused)"), "{note}");
+            }
+            other => panic!("expected the bundled helper, got {other:?}"),
+        };
+        bundled(install_managed_helper(&input(true), &ops).await);
+        assert_eq!(
+            FakeInstallerOps::read_meta(&active).unwrap().cdhash,
+            "old1aaa"
+        );
+        // A grant-loss rollback leaves the rejected build in generations/ and links it.
+        FakeInstallerOps::write_fake_bundle(
+            &root
+                .join("generations/new2bbb")
+                .join(MANAGED_HELPER_APP_NAME),
+            &meta("new2bbb"),
+        );
+        write_generation_link(&root, "rejected", Some("new2bbb")).unwrap();
+        assert_eq!(
+            read_generation_link(&root, "rejected").as_deref(),
+            Some("new2bbb")
+        );
+        bundled(install_managed_helper(&input(false), &ops).await);
+        assert_eq!(
+            FakeInstallerOps::read_meta(&active).unwrap().cdhash,
+            "old1aaa"
+        );
     }
 
     #[tokio::test]
@@ -3006,7 +3417,7 @@ import json, os, sys
 sys.stderr.write("grant-probe: accessibility settled after 2 reads\n")
 sys.stderr.write("grant-probe: inputMonitoring=false\n")
 sys.stderr.flush()
-sys.stdout.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
+sys.stdout.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}, "features": ["watch", "sessions", "overlayAck"]}}) + "\n")
 sys.stdout.flush()
 line = sys.stdin.readline()
 req = json.loads(line)
@@ -3053,6 +3464,47 @@ sys.stdout.flush()
             "{stderr}"
         );
         assert!(stderr.contains("inputMonitoring=false"), "{stderr}");
+    }
+
+    /// Review r1 P2: a helper older than GOAT 2 needs gets no permissions request at all, so
+    /// `prompt` never puts up macOS prompts for a helper GOAT 2 refuses to run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_grants_sends_nothing_to_an_older_helper_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("fake-goat1-grants-helper");
+        let log = dir.path().join("requests.log");
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        super::super::test_script::write_fake_executable(
+            &exe,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, os, sys
+sys.stdout.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}, "features": ["watch", "frames", "captureCheck", "sessions"]}}) + "\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    with open({log:?}, "a") as f:
+        f.write(line)
+"#,
+                log = log.display().to_string(),
+            ),
+        );
+        let app = HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: HelperSource::SharedNightly,
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let err = probe_grants(&app, true, deadline)
+            .await
+            .expect_err("an older helper generation is refused");
+        assert!(
+            matches!(&err, HelperProbeError::InvalidHello(why) if why.contains("older than GOAT 2 needs")),
+            "{err:?}"
+        );
+        let logged = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(logged.is_empty(), "no request may reach it: {logged}");
     }
 
     #[cfg(unix)]

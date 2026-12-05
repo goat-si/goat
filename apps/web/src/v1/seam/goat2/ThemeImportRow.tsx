@@ -15,6 +15,7 @@ import type { ImportedThemePalette, ThemeImportErrorCode } from "./appearanceThe
 import {
   parseImportedThemeFiles,
   parseImportedThemeJson,
+  modeToShowTheme,
   withFreeThemeName,
 } from "./themeFileImport.ts";
 
@@ -73,10 +74,8 @@ export function ThemeImportRow({
 
   // A theme made for one mode only switches the window to that mode, as GOAT 1's picker does.
   const followImportedThemeMode = (theme: ImportedThemePalette): boolean => {
-    const hasCurrentModeVariant = Boolean(theme.variants?.[resolvedTheme]);
-    return !hasCurrentModeVariant && theme.appearance !== resolvedTheme
-      ? setAppearanceMode(theme.appearance)
-      : true;
+    const mode = modeToShowTheme(theme, resolvedTheme);
+    return mode ? setAppearanceMode(mode) : true;
   };
 
   const handleImportFiles = (files: ReadonlyArray<{ name: string; text: string }>) => {
