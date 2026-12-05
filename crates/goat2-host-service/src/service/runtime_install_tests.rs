@@ -1,0 +1,424 @@
+//! Install kinds against fixture layouts: the real probe script runs under `sh` with a fake HOME
+//! and a recorded login PATH, and fake CLIs log every run that is not `--version`.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use super::*;
+
+#[cfg(unix)]
+fn exe(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // Written beside it and copied by a separate process, so no sibling test's fork holds this
+    // executable open for writing when it runs (Linux ETXTBSY).
+    let src = path.with_extension("src");
+    std::fs::write(&src, body).unwrap();
+    assert!(Command::new("cp").arg(&src).arg(path).status().unwrap().success());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+fn link(target: &Path, path: &Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(target, path).unwrap();
+}
+
+struct Machine {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    home: PathBuf,
+    data: PathBuf,
+    log: PathBuf,
+}
+
+/// A fake CLI: prints `version` for `--version`, logs `<label> <args> PATH1=<first PATH entry>` otherwise.
+fn cli(label: &str, version: &str, log: &Path) -> String {
+    format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '{version}'; exit 0; fi\n\
+         echo \"{label} $* PATH1=$(echo \"$PATH\" | cut -d: -f1)\" >> '{}'\n",
+        log.display()
+    )
+}
+
+impl Machine {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        // Real paths: macOS tempdirs live behind /var -> /private/var.
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let home = root.join("home");
+        let data = root.join("data");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let log = root.join("log");
+        std::fs::write(&log, "").unwrap();
+        Self {
+            _dir: dir,
+            root,
+            home,
+            data,
+            log,
+        }
+    }
+
+    /// Records a login PATH of `dirs` (then the system dirs) and provider binaries.
+    fn record(&self, dirs: &[&Path], bins: &[(&str, &Path)]) {
+        let mut path: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
+        path.push("/usr/bin:/bin".into());
+        write_record(
+            &self.data,
+            &RuntimeLocations {
+                login_path: path.join(":"),
+                binaries: bins
+                    .iter()
+                    .map(|(r, p)| ((*r).to_owned(), p.display().to_string()))
+                    .collect(),
+            },
+        )
+        .unwrap();
+    }
+
+    fn login_path(&self) -> String {
+        parse_record(&std::fs::read_to_string(self.data.join(RECORD_FILE)).unwrap())
+            .unwrap()
+            .login_path
+    }
+
+    /// Runs `script` as the fleet updater does here: `sh -c` with this HOME and a bare system PATH.
+    fn run(&self, script: &str) -> (i32, String, String) {
+        let out = Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .env("HOME", &self.home)
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    fn probe(&self) -> ProbeFacts {
+        let (code, stdout, stderr) = self.run(&probe_script(Some(&self.data.join(RECORD_FILE))));
+        assert_eq!(code, 0, "probe failed: {stderr}");
+        parse_probe(&stdout)
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap()
+    }
+
+    /// A global npm prefix holding `package` with `bin` linked to its entry script, and the
+    /// prefix's own npm (`prefix -g` answers `reports`, `install` is logged).
+    fn npm_prefix(&self, name: &str, package: &str, bin: &str, version: &str, reports: Option<&Path>) -> PathBuf {
+        let prefix = self.root.join(name);
+        let entry = prefix.join("lib/node_modules").join(package).join("bin").join(format!("{bin}.js"));
+        exe(&entry, &cli(&format!("{name}-{bin}"), version, &self.log));
+        std::fs::write(
+            prefix.join("lib/node_modules").join(package).join("package.json"),
+            format!("{{\"name\":\"{package}\",\"version\":\"{version}\"}}"),
+        )
+        .unwrap();
+        link(&entry, &prefix.join("bin").join(bin));
+        let reports = reports.unwrap_or(&prefix).display().to_string();
+        exe(
+            &prefix.join("bin/npm"),
+            &format!(
+                "#!/bin/sh\nif [ \"$1 $2\" = \"prefix -g\" ]; then echo '{reports}'; exit 0; fi\n\
+                 echo \"{name}-npm $* PATH1=$(echo \"$PATH\" | cut -d: -f1)\" >> '{}'\n",
+                self.log.display()
+            ),
+        );
+        prefix
+    }
+
+    /// OpenCodex Desktop's terminal command: its shim (marker, owner, `_ocx_cli`) and bundled CLI.
+    fn desktop(&self, version: &str) -> PathBuf {
+        let cli_path = self.root.join("Desktop it's/OpenCodex/ocx-cli");
+        exe(&cli_path, &cli("desktop-cli", version, &self.log));
+        let quoted = format!("'{}'", cli_path.display().to_string().replace('\'', "'\"'\"'"));
+        let shim = self.home.join(".opencodex-desktop/bin/ocx");
+        exe(
+            &shim,
+            &format!(
+                "#!/bin/sh\n# OpenCodex Desktop ocx shim v1\n# owner-id: test\n_ocx_cli={quoted}\nexec \"$_ocx_cli\" \"$@\"\n"
+            ),
+        );
+        shim
+    }
+}
+
+fn row<'a>(rows: &'a [RuntimeInstall], name: &str) -> &'a RuntimeInstall {
+    rows.iter()
+        .find(|r| r.row == name)
+        .unwrap_or_else(|| panic!("no {name} row in {rows:#?}"))
+}
+
+#[cfg(unix)]
+#[test]
+fn npm_only_opencodex_is_its_package_install_and_updates_through_its_own_ocx_and_npm() {
+    let m = Machine::new();
+    let prefix = m.npm_prefix("nvm-node", OPENCODEX_PACKAGE, "ocx", "2.100.12", None);
+    m.record(&[&prefix.join("bin")], &[]);
+    let rows = installs(&m.probe());
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    let ocx = row(&rows, OPENCODEX);
+    assert_eq!(
+        ocx.kind,
+        InstallKind::OpenCodexPackage {
+            installer: "npm",
+            npm_prefix: Some(prefix.display().to_string())
+        }
+    );
+    assert_eq!(ocx.version_text, "2.100.12");
+    let update = update_command(ocx, &m.login_path(), "2.100.14").unwrap();
+    let (code, _, stderr) = m.run(&update.script);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        m.log(),
+        format!("nvm-node-ocx update PATH1={}/bin\n", prefix.display())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn app_only_opencodex_is_one_desktop_row_that_goat_never_updates() {
+    let m = Machine::new();
+    let shim = m.desktop("2.100.12");
+    m.record(&[shim.parent().unwrap()], &[]);
+    let rows = installs(&m.probe());
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    let ocx = row(&rows, OPENCODEX);
+    assert_eq!(ocx.kind, InstallKind::OpenCodexDesktop);
+    assert_eq!(ocx.version_text, "2.100.12");
+    assert_eq!(
+        update_command(ocx, &m.login_path(), "2.100.14"),
+        Err(DESKTOP_MANAGED.to_owned())
+    );
+    assert_eq!(m.log(), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn both_installs_are_two_rows_and_each_updates_only_through_its_own_channel() {
+    for desktop_first in [false, true] {
+        let m = Machine::new();
+        let prefix = m.npm_prefix("node", OPENCODEX_PACKAGE, "ocx", "2.100.12", None);
+        let shim = m.desktop("2.100.13");
+        // Either the npm CLI or the Desktop shim comes first on the login PATH; the npm on that PATH
+        // owns the package either way.
+        let npm_bin = prefix.join("bin");
+        let desktop_bin = shim.parent().unwrap();
+        let dirs: [&Path; 2] = if desktop_first {
+            [desktop_bin, &npm_bin]
+        } else {
+            [&npm_bin, desktop_bin]
+        };
+        m.record(&dirs, &[]);
+        let rows = installs(&m.probe());
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        let cli = row(&rows, OPENCODEX);
+        let app = row(&rows, OPENCODEX_DESKTOP);
+        assert!(
+            matches!(&cli.kind, InstallKind::OpenCodexPackage { installer: "npm", .. }),
+            "{cli:?}"
+        );
+        assert_eq!(cli.version_text, "2.100.12");
+        assert_eq!(app.kind, InstallKind::OpenCodexDesktop);
+        assert_eq!(app.version_text, "2.100.13");
+        assert!(update_command(app, &m.login_path(), "2.100.14").is_err());
+        let update = update_command(cli, &m.login_path(), "2.100.14").unwrap();
+        let (code, _, stderr) = m.run(&update.script);
+        assert_eq!(code, 0, "{stderr}");
+        let log = m.log();
+        assert!(log.starts_with("node-ocx update "), "{log}");
+        assert!(!log.contains("desktop-cli"), "the Desktop install ran: {log}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_or_shimmed_binary_is_classified_by_its_real_path() {
+    let m = Machine::new();
+    let prefix = m.npm_prefix("node", OPENCODEX_PACKAGE, "ocx", "2.100.12", None);
+    let local_bin = m.home.join(".local/bin");
+    link(&prefix.join("bin/ocx"), &local_bin.join("ocx"));
+    // Codex from its standalone installer, linked into ~/.local/bin.
+    let standalone = m.home.join(".codex/packages/standalone/releases/0.167.2/bin/codex");
+    exe(&standalone, &cli("standalone-codex", "codex-cli 0.167.2", &m.log));
+    link(&standalone, &local_bin.join("codex"));
+    // pi behind a Volta shim.
+    let volta = m.home.join(".volta/bin");
+    exe(&volta.join("volta-shim"), &cli("volta", "1.0.0", &m.log));
+    link(&volta.join("volta-shim"), &volta.join("pi"));
+    m.record(&[&local_bin, &volta], &[]);
+    let rows = installs(&m.probe());
+    let ocx = row(&rows, OPENCODEX);
+    assert_eq!(ocx.command, local_bin.join("ocx").display().to_string());
+    assert_eq!(
+        ocx.kind,
+        InstallKind::OpenCodexPackage {
+            installer: "npm",
+            npm_prefix: Some(prefix.display().to_string())
+        }
+    );
+    assert_eq!(row(&rows, "codex").kind, InstallKind::SelfUpdating { args: &["update"] });
+    let codex = update_command(row(&rows, "codex"), &m.login_path(), "0.168.0").unwrap();
+    assert_eq!(m.run(&codex.script).0, 0);
+    assert!(m.log().starts_with("standalone-codex update "), "{}", m.log());
+    match &row(&rows, "pi").kind {
+        InstallKind::Refused(why) => assert!(why.contains("Volta"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_npm_cli_updates_with_the_npm_and_prefix_that_installed_it() {
+    let m = Machine::new();
+    let prefix = m.npm_prefix("nvm-v26", "@openai/codex", "codex", "codex-cli 0.167.0", None);
+    m.record(&[&prefix.join("bin")], &[]);
+    let rows = installs(&m.probe());
+    let codex = row(&rows, "codex");
+    assert_eq!(
+        codex.kind,
+        InstallKind::NpmGlobal {
+            prefix: prefix.display().to_string(),
+            package: "@openai/codex"
+        }
+    );
+    let update = update_command(codex, &m.login_path(), "0.168.0").unwrap();
+    assert_eq!(m.run(&update.script).0, 0);
+    assert_eq!(
+        m.log(),
+        format!(
+            "nvm-v26-npm install -g --prefix {p} --allow-scripts=@openai/codex @openai/codex@0.168.0 PATH1={p}/bin\n",
+            p = prefix.display()
+        )
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_npm_prefix_whose_npm_reports_another_prefix_is_refused() {
+    let m = Machine::new();
+    let elsewhere = m.root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let prefix = m.npm_prefix("node", "@openai/codex", "codex", "0.167.0", Some(&elsewhere));
+    m.record(&[&prefix.join("bin")], &[]);
+    match &row(&installs(&m.probe()), "codex").kind {
+        InstallKind::Refused(why) => assert!(why.contains("will not guess"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn agy_only_on_the_recorded_login_path_updates_by_its_absolute_path() {
+    let m = Machine::new();
+    let agy = m.home.join(".local/bin/agy");
+    exe(&agy, &cli("agy", "1.5.22", &m.log));
+    m.record(&[agy.parent().unwrap()], &[]);
+    let rows = installs(&m.probe());
+    let row = row(&rows, "agy");
+    assert_eq!(row.kind, InstallKind::SelfUpdating { args: &["update"] });
+    assert_eq!(row.version_text, "1.5.22");
+    let update = update_command(row, &m.login_path(), "1.5.24").unwrap();
+    assert!(update.script.contains(&format!("exec '{}' 'update'", agy.display())), "{}", update.script);
+    // The shell that runs it has only /usr/bin:/bin, like a non-login SSH shell.
+    let (code, _, stderr) = m.run(&update.script);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(m.log().starts_with("agy update "), "{}", m.log());
+}
+
+#[cfg(unix)]
+#[test]
+fn antigravity_on_goats_managed_acp_runtime_is_not_an_agy_cli_and_is_never_run() {
+    let m = Machine::new();
+    let server = m.data.join("tools/antigravity-acp/linux-x64/1.5.24/agy_acp_server");
+    exe(&server, &cli("acp-server", "1.5.24", &m.log));
+    m.record(&[], &[("agy", &server)]);
+    let rows = installs(&m.probe());
+    match &row(&rows, "agy").kind {
+        InstallKind::Refused(why) => assert!(why.contains("not installed as a CLI"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(m.log(), "", "the probe ran the ACP runtime");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_provider_recorded_binary_wins_over_the_path_lookup() {
+    let m = Machine::new();
+    let on_path = m.home.join(".local/bin/agy");
+    exe(&on_path, &cli("path-agy", "1.5.20", &m.log));
+    let pinned = m.root.join("pinned/.local/bin/agy");
+    exe(&pinned, &cli("pinned-agy", "1.5.22", &m.log));
+    m.record(&[on_path.parent().unwrap()], &[("agy", &pinned)]);
+    let rows = installs(&m.probe());
+    let agy = row(&rows, "agy");
+    assert_eq!(agy.command, pinned.display().to_string());
+    assert_eq!(agy.version_text, "1.5.22");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_machine_without_a_record_is_reported_as_such() {
+    let m = Machine::new();
+    let (code, stdout, _) = m.run(&probe_script(Some(&m.data.join(RECORD_FILE))));
+    assert_eq!(code, 0);
+    assert!(stdout.lines().any(|l| l == "REC_MISSING"));
+    assert_eq!(parse_probe(&stdout).record, None);
+}
+
+#[test]
+fn the_record_round_trips_and_refuses_what_a_line_cannot_hold() {
+    let record = RuntimeLocations {
+        login_path: "/a/bin:/usr/bin".into(),
+        binaries: vec![
+            ("agy".into(), "/home/u/.local/bin/agy".into()),
+            ("nope".into(), "/x".into()),
+            ("codex".into(), "relative/codex".into()),
+        ],
+    };
+    let text = render_record(&record).unwrap();
+    assert_eq!(
+        parse_record(&text),
+        Some(RuntimeLocations {
+            login_path: "/a/bin:/usr/bin".into(),
+            binaries: vec![("agy".into(), "/home/u/.local/bin/agy".into())],
+        })
+    );
+    assert!(render_record(&RuntimeLocations { login_path: "/a\n/b".into(), binaries: vec![] }).is_err());
+}
+
+#[test]
+fn npm_global_prefixes_follow_goat_1() {
+    assert_eq!(
+        npm_global_prefix("/u/.nvm/versions/node/v26/lib/node_modules/@openai/codex/bin/codex.js", "@openai/codex").as_deref(),
+        Some("/u/.nvm/versions/node/v26")
+    );
+    // A project's dependency, not a global install.
+    assert_eq!(
+        npm_global_prefix("/p/node_modules/x/lib/node_modules/@openai/codex/bin/codex.js", "@openai/codex"),
+        None
+    );
+    assert_eq!(
+        npm_global_prefix("/u/.local/share/mise/installs/npm-openai-codex/1/lib/node_modules/@openai/codex/x", "@openai/codex"),
+        None
+    );
+    assert_eq!(
+        npm_global_prefix("/u/.local/share/mise/installs/node/26/lib/node_modules/@openai/codex/x", "@openai/codex").as_deref(),
+        Some("/u/.local/share/mise/installs/node/26")
+    );
+}
+
+#[test]
+fn the_desktop_shim_cli_path_is_unquoted() {
+    assert_eq!(unquote_sh("'/a/b c'").as_deref(), Some("/a/b c"));
+    assert_eq!(unquote_sh("'/a/it'\"'\"'s'").as_deref(), Some("/a/it's"));
+    assert_eq!(unquote_sh("/a/b"), None);
+}
+

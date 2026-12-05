@@ -2192,6 +2192,10 @@ pub struct LiveFleetBackend {
     ssh_config_path: Option<PathBuf>,
     /// This host's GOAT 2 desktop app bundle, reported as the local desktop row when installed.
     desktop_app_path: Option<PathBuf>,
+    /// This host's data dir, holding the runtime-locations record its serving host writes.
+    data_dir: Option<PathBuf>,
+    /// HOME the runtime probe and updates see (tests only).
+    runtime_home: Option<PathBuf>,
     command_timeout: Duration,
     /// Short-held cache for resolved upstream latest versions (NEVER locked across `.await`).
     version_cache: Mutex<HashMap<String, (std::time::Instant, Option<String>)>>,
@@ -2217,6 +2221,8 @@ impl LiveFleetBackend {
             remote_peers,
             ssh_config_path,
             desktop_app_path: None,
+            data_dir: None,
+            runtime_home: None,
             // The coordinator's 30-second host deadline must fire first so an unanswered
             // probe is reported as a timeout and remains retryable in the update dialog.
             command_timeout: Duration::from_secs(45),
@@ -2236,6 +2242,22 @@ impl LiveFleetBackend {
     #[must_use]
     pub fn with_desktop_app_path(mut self, path: Option<PathBuf>) -> Self {
         self.desktop_app_path = path;
+        self
+    }
+
+    /// Sets this host's data dir, where its serving host records the login-shell PATH and the
+    /// provider binaries runtime probes and updates use ([super::runtime_install::write_record]).
+    #[must_use]
+    pub fn with_data_dir(mut self, data_dir: Option<PathBuf>) -> Self {
+        self.data_dir = data_dir;
+        self
+    }
+
+    /// Sets the HOME this machine's runtime probe and updates see (fixture layouts in tests).
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_runtime_home(mut self, home: PathBuf) -> Self {
+        self.runtime_home = Some(home);
         self
     }
 
@@ -3255,6 +3277,7 @@ pub mod test_support {
 mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
+
 
     use super::test_support::*;
 
@@ -4624,3 +4647,7 @@ mod tests {
         assert!(is_update_available(Some("0.170.0"), Some("0.169.0")));
     }
 }
+
+#[cfg(test)]
+#[path = "fleet_updater_install_tests.rs"]
+mod install_tests;
