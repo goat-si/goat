@@ -41,31 +41,58 @@ impl OpenSshClient {
     }
 }
 
-/// The OpenSSH client program GOAT starts (`ssh`, `scp`). On Windows that is Windows OpenSSH
-/// (`%SystemRoot%\System32\OpenSSH\<name>.exe`) when it is installed, whatever comes first on PATH. Without Windows
-/// OpenSSH, and on every other platform, the name is looked up on PATH as before.
+/// What a person must do when Windows OpenSSH is missing.
+const OPENSSH_CLIENT_MISSING: &str = "GOAT reaches machines over SSH with Windows' own OpenSSH Client, and it is not installed. Add it in Settings > System > Optional features (OpenSSH Client), or run as administrator: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0";
+
+/// The OpenSSH client program GOAT starts (`ssh`, `scp`).
+///
+/// On Windows only Windows OpenSSH, `<system folder>\OpenSSH\<name>.exe`, where the system folder comes from the OS
+/// (`GetSystemDirectoryW`), never from `SystemRoot`, `windir` or PATH, which whoever starts GOAT controls; a fake
+/// ssh there could answer `ssh -G` and skip the pin. GOAT's pin settings are Windows paths and `NUL`, and Git for
+/// Windows' MSYS ssh (first on PATH in Git Bash) refuses the quoted paths ("invalid quotes") and reads absolute `C:\`
+/// Include paths as relative to ~/.ssh, so there is no fallback: without Windows OpenSSH this fails closed with
+/// [SshTransportError::ClientMissing]. Elsewhere `name` is looked up on PATH.
 pub fn openssh_program(name: &str) -> Result<PathBuf, SshTransportError> {
     #[cfg(windows)]
     {
-        let system = std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join("System32"));
-        windows_openssh_program(system.as_deref(), name)
+        windows_openssh_program(windows_system_dir().as_deref(), name)
     }
     #[cfg(not(windows))]
     Ok(PathBuf::from(name))
 }
 
-/// The Windows rule: `<system folder>\OpenSSH\<name>.exe`.
+/// The Windows rule: `<system folder>\OpenSSH\<name>.exe` when it is a file, otherwise
+/// [SshTransportError::ClientMissing].
 pub fn windows_openssh_program(
     system_dir: Option<&Path>,
     name: &str,
 ) -> Result<PathBuf, SshTransportError> {
-    if let Some(program) = system_dir
+    system_dir
         .map(|d| d.join("OpenSSH").join(format!("{name}.exe")))
         .filter(|p| p.is_file())
-    {
-        return Ok(program);
+        .ok_or_else(|| SshTransportError::ClientMissing(OPENSSH_CLIENT_MISSING.to_owned()))
+}
+
+/// The Windows system folder (`C:\Windows\System32`) as the OS reports it.
+#[cfg(windows)]
+fn windows_system_dir() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt as _;
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buf = vec![0u16; 260];
+    loop {
+        let size = u32::try_from(buf.len()).ok()?;
+        // SAFETY: the buffer is valid for `size` u16s; the call writes at most that many.
+        let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), size) } as usize;
+        if n == 0 {
+            return None;
+        }
+        if n < buf.len() {
+            buf.truncate(n);
+            return Some(PathBuf::from(std::ffi::OsString::from_wide(&buf)));
+        }
+        // Too small: n is the size needed, terminator included.
+        buf.resize(n, 0);
     }
-    Ok(PathBuf::from(name))
 }
 
 /// Runs `ssh` with arguments, stdin closed, output captured. Injectable for tests.
