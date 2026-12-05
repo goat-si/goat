@@ -328,3 +328,20 @@ fn a_backing_off_target_never_holds_back_the_others() {
     assert_eq!(memory.not_before_ms, until);
     assert_eq!(memory.failures.len(), 1);
 }
+
+/// Owner report 2026-12-05: every cc VM held "Codex → 0.174.0 failed 3 times" from a build whose
+/// updater ran npm against a copy that never runs there. A build with another updater gets its own
+/// tries at the same target; failures written before builds were recorded never carry over.
+#[test]
+fn failures_carry_over_only_within_the_build_that_recorded_them() {
+    assert!(failures_carry_over(
+        Some("0.1.0-nightly.20261206.1"),
+        "0.1.0-nightly.20261206.1"
+    ));
+    assert!(failures_carry_over(Some("v0.1.0"), "0.1.0"));
+    assert!(!failures_carry_over(
+        Some("0.1.0-nightly.20261205.1"),
+        "0.1.0-nightly.20261206.1"
+    ));
+    assert!(!failures_carry_over(None, "0.1.0-nightly.20261206.1"));
+}

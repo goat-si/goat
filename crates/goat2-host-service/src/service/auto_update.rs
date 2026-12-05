@@ -108,6 +108,13 @@ struct Record {
     /// round reads only the feed and ends the quiet when it names another release.
     #[serde(default)]
     server_feed: Option<String>,
+    /// What the last failed try at each target in [Record::failures] said, by the same key.
+    #[serde(default)]
+    failure_reasons: BTreeMap<String, String>,
+    /// The GOAT 2 build that recorded [Record::failures]; another build starts them over
+    /// ([policy::failures_carry_over]).
+    #[serde(default)]
+    recorded_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,11 +184,39 @@ impl AutoUpdateRunner {
         host: Arc<dyn AutoUpdateHost>,
         path: Option<PathBuf>,
     ) -> Self {
-        let record = path
+        Self::for_build(updater, host, path, goat2_host_kit::build_info::version())
+    }
+
+    /// [AutoUpdateRunner::new] for the GOAT 2 build `build`: failures another build recorded are
+    /// forgotten, with the state that showed them, so this build tries those targets again.
+    pub fn for_build(
+        updater: Arc<FleetUpdater>,
+        host: Arc<dyn AutoUpdateHost>,
+        path: Option<PathBuf>,
+        build: impl Into<String>,
+    ) -> Self {
+        let build = build.into();
+        let mut record = path
             .as_deref()
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
             .unwrap_or_default();
+        if !policy::failures_carry_over(record.recorded_by.as_deref(), &build) {
+            if !record.failures.is_empty() {
+                record.failures.clear();
+                record.failure_reasons.clear();
+                record.not_before_ms = 0;
+                record.last_failure = None;
+                if record
+                    .last
+                    .as_ref()
+                    .is_some_and(|last| last.outcome == FleetAutoUpdateOutcome::Failed)
+                {
+                    record.last = None;
+                }
+            }
+            record.recorded_by = Some(build);
+        }
         Self {
             updater,
             host,
@@ -398,14 +433,21 @@ impl AutoUpdateRunner {
                     Some(now + policy::ACTIVATION_INTERVAL_MS),
                 ));
             }
-            return self.finish(held_state(switches, follows_home, &plan.held, now));
+            let reasons = self.lock().failure_reasons.clone();
+            return self.finish(held_state(
+                switches,
+                follows_home,
+                &plan.held,
+                &reasons,
+                now,
+            ));
         }
 
         let (servers, runtimes): (Vec<Candidate>, Vec<Candidate>) = plan
             .apply
             .into_iter()
             .partition(|c| c.kind == ItemKind::Server);
-        let mut outcomes: Vec<(Candidate, bool)> = Vec::new();
+        let mut outcomes: Vec<(Candidate, Option<String>)> = Vec::new();
         let mut done: Vec<String> = Vec::new();
         let mut failed: Vec<String> = Vec::new();
 
@@ -443,8 +485,9 @@ impl AutoUpdateRunner {
                                 if candidate.from_version.as_deref() == Some(now_on.as_str()) =>
                             {
                                 // The updater ran but the runtime still reports its old version.
-                                failed.push(format!("{}: still on {now_on}", candidate.label));
-                                outcomes.push((candidate, false));
+                                let why = format!("still on {now_on}");
+                                failed.push(format!("{}: {why}", candidate.label));
+                                outcomes.push((candidate, Some(why)));
                             }
                             Some((
                                 FleetApplyItemStatus::Updated
@@ -453,7 +496,7 @@ impl AutoUpdateRunner {
                                 _,
                             )) => {
                                 done.push(delta(&candidate));
-                                outcomes.push((candidate, true));
+                                outcomes.push((candidate, None));
                             }
                             Some((FleetApplyItemStatus::Skipped, error, _)) => {
                                 failed.push(format!(
@@ -463,28 +506,25 @@ impl AutoUpdateRunner {
                                 ))
                             }
                             Some((FleetApplyItemStatus::Failed, error, _)) => {
-                                failed.push(format!(
-                                    "{}: {}",
-                                    candidate.label,
-                                    error.unwrap_or_else(|| "failed".to_owned())
-                                ));
-                                outcomes.push((candidate, false));
+                                let why = error.unwrap_or_else(|| "failed".to_owned());
+                                failed.push(format!("{}: {why}", candidate.label));
+                                outcomes.push((candidate, Some(why)));
                             }
                             None => {
                                 failed.push(format!("{}: no result", candidate.label));
-                                outcomes.push((candidate, false));
+                                outcomes.push((candidate, Some("no result".to_owned())));
                             }
                         }
                     }
                 }
                 Err(_) => {
                     for candidate in runtimes {
-                        failed.push(format!(
-                            "{}: did not finish in {} min",
-                            candidate.label,
+                        let why = format!(
+                            "did not finish in {} min",
                             ROUND_APPLY_DEADLINE.as_secs() / 60
-                        ));
-                        outcomes.push((candidate, false));
+                        );
+                        failed.push(format!("{}: {why}", candidate.label));
+                        outcomes.push((candidate, Some(why)));
                     }
                 }
             }
@@ -532,7 +572,7 @@ impl AutoUpdateRunner {
                     record.pending_server = None;
                     drop(record);
                     failed.push(format!("{SERVER_LABEL}: {error}"));
-                    outcomes.push((server, false));
+                    outcomes.push((server, Some(error)));
                 }
                 Ok(watch) => {
                     tokio::spawn(hold_until_updater_ends(watch, Arc::clone(&self.host), hold));
@@ -641,16 +681,34 @@ impl AutoUpdateRunner {
         Ok(check)
     }
 
-    /// Applies [policy::record_round] to the stored record; returns when the next attempt may run.
-    fn record(&self, outcomes: &[(Candidate, bool)], now: u64) -> Option<u64> {
+    /// Applies [policy::record_round] to the stored record, with why each failed target failed
+    /// (None: it succeeded); returns when the next attempt may run.
+    fn record(&self, outcomes: &[(Candidate, Option<String>)], now: u64) -> Option<u64> {
         let mut record = self.lock();
         let mut memory = Memory {
             failures: std::mem::take(&mut record.failures),
             not_before_ms: record.not_before_ms,
         };
-        policy::record_round(&mut memory, outcomes, now);
+        let succeeded: Vec<(Candidate, bool)> = outcomes
+            .iter()
+            .map(|(candidate, why)| (candidate.clone(), why.is_none()))
+            .collect();
+        policy::record_round(&mut memory, &succeeded, now);
         record.failures = memory.failures;
         record.not_before_ms = memory.not_before_ms;
+        for (candidate, why) in outcomes {
+            if let Some(why) = why {
+                record
+                    .failure_reasons
+                    .insert(policy::failure_key(candidate), why.clone());
+            }
+        }
+        let Record {
+            failures,
+            failure_reasons,
+            ..
+        } = &mut *record;
+        failure_reasons.retain(|key, _| failures.contains_key(key));
         (record.not_before_ms > now).then_some(record.not_before_ms)
     }
 
@@ -688,7 +746,14 @@ impl AutoUpdateRunner {
             ));
         }
         self.lock().pending_server = None;
-        let next = self.record(&[(candidate.clone(), came_back)], now);
+        let why = (!came_back).then(|| {
+            format!(
+                "did not come back on {} (still {})",
+                pending.to,
+                current.as_deref().unwrap_or("unknown")
+            )
+        });
+        let next = self.record(&[(candidate.clone(), why)], now);
         let last = if came_back {
             state(
                 switches,
@@ -822,6 +887,7 @@ fn held_state(
     switches: Switches,
     follows_home: Option<String>,
     held: &[(Candidate, Held)],
+    reasons: &BTreeMap<String, String>,
     now: u64,
 ) -> FleetAutoUpdateState {
     let waiting: Vec<String> = held
@@ -858,10 +924,11 @@ fn held_state(
     let given_up: Vec<String> = held
         .iter()
         .filter_map(|(c, h)| match h {
-            Held::GaveUp { attempts } => Some(format!(
-                "{} failed {attempts} times; update it from the Update dialog",
-                delta(c)
-            )),
+            Held::GaveUp { attempts } => Some({
+                let _ = reasons;
+                format!("{} failed {attempts} times", delta(c))
+                    + "; update it from the Update dialog"
+            }),
             _ => None,
         })
         .collect();

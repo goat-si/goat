@@ -4,6 +4,7 @@
 //! runtime: the fleet backend and the host are fakes.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
@@ -983,6 +984,110 @@ async fn admission_stays_closed_until_the_detached_updater_ends() {
 
 fn runner_for(fleet: &Arc<FakeFleet>, host: &Arc<FakeHost>) -> AutoUpdateRunner {
     runner(fleet, host, None)
+}
+
+/// cc-09's record on 2026-12-05, written by a build whose updater installed an npm copy while the
+/// standalone ~/.local/bin/codex kept running.
+fn given_up_record(recorded_by: Option<&str>) -> serde_json::Value {
+    let mut record = serde_json::json!({
+        "failures": { "local:codex@0.174.0": 3 },
+        "notBeforeMs": 0,
+        "lastFailure": "Codex: still on 0.167.2",
+        "last": {
+            "runtimes": true,
+            "servers": true,
+            "outcome": "failed",
+            "detail": "Codex 0.167.2 → 0.174.0 failed 3 times; update it from the Update dialog",
+            "at": "2026-12-05T08:45:07.314Z"
+        }
+    });
+    if let Some(build) = recorded_by {
+        record["recordedBy"] = serde_json::json!(build);
+    }
+    record
+}
+
+fn runner_of_build(
+    fleet: &Arc<FakeFleet>,
+    host: &Arc<FakeHost>,
+    path: &Path,
+    build: &str,
+) -> AutoUpdateRunner {
+    let updater = Arc::new(FleetUpdater::new(Arc::clone(fleet) as Arc<dyn FleetBackend>));
+    AutoUpdateRunner::for_build(
+        updater,
+        Arc::clone(host) as Arc<dyn AutoUpdateHost>,
+        Some(path.to_path_buf()),
+        build,
+    )
+}
+
+/// Owner report 2026-12-05: after the fixed updater reaches a machine, the target the old updater
+/// gave up on is tried again (the new build updates the copy that runs); the same build keeps its
+/// own give-up.
+#[tokio::test(start_paused = true)]
+async fn a_target_given_up_by_another_build_is_tried_again_by_this_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auto-update.json");
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet.set_runtimes("local", vec![runtime("codex", None, "0.167.2", "0.174.0")]);
+    let host = Arc::new(FakeHost::new(false));
+
+    // Written by the same build: still given up.
+    std::fs::write(&path, given_up_record(Some("0.9.0")).to_string()).unwrap();
+    let same = runner_of_build(&fleet, &host, &path, "0.9.0");
+    let held = same.run_round().await;
+    assert_eq!(held.outcome, FleetAutoUpdateOutcome::Failed, "{held:?}");
+    assert!(fleet.applied().is_empty());
+    drop(same);
+
+    // Written before builds were recorded, or by another build: forgotten, tried at once.
+    for recorded_by in [None, Some("0.8.0")] {
+        std::fs::write(&path, given_up_record(recorded_by).to_string()).unwrap();
+        let fresh = runner_of_build(&fleet, &host, &path, "0.9.0");
+        assert_eq!(fresh.state(), None, "the old give-up is not shown any more");
+        next_round(&host).await;
+        let done = fresh.run_round().await;
+        assert_eq!(done.outcome, FleetAutoUpdateOutcome::Updated, "{done:?}");
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["failures"], serde_json::json!({}));
+        assert_eq!(saved["recordedBy"], "0.9.0");
+    }
+    assert_eq!(fleet.applied(), ["local:codex", "local:codex"]);
+}
+
+/// Owner report 2026-12-05: the dialog said only "failed 3 times; update it from the Update
+/// dialog". A target the updater gave up on says what went wrong the last time.
+#[tokio::test(start_paused = true)]
+async fn a_given_up_target_says_why_its_last_try_failed() {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet.set_runtimes("local", vec![runtime("codex", None, "0.167.2", "0.174.0")]);
+    fleet.fail.lock().unwrap().push("local:codex".to_owned());
+    let host = Arc::new(FakeHost::new(false));
+    let runner = runner_for(&fleet, &host);
+    for attempt in 1..=policy::MAX_ATTEMPTS_PER_TARGET {
+        let failed = runner.run_round().await;
+        assert_eq!(failed.outcome, FleetAutoUpdateOutcome::Failed);
+        next_round(&host).await;
+        tokio::time::advance(Duration::from_millis(policy::backoff_ms(attempt))).await;
+        host.later(policy::backoff_ms(attempt));
+    }
+    let given_up = runner.run_round().await;
+    assert_eq!(given_up.outcome, FleetAutoUpdateOutcome::Failed);
+    let detail = given_up.detail.unwrap_or_default();
+    assert!(
+        detail.contains("Codex 0.167.2 → 0.174.0 failed 3 times"),
+        "{detail}"
+    );
+    assert!(detail.contains("npm ERR! network"), "{detail}");
+    assert_eq!(fleet.applied().len(), 3);
 }
 
 fn end_updater(host: &FakeHost) {

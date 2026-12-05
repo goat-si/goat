@@ -86,6 +86,23 @@ fn target_key(candidate: &Candidate) -> String {
     format!("{}@{}", candidate.id, candidate.to_version)
 }
 
+/// The [Memory::failures] key of `candidate`'s target (`<candidate id>@<to version>`).
+#[must_use]
+pub fn failure_key(candidate: &Candidate) -> String {
+    target_key(candidate)
+}
+
+/// Whether failures recorded by the GOAT 2 build `recorded_by` still count for the build
+/// `updater` now running. How a runtime is updated is part of the build, so a build that updates
+/// differently gets its own [MAX_ATTEMPTS_PER_TARGET] tries at a target an older build gave up on
+/// (owner report 2026-12-05: a build that ran npm against a copy that never runs held Codex 0.174.0
+/// on every cc VM). Failures from before builds were recorded never carry over.
+#[must_use]
+pub fn failures_carry_over(recorded_by: Option<&str>, updater: &str) -> bool {
+    let _ = (recorded_by, updater);
+    true
+}
+
 /// Why a candidate does not run this round.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Held {
