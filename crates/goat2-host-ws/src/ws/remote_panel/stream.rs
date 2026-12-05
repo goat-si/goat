@@ -305,6 +305,8 @@ pub(in crate::ws) fn handle_ui_frame(
         ClientFrame::SubscribePreviewFrames {
             sub_id,
             thread_id,
+            surface,
+            tab_id,
             bundle_id,
             target,
             max_width,
@@ -317,6 +319,8 @@ pub(in crate::ws) fn handle_ui_frame(
                 sub_id: sub_id.clone(),
                 thread_id,
                 machine: None,
+                surface,
+                tab_id,
                 bundle_id,
                 target,
                 max_width,

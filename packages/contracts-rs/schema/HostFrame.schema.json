@@ -11515,7 +11515,7 @@
       ]
     },
     "PreviewFrameEvent": {
-      "description": "One live desktop preview update on a `subscribe_preview_frames` subscription.\nMatches v1 `PreviewSessionFrameEvent` (`packages/contracts/src/previewSession.ts:159-186`).",
+      "description": "One live preview update on a `subscribe_preview_frames` subscription.\nMatches v1 `PreviewSessionFrameEvent` (`packages/contracts/src/previewSession.ts:159-186`).",
       "oneOf": [
         {
           "properties": {
@@ -11560,7 +11560,7 @@
             },
             "width": {
               "format": "uint32",
-              "maximum": 480,
+              "maximum": 960,
               "minimum": 1,
               "type": "integer"
             }
@@ -11594,14 +11594,14 @@
       ]
     },
     "PreviewFrameMime": {
-      "description": "Wire MIME type for live desktop preview frames (v1 `Schema.Literal(\"image/jpeg\")`).",
+      "description": "Wire MIME type for live preview frames (v1 `Schema.Literal(\"image/jpeg\")`).",
       "enum": [
         "image/jpeg"
       ],
       "type": "string"
     },
     "PreviewFrameNoPicture": {
-      "description": "Why a desktop computer-use card currently shows no live picture.\nMatches v1 `PreviewSessionNoPicture` (`packages/contracts/src/previewSession.ts:132-143`).",
+      "description": "Why a live preview card currently shows no live picture.\nMatches v1 `PreviewSessionNoPicture` (`packages/contracts/src/previewSession.ts:132-143`).",
       "enum": [
         "screenRecordingNotGranted",
         "windowUnknown",
@@ -17831,6 +17831,40 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
+          "description": "Capture a redacted live-preview JPEG frame of a browser tab for operator/phone live view.\nRuns the same capture-time secret redaction as `Screenshot` and fails closed on any\nunverified frame, active secret fence, or open DevTools. Never returns page title or URL.",
+          "properties": {
+            "allowHumanOwner": {
+              "description": "When true, permits capturing a redacted frame while `controller == \"human\"` because a\npaired operator holds an active live-view takeover lease on this tab.",
+              "type": "boolean"
+            },
+            "maxWidth": {
+              "format": "uint32",
+              "maximum": 960,
+              "minimum": 16,
+              "type": "integer"
+            },
+            "op": {
+              "const": "live_frame",
+              "type": "string"
+            },
+            "quality": {
+              "format": "uint8",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/ScreenTabRequestUnknown",
           "description": "An op from a newer host, preserved unchanged. The desktop answers refused\nunsupported_op without doing anything."
         }
@@ -17878,7 +17912,8 @@
               "fetch",
               "fill_secret",
               "fill_login",
-              "fill_card"
+              "fill_card",
+              "live_frame"
             ]
           },
           "type": "string"

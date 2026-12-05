@@ -1242,6 +1242,38 @@ pub enum ScreenTabRequest {
         cvc: ScreenRelaySecretValue,
         name: ScreenRelaySecretValue,
     },
+    /// Capture a redacted live-preview JPEG frame of a browser tab for operator/phone live view.
+    /// Runs the same capture-time secret redaction as `Screenshot` and fails closed on any
+    /// unverified frame, active secret fence, or open DevTools. Never returns page title or URL.
+    LiveFrame {
+        tab_ref: ScreenTabRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32", range(min = 16, max = 960))]
+        max_width: Option<u32>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u8", range(min = 1, max = 100))]
+        quality: Option<u8>,
+        /// When true, permits capturing a redacted frame while `controller == "human"` because a
+        /// paired operator holds an active live-view takeover lease on this tab.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        allow_human_owner: Option<bool>,
+    },
     /// An op from a newer host, preserved unchanged. The desktop answers refused
     /// unsupported_op without doing anything.
     #[serde(untagged)]
@@ -1282,6 +1314,7 @@ const KNOWN_OPS: &[&str] = &[
     "fill_secret",
     "fill_login",
     "fill_card",
+    "live_frame",
 ];
 
 /// An unrecognised op and its uninterpreted fields.

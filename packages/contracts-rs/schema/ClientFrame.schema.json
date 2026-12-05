@@ -1520,6 +1520,14 @@
         }
       ]
     },
+    "PreviewFrameSurface": {
+      "description": "Which live surface a `subscribe_preview_frames` subscription watches.\nAbsent on the wire defaults to `Desktop` for backward compatibility.",
+      "enum": [
+        "desktop",
+        "browser"
+      ],
+      "type": "string"
+    },
     "ProjectEntryKindKnown": {
       "enum": [
         "file",
@@ -4765,7 +4773,7 @@
       "type": "object"
     },
     {
-      "description": "Subscribe to live desktop computer-use preview frames for a thread's active window\n(port of v1 `DesktopFrames.ts` @ `916b5ccc1b2`). Captures only while subscribed and while\nthe thread's computer-use window gate is open; unsubscribing stops capture.",
+      "description": "Subscribe to live preview frames for a thread's active desktop computer-use window or\nGOAT browser tab (port of v1 `DesktopFrames.ts` @ `916b5ccc1b2`). Captures only while\nsubscribed and while the privacy/redaction gate is open; unsubscribing stops capture.",
       "properties": {
         "bundleId": {
           "maxLength": 256,
@@ -4784,7 +4792,7 @@
         },
         "maxWidth": {
           "format": "uint32",
-          "maximum": 480,
+          "maximum": 960,
           "minimum": 16,
           "type": "integer"
         },
@@ -4792,6 +4800,14 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "surface": {
+          "$ref": "#/$defs/PreviewFrameSurface",
+          "description": "Which live surface to watch (`desktop` or `browser`); absent defaults to `desktop`."
+        },
+        "tabId": {
+          "$ref": "#/$defs/ScreenRelayTabId",
+          "description": "Optional browser tab id when `surface == browser`; absent watches the thread's active tab."
         },
         "target": {
           "maxLength": 256,

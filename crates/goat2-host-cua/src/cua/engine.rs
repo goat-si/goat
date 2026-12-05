@@ -7228,7 +7228,9 @@ impl super::live_frames::LiveControlProvider for EngineLiveControlProvider {
         let approved_apps = if target_denied || target_revoked {
             Some(Vec::new())
         } else if full_access && person_run {
-            None
+            // Privacy Rule 2: never pass an unrestricted `None` wildcard to the helper; scope
+            // live frame capture strictly to the exact bound admitted target app key.
+            Some(candidate_key.into_iter().collect())
         } else {
             let per_thread: Vec<String> = engine
                 .live_approved
@@ -14641,18 +14643,23 @@ for req_id, name, args in iter_requests():
         };
         let mask = DisplayMaskPolicy::default_security(true);
 
-        // Open while FullAccess + live CUA session hold.
+        // Open while FullAccess + live CUA session hold, strictly scoped to the bound admitted app
+        // (never an unrestricted `None` wildcard).
         let mut snap = provider.snapshot(&watch).await;
         snap.frames_supported = true;
-        assert!(matches!(
-            frame_gate(&snap, &mask),
+        match frame_gate(&snap, &mask) {
             FrameGate::Open {
-                pid: 555,
-                window_id: 99,
-                apps: None,
+                pid,
+                window_id,
+                apps,
                 ..
+            } => {
+                assert_eq!(pid, 555);
+                assert_eq!(window_id, 99);
+                assert_eq!(apps, Some(vec!["com.apple.notes".to_owned()]));
             }
-        ));
+            other => panic!("expected strictly-scoped Open gate, got {other:?}"),
+        }
 
         // Narrowing runtime_mode away from FullAccess during the run MUST immediately close
         // capture with AppNotApproved because no explicit app grant was given.

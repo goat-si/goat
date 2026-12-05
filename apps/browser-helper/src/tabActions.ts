@@ -29,6 +29,10 @@ import { stageUploadFiles, trackTabUploadStaging } from "./uploadSecurity.ts";
 export { isAllowedNavigationUrl };
 
 export const MAX_REPLY_VALUE_BYTES = 8 * 1024 * 1024 - 64 * 1024;
+const LIVE_FRAME_MIN_WIDTH = 16;
+const LIVE_FRAME_MAX_WIDTH = 960;
+const LIVE_FRAME_DEFAULT_QUALITY = 70;
+const LIVE_FRAME_MAX_BYTES = 256 * 1024;
 const MAX_KEY_CHARS = 64;
 const MAX_TEXT_CHARS = 65_536;
 
@@ -59,6 +63,7 @@ export const READ_OPS: ReadonlySet<string> = new Set([
   "logs",
   "receipt",
   "screenshot",
+  "live_frame",
   "verify_state",
   "list_tabs",
   "select_tab",
@@ -393,6 +398,58 @@ export async function executeTabOp(input: {
           height: captured.height,
         };
         if (!fitsValueBudget(value)) return refused("unavailable");
+        return { kind: "ok", value };
+      } catch (err) {
+        if (err instanceof ScreenshotRedactionError) {
+          return refused("redaction_refused");
+        }
+        return refused("unavailable");
+      }
+    }
+
+    case "live_frame": {
+      const maxWidth = request["maxWidth"];
+      const quality = request["quality"];
+      const allowHumanOwner = request["allowHumanOwner"];
+      if (
+        (maxWidth !== undefined &&
+          (typeof maxWidth !== "number" ||
+            !Number.isSafeInteger(maxWidth) ||
+            maxWidth < LIVE_FRAME_MIN_WIDTH ||
+            maxWidth > LIVE_FRAME_MAX_WIDTH)) ||
+        (quality !== undefined &&
+          (typeof quality !== "number" || !Number.isSafeInteger(quality) || quality < 1 || quality > 100)) ||
+        (allowHumanOwner !== undefined && typeof allowHumanOwner !== "boolean")
+      ) {
+        return refused("params_not_allowed");
+      }
+      if (typeof tab.page.screenshotLiveFrame !== "function") {
+        return refused("unsupported_op");
+      }
+      try {
+        const captured = await tab.page.screenshotLiveFrame(remainingMs(deadline, monotonicNow), {
+          maxWidth: typeof maxWidth === "number" ? maxWidth : LIVE_FRAME_MAX_WIDTH,
+          quality: typeof quality === "number" ? quality : LIVE_FRAME_DEFAULT_QUALITY,
+          maxBytes: LIVE_FRAME_MAX_BYTES,
+        });
+        if (
+          captured.jpeg.byteLength < 2 ||
+          captured.jpeg[0] !== 0xff ||
+          captured.jpeg[1] !== 0xd8
+        ) {
+          return refused("unavailable");
+        }
+        if (captured.jpeg.byteLength > LIVE_FRAME_MAX_BYTES) {
+          return refused("image_too_large");
+        }
+        const value = {
+          mimeType: "image/jpeg",
+          base64: captured.jpeg.toString("base64"),
+          width: captured.width,
+          height: captured.height,
+          capturedAt: Date.now(),
+        };
+        if (!fitsValueBudget(value)) return refused("image_too_large");
         return { kind: "ok", value };
       } catch (err) {
         if (err instanceof ScreenshotRedactionError) {

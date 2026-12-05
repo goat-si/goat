@@ -3,7 +3,7 @@ import type { PreviewFrameMime } from "./PreviewFrameMime.ts";
 import type { PreviewFrameNoPicture } from "./PreviewFrameNoPicture.ts";
 
 /**
- * One live desktop preview update on a `subscribe_preview_frames` subscription.
+ * One live preview update on a `subscribe_preview_frames` subscription.
  * Matches v1 `PreviewSessionFrameEvent` (`packages/contracts/src/previewSession.ts:159-186`).
  */
 export type PreviewFrameEvent = { "type": "frame", seq: number, width: number, height: number, mime: PreviewFrameMime,

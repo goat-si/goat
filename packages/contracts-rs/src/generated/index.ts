@@ -505,6 +505,7 @@ export type * from "./PreparationFailureReason.ts";
 export type * from "./PreviewFrameEvent.ts";
 export type * from "./PreviewFrameMime.ts";
 export type * from "./PreviewFrameNoPicture.ts";
+export type * from "./PreviewFrameSurface.ts";
 export type * from "./Project.ts";
 export type * from "./ProjectCloneActionResult.ts";
 export type * from "./ProjectCloneFailureReason.ts";

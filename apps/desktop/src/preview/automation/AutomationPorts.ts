@@ -490,7 +490,10 @@ export function createAutomationPorts(deps: {
       return () => listeners.delete(onState);
     })();
     const threadLedger = () => ledger.forThread(threadKey);
-    const live = (ref: AgentTabRef): { tab: AgentTab; state: DesktopPreviewTabState } | AutomationRefusal => {
+    const liveWithOwner = (
+      ref: AgentTabRef,
+      allowHumanOwner: boolean,
+    ): { tab: AgentTab; state: DesktopPreviewTabState } | AutomationRefusal => {
       if (disposed || destroyed) return refusal("disconnected", "This automation port was disposed.");
       if (ref.threadId !== threadKey) return refusal("not_owner", `Tab ${ref.tabId} is not this thread's.`);
       const tab = agentTabs.get(ref.tabId);
@@ -498,10 +501,15 @@ export function createAutomationPorts(deps: {
       if (tab === undefined || tab.threadKey !== threadKey) return refusal(tab ? "not_owner" : "tab_closed", `Tab ${ref.tabId} is not an open agent tab of this thread.`);
       if (tab.closed || state === null) return refusal("tab_closed", `Tab ${ref.tabId} is closed.`);
       if (tab.generation !== ref.generation) return refusal("stale_generation", `Tab ${ref.tabId} is at generation ${tab.generation}, not ${ref.generation}.`);
-      if (tab.controller === "human") return refusal("user_in_control", "The person has control of this tab.");
+      if (tab.controller === "human") {
+        if (!allowHumanOwner) return refusal("user_in_control", "The person has control of this tab.");
+        return { tab, state };
+      }
       if (tab.controller !== "agent") return refusal("not_in_control", `Tab ${ref.tabId} is not under agent control.`);
       return { tab, state };
     };
+    const live = (ref: AgentTabRef): { tab: AgentTab; state: DesktopPreviewTabState } | AutomationRefusal =>
+      liveWithOwner(ref, false);
     /** Reserve, run, settle: a throw after dispatch began answers unknown (it may have reached the page). */
     const effect = async (
       requestId: string,
@@ -543,6 +551,7 @@ export function createAutomationPorts(deps: {
       isDisposed: () => disposed || destroyed,
       refOf,
       live,
+      liveForLiveFrame: liveWithOwner,
       ledger: threadLedger,
       emitState: (runtimeTabId, tab, state) => emit(runtimeTabId, tab as AgentTab, state),
       effect,
