@@ -5892,5 +5892,10 @@
   "desktop.updateTrustedKeyNotConfigured": "Der vertrauenswürdige öffentliche Ed25519-Release-Schlüssel ist nicht konfiguriert (GOAT2_RELEASE_PUBLIC_KEY_PATH oder GOAT2_RELEASE_PUBLIC_KEY setzen).",
   "desktop.updateBundledKeyLabel": "Gebündelte öffentliche Release-Schlüsseldatei",
   "desktop.updateTrustedKeyLabel": "Vertrauenswürdige öffentliche Release-Schlüsseldatei",
-  "desktop.updateServerTimeout": "Der Update-Server hat nicht innerhalb von 2 Minuten geantwortet."
+  "desktop.updateServerTimeout": "Der Update-Server hat nicht innerhalb von 2 Minuten geantwortet.",
+  "desktop.updateRedactedUrl": "[URL entfernt]",
+  "desktop.updateRedactedCredential": "[Zugangsdaten entfernt]",
+  "desktop.updateRedactedHeader": "[Header entfernt]",
+  "desktop.updateTruncatedCause": "[Ursache gekürzt]",
+  "desktop.updateNestedCause": "{error}; verursacht durch {cause}"
 }

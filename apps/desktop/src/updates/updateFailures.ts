@@ -10,22 +10,22 @@ function errorTag(cause: unknown): string {
 
 function redactMessage(message: string): string {
   return (message.split(/[\r\n]/, 1)[0] ?? "")
-    .replace(/\b(?:https?|file):\/\/[^\s"'<>]+/gi, "[redacted URL]")
-    .replace(/\b(?:Bearer|Basic)\s+[^\s,;]+/gi, "[redacted credential]")
+    .replace(/\b(?:https?|file):\/\/[^\s"'<>]+/gi, () => desktopText("updateRedactedUrl"))
+    .replace(/\b(?:Bearer|Basic)\s+[^\s,;]+/gi, () => desktopText("updateRedactedCredential"))
     .replace(
       /\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*[:=].*$/gi,
-      "[redacted header]",
+      () => desktopText("updateRedactedHeader"),
     )
     .replace(
       /\b[\w-]*(?:token|password|secret|credential|api[_-]?key)[\w-]*\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
-      "[redacted credential]",
+      () => desktopText("updateRedactedCredential"),
     )
     .slice(0, 512)
     .replace(/\p{Surrogate}$/u, "");
 }
 
 function summarizeCause(cause: unknown, depth: number): string {
-  if (depth >= 3) return "[truncated cause]";
+  if (depth >= 3) return desktopText("updateTruncatedCause");
   if (typeof cause === "string") return redactMessage(cause);
   if (typeof cause !== "object" || cause === null) return errorTag(cause);
 
@@ -40,9 +40,8 @@ function summarizeCause(cause: unknown, depth: number): string {
       : "";
   const visibleMessage = cause instanceof UpdateDiagnostic ? cause.localizedMessage() : error.message;
   const message = typeof visibleMessage === "string" ? `: ${redactMessage(visibleMessage)}` : "";
-  const nested =
-    error.cause === undefined ? "" : `; caused by ${summarizeCause(error.cause, depth + 1)}`;
-  return `${errorTag(cause)}${code}${message}${nested}`;
+  const current = `${errorTag(cause)}${code}${message}`;
+  return error.cause === undefined ? current : desktopText("updateNestedCause", { error: current, cause: summarizeCause(error.cause, depth + 1) });
 }
 
 export function describeUpdateErrorCause(cause: unknown): string {

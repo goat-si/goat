@@ -5892,5 +5892,10 @@
   "desktop.updateTrustedKeyNotConfigured": "Trusted Ed25519 release public key is not configured (set GOAT2_RELEASE_PUBLIC_KEY_PATH or GOAT2_RELEASE_PUBLIC_KEY).",
   "desktop.updateBundledKeyLabel": "Bundled release public key file",
   "desktop.updateTrustedKeyLabel": "Trusted release public key file",
-  "desktop.updateServerTimeout": "the update server did not answer within 2 minutes."
+  "desktop.updateServerTimeout": "the update server did not answer within 2 minutes.",
+  "desktop.updateRedactedUrl": "[redacted URL]",
+  "desktop.updateRedactedCredential": "[redacted credential]",
+  "desktop.updateRedactedHeader": "[redacted header]",
+  "desktop.updateTruncatedCause": "[truncated cause]",
+  "desktop.updateNestedCause": "{error}; caused by {cause}"
 }

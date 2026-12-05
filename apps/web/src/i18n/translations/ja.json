@@ -5892,5 +5892,10 @@
   "desktop.updateTrustedKeyNotConfigured": "信頼済み Ed25519 リリース公開鍵が設定されていません（GOAT2_RELEASE_PUBLIC_KEY_PATH または GOAT2_RELEASE_PUBLIC_KEY を設定してください）。",
   "desktop.updateBundledKeyLabel": "同梱のリリース公開鍵ファイル",
   "desktop.updateTrustedKeyLabel": "信頼済みリリース公開鍵ファイル",
-  "desktop.updateServerTimeout": "更新サーバーが 2 分以内に応答しませんでした。"
+  "desktop.updateServerTimeout": "更新サーバーが 2 分以内に応答しませんでした。",
+  "desktop.updateRedactedUrl": "[URL を伏せました]",
+  "desktop.updateRedactedCredential": "[認証情報を伏せました]",
+  "desktop.updateRedactedHeader": "[ヘッダーを伏せました]",
+  "desktop.updateTruncatedCause": "[原因を省略しました]",
+  "desktop.updateNestedCause": "{error}。原因: {cause}"
 }

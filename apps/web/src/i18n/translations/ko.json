@@ -5892,5 +5892,10 @@
   "desktop.updateTrustedKeyNotConfigured": "신뢰된 Ed25519 릴리스 공개 키가 설정되지 않았어요 (GOAT2_RELEASE_PUBLIC_KEY_PATH 또는 GOAT2_RELEASE_PUBLIC_KEY를 설정해 주세요).",
   "desktop.updateBundledKeyLabel": "포함된 릴리스 공개 키 파일",
   "desktop.updateTrustedKeyLabel": "신뢰된 릴리스 공개 키 파일",
-  "desktop.updateServerTimeout": "업데이트 서버가 2분 안에 응답하지 않았어요."
+  "desktop.updateServerTimeout": "업데이트 서버가 2분 안에 응답하지 않았어요.",
+  "desktop.updateRedactedUrl": "[URL 가림]",
+  "desktop.updateRedactedCredential": "[인증 정보 가림]",
+  "desktop.updateRedactedHeader": "[헤더 가림]",
+  "desktop.updateTruncatedCause": "[원인 잘림]",
+  "desktop.updateNestedCause": "{error}; 원인: {cause}"
 }

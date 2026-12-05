@@ -315,6 +315,7 @@ export class DesktopUpdates {
   }
   dispose(): void {
     this.disposed = true;
+    this.retainedDiagnostic = null;
     this.stopLocale?.();
     for (const timer of this.timers) clearTimeout(timer);
     this.timers = [];

@@ -309,6 +309,11 @@ export const DESKTOP_TEXT_EN = {
   updateBundledKeyLabel: "Bundled release public key file",
   updateTrustedKeyLabel: "Trusted release public key file",
   updateServerTimeout: "the update server did not answer within 2 minutes.",
+  updateRedactedUrl: "[redacted URL]",
+  updateRedactedCredential: "[redacted credential]",
+  updateRedactedHeader: "[redacted header]",
+  updateTruncatedCause: "[truncated cause]",
+  updateNestedCause: "{error}; caused by {cause}",
 } as const;
 export type DesktopTextId = keyof typeof DESKTOP_TEXT_EN;
 export type DesktopTextVars = Readonly<Record<string, string | number>>;

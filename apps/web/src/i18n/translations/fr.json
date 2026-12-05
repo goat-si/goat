@@ -5892,5 +5892,10 @@
   "desktop.updateTrustedKeyNotConfigured": "La clé publique Ed25519 de publication de confiance n’est pas configurée (définissez GOAT2_RELEASE_PUBLIC_KEY_PATH ou GOAT2_RELEASE_PUBLIC_KEY).",
   "desktop.updateBundledKeyLabel": "Fichier de clé publique de publication inclus",
   "desktop.updateTrustedKeyLabel": "Fichier de clé publique de publication de confiance",
-  "desktop.updateServerTimeout": "le serveur de mise à jour n’a pas répondu dans les 2 minutes."
+  "desktop.updateServerTimeout": "le serveur de mise à jour n’a pas répondu dans les 2 minutes.",
+  "desktop.updateRedactedUrl": "[URL masquée]",
+  "desktop.updateRedactedCredential": "[identifiant masqué]",
+  "desktop.updateRedactedHeader": "[en-tête masqué]",
+  "desktop.updateTruncatedCause": "[cause tronquée]",
+  "desktop.updateNestedCause": "{error} ; causé par {cause}"
 }

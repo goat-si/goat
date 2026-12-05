@@ -5892,5 +5892,10 @@
   "desktop.updateTrustedKeyNotConfigured": "未配置受信任的 Ed25519 发布公钥（请设置 GOAT2_RELEASE_PUBLIC_KEY_PATH 或 GOAT2_RELEASE_PUBLIC_KEY）。",
   "desktop.updateBundledKeyLabel": "随附的发布公钥文件",
   "desktop.updateTrustedKeyLabel": "受信任的发布公钥文件",
-  "desktop.updateServerTimeout": "更新服务器在 2 分钟内未响应。"
+  "desktop.updateServerTimeout": "更新服务器在 2 分钟内未响应。",
+  "desktop.updateRedactedUrl": "[URL 已隐藏]",
+  "desktop.updateRedactedCredential": "[凭据已隐藏]",
+  "desktop.updateRedactedHeader": "[标头已隐藏]",
+  "desktop.updateTruncatedCause": "[原因已截断]",
+  "desktop.updateNestedCause": "{error}；原因：{cause}"
 }

@@ -5892,5 +5892,10 @@
   "desktop.updateTrustedKeyNotConfigured": "Доверенный открытый ключ выпуска Ed25519 не настроен (задайте GOAT2_RELEASE_PUBLIC_KEY_PATH или GOAT2_RELEASE_PUBLIC_KEY).",
   "desktop.updateBundledKeyLabel": "Встроенный файл открытого ключа выпуска",
   "desktop.updateTrustedKeyLabel": "Файл доверенного открытого ключа выпуска",
-  "desktop.updateServerTimeout": "сервер обновлений не ответил в течение 2 минут."
+  "desktop.updateServerTimeout": "сервер обновлений не ответил в течение 2 минут.",
+  "desktop.updateRedactedUrl": "[URL скрыт]",
+  "desktop.updateRedactedCredential": "[учётные данные скрыты]",
+  "desktop.updateRedactedHeader": "[заголовок скрыт]",
+  "desktop.updateTruncatedCause": "[причина сокращена]",
+  "desktop.updateNestedCause": "{error}; причина: {cause}"
 }
