@@ -9779,7 +9779,8 @@
             "activity_unknown",
             "no_link",
             "not_fenced",
-            "child_too_old"
+            "child_too_old",
+            "opencodex_too_old"
           ],
           "type": "string"
         },

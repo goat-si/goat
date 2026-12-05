@@ -327,6 +327,9 @@ crate::open_enum! {
         NotFenced => "not_fenced",
         /// That machine's GOAT 2 host does not offer the fenced sync yet: update it first.
         ChildTooOld => "child_too_old",
+        /// That machine's OpenCodex cannot bind a sync to its link (`ocx sync --expect-link`, OpenCodex 2.93.0 and
+        /// later): update OpenCodex there first. GOAT never falls back to an unbound sync.
+        OpencodexTooOld => "opencodex_too_old",
     }
 }
 
@@ -363,6 +366,9 @@ pub struct OpenCodexHostSyncUnknown {
 /// What a Child's GOAT host answers to the Home's fenced sync request (mesh RPC `opencodex_child_sync`). The Child
 /// closes admission of new work and checks that none runs, then runs `ocx sync --json --expect-link <linkId>` and keeps
 /// admission closed until OpenCodex is done (including its own runtime restart).
+///
+/// The Home counts an answer it cannot decode (an outcome a newer Child added) and any transport loss after the
+/// request was sent as `unknown`: the sync may have run. `unknown` is never retried automatically.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(
     tag = "outcome",
@@ -382,13 +388,15 @@ pub enum OpenCodexChildSyncOutcome {
     LinkMismatch {
         reason: OpenCodexLinkMismatchReason,
     },
-    /// `ocx sync` ran past its deadline on the Child: it may have changed the machine.
+    /// `ocx sync` ran past its deadline on the Child: it may have changed the machine. Never retried automatically;
+    /// the next `opencodex_sync` reads the machine again.
     Unknown {
         cause: OpenCodexSyncUnknownCause,
     },
-    /// `ocx sync` failed for another reason; `error` is one redacted line.
+    /// `ocx sync` failed for another reason; `error` is one redacted line, at most 2048 characters (the Home cuts a
+    /// longer one). OpenCodex can fail after applying part of a sync (its restart or journal hand-over failed), so a
+    /// failure never means "nothing changed"; running `opencodex_sync` again is safe.
     Failed {
-        #[schemars(length(max = 2048))]
         error: String,
     },
 }
