@@ -1,6 +1,6 @@
 # Computer use engine (lane P3-U)
 
-The app engine behind `screen.app` (P3-S's frozen AppEngine port, `crates/goat2-host/src/screen/app_port.rs`) is `crates/goat2-host/src/cua/engine.rs` (`CuaAppEngine`), installed by `server.rs` on macOS for real hosts (`HostOptions.app_engine`). It drives goat-cu's pinned cua-driver (cua-driver-rs-v0.69.0-goat.1, bundled beside goat2-host) and v1's desktop engine ported line by line in `cua/desktop/*` (slices 4a, 4b).
+The app engine behind `screen.app` (P3-S's frozen AppEngine port, `crates/goat2-host/src/screen/app_port.rs`) is `crates/goat2-host/src/cua/engine.rs` (`CuaAppEngine`), installed by `server.rs` on macOS for real hosts (`HostOptions.app_engine`). It drives goat-cu's pinned cua-driver (cua-driver-rs-v0.73.1-goat.1, bundled beside goat2-host) and v1's desktop engine ported line by line in `cua/desktop/*` (slices 4a, 4b).
 
 ## One call
 
