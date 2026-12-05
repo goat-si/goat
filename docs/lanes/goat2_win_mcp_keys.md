@@ -33,6 +33,7 @@ The light check on `9499cc850b` found that (b) was not enforced: the store check
 - Anything at the marker path counts as a marker, a junction or other reparse point included; it is never written through.
 - If the marker cannot be written, this start still refuses, and the reason says the refusal could not be recorded (with the error kind), so a later start may not remember it.
 - The host logs each distinct reason once: the first refusal, then the recorded refusal on later tries.
+- Scope of the guarantee (coordinator decision (1), 2026-12-05): every refusal caused by the store's ACL or identity checks is recorded in `mcp-keys.refused` (or reported as unrecorded); later open/init failures on a verified owner-only store (SQLite open, WAL/schema init, pin re-check, prune) and the data-folder pin / marker lookup itself are transient, are not recorded, and are retried on the next start. The marker exists for handles kept while the ACLs were not owner-only, and these failures never open a permissive store.
 
 ## Limits
 
@@ -45,4 +46,6 @@ The light check on `9499cc850b` found that (b) was not enforced: the store check
 - `7f5a858244`, `01648d6ad1`: review R1 (pinned handles, exact descriptor, journal checked before open).
 - `e216de75c8`: review R2 (fail closed, never reset; reason logged once).
 - `9499cc850b`: decision (b) wording, reset test, docs and backlog rows.
-- This delta: refusal marker `mcp-keys.refused` (decision (b) + refusal marker, coordinator 2026-12-05).
+- `c1674b85fd`: refusal marker `mcp-keys.refused` (decision (b) + refusal marker, coordinator 2026-12-05).
+- `9016b6e038`, `635e808219`, `076b4ccc26`: refusals from opening or checking an existing store are recorded; the unreadable-folder test.
+- Final delta check P1 (unrecorded post-check failures) resolved by coordinator decision (1), 2026-12-05: guarantee narrowed, docs only.

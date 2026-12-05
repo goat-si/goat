@@ -722,9 +722,14 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 /// keyed calls are refused (no clientRequestId runs twice), and the reason is reported (the
 /// host logs it once in its diagnostics) with the only way out: a person resets the store on
 /// purpose (quit GOAT, move mcp-keys, any mcp-keys.untrusted-* and mcp-keys.refused out of the
-/// data folder, start again; its saved outcomes are not carried over). Every refusal of an
-/// existing store is recorded in mcp-keys.refused, which keeps it refused even if its
-/// permissions read as exact again. Restoring permissions is never offered as a fix: handles
+/// data folder, start again; its saved outcomes are not carried over). Every refusal caused by
+/// the store's ACL or identity checks is recorded in mcp-keys.refused (or reported as
+/// unrecorded), which keeps it refused even if its permissions read as exact again; later
+/// open/init failures on a verified owner-only store (SQLite open, WAL/schema init, pin
+/// re-check, prune) and the data-folder pin / marker lookup itself are transient, are not
+/// recorded, and are retried on the next start: the marker exists for handles kept while the
+/// ACLs were not owner-only, and these failures never open a permissive store. Restoring
+/// permissions is never offered as a fix: handles
 /// another account opened while the store was permissive survive an ACL change (coordinator
 /// 2026-12-05: decision (b) plus the refusal marker). Only a missing store is made,
 /// and it is made whole under a staging name (mcp-keys.creating-<uuid>, folder and database with
