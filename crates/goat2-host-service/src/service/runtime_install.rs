@@ -161,9 +161,16 @@ pub fn sh_quote(value: &str) -> String {
 }
 
 /// The probe script. `record` names the record file (this machine); `None` finds it through
-/// `goat2-host status` on the machine the script runs on.
+/// `goat2-host status` on the machine the script runs on. Without a record, this host's own
+/// (`local`) PATH already is its login-shell PATH and is kept; a remote machine's gets the user
+/// bin dirs so its rows still show versions, but nothing there is offered for update.
 #[must_use]
-pub fn probe_script(record: Option<&Path>) -> String {
+pub fn probe_script(record: Option<&Path>, local: bool) -> String {
+    let fallback_path = if local {
+        ""
+    } else {
+        "  PATH=\"$HOME/.local/bin:$HOME/.bun/bin:/usr/local/bin:/opt/homebrew/bin:$PATH\"\n"
+    };
     let record_line = match record {
         Some(path) => format!("rec_file={}\n", sh_quote(&path.to_string_lossy())),
         None => "rec_file=\n\
@@ -190,7 +197,7 @@ if [ -n \"$login_path\" ]; then\n\
   PATH=$login_path\n\
 else\n\
   printf 'REC_MISSING\\n'\n\
-  PATH=\"$HOME/.local/bin:$HOME/.bun/bin:/usr/local/bin:/opt/homebrew/bin:$PATH\"\n\
+{fallback_path}\
 fi\n\
 export PATH\n\
 resolve() {{\n\
@@ -348,7 +355,11 @@ pub fn parse_probe(stdout: &str) -> ProbeFacts {
                 });
             }
             ["NPM", command, prefix, npm_ok, reported] => {
-                for cand in facts.candidates.iter_mut().filter(|c| c.command == *command) {
+                for cand in facts
+                    .candidates
+                    .iter_mut()
+                    .filter(|c| c.command == *command)
+                {
                     cand.npm.get_or_insert(NpmFacts {
                         prefix: (*prefix).to_owned(),
                         npm_present: *npm_ok == "1",
@@ -358,7 +369,11 @@ pub fn parse_probe(stdout: &str) -> ProbeFacts {
             }
             ["SHIM", command, cli] => {
                 let cli = unquote_sh(cli).unwrap_or_default();
-                for cand in facts.candidates.iter_mut().filter(|c| c.command == *command) {
+                for cand in facts
+                    .candidates
+                    .iter_mut()
+                    .filter(|c| c.command == *command)
+                {
                     cand.desktop_cli.get_or_insert(cli.clone());
                 }
             }
@@ -404,7 +419,10 @@ fn unquote_sh(raw: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallKind {
     /// A global npm package: updated by the npm at `<prefix>/bin/npm`, with that prefix's node.
-    NpmGlobal { prefix: String, package: &'static str },
+    NpmGlobal {
+        prefix: String,
+        package: &'static str,
+    },
     /// The CLI updates itself in place, like GOAT 1's native updaters.
     SelfUpdating { args: &'static [&'static str] },
     /// An OpenCodex package install; OpenCodex's own `ocx update` updates it.
@@ -616,7 +634,9 @@ fn classify_opencodex(cand: &Candidate) -> InstallKind {
     }
     let package = format!("/node_modules/{OPENCODEX_PACKAGE}/");
     if real.contains("/mise/") {
-        return InstallKind::Refused("OpenCodex is managed by mise here; update it with mise.".into());
+        return InstallKind::Refused(
+            "OpenCodex is managed by mise here; update it with mise.".into(),
+        );
     }
     if real.contains("/.bun/install/global/") && real.contains(&package) {
         return InstallKind::OpenCodexPackage {
@@ -784,7 +804,10 @@ pub fn update_command(
             label: format!("{name} {}", args.join(" ")),
             script: format!(
                 "{path}exec {command} {}\n",
-                args.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" ")
+                args.iter()
+                    .map(|a| sh_quote(a))
+                    .collect::<Vec<_>>()
+                    .join(" ")
             ),
         }),
         // ocx's orchestrated `update --yes --json` applies only bun installs (OpenCodex 2.100.14
@@ -824,4 +847,3 @@ pub fn version_command(install: &RuntimeInstall, login_path: &str) -> String {
 #[cfg(test)]
 #[path = "runtime_install_tests.rs"]
 mod tests;
-

@@ -18,7 +18,14 @@ fn exe(path: &Path, body: &str) {
     // Copied by a separate process so no sibling test's fork holds it open for writing (ETXTBSY).
     let src = path.with_extension("src");
     std::fs::write(&src, body).unwrap();
-    assert!(Command::new("cp").arg(&src).arg(path).status().unwrap().success());
+    assert!(
+        Command::new("cp")
+            .arg(&src)
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
@@ -56,7 +63,13 @@ impl Machine {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(&log, "").unwrap();
-        Self { _dir: dir, root, home, data, log }
+        Self {
+            _dir: dir,
+            root,
+            home,
+            data,
+            log,
+        }
     }
 
     /// A fake runtime at `path` on `version` (its state file beside it).
@@ -73,7 +86,7 @@ impl Machine {
             path,
             &format!(
                 "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then cat '{}'; exit 0; fi\n\
-                 echo \"{label} $*\" >> '{}'\n{update}\n",
+                 echo \"{label} $*\" >> '{}'\n[ \"$1\" = update ] || exit 1\n{update}\n",
                 state.display(),
                 self.log.display()
             ),
@@ -89,7 +102,10 @@ impl Machine {
         link(&package.join("bin/ocx.mjs"), &prefix.join("bin/ocx"));
         exe(
             &prefix.join("bin/npm"),
-            &format!("#!/bin/sh\n[ \"$1 $2\" = \"prefix -g\" ] && echo '{}'\n", prefix.display()),
+            &format!(
+                "#!/bin/sh\n[ \"$1 $2\" = \"prefix -g\" ] && echo '{}'\n",
+                prefix.display()
+            ),
         );
         prefix.join("bin")
     }
@@ -113,7 +129,10 @@ impl Machine {
         path.push("/usr/bin:/bin".into());
         write_record(
             &self.data,
-            &RuntimeLocations { login_path: path.join(":"), binaries: vec![] },
+            &RuntimeLocations {
+                login_path: path.join(":"),
+                binaries: vec![],
+            },
         )
         .unwrap();
         assert!(self.data.join(RECORD_FILE).exists());
@@ -121,6 +140,15 @@ impl Machine {
 
     fn log(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap()
+    }
+
+    /// Logged runs other than the read-only role reads (`ocx link status --json`).
+    fn changes(&self) -> String {
+        self.log()
+            .lines()
+            .filter(|l| !l.ends_with("status --json"))
+            .map(|l| format!("{l}\n"))
+            .collect()
     }
 }
 
@@ -145,7 +173,11 @@ async fn feeds() -> String {
                 } else {
                     ""
                 };
-                let status = if body.is_empty() { "404 Not Found" } else { "200 OK" };
+                let status = if body.is_empty() {
+                    "404 Not Found"
+                } else {
+                    "200 OK"
+                };
                 let reply = format!(
                     "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
@@ -203,7 +235,7 @@ async fn a_failed_opencodex_update_carries_its_exit_code_and_what_it_printed() {
     let err = live.apply_runtime_update(&local(), ocx).await.unwrap_err();
     assert!(err.contains("exited with code 10"), "{err}");
     assert!(err.contains("plan-unavailable"), "{err}");
-    assert_eq!(m.log(), "npm-ocx update\n");
+    assert_eq!(m.changes(), "npm-ocx update\n");
 }
 
 /// cc-01..03: "agy: command not found". agy lives in ~/.local/bin, on the host's login PATH only.
@@ -256,7 +288,7 @@ async fn desktop_only_opencodex_is_shown_but_never_offered_or_run() {
     assert_eq!(ocx.current_version.as_deref(), Some("2.100.12"));
     let err = live.apply_runtime_update(&local(), ocx).await.unwrap_err();
     assert_eq!(err, DESKTOP_MANAGED);
-    assert_eq!(m.log(), "", "the Desktop CLI ran");
+    assert_eq!(m.changes(), "", "the Desktop CLI ran");
 }
 
 #[cfg(unix)]
@@ -275,10 +307,102 @@ async fn npm_and_desktop_opencodex_are_two_rows_and_only_the_npm_one_updates() {
     assert_eq!(app.current_version.as_deref(), Some("2.100.13"));
     let outcome = live.apply_runtime_update(&local(), cli).await.unwrap();
     assert_eq!(outcome.to_version.as_deref(), Some("2.100.14"));
-    assert_eq!(m.log(), "npm-ocx update\n");
+    assert_eq!(m.changes(), "npm-ocx update\n");
 }
 
 fn home_and_children() -> Vec<MockTargetBehavior> {
+    home_and_children_rows()
+}
+
+/// Read-only live dry run (owner evidence, never in CI): probes the machines named in
+/// `GOAT2_RUNTIME_DRY_RUN_HOSTS` (comma-separated SSH aliases) through the real SSH path and prints
+/// what it found and how each row would be offered. It runs the probe script, the OpenCodex role
+/// read and the version feeds only; no update.
+#[tokio::test]
+#[ignore = "live fleet machines; run by hand"]
+async fn live_dry_run_prints_detected_install_kinds() {
+    let hosts = std::env::var("GOAT2_RUNTIME_DRY_RUN_HOSTS").unwrap_or_default();
+    let live = LiveFleetBackend::new("dry run", "0.0.0", None, Arc::new(Vec::new))
+        .with_ssh_config_path(None);
+    for host in hosts.split(',').map(str::trim).filter(|h| !h.is_empty()) {
+        let target = mk_target(host, host, host, false, &[]);
+        println!("== {host}");
+        match live.runtime_facts(&target).await {
+            Ok((facts, login_path)) => {
+                println!(
+                    "recorded login PATH: {}",
+                    if login_path.is_some() { "yes" } else { "no" }
+                );
+                for install in crate::service::runtime_install::installs(&facts) {
+                    println!(
+                        "install {} {} version {:?} kind {:?}",
+                        install.row, install.command, install.version_text, install.kind
+                    );
+                }
+            }
+            Err(err) => println!("probe failed: {err}"),
+        }
+        match live.probe_runtimes(&target).await {
+            Ok(rows) => {
+                for row in rows {
+                    println!(
+                        "row {} {:?} -> {:?} selectable={} reason={:?}",
+                        row.runtime,
+                        row.current_version,
+                        row.available_version,
+                        row.selectable,
+                        row.reason
+                    );
+                }
+            }
+            Err(err) => println!("rows failed: {err}"),
+        }
+    }
+}
+
+/// Row precedence: an equal version is up to date (the dialog hides it); otherwise an install
+/// GOAT does not update says who does; a remote machine without a recorded login PATH offers
+/// nothing; only then the feed.
+#[test]
+fn a_row_is_offered_only_with_a_channel_a_login_path_and_a_newer_version() {
+    use crate::service::runtime_install::{InstallKind, RuntimeInstall};
+    let install = |kind| RuntimeInstall {
+        row: "agy".into(),
+        runtime: "agy".into(),
+        command: "/home/u/.local/bin/agy".into(),
+        version_text: "1.5.22".into(),
+        kind,
+    };
+    let native = install(InstallKind::SelfUpdating { args: &["update"] });
+    let refused = install(InstallKind::Refused(
+        "agy is not installed as a CLI here.".into(),
+    ));
+    let snap = |i: &RuntimeInstall, current: &str, path: bool| {
+        install_snapshot(i, Some(current.into()), Ok("1.5.24".into()), path, None)
+    };
+    let same = snap(&refused, "1.5.24", false);
+    assert_eq!(
+        (same.selectable, same.reason.as_deref()),
+        (false, Some("up_to_date"))
+    );
+    let refusal = snap(&refused, "1.5.22", true);
+    assert_eq!(
+        refusal.reason.as_deref(),
+        Some("agy is not installed as a CLI here.")
+    );
+    let no_path = snap(&native, "1.5.22", false);
+    assert!(!no_path.selectable);
+    assert!(no_path.reason.unwrap().contains("login-shell PATH"));
+    let offered = snap(&native, "1.5.22", true);
+    assert!(
+        offered.selectable && offered.reason.is_none(),
+        "{offered:?}"
+    );
+    let unknown = install_snapshot(&native, None, Ok("1.5.24".into()), true, None);
+    assert!(!unknown.selectable && unknown.reason.unwrap().contains("could not read"));
+}
+
+fn home_and_children_rows() -> Vec<MockTargetBehavior> {
     let ocx = |role| RuntimeProbeSnapshot {
         runtime: OPENCODEX_RUNTIME.to_string(),
         kind: FleetRuntimeKind::Opencodex,
@@ -288,16 +412,19 @@ fn home_and_children() -> Vec<MockTargetBehavior> {
         selectable: true,
         reason: None,
     };
-    [("home-box", OpenCodexRole::Home), ("child-a", OpenCodexRole::Child)]
-        .into_iter()
-        .map(|(id, role)| MockTargetBehavior {
-            target: mk_target(id, id, id, id == "home-box", &[]),
-            servers: Ok(vec![]),
-            runtimes: Ok(vec![ocx(role)]),
-            probe_delay: None,
-            hang_probe: false,
-        })
-        .collect()
+    [
+        ("home-box", OpenCodexRole::Home),
+        ("child-a", OpenCodexRole::Child),
+    ]
+    .into_iter()
+    .map(|(id, role)| MockTargetBehavior {
+        target: mk_target(id, id, id, id == "home-box", &[]),
+        servers: Ok(vec![]),
+        runtimes: Ok(vec![ocx(role)]),
+        probe_delay: None,
+        hang_probe: false,
+    })
+    .collect()
 }
 
 /// cc-02: "skipped OpenCodex Child update because Home failed" with no reason after it.
@@ -307,15 +434,29 @@ async fn a_home_failure_without_a_message_still_tells_its_children_why() {
     backend.set_runtime_outcome("home-box:opencodex", Err(String::new()));
     let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
     let result = updater
-        .apply(vec![], vec!["home-box:opencodex".into(), "child-a:opencodex".into()])
+        .apply(
+            vec![],
+            vec!["home-box:opencodex".into(), "child-a:opencodex".into()],
+        )
         .await;
-    let home = result.runtimes.iter().find(|r| r.id == "home-box:opencodex").unwrap();
+    let home = result
+        .runtimes
+        .iter()
+        .find(|r| r.id == "home-box:opencodex")
+        .unwrap();
     let home_error = home.error.as_deref().unwrap_or("");
     assert!(!home_error.trim().is_empty(), "{home:?}");
-    let child = result.runtimes.iter().find(|r| r.id == "child-a:opencodex").unwrap();
+    let child = result
+        .runtimes
+        .iter()
+        .find(|r| r.id == "child-a:opencodex")
+        .unwrap();
     assert_eq!(child.status, FleetApplyItemStatus::Skipped);
     let why = child.error.as_deref().unwrap_or("");
-    assert!(why.contains("home-box") && why.contains(home_error), "{why}");
+    assert!(
+        why.contains("home-box") && why.contains(home_error),
+        "{why}"
+    );
 }
 
 /// A Home that was skipped (refused, not run) is not up to date: its Children wait.
@@ -332,11 +473,22 @@ async fn a_home_that_was_not_updated_holds_its_children() {
     );
     let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
     let result = updater
-        .apply(vec![], vec!["home-box:opencodex".into(), "child-a:opencodex".into()])
+        .apply(
+            vec![],
+            vec!["home-box:opencodex".into(), "child-a:opencodex".into()],
+        )
         .await;
-    let child = result.runtimes.iter().find(|r| r.id == "child-a:opencodex").unwrap();
+    let child = result
+        .runtimes
+        .iter()
+        .find(|r| r.id == "child-a:opencodex")
+        .unwrap();
     assert_eq!(child.status, FleetApplyItemStatus::Skipped, "{child:?}");
-    assert!(!backend.trace().contains(&"start:child-a:opencodex".to_string()));
+    assert!(
+        !backend
+            .trace()
+            .contains(&"start:child-a:opencodex".to_string())
+    );
 }
 
 /// A backend that says Updated while the version did not move is recorded as a failure.
@@ -362,6 +514,8 @@ async fn an_updated_outcome_on_the_same_version_is_a_failure() {
     let result = updater.apply(vec![], vec!["box:claude".into()]).await;
     let item = &result.runtimes[0];
     assert_eq!(item.status, FleetApplyItemStatus::Failed, "{item:?}");
-    assert!(item.error.as_deref().unwrap_or("").contains("2.1.336"), "{item:?}");
+    assert!(
+        item.error.as_deref().unwrap_or("").contains("2.1.336"),
+        "{item:?}"
+    );
 }
-

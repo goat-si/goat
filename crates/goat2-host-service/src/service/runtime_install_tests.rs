@@ -14,7 +14,14 @@ fn exe(path: &Path, body: &str) {
     // executable open for writing when it runs (Linux ETXTBSY).
     let src = path.with_extension("src");
     std::fs::write(&src, body).unwrap();
-    assert!(Command::new("cp").arg(&src).arg(path).status().unwrap().success());
+    assert!(
+        Command::new("cp")
+            .arg(&src)
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
@@ -101,7 +108,8 @@ impl Machine {
     }
 
     fn probe(&self) -> ProbeFacts {
-        let (code, stdout, stderr) = self.run(&probe_script(Some(&self.data.join(RECORD_FILE))));
+        let (code, stdout, stderr) =
+            self.run(&probe_script(Some(&self.data.join(RECORD_FILE)), true));
         assert_eq!(code, 0, "probe failed: {stderr}");
         parse_probe(&stdout)
     }
@@ -112,12 +120,26 @@ impl Machine {
 
     /// A global npm prefix holding `package` with `bin` linked to its entry script, and the
     /// prefix's own npm (`prefix -g` answers `reports`, `install` is logged).
-    fn npm_prefix(&self, name: &str, package: &str, bin: &str, version: &str, reports: Option<&Path>) -> PathBuf {
+    fn npm_prefix(
+        &self,
+        name: &str,
+        package: &str,
+        bin: &str,
+        version: &str,
+        reports: Option<&Path>,
+    ) -> PathBuf {
         let prefix = self.root.join(name);
-        let entry = prefix.join("lib/node_modules").join(package).join("bin").join(format!("{bin}.js"));
+        let entry = prefix
+            .join("lib/node_modules")
+            .join(package)
+            .join("bin")
+            .join(format!("{bin}.js"));
         exe(&entry, &cli(&format!("{name}-{bin}"), version, &self.log));
         std::fs::write(
-            prefix.join("lib/node_modules").join(package).join("package.json"),
+            prefix
+                .join("lib/node_modules")
+                .join(package)
+                .join("package.json"),
             format!("{{\"name\":\"{package}\",\"version\":\"{version}\"}}"),
         )
         .unwrap();
@@ -138,7 +160,10 @@ impl Machine {
     fn desktop(&self, version: &str) -> PathBuf {
         let cli_path = self.root.join("Desktop it's/OpenCodex/ocx-cli");
         exe(&cli_path, &cli("desktop-cli", version, &self.log));
-        let quoted = format!("'{}'", cli_path.display().to_string().replace('\'', "'\"'\"'"));
+        let quoted = format!(
+            "'{}'",
+            cli_path.display().to_string().replace('\'', "'\"'\"'")
+        );
         let shim = self.home.join(".opencodex-desktop/bin/ocx");
         exe(
             &shim,
@@ -222,7 +247,13 @@ fn both_installs_are_two_rows_and_each_updates_only_through_its_own_channel() {
         let cli = row(&rows, OPENCODEX);
         let app = row(&rows, OPENCODEX_DESKTOP);
         assert!(
-            matches!(&cli.kind, InstallKind::OpenCodexPackage { installer: "npm", .. }),
+            matches!(
+                &cli.kind,
+                InstallKind::OpenCodexPackage {
+                    installer: "npm",
+                    ..
+                }
+            ),
             "{cli:?}"
         );
         assert_eq!(cli.version_text, "2.100.12");
@@ -234,7 +265,10 @@ fn both_installs_are_two_rows_and_each_updates_only_through_its_own_channel() {
         assert_eq!(code, 0, "{stderr}");
         let log = m.log();
         assert!(log.starts_with("node-ocx update "), "{log}");
-        assert!(!log.contains("desktop-cli"), "the Desktop install ran: {log}");
+        assert!(
+            !log.contains("desktop-cli"),
+            "the Desktop install ran: {log}"
+        );
     }
 }
 
@@ -246,8 +280,13 @@ fn a_symlinked_or_shimmed_binary_is_classified_by_its_real_path() {
     let local_bin = m.home.join(".local/bin");
     link(&prefix.join("bin/ocx"), &local_bin.join("ocx"));
     // Codex from its standalone installer, linked into ~/.local/bin.
-    let standalone = m.home.join(".codex/packages/standalone/releases/0.167.2/bin/codex");
-    exe(&standalone, &cli("standalone-codex", "codex-cli 0.167.2", &m.log));
+    let standalone = m
+        .home
+        .join(".codex/packages/standalone/releases/0.167.2/bin/codex");
+    exe(
+        &standalone,
+        &cli("standalone-codex", "codex-cli 0.167.2", &m.log),
+    );
     link(&standalone, &local_bin.join("codex"));
     // pi behind a Volta shim.
     let volta = m.home.join(".volta/bin");
@@ -264,10 +303,17 @@ fn a_symlinked_or_shimmed_binary_is_classified_by_its_real_path() {
             npm_prefix: Some(prefix.display().to_string())
         }
     );
-    assert_eq!(row(&rows, "codex").kind, InstallKind::SelfUpdating { args: &["update"] });
+    assert_eq!(
+        row(&rows, "codex").kind,
+        InstallKind::SelfUpdating { args: &["update"] }
+    );
     let codex = update_command(row(&rows, "codex"), &m.login_path(), "0.168.0").unwrap();
     assert_eq!(m.run(&codex.script).0, 0);
-    assert!(m.log().starts_with("standalone-codex update "), "{}", m.log());
+    assert!(
+        m.log().starts_with("standalone-codex update "),
+        "{}",
+        m.log()
+    );
     match &row(&rows, "pi").kind {
         InstallKind::Refused(why) => assert!(why.contains("Volta"), "{why}"),
         other => panic!("{other:?}"),
@@ -278,7 +324,13 @@ fn a_symlinked_or_shimmed_binary_is_classified_by_its_real_path() {
 #[test]
 fn an_npm_cli_updates_with_the_npm_and_prefix_that_installed_it() {
     let m = Machine::new();
-    let prefix = m.npm_prefix("nvm-v26", "@openai/codex", "codex", "codex-cli 0.167.0", None);
+    let prefix = m.npm_prefix(
+        "nvm-v26",
+        "@openai/codex",
+        "codex",
+        "codex-cli 0.167.0",
+        None,
+    );
     m.record(&[&prefix.join("bin")], &[]);
     let rows = installs(&m.probe());
     let codex = row(&rows, "codex");
@@ -306,7 +358,13 @@ fn an_npm_prefix_whose_npm_reports_another_prefix_is_refused() {
     let m = Machine::new();
     let elsewhere = m.root.join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
-    let prefix = m.npm_prefix("node", "@openai/codex", "codex", "0.167.0", Some(&elsewhere));
+    let prefix = m.npm_prefix(
+        "node",
+        "@openai/codex",
+        "codex",
+        "0.167.0",
+        Some(&elsewhere),
+    );
     m.record(&[&prefix.join("bin")], &[]);
     match &row(&installs(&m.probe()), "codex").kind {
         InstallKind::Refused(why) => assert!(why.contains("will not guess"), "{why}"),
@@ -326,7 +384,13 @@ fn agy_only_on_the_recorded_login_path_updates_by_its_absolute_path() {
     assert_eq!(row.kind, InstallKind::SelfUpdating { args: &["update"] });
     assert_eq!(row.version_text, "1.5.22");
     let update = update_command(row, &m.login_path(), "1.5.24").unwrap();
-    assert!(update.script.contains(&format!("exec '{}' 'update'", agy.display())), "{}", update.script);
+    assert!(
+        update
+            .script
+            .contains(&format!("exec '{}' 'update'", agy.display())),
+        "{}",
+        update.script
+    );
     // The shell that runs it has only /usr/bin:/bin, like a non-login SSH shell.
     let (code, _, stderr) = m.run(&update.script);
     assert_eq!(code, 0, "{stderr}");
@@ -337,7 +401,9 @@ fn agy_only_on_the_recorded_login_path_updates_by_its_absolute_path() {
 #[test]
 fn antigravity_on_goats_managed_acp_runtime_is_not_an_agy_cli_and_is_never_run() {
     let m = Machine::new();
-    let server = m.data.join("tools/antigravity-acp/linux-x64/1.5.24/agy_acp_server");
+    let server = m
+        .data
+        .join("tools/antigravity-acp/linux-x64/1.5.24/agy_acp_server");
     exe(&server, &cli("acp-server", "1.5.24", &m.log));
     m.record(&[], &[("agy", &server)]);
     let rows = installs(&m.probe());
@@ -367,10 +433,46 @@ fn the_provider_recorded_binary_wins_over_the_path_lookup() {
 #[test]
 fn a_machine_without_a_record_is_reported_as_such() {
     let m = Machine::new();
-    let (code, stdout, _) = m.run(&probe_script(Some(&m.data.join(RECORD_FILE))));
+    let (code, stdout, _) = m.run(&probe_script(Some(&m.data.join(RECORD_FILE)), true));
     assert_eq!(code, 0);
     assert!(stdout.lines().any(|l| l == "REC_MISSING"));
     assert_eq!(parse_probe(&stdout).record, None);
+}
+
+/// Over SSH the script finds the record through `goat2-host status` (its `dataDir`), then runs
+/// with the recorded PATH, not the SSH shell's.
+#[cfg(unix)]
+#[test]
+fn a_remote_probe_finds_the_record_through_goat2_host_status() {
+    let m = Machine::new();
+    let agy = m.home.join(".local/bin/agy");
+    exe(&agy, &cli("agy", "1.5.22", &m.log));
+    m.record(&[agy.parent().unwrap()], &[]);
+    let gh = m.home.join(".local/bin/goat2-host");
+    exe(
+        &gh,
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = status ] && printf '%s\\n' '{{\"running\":true,\"dataDir\":\"{}\",\"pid\":1}}'\n",
+            m.data.display()
+        ),
+    );
+    let facts = parse_probe(&m.run(&probe_script(None, false)).1);
+    assert_eq!(
+        facts.record.as_ref().map(|r| r.login_path.clone()),
+        Some(m.login_path())
+    );
+    assert_eq!(row(&installs(&facts), "agy").version_text, "1.5.22");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_remote_machine_without_goat_reports_no_record_but_still_shows_versions() {
+    let m = Machine::new();
+    let agy = m.home.join(".local/bin/agy");
+    exe(&agy, &cli("agy", "1.5.22", &m.log));
+    let facts = parse_probe(&m.run(&probe_script(None, false)).1);
+    assert_eq!(facts.record, None);
+    assert_eq!(row(&installs(&facts), "agy").version_text, "1.5.22");
 }
 
 #[test]
@@ -391,26 +493,46 @@ fn the_record_round_trips_and_refuses_what_a_line_cannot_hold() {
             binaries: vec![("agy".into(), "/home/u/.local/bin/agy".into())],
         })
     );
-    assert!(render_record(&RuntimeLocations { login_path: "/a\n/b".into(), binaries: vec![] }).is_err());
+    assert!(
+        render_record(&RuntimeLocations {
+            login_path: "/a\n/b".into(),
+            binaries: vec![]
+        })
+        .is_err()
+    );
 }
 
 #[test]
 fn npm_global_prefixes_follow_goat_1() {
     assert_eq!(
-        npm_global_prefix("/u/.nvm/versions/node/v26/lib/node_modules/@openai/codex/bin/codex.js", "@openai/codex").as_deref(),
+        npm_global_prefix(
+            "/u/.nvm/versions/node/v26/lib/node_modules/@openai/codex/bin/codex.js",
+            "@openai/codex"
+        )
+        .as_deref(),
         Some("/u/.nvm/versions/node/v26")
     );
     // A project's dependency, not a global install.
     assert_eq!(
-        npm_global_prefix("/p/node_modules/x/lib/node_modules/@openai/codex/bin/codex.js", "@openai/codex"),
+        npm_global_prefix(
+            "/p/node_modules/x/lib/node_modules/@openai/codex/bin/codex.js",
+            "@openai/codex"
+        ),
         None
     );
     assert_eq!(
-        npm_global_prefix("/u/.local/share/mise/installs/npm-openai-codex/1/lib/node_modules/@openai/codex/x", "@openai/codex"),
+        npm_global_prefix(
+            "/u/.local/share/mise/installs/npm-openai-codex/1/lib/node_modules/@openai/codex/x",
+            "@openai/codex"
+        ),
         None
     );
     assert_eq!(
-        npm_global_prefix("/u/.local/share/mise/installs/node/26/lib/node_modules/@openai/codex/x", "@openai/codex").as_deref(),
+        npm_global_prefix(
+            "/u/.local/share/mise/installs/node/26/lib/node_modules/@openai/codex/x",
+            "@openai/codex"
+        )
+        .as_deref(),
         Some("/u/.local/share/mise/installs/node/26")
     );
 }
@@ -421,4 +543,3 @@ fn the_desktop_shim_cli_path_is_unquoted() {
     assert_eq!(unquote_sh("'/a/it'\"'\"'s'").as_deref(), Some("/a/it's"));
     assert_eq!(unquote_sh("/a/b"), None);
 }
-
