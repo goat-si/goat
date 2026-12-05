@@ -61,4 +61,15 @@ choice follows v1 (file:line) or a written GOAT 2 decision, named in the row.
 | S0 | this gap list | `0ac48ac7581` |
 | S1 | U1, U2, reconcile fixture | `dffb53ec57c` (light check gpt-6.1-terra xhigh APPROVE @ `7268da7c37c`) |
 | S2 | U5, U6, U7; S1 review P2s fixed forward: the join uses only the validated engine-session index (a session id that equals a card key proves nothing), a feed failure after an answer keeps the last totals and says they are not current (v1 `state/usage.ts:73-80`), the client checks every ledger row before accepting a snapshot | `0f8a3d2ffcf` (light check APPROVE @ `fc32c17e3a4`) |
-| S3 | S2 light-check P2s fixed forward: reading age is judged when Remaining is shown and after every check, failed ones too (v1 `UsagePage.tsx:248-270`; v1 does not tick on a timer either, so neither does GOAT 2), and a missing or unreadable check time never beats a real one when two instances merge | pending (fix-forward, no review) |
+| S3 | S2 light-check P2s fixed forward: reading age is judged when Remaining is shown and after every check, failed ones too (v1 `UsagePage.tsx:248-270`; v1 does not tick on a timer either, so neither does GOAT 2), and a missing or unreadable check time never beats a real one when two instances merge | `1f6b37f11da` (fix-forward, no review) |
+| S4 | U8 (Rust): ledger reads Pi and OMO session history; `UsageLedgerProvider` gains `pi`, `omo` | READY to Desk B: `goat2_ts_p6_usage_reconcile_host` @ `685e2bcd3cf` (gpt-6.1-terra xhigh APPROVE) |
+
+## Left open (lane closed 2026-12-05, owner wind-down)
+
+- U8 review P2/P3, fix forward: GOAT 1 resolves relative `PI_CODING_AGENT_*` / `OMO_CODING_AGENT_*` paths against the
+  working directory (the slice ignores them); GOAT 1 also scans a Pi instance's launch `--session-dir`
+  (`packages/provider-pi/src/server/usage.ts:154-211`); the dedupe key should encode the tuple unambiguously
+  (`:112-113`). Muse history is not read (GOAT 1 asks the Muse CLI for its home).
+- U10: other machines' usage stays out (PRD `part6/usage.md:52`: this machine by default).
+- Top threads join through the card's last engine session only: a thread that changed provider or session shows its
+  earlier sessions as CLI sessions.
