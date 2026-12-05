@@ -419,6 +419,8 @@ export function createAutomationPorts(deps: {
       }
       return;
     }
+    // Keep the takeover until an explicit agent claim, even after the input indicator goes idle.
+    if (state.controller === "human") tab.controller = "human";
     let reset: SurfaceResetReason | undefined;
     if (state.webContentsId !== null && state.webContentsId !== tab.webContentsId) {
       if (tab.webContentsId !== null) {

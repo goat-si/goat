@@ -474,7 +474,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<
       if (tab.generation !== ref.generation) {
         return { receipt: refusal("stale_generation", `Tab ${ref.tabId} is at generation ${tab.generation}, not ${ref.generation}.`) };
       }
-      if (tab.controller === "human") {
+      if (state.controller === "human") {
         return { receipt: refusal("user_in_control", "The person has control of this tab.") };
       }
       const receipt = await ctx.effect(
