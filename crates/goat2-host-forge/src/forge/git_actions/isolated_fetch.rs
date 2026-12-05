@@ -200,6 +200,7 @@ impl UpstreamFetchCoordinator {
                         Ok(true) => UpstreamRefreshOutcome::Updated,
                         Ok(false) => UpstreamRefreshOutcome::UpToDate,
                         Err(err) => {
+                            eprintln!("PROBE isolated fetch failed: canonical={canonical:?} err={err:?}");
                             tracing::debug!(
                                 remote = %remote_name,
                                 reason = ?err.reason,
