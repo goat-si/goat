@@ -4488,3 +4488,11 @@ GOAT 1 had no equivalent: thread launch required a project (`apps/server/src/mcp
 | GOAT 2 | GOAT 1 | Adaptation |
 |---|---|---|
 | `apps/web/src/v1/components/sidebar/SidebarThreadRow.tsx` tooltip roots | `apps/web/src/components/sidebar/SidebarThreadRow.tsx:1023,1193` @ 916b5ccc1b2 | Adapted: preserve each v1 tooltip root and trigger while mounting its popup only after first open, retaining it for exit transitions and reopening. |
+## goat2_mcp_reply_delivery S2a replies resource (2026-12-05)
+
+Written new: GOAT 1 has no MCP resources and no server-pushed reply notification (checked at `916b5ccc1b2`: no
+`resources/subscribe`, `notifications/resources/updated` or `subscriptions/listen` under `apps/server` or
+`packages`). `crates/goat2-host-mcp/src/mcp/mod.rs` (replies resource template, `resources/read`,
+`subscriptions/listen`), `crates/goat2-host-api/src/api/run_watch.rs` (`replies_snapshot`, reusing S1's
+`ReplyWatch`), `crates/goat2-contracts/src/thread_reply.rs` (`ThreadRepliesSnapshot`, replies uri) and the
+`goat2-acp-mcp-bridge` listen bound follow the MCP 2026-07-28 subscription model as rmcp 3.12 implements it.

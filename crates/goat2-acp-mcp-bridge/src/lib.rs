@@ -190,6 +190,19 @@ fn handoff_wait_timeout(line: &str) -> Option<Duration> {
     max_ms.map(Duration::from_millis)
 }
 
+/// Bound on an MCP 2026-07-28 `subscriptions/listen` request: its response stream carries
+/// notifications (a thread's replies resource, lane goat2_mcp_reply_delivery S2) for as long as the
+/// client listens, so it does not take the per-request timeout; the stream still ends when this
+/// bridge exits or after a day.
+pub const LISTEN_REQUEST_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Whether a stdin line is a `subscriptions/listen` request.
+fn is_subscriptions_listen(line: &str) -> bool {
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .is_some_and(|v| v.get("method").and_then(Value::as_str) == Some("subscriptions/listen"))
+}
+
 #[derive(Default)]
 struct State {
     session: Option<String>,
@@ -240,6 +253,9 @@ impl HttpRelay {
     fn effective_request_timeout(&self, line: &str) -> Duration {
         if self.explicit_request_timeout {
             return self.request_timeout;
+        }
+        if is_subscriptions_listen(line) {
+            return LISTEN_REQUEST_TIMEOUT;
         }
         match handoff_wait_timeout(line) {
             Some(extended) => extended.max(self.request_timeout),
@@ -925,6 +941,13 @@ mod tests {
         assert_eq!(
             relay.effective_request_timeout(&handoff_nowait),
             DEFAULT_REQUEST_TIMEOUT
+        );
+
+        // An MCP 2026-07-28 subscriptions/listen stream lives as long as the client listens.
+        let listen = json!({"jsonrpc":"2.0","id":6,"method":"subscriptions/listen","params":{"notifications":{"resourceSubscriptions":["goat://threads/t1/replies"]}}}).to_string();
+        assert_eq!(
+            relay.effective_request_timeout(&listen),
+            LISTEN_REQUEST_TIMEOUT
         );
 
         // Explicit caller/env timeout override always wins (for deterministic tests / ops).
