@@ -331,7 +331,7 @@ pub(crate) async fn authorize_operate(
         .inner
         .store
         .card(&caller.thread_id)
-        .is_some_and(|card| crate::core::is_plan_mode_card(&card))
+        .is_some_and(|card| host.card_in_plan_mode(&card))
     {
         return Err(crate::core::plan_mode_read_only_error(path));
     }

@@ -167,7 +167,10 @@ use sched::Scheduler;
 /// Tunables; [HostOptions::new] uses the Part 1 values, tests shrink the timers.
 #[derive(Clone)]
 pub struct HostOptions {
-    /// Enable explicit interaction-mode commands when provider parity is ready.
+    /// The one host switch for Plan interaction mode. Off by default (owner 2026-12-05: Plan mode is disabled and
+    /// every thread runs in default mode): Plan is refused from every client and agent (`interactionMode: plan` on
+    /// commands, MCP thread.start/thread.launch/task.create, remote launch/task), `default`/`inherit` are accepted,
+    /// a thread saved in Plan is served and run as default, and providers report Plan unsupported. Tests turn it on.
     pub plan_mode_enabled: bool,
     pub data_dir: PathBuf,
     pub clone_allowed_roots: Option<Vec<PathBuf>>,
@@ -392,7 +395,7 @@ impl HostOptions {
             refresh_busy_within: crate::providers::PROBE_DEADLINE,
             stop_agents_wait: Duration::from_secs(10),
             provider_handoff: true,
-            plan_mode_enabled: true,
+            plan_mode_enabled: false,
             auto_settle_after: Some(Duration::from_millis(
                 (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
                     * crate::thread_actions::rules::DAY_MS) as u64,

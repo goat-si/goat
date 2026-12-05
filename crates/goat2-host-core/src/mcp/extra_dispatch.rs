@@ -338,7 +338,7 @@ fn extra_write_check_preconditions(
             false,
         ));
     }
-    if crate::core::is_plan_mode_card(&card) {
+    if host.card_in_plan_mode(&card) {
         return Err(crate::core::plan_mode_read_only_error("Write action"));
     }
     Ok(card.engine.runtime_mode)
@@ -2589,7 +2589,7 @@ fn check_plan_mode(host: &Host, caller: &Caller, action: &str) -> Result<(), Sur
     if host
         .store()
         .card(&caller.thread_id)
-        .is_some_and(|card| crate::core::is_plan_mode_card(&card))
+        .is_some_and(|card| host.card_in_plan_mode(&card))
     {
         return Err(crate::core::plan_mode_read_only_error(action));
     }
@@ -2833,7 +2833,7 @@ async fn open_cua_app_approvals(
 
 fn is_full_access_user_thread(host: &Host, thread_id: &ThreadId) -> bool {
     host.store().card(thread_id).is_some_and(|card| {
-        !crate::core::is_plan_mode_card(&card)
+        !host.card_in_plan_mode(&card)
             && card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
             && card.kind == goat2_contracts::ThreadKind::User
             && card.parent.is_none()
@@ -3006,7 +3006,7 @@ async fn handle_html_preview(host: &Host, caller: &Caller, args: Value) -> Surfa
     if host
         .store()
         .card(&caller.thread_id)
-        .is_some_and(|card| crate::core::is_plan_mode_card(&card))
+        .is_some_and(|card| host.card_in_plan_mode(&card))
     {
         return crate::core::plan_mode_read_only_error("html.preview");
     }
@@ -3284,7 +3284,7 @@ async fn handle_computer_use_request(host: &Host, caller: &Caller, args: Value) 
         }
         let still_full_access = caller_person_started(host, caller).await
             && host.store().card(&caller.thread_id).is_some_and(|card| {
-                !crate::core::is_plan_mode_card(&card)
+                !host.card_in_plan_mode(&card)
                     && card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
             });
         if still_full_access {
@@ -3519,7 +3519,7 @@ async fn handle_computer_use_foreground_request(
         CuaRequestState::None if full_access => {
             let still_full_access = caller_person_started(host, caller).await
                 && host.store().card(&caller.thread_id).is_some_and(|card| {
-                    !crate::core::is_plan_mode_card(&card)
+                    !host.card_in_plan_mode(&card)
                         && card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
                 });
             if still_full_access {
@@ -3801,7 +3801,7 @@ async fn handle_computer_use_update(host: &Host, caller: &Caller, args: Value) -
         }
         let still_full_access = caller_person_started(host, caller).await
             && host.store().card(&caller.thread_id).is_some_and(|card| {
-                !crate::core::is_plan_mode_card(&card)
+                !host.card_in_plan_mode(&card)
                     && card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
             });
         if still_full_access {
@@ -4663,6 +4663,8 @@ pub mod test_support {
         let opts = HostOptions {
             memory_sample: Duration::from_secs(3600),
             grant_wait: Duration::ZERO,
+            // Plan's read-only enforcement is tested here behind the host switch (off by default, owner 2026-12-05).
+            plan_mode_enabled: true,
             cua_desk,
             app_engine,
             forge,

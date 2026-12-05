@@ -151,6 +151,8 @@ async fn make_host(probe: ProviderProbeResult) -> (Host, FakeEngine, tempfile::T
     let opts = HostOptions {
         memory_sample: Duration::from_secs(3600),
         grant_wait: Duration::ZERO,
+        // Plan's read-only enforcement is tested here behind the host switch (off by default, owner 2026-12-05).
+        plan_mode_enabled: true,
         ..HostOptions::new(
             path.clone(),
             1,

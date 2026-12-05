@@ -181,6 +181,7 @@ async fn make_peer_with_machine(
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
+    opts.plan_mode_enabled = true; // Plan coverage behind the host switch (off by default, owner 2026-12-05)
     opts.memory_sample = Duration::from_secs(3600);
     opts.child_coalesce = Duration::from_millis(10);
     opts.collect_window = Duration::from_millis(10);

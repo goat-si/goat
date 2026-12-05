@@ -917,12 +917,13 @@ async fn p1_6_sandbox_probe_failure_gates_exposure_and_surfaces_note() {
     let (store, _report) =
         goat2_host::store::LaneAStore::open(dir.path()).expect("open LaneAStore");
     let store = Arc::new(store);
-    let opts = goat2_host::core::HostOptions::new(
+    let mut opts = goat2_host::core::HostOptions::new(
         dir.path().to_path_buf(),
         1,
         TEST_UI_TOKEN.to_owned(),
         "/tmp".to_owned(),
     );
+    opts.plan_mode_enabled = true; // Plan coverage behind the host switch (off by default, owner 2026-12-05)
     let factories = std::collections::BTreeMap::from([(
         "claudeAgent".to_owned(),
         Arc::new(engine.clone()) as Arc<dyn goat2_host::engine::EngineFactory>,
@@ -1830,14 +1831,17 @@ return { first: first.scheduledTaskId, second: second.scheduledTaskId };
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn s3_01_host_plan_mode_blocks_writes_via_goat_run_and_goat_call_end_to_end() {
+async fn s3_01_production_host_refuses_plan_and_runs_default() {
+    // Owner 2026-12-05: Plan mode is off in the production server. A client or agent asking for Plan is refused;
+    // the explicit default every current client sends is accepted. Plan's read-only enforcement stays covered with
+    // the host switch on (goat2-host-core extra_dispatch/control tests).
     let _helper = goat2_host::screen::test_support::ensure_helper();
     let dir = private_tempdir();
     let engine = FakeEngine::new(FakeScript {
         auto_finish: false,
         ..FakeScript::default()
     });
-    // Plan runs only on a provider that reports it can enforce Plan.
+    // Even a provider that could enforce Plan does not turn it on.
     engine.set_supports_plan_mode(true);
     engine.set_probe(Ok(serde_json::from_value(json!({
         "installed": true, "version": "1.0.0", "status": "ready",
@@ -1853,255 +1857,67 @@ async fn s3_01_host_plan_mode_blocks_writes_via_goat_run_and_goat_call_end_to_en
         .expect("providers snapshot timeout")
         .expect("providers watch");
 
-    let enable_theme_frame: ClientFrame = serde_json::from_value(json!({
-        "type": "update_settings",
-        "reqId": "enable-theme-plan",
-        "clientRequestId": "enable-theme-plan-1",
-        "enableAgentThemeWrites": true
-    }))
-    .expect("UpdateSettings frame");
-    running
-        .host
-        .command(enable_theme_frame)
-        .await
-        .expect("enableAgentThemeWrites");
-
-    // Start the thread in Plan mode (an explicit interactionMode; a new start no longer reads the
-    // legacy `interactionMode: "plan"` option as Plan), EVEN WITH `RuntimeMode::FullAccess`!
-    let thread_id = running
-        .host
-        .command(ClientFrame::StartThread {
-            interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
+    let start =
+        |mode: goat2_contracts::ProviderInteractionMode, key: &str| ClientFrame::StartThread {
+            interaction_mode: Some(mode),
             attachments: None,
             context_records: None,
             machine: None,
-            req_id: "r-s301".into(),
-            client_request_id: "start-s301".into(),
+            req_id: format!("r-{key}"),
+            client_request_id: format!("start-{key}"),
             kind: ThreadKind::User,
-            title: Some("S3-01 Plan Mode E2E".into()),
+            title: Some("S3-01 Plan off".into()),
             bot_id: None,
             parent: None,
             side_chat_of: None,
             model_selection: Some(ModelSelection {
                 instance_id: "codex".into(),
                 model: "gpt-6.1-terra".into(),
-                options: Some(vec![goat2_contracts::ProviderOptionSelection {
-                    id: "interactionMode".into(),
-                    value: goat2_contracts::ProviderOptionSelectionValue::Text("plan".into()),
-                }]),
+                options: None,
             }),
             runtime_mode: Some(RuntimeMode::FullAccess),
             cwd: Some("/tmp".into()),
-            text: Some("Inspect in plan mode".into()),
+            text: Some("Inspect".into()),
             mode: None,
             workspace_strategy: None,
             project_id: None,
-        })
+        };
+    let refused = running
+        .host
+        .command(start(
+            goat2_contracts::ProviderInteractionMode::Plan,
+            "plan",
+        ))
         .await
-        .expect("start plan thread")
+        .expect_err("Plan start is refused while Plan mode is off");
+    assert_eq!(refused.reason, "not_allowed");
+    let thread_id = running
+        .host
+        .command(start(
+            goat2_contracts::ProviderInteractionMode::Default,
+            "default",
+        ))
+        .await
+        .expect("explicit default start is accepted")
         .thread_id
         .expect("thread_id");
-
-    let mcp_token = wait_for_mcp_token(&engine, &thread_id).await;
-    assert!(engine.emit(
-        &thread_id,
-        EngineEvent::NativeCodeModeDetected {
-            has_native_code_mode: false,
-            source: "codex_config_read".into(),
-        }
-    ));
-    tokio::time::sleep(Duration::from_millis(50)).await;
-
-    let client = reqwest::Client::new();
-    let mcp_url = &running.ready.mcp_url;
-
-    // 1. `goat_run` executing read-only `thread.read` MUST succeed.
-    let read_cell = mcp_tool_call_envelope(
-        &client,
-        mcp_url,
-        &mcp_token,
-        1,
-        "goat_run",
-        json!({
-            "code": format!(
-                "const t = await goat.call(\"thread.read\", {{ threadId: {:?} }}); return {{ ok: true, id: t.threadId || t.id || {:?} }};",
-                thread_id.as_str(),
-                thread_id.as_str()
-            )
-        }),
-    )
-    .await;
-    assert_eq!(
-        read_cell["status"], "ok",
-        "read-only thread.read inside goat_run must succeed in Plan mode: {read_cell}"
-    );
-    assert_eq!(read_cell["value"]["status"], "completed", "{read_cell}");
-    assert_eq!(read_cell["value"]["value"]["ok"], true, "{read_cell}");
-
-    // 2. Direct `goat_call` for mutating tools MUST fail with `permission_denied` /
-    //    `plan_mode_read_only`, open zero approval cards, and not burn `clientRequestId`.
-    let write_cases: Vec<(&str, Value)> = vec![
-        (
-            "memory.remember",
-            json!({
-                "scope": "user",
-                "text": "Blocked memory in plan mode",
-                "clientRequestId": "s301-key-mem"
-            }),
-        ),
-        (
-            "decision.request",
-            json!({
-                "title": "Blocked decision",
-                "context": "Should not open",
-                "options": [
-                    { "id": "a", "label": "A", "consequence": "A" },
-                    { "id": "b", "label": "B", "consequence": "B" }
-                ],
-                "clientRequestId": "s301-key-dec"
-            }),
-        ),
-        (
-            "appearance.theme_set",
-            json!({
-                "clear": true,
-                "clientRequestId": "s301-key-theme"
-            }),
-        ),
-        (
-            "schedule.create",
-            json!({
-                "title": "Blocked schedule",
-                "prompt": "Should not create",
-                "schedule": { "type": "interval", "everyMs": 300_000 },
-                "clientRequestId": "s301-key-sched"
-            }),
-        ),
-        (
-            "thread.send",
-            json!({
-                "threadId": thread_id.as_str(),
-                "text": "Blocked send",
-                "clientRequestId": "s301-key-send"
-            }),
-        ),
-    ];
-
-    for (idx, (path, args)) in write_cases.iter().enumerate() {
-        let resp = mcp_tool_call_envelope(
-            &client,
-            mcp_url,
-            &mcp_token,
-            10 + idx as u64,
-            "goat_call",
-            json!({ "path": path, "args": args }),
-        )
-        .await;
-        assert_eq!(
-            resp["status"], "error",
-            "direct goat_call {path} must fail in Plan mode: {resp}"
-        );
-        assert_eq!(
-            resp["error"]["code"], "permission_denied",
-            "direct goat_call {path} wrong error code: {resp}"
-        );
-        assert_eq!(
-            resp["error"]["reason"], "plan_mode_read_only",
-            "direct goat_call {path} wrong reason: {resp}"
-        );
-    }
-
-    // Verify `clientRequestId` was NOT burned: reusing `s301-key-mem` with different text still
-    // fails with `plan_mode_read_only` (not `idempotency_conflict`).
-    let reuse_resp = mcp_tool_call_envelope(
-        &client,
-        mcp_url,
-        &mcp_token,
-        25,
-        "goat_call",
-        json!({
-            "path": "memory.remember",
-            "args": {
-                "scope": "user",
-                "text": "Different payload same key",
-                "clientRequestId": "s301-key-mem"
-            }
-        }),
-    )
-    .await;
-    assert_eq!(reuse_resp["error"]["reason"], "plan_mode_read_only");
-
-    // 3. Inside `goat_run`, all 5 mutating tools MUST ALSO fail with `plan_mode_read_only`!
-    let cases_json = serde_json::to_string(
-        &write_cases
-            .iter()
-            .map(|(p, a)| json!({ "path": p, "args": a }))
-            .collect::<Vec<_>>(),
-    )
-    .unwrap();
-    let write_cell = mcp_tool_call_envelope(
-        &client,
-        mcp_url,
-        &mcp_token,
-        30,
-        "goat_run",
-        json!({
-            "code": format!(
-                r#"
-const cases = {cases_json};
-const out = [];
-for (const c of cases) {{
-  try {{
-    await goat.call(c.path, c.args);
-    out.push({{ path: c.path, ok: true }});
-  }} catch (e) {{
-    out.push({{ path: c.path, ok: false, code: e.code, reason: e.reason }});
-  }}
-}}
-return out;
-"#
-            )
-        }),
-    )
-    .await;
-    assert_eq!(write_cell["status"], "ok", "{write_cell}");
-    assert_eq!(write_cell["value"]["status"], "completed", "{write_cell}");
-    for entry in write_cell["value"]["value"].as_array().unwrap() {
-        let path = entry["path"].as_str().unwrap();
-        assert_eq!(entry["ok"], false, "goat_run {path} must fail: {entry}");
-        assert_eq!(
-            entry["reason"], "plan_mode_read_only",
-            "goat_run {path} must return plan_mode_read_only: {entry}"
-        );
-    }
-
-    // 4. Zero approval cards (`LogEvent::RequestOpened`) opened on the thread!
-    let lines = running.host.store().read_after(&thread_id, 0).unwrap();
-    let opened_count = lines
-        .iter()
-        .filter(|l| matches!(l.event, LogEvent::RequestOpened(_)))
-        .count();
-    assert_eq!(
-        opened_count, 0,
-        "Plan mode blocks must open zero approval/decision cards"
-    );
+    assert!(!running.host.is_thread_in_plan_mode(&thread_id));
 
     running.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn legacy_launch_args_plan_reaches_code_cell_and_cua_checks() {
+async fn legacy_launch_args_plan_runs_as_default_while_plan_mode_is_off() {
+    // Owner 2026-12-05: a thread that was in Plan (here through the legacy `--permission-mode plan` launch argument)
+    // loads and runs as default once Plan mode is off: a code cell write that Plan refused now lands.
     use goat2_contracts::ThreadId;
     use goat2_host::api::McpHost;
-    use goat2_host::cua::{desk::HostDesk, engine::CuaAppEngine};
-    use goat2_host::screen::app_port::{AppCallCtx, AppEngine, AppLimits, AppMethod};
 
     let _helper = goat2_host::screen::test_support::ensure_helper();
     let dir = private_tempdir();
     let thread_id = ThreadId::new("legacy-runtime");
     let thread_dir = dir.path().join("threads").join(thread_id.as_str());
     std::fs::create_dir_all(&thread_dir).unwrap();
-    // The old log has no interactionMode. Its runtime must not itself imply Plan.
     let log = include_str!("fixtures/legacy_plan_runtime.jsonl").replace(
         "\"runtimeMode\":\"plan\"",
         "\"runtimeMode\":\"full-access\"",
@@ -2125,8 +1941,7 @@ async fn legacy_launch_args_plan_reaches_code_cell_and_cua_checks() {
     }))
     .unwrap()));
     let running = start_test_host(dir.path(), engine.clone()).await;
-    let card = running.host.store().card(&thread_id).unwrap();
-    assert!(card.engine.interaction_mode.is_none());
+    assert!(!running.host.is_thread_in_plan_mode(&thread_id));
     running
         .host
         .command(
@@ -2145,36 +1960,8 @@ async fn legacy_launch_args_plan_reaches_code_cell_and_cua_checks() {
         .await
         .expect("active MCP caller");
     assert!(
-        McpHost::is_plan_mode(&running.host, &caller).await,
-        "legacy launch arguments must reach the Plan check used by screen code cells"
-    );
-    let fork = McpHost::thread_fork(
-        &running.host,
-        &caller,
-        goat2_host::api::ThreadForkArgs {
-            thread_id: None,
-            source_point: goat2_host::api::MergeBackSourcePoint::LatestStable,
-            title: None,
-            workspace: Some(goat2_host::api::ForkWorkspace::Worktree {
-                include_uncommitted: None,
-            }),
-            client_request_id: "legacy-plan-fork".into(),
-        },
-    )
-    .await;
-    assert!(
-        matches!(fork, goat2_host::api::SurfaceResult::Error { ref error } if error.reason == "plan_mode_read_only"),
-        "legacy Plan must refuse a worktree fork: {fork:?}"
-    );
-    assert!(
-        running
-            .host
-            .store()
-            .card(&thread_id)
-            .unwrap()
-            .engine
-            .interaction_mode
-            .is_none()
+        !McpHost::is_plan_mode(&running.host, &caller).await,
+        "legacy launch arguments no longer put a thread in Plan while Plan mode is off"
     );
     assert!(engine.emit(
         &thread_id,
@@ -2187,58 +1974,11 @@ async fn legacy_launch_args_plan_reaches_code_cell_and_cua_checks() {
 
     let client = reqwest::Client::new();
     let cell = mcp_tool_call_envelope(&client, &running.ready.mcp_url, &token, 1, "goat_run", json!({
-        "code": "try { await goat.call('memory.remember', {scope:'user', text:'blocked', clientRequestId:'legacy-plan-write'}); return {ok:true}; } catch (e) { return {ok:false, reason:e.reason}; }"
+        "code": "try { await goat.call('memory.remember', {scope:'user', text:'allowed', clientRequestId:'legacy-default-write'}); return {ok:true}; } catch (e) { return {ok:false, reason:e.reason}; }"
     })).await;
     assert_eq!(cell["status"], "ok", "{cell}");
     assert_eq!(cell["value"]["status"], "completed", "{cell}");
-    assert_eq!(cell["value"]["value"]["ok"], false, "{cell}");
-    assert_eq!(
-        cell["value"]["value"]["reason"], "plan_mode_read_only",
-        "{cell}"
-    );
-
-    let run_id = running
-        .host
-        .store()
-        .read_after(&thread_id, 0)
-        .unwrap()
-        .iter()
-        .find_map(|line| match &line.event {
-            LogEvent::RunStarted(start) => Some(start.run_id.clone()),
-            _ => None,
-        })
-        .expect("active run recorded");
-    let desk = Arc::new(HostDesk::default());
-    desk.attach(&running.host);
-    let cua = CuaAppEngine::new(None, None, desk);
-    let error = cua
-        .call(
-            AppCallCtx {
-                binding_hints: Default::default(),
-                thread: thread_id.clone(),
-                run_id,
-                turn_id: "turn-1".into(),
-                cell_id: "cell-1".into(),
-                call_id: 1,
-                binding: None,
-                target_ref: None,
-                limits: AppLimits::default(),
-                deadline: tokio::time::Instant::now() + Duration::from_secs(5),
-            },
-            AppMethod::LaunchApp,
-            json!({"bundle_id":"com.apple.calculator"}),
-        )
-        .await
-        .expect_err("legacy launch-argument Plan must refuse CUA");
-    assert_eq!(error.code(), "plan_mode_read_only");
-    assert!(
-        !running
-            .host
-            .store()
-            .read_after(&thread_id, 0)
-            .unwrap()
-            .iter()
-            .any(|line| matches!(line.event, LogEvent::RequestOpened(_)))
-    );
+    // The write Plan refused (plan_mode_read_only) now lands.
+    assert_eq!(cell["value"]["value"]["ok"], true, "{cell}");
     running.shutdown().await;
 }

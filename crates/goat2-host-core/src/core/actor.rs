@@ -58,12 +58,13 @@ fn is_trusted_context_input(q: &QueuedInput) -> bool {
 }
 
 pub(super) fn effective_card_plan(host: &Host, card: &ThreadCard) -> bool {
-    crate::core::is_plan_mode_card(card)
-        || (card.engine.interaction_mode.is_none()
-            && host
-                .inner
-                .providers
-                .instance_launch_args_is_plan_mode(&card.engine.provider_instance_id))
+    host.inner.opts.plan_mode_enabled
+        && (crate::core::is_plan_mode_card(card)
+            || (card.engine.interaction_mode.is_none()
+                && host
+                    .inner
+                    .providers
+                    .instance_launch_args_is_plan_mode(&card.engine.provider_instance_id)))
 }
 
 /// Fail closed for persisted or legacy Plan cards whose selected provider cannot enforce Plan.
@@ -10842,7 +10843,10 @@ mod fork_guard_tests {
         ]
         .into();
         let host = Host::open_with_factories(
-            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            HostOptions {
+                plan_mode_enabled: true,
+                ..HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into())
+            },
             store.clone(),
             factories,
             StallRecorder::open(dir.path()).unwrap(),
