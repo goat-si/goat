@@ -3087,10 +3087,18 @@ pub async fn thread_interrupt_remote(
             }
         },
     };
+    let Some(run_id) = args.run_id else {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "runId is required when interrupting a thread on a remote host",
+            false,
+        );
+    };
     let body = PeerRpcBody::InterruptThread {
         caller_thread_id: caller.thread_id.clone(),
         thread_id: args.thread_id,
-        run_id: args.run_id,
+        run_id,
         reason: args.reason,
         ceiling,
     };

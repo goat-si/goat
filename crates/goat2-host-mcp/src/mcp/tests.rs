@@ -35,6 +35,21 @@ struct Fake {
     handoffs: std::sync::Mutex<HashMap<String, api::HandoffObservation>>,
     large_write_receipt: std::sync::atomic::AtomicBool,
     large_read_response: std::sync::atomic::AtomicBool,
+    history_read_delay_ms: std::sync::atomic::AtomicU64,
+    history_in_flight: AtomicUsize,
+    history_max_in_flight: AtomicUsize,
+}
+
+impl Fake {
+    async fn track_history_read(&self) {
+        let cur = self.history_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.history_max_in_flight.fetch_max(cur, Ordering::SeqCst);
+        let delay = self.history_read_delay_ms.load(Ordering::SeqCst);
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        }
+        self.history_in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 #[async_trait]
@@ -628,6 +643,7 @@ impl McpHost for Fake {
         SurfaceResult::ok(json!({}))
     }
     async fn thread_read(&self, _: &api::Caller, _: api::ThreadReadArgs) -> SurfaceResult {
+        self.track_history_read().await;
         self.routes.lock().unwrap().push("thread.read");
         SurfaceResult::ok(json!({}))
     }
@@ -743,6 +759,7 @@ impl McpHost for Fake {
         SurfaceResult::ok(json!({}))
     }
     async fn thread_list(&self, _: &api::Caller, _: api::ThreadListArgs) -> SurfaceResult {
+        self.track_history_read().await;
         self.routes.lock().unwrap().push("thread.list");
         if self.large_read_response.load(Ordering::SeqCst) {
             return SurfaceResult::ok(json!({
@@ -967,7 +984,7 @@ impl McpHost for Fake {
             &api::ThreadInterruptArgs {
                 thread_id: "child".into(),
                 host: None,
-                run_id: "run".into(),
+                run_id: Some("run".into()),
                 reason: None,
                 stop_cascade: false,
                 client_request_id: "key".into(),
@@ -1055,6 +1072,7 @@ impl McpHost for Fake {
         SurfaceResult::ok(json!({}))
     }
     async fn thread_search(&self, _: &api::Caller, _: api::ThreadSearchArgs) -> SurfaceResult {
+        self.track_history_read().await;
         self.routes.lock().unwrap().push("thread.search");
         SurfaceResult::ok(json!({}))
     }
@@ -1309,11 +1327,12 @@ async fn meta_discovery_and_direct_calls() {
             .trim_end_matches(')');
         assert!(super::entry(path).is_some());
     }
+    // Explicit opt-in includeOutputSchema:true returns the complete catalog entry including outputSchema.
     let full = call(
         &url,
         "good",
         "goat_describe",
-        json!({"path":"project.create", "detail":"full"}),
+        json!({"path":"project.create", "detail":"full", "includeOutputSchema": true}),
     )
     .await;
     let expected_entry = super::entry("project.create").unwrap().as_object().unwrap();
@@ -2282,7 +2301,10 @@ fn registry_schema_fields_match_structs() {
             ),
             "thread.turn_diff" => fields::<api::ThreadTurnDiffArgs>(e),
             "thread.list" => fields::<api::ThreadListArgs>(e),
-            "thread.wait" => fields::<api::ThreadWaitArgs>(e),
+            "thread.wait" => fields_of::<api::ThreadWaitArgs>(
+                e,
+                json!({"threadId": "<threadId>", "timeoutMs": 60000, "host": "peer-a"}),
+            ),
             // The second example names a host, so every optional field is set.
             "thread.stop" => fields_of::<api::ThreadStopArgs>(e, e["examples"][1]["args"].clone()),
             "thread.interrupt" => {
@@ -4288,12 +4310,24 @@ fn tool_result_truncates_oversized_payload_cleanly_with_utf8_safety_and_preserve
 #[tokio::test]
 async fn antigravity_grant_applies_tighter_mcp_result_cap_over_http() {
     let (url, _host) = serve().await;
-    // project.create full schema is ~10.6 KiB: fits under default 32 KiB, truncated under 8 KiB Antigravity cap.
+    // Default project.create detail:full omits outputSchema, so even Antigravity fits under 8 KiB!
+    let agy_default = call(
+        &url,
+        "antigravity",
+        "goat_describe",
+        json!({"path": "project.create", "detail": "full"}),
+    )
+    .await;
+    assert_eq!(agy_default["status"], "ok");
+    assert!(agy_default.get("truncated").is_none());
+
+    // With includeOutputSchema:true, project.create full schema is ~10.6 KiB: fits under default 32 KiB,
+    // truncated under 8 KiB Antigravity cap.
     let default_res = call(
         &url,
         "good",
         "goat_describe",
-        json!({"path": "project.create", "detail": "full"}),
+        json!({"path": "project.create", "detail": "full", "includeOutputSchema": true}),
     )
     .await;
     assert_eq!(default_res["status"], "ok");
@@ -4303,7 +4337,7 @@ async fn antigravity_grant_applies_tighter_mcp_result_cap_over_http() {
         &url,
         "antigravity",
         "goat_describe",
-        json!({"path": "project.create", "detail": "full"}),
+        json!({"path": "project.create", "detail": "full", "includeOutputSchema": true}),
     )
     .await;
     assert_eq!(agy_res["status"], "ok");
@@ -5019,7 +5053,7 @@ async fn outbound_caps_lift_grok_fx_acp_preserve_write_receipts_handoffs_and_rea
             &url,
             token,
             "goat_describe",
-            json!({"path": "project.create", "detail": "full"}),
+            json!({"path": "project.create", "detail": "full", "includeOutputSchema": true}),
         )
         .await;
         assert_eq!(res["status"], "ok", "{token}: {res}");
@@ -5032,7 +5066,7 @@ async fn outbound_caps_lift_grok_fx_acp_preserve_write_receipts_handoffs_and_rea
         &url,
         "antigravity",
         "goat_describe",
-        json!({"path": "project.create", "detail": "full"}),
+        json!({"path": "project.create", "detail": "full", "includeOutputSchema": true}),
     )
     .await;
     assert_eq!(agy_desc["truncated"], true);
@@ -5458,4 +5492,86 @@ async fn bot_work_kind_is_closed_and_absent_only_at_dispatch() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn tier1_thread_interrupt_accepts_optional_run_id_locally() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
+    let invoke = |args: Value| {
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path": "thread.interrupt", "args": args}),
+        )
+    };
+    // Omitting runId succeeds locally and replays idempotently with the same clientRequestId.
+    let no_run = json!({"threadId": "child", "clientRequestId": "int-no-run-1"});
+    let first = invoke(no_run.clone()).await;
+    assert_eq!(first["status"], "ok", "{first}");
+    assert_eq!(invoke(no_run).await, first);
+    assert_eq!(host.routes.lock().unwrap().len(), 1);
+
+    // Passing a blank runId is still rejected.
+    let blank_run = json!({"threadId": "child", "runId": "   ", "clientRequestId": "int-blank-1"});
+    assert_eq!(invoke(blank_run).await["error"]["reason"], "invalid_params");
+}
+
+#[tokio::test]
+async fn tier1_history_reads_bounded_by_semaphore_of_two() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
+    host.history_read_delay_ms.store(40, Ordering::SeqCst);
+
+    let (r0, r1, r2, r3, r4, r5) = tokio::join!(
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path": "thread.read", "args": {"threadId": "t1"}}),
+        ),
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path": "thread.list", "args": {}}),
+        ),
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path": "thread.search", "args": {"query": "hello"}}),
+        ),
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path": "thread.read", "args": {"threadId": "t2"}}),
+        ),
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path": "thread.list", "args": {}}),
+        ),
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path": "thread.search", "args": {"query": "world"}}),
+        ),
+    );
+    let results = [r0, r1, r2, r3, r4, r5];
+    for (idx, res) in results.iter().enumerate() {
+        assert_eq!(res["status"], "ok", "call #{idx} failed: {res}");
+    }
+    let max_in_flight = host.history_max_in_flight.load(Ordering::SeqCst);
+    assert!(
+        (1..=HISTORY_READ_CONCURRENCY_LIMIT).contains(&max_in_flight),
+        "expected concurrent history reads bounded to <= {}, observed peak {}",
+        HISTORY_READ_CONCURRENCY_LIMIT,
+        max_in_flight
+    );
+    assert_eq!(host.history_in_flight.load(Ordering::SeqCst), 0);
 }

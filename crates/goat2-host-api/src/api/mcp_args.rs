@@ -422,10 +422,9 @@ pub struct InterruptOutcome {
     pub children_stopped: Vec<ThreadId>,
 }
 
-/// MCP interrupt input, restricted to the caller's child. `run_id` is required (v1: optional):
-/// a retry of the same request must never interrupt a later run, and the router's keyed
-/// receipt expires 24 h after completion, so the run itself is the durable binding: a retry
-/// after that answers already_finished (final approval review P1).
+/// MCP interrupt input, restricted to the caller's child. Locally `run_id` is optional
+/// (defaults to the active run, saving a pre-call read); pass `run_id` to bind retries strictly
+/// to one run past 24h key expiry or when targeting a remote host.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadInterruptArgs {
@@ -434,7 +433,8 @@ pub struct ThreadInterruptArgs {
     /// omit (or name this machine) for a local thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
-    pub run_id: RunId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
     pub reason: Option<String>,
     #[serde(default)]
     pub stop_cascade: bool,
@@ -505,6 +505,8 @@ pub struct TaskCancelArgs {
     pub reason: Option<String>,
     #[serde(default)]
     pub client_request_id: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// `thread.search` / `goat_thread_search`.
@@ -522,6 +524,8 @@ pub struct ThreadSearchArgs {
     pub cursor: Option<String>,
     #[serde(default)]
     pub detail: Option<ListDetail>,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// `thread.unwatch` / `goat_thread_unwatch`.

@@ -149,16 +149,41 @@ struct IngestBudget {
     kept_bytes: usize,
 }
 
+fn extract_viewed_image_path(map: &serde_json::Map<String, Value>) -> Option<&str> {
+    map.get("viewedImagePath")
+        .or_else(|| map.get("viewed_image_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
 fn ingest_block(
     assets: &AssetService,
     thread_id: &ThreadId,
     block: &mut Value,
     budget: &mut IngestBudget,
+    parent_viewed_image_path: Option<&str>,
 ) {
+    let block_viewed_path = block
+        .as_object()
+        .and_then(extract_viewed_image_path)
+        .map(str::to_owned);
+    let effective_viewed_path = block_viewed_path.as_deref().or(parent_viewed_image_path);
     let Some(inline) = extract_inline_image(block) else {
         return;
     };
     let declared_mime = inline.declared_mime.to_ascii_lowercase();
+    if let Some(viewed_path) = effective_viewed_path {
+        // T3 Code `#49136` pattern: when `viewedImagePath` already identifies the image on disk,
+        // skip decoding and duplicating Base64 bytes into `threads/<id>/blobs/`.
+        *block = json!({
+            "type": "image_omitted",
+            "mimeType": declared_mime,
+            "reason": "viewed_image_path_present",
+            "viewedImagePath": viewed_path,
+        });
+        return;
+    }
     let replacement = if !is_supported_raster_mime(&declared_mime) {
         json!({
             "type": "image_omitted",
@@ -229,16 +254,23 @@ pub(crate) fn ingest_tool_output_value(
     match output {
         Value::Array(blocks) => {
             for block in blocks {
-                ingest_block(assets, thread_id, block, &mut budget);
+                ingest_block(assets, thread_id, block, &mut budget, None);
             }
         }
         Value::Object(map) => {
+            let parent_viewed_path = extract_viewed_image_path(map).map(str::to_owned);
             if let Some(Value::Array(blocks)) = map.get_mut("content") {
                 for block in blocks {
-                    ingest_block(assets, thread_id, block, &mut budget);
+                    ingest_block(
+                        assets,
+                        thread_id,
+                        block,
+                        &mut budget,
+                        parent_viewed_path.as_deref(),
+                    );
                 }
             } else {
-                ingest_block(assets, thread_id, output, &mut budget);
+                ingest_block(assets, thread_id, output, &mut budget, None);
             }
         }
         _ => {}
@@ -342,5 +374,64 @@ mod tests {
         assert_eq!(content[10]["type"], "image_omitted");
         assert_eq!(content[10]["reason"], "image_limit_exceeded");
         assert!(content[10].get("data").is_none());
+    }
+
+    #[test]
+    fn skips_base64_blob_storage_when_viewed_image_path_is_present() {
+        let (dir, assets, id) = make_assets();
+        let png_b64 = base64::engine::general_purpose::STANDARD.encode(PNG_1X1);
+
+        // Top-level viewedImagePath skips Base64 decoding & blob storage for all inline image blocks.
+        let mut top_level = json!({
+            "viewedImagePath": "/tmp/screenshots/page.png",
+            "content": [
+                {"type": "image", "mimeType": "image/png", "data": png_b64},
+                {"type": "text", "text": "captured"}
+            ]
+        });
+        ingest_tool_output_value(&assets, &id, &mut top_level);
+        assert_eq!(top_level["content"][0]["type"], "image_omitted");
+        assert_eq!(
+            top_level["content"][0]["reason"],
+            "viewed_image_path_present"
+        );
+        assert_eq!(
+            top_level["content"][0]["viewedImagePath"],
+            "/tmp/screenshots/page.png"
+        );
+        assert!(top_level["content"][0].get("data").is_none());
+        assert_eq!(top_level["content"][1]["text"], "captured");
+
+        // Block-level viewedImagePath also skips Base64 blob storage while preserving siblings.
+        let mut block_level = json!({
+            "content": [
+                {
+                    "type": "image",
+                    "mimeType": "image/png",
+                    "data": png_b64,
+                    "viewedImagePath": "/tmp/screenshots/block.png"
+                }
+            ]
+        });
+        ingest_tool_output_value(&assets, &id, &mut block_level);
+        assert_eq!(block_level["content"][0]["type"], "image_omitted");
+        assert_eq!(
+            block_level["content"][0]["reason"],
+            "viewed_image_path_present"
+        );
+        assert_eq!(
+            block_level["content"][0]["viewedImagePath"],
+            "/tmp/screenshots/block.png"
+        );
+
+        // Confirm zero blob files were written to threads/<id>/blobs/.
+        let blobs_dir = dir.path().join("threads").join(id.as_str()).join("blobs");
+        let blob_count = std::fs::read_dir(&blobs_dir)
+            .map(|rd| rd.count())
+            .unwrap_or(0);
+        assert_eq!(
+            blob_count, 0,
+            "viewedImagePath must skip writing redundant blob files"
+        );
     }
 }

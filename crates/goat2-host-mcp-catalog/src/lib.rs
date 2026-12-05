@@ -134,6 +134,84 @@ declare const screen: {
 // receipts; an uncaught host failure is reported as that call's receipt, and a cell that fails in its own
 // code also returns value.partial: each call's return before the failure. Every cell outcome, result or error, carries windowsOpened (plus windowsOpenedTruncated, windowsOpenedUnverified): windows listed as newly opened for the apps the cell used."#;
 
+/// Compact core TypeScript contract for `screen.run` attached by default to `goat_describe`
+/// (`<= 1,700 B`), preventing Antigravity's 8 KiB outbound tool-result truncation while retaining
+/// every interface and method signature. Detailed prose is split by `topic` (`"tab"`, `"app"`,
+/// `"errors"`, `"all"`).
+pub const SCREEN_TARGET_API_CORE: &str = r#"// screen-target/36 cell API. Await calls (max 4 pending); return JSON.
+type ElementHandle = { readonly elementHandle: string };
+type Target = ElementHandle|number|string|{window:[number,number]}|[number,number]|{role?:string;name:string}|{id:string};
+type Done = { ok: true; verdict: "confirmed" | "unverifiable" | "suspected_noop"; note?: string; warnings?: string[] };
+type Shot = { imageRef: string; pixelWidth: number; pixelHeight: number; omitted?: boolean };
+// Failures throw ScreenError { code, message, nothingSent, effectStarted?, nextStep?, refused?, detail? }.
+interface TargetBase { kind:"app"|"tab"; identity:string; capabilities:string[]; note?:string; observe(o?); screenshot():Promise<Shot>; click(t:Target,o?):Promise<Done>; type(s:string,t?:Target,o?):Promise<Done>; press(k:string,t?:Target,o?):Promise<Done>; scroll(t:Target|null,dir:"up"|"down"|"left"|"right",n?):Promise<Done>; setValue(t:Target,v:string):Promise<Done>; drag(a:Target,b:Target,o?):Promise<Done>; waitFor(c,o?); verify(c) }
+interface Tab extends TargetBase { status(); claim(); hover(t:Target,o?); goto(u:string); back(); forward(); reload(); close(); read(): Promise<object>; fetch(u:string,o?); fillLogin(r:string,t?); fillCard(r:string,t?); fillOneTimeCode(r:string,t?); fillSecret(t:Target|{selector:string},r:string); upload(t:Target,f:string[]); dialog(a:"accept"|"dismiss",p?); evaluate(e:string); logs(o?) }
+interface App extends TargetBase { menu(path: string[],o?); launch(); selectText(t:Target,s:string,o?); windowId?:number; launched:boolean }
+declare const screen: { app(q:any):Promise<App>; launch(q:any); tab(q:any):Promise<Tab>; openTab(q:{url:string}):Promise<Tab>; discover(): Promise<any>; state: object; debug: boolean; cursor:{state();setEnabled(on:boolean)} };
+// Topics: goat_describe {path:"screen.run",detail:"full",topic:"tab"|"app"|"errors"|"all"}."#;
+
+/// Detailed browser / `Tab` topic notes for `goat_describe { path: "screen.run", topic: "tab" }`.
+pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract screen-target/36): browser tabs via screen.tab() / screen.openTab().
+// Never drive web pages with screen.app(). Reuse a matching open tab from screen.discover() before opening one.
+// openTab({ url }): http(s) only; serve local files over http://127.0.0.1; an address that does not connect throws and closes its tab.
+// Tab Condition: { text } | { url } | { load: "load" | "domContentLoaded" | "networkIdle" } | { download: true } | { target } | { role, name? },
+// and with target or role: enabled?, value?, checked?, selected? (true/false or exact value of the one match) and state?: "attached" | "detached" | "visible" | "hidden".
+// url: a substring, or with * a glob of the whole URL (* spans anything, / included). download: one started after this tab's latest input has saved; each wait takes the next.
+// text is visible page text, not the title. After goto, back, forward or reload the same tab acts on the new page.
+// Never click a file input: upload(target, files) it. Custom dropdown: click, observe(), click the option.
+// Read typed CJK or autocomplete text back before Enter.
+// A canvas, map or drawing has no elements inside: click [x, y] from tab.screenshot(); other input retires those points (stale_reference: take a new one).
+// A selector still matching nothing 2 s after its page loaded throws target_missing, nothing sent; waitFor({ target }) waits for one that appears later.
+// Tab click options: count 1, 2 or 3; timeoutMs waits for the target (5 s); checked sets a checkbox, radio or switch, clicking only when it differs.
+// Tab.fetch runs in the page (CORS/CSP apply; failure detail is cors, csp, dns or network).
+// Tab.fillSecret(target | { selector }, secretRef): observed elements and exact observed names are focused first; any other string is a CSS selector.
+// Tab.logs({ since }): since is an inclusive ISO 8601 instant. Tab.close(): closes a tab this agent opened. Tabs you opened need no claim()."#;
+
+/// Detailed desktop / `App` topic notes for `goat_describe { path: "screen.run", topic: "app" }`.
+pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract screen-target/36): native apps & browser dialogs via screen.app().
+// app() without window_id: a running app with one window on screen binds it, never opening another; several windows or processes are ambiguous; for a minimized/hidden window pass window_id from screen.discover().
+// A closed app is launched in the background and its first window bound in the same call; a running one is never relaunched (no window throws; retry once shown; sought for 5 s + 2 s last check).
+// Several installed copies: a running one wins, else /Applications; path (launch_path from discover) picks a copy on macOS. bundleId and windowId are aliases.
+// { window: [x, y] }: macOS app window points from window top-left (usable until window moves/resizes); Linux/Windows apps take points only in click as [x, y] screenshot pixels.
+// App Condition: { role?, name?, value?, enabled?, selected? } | { window: "exists" | "gone" | "hidden" }. "gone" is met only when the driver proves the window closed.
+// waitFor({ gone: true, role?, name? }) requires a complete check; else { met: false, reason: "still_present" | "incomplete_read" }. Narrow with { role: "AXStaticText", value } or { name, value }.
+// Large windows: app.observe({ depth: 1..10 }) maps to depth with "(+K)" omitted counts; app.observe({ within: n }) shows [n]'s subtree from the same read; app.observe({ after: n }) paginates; app.observe({ query: { role?, name?, text?, id? } }) searches up to 4,096 elements.
+// Batch decided steps in one app window with Promise.all([...]) to send one GOAT-side group in order; awaiting in a for-loop sends each alone. With strict input guards on, later group members skip after a failed step.
+// Bind newly opened windows from otherWindows: screen.app({ bundle_id, window_id }).
+// App.press supports holdMs 0..30000 and delivery_mode: "foreground" after a non-menu backgroundUnavailable refusal (not with send).
+// App.selectText (macOS): selects text by number/id/role+name (never point) without modifying value; occurrence/prefix/suffix disambiguate; selection: "text" | "cursor_before" | "cursor_after".
+// App verify: true reads window list before/after (plus acted element when uniquely named), relisting up to 3x (100 ms apart); a suspected_noop right after a whole observe gets one extra window read."#;
+
+/// Detailed error, verdict, guard, and receipt notes for `goat_describe { path: "screen.run", topic: "errors" }`.
+pub const SCREEN_TARGET_API_ERRORS: &str = r#"// screen.run topic=errors (contract screen-target/36): verdicts, ScreenError, guards, and receipts.
+// Done.verdict: "confirmed" (effect proven), "unverifiable" (sent, effect unproven—still a success: continue and observe when needed, never resend), "suspected_noop" (sent, no effect seen; observe if next step depends on it).
+// ScreenError { code, message, nothingSent, effectStarted?, nextStep?, safety?, refused?, detail? }:
+// after nothingSent the cell continues; an unknown key in options/query/condition is refused unsent (invalid_argument).
+// Strict input guards (Settings > Computer use): a failed write that may have landed stops later input; chat sends without { send: true }, chat point clicks, paste (cmd+v unless copied by this cell), and table name cells are refused unsent.
+// Pass { send: true } only on the final action that submits/sends a message after the person confirmed; never on drafts or search Enter.
+// nothingSent covers only its own call: a cell ending on it after an earlier input keeps that input's safety and names it in nextStep; observe before resending.
+// obs.ref(n) holds an element across awaits and is refused unsent (stale_reference) after a replacing observe() (observe({ after }) pages keep it).
+// Diff text uses + added, ~ changed, - removed rows; unchanged rows keep numbers.
+// screen.debug = true adds diagnostics to every input and makes targetRef/targetGeneration/surfaceGeneration/phases enumerable (plus phases.hops on app reads).
+// A failed cell still returns its receipts (and value.partial when cell JS throws); every outcome carries windowsOpened (plus windowsOpenedTruncated, windowsOpenedUnverified).
+// screen.state survives turns until reset: true (lost on context_reset after cut cell or 10 idle minutes); targets survive cells within one turn and must be rebound each turn."#;
+
+/// Looks up a `screen.run` API documentation slice by topic (`"core"`, `"tab"`, `"app"`,
+/// `"errors"`, or `"all"`).
+pub fn screen_target_api_topic(topic: &str) -> Option<&'static str> {
+    match topic {
+        "core" => Some(SCREEN_TARGET_API_CORE),
+        "tab" => Some(SCREEN_TARGET_API_TAB),
+        "app" => Some(SCREEN_TARGET_API_APP),
+        "errors" => Some(SCREEN_TARGET_API_ERRORS),
+        "all" => Some(SCREEN_TARGET_API),
+        _ => None,
+    }
+}
+
+/// Supported topic names for `goat_describe { path: "screen.run", topic }`.
+pub const SCREEN_TARGET_API_TOPICS: &[&str] = &["core", "tab", "app", "errors", "all"];
+
 pub fn registry() -> &'static Vec<Value> {
     static VALUE: OnceLock<Vec<Value>> = OnceLock::new();
     VALUE.get_or_init(|| {
@@ -147,9 +225,9 @@ pub fn registry() -> &'static Vec<Value> {
             goat2_contracts::codegen::schema_value::<goat2_contracts::ScreenRunRequest>();
         let base_guide = screen["guide"].as_str().unwrap_or("");
         screen["guide"] = if base_guide.is_empty() {
-            json!(SCREEN_TARGET_API)
+            json!(SCREEN_TARGET_API_CORE)
         } else {
-            json!(format!("{base_guide}\n\n{SCREEN_TARGET_API}"))
+            json!(format!("{base_guide}\n\n{SCREEN_TARGET_API_CORE}"))
         };
         let code = entries
             .iter_mut()

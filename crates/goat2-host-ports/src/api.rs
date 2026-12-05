@@ -545,6 +545,8 @@ pub struct HostDiagnosticsArgs {
     pub rescan_strays: Option<bool>,
     #[serde(default)]
     pub rescan_storage: Option<bool>,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// What the MCP module needs from the host. The MCP module owns the registry, `goat_describe`,

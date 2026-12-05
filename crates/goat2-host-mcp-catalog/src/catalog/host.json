@@ -141,6 +141,10 @@
         "rescanStorage": {
           "type": "boolean",
           "description": "When true, run a fresh data-directory storage usage scan before returning."
+        },
+        "host": {
+          "type": "string",
+          "description": "Optional remote host target (local host when omitted)."
         }
       },
       "required": [],

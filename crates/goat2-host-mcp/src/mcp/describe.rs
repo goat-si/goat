@@ -17,8 +17,19 @@ const STOP_WORDS: &[&str] = &[
 ];
 
 const ALLOWED_DESCRIBE_KEYS: &[&str] = &[
-    "path", "name", "tool", "resource", "verb", "paths", "query", "detail", "limit", "cursor",
+    "path",
+    "name",
+    "tool",
+    "resource",
+    "verb",
+    "paths",
+    "query",
+    "detail",
+    "limit",
+    "cursor",
     "host",
+    "includeOutputSchema",
+    "topic",
 ];
 
 const MAX_QUERY_CHARS: usize = 500;
@@ -66,10 +77,34 @@ fn visible_in_describe(e: &Value, screen_capable: bool, code_mode_exposed: bool)
     (screen_capable || p != "screen.run") && (code_mode_exposed || p != "code.run")
 }
 
-fn described(e: &Value, detail: &str, path: bool, caller: &api::Caller) -> Value {
+fn described(
+    e: &Value,
+    detail: &str,
+    path: bool,
+    caller: &api::Caller,
+    include_output_schema: bool,
+    topic: Option<&str>,
+) -> Value {
+    let apply_screen_topic = |obj: &mut serde_json::Map<String, Value>| {
+        if e["path"] == "screen.run"
+            && let Some(t) = topic
+            && let Some(doc) = goat2_host_mcp_catalog::screen_target_api_topic(t)
+        {
+            obj.insert("guide".to_owned(), json!(doc));
+            obj.insert("topic".to_owned(), json!(t));
+            obj.insert(
+                "availableTopics".to_owned(),
+                json!(goat2_host_mcp_catalog::SCREEN_TARGET_API_TOPICS),
+            );
+        }
+    };
     if detail == "full" && path {
         let mut out = e.clone();
         if let Some(obj) = out.as_object_mut() {
+            if !include_output_schema && obj.remove("outputSchema").is_some() {
+                obj.insert("outputSchemaOmitted".to_owned(), json!(true));
+            }
+            apply_screen_topic(obj);
             obj.entry("signature".to_owned())
                 .or_insert_with(|| json!(signature(e)));
             obj.insert("available".to_owned(), availability(e, caller));
@@ -93,6 +128,9 @@ fn described(e: &Value, detail: &str, path: bool, caller: &api::Caller) -> Value
                 if let Some(value) = e.get(key) {
                     result[key] = value.clone();
                 }
+            }
+            if let Some(obj) = result.as_object_mut() {
+                apply_screen_topic(obj);
             }
             if let Some(shapes) = goat2_host_mcp_catalog::shapes::argument_shapes(e) {
                 result["argumentShapes"] = shapes;
@@ -404,6 +442,23 @@ pub(super) fn describe(
             return invalid(describe_entry, message);
         }
     };
+    let include_output_schema = match args.get("includeOutputSchema") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        _ => {
+            return invalid(
+                describe_entry,
+                "includeOutputSchema must be a boolean".into(),
+            );
+        }
+    };
+    let topic = match args.get("topic") {
+        None => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim()),
+        _ => {
+            return invalid(describe_entry, "topic must be a non-empty string".into());
+        }
+    };
     let host = match args.get("host") {
         None => None,
         Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim()),
@@ -485,11 +540,35 @@ pub(super) fn describe(
             if let Some(e) =
                 entry(s).filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed))
             {
+                if let Some(t) = topic {
+                    if e["path"] != "screen.run" {
+                        return invalid(
+                            describe_entry,
+                            "topic is supported only for screen.run (core, tab, app, errors, all)"
+                                .into(),
+                        );
+                    }
+                    if goat2_host_mcp_catalog::screen_target_api_topic(t).is_none() {
+                        return invalid(
+                            describe_entry,
+                            format!(
+                                "Unknown topic \"{t}\" for screen.run; use core, tab, app, errors, or all"
+                            ),
+                        );
+                    }
+                }
                 if !found
                     .iter()
                     .any(|existing: &Value| existing["path"] == e["path"])
                 {
-                    found.push(described(e, path_detail, true, caller));
+                    found.push(described(
+                        e,
+                        path_detail,
+                        true,
+                        caller,
+                        include_output_schema,
+                        topic,
+                    ));
                 }
             } else {
                 missing.push(
@@ -504,6 +583,13 @@ pub(super) fn describe(
         return invalid(
             describe_entry,
             "detail \"full\" describes paths: pass one as path, such as \"thread.send\", or up to 10 as paths, without query.".into(),
+        );
+    }
+
+    if topic.is_some() && (args.get("query").is_some() || resolved_path.is_none()) {
+        return invalid(
+            describe_entry,
+            "topic requires path (such as \"screen.run\") or paths without query.".into(),
         );
     }
 
@@ -648,7 +734,7 @@ pub(super) fn describe(
             .skip(offset)
             .take(limit)
             .map(|m| {
-                let mut item = described(m.entry, detail, false, caller);
+                let mut item = described(m.entry, detail, false, caller, false, None);
                 item["match"] = json!(match m.tier {
                     0 => "exact",
                     1 => "all",
@@ -706,8 +792,32 @@ pub(super) fn describe(
         if let Some(e) =
             entry(path).filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed))
         {
-            return SurfaceResult::ok(
-                json!({"depth": "path", "entry": described(e, path_detail, true, caller)}),
+            if let Some(t) = topic {
+                if e["path"] != "screen.run" {
+                    return invalid(
+                        describe_entry,
+                        "topic is supported only for screen.run (core, tab, app, errors, all)"
+                            .into(),
+                    );
+                }
+                if goat2_host_mcp_catalog::screen_target_api_topic(t).is_none() {
+                    return invalid(
+                        describe_entry,
+                        format!(
+                            "Unknown topic \"{t}\" for screen.run; use core, tab, app, errors, or all"
+                        ),
+                    );
+                }
+            }
+            return SurfaceResult::ok(json!({
+                "depth": "path",
+                "entry": described(e, path_detail, true, caller, include_output_schema, topic)
+            }));
+        }
+        if topic.is_some() {
+            return invalid(
+                describe_entry,
+                "topic is supported only for screen.run (core, tab, app, errors, all)".into(),
             );
         }
         let selected: Vec<_> = entries
@@ -728,7 +838,7 @@ pub(super) fn describe(
         }
         let selected: Vec<_> = selected
             .into_iter()
-            .map(|e| described(e, detail, false, caller))
+            .map(|e| described(e, detail, false, caller, false, None))
             .collect();
         return SurfaceResult::ok(
             json!({"depth": "resource", "resource": path, "entries": selected}),
@@ -969,5 +1079,154 @@ mod tests {
         assert_eq!(remote["status"], "error");
         assert_eq!(remote["error"]["code"], "unavailable");
         assert_eq!(remote["error"]["reason"], "not_available");
+    }
+
+    #[test]
+    fn tier1_describe_full_fits_under_antigravity_8kib_cap_for_all_entries() {
+        let caller = test_caller(ThreadKind::Bot);
+        let mut worst: (usize, String) = (0, String::new());
+        let mut over_cap = Vec::new();
+        for e in registry() {
+            let path = e["path"].as_str().expect("path");
+            let res = describe(
+                &json!({"path": path, "detail": "full"}),
+                &caller,
+                true,
+                true,
+            );
+            let wire = serde_json::to_string(&res).expect("serialize");
+            if wire.len() > worst.0 {
+                worst = (wire.len(), path.to_owned());
+            }
+            if wire.len() > 7_500 {
+                over_cap.push((path.to_owned(), wire.len()));
+            }
+            if path == "screen.run" {
+                assert!(
+                    wire.len() <= 5_500,
+                    "screen.run default detail:full exceeded 5,500 B budget: {} B",
+                    wire.len()
+                );
+            }
+        }
+        assert!(
+            over_cap.is_empty(),
+            "goat_describe detail:full exceeded 7,500 B Antigravity safety ratchet (worst {} = {} B): {:?}",
+            worst.1,
+            worst.0,
+            over_cap
+        );
+    }
+
+    #[test]
+    fn tier1_circuit_key_remote_host_paths_advertise_host_in_schema() {
+        let missing: Vec<&str> = [
+            "thread.launch",
+            "thread.read",
+            "thread.send",
+            "thread.status",
+            "thread.list",
+            "thread.search",
+            "thread.wait",
+            "thread.unwatch",
+            "thread.interrupt",
+            "thread.stop",
+            "task.create",
+            "task.read",
+            "task.cancel",
+            "host.status",
+            "host.diagnostics",
+            "environment.usage",
+            "environment.settings_read",
+            "environment.settings_update",
+            "provider.list",
+            "provider.diagnose",
+            "provider.addable_list",
+            "provider.set_enabled",
+            "provider.update",
+            "provider.set_default",
+        ]
+        .into_iter()
+        .filter(|path| {
+            let e = entry(path).unwrap_or_else(|| panic!("missing catalog entry {path}"));
+            e["inputSchema"]["properties"].get("host").is_none()
+        })
+        .collect();
+        assert!(
+            missing.is_empty(),
+            "circuit_key_for_call remote-host paths missing `host` property in catalog inputSchema: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn tier1_describe_output_schema_opt_in_and_screen_topics_work() {
+        let caller = test_caller(ThreadKind::Bot);
+
+        // Default detail:"full" omits outputSchema and sets outputSchemaOmitted:true.
+        let omitted = serde_json::to_value(describe(
+            &json!({"path": "project.update", "detail": "full"}),
+            &caller,
+            true,
+            true,
+        ))
+        .unwrap();
+        assert_eq!(omitted["status"], "ok");
+        assert!(omitted["value"]["entry"].get("outputSchema").is_none());
+        assert_eq!(omitted["value"]["entry"]["outputSchemaOmitted"], true);
+
+        // Additive opt-in includeOutputSchema:true restores full outputSchema.
+        let included = serde_json::to_value(describe(
+            &json!({"path": "project.update", "detail": "full", "includeOutputSchema": true}),
+            &caller,
+            true,
+            true,
+        ))
+        .unwrap();
+        assert_eq!(included["status"], "ok");
+        assert!(included["value"]["entry"]["outputSchema"].is_object());
+        assert!(
+            included["value"]["entry"]
+                .get("outputSchemaOmitted")
+                .is_none()
+        );
+
+        // screen.run topic queries return topic-specific guides under 7,500 B (except "all").
+        for (topic, needle) in [
+            ("core", "interface TargetBase"),
+            ("tab", "Tab.fillSecret"),
+            ("app", "App.selectText"),
+            ("errors", "Done.verdict"),
+            ("all", "contract screen-target/36"),
+        ] {
+            let res = describe(
+                &json!({"path": "screen.run", "detail": "full", "topic": topic}),
+                &caller,
+                true,
+                true,
+            );
+            let wire = serde_json::to_string(&res).unwrap();
+            let val = serde_json::to_value(&res).unwrap();
+            assert_eq!(val["status"], "ok", "topic={topic}: {val}");
+            assert_eq!(val["value"]["entry"]["topic"], topic);
+            let guide = val["value"]["entry"]["guide"].as_str().unwrap();
+            assert!(guide.contains(needle), "topic={topic} missing `{needle}`");
+            if topic != "all" {
+                assert!(
+                    wire.len() <= 7_500,
+                    "screen.run topic={topic} exceeded 7,500 B cap: {} B",
+                    wire.len()
+                );
+            }
+        }
+
+        // Unknown topic or topic on non-screen.run path returns invalid_params.
+        for bad in [
+            json!({"path": "screen.run", "detail": "full", "topic": "bogus"}),
+            json!({"path": "thread.send", "detail": "full", "topic": "tab"}),
+            json!({"query": "screen", "topic": "tab"}),
+        ] {
+            let res = serde_json::to_value(describe(&bad, &caller, true, true)).unwrap();
+            assert_eq!(res["error"]["reason"], "invalid_params", "{bad}: {res}");
+        }
     }
 }

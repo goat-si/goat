@@ -214,6 +214,7 @@ impl CodeModeMockHost {
             reservations: Arc::new(Mutex::new(HashMap::new())),
             own_keys: Keys::Memory,
             operations: operations::OperationRegistry::new(None),
+            history_reads: Arc::new(tokio::sync::Semaphore::new(HISTORY_READ_CONCURRENCY_LIMIT)),
             producer_entry: None,
         }
     }

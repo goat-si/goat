@@ -106,6 +106,7 @@ pub async fn dispatch(
                 Ok(v) => v,
                 Err(res) => return Some(*res),
             };
+            let _permit = service.history_reads.acquire().await.ok();
             Some(host.thread_search(caller, decoded).await)
         }
         "thread.unwatch" => {
