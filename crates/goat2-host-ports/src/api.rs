@@ -29,6 +29,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn store(&self) -> Arc<dyn ThreadStore>;
     /// Current bot profiles.
     fn bots(&self) -> Vec<BotProfile>;
+    /// The bot's work rows (S5, `bot_work_changed`): sent with every cards answer too, so a
+    /// subscription that lagged or reset gets the rows it may have missed. Empty by default.
+    fn bot_work_rows(&self, _bot_id: &goat2_contracts::BotId) -> Vec<goat2_contracts::BotWorkRow> {
+        Vec::new()
+    }
     /// A card as clients see it: the stored card with host-derived state overlaid (`unread`, and
     /// `fenced` from the host's memory). Every card a cards subscription hands out goes through this.
     fn serve_card(&self, card: ThreadCard) -> ThreadCard {

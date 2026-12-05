@@ -8828,6 +8828,12 @@ impl WsHost for Host {
     fn serves_bot_work_ledger(&self) -> bool {
         crate::bot::watchdog::enabled()
     }
+    fn bot_work_rows(&self, bot_id: &goat2_contracts::BotId) -> Vec<goat2_contracts::BotWorkRow> {
+        if !crate::bot::watchdog::enabled() {
+            return Vec::new();
+        }
+        crate::bot::watchdog::work_rows(self, bot_id)
+    }
     fn serves_ssh_connect(&self) -> bool {
         true
     }
