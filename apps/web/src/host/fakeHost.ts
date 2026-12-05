@@ -1608,6 +1608,13 @@ export class FakeHost implements Transport {
         return this.projectCloneHandler?.(frame) ?? this.fail("not_available", "Project cloning is not available yet.");
       case "cancel_project_clone":
         return this.cancelProjectCloneHandler?.(frame) ?? this.fail("not_available", "Project cloning is not available yet.");
+      case "get_project_clone": {
+        const snapshot = this.projectClones.find((clone) => clone.cloneId === frame.cloneId);
+        return snapshot ? this.ok({ projectCloneSnapshot: snapshot }) : {
+          type: "command_result", ok: false,
+          error: { code: "not_found", reason: "project_clone_not_found", message: "Project clone was not found or has been evicted.", retryable: false },
+        };
+      }
       case "keybindings_get":
         if (!this.keybindingsServed) return this.fail("not_available", "keyboard shortcuts are not kept by this host");
         return this.ok({ keybindings: [...this.keybindings], keybindingsConfigPath: FAKE_KEYBINDINGS_PATH });
