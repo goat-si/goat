@@ -17,7 +17,9 @@ import type { EnvironmentId } from "@goat/contracts";
 import * as Clipboard from "expo-clipboard";
 import {
   useCallback,
+  useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -57,11 +59,14 @@ export interface Goat2LiveViewWebViewProps {
   readonly tabId?: string;
   /** True ONLY while visible, foregrounded, and (for remote threads) explicitly opened. */
   readonly active: boolean;
-  /** True when the paired host advertises `live_view_control`. */
+  /** True when the paired host advertises `live_view_control` and takeover is currently allowed. */
   readonly canOperate: boolean;
+  /** True only for local threads (Privacy Rule 5 bans background PiP on remote threads). */
+  readonly allowPictureInPicture?: boolean;
   readonly background: string;
   readonly onControlChange?: (control: PreviewStreamControl) => void;
   readonly onPictureInPicture?: (state: PreviewPictureInPictureState, detail?: string) => void;
+  readonly onStreamingChange?: (streaming: boolean) => void;
   readonly onDisconnected?: () => void;
 }
 
@@ -131,14 +136,18 @@ export function Goat2LiveViewWebView({
   tabId,
   active,
   canOperate,
+  allowPictureInPicture = false,
   background,
   onControlChange,
   onPictureInPicture,
+  onStreamingChange,
   onDisconnected,
 }: Goat2LiveViewWebViewProps) {
   const gt = useGT();
   const webViewRef = useRef<WebView<object>>(null);
   const webViewReadyRef = useRef(false);
+  const autoRecoverCountRef = useRef(0);
+  const [webViewEpoch, setWebViewEpoch] = useState(0);
   const [webViewError, setWebViewError] = useState<string | null>(null);
 
   const injectPacket = useCallback((packet: PreviewStreamBridgePacket) => {
@@ -148,6 +157,13 @@ export function Goat2LiveViewWebView({
     );
   }, []);
 
+  const handleControlError = useCallback(
+    (message: string) => {
+      Dialog.alert(String(gt("Live view unavailable")), message);
+    },
+    [gt],
+  );
+
   const bridge = useGoat2LiveViewBridge({
     environmentId,
     threadId,
@@ -156,22 +172,27 @@ export function Goat2LiveViewWebView({
     active,
     canOperate,
     onPacket: injectPacket,
+    onControlError: handleControlError,
     ...(onDisconnected !== undefined ? { onDisconnected } : {}),
   });
 
   const bridgeRef = useRef(bridge);
   bridgeRef.current = bridge;
 
+  // Keep `interactive: true` in bridge mode when the host can operate or once initialized so
+  // entering read-only local iOS PiP (toggling `canOperate` false) never reloads the WebView;
+  // actual input gating is enforced by `control.controller === "you"` & `canOperate` in the bridge.
   const configuration = useMemo(
     () =>
       JSON.stringify({
         transport: "goat2-bridge",
         threadId,
         tabId: tabId ?? "active",
-        interactive: canOperate,
+        interactive: true,
+        allowPictureInPicture,
         background,
       } satisfies PreviewStreamConfiguration),
-    [background, canOperate, tabId, threadId],
+    [allowPictureInPicture, background, tabId, threadId],
   );
 
   const source = useMemo(
@@ -181,6 +202,38 @@ export function Goat2LiveViewWebView({
     }),
     [configuration],
   );
+
+  useEffect(() => {
+    webViewReadyRef.current = false;
+  }, [configuration, webViewEpoch]);
+
+  // Match GOAT 1 `PreviewStreamWebView.tsx:298-309`: capture `webViewRef.current` BEFORE React
+  // nulls it on unmount so `stop()` runs inside WKWebView/WebView and exits PiP cleanly.
+  useLayoutEffect(
+    () => () => {
+      const view = webViewRef.current;
+      view?.injectJavaScript("window.GoatPreviewStream?.stop(); true;");
+    },
+    [],
+  );
+
+  const retryWebView = useCallback(() => {
+    autoRecoverCountRef.current = 0;
+    webViewReadyRef.current = false;
+    setWebViewError(null);
+    setWebViewEpoch((value) => value + 1);
+  }, []);
+
+  const handleProcessTermination = useCallback(() => {
+    webViewReadyRef.current = false;
+    if (autoRecoverCountRef.current < 1) {
+      autoRecoverCountRef.current += 1;
+      setWebViewError(null);
+      setWebViewEpoch((value) => value + 1);
+      return;
+    }
+    setWebViewError(String(gt("Browser viewer stopped.")));
+  }, [gt]);
 
   const sendCommand = useCallback((input: PreviewStreamInput) => {
     bridgeRef.current.handleBridgeInput(input);
@@ -206,9 +259,15 @@ export function Goat2LiveViewWebView({
     [],
   );
 
-  const controlling = bridge.control.controller === "you";
-  const anotherViewer = bridge.control.controller === "another-viewer";
   const effectiveOverlay: Goat2LiveViewOverlayReason = webViewError ? "error" : bridge.overlay;
+  const isStreaming = effectiveOverlay === "streaming";
+  const controlling = isStreaming && bridge.control.controller === "you";
+  const anotherViewer = isStreaming && bridge.control.controller === "another-viewer";
+
+  useEffect(() => {
+    onStreamingChange?.(isStreaming);
+  }, [isStreaming, onStreamingChange]);
+
   const overlayInfo = overlayCopy(
     gt,
     effectiveOverlay,
@@ -269,13 +328,7 @@ export function Goat2LiveViewWebView({
             <Button
               label={String(gt("Take control"))}
               tone="secondary"
-              disabled={
-                anotherViewer ||
-                bridge.controlPending ||
-                effectiveOverlay === "private" ||
-                effectiveOverlay === "disconnected" ||
-                effectiveOverlay === "error"
-              }
+              disabled={!isStreaming || anotherViewer || bridge.controlPending}
               onPress={bridge.takeControl}
             />
           )
@@ -345,6 +398,7 @@ export function Goat2LiveViewWebView({
 
       <View className="relative flex-1">
         <WebView<object>
+          key={`${threadId}:${tabId ?? "active"}:${allowPictureInPicture ? "pip" : "nopip"}:${webViewEpoch}`}
           ref={webViewRef}
           source={source}
           originWhitelist={["*"]}
@@ -355,19 +409,13 @@ export function Goat2LiveViewWebView({
           contentInsetAdjustmentBehavior="never"
           setSupportMultipleWindows={false}
           allowsInlineMediaPlayback
-          allowsPictureInPictureMediaPlayback
+          allowsPictureInPictureMediaPlayback={allowPictureInPicture}
           mediaPlaybackRequiresUserAction={false}
           style={{ flex: 1, backgroundColor: background }}
           onError={() => setWebViewError(String(gt("Browser viewer could not load.")))}
           onHttpError={() => setWebViewError(String(gt("Browser viewer could not load.")))}
-          onContentProcessDidTerminate={() => {
-            webViewReadyRef.current = false;
-            setWebViewError(String(gt("Browser viewer stopped.")));
-          }}
-          onRenderProcessGone={() => {
-            webViewReadyRef.current = false;
-            setWebViewError(String(gt("Browser viewer stopped.")));
-          }}
+          onContentProcessDidTerminate={handleProcessTermination}
+          onRenderProcessGone={handleProcessTermination}
           onShouldStartLoadWithRequest={(request) =>
             request.url === "about:blank" || request.url === source.baseUrl
           }
@@ -375,12 +423,14 @@ export function Goat2LiveViewWebView({
             const message = previewStreamMessage(event.nativeEvent.data);
             if (message === null) return;
             switch (message.type) {
+              case "ready":
+                autoRecoverCountRef.current = 0;
+                webViewReadyRef.current = true;
+                setWebViewError(null);
+                bridgeRef.current.flushToWebView();
+                return;
               case "status":
-                if (message.status === "connecting") {
-                  webViewReadyRef.current = true;
-                  setWebViewError(null);
-                  bridgeRef.current.flushToWebView();
-                } else if (message.status === "error") {
+                if (message.status === "error") {
                   setWebViewError(message.detail ?? String(gt("Browser viewer stopped.")));
                 }
                 return;
@@ -424,6 +474,9 @@ export function Goat2LiveViewWebView({
               <AppText className="text-center text-xs text-foreground-muted">
                 {overlayInfo.detail}
               </AppText>
+            ) : null}
+            {webViewError !== null ? (
+              <Button label={String(gt("Retry"))} tone="secondary" onPress={retryWebView} />
             ) : null}
           </View>
         ) : null}

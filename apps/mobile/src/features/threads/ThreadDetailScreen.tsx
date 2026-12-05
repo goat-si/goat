@@ -61,7 +61,7 @@ import {
 } from "@goat/contracts";
 import type { ActiveTurnComposerAction } from "@goat/client-runtime/state/composer-dispatch";
 import * as Haptics from "expo-haptics";
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   AppState,
   Keyboard,
@@ -314,24 +314,31 @@ function ThreadDetailBody(
           return cell !== null && (cell.targetKind === "site" || cell.targetKind === "browser");
         }),
     );
-  const openBrowserPreview = (tabId?: string, surface?: "browser" | "desktop") => {
-    Keyboard.dismiss();
-    navigation.navigate("ThreadBrowserPreview", {
-      environmentId: props.environmentId,
-      threadId: props.selectedThread.id,
-      ...(tabId === undefined ? {} : { tabId }),
-      ...(surface === undefined ? {} : { surface }),
-    });
-  };
-  const liveViewContextValue = {
-    browserLiveEnabled: goat2BrowserLiveEnabled,
-    desktopLiveEnabled: goat2DesktopLiveEnabled,
-    ...(goat2BrowserLiveEnabled || goat2DesktopLiveEnabled
-      ? {
-          onOpenLiveView: (surface: "browser" | "desktop") => openBrowserPreview(undefined, surface),
-        }
-      : {}),
-  };
+  const openBrowserPreview = useCallback(
+    (tabId?: string, surface?: "browser" | "desktop") => {
+      Keyboard.dismiss();
+      navigation.navigate("ThreadBrowserPreview", {
+        environmentId: props.environmentId,
+        threadId: props.selectedThread.id,
+        ...(tabId === undefined ? {} : { tabId }),
+        ...(surface === undefined ? {} : { surface }),
+      });
+    },
+    [navigation, props.environmentId, props.selectedThread.id],
+  );
+  const liveViewContextValue = useMemo(
+    () => ({
+      browserLiveEnabled: goat2BrowserLiveEnabled,
+      desktopLiveEnabled: goat2DesktopLiveEnabled,
+      ...(goat2BrowserLiveEnabled || goat2DesktopLiveEnabled
+        ? {
+            onOpenLiveView: (surface: "browser" | "desktop") =>
+              openBrowserPreview(undefined, surface),
+          }
+        : {}),
+    }),
+    [goat2BrowserLiveEnabled, goat2DesktopLiveEnabled, openBrowserPreview],
+  );
   const insets = useSafeAreaInsets();
   const isKeyboardVisible = useKeyboardState((state) => state.isVisible);
   const liveKeyboardHeight = useKeyboardState((state) => state.height);

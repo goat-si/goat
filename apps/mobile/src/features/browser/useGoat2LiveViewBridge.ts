@@ -18,11 +18,14 @@ import type {
   PreviewStreamControl,
   PreviewStreamInput,
 } from "@goat/client-runtime/preview/server-browser-stream";
-import { createEnvironmentCommand } from "@goat/client-runtime/state/runtime";
+import {
+  createEnvironmentCommand,
+  squashAtomCommandFailure,
+} from "@goat/client-runtime/state/runtime";
 import type { EnvironmentId } from "@goat/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -80,24 +83,61 @@ export function mapUnavailableReason(
     case "user_in_control":
       return "paused";
     case "stopped":
+    case "appNotApproved":
+    case "screenRecordingNotGranted":
+    case "unsupported":
+    case "captureFailed":
     case "no_permission":
     case "not_granted":
     case "no_display":
       return "stopped";
+    case "windowUnknown":
+    case "windowGone":
     default:
       return "no_tab";
   }
 }
+
+const COORD_MAX = 16_384;
+const WHEEL_MIN = -32_768;
+const WHEEL_MAX = 32_768;
+const MOUSE_BUTTONS_MASK = 7;
+const CLICK_COUNT_MAX = 10;
+const MODIFIERS_MAX = 15;
+const KEY_CODE_MAX = 65_535;
+const KEY_TOKEN_MAX_CHARS = 64;
+const INPUT_TEXT_MAX_CHARS = 10_000;
 
 function clampInt(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
   return Math.max(min, Math.min(max, Math.round(value)));
 }
 
+/** Matches Rust `LiveViewInputText::new` (`1..=10_000` chars; allows `\n`, `\r`, `\t`, strips other control chars). */
+function sanitizeLiveViewText(text: string): string {
+  const cleaned = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, "");
+  if (cleaned.length === 0) return "";
+  const chars = Array.from(cleaned);
+  return chars.length <= INPUT_TEXT_MAX_CHARS
+    ? cleaned
+    : chars.slice(0, INPUT_TEXT_MAX_CHARS).join("");
+}
+
+/** Matches Rust `validate_live_key` / `validate_live_code` (no control chars, max 64 code points). */
+function sanitizeKeyToken(value: string): string {
+  const cleaned = value.replace(/[\u0000-\u001F\u007F-\u009F]/g, "");
+  if (cleaned.length === 0) return "";
+  const chars = Array.from(cleaned);
+  return chars.length <= KEY_TOKEN_MAX_CHARS
+    ? cleaned
+    : chars.slice(0, KEY_TOKEN_MAX_CHARS).join("");
+}
+
 /**
  * Maps a GOAT 1 WebView `PreviewStreamInput` to a GOAT 2 contract `LiveViewInputEvent`.
- * Structurally rejects `navigate`, `resize`, `stopLoading`, and `dialog` (Privacy Rule 6:
- * phones never send URLs or navigate commands to browser live view).
+ * Enforces every Rust contract bound (`preview_frames.rs:168-271`) so an out-of-range UI gesture
+ * or paste payload never triggers an un-correlated host `bad_frame` error, and structurally
+ * rejects `navigate`, `resize`, `stopLoading`, and `dialog` (Privacy Rule 6).
  */
 export function mapPreviewInputToLiveViewEvent(
   input: PreviewStreamInput,
@@ -107,42 +147,50 @@ export function mapPreviewInputToLiveViewEvent(
       return {
         type: "mouse",
         action: input.action,
-        x: clampInt(input.x, -32_768, 32_768),
-        y: clampInt(input.y, -32_768, 32_768),
+        x: clampInt(input.x, 0, COORD_MAX),
+        y: clampInt(input.y, 0, COORD_MAX),
         button: input.button,
-        buttons: clampInt(input.buttons, 0, 31),
-        clickCount: clampInt(input.clickCount, 0, 16),
-        modifiers: clampInt(input.modifiers, 0, 15),
+        buttons: clampInt(input.buttons, 0, 255) & MOUSE_BUTTONS_MASK,
+        clickCount: clampInt(input.clickCount, 0, CLICK_COUNT_MAX),
+        modifiers: clampInt(input.modifiers, 0, MODIFIERS_MAX),
       };
     case "wheel":
       return {
         type: "wheel",
-        x: clampInt(input.x, -32_768, 32_768),
-        y: clampInt(input.y, -32_768, 32_768),
-        deltaX: clampInt(input.deltaX, -32_768, 32_768),
-        deltaY: clampInt(input.deltaY, -32_768, 32_768),
-        modifiers: clampInt(input.modifiers, 0, 15),
+        x: clampInt(input.x, 0, COORD_MAX),
+        y: clampInt(input.y, 0, COORD_MAX),
+        deltaX: clampInt(input.deltaX, WHEEL_MIN, WHEEL_MAX),
+        deltaY: clampInt(input.deltaY, WHEEL_MIN, WHEEL_MAX),
+        modifiers: clampInt(input.modifiers, 0, MODIFIERS_MAX),
       };
-    case "key":
+    case "key": {
+      const key = sanitizeKeyToken(input.key);
+      if (key.length === 0) return null;
+      const code = sanitizeKeyToken(input.code);
+      const sanitizedText =
+        typeof input.text === "string" ? sanitizeLiveViewText(input.text) : "";
       return {
         type: "key",
         action: input.action,
-        key: input.key,
-        code: input.code,
+        key,
+        code,
         ...(typeof input.keyCode === "number" && Number.isFinite(input.keyCode)
-          ? { keyCode: clampInt(input.keyCode, 0, 65_535) }
+          ? { keyCode: clampInt(input.keyCode, 0, KEY_CODE_MAX) }
           : {}),
-        ...(typeof input.text === "string" && input.text.length > 0 ? { text: input.text } : {}),
-        modifiers: clampInt(input.modifiers, 0, 15),
+        ...(sanitizedText.length > 0 ? { text: sanitizedText } : {}),
+        modifiers: clampInt(input.modifiers, 0, MODIFIERS_MAX),
       };
-    case "text":
-      if (input.text.length === 0) return null;
-      return { type: "text", text: input.text };
+    }
+    case "text": {
+      const text = sanitizeLiveViewText(input.text);
+      if (text.length === 0) return null;
+      return { type: "text", text };
+    }
     case "probe":
       return {
         type: "probe",
-        x: clampInt(input.x, -32_768, 32_768),
-        y: clampInt(input.y, -32_768, 32_768),
+        x: clampInt(input.x, 0, COORD_MAX),
+        y: clampInt(input.y, 0, COORD_MAX),
       };
     case "history":
       return {
@@ -244,9 +292,18 @@ export const goat2LiveViewSendInputCommand = createEnvironmentCommand(connection
 });
 
 type LiveStreamEvent =
+  | { readonly kind: "connecting" }
   | { readonly kind: "update"; readonly update: Goat2PreviewFrameUpdate }
   | { readonly kind: "disconnected" }
   | { readonly kind: "error"; readonly message: string };
+
+function extractCommandErrorReason(error: unknown): string | null {
+  if (typeof error === "object" && error !== null && "reason" in error) {
+    const reason = (error as { readonly reason?: unknown }).reason;
+    if (typeof reason === "string" && reason.trim().length > 0) return reason.trim();
+  }
+  return null;
+}
 
 function formatStreamError(error: unknown): string {
   if (error instanceof Error && error.message.trim().length > 0) return error.message.trim();
@@ -306,6 +363,7 @@ export interface UseGoat2LiveViewBridgeOptions {
   readonly frameIntervalMs?: number;
   readonly onPacket: (packet: PreviewStreamBridgePacket) => void;
   readonly onDisconnected?: () => void;
+  readonly onControlError?: (message: string) => void;
 }
 
 export interface Goat2LiveViewBridgeState {
@@ -338,16 +396,31 @@ export function useGoat2LiveViewBridge(
 
   const onPacketRef = useRef(options.onPacket);
   const onDisconnectedRef = useRef(options.onDisconnected);
+  const onControlErrorRef = useRef(options.onControlError);
   const takeCmdRef = useRef(takeCmd);
   const releaseCmdRef = useRef(releaseCmd);
   const inputCmdRef = useRef(inputCmd);
+  const activeRef = useRef(active);
+  const canOperateRef = useRef(canOperate);
+  const mountedRef = useRef(true);
+  const takeEpochRef = useRef(0);
   useEffect(() => {
     onPacketRef.current = options.onPacket;
     onDisconnectedRef.current = options.onDisconnected;
+    onControlErrorRef.current = options.onControlError;
     takeCmdRef.current = takeCmd;
     releaseCmdRef.current = releaseCmd;
     inputCmdRef.current = inputCmd;
+    activeRef.current = active;
+    canOperateRef.current = canOperate;
   });
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      takeEpochRef.current += 1;
+    };
+  }, []);
 
   const [overlay, setOverlay] = useState<Goat2LiveViewOverlayReason>("connecting");
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
@@ -410,8 +483,9 @@ export function useGoat2LiveViewBridge(
   }, [canOperate, publishControl]);
 
   const releaseControl = useCallback(() => {
+    takeEpochRef.current += 1;
     const wasControlling = controlRef.current.controller === "you";
-    publishControl("agent", canOperate);
+    publishControl("unclaimed", canOperateRef.current);
     if (!wasControlling) return;
     setControlPending(true);
     void releaseCmdRef
@@ -424,11 +498,12 @@ export function useGoat2LiveViewBridge(
         },
       })
       .then((result) => {
+        if (!mountedRef.current) return;
         if (AsyncResult.isSuccess(result) && result.value) {
           const state = result.value;
           publishControl(
             mapLiveViewController(state.controller),
-            canOperate && state.canOperate,
+            canOperateRef.current && state.canOperate,
             state.generation,
             state.viewportWidth && state.viewportHeight
               ? { width: state.viewportWidth, height: state.viewportHeight }
@@ -437,12 +512,13 @@ export function useGoat2LiveViewBridge(
         }
       })
       .finally(() => {
-        setControlPending(false);
+        if (mountedRef.current) setControlPending(false);
       });
-  }, [canOperate, environmentId, publishControl, surface, threadId]);
+  }, [environmentId, publishControl, surface, threadId]);
 
   const takeControl = useCallback(() => {
-    if (!canOperate || !active) return;
+    if (!canOperateRef.current || !activeRef.current) return;
+    const epoch = ++takeEpochRef.current;
     setControlPending(true);
     setErrorDetail(null);
     void takeCmdRef
@@ -455,26 +531,52 @@ export function useGoat2LiveViewBridge(
         },
       })
       .then((result) => {
+        const stale =
+          !mountedRef.current ||
+          takeEpochRef.current !== epoch ||
+          !activeRef.current ||
+          !canOperateRef.current;
+        if (stale) {
+          // Rule 4: an in-flight takeover that settled after blur/background/unmount/release
+          // MUST immediately release the host lease so no orphaned lease remains active.
+          if (AsyncResult.isSuccess(result) && result.value.controller === "you") {
+            const settledTabId = result.value.tabId ?? activeTabIdRef.current;
+            void releaseCmdRef
+              .current({
+                environmentId,
+                input: {
+                  threadId,
+                  surface,
+                  ...(settledTabId !== undefined ? { tabId: settledTabId } : {}),
+                },
+              })
+              .catch(() => undefined);
+          }
+          return;
+        }
         if (AsyncResult.isSuccess(result)) {
           const state = result.value;
           if (state.tabId) activeTabIdRef.current = state.tabId;
           publishControl(
             mapLiveViewController(state.controller),
-            canOperate && state.canOperate,
+            canOperateRef.current && state.canOperate,
             state.generation,
             state.viewportWidth && state.viewportHeight
               ? { width: state.viewportWidth, height: state.viewportHeight }
               : undefined,
           );
         } else if (AsyncResult.isFailure(result)) {
-          publishControl("unclaimed", canOperate);
-          setErrorDetail(formatStreamError(result.cause));
+          const squashed = squashAtomCommandFailure(result);
+          publishControl("unclaimed", canOperateRef.current);
+          onControlErrorRef.current?.(formatStreamError(squashed));
         }
       })
       .finally(() => {
-        setControlPending(false);
+        if (mountedRef.current && takeEpochRef.current === epoch) {
+          setControlPending(false);
+        }
       });
-  }, [active, canOperate, environmentId, publishControl, surface, threadId]);
+  }, [environmentId, publishControl, surface, threadId]);
 
   const handleBridgeInput = useCallback(
     (input: PreviewStreamInput) => {
@@ -486,7 +588,9 @@ export function useGoat2LiveViewBridge(
         releaseControl();
         return;
       }
-      if (controlRef.current.controller !== "you" || !active) return;
+      if (controlRef.current.controller !== "you" || !activeRef.current || !canOperateRef.current) {
+        return;
+      }
       const event = mapPreviewInputToLiveViewEvent(input);
       if (!event) return;
       void inputCmdRef
@@ -500,6 +604,7 @@ export function useGoat2LiveViewBridge(
           },
         })
         .then((result) => {
+          if (!mountedRef.current) return;
           if (AsyncResult.isSuccess(result)) {
             if (input.type === "probe") {
               // Echo back exact floating-point coordinates stored in `preview-stream.browser.ts`
@@ -512,15 +617,22 @@ export function useGoat2LiveViewBridge(
               });
             }
           } else if (AsyncResult.isFailure(result)) {
-            const msg = formatStreamError(result.cause);
-            if (msg.toLowerCase().includes("take control") || msg.toLowerCase().includes("not_in_control")) {
-              publishControl("unclaimed", canOperate);
+            const squashed = squashAtomCommandFailure(result);
+            const reason = extractCommandErrorReason(squashed);
+            const msg = formatStreamError(squashed).toLowerCase();
+            if (
+              reason === "not_in_control" ||
+              msg.includes("take control") ||
+              msg.includes("not_in_control")
+            ) {
+              takeEpochRef.current += 1;
+              publishControl("unclaimed", canOperateRef.current);
             }
           }
         })
         .catch(() => undefined);
     },
-    [active, canOperate, environmentId, publishControl, releaseControl, surface, takeControl, threadId],
+    [environmentId, publishControl, releaseControl, surface, takeControl, threadId],
   );
 
   const flushToWebView = useCallback(() => {
@@ -550,16 +662,17 @@ export function useGoat2LiveViewBridge(
   }, [overlay]);
 
   // Subscribe to `subscribe_preview_frames` ONLY while `active === true`.
-  // On deactivation (background, blur, unmount, remote re-mask): wipe canvas immediately,
-  // release control if held, and tear down the stream so `unsubscribe` is sent immediately.
+  // Kept independent of `canOperate` so entering read-only local iOS PiP releases control
+  // without restarting or wiping the frame stream.
   useEffect(() => {
     if (!active || typeof (connectionAtomRuntime as { atom?: unknown })?.atom !== "function") {
+      takeEpochRef.current += 1;
       lastFrameRef.current = null;
       onPacketRef.current({ type: "wipe", reason: "paused" });
       if (controlRef.current.controller === "you") {
         releaseControl();
       } else {
-        publishControl("unclaimed", canOperate);
+        publishControl("unclaimed", canOperateRef.current);
       }
       setOverlay("connecting");
       return;
@@ -569,61 +682,72 @@ export function useGoat2LiveViewBridge(
     setErrorDetail(null);
     lastFrameRef.current = null;
 
-    const frameAtom = connectionAtomRuntime.atom(
-      Stream.unwrap(
-        Effect.gen(function* () {
-          const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-          return registry.runStream(
-            environmentId,
-            Stream.unwrap(
-              Effect.gen(function* () {
-                const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-                return SubscriptionRef.changes(supervisor.session).pipe(
-                  Stream.switchMap((sessionOption) => {
-                    if (Option.isNone(sessionOption)) {
-                      return Stream.succeed<LiveStreamEvent>({ kind: "disconnected" });
-                    }
-                    const client = sessionOption.value.client as unknown as DynamicStreamClient;
-                    const subscribe = client[GOAT2_LIVE_VIEW_METHODS.subscribePreviewFrames];
-                    if (typeof subscribe !== "function") {
-                      return Stream.succeed<LiveStreamEvent>({
-                        kind: "error",
-                        message: "Live view is not supported by this host.",
-                      });
-                    }
-                    return subscribe({
-                      threadId,
-                      surface,
-                      ...(tabId !== undefined ? { tabId } : {}),
-                      maxWidth,
-                      frameIntervalMs,
-                    }).pipe(
-                      Stream.map(
-                        (update): LiveStreamEvent => ({
-                          kind: "update",
-                          update: update as Goat2PreviewFrameUpdate,
-                        }),
-                      ),
-                      Stream.catch((cause) =>
-                        Stream.succeed<LiveStreamEvent>({
+    const frameAtom = connectionAtomRuntime
+      .atom(
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+            return registry.runStream(
+              environmentId,
+              Stream.unwrap(
+                Effect.gen(function* () {
+                  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+                  return SubscriptionRef.changes(supervisor.session).pipe(
+                    Stream.switchMap((sessionOption) => {
+                      if (Option.isNone(sessionOption)) {
+                        return Stream.succeed<LiveStreamEvent>({ kind: "disconnected" });
+                      }
+                      const client = sessionOption.value.client as unknown as DynamicStreamClient;
+                      const subscribe = client[GOAT2_LIVE_VIEW_METHODS.subscribePreviewFrames];
+                      if (typeof subscribe !== "function") {
+                        return Stream.succeed<LiveStreamEvent>({
                           kind: "error",
-                          message: formatStreamError(cause),
-                        }),
-                      ),
-                    );
-                  }),
-                );
-              }),
-            ),
-          );
-        }),
-      ),
-    );
+                          message: "Live view is not supported by this host.",
+                        });
+                      }
+                      return Stream.concat(
+                        Stream.succeed<LiveStreamEvent>({ kind: "connecting" }),
+                        subscribe({
+                          threadId,
+                          surface,
+                          ...(tabId !== undefined ? { tabId } : {}),
+                          maxWidth,
+                          frameIntervalMs,
+                        }).pipe(
+                          Stream.map(
+                            (update): LiveStreamEvent => ({
+                              kind: "update",
+                              update: update as Goat2PreviewFrameUpdate,
+                            }),
+                          ),
+                          Stream.catch((cause) =>
+                            Stream.succeed<LiveStreamEvent>({
+                              kind: "error",
+                              message: formatStreamError(cause),
+                            }),
+                          ),
+                        ),
+                      );
+                    }),
+                  );
+                }),
+              ),
+            );
+          }),
+        ),
+      )
+      .pipe(Atom.setIdleTTL(0));
 
     const handleFrameResult = (result: AsyncResult.AsyncResult<LiveStreamEvent, unknown>) => {
       if (!AsyncResult.isSuccess(result)) return;
       const item = result.value;
+      if (item.kind === "connecting") {
+        setErrorDetail(null);
+        setOverlay("connecting");
+        return;
+      }
       if (item.kind === "disconnected") {
+        takeEpochRef.current += 1;
         lastFrameRef.current = null;
         publishControl("unclaimed", false);
         setOverlay("disconnected");
@@ -632,8 +756,9 @@ export function useGoat2LiveViewBridge(
         return;
       }
       if (item.kind === "error") {
+        takeEpochRef.current += 1;
         lastFrameRef.current = null;
-        publishControl("unclaimed", canOperate);
+        publishControl("unclaimed", canOperateRef.current);
         setErrorDetail(item.message);
         setOverlay("error");
         onPacketRef.current({ type: "wipe", reason: "disconnected" });
@@ -653,11 +778,18 @@ export function useGoat2LiveViewBridge(
         if (ev.viewportWidth && ev.viewportHeight) {
           viewportRef.current = { width: ev.viewportWidth, height: ev.viewportHeight };
         }
+        if (controlRef.current.canOperate !== canOperateRef.current) {
+          publishControl(controlRef.current.controller, canOperateRef.current);
+        }
         setErrorDetail(null);
         setOverlay("streaming");
         onPacketRef.current(packet);
       } else if (ev.type === "unavailable") {
+        takeEpochRef.current += 1;
         lastFrameRef.current = null;
+        if (controlRef.current.controller === "you") {
+          releaseControl();
+        }
         const mapped = mapUnavailableReason(ev.reason);
         setOverlay(mapped);
         onPacketRef.current({ type: "wipe", reason: mapped });
@@ -667,9 +799,72 @@ export function useGoat2LiveViewBridge(
     const unsubscribeFrames = appAtomRegistry.subscribe(frameAtom, handleFrameResult);
     handleFrameResult(appAtomRegistry.get(frameAtom));
 
-    let unsubscribeControl: (() => void) | undefined;
-    if (canOperate) {
-      const controlAtom = connectionAtomRuntime.atom(
+    return () => {
+      takeEpochRef.current += 1;
+      unsubscribeFrames();
+      lastFrameRef.current = null;
+      onPacketRef.current({ type: "wipe", reason: "paused" });
+      if (controlRef.current.controller === "you") {
+        void releaseCmdRef
+          .current({
+            environmentId,
+            input: {
+              threadId,
+              surface,
+              ...(activeTabIdRef.current !== undefined ? { tabId: activeTabIdRef.current } : {}),
+            },
+          })
+          .catch(() => undefined);
+      }
+      const cleared: PreviewStreamControl = {
+        controller: "unclaimed",
+        canOperate: canOperateRef.current,
+        generation: controlRef.current.generation,
+        dialog: null,
+      };
+      controlRef.current = cleared;
+      if (mountedRef.current) {
+        setControl(cleared);
+        onPacketRef.current({
+          type: "control",
+          controller: cleared.controller,
+          canOperate: cleared.canOperate,
+          generation: cleared.generation,
+        });
+      }
+    };
+  }, [
+    active,
+    environmentId,
+    frameIntervalMs,
+    maxWidth,
+    publishControl,
+    releaseControl,
+    surface,
+    tabId,
+    threadId,
+  ]);
+
+  // Subscribe to unsolicited `live_view_control_changed` revocations while `active && canOperate`.
+  // When `canOperate` drops to `false` (e.g. entering read-only local iOS PiP, blurring, or
+  // backgrounding), immediately cancel any in-flight takeover and release active control (Rule 4).
+  useEffect(() => {
+    if (
+      !active ||
+      !canOperate ||
+      typeof (connectionAtomRuntime as { atom?: unknown })?.atom !== "function"
+    ) {
+      takeEpochRef.current += 1;
+      if (controlRef.current.controller === "you") {
+        releaseControl();
+      } else if (controlRef.current.canOperate !== canOperate) {
+        publishControl(controlRef.current.controller, canOperate);
+      }
+      return;
+    }
+
+    const controlAtom = connectionAtomRuntime
+      .atom(
         Stream.unwrap(
           Effect.gen(function* () {
             const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
@@ -695,26 +890,25 @@ export function useGoat2LiveViewBridge(
             );
           }),
         ),
+      )
+      .pipe(Atom.setIdleTTL(0));
+
+    const unsubscribeControl = appAtomRegistry.subscribe(controlAtom, (result) => {
+      if (!AsyncResult.isSuccess(result)) return;
+      const state = result.value;
+      publishControl(
+        mapLiveViewController(state.controller),
+        canOperateRef.current && state.canOperate,
+        state.generation,
+        state.viewportWidth && state.viewportHeight
+          ? { width: state.viewportWidth, height: state.viewportHeight }
+          : undefined,
       );
-      unsubscribeControl = appAtomRegistry.subscribe(controlAtom, (result) => {
-        if (!AsyncResult.isSuccess(result)) return;
-        const state = result.value;
-        publishControl(
-          mapLiveViewController(state.controller),
-          canOperate && state.canOperate,
-          state.generation,
-          state.viewportWidth && state.viewportHeight
-            ? { width: state.viewportWidth, height: state.viewportHeight }
-            : undefined,
-        );
-      });
-    }
+    });
 
     return () => {
-      unsubscribeFrames();
-      unsubscribeControl?.();
-      lastFrameRef.current = null;
-      onPacketRef.current({ type: "wipe", reason: "paused" });
+      takeEpochRef.current += 1;
+      unsubscribeControl();
       if (controlRef.current.controller === "you") {
         void releaseCmdRef
           .current({
@@ -726,26 +920,25 @@ export function useGoat2LiveViewBridge(
             },
           })
           .catch(() => undefined);
-        controlRef.current = {
+        const cleared: PreviewStreamControl = {
           controller: "unclaimed",
-          canOperate,
+          canOperate: canOperateRef.current,
           generation: controlRef.current.generation,
           dialog: null,
         };
+        controlRef.current = cleared;
+        if (mountedRef.current) {
+          setControl(cleared);
+          onPacketRef.current({
+            type: "control",
+            controller: cleared.controller,
+            canOperate: cleared.canOperate,
+            generation: cleared.generation,
+          });
+        }
       }
     };
-  }, [
-    active,
-    canOperate,
-    environmentId,
-    frameIntervalMs,
-    maxWidth,
-    publishControl,
-    releaseControl,
-    surface,
-    tabId,
-    threadId,
-  ]);
+  }, [active, canOperate, environmentId, publishControl, releaseControl, surface, threadId]);
 
   return {
     overlay,

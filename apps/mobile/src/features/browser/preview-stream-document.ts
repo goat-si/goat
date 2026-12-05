@@ -13,6 +13,7 @@ export interface PreviewStreamConfiguration {
   readonly threadId: string;
   readonly tabId: string;
   readonly interactive: boolean;
+  readonly allowPictureInPicture?: boolean;
   readonly background: string;
 }
 
@@ -59,6 +60,7 @@ export type PreviewStreamMessage =
   | { readonly type: "clipboard"; readonly text: string }
   | ({ readonly type: "download" } & PreviewStreamDownload)
   | { readonly type: "fileChooser"; readonly chooser: PreviewStreamFileChooser | null }
+  | { readonly type: "ready" }
   | { readonly type: "bridgeInput"; readonly input: PreviewStreamInput }
   | {
       readonly type: "pictureInPicture";

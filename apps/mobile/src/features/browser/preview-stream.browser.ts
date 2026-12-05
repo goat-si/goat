@@ -112,6 +112,7 @@ export function start(configuration: PreviewStreamConfiguration) {
 
   let stopped = false;
   let streaming = false;
+  let suppressed = false;
   let viewport: PreviewStreamViewport | null = null;
   let size: { width: number; height: number } | null = null;
   let cap: { width: number; height: number } | null = null;
@@ -221,13 +222,19 @@ export function start(configuration: PreviewStreamConfiguration) {
     else video.webkitSetPresentationMode?.("inline");
   };
   const wipeCanvasFailClosed = () => {
-    // Privacy Rule 1: discard any queued/in-flight decode, zero canvas pixels, exit PiP, and clear input.
+    // Privacy Rule 1: discard any queued/in-flight decode, zero canvas pixels, exit & clear PiP video,
+    // and clear input without bouncing a reconnect/ready message back to React Native.
+    suppressed = true;
+    streaming = false;
     painter.setSuppressed(true);
     canvas.width = 0;
     canvas.height = 0;
     exitPictureInPictureIfActive();
+    if (video) {
+      video.pause();
+      video.srcObject = null;
+    }
     clearInput();
-    if (streaming) reportStatus("connecting");
   };
   const receiveBridgePacket = (packet: PreviewStreamBridgePacket) => {
     if (!isGoat2Bridge || stopped) return;
@@ -238,6 +245,10 @@ export function start(configuration: PreviewStreamConfiguration) {
         if (vpW > 0 && vpH > 0) applyViewport({ width: vpW, height: vpH });
         const bytes = decodeBase64ToArrayBuffer(packet.data);
         if (!bytes) return;
+        suppressed = false;
+        if (video && pipStream && video.srcObject === null) {
+          video.srcObject = pipStream;
+        }
         painter.setSuppressed(false);
         painter.paint(bytes);
         return;
@@ -725,8 +736,9 @@ export function start(configuration: PreviewStreamConfiguration) {
 
   // WebKit reports no support on a video that has not loaded yet; check the prototype.
   const videoPrototype: PresentationVideo = HTMLVideoElement.prototype;
+  const allowPiP = configuration.allowPictureInPicture ?? interactive;
   const pictureInPictureSupported =
-    interactive &&
+    allowPiP &&
     typeof canvas.captureStream === "function" &&
     typeof CanvasCaptureMediaStreamTrack === "function" &&
     ((document.pictureInPictureEnabled === true &&
@@ -734,6 +746,7 @@ export function start(configuration: PreviewStreamConfiguration) {
       typeof videoPrototype.webkitSetPresentationMode === "function");
   // WebKit revokes activation after return; start picture in picture before awaiting. Prepare paused video before the tap.
   let video: PresentationVideo | null = null;
+  let pipStream: MediaStream | null = null;
   let track: CanvasCaptureMediaStreamTrack | null = null;
   const pictureInPictureActive = () =>
     video !== null &&
@@ -748,12 +761,18 @@ export function start(configuration: PreviewStreamConfiguration) {
     });
   // Called after each paint. A frame drawn before the player attached is lost, so retry.
   const sendPictureInPictureFrame = () => {
-    if (video && (video.readyState === HTMLMediaElement.HAVE_NOTHING || pictureInPictureActive())) {
+    if (
+      !suppressed &&
+      video &&
+      video.srcObject !== null &&
+      (video.readyState === HTMLMediaElement.HAVE_NOTHING || pictureInPictureActive())
+    ) {
       track?.requestFrame();
     }
   };
   if (pictureInPictureSupported) {
     const stream = canvas.captureStream(0);
+    pipStream = stream;
     const [captured] = stream.getVideoTracks();
     const element: PresentationVideo = document.createElement("video");
     element.muted = true;
@@ -781,6 +800,10 @@ export function start(configuration: PreviewStreamConfiguration) {
     if (pictureInPictureActive()) {
       if (document.pictureInPictureElement) void document.exitPictureInPicture().catch(() => {});
       else element.webkitSetPresentationMode?.("inline");
+      return;
+    }
+    if (suppressed || !streaming || canvas.width === 0 || canvas.height === 0) {
+      reportPictureInPicture("Picture in picture is unavailable.");
       return;
     }
     if (element.readyState === HTMLMediaElement.HAVE_NOTHING) {
@@ -818,8 +841,13 @@ export function start(configuration: PreviewStreamConfiguration) {
       painter.stop();
       client?.stop();
       client = null;
+      exitPictureInPictureIfActive();
+      if (video) {
+        video.pause();
+        video.srcObject = null;
+      }
       track?.stop();
-      if (video) video.srcObject = null;
+      pipStream = null;
     },
     command: (message) => {
       send(message);
@@ -830,5 +858,6 @@ export function start(configuration: PreviewStreamConfiguration) {
   if (isGoat2Bridge) connect();
   window.addEventListener("pagehide", stop, { once: true });
   reportStatus("connecting");
-  if (interactive) reportPictureInPicture();
+  if (isGoat2Bridge) post({ type: "ready" });
+  if (pictureInPictureSupported) reportPictureInPicture();
 }

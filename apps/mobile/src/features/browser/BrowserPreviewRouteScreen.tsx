@@ -26,7 +26,6 @@ import { useEnvironmentServerConfig } from "../../state/entities";
 import {
   GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES,
   GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL,
-  GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES,
   hasGoat2PhoneCapability,
   useGoat2PhoneCapabilities,
 } from "../../state/goat2PhoneCapabilities";
@@ -114,10 +113,6 @@ function BrowserPreviewRouteContent({
     phoneCaps.capabilities,
     GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES,
   );
-  const hasGoat2Desktop = hasGoat2PhoneCapability(
-    phoneCaps.capabilities,
-    GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES,
-  );
   const surfaceToUse: PreviewFrameSurface = requestedSurface ?? "browser";
   const canOperate =
     surfaceToUse === "browser" &&
@@ -125,11 +120,7 @@ function BrowserPreviewRouteContent({
       phoneCaps.capabilities,
       GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL,
     );
-  if (
-    requestedSurface !== null ||
-    hasGoat2Browser ||
-    (requestedSurface === "desktop" && hasGoat2Desktop)
-  ) {
+  if (requestedSurface !== null || hasGoat2Browser) {
     return (
       <Goat2LiveViewScreen
         environmentId={environmentId}
@@ -180,27 +171,47 @@ function Goat2LiveViewScreen({
   const foreground = useAppForeground();
   const streamRef = useRef<Goat2LiveViewRef>(null);
   const [pictureInPicture, setPictureInPicture] = useState(NO_PICTURE_IN_PICTURE);
+  const [streaming, setStreaming] = useState(false);
   const isRemote = isRemoteGoat2ThreadId(threadId);
   const threadTarget = useGoat2LiveViewThreadTarget(environmentId, threadId, true);
-  // Privacy Rule 5: remote threads default masked until the person explicitly opens live view.
+  // Privacy Rule 5: remote threads default masked until the person explicitly opens live view,
+  // and re-mask on environment/thread switch, blur, background, or disconnect.
   const [remoteOpened, setRemoteOpened] = useState(false);
+
+  useEffect(() => {
+    setRemoteOpened(false);
+    setPictureInPicture(NO_PICTURE_IN_PICTURE);
+    setStreaming(false);
+  }, [environmentId, threadId]);
 
   useEffect(() => {
     if (!focused || !foreground) {
       setRemoteOpened(false);
+      if (isRemote) {
+        setPictureInPicture(NO_PICTURE_IN_PICTURE);
+        setStreaming(false);
+      }
     }
-  }, [focused, foreground]);
+  }, [focused, foreground, isRemote]);
 
   const onPictureInPicture = useCallback(
     (state: PreviewPictureInPictureState, detail?: string) => {
+      if (isRemote) {
+        setPictureInPicture(NO_PICTURE_IN_PICTURE);
+        return;
+      }
       setPictureInPicture({ supported: state.supported, active: state.active });
       if (detail) Dialog.alert(String(gt("Picture in picture is unavailable")), detail);
     },
-    [gt],
+    [gt, isRemote],
   );
 
   const onDisconnected = useCallback(() => {
-    if (isRemote) setRemoteOpened(false);
+    if (isRemote) {
+      setRemoteOpened(false);
+      setPictureInPicture(NO_PICTURE_IN_PICTURE);
+      setStreaming(false);
+    }
   }, [isRemote]);
 
   const machineLabel = threadTarget?.machineName ?? null;
@@ -215,7 +226,12 @@ function Goat2LiveViewScreen({
         ? String(gt("Live view · {machine}", { machine: machineLabel }))
         : String(gt("Admitted app live view"));
 
-  const live = ((focused && foreground) || pictureInPicture.active) && (!isRemote || remoteOpened);
+  // Privacy Rule 5: remote threads NEVER stream in PiP or background.
+  const live = isRemote
+    ? focused && foreground && remoteOpened
+    : (focused && foreground) || pictureInPicture.active;
+  // Privacy Rule 4: interactive takeover is released immediately on blur, background, or PiP.
+  const canControlNow = canOperate && focused && foreground && !pictureInPicture.active;
   const remoteUnsupported = isRemote && threadTarget?.remotePreviewSupported === false;
 
   return (
@@ -226,7 +242,7 @@ function Goat2LiveViewScreen({
         onBack={onClose}
         options={{ headerBackVisible: false }}
         actions={
-          Platform.OS === "ios" && live && pictureInPicture.supported
+          Platform.OS === "ios" && !isRemote && live && streaming && pictureInPicture.supported
             ? [
                 {
                   accessibilityLabel: pictureInPicture.active
@@ -293,9 +309,11 @@ function Goat2LiveViewScreen({
           surface={surface}
           {...(tabId !== null ? { tabId } : {})}
           active={live}
-          canOperate={canOperate}
+          canOperate={canControlNow}
+          allowPictureInPicture={!isRemote}
           background={themeVariables["--color-sheet-solid"]}
           onPictureInPicture={onPictureInPicture}
+          onStreamingChange={setStreaming}
           onDisconnected={onDisconnected}
         />
       )}

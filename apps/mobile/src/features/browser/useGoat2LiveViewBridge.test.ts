@@ -11,6 +11,7 @@ vi.mock("../../state/use-atom-command", () => ({
 }));
 vi.mock("@goat/client-runtime/state/runtime", () => ({
   createEnvironmentCommand: () => ({}),
+  squashAtomCommandFailure: (r: unknown) => r,
 }));
 
 import {
@@ -21,47 +22,49 @@ import {
 import { previewStreamDocument, previewStreamMessage } from "./preview-stream-document";
 
 describe("useGoat2LiveViewBridge pure mappers", () => {
-  it("maps pointer, wheel, key, text, probe, history, and reload inputs with clamping", () => {
+  it("enforces exact Rust LiveViewInputEvent bounds for mouse, wheel, key, text, probe, history, and reload", () => {
+    // Coords clamped to 0..=16_384, buttons masked to 0..=7, clickCount <= 10, modifiers <= 15
     expect(
       mapPreviewInputToLiveViewEvent({
         type: "mouse",
         action: "down",
-        x: 123.6,
-        y: -40_000,
+        x: 20_000,
+        y: -50,
         button: "left",
-        buttons: 99,
-        clickCount: 2.4,
+        buttons: 9,
+        clickCount: 15,
         modifiers: 20,
       }),
     ).toEqual({
       type: "mouse",
       action: "down",
-      x: 124,
-      y: -32_768,
+      x: 16_384,
+      y: 0,
       button: "left",
-      buttons: 31,
-      clickCount: 2,
+      buttons: 1,
+      clickCount: 10,
       modifiers: 15,
     });
 
     expect(
       mapPreviewInputToLiveViewEvent({
         type: "wheel",
-        x: 10.2,
-        y: 20.8,
-        deltaX: -15.4,
-        deltaY: 80.7,
+        x: -10,
+        y: 19_000,
+        deltaX: -40_000,
+        deltaY: 40_000,
         modifiers: 1,
       }),
     ).toEqual({
       type: "wheel",
-      x: 10,
-      y: 21,
-      deltaX: -15,
-      deltaY: 81,
+      x: 0,
+      y: 16_384,
+      deltaX: -32_768,
+      deltaY: 32_768,
       modifiers: 1,
     });
 
+    // Key preserves valid \r/\n/\t in text, strips forbidden control chars, and enforces 1..=64 key/code length
     expect(
       mapPreviewInputToLiveViewEvent({
         type: "key",
@@ -85,29 +88,49 @@ describe("useGoat2LiveViewBridge pure mappers", () => {
     expect(
       mapPreviewInputToLiveViewEvent({
         type: "key",
+        action: "down",
+        key: "\u0000\u001b",
+        code: "Escape",
+        modifiers: 0,
+      }),
+    ).toBeNull();
+
+    expect(
+      mapPreviewInputToLiveViewEvent({
+        type: "key",
         action: "up",
-        key: "a",
-        code: "KeyA",
+        key: "a".repeat(80),
+        code: `KeyA\u0007${"b".repeat(80)}`,
+        text: "\u0000\u0007",
         modifiers: 0,
       }),
     ).toEqual({
       type: "key",
       action: "up",
-      key: "a",
-      code: "KeyA",
+      key: "a".repeat(64),
+      code: `KeyA${"b".repeat(60)}`,
       modifiers: 0,
     });
 
-    expect(mapPreviewInputToLiveViewEvent({ type: "text", text: "안녕" })).toEqual({
+    // Text strips forbidden control chars while preserving \n, \r, \t, and truncates to 10_000 chars
+    expect(
+      mapPreviewInputToLiveViewEvent({ type: "text", text: "안녕\u0000\t\n\r\u001b세계" }),
+    ).toEqual({
       type: "text",
-      text: "안녕",
+      text: "안녕\t\n\r세계",
     });
+    expect(mapPreviewInputToLiveViewEvent({ type: "text", text: "\u0000\u0007\u007f" })).toBeNull();
     expect(mapPreviewInputToLiveViewEvent({ type: "text", text: "" })).toBeNull();
+    const longText = mapPreviewInputToLiveViewEvent({
+      type: "text",
+      text: "x".repeat(12_000),
+    });
+    expect(longText).toEqual({ type: "text", text: "x".repeat(10_000) });
 
-    expect(mapPreviewInputToLiveViewEvent({ type: "probe", x: 50.4, y: 80.6 })).toEqual({
+    expect(mapPreviewInputToLiveViewEvent({ type: "probe", x: -5, y: 20_000 })).toEqual({
       type: "probe",
-      x: 50,
-      y: 81,
+      x: 0,
+      y: 16_384,
     });
 
     expect(mapPreviewInputToLiveViewEvent({ type: "history", delta: -1 })).toEqual({
@@ -138,32 +161,33 @@ describe("useGoat2LiveViewBridge pure mappers", () => {
     expect(mapLiveViewController("none")).toBe("unclaimed");
   });
 
-  it("maps every host unavailable reason fail-closed to privacy/pause/stop/no_tab overlays", () => {
+  it("maps every camelCase PreviewFrameNoPicture variant fail-closed to the right overlay", () => {
     expect(mapUnavailableReason("private")).toBe("private");
-    expect(mapUnavailableReason("excluded")).toBe("private");
-    expect(mapUnavailableReason("locked")).toBe("private");
     expect(mapUnavailableReason("paused")).toBe("paused");
-    expect(mapUnavailableReason("user_in_control")).toBe("paused");
     expect(mapUnavailableReason("stopped")).toBe("stopped");
-    expect(mapUnavailableReason("no_permission")).toBe("stopped");
-    expect(mapUnavailableReason("not_granted")).toBe("stopped");
-    expect(mapUnavailableReason("no_display")).toBe("stopped");
-    expect(mapUnavailableReason("no_tab")).toBe("no_tab");
-    expect(mapUnavailableReason("no_window")).toBe("no_tab");
+    expect(mapUnavailableReason("appNotApproved")).toBe("stopped");
+    expect(mapUnavailableReason("screenRecordingNotGranted")).toBe("stopped");
+    expect(mapUnavailableReason("unsupported")).toBe("stopped");
+    expect(mapUnavailableReason("captureFailed")).toBe("stopped");
+    expect(mapUnavailableReason("windowUnknown")).toBe("no_tab");
+    expect(mapUnavailableReason("windowGone")).toBe("no_tab");
   });
 
-  it("serializes goat2-bridge configuration and parses bridgeInput messages", () => {
+  it("serializes goat2-bridge configuration and parses ready & bridgeInput messages", () => {
     const html = previewStreamDocument(
       JSON.stringify({
         transport: "goat2-bridge",
         threadId: "thr_1",
         tabId: "active",
         interactive: true,
+        allowPictureInPicture: false,
         background: "#111111",
       }),
       "window.GoatPreviewStream={start(){}};",
     );
     expect(html).toContain('"transport":"goat2-bridge"');
+    expect(html).toContain('"allowPictureInPicture":false');
+    expect(previewStreamMessage(JSON.stringify({ type: "ready" }))).toEqual({ type: "ready" });
     expect(
       previewStreamMessage(
         JSON.stringify({ type: "bridgeInput", input: { type: "reload" } }),
