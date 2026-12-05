@@ -3902,6 +3902,7 @@ export const host_frame__browser_tab_owner = {
 } satisfies HostFrame;
 
 export const host_frame__browser_tab_owners_caught_up = {
+  "ownerEpoch": "0123456789abcdef",
   "subId": "s",
   "threadId": "t",
   "type": "browser_tab_owners_caught_up"

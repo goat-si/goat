@@ -18,4 +18,10 @@ fn owner_replay_marker_preserves_the_host_epoch() {
     let value = json!({"type":"browser_tab_owners_caught_up", "subId":"s", "threadId":"t", "ownerEpoch":"0123456789abcdef"});
     let frame: HostFrame = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(frame).unwrap(), value);
+    let legacy = json!({"type":"browser_tab_owners_caught_up", "subId":"s", "threadId":"t"});
+    let parsed: HostFrame = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), legacy);
+    let mut invalid = legacy;
+    invalid["ownerEpoch"] = serde_json::Value::Null;
+    assert!(serde_json::from_value::<HostFrame>(invalid).is_err());
 }

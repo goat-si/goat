@@ -7719,7 +7719,19 @@ pub enum HostFrame {
         closed: bool,
     },
     /// Marks the end of the complete owner replay for this subscription.
-    BrowserTabOwnersCaughtUp { sub_id: String, thread_id: ThreadId },
+    BrowserTabOwnersCaughtUp {
+        sub_id: String,
+        thread_id: ThreadId,
+        /// Identifies this host's owner sequence lifetime; missing on older hosts.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String")]
+        owner_epoch: Option<String>,
+    },
     /// Ephemeral cursor state, never written to goat.jsonl or the card: latest only per
     /// (threadId, snapshot.identity.targetId). Delivered to connections subscribed with
     /// `subscribe_thread`; after `thread_caught_up` the host sends each live target's current

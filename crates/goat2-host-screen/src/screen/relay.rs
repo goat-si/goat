@@ -652,6 +652,11 @@ impl TabRelay {
         self.state.lock().unwrap().current.is_some()
     }
 
+    /// This relay's owner sequence lifetime, stable across desktop reattachments.
+    pub fn owner_epoch(&self) -> &str {
+        &self.start
+    }
+
     fn publish_owner(
         &self,
         state: &mut State,
@@ -1327,6 +1332,20 @@ mod tests {
         assert!(
             second > first,
             "controller changes must advance even when both map to unknown"
+        );
+    }
+
+    #[test]
+    fn owner_epoch_stays_stable_across_attachments_and_changes_for_a_new_host() {
+        let relay = relay();
+        let epoch = relay.owner_epoch().to_owned();
+        let (first, _) = holding(&relay);
+        relay.detach(first);
+        let (_second, _) = holding(&relay);
+        assert_eq!(relay.owner_epoch(), epoch);
+        assert_ne!(
+            TabRelay::with_credential(new_credential()).owner_epoch(),
+            epoch
         );
     }
 

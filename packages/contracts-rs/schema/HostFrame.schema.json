@@ -23302,6 +23302,10 @@
     {
       "description": "Marks the end of the complete owner replay for this subscription.",
       "properties": {
+        "ownerEpoch": {
+          "description": "Identifies this host's owner sequence lifetime; missing on older hosts.",
+          "type": "string"
+        },
         "subId": {
           "type": "string"
         },

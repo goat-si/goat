@@ -348,6 +348,7 @@ export class FakeHost implements Transport {
   private threadSubs = new Map<string, string>(); // subId -> threadId
   private browserOwners = new Map<string, Map<string, { generation: number; owner: string; sequence: number }>>();
   private browserOwnerSequence = 0;
+  private browserOwnerEpoch = "fake-owner-epoch";
   private providerSubs = new Map<string, () => void>(); // subId -> stop
   private providerSubEmitters = new Map<string, (list: ServerProviderEntry[]) => void>();
   private lastProviders: ServerProviderEntry[] = [];
@@ -1059,7 +1060,7 @@ export class FakeHost implements Transport {
           : undefined;
         this.emit({ type: "thread_caught_up", subId: frame.subId, threadId: frame.threadId, cursor: { epoch: t.card.epoch, seq: last }, ...(inherited ? { inheritedHistory: inherited } : {}) });
         for (const [tabId, owner] of this.browserOwners.get(frame.threadId) ?? []) this.emit({ type: "browser_tab_owner", subId: frame.subId, threadId: frame.threadId, tabId, ...owner });
-        this.emit({ type: "browser_tab_owners_caught_up", subId: frame.subId, threadId: frame.threadId });
+        this.emit({ type: "browser_tab_owners_caught_up", subId: frame.subId, threadId: frame.threadId, ownerEpoch: this.browserOwnerEpoch });
         for (const r of t.running ?? []) {
           const subId = frame.subId;
           this.emit({ type: "item_started", subId, threadId: frame.threadId, item: r.item });

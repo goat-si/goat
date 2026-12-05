@@ -152,7 +152,7 @@ export interface AgentCursorFrameEvent {
   readonly subId: string;
   readonly machine?: MachineRef | undefined;
 }
-export type BrowserOwnerEvent = FrameOf<HostFrame, "browser_tab_owner" | "browser_tab_owners_caught_up"> | { type: "browser_tab_owners_reset"; threadId: string | null; sequenceReset?: boolean };
+export type BrowserOwnerEvent = FrameOf<HostFrame, "browser_tab_owner" | "browser_tab_owners_caught_up"> | { type: "browser_tab_owners_reset"; threadId: string | null };
 
 type VcsAnswer = FrameOf<HostFrame, "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "error">;
 
@@ -514,7 +514,7 @@ export class HostClient {
   private threadAgentCursorWatchers = new Map<string, Set<() => void>>();
   private browserOwnerWatchers = new Set<(event: BrowserOwnerEvent) => void>();
   private browserOwners = new Map<string, Map<string, FrameOf<HostFrame, "browser_tab_owner">>>();
-  private browserOwnersReady = new Set<string>();
+  private browserOwnersReady = new Map<string, string | undefined>();
   /** The host's settings, or null while unknown or refused (a host without the settings feed). */
   private lastSettings: HostSettings | null = null;
   /** Whether the connected host injects external MCP servers into engine sessions (W4-3 Slice 2). */
@@ -960,12 +960,12 @@ export class HostClient {
         this.browserOwners.set(frame.threadId, owners);
       } else {
         if (!this.browserOwners.has(frame.threadId)) this.browserOwners.set(frame.threadId, new Map());
-        this.browserOwnersReady.add(frame.threadId);
+        this.browserOwnersReady.set(frame.threadId, frame.ownerEpoch);
       }
       for (const listener of [...this.browserOwnerWatchers]) listener(frame);
       return;
     }
-    if ((frame.type === "thread_caught_up" || frame.type === "thread_reset") && this.snapshot.state.threads[frame.threadId]?.subId === frame.subId) this.clearBrowserOwners(frame.threadId, frame.type === "thread_reset");
+    if ((frame.type === "thread_caught_up" || frame.type === "thread_reset") && this.snapshot.state.threads[frame.threadId]?.subId === frame.subId) this.clearBrowserOwners(frame.threadId);
     if (frame.type === "error" && frame.subId && frame.code === "owner_stream_lagged") {
       for (const [id, view] of Object.entries(this.snapshot.state.threads)) if (view.subId === frame.subId) this.clearBrowserOwners(id);
     }
@@ -3715,20 +3715,24 @@ export class HostClient {
 
   subscribeBrowserOwners(listener: (event: BrowserOwnerEvent) => void): () => void {
     this.browserOwnerWatchers.add(listener);
+    // A listener can outlive its previous subscription state while detached. Fence it before
+    // replaying records whose host epoch is not known until the replay marker arrives.
+    listener({ type: "browser_tab_owners_reset", threadId: null });
     for (const [threadId, owners] of this.browserOwners) {
       for (const owner of owners.values()) listener(owner);
       if (this.browserOwnersReady.has(threadId)) {
         const subId = this.snapshot.state.threads[threadId]?.subId;
-        if (subId) listener({ type: "browser_tab_owners_caught_up", subId, threadId });
+        const ownerEpoch = this.browserOwnersReady.get(threadId);
+        if (subId) listener({ type: "browser_tab_owners_caught_up", subId, threadId, ...(ownerEpoch ? { ownerEpoch } : {}) });
       }
     }
     return () => this.browserOwnerWatchers.delete(listener);
   }
 
-  private clearBrowserOwners(threadId: string | null, sequenceReset = threadId === null): void {
+  private clearBrowserOwners(threadId: string | null): void {
     if (threadId === null) { this.browserOwners.clear(); this.browserOwnersReady.clear(); }
     else { this.browserOwners.delete(threadId); this.browserOwnersReady.delete(threadId); }
-    for (const listener of [...this.browserOwnerWatchers]) listener({ type: "browser_tab_owners_reset", threadId, sequenceReset });
+    for (const listener of [...this.browserOwnerWatchers]) listener({ type: "browser_tab_owners_reset", threadId });
   }
 
   /** Create a local Git branch, optionally checking it out. */

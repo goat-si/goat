@@ -347,7 +347,11 @@ fold?: Fold, } | { "type": "browser_tab_owner", machine?: MachineRef, subId: str
 /**
  * True on a closing transition; the tab is absent from later replays.
  */
-closed?: boolean, } | { "type": "browser_tab_owners_caught_up", subId: string, threadId: ThreadId, } | { "type": "agent_cursor",
+closed?: boolean, } | { "type": "browser_tab_owners_caught_up", subId: string, threadId: ThreadId,
+/**
+ * Identifies this host's owner sequence lifetime; missing on older hosts.
+ */
+ownerEpoch?: string, } | { "type": "agent_cursor",
 /**
  * Forwarded origin; absent for this host.
  */

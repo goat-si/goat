@@ -4,17 +4,20 @@ import { noteBrowserOwner, notePersonInput, reloadPersonHoldsForTests, usePerson
 const threadId = "t-hold";
 const tabId = JSON.stringify(["goat2-local", threadId, null, "tab-1"]);
 const owner = (value: string, sequence: number, target = tabId) => noteBrowserOwner({ type: "browser_tab_owner", subId: "s", threadId, tabId: target, generation: 1, owner: value, sequence });
-const ready = () => noteBrowserOwner({ type: "browser_tab_owners_caught_up", subId: "s", threadId });
+const ready = (ownerEpoch?: string) => noteBrowserOwner({ type: "browser_tab_owners_caught_up", subId: "s", threadId, ...(ownerEpoch ? { ownerEpoch } : {}) });
 afterEach(reloadPersonHoldsForTests);
 
 it("retains an in-flight human takeover across same-epoch replay", () => {
   owner("agent", 100);
-  noteBrowserOwner({ type: "browser_tab_owners_caught_up", subId: "s", threadId, ownerEpoch: "host-1" } as never);
+  ready("host-1");
   notePersonInput(threadId, tabId, "human");
   notePersonInput(threadId, tabId, "none");
   noteBrowserOwner({ type: "browser_tab_owners_reset", threadId: null });
   owner("agent", 100);
-  noteBrowserOwner({ type: "browser_tab_owners_caught_up", subId: "s", threadId, ownerEpoch: "host-1" } as never);
+  ready("host-1");
+  expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeDefined();
+  owner("person", 99);
+  owner("agent", 100);
   expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeDefined();
   owner("person", 101);
   owner("agent", 102);
@@ -54,35 +57,38 @@ it("keeps a local takeover through a replay with an older agent record", () => {
   expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeDefined();
 });
 
-it("keeps local input on host restart but accepts a newer claim from the restarted sequence", () => {
-  owner("agent", 100); ready();
+it("accepts a lower sequence after a changed epoch and a new person-to-agent transition", () => {
+  owner("agent", 100); ready("host-1");
   notePersonInput(threadId, tabId, "human");
   owner("person", 101);
   notePersonInput(threadId, tabId, "none");
   noteBrowserOwner({ type: "browser_tab_owners_reset", threadId: null });
   expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeDefined();
-  owner("agent", 1); ready();
+  owner("person", 1); ready("host-2");
+  expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeDefined();
+  owner("agent", 2);
   expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeUndefined();
 });
 
 it("does not release a restarted host's claim while local input is still recent", () => {
-  owner("agent", 100); ready();
+  owner("agent", 100); ready("host-1");
   notePersonInput(threadId, tabId, "human");
   noteBrowserOwner({ type: "browser_tab_owners_reset", threadId: null });
-  owner("agent", 1); ready();
+  owner("person", 1); ready("host-2");
+  owner("agent", 2);
   expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeDefined();
   notePersonInput(threadId, tabId, "none");
   expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeUndefined();
 });
 
-it("resets only the affected thread's local sequence baseline", () => {
-  owner("agent", 100); ready();
+it("does not reset a baseline when the host supplies no epoch", () => {
+  owner("agent", 100); ready("host-1");
   notePersonInput(threadId, tabId, "human");
   owner("person", 101);
   notePersonInput(threadId, tabId, "none");
-  noteBrowserOwner({ type: "browser_tab_owners_reset", threadId, sequenceReset: true });
+  noteBrowserOwner({ type: "browser_tab_owners_reset", threadId });
   owner("agent", 1); ready();
-  expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeUndefined();
+  expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeDefined();
 });
 
 it("does not release local input for a delayed agent record before the host reports the takeover", () => {

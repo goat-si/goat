@@ -196,15 +196,15 @@ it("accepts owners only for the current local subscription, orders them, and cle
     t.emit(frame(1, "agent"));
     t.emit({ ...frame(3, "agent"), subId: "retired" });
     t.emit({ ...frame(4, "agent"), machine: { nodeId: "other", name: "Other" } });
-    expect(events).toEqual(["person"]);
+    expect(events).toEqual(["browser_tab_owners_reset", "person"]);
     t.emit({ type: "browser_tab_owners_caught_up", subId: sub.subId, threadId: "t-c" });
     const replay: string[] = [];
     const offReplay = client.subscribeBrowserOwners((event) => replay.push(event.type === "browser_tab_owner" ? event.owner : event.type));
-    expect(replay).toEqual(["person", "browser_tab_owners_caught_up"]);
+    expect(replay).toEqual(["browser_tab_owners_reset", "person", "browser_tab_owners_caught_up"]);
     t.close();
     expect(events.at(-1)).toBe("browser_tab_owners_reset");
     const late: unknown[] = []; client.subscribeBrowserOwners((event) => late.push(event))();
-    expect(late).toEqual([]);
+    expect(late).toEqual([{ type: "browser_tab_owners_reset", threadId: null }]);
     offReplay(); off(); unwatch();
   });
 

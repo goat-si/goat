@@ -5051,7 +5051,7 @@ async fn thread(
         .and_then(|relay| crate::screen::relay::TabPort::thread_key(relay.as_ref(), &id));
     let mut owner_rx = if let (Some(relay), Some(_)) = (&owner_relay, &owner_key) {
         let (owners, rx) = relay.watch_owners(&id);
-        send_owners(&full, &sub, &id, owners);
+        send_owners(&full, &sub, &id, owners, relay.owner_epoch());
         Some(rx)
     } else {
         None
@@ -5232,7 +5232,7 @@ async fn thread(
             if let (Some(relay), Some(_)) = (&owner_relay, &owner_key) {
                 let (owners, rx) = relay.watch_owners(&id);
                 owner_rx = Some(rx);
-                send_owners(&full, &sub, &id, owners);
+                send_owners(&full, &sub, &id, owners, relay.owner_epoch());
             }
             tx.burst_done();
         }
@@ -5255,7 +5255,13 @@ fn send_owner(tx: &Tx, sub: &str, thread: &ThreadId, record: crate::screen::rela
     );
 }
 
-fn send_owners(tx: &Tx, sub: &str, thread: &ThreadId, owners: Vec<crate::screen::relay::TabOwner>) {
+fn send_owners(
+    tx: &Tx,
+    sub: &str,
+    thread: &ThreadId,
+    owners: Vec<crate::screen::relay::TabOwner>,
+    epoch: &str,
+) {
     for owner in owners {
         send_owner(tx, sub, thread, owner);
     }
@@ -5264,6 +5270,7 @@ fn send_owners(tx: &Tx, sub: &str, thread: &ThreadId, owners: Vec<crate::screen:
         HostFrame::BrowserTabOwnersCaughtUp {
             sub_id: sub.to_owned(),
             thread_id: thread.clone(),
+            owner_epoch: Some(epoch.to_owned()),
         },
     );
 }
@@ -6890,7 +6897,9 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(replay["type"], "browser_tab_owner");
         assert_eq!(replay["owner"], "agent");
-        assert_eq!(read(&mut ws).await["type"], "browser_tab_owners_caught_up");
+        let owner_marker = read(&mut ws).await;
+        assert_eq!(owner_marker["type"], "browser_tab_owners_caught_up");
+        assert_eq!(owner_marker["ownerEpoch"], relay.owner_epoch());
         assert!(relay.event_with_controller(
             seq,
             &key,

@@ -9,8 +9,9 @@ type HoldState = {
   owners: Readonly<Record<string, Owner>>;
   local: Readonly<Record<string, LocalHold>>;
   ready: ReadonlySet<string>;
+  ownerEpoch: string | null;
 };
-const EMPTY: HoldState = { owners: {}, local: {}, ready: new Set() };
+const EMPTY: HoldState = { owners: {}, local: {}, ready: new Set(), ownerEpoch: null };
 export const usePersonHeldBrowserTabs = create<HoldState>()(() => EMPTY);
 
 export function noteBrowserOwner(event: BrowserOwnerEvent): void {
@@ -18,14 +19,23 @@ export function noteBrowserOwner(event: BrowserOwnerEvent): void {
     if (event.type === "browser_tab_owners_reset") {
       const threadId = event.threadId;
       const owners = Object.fromEntries(Object.entries(state.owners).filter(([, value]) => threadId !== null && value.threadId !== threadId));
-      const local = event.sequenceReset === true || threadId === null
-        ? Object.fromEntries(Object.entries(state.local).map(([id, hold]) => [id, threadId === null || hold.threadId === threadId ? { ...hold, baseline: 0, personSeen: true } : hold]))
-        : state.local;
       const ready = new Set(state.ready);
       if (threadId === null) ready.clear(); else ready.delete(threadId);
-      return { owners, local, ready };
+      return { ...state, owners, ready };
     }
-    if (event.type === "browser_tab_owners_caught_up") return { ...state, ready: new Set([...state.ready, event.threadId]) };
+    if (event.type === "browser_tab_owners_caught_up") {
+      const epoch = typeof event.ownerEpoch === "string" && event.ownerEpoch.length > 0 ? event.ownerEpoch : null;
+      const changed = epoch !== null && state.ownerEpoch !== null && epoch !== state.ownerEpoch;
+      const local = { ...state.local };
+      for (const [id, held] of Object.entries(local)) {
+        const owner = state.owners[id];
+        let next = changed ? { ...held, baseline: 0, personSeen: false } : held;
+        if (changed && owner?.owner === "person") next = { ...next, baseline: owner.sequence, personSeen: true };
+        if (next.threadId === event.threadId && owner?.owner === "agent" && next.personSeen && !next.typing && owner.sequence > next.baseline) delete local[id];
+        else local[id] = next;
+      }
+      return { ...state, local, ready: new Set([...state.ready, event.threadId]), ownerEpoch: epoch ?? state.ownerEpoch };
+    }
     const old = state.owners[event.tabId];
     if (old && event.sequence <= old.sequence) return state;
     const owners = { ...state.owners };
@@ -36,8 +46,8 @@ export function noteBrowserOwner(event: BrowserOwnerEvent): void {
     } else {
       owners[event.tabId] = { threadId: event.threadId, owner: event.owner, sequence: event.sequence };
       const held = local[event.tabId];
-      if (held && event.owner === "person") local[event.tabId] = { ...held, baseline: Math.max(held.baseline, event.sequence), personSeen: true };
-      else if (held && held.personSeen && event.owner === "agent" && !held.typing && event.sequence > held.baseline) delete local[event.tabId];
+      if (held && event.owner === "person" && event.sequence > held.baseline) local[event.tabId] = { ...held, baseline: event.sequence, personSeen: true };
+      else if (held && held.personSeen && event.owner === "agent" && !held.typing && event.sequence > held.baseline && state.ready.has(event.threadId)) delete local[event.tabId];
     }
     return { ...state, owners, local };
   });
@@ -48,12 +58,12 @@ export function notePersonInput(threadId: string, runtimeTabId: string, controll
     const held = state.local[runtimeTabId];
     if (controller === "human") {
       const baseline = Math.max(held?.baseline ?? -1, state.owners[runtimeTabId]?.sequence ?? -1);
-      return { ...state, local: { ...state.local, [runtimeTabId]: { threadId, baseline, typing: true, personSeen: state.owners[runtimeTabId]?.owner === "person" } } };
+      return { ...state, local: { ...state.local, [runtimeTabId]: { threadId, baseline, typing: true, personSeen: held?.typing === true && held.personSeen } } };
     }
     if (!held) return state;
     const local = { ...state.local };
     const owner = state.owners[runtimeTabId];
-    if (held.personSeen && owner?.owner === "agent" && owner.sequence > held.baseline) delete local[runtimeTabId];
+    if (held.personSeen && owner?.owner === "agent" && state.ready.has(threadId) && owner.sequence > held.baseline) delete local[runtimeTabId];
     else local[runtimeTabId] = { ...held, typing: false };
     return { ...state, local };
   });
@@ -79,15 +89,6 @@ function threadHold(state: HoldState, threadId: string): HoldReason | null {
 }
 export function useTabHold(runtimeTabId: string | null): HoldReason | null {
   return usePersonHeldBrowserTabs((state) => runtimeTabId === null ? null : tabHold(state, runtimeTabId));
-}
-export function useExpandedTabHold(runtimeTabId: string | null): HoldReason | null {
-  return usePersonHeldBrowserTabs((state) => {
-    if (runtimeTabId === null) return null;
-    const owner = state.owners[runtimeTabId];
-    if (state.local[runtimeTabId]?.typing && owner && state.ready.has(owner.threadId) && (owner.owner === "agent" || owner.owner === "person")) return null;
-    if (!owner || !state.ready.has(owner.threadId) || (owner.owner !== "agent" && owner.owner !== "person")) return "unknown";
-    return tabHold(state, runtimeTabId);
-  });
 }
 export function useThreadHold(threadId: string | undefined): HoldReason | null {
   return usePersonHeldBrowserTabs((state) => threadId === undefined ? null : threadHold(state, threadId));
