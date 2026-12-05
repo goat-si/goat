@@ -8,6 +8,7 @@
 pub use goat2_host_diagnostics::*;
 pub mod storage_cleanup;
 pub mod storage_request;
+pub mod storage_resolution;
 
 // Tests that need the facade: a whole `Host`.
 #[cfg(test)]
