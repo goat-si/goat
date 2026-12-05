@@ -591,6 +591,11 @@ async fn within(
 }
 
 async fn write_text(socket: &mut WebSocketStream<PeerIo>, text: String) -> bool {
+    // A phone's stream reads its authority again before every write to the other machine (GOAT 1 #3148, review r2
+    // P2): a phone removed after the dial writes nothing more, and the stream ends.
+    if !goat2_host_mesh::caller_authority::still_allowed() {
+        return false;
+    }
     write_message(socket, Message::Text(text.into())).await
 }
 
