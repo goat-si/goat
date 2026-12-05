@@ -3021,6 +3021,17 @@ impl Actor {
             Msg::WorkspaceRecreated(result) => {
                 self.workspace_restoring = false;
                 match result {
+                    // A restore that reports success while the folder is still missing (never
+                    // expected) counts as failed, so the start never loops on it.
+                    Ok(_)
+                        if self.host.inner.store.card(&self.id).is_some_and(|card| {
+                            let cwd = card.resolved_cwd();
+                            !cwd.is_empty() && !std::path::Path::new(cwd).exists()
+                        }) =>
+                    {
+                        self.restore_failure =
+                            Some("the restored worktree folder is still missing".to_owned());
+                    }
                     Ok(notice) => {
                         // A session left from before the folder went runs in a deleted folder.
                         if matches!(self.phase, Phase::Idle) && self.session.is_some() {

@@ -2283,7 +2283,7 @@ mod removal_tests {
                 goat2_contracts::LogEvent::RunFinished(done) => done.reason,
                 _ => None,
             })
-            .last()
+            .next_back()
             .unwrap();
         assert!(
             reason.starts_with("engine start failed: spawn codex: the working folder")
