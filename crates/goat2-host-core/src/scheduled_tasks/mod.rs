@@ -20,3 +20,15 @@ mod tests;
 
 pub use goat2_host_ports::scheduled_tasks::*;
 pub use runner::ScheduledTaskService;
+
+/// Add host-owned bot binding information at the serving boundary.
+pub(crate) fn view_for_host(host: &crate::core::Host, mut view: TaskView) -> TaskView {
+    view.routine_mode = view
+        .bound_thread_id
+        .as_deref()
+        .filter(|id| {
+            crate::bot::registry::is_bot_thread(host, &goat2_contracts::ThreadId::new(*id))
+        })
+        .map(|_| "check_in".to_owned());
+    view
+}

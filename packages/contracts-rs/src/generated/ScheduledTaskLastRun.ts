@@ -3,4 +3,12 @@
 /**
  * Summary of a single firing/run of a scheduled task.
  */
-export type ScheduledTaskLastRun = { firingId: string, runId: string | null, threadId: string | null, status: string, dispatchStatus: string, requestedAt: string, dispatchedAt: string | null, completedAt: string | null, error: string | null, notificationSuppressed?: boolean, };
+export type ScheduledTaskLastRun = { firingId: string, runId: string | null, threadId: string | null,
+/**
+ * Includes `missed` when the due firing was skipped without dispatch.
+ */
+status: string,
+/**
+ * Includes `missed` for a skipped firing.
+ */
+dispatchStatus: string, requestedAt: string, dispatchedAt: string | null, completedAt: string | null, error: string | null, notificationSuppressed?: boolean, };

@@ -8429,6 +8429,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         ssh_connect: bool,
+        /// This host records missed routine firings and emits their notices.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        routine_missed: bool,
         /// True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's
         /// work when they narrow). The bot Tools editor shows only then: an older host drops the
         /// field and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,

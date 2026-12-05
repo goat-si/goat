@@ -2491,6 +2491,7 @@ async fn settled_then_snoozed_wakes_active_pin_clears_wake_and_expired_mark_read
         .append(
             &id_race,
             vec![LogEvent::UserNotified(goat2_contracts::UserNotified {
+                routine_missed: None,
                 stall: None,
                 run_id: None,
                 kind: goat2_contracts::NotifyKind::Result,

@@ -139,7 +139,9 @@ pub struct ScheduledTaskLastRun {
     pub firing_id: String,
     pub run_id: Option<String>,
     pub thread_id: Option<String>,
+    /// Includes `missed` when the due firing was skipped without dispatch.
     pub status: String,
+    /// Includes `missed` for a skipped firing.
     pub dispatch_status: String,
     #[serde(alias = "startedAt")]
     pub requested_at: String,
@@ -153,11 +155,23 @@ pub struct ScheduledTaskLastRun {
     pub notification_suppressed: Option<bool>,
 }
 
+crate::open_enum! {
+    /// Bot routine kind (GOAT 1 `packages/contracts/src/scheduledTask.ts:269-272` @ 916b5ccc1b2).
+    pub enum ScheduledTaskRoutineMode {
+        CheckIn => "check_in",
+        Work => "work",
+    }
+}
+
 /// Public wire representation of a scheduled task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduledTaskView {
-    pub routine_mode: Option<String>,
+    /// `check_in` checks for work; `work` is a work routine. GOAT 2 currently creates only check-ins.
+    pub routine_mode: Option<ScheduledTaskRoutineMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub active_hours: Option<ScheduledTaskActiveHours>,
     pub scheduled_task_id: String,
     pub title: String,
     pub prompt: String,
@@ -182,6 +196,17 @@ pub struct ScheduledTaskView {
     pub webhook_url_unavailable_reason: Option<String>,
     pub webhook_signature: Option<String>,
     pub webhook_signature_secret_ref: Option<String>,
+}
+
+/// Automatic firing window in the configured time zone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledTaskActiveHours {
+    pub start: String,
+    pub end: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub timezone: Option<String>,
 }
 
 /// Immediate outcome returned by `run_scheduled_task`.

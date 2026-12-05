@@ -4623,7 +4623,12 @@ async fn execute_12(host: &Host, frame: Command) -> Executed {
                 .list_tasks(filter)
                 .map_err(|e| Refused::from(schedule_command_error(e)))?;
             Ok(CommandValue {
-                scheduled_tasks: Some(tasks.into_iter().map(Into::into).collect()),
+                scheduled_tasks: Some(
+                    tasks
+                        .into_iter()
+                        .map(|view| crate::scheduled_tasks::view_for_host(host, view).into())
+                        .collect(),
+                ),
                 ..CommandValue::default()
             })
         }
@@ -4753,7 +4758,9 @@ async fn execute_12(host: &Host, frame: Command) -> Executed {
                 .create_task(req)
                 .map_err(|e| Refused::from(schedule_command_error(e)))?;
             Ok(CommandValue {
-                scheduled_task: Some(Box::new(view.into())),
+                scheduled_task: Some(Box::new(
+                    crate::scheduled_tasks::view_for_host(host, view).into(),
+                )),
                 ..CommandValue::default()
             })
         }
@@ -4853,7 +4860,9 @@ async fn execute_12(host: &Host, frame: Command) -> Executed {
                 .update_task(req)
                 .map_err(|e| Refused::from(schedule_command_error(e)))?;
             Ok(CommandValue {
-                scheduled_task: Some(Box::new(view.into())),
+                scheduled_task: Some(Box::new(
+                    crate::scheduled_tasks::view_for_host(host, view).into(),
+                )),
                 ..CommandValue::default()
             })
         }
@@ -4888,10 +4897,11 @@ async fn execute_12(host: &Host, frame: Command) -> Executed {
             {
                 return Err(command_error(Reason::InvalidRequest, msg).into());
             }
-            let outcome = svc
+            let mut outcome = svc
                 .run_now(host, &scheduled_task_id, None)
                 .await
                 .map_err(|e| Refused::from(schedule_command_error(e)))?;
+            outcome.task = crate::scheduled_tasks::view_for_host(host, outcome.task);
             Ok(CommandValue {
                 scheduled_task_run: Some(Box::new(outcome.into())),
                 ..CommandValue::default()
@@ -10007,6 +10017,9 @@ impl WsHost for Host {
         crate::bot::watchdog::work_rows(self, bot_id)
     }
     fn serves_ssh_connect(&self) -> bool {
+        true
+    }
+    fn serves_routine_missed(&self) -> bool {
         true
     }
     fn serves_bot_tools(&self) -> bool {

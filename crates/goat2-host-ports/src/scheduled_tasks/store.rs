@@ -15,15 +15,33 @@ const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
 const SQLITE_INCREMENTAL_VACUUM_PAGES: u32 = 256;
 const SCHEDULE_MAINTENANCE_WRITE_INTERVAL: u64 = 64;
 
-use super::time::{compute_next_run_ms, format_rfc3339_ms};
-use super::timing::{StoredTiming, compute_next_run_for};
+use super::time::{compute_next_fixed_time_in_tz, format_rfc3339_ms, parse_time_of_day};
+use super::timing::{StoredTiming, compute_next_run_for, defer_into_active_hours};
 use super::{
     LastRunRecord, LastRunStatus, MAX_RECENT_RUNS, MIN_INTERVAL_MS, SCHEDULED_TASKS_DB_FILE,
     ScheduleError, StoredNotificationPolicy, StoredSchedule, TaskRecord, WebhookDeliveryRecord,
 };
 
-/// Maximum catch-up grace window for fixed-time schedules (12 hours).
-const MAX_FIXED_TIME_GRACE_MS: i64 = 12 * 60 * 60 * 1000;
+const MIN_CATCH_UP_GRACE_MS: i64 = 2 * 60 * 1000;
+const MAX_CATCH_UP_GRACE_MS: i64 = 2 * 60 * 60 * 1000;
+
+/// A firing skipped during a claim, for host-side notification.
+#[derive(Debug, Clone)]
+pub struct MissedFiring {
+    pub task: TaskRecord,
+    pub due_at_ms: i64,
+}
+
+/// A persisted missed-notice outbox entry. The firing id is its idempotency key.
+#[derive(Debug, Clone)]
+pub struct PendingMissedNotice {
+    pub firing_id: String,
+    pub task_id: String,
+    pub title: String,
+    pub thread_id: String,
+    pub due_at_ms: i64,
+    pub after_seq: u64,
+}
 
 /// Clamp legacy pre-existing interval schedules below `MIN_INTERVAL_MS` up to the minimum cadence
 /// so tasks saved before the 1-minute floor cannot spin on claim or tick.
@@ -37,25 +55,51 @@ fn effective_schedule(schedule: &StoredSchedule) -> StoredSchedule {
 }
 
 /// Compute the half-period catch-up grace window for a due scheduled task.
-/// Overdue firings beyond this window have `next_run_at_ms` advanced forward silently without
-/// dispatching so sleeping/restarted hosts never stampede stale scheduled runs.
+/// Overdue firings outside this window are recorded as missed instead of dispatched.
 pub fn catch_up_grace_ms(schedule: &StoredSchedule, due_at_ms: i64) -> Option<i64> {
     let schedule = effective_schedule(schedule);
     match &schedule {
         StoredSchedule::Interval { every_ms } => {
-            let half = (every_ms / 2).max(1);
-            Some(i64::try_from(half).unwrap_or(i64::MAX))
+            let half = i64::try_from(every_ms / 2).unwrap_or(i64::MAX);
+            Some(half.clamp(MIN_CATCH_UP_GRACE_MS, MAX_CATCH_UP_GRACE_MS))
         }
-        StoredSchedule::FixedTime { .. } => {
-            let following_ms = compute_next_run_ms(&schedule, due_at_ms)?;
-            let gap = following_ms.saturating_sub(due_at_ms);
-            Some((gap / 2).clamp(MIN_INTERVAL_MS as i64, MAX_FIXED_TIME_GRACE_MS))
-        }
+        StoredSchedule::FixedTime {
+            time_of_day,
+            weekdays,
+        } => fixed_time_grace_in_tz(&chrono::Local, time_of_day, weekdays.as_deref(), due_at_ms),
         StoredSchedule::Webhook { .. } => None,
     }
 }
 
+/// Compute a fixed-time schedule's grace using the elapsed UTC period in the supplied zone.
+pub fn fixed_time_grace_in_tz<Tz: chrono::TimeZone>(
+    tz: &Tz,
+    time_of_day: &str,
+    weekdays: Option<&[u8]>,
+    due_at_ms: i64,
+) -> Option<i64> {
+    let (hour, minute) = parse_time_of_day(time_of_day).ok()?;
+    let following_ms = compute_next_fixed_time_in_tz(tz, hour, minute, weekdays, due_at_ms)?;
+    let period = following_ms.saturating_sub(due_at_ms);
+    Some((period / 2).clamp(MIN_CATCH_UP_GRACE_MS, MAX_CATCH_UP_GRACE_MS))
+}
+
 const SCHEMA_SQL: &str = "
+CREATE TABLE IF NOT EXISTS missed_notice_outbox (
+    firing_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    due_at_ms INTEGER NOT NULL,
+    after_seq INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS deferred_schedule_firings (
+    task_id TEXT PRIMARY KEY REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+    due_at_ms INTEGER NOT NULL,
+    deferred_until_ms INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS scheduled_tasks (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
@@ -162,6 +206,15 @@ fn migrate_columns(conn: &Connection) -> Result<(), rusqlite::Error> {
         .collect::<Result<Vec<_>, _>>()?;
     if !names.iter().any(|n| n == "timing_json") {
         conn.execute_batch("ALTER TABLE scheduled_tasks ADD COLUMN timing_json TEXT;")?;
+    }
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('missed_notice_outbox')")?;
+    let names = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !names.iter().any(|n| n == "after_seq") {
+        conn.execute_batch(
+            "ALTER TABLE missed_notice_outbox ADD COLUMN after_seq INTEGER NOT NULL DEFAULT 0;",
+        )?;
     }
     Ok(())
 }
@@ -575,9 +628,26 @@ impl ScheduleStore {
 
     /// Atomically claim all enabled tasks with `next_run_at_ms <= now_ms` by advancing their
     /// `next_run_at_ms` in a single SQLite transaction BEFORE returning eligible tasks for dispatch.
-    /// Tasks overdue beyond their half-period catch-up grace window have `next_run_at_ms` advanced
-    /// forward silently without firing, preventing overdue bursts after sleep or restart.
+    /// Tasks outside the catch-up window are recorded as missed and advanced without firing.
     pub fn claim_due_tasks(&mut self, now_ms: i64) -> Result<Vec<TaskRecord>, ScheduleError> {
+        self.claim_due_tasks_with_missed(now_ms)
+            .map(|(eligible, _)| eligible)
+    }
+
+    /// Claim due firings and return skipped firings to the host for notification.
+    pub fn claim_due_tasks_with_missed(
+        &mut self,
+        now_ms: i64,
+    ) -> Result<(Vec<TaskRecord>, Vec<MissedFiring>), ScheduleError> {
+        self.claim_due_tasks_with_cursor(now_ms, |_| 0)
+    }
+
+    /// Capture a thread cursor before each outbox insertion, so retries only inspect newer lines.
+    pub fn claim_due_tasks_with_cursor(
+        &mut self,
+        now_ms: i64,
+        cursor: impl Fn(&str) -> u64,
+    ) -> Result<(Vec<TaskRecord>, Vec<MissedFiring>), ScheduleError> {
         let tx = self.conn.transaction().map_err(db_err)?;
         let sql = format!(
             "SELECT {SELECT_TASK_COLUMNS} FROM scheduled_tasks
@@ -595,9 +665,31 @@ impl ScheduleStore {
             }
         }
         let mut eligible = Vec::new();
+        let mut missed = Vec::new();
         for mut task in due {
-            let due_at_ms = task.next_run_at_ms.unwrap_or(now_ms);
+            let next_due = task.next_run_at_ms.unwrap_or(now_ms);
+            let due_at_ms: i64 = tx.query_row(
+                "SELECT due_at_ms FROM deferred_schedule_firings WHERE task_id = ?1 AND deferred_until_ms = ?2",
+                params![task.id, next_due], |r| r.get(0),
+            ).optional().map_err(db_err)?.unwrap_or(next_due);
             let effective = effective_schedule(&task.schedule);
+            // A catch-up outside active hours is deferred to the next opening, just like
+            // an automatic firing originally scheduled outside the window.
+            if let Some(opening) = defer_into_active_hours(&task.id, &task.timing, now_ms)
+                && opening > now_ms
+            {
+                tx.execute(
+                    "UPDATE scheduled_tasks SET next_run_at_ms = ?2, updated_at_ms = ?3 WHERE id = ?1",
+                    params![task.id, opening, now_ms],
+                ).map_err(db_err)?;
+                tx.execute("INSERT INTO deferred_schedule_firings (task_id, due_at_ms, deferred_until_ms) VALUES (?1, ?2, ?3) ON CONFLICT(task_id) DO UPDATE SET due_at_ms = excluded.due_at_ms, deferred_until_ms = excluded.deferred_until_ms", params![task.id, due_at_ms, opening]).map_err(db_err)?;
+                continue;
+            }
+            tx.execute(
+                "DELETE FROM deferred_schedule_firings WHERE task_id = ?1",
+                params![task.id],
+            )
+            .map_err(db_err)?;
             let next_ms = compute_next_run_for(&task.id, &effective, &task.timing, now_ms);
             tx.execute(
                 "UPDATE scheduled_tasks SET next_run_at_ms = ?2, updated_at_ms = ?3 WHERE id = ?1",
@@ -609,13 +701,71 @@ impl ScheduleStore {
 
             let overdue_ms = now_ms.saturating_sub(due_at_ms);
             if catch_up_grace_ms(&effective, due_at_ms)
-                .is_some_and(|grace_ms| overdue_ms <= grace_ms)
+                .is_some_and(|grace_ms| overdue_ms < grace_ms)
             {
                 eligible.push(task);
+            } else if !effective.is_webhook() {
+                let record = LastRunRecord {
+                    firing_id: goat2_host_kit::util::new_id("missed"),
+                    run_id: None,
+                    thread_id: None,
+                    status: "missed".into(),
+                    dispatch_status: "missed".into(),
+                    requested_at: format_rfc3339_ms(due_at_ms),
+                    dispatched_at: None,
+                    completed_at: None,
+                    error: None,
+                    notification_suppressed: None,
+                    nothing_to_do: None,
+                };
+                if let Some(thread_id) = task.bound_thread_id.as_deref() {
+                    tx.execute(
+                        "INSERT INTO missed_notice_outbox (firing_id, task_id, title, thread_id, due_at_ms, after_seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![record.firing_id, task.id, task.title, thread_id, due_at_ms, i64::try_from(cursor(thread_id)).unwrap_or(0)],
+                    ).map_err(db_err)?;
+                }
+                task.recent_runs.insert(0, record);
+                task.recent_runs.truncate(MAX_RECENT_RUNS);
+                let json = serde_json::to_string(&task.recent_runs).map_err(ser_err)?;
+                tx.execute(
+                    "UPDATE scheduled_tasks SET recent_runs_json = ?2 WHERE id = ?1",
+                    params![task.id, json],
+                )
+                .map_err(db_err)?;
+                missed.push(MissedFiring { task, due_at_ms });
             }
         }
         tx.commit().map_err(db_err)?;
-        Ok(eligible)
+        Ok((eligible, missed))
+    }
+
+    /// List pending notices, including those committed before a host crash.
+    pub fn pending_missed_notices(&self) -> Result<Vec<PendingMissedNotice>, ScheduleError> {
+        let mut stmt = self.conn.prepare("SELECT firing_id, task_id, title, thread_id, due_at_ms, after_seq FROM missed_notice_outbox ORDER BY due_at_ms, firing_id").map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(PendingMissedNotice {
+                    firing_id: r.get(0)?,
+                    task_id: r.get(1)?,
+                    title: r.get(2)?,
+                    thread_id: r.get(3)?,
+                    due_at_ms: r.get(4)?,
+                    after_seq: u64::try_from(r.get::<_, i64>(5)?).unwrap_or(0),
+                })
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
+    }
+
+    /// Acknowledge only after the notice is durably present in the thread log.
+    pub fn acknowledge_missed_notice(&mut self, firing_id: &str) -> Result<(), ScheduleError> {
+        self.conn
+            .execute(
+                "DELETE FROM missed_notice_outbox WHERE firing_id = ?1",
+                params![firing_id],
+            )
+            .map_err(db_err)?;
+        Ok(())
     }
 
     /// Record that a firing was accepted/dispatched into a thread.

@@ -253,6 +253,7 @@ fn session_first(host: &Host, thread: &ThreadId, run: &RunId, text: String) {
         return;
     };
     let event = LogEvent::UserNotified(UserNotified {
+        routine_missed: None,
         stall: None,
         run_id: Some(run.clone()),
         kind: NotifyKind::Ack,
@@ -520,6 +521,7 @@ fn commit(host: &Host, p: &Pending, input: &InputId, source: Source, text: Strin
         _ => return Committed::Stale,
     }
     let event = LogEvent::UserNotified(UserNotified {
+        routine_missed: None,
         stall: None,
         run_id: p.run.clone(),
         kind: NotifyKind::Ack,
@@ -783,6 +785,7 @@ pub(crate) fn run_finished(
         }
     };
     let event = LogEvent::UserNotified(UserNotified {
+        routine_missed: None,
         stall: None,
         run_id: Some(run.clone()),
         kind: NotifyKind::Result,

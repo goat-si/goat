@@ -1195,11 +1195,27 @@ pub struct UserNotified {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub source: Option<NotificationSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub routine_missed: Option<RoutineMissed>,
     /// A stalled worker this notice is about (`source: "watchdog"`): the UI offers Stop
     /// (`stop_thread`) and Wait (`work_stall_wait`) on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub stall: Option<WorkStall>,
+}
+
+/// A scheduled bot routine that did not run while the host was away.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineMissed {
+    /// Stable firing key used to deduplicate retries after a crash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub firing_id: Option<String>,
+    pub scheduled_task_id: String,
+    pub title: String,
+    pub due_at: String,
 }
 
 /// [UserNotified::stall]: a bot's worker run with no progress for 20 minutes (GOAT 1
@@ -1691,6 +1707,7 @@ crate::open_enum! {
     Session => "session",
     Fallback => "fallback",
     Fixed => "fixed",
+    Routine => "routine",
     /// The bot work watchdog (a stalled worker).
     Watchdog => "watchdog",
     }

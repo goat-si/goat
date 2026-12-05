@@ -9305,6 +9305,19 @@ export const log_event__user_notified = {
   "type": "user.notified"
 } satisfies LogEvent;
 
+export const log_event__user_notified_routine = {
+  "kind": "notice",
+  "routineMissed": {
+    "dueAt": "2026-12-05T09:00:00Z",
+    "scheduledTaskId": "sched-1",
+    "title": "Standup"
+  },
+  "runId": null,
+  "source": "routine",
+  "text": "Missed a routine.",
+  "type": "user.notified"
+} satisfies LogEvent;
+
 export const log_event__user_notified_source = {
   "kind": "ack",
   "runId": null,
@@ -11083,6 +11096,22 @@ export const log_line__user_notified = {
   "runId": null,
   "seq": 1,
   "text": "example",
+  "type": "user.notified",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__user_notified_routine = {
+  "at": "2026-12-05T09:01:00Z",
+  "kind": "notice",
+  "routineMissed": {
+    "dueAt": "2026-12-05T09:00:00Z",
+    "scheduledTaskId": "sched-1",
+    "title": "Standup"
+  },
+  "runId": null,
+  "seq": 1,
+  "source": "routine",
+  "text": "Missed a routine.",
   "type": "user.notified",
   "v": 1
 } satisfies LogLine;

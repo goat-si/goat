@@ -522,6 +522,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_ssh_connect(&self) -> bool {
         false
     }
+    /// This host records missed routine firings.
+    fn serves_routine_missed(&self) -> bool {
+        false
+    }
     /// This host keeps `update_bot.tools` (lane goat2_p7_host_events S1): sent as
     /// `host_status.botTools`.
     fn serves_bot_tools(&self) -> bool {

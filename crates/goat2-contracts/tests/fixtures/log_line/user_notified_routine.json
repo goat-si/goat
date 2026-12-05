@@ -1,0 +1,15 @@
+{
+  "at": "2026-12-05T09:01:00Z",
+  "kind": "notice",
+  "runId": null,
+  "seq": 1,
+  "text": "Missed a routine.",
+  "type": "user.notified",
+  "v": 1,
+  "source": "routine",
+  "routineMissed": {
+    "scheduledTaskId": "sched-1",
+    "title": "Standup",
+    "dueAt": "2026-12-05T09:00:00Z"
+  }
+}

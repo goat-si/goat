@@ -10658,6 +10658,7 @@
             "session",
             "fallback",
             "fixed",
+            "routine",
             "watchdog"
           ],
           "type": "string"
@@ -15486,6 +15487,33 @@
         }
       ]
     },
+    "RoutineMissed": {
+      "description": "A scheduled bot routine that did not run while the host was away.",
+      "properties": {
+        "dueAt": {
+          "type": "string"
+        },
+        "firingId": {
+          "description": "Stable firing key used to deduplicate retries after a crash.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scheduledTaskId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scheduledTaskId",
+        "title",
+        "dueAt"
+      ],
+      "type": "object"
+    },
     "RunAccepted": {
       "description": "`run.accepted`: the engine acknowledged the turn. On restart, a run with `run.accepted` or\nany item/request settles as `interrupted`; a run with only `run.started` settles as\n`unknown` and is never re-sent automatically.",
       "properties": {
@@ -15715,6 +15743,28 @@
       "minimum": 0,
       "type": "integer"
     },
+    "ScheduledTaskActiveHours": {
+      "description": "Automatic firing window in the configured time zone.",
+      "properties": {
+        "end": {
+          "type": "string"
+        },
+        "start": {
+          "type": "string"
+        },
+        "timezone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
     "ScheduledTaskLastRun": {
       "description": "Summary of a single firing/run of a scheduled task.",
       "properties": {
@@ -15726,6 +15776,7 @@
           ]
         },
         "dispatchStatus": {
+          "description": "Includes `missed` for a skipped firing.",
           "type": "string"
         },
         "dispatchedAt": {
@@ -15760,6 +15811,7 @@
           ]
         },
         "status": {
+          "description": "Includes `missed` when the due firing was skipped without dispatch.",
           "type": "string"
         },
         "threadId": {
@@ -15795,6 +15847,20 @@
         "important_updates"
       ],
       "type": "string"
+    },
+    "ScheduledTaskRoutineMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "check_in",
+            "work"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ScheduledTaskRunResult": {
       "description": "Immediate outcome returned by `run_scheduled_task`.",
@@ -15954,6 +16020,16 @@
     "ScheduledTaskView": {
       "description": "Public wire representation of a scheduled task.",
       "properties": {
+        "activeHours": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduledTaskActiveHours"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "boundThreadId": {
           "type": [
             "string",
@@ -16016,10 +16092,15 @@
           "type": "boolean"
         },
         "routineMode": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduledTaskRoutineMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`check_in` checks for work; `work` is a work routine. GOAT 2 currently creates only check-ins."
         },
         "runCount": {
           "format": "uint64",
@@ -23353,6 +23434,16 @@
         "kind": {
           "$ref": "#/$defs/NotifyKind"
         },
+        "routineMissed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutineMissed"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "runId": {
           "anyOf": [
             {
@@ -25111,6 +25202,10 @@
         },
         "remoteThreadContext": {
           "description": "True when this host resolves remote `@thread` composer context records\n(`ComposerContextRecord::Thread.machine`) through cross-host peer reads. Omitted when\nfalse, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "routineMissed": {
+          "description": "This host records missed routine firings and emits their notices.",
           "type": "boolean"
         },
         "screenRelay": {

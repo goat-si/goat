@@ -436,7 +436,12 @@ impl TaskRecord {
             last_run_status: self.last_run_status,
             last_run: self.last_run.clone(),
             recent_runs: self.recent_runs.clone(),
-            recent_runs_incomplete: (self.run_count as usize) > self.recent_runs.len(),
+            recent_runs_incomplete: (self.run_count as usize)
+                > self
+                    .recent_runs
+                    .iter()
+                    .filter(|run| run.status != "missed")
+                    .count(),
             last_run_error: self.last_run_error.clone(),
             run_count: self.run_count,
             last_run_at: self.last_run_at_ms.map(format_rfc3339_ms),
@@ -880,7 +885,20 @@ impl From<LastRunRecord> for goat2_contracts::ScheduledTaskLastRun {
 impl From<TaskView> for goat2_contracts::ScheduledTaskView {
     fn from(value: TaskView) -> Self {
         Self {
-            routine_mode: value.routine_mode,
+            routine_mode: value.routine_mode.map(|mode| match mode.as_str() {
+                "check_in" => goat2_contracts::ScheduledTaskRoutineMode::CheckIn,
+                "work" => goat2_contracts::ScheduledTaskRoutineMode::Work,
+                _ => goat2_contracts::ScheduledTaskRoutineMode::Unknown(mode),
+            }),
+            active_hours: value
+                .timing
+                .as_ref()
+                .and_then(|t| t.active_hours.as_ref())
+                .map(|v| goat2_contracts::ScheduledTaskActiveHours {
+                    start: v.start.clone(),
+                    end: v.end.clone(),
+                    timezone: v.timezone.clone(),
+                }),
             scheduled_task_id: value.scheduled_task_id,
             title: value.title,
             prompt: value.prompt,

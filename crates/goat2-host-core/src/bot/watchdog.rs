@@ -1313,6 +1313,7 @@ fn notify_stall(
         host.append(
             &origin,
             vec![LogEvent::UserNotified(UserNotified {
+                routine_missed: None,
                 run_id: None,
                 kind: NotifyKind::Notice,
                 text: stall_text(&title, l.config.stall_ms),

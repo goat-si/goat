@@ -2611,6 +2611,7 @@
             "session",
             "fallback",
             "fixed",
+            "routine",
             "watchdog"
           ],
           "type": "string"
@@ -3639,6 +3640,33 @@
         "kind",
         "label",
         "reason"
+      ],
+      "type": "object"
+    },
+    "RoutineMissed": {
+      "description": "A scheduled bot routine that did not run while the host was away.",
+      "properties": {
+        "dueAt": {
+          "type": "string"
+        },
+        "firingId": {
+          "description": "Stable firing key used to deduplicate retries after a crash.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scheduledTaskId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scheduledTaskId",
+        "title",
+        "dueAt"
       ],
       "type": "object"
     },
@@ -6472,6 +6500,16 @@
       "properties": {
         "kind": {
           "$ref": "#/$defs/NotifyKind"
+        },
+        "routineMissed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutineMissed"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "runId": {
           "anyOf": [
