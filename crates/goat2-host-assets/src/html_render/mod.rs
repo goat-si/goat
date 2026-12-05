@@ -57,8 +57,30 @@ pub const BOOTSTRAP: &str = include_str!("../assets/html_bootstrap.html");
 pub const CHART_RUNTIME_JS: &str = include_str!("../assets/goat_viz_chart_runtime.min.js");
 
 /// Build a 1-time empty streaming shell document around [BOOTSTRAP] for Web `srcdoc` / Mobile WebView.
+/// Defaults to strict Zero-Egress CSP (`connect-src 'none'`, zero CDN hosts, no `data-goat-allow-cdn`).
 pub fn bootstrap_shell() -> String {
-    scan::inject_bootstrap("", BOOTSTRAP)
+    bootstrap_shell_with_options(false)
+}
+
+/// Build a 1-time empty streaming shell document around [BOOTSTRAP], emitting the curated CDN CSP
+/// and `data-goat-allow-cdn="true"` ONLY when `allow_cdn` is explicitly enabled (`true`).
+pub fn bootstrap_shell_with_options(allow_cdn: bool) -> String {
+    let csp = if allow_cdn {
+        crate::assets::HTML_CDN_CSP_META
+    } else {
+        crate::assets::HTML_CSP_META
+    };
+    let mut head_injection = String::with_capacity(BOOTSTRAP.len() + csp.len() + 64);
+    head_injection.push_str(r#"<meta http-equiv="Content-Security-Policy" content=""#);
+    head_injection.push_str(csp);
+    head_injection.push_str(r#"">"#);
+    head_injection.push_str(BOOTSTRAP);
+    let doc = scan::inject_bootstrap("", &head_injection);
+    if allow_cdn {
+        doc.replacen("<html>", r#"<html data-goat-allow-cdn="true">"#, 1)
+    } else {
+        doc
+    }
 }
 
 /// v1 apps/server/src/mcp/toolkits/html/handlers.ts:91-92.

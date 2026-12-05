@@ -483,6 +483,12 @@ pub(crate) async fn execute_peer_settings_frame(
                     "value": value_json,
                 }))
             }
+            ClientFrame::UpdateSettings { ref visuals, .. } if visuals.is_some() => {
+                Err(command_error(
+                    Reason::NotAllowed,
+                    "visuals is a local person-only setting and cannot be modified by remote peers",
+                ))
+            }
             ClientFrame::UpdateSettings { .. }
             | ClientFrame::SetProviderInstance { .. }
             | ClientFrame::DeleteProviderInstance { .. } => {

@@ -1436,6 +1436,15 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         sidebar_auto_settle_keep_pull_requests: Option<bool>,
+        /// Updates [crate::HostSettings::visuals] (e.g. `allowCdn`). Absent leaves it unchanged; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::VisualsSettingsPatch")]
+        visuals: Option<crate::VisualsSettingsPatch>,
         /// Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
         /// null is invalid.
         #[serde(

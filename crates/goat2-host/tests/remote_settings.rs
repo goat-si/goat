@@ -393,6 +393,52 @@ async fn remote_settings_subscription_and_update_only_change_target_machine() {
 }
 
 #[tokio::test]
+async fn remote_peer_cannot_modify_person_only_visuals_allow_cdn() {
+    let mesh = Mesh::new().await;
+    let mut ws = mesh.connect().await;
+
+    // Default visuals.allow_cdn MUST be false on both hosts.
+    let before = WsHost::watch_settings(&mesh.b.host)
+        .unwrap()
+        .borrow()
+        .clone();
+    assert!(!before.visuals.allow_cdn);
+
+    // An authorized remote peer attempting to toggle visuals.allowCdn MUST be refused.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "update_settings",
+            "reqId": "upd-visuals-remote",
+            "clientRequestId": "upd-visuals-remote-k",
+            "visuals": { "allowCdn": true },
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let res = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "upd-visuals-remote"
+    })
+    .await;
+    assert_eq!(
+        res["ok"], false,
+        "remote peer must not toggle visuals: {res}"
+    );
+    assert_eq!(res["error"]["reason"], "not_allowed", "{res}");
+
+    let after = WsHost::watch_settings(&mesh.b.host)
+        .unwrap()
+        .borrow()
+        .clone();
+    assert!(
+        !after.visuals.allow_cdn,
+        "remote host visuals.allow_cdn must remain false after refused peer update"
+    );
+
+    mesh.close().await;
+}
+
+#[tokio::test]
 async fn remote_providers_set_binary_path_secret_env_refresh_and_delete() {
     let mesh = Mesh::new().await;
     let mut ws = mesh.connect().await;
@@ -1385,6 +1431,7 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
             memory_dream_require_l1_approval: None,
             memory_semantic_enabled: None,
             automatic_git_fetch_interval: None,
+            visuals: None,
         })
         .await
         .unwrap();

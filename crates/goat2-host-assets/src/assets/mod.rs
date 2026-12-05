@@ -96,8 +96,15 @@ impl Drop for OwnedWorkspaceRead {
 /// Claims kept at once; the oldest go first when full.
 const MAX_CLAIMS: usize = 4096;
 /// Strict opaque-origin CSP for served HTML widgets (Part 12 Visualize): zero external network
-/// egress, no `allow-same-origin`, no popups/downloads/frames/objects/workers.
-pub const HTML_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src blob: data:; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-forms";
+/// egress (`connect-src 'none'`), no `allow-same-origin`, no popups/downloads/frames/objects/workers.
+pub const HTML_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-forms";
+/// Meta-tag form of [`HTML_CSP`] (omits `sandbox`, which is HTTP-header only).
+pub const HTML_CSP_META: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+/// Curated opt-in CDN CSP for served `live-html cdn` widgets when `visuals.allowCdn` is explicitly
+/// enabled (default OFF). Keeps `connect-src 'none'`, `form-action 'none'`, and `img-src data: blob:`.
+pub const HTML_CDN_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net/npm/ https://esm.sh; style-src 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net/npm/ https://fonts.googleapis.com; img-src data: blob:; font-src https://fonts.gstatic.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net/npm/ data:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-forms";
+/// Meta-tag form of [`HTML_CDN_CSP`] (omits `sandbox`, which is HTTP-header only).
+pub const HTML_CDN_CSP_META: &str = "default-src 'none'; script-src 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net/npm/ https://esm.sh; style-src 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net/npm/ https://fonts.googleapis.com; img-src data: blob:; font-src https://fonts.gstatic.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net/npm/ data:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 /// v1 http.ts:75.
 pub const XML_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 const INDEX_FILE: &str = "assets.json";

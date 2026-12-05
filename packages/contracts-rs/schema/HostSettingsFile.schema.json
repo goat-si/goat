@@ -261,6 +261,13 @@
           "maxLength": 4096,
           "type": "string"
         },
+        "visuals": {
+          "$ref": "#/$defs/VisualsSettings",
+          "default": {
+            "allowCdn": false
+          },
+          "description": "Inline live visual rendering preferences (`visuals.allowCdn`, default `false`)."
+        },
         "worktreeCleanup": {
           "$ref": "#/$defs/WorktreeCleanup",
           "description": "Absent uses storage_cleanup rules; v1's null reads as absent."
@@ -581,6 +588,17 @@
         },
         "worktreeUnchanged": {
           "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "VisualsSettings": {
+      "description": "Inline live visual rendering preferences. Missing fields read as owner defaults.",
+      "properties": {
+        "allowCdn": {
+          "default": false,
+          "description": "Explicit opt-in allowing `live-html cdn` blocks to load libraries/fonts from the curated CDN\nallowlist (while maintaining `connect-src 'none'`, `form-action 'none'`, and\n`img-src data: blob:`). When `false` (default), `live-html cdn` downgrades to the\nzero-egress shell and the `cdn` option is omitted from model instructions. Default `false`.",
           "type": "boolean"
         }
       },

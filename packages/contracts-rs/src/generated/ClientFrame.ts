@@ -105,6 +105,7 @@ import type { ThreadEnvModeKnown } from "./ThreadEnvModeKnown.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadKindKnown } from "./ThreadKindKnown.ts";
 import type { VcsRefKind } from "./VcsRefKind.ts";
+import type { VisualsSettingsPatch } from "./VisualsSettingsPatch.ts";
 import type { WorkspaceFileRange } from "./WorkspaceFileRange.ts";
 import type { WorkspaceRestoreMode } from "./WorkspaceRestoreMode.ts";
 import type { WorkspaceStrategy } from "./WorkspaceStrategy.ts";
@@ -265,6 +266,10 @@ sidebarAutoSettleOnMerge?: boolean,
  * Sets [crate::HostSettings::sidebar_auto_settle_keep_pull_requests]. Absent leaves it; null is invalid.
  */
 sidebarAutoSettleKeepPullRequests?: boolean,
+/**
+ * Updates [crate::HostSettings::visuals] (e.g. `allowCdn`). Absent leaves it unchanged; null is invalid.
+ */
+visuals?: VisualsSettingsPatch,
 /**
  * Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
  * null is invalid.

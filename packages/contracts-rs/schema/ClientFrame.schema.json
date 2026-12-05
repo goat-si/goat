@@ -3772,6 +3772,16 @@
       ],
       "type": "string"
     },
+    "VisualsSettingsPatch": {
+      "additionalProperties": false,
+      "description": "Closed update patch for [VisualsSettings]: absent fields stay unchanged; null is invalid.",
+      "properties": {
+        "allowCdn": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "WorkspaceFileRange": {
       "additionalProperties": false,
       "description": "A byte range of a file to read (new in GOAT 2). `offset` is a byte offset that must fall on a\nUTF-8 character boundary (the host refuses one inside a character); `length` is the most bytes\nto return, 1..=[crate::limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES]. The host may return fewer\nbytes so the page ends on a character boundary.",
@@ -5350,6 +5360,10 @@
         "type": {
           "const": "update_settings",
           "type": "string"
+        },
+        "visuals": {
+          "$ref": "#/$defs/VisualsSettingsPatch",
+          "description": "Updates [crate::HostSettings::visuals] (e.g. `allowCdn`). Absent leaves it unchanged; null is invalid."
         },
         "worktreeCleanup": {
           "anyOf": [

@@ -968,6 +968,8 @@ export type * from "./VcsListRefsResult.ts";
 export type * from "./VcsRef.ts";
 export type * from "./VcsRefKind.ts";
 export type * from "./VcsStatusUpdateKind.ts";
+export type * from "./VisualsSettings.ts";
+export type * from "./VisualsSettingsPatch.ts";
 export type * from "./WebSearchResult.ts";
 export type * from "./WebhookIngressConfig.ts";
 export type * from "./WebhookIngressDecision.ts";
