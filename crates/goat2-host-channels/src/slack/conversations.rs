@@ -21,6 +21,18 @@ pub struct SlackConversation {
     pub created_at_ms: u64,
 }
 
+/// Bot text a Slack stream showed in full, waiting for the `user.notified` line of the same run
+/// that repeats it: the outbox posts that line no more. Durable, so a restart between the stream
+/// and the outbox scan never posts the answer a second time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlackStreamedText {
+    pub id: i64,
+    pub thread_id: String,
+    pub run_id: String,
+    pub text: String,
+    pub created_at_ms: u64,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SlackConversationError {
     #[error("sqlite error: {0}")]
@@ -31,7 +43,7 @@ pub enum SlackConversationError {
     Io(#[from] std::io::Error),
 }
 
-/// SQLite table `slack_conversations` beside the outbox and dedup tables.
+/// SQLite tables `slack_conversations` and `slack_streamed` beside the outbox and dedup tables.
 pub struct SlackConversationStore {
     conn: Mutex<Connection>,
 }
@@ -147,12 +159,78 @@ impl SlackConversationStore {
         thread_id: &str,
         seq: u64,
     ) -> Result<(), SlackConversationError> {
-        self.lock().execute(
+        self.advance_notified_seq_consuming(thread_id, seq, &[])
+    }
+
+    /// [Self::advance_notified_seq] and, in the same transaction, drops the streamed texts the
+    /// lines it passes repeated: a crash leaves both or neither.
+    pub fn advance_notified_seq_consuming(
+        &self,
+        thread_id: &str,
+        seq: u64,
+        consumed: &[i64],
+    ) -> Result<(), SlackConversationError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
             "UPDATE slack_conversations SET notified_seq = ?2
              WHERE thread_id = ?1 AND notified_seq < ?2",
             params![thread_id, to_i64(seq)],
         )?;
+        for id in consumed {
+            tx.execute(
+                "DELETE FROM slack_streamed WHERE id = ?1 AND thread_id = ?2",
+                params![id, thread_id],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
+    }
+
+    /// Records text a stream of `run_id` showed in full. Records older than `keep_ms` go first
+    /// (a run's lines follow its stream within moments; an unmatched record only waits).
+    pub fn record_streamed(
+        &self,
+        thread_id: &str,
+        run_id: &str,
+        text: &str,
+        now_ms: u64,
+        keep_ms: u64,
+    ) -> Result<(), SlackConversationError> {
+        let conn = self.lock();
+        conn.execute(
+            "DELETE FROM slack_streamed WHERE created_at_ms < ?1",
+            params![to_i64(now_ms.saturating_sub(keep_ms))],
+        )?;
+        conn.execute(
+            "INSERT INTO slack_streamed (thread_id, run_id, text, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![thread_id, run_id, text, to_i64(now_ms)],
+        )?;
+        Ok(())
+    }
+
+    /// The thread's streamed texts not yet matched, oldest first.
+    pub fn streamed(
+        &self,
+        thread_id: &str,
+    ) -> Result<Vec<SlackStreamedText>, SlackConversationError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, thread_id, run_id, text, created_at_ms FROM slack_streamed
+             WHERE thread_id = ?1 ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map(params![thread_id], |row| {
+            let created: i64 = row.get(4)?;
+            Ok(SlackStreamedText {
+                id: row.get(0)?,
+                thread_id: row.get(1)?,
+                run_id: row.get(2)?,
+                text: row.get(3)?,
+                created_at_ms: created.max(0) as u64,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -175,7 +253,15 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             notified_seq INTEGER NOT NULL,
             created_at_ms INTEGER NOT NULL,
             PRIMARY KEY (connection_id, conversation_key)
-        );",
+        );
+        CREATE TABLE IF NOT EXISTS slack_streamed (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            thread_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            text TEXT NOT NULL,
+            created_at_ms INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS slack_streamed_by_thread ON slack_streamed (thread_id);",
     )
 }
 
@@ -250,5 +336,41 @@ mod tests {
         assert_eq!(store.by_thread("thr_a").unwrap().unwrap().notified_seq, 9);
         assert_eq!(store.list("slack-1").unwrap().len(), 1);
         assert!(store.by_key("slack-1", "other").unwrap().is_none());
+    }
+
+    #[test]
+    fn streamed_texts_survive_until_the_cursor_passes_their_line_and_age_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        let store = SlackConversationStore::open(&path).unwrap();
+        store
+            .insert_or_get(&conversation("T0123:C0123456789:1.1", "thr_a"))
+            .unwrap();
+        store
+            .record_streamed("thr_a", "run_1", "All pass.", 1_000, 60_000)
+            .unwrap();
+        store
+            .record_streamed("thr_a", "run_2", "Other.", 2_000, 60_000)
+            .unwrap();
+        drop(store);
+        // A restart keeps them.
+        let store = SlackConversationStore::open(&path).unwrap();
+        let kept = store.streamed("thr_a").unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].run_id, "run_1");
+        store
+            .advance_notified_seq_consuming("thr_a", 7, &[kept[0].id])
+            .unwrap();
+        assert_eq!(store.by_thread("thr_a").unwrap().unwrap().notified_seq, 7);
+        let left = store.streamed("thr_a").unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].text, "Other.");
+        // Old records go when a new one comes.
+        store
+            .record_streamed("thr_a", "run_3", "New.", 100_000, 60_000)
+            .unwrap();
+        let left = store.streamed("thr_a").unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].run_id, "run_3");
     }
 }

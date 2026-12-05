@@ -838,3 +838,184 @@ async fn a_bound_bots_reply_carries_its_name_and_falls_back_without_customize() 
     assert!(posts[2..].iter().all(|p| p.get("username").is_none()));
     h.host.shutdown().await;
 }
+
+/// A stream recorded for its run survives a restart of the Slack runtime: the result line of that
+/// run is not posted, while the same words from another run are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_streamed_answer_is_not_posted_again_after_a_restart() {
+    let (h, rt, lease_seq) = connected(held()).await;
+    let thread = ask_bot(&h, &rt, lease_seq, "EvRestart1", "1700001100.000100").await;
+    turn_of(&h, &thread).await;
+    let run = h
+        .host
+        .inner
+        .store
+        .card(&thread)
+        .and_then(|c| c.active_run_id)
+        .expect("active run");
+    rt.conversations()
+        .record_streamed(
+            thread.as_str(),
+            run.as_str(),
+            "Deployed to staging.",
+            super::super::now_ms(),
+            60_000,
+        )
+        .unwrap();
+
+    // The runtime starts over on the same data folder (its memory is gone).
+    let factory: TransportFactory = {
+        let helper = h.helper.clone();
+        let events = h.events.clone();
+        Arc::new(move |tx| {
+            *events.lock().unwrap() = Some(tx);
+            Ok(helper.clone() as Arc<dyn SlackTransport>)
+        })
+    };
+    let rt = install(&h.host, Some(factory)).expect("slack runtime reopens");
+    let lease_seq = wait_for(|| rt.running_lease(DEFAULT_CONNECTION_ID)).await;
+    let notified = |run_id: Option<goat2_contracts::RunId>, text: &str| {
+        LogEvent::UserNotified(UserNotified {
+            stall: None,
+            run_id,
+            kind: NotifyKind::Result,
+            text: text.into(),
+            source: None,
+        })
+    };
+    h.host
+        .append(
+            &thread,
+            vec![
+                notified(Some(run.clone()), "Deployed to staging."),
+                notified(
+                    Some(goat2_contracts::RunId::new("run_other")),
+                    "Deployed to staging.",
+                ),
+            ],
+        )
+        .unwrap();
+    scan_thread(&h.host, &rt, thread.as_str()).await;
+    flush_once(&rt, DEFAULT_CONNECTION_ID, lease_seq).await;
+    wait_for(|| (posts_of(&h, "Deployed to staging.") == 1).then_some(())).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        posts_of(&h, "Deployed to staging."),
+        1,
+        "only the other run's line"
+    );
+    assert!(
+        rt.conversations()
+            .streamed(thread.as_str())
+            .unwrap()
+            .is_empty(),
+        "the record went with the line it covered"
+    );
+    h.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_that_never_reached_slack_is_posted_by_the_next_scan() {
+    let (h, rt, lease_seq) = connected(held()).await;
+    let failures = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+    let left = failures.clone();
+    answer_with(&h, move |method, params| {
+        (method == "slack/post"
+            && params.get("blocks").is_some()
+            && left
+                .fetch_update(
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                    |n| n.checked_sub(1),
+                )
+                .is_ok())
+        .then(|| Err(SlackTransportError::NotSent("helper restarting".into())))
+    });
+    let thread = ask_bot(&h, &rt, lease_seq, "EvCard3", "1700001200.000100").await;
+    let turn_id = turn_of(&h, &thread).await;
+    h.engine.emit(
+        &thread,
+        EngineEvent::RequestOpened {
+            turn_id,
+            key: "k-retry".into(),
+            item_id: None,
+            kind: RequestKind::Approval,
+            summary: "Restart the worker".into(),
+            item: None,
+        },
+    );
+    let cards = |h: &Harness| {
+        h.calls("slack/post")
+            .into_iter()
+            .filter(|p| p.get("blocks").is_some())
+            .count()
+    };
+    wait_for(|| (cards(&h) >= 1).then_some(())).await;
+    let request_id = wait_for(|| open_requests(&h, &thread).pop()).await;
+    // The next scan of the conversation (any card change, or this one) posts it again.
+    scan_thread(&h.host, &rt, thread.as_str()).await;
+    wait_for(|| rt.agent.card(&request_id)).await;
+    assert_eq!(
+        failures.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the first post failed"
+    );
+    assert_eq!(cards(&h), 2, "the post that never left, then the card");
+    // Posted once now: later scans leave it.
+    scan_thread(&h.host, &rt, thread.as_str()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(cards(&h), 2);
+    h.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bound_bots_card_falls_back_to_its_name_before_the_text_without_customize() {
+    let (h, rt, lease_seq) = connected(held()).await;
+    answer_with(&h, |method, params| {
+        (method == "slack/post" && params.get("username").is_some()).then(|| {
+            Ok(json!({ "outcome": "permanent", "code": "missing_scope", "message": "missing_scope" }))
+        })
+    });
+    let thread = ask_bot(&h, &rt, lease_seq, "EvCard4", "1700001300.000100").await;
+    let request: goat2_contracts::RequestOpened = serde_json::from_value(json!({
+        "requestId": "req_named",
+        "runId": null,
+        "itemId": null,
+        "kind": "approval",
+        "summary": "Run the migration",
+    }))
+    .unwrap();
+    let address = goat2_contracts::ReplyAddress {
+        channel_id: CHANNEL.into(),
+        thread_ts: Some("1700001300.000100".into()),
+        team_id: Some("T0123".into()),
+        reply_broadcast: false,
+    };
+    let posted = super::super::agent::post_card(
+        &h.host,
+        &rt,
+        DEFAULT_CONNECTION_ID,
+        &thread,
+        lease_seq,
+        &request,
+        None,
+        &address,
+        Some("Deploy Bot".into()),
+    )
+    .await;
+    assert!(matches!(posted, super::super::agent::CardPost::Posted(_)));
+    let posts: Vec<Value> = h
+        .calls("slack/post")
+        .into_iter()
+        .filter(|p| p.get("blocks").is_some())
+        .collect();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0]["username"], "Deploy Bot");
+    assert!(posts[1].get("username").is_none());
+    assert_eq!(
+        posts[1]["text"],
+        "Deploy Bot: Approval needed: Run the migration"
+    );
+    assert!(!rt.agent.customize_ok(DEFAULT_CONNECTION_ID));
+    h.host.shutdown().await;
+}

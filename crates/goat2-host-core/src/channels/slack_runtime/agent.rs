@@ -15,13 +15,14 @@
 //! - `SlackChannelAdapter.ts:295-300,410-411`: a bound bot's reply carries its name as `username`
 //!   with the GOAT icon, or `<name>: ` before the text without `chat:write.customize`.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 
 use goat2_contracts::{
     ContentStreamKind, RequestKind, RequestOpened, RequestOutcome, StoppedBy, TurnItem,
     TurnItemBody, UserInputQuestion,
 };
 use goat2_host_channels::slack::auth::{SlackAuthDecision, SlackAuthRequest, cap_runtime_mode};
+use goat2_host_channels::slack::conversations::SlackStreamedText;
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
@@ -32,8 +33,8 @@ use crate::core::actor::{Msg, Resolution};
 pub(crate) const COALESCE: Duration = Duration::from_millis(400);
 /// A watcher with nothing to stream ends after this once the bot is idle; the next run starts one.
 const WATCH_IDLE: Duration = Duration::from_secs(120);
-/// Finished streams remembered per conversation for the outbox's duplicate check.
-const STREAMED_KEEP: usize = 16;
+/// How long a finished stream waits for the line of its run that repeats it.
+const STREAMED_KEEP_MS: u64 = 24 * 60 * 60 * 1000;
 /// The Assistant thread status line and its rotating loading messages.
 pub(crate) const LOADING_MESSAGES: [&str; 3] = ["Thinking…", "Working on it…", "Wrapping up…"];
 /// v1 SlackChannelAdapter.ts:295 SLACK_GOAT_ICON (verbatim).
@@ -126,8 +127,6 @@ struct ThreadState {
     ops: Arc<tokio::sync::Mutex<()>>,
     /// A Slack stream of this conversation is open or being stopped: the outbox scan waits.
     stream_active: bool,
-    /// Texts a finished stream showed in full: the outbox posts none of them again.
-    streamed: VecDeque<String>,
     watching: bool,
 }
 
@@ -149,8 +148,10 @@ struct Inner {
     /// Connections without chat:write.customize: a bound bot's name goes before the text.
     no_customize: HashSet<String>,
     cards: HashMap<String, Card>,
-    /// Requests a card was posted (or is being posted) for.
-    carded: HashSet<String>,
+    /// Requests a card was posted (or is being posted) for, with their thread. A post that surely
+    /// did not reach Slack leaves the map, so the next scan's reconcile posts it again; a scan
+    /// drops the requests it read as closed.
+    carded: HashMap<String, String>,
     /// Requests a click is resolving now: a second click meanwhile does nothing.
     resolving: HashSet<String>,
 }
@@ -163,10 +164,13 @@ pub(crate) struct AgentState {
 }
 
 /// A reply line of a conversation thread, as the outbox scan sees it.
+#[derive(Debug, Clone)]
 pub(crate) struct ReplyLine {
     pub text: String,
     /// A run's result (`NotifyKind::Result`): may be the streamed answer without its repeated ack.
     pub is_result: bool,
+    /// The run that wrote it: only a stream of the same run can have shown it.
+    pub run_id: Option<String>,
 }
 
 /// True when the streamed text already showed this notified line. guards::final_text drops an ack
@@ -182,6 +186,22 @@ fn already_shown(streamed: &str, line: &ReplyLine) -> bool {
             && shown.len() > text.len()
             && shown.ends_with(text)
             && shown[..shown.len() - text.len()].ends_with(char::is_whitespace))
+}
+
+/// For each reply line, the streamed record of its own run that already showed it (each record
+/// matches one line at most). A line of another run, or of no run, never matches.
+pub(crate) fn plan(records: &[SlackStreamedText], lines: &[ReplyLine]) -> Vec<Option<i64>> {
+    let mut pool: Vec<&SlackStreamedText> = records.iter().collect();
+    lines
+        .iter()
+        .map(|line| {
+            let run = line.run_id.as_deref()?;
+            let found = pool
+                .iter()
+                .position(|r| r.run_id == run && already_shown(&r.text, line))?;
+            Some(pool.remove(found).id)
+        })
+        .collect()
 }
 
 impl AgentState {
@@ -228,49 +248,14 @@ impl AgentState {
         !self.lock().no_stream.contains(connection_id)
     }
 
-    /// Which of these reply lines a finished stream already showed (skip = true). None = a stream
-    /// of the conversation is still being written: the scan leaves the lines for later (the
-    /// watcher scans again when the stream ends), so a line never goes out beside its stream.
-    pub(crate) fn plan_replies(&self, thread_id: &str, lines: &[ReplyLine]) -> Option<Vec<bool>> {
-        let inner = self.lock();
-        let Some(state) = inner.threads.get(thread_id) else {
-            return Some(vec![false; lines.len()]);
-        };
-        if state.stream_active && !lines.is_empty() {
-            return None;
-        }
-        let mut pool: Vec<&String> = state.streamed.iter().collect();
-        Some(
-            lines
-                .iter()
-                .map(|line| {
-                    let found = pool.iter().position(|s| already_shown(s, line));
-                    found.map(|i| pool.remove(i)).is_some()
-                })
-                .collect(),
-        )
-    }
-
-    /// The skipped lines are settled for good: each uses up the stream it matched.
-    pub(crate) fn consume(&self, thread_id: &str, skipped: &[&ReplyLine]) {
-        let mut inner = self.lock();
-        let Some(state) = inner.threads.get_mut(thread_id) else {
-            return;
-        };
-        for line in skipped {
-            if let Some(i) = state.streamed.iter().position(|s| already_shown(s, line)) {
-                state.streamed.remove(i);
-            }
-        }
-    }
-
-    fn record_streamed(&self, thread_id: &str, text: &str) {
-        let mut inner = self.lock();
-        let state = inner.threads.entry(thread_id.to_owned()).or_default();
-        state.streamed.push_back(text.trim().to_owned());
-        while state.streamed.len() > STREAMED_KEEP {
-            state.streamed.pop_front();
-        }
+    /// A stream of the conversation is being written: the outbox scan leaves its reply lines for
+    /// later (the watcher scans again when the stream ends), so a line never goes out beside the
+    /// stream that shows it. A finished stream is recorded durably before this turns false.
+    pub(crate) fn stream_open(&self, thread_id: &str) -> bool {
+        self.lock()
+            .threads
+            .get(thread_id)
+            .is_some_and(|t| t.stream_active)
     }
 
     fn set_stream_active(&self, thread_id: &str, active: bool) {
@@ -532,6 +517,8 @@ fn ensure_watcher(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str) {
 struct LiveText {
     item_id: goat2_contracts::ItemId,
     stream: u64,
+    /// The run the item belongs to (the thread's active run when its stream started).
+    run_id: Option<String>,
     /// UTF-16 units of the item received: the next delta's offset.
     units: u64,
     text: String,
@@ -553,6 +540,7 @@ impl LiveText {
         Self {
             item_id,
             stream,
+            run_id: None,
             units: offset,
             text: String::new(),
             sent: 0,
@@ -615,6 +603,10 @@ async fn watch(host: Host, rt: Arc<SlackRuntime>, thread_id: String) {
                         let state = inner.threads.entry(thread_id.clone()).or_default();
                         if !state.want_busy {
                             state.watching = false;
+                            // Nothing shown, nothing open: the next message notes it again.
+                            if state.shown == Shown::Idle && !state.stream_active {
+                                inner.threads.remove(&thread_id);
+                            }
                             return;
                         }
                     }
@@ -738,6 +730,12 @@ async fn flush(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str, live: &mut 
             .or_default()
             .stream_active = true;
     }
+    live.run_id = host
+        .inner
+        .store
+        .card(&ThreadId::new(thread_id.to_owned()))
+        .and_then(|c| c.active_run_id)
+        .map(|run| run.as_str().to_owned());
     let bot_name = rt
         .agent
         .lock()
@@ -804,7 +802,9 @@ async fn flush(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str, live: &mut 
 }
 
 /// The item ended: its stream stops with the rest of its text. A stream that showed the whole
-/// item is remembered, so the outbox does not post that text again.
+/// item (or may have: a stop whose outcome is unknown, like the outbox's ambiguous rows) is
+/// recorded durably for its run before the outbox scan may go on, so the outbox never posts that
+/// text again, not even after a restart.
 async fn finish(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str, live: LiveText) {
     let Some(ts) = live.ts.clone() else {
         return;
@@ -813,12 +813,32 @@ async fn finish(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str, live: Live
         stop_stream(rt, thread_id, &live, &ts, None).await;
     } else {
         let tail = (live.sent < live.text.len()).then(|| live.text[live.sent..].to_owned());
-        if stop_stream(rt, thread_id, &live, &ts, tail).await {
-            rt.agent.record_streamed(thread_id, &live.text);
+        if stop_stream(rt, thread_id, &live, &ts, tail).await != Stopped::Refused
+            && let Some(run_id) = live.run_id.clone()
+        {
+            let store = rt.conversations.clone();
+            let (id, text) = (thread_id.to_owned(), live.text.clone());
+            let recorded = tokio::task::spawn_blocking(move || {
+                store.record_streamed(&id, &run_id, &text, now_ms(), STREAMED_KEEP_MS)
+            })
+            .await;
+            if !matches!(recorded, Ok(Ok(()))) {
+                tracing::debug!(thread = %thread_id, "Slack stream not recorded; the outbox posts its text");
+            }
         }
     }
     rt.agent.set_stream_active(thread_id, false);
     rescan(host, rt, thread_id);
+}
+
+/// How a chat.stopStream went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stopped {
+    Done,
+    /// Timed out, or the helper went away with it: the text may be in Slack.
+    Unknown,
+    /// Slack or the helper refused it, or it never left: the tail is not in Slack.
+    Refused,
 }
 
 async fn stop_stream(
@@ -827,12 +847,12 @@ async fn stop_stream(
     live: &LiveText,
     ts: &str,
     tail: Option<String>,
-) -> bool {
+) -> Stopped {
     let Some(target) = rt.agent.target(thread_id) else {
-        return false;
+        return Stopped::Refused;
     };
     let Some(lease_seq) = rt.running_lease(&target.connection_id) else {
-        return false;
+        return Stopped::Refused;
     };
     let mut stop = json!({
         "connectionId": target.connection_id,
@@ -844,10 +864,17 @@ async fn stop_stream(
         stop["markdownText"] = json!(tail);
     }
     match call(rt, "slack/stream_stop", stop).await {
-        Ok(_) => true,
+        Ok(_) => Stopped::Done,
         Err(err) => {
             debug_failure("stream stop", rt, &target.connection_id, &err);
-            false
+            if matches!(
+                err,
+                SlackTransportError::Timeout(_) | SlackTransportError::Lost(_)
+            ) {
+                Stopped::Unknown
+            } else {
+                Stopped::Refused
+            }
         }
     }
 }
@@ -1280,24 +1307,55 @@ pub(crate) fn card_of(
     Some((text, buttons, asked))
 }
 
-/// A request opened in a conversation thread: its card goes to the conversation, once. `filed`
-/// is the waiting item the run filed with it, when the scan read it.
-pub(crate) fn request_opened(
+/// Posts a card for each open request of the conversation that has none yet: one opened now, one
+/// whose earlier post surely never reached Slack, or one still open after a restart (the bridge
+/// start scans every conversation). `filed` holds the waiting items the scan read.
+pub(crate) fn reconcile_cards(
     host: &Host,
     rt: &Arc<SlackRuntime>,
     conversation: &SlackConversation,
     lease_seq: u64,
-    request: &RequestOpened,
-    filed: Option<&TurnItem>,
+    open: &[RequestOpened],
+    filed: &HashMap<goat2_contracts::ItemId, TurnItem>,
+) {
+    rt.agent.lock().carded.retain(|request_id, thread| {
+        thread != &conversation.thread_id
+            || open.iter().any(|r| r.request_id.as_str() == request_id)
+    });
+    for request in open {
+        if matches!(
+            request.kind,
+            RequestKind::Approval | RequestKind::Question | RequestKind::Decision
+        ) {
+            let item = request
+                .item_id
+                .as_ref()
+                .and_then(|id| filed.get(id))
+                .cloned();
+            request_opened(host, rt, conversation, lease_seq, request.clone(), item);
+        }
+    }
+}
+
+/// One open request's card goes to the conversation, at most once at a time.
+fn request_opened(
+    host: &Host,
+    rt: &Arc<SlackRuntime>,
+    conversation: &SlackConversation,
+    lease_seq: u64,
+    request: RequestOpened,
+    filed: Option<TurnItem>,
 ) {
     let request_id = request.request_id.as_str().to_owned();
-    if !rt.agent.lock().carded.insert(request_id.clone()) {
-        return;
+    {
+        let mut inner = rt.agent.lock();
+        if inner.carded.contains_key(&request_id) {
+            return;
+        }
+        inner
+            .carded
+            .insert(request_id.clone(), conversation.thread_id.clone());
     }
-    let thread_id = ThreadId::new(conversation.thread_id.clone());
-    let Some((text, buttons, question)) = card_of(host, &thread_id, request, filed) else {
-        return;
-    };
     let (bot_name, target) = {
         let inner = rt.agent.lock();
         let state = inner.threads.get(&conversation.thread_id);
@@ -1315,6 +1373,93 @@ pub(crate) fn request_opened(
     {
         address.thread_ts = Some(ts);
     }
+    let host = host.clone();
+    let owner = rt.clone();
+    let connection_id = conversation.connection_id.clone();
+    let thread_id = ThreadId::new(conversation.thread_id.clone());
+    rt.spawn_owned(async move {
+        let posted = post_card(
+            &host,
+            &owner,
+            &connection_id,
+            &thread_id,
+            lease_seq,
+            &request,
+            filed,
+            &address,
+            bot_name,
+        )
+        .await;
+        match posted {
+            CardPost::Posted(card) => {
+                owner
+                    .agent
+                    .lock()
+                    .cards
+                    .insert(request_id.clone(), card.clone());
+                // Closed while the post was on its way (and no click is resolving it): the card
+                // loses its buttons now, since the scan that read the close found no card.
+                let reading = owner.reading_store(host.inner.store.clone());
+                let tid = thread_id.clone();
+                let open = tokio::task::spawn_blocking(move || reading.store().fold(&tid))
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|fold| {
+                        fold.open_requests
+                            .iter()
+                            .any(|r| r.request_id.as_str() == request_id)
+                    });
+                if !open {
+                    request_resolved(&owner, &connection_id, lease_seq, &request_id);
+                }
+            }
+            // Surely not in Slack: the next scan of the conversation tries again.
+            CardPost::NotSent => {
+                owner.agent.lock().carded.remove(&request_id);
+            }
+            // Slack refused it for good, the outcome is unknown (never posted twice), or the
+            // request needs GOAT to answer it.
+            CardPost::Settled => {}
+        }
+    });
+}
+
+pub(crate) enum CardPost {
+    Posted(Card),
+    NotSent,
+    Settled,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn post_card(
+    host: &Host,
+    rt: &SlackRuntime,
+    connection_id: &str,
+    thread_id: &ThreadId,
+    lease_seq: u64,
+    request: &RequestOpened,
+    filed: Option<TurnItem>,
+    address: &goat2_contracts::ReplyAddress,
+    bot_name: Option<String>,
+) -> CardPost {
+    let mut card = card_of(host, thread_id, request, filed.as_ref());
+    if card.is_none()
+        && request.kind == RequestKind::Question
+        && let Some(item_id) = request.item_id.clone()
+    {
+        let reading = rt.reading_store(host.inner.store.clone());
+        let tid = thread_id.clone();
+        let item =
+            tokio::task::spawn_blocking(move || stored_item(reading.store(), &tid, &item_id))
+                .await
+                .ok()
+                .flatten();
+        card = card_of(host, thread_id, request, item.as_ref());
+    }
+    let Some((text, buttons, question)) = card else {
+        return CardPost::Settled;
+    };
     let blocks = json!([
         section(&text),
         { "type": "actions", "block_id": "goat_request", "elements": buttons },
@@ -1328,9 +1473,7 @@ pub(crate) fn request_opened(
         &format!("{lead} {}", request.summary.trim()),
         SECTION_TEXT_LIMIT,
     );
-    let owner = rt.clone();
-    let connection_id = conversation.connection_id.clone();
-    rt.spawn_owned(async move {
+    let params = |text: String, username: Option<&str>| {
         let mut params = json!({
             "connectionId": connection_id,
             "leaseSeq": lease_seq,
@@ -1340,33 +1483,68 @@ pub(crate) fn request_opened(
                 "teamId": address.team_id,
                 "replyBroadcast": false,
             },
-            "text": fallback,
+            "text": text,
             "blocks": blocks,
         });
-        if let Some(name) = bot_name.filter(|_| owner.agent.customize_ok(&connection_id)) {
+        if let Some(name) = username {
             params["username"] = json!(name);
             params["iconUrl"] = json!(GOAT_ICON);
         }
-        match call(&owner, "slack/post", params).await {
-            Ok(answer) if answer.get("outcome").and_then(Value::as_str) == Some("delivered") => {
-                if let Some(ts) = answer.get("ts").and_then(Value::as_str) {
-                    owner.agent.lock().cards.insert(
-                        request_id,
-                        Card {
-                            channel_id: address.channel_id,
-                            ts: ts.to_owned(),
-                            text,
-                            question,
-                        },
-                    );
-                }
+        params
+    };
+    let customized = bot_name.is_some() && rt.agent.customize_ok(connection_id);
+    let mut answer = call(
+        rt,
+        "slack/post",
+        params(fallback.clone(), bot_name.as_deref().filter(|_| customized)),
+    )
+    .await;
+    let refused_scope = |answer: &Result<Value, SlackTransportError>| {
+        answer.as_ref().is_ok_and(|a| {
+            a.get("outcome").and_then(Value::as_str) == Some("permanent")
+                && a.get("code").and_then(Value::as_str) == Some("missing_scope")
+        })
+    };
+    if customized
+        && refused_scope(&answer)
+        && let Some(name) = &bot_name
+    {
+        // No chat:write.customize: the name goes before the text (Slack posted nothing).
+        rt.agent.mark_no_customize(connection_id);
+        answer = call(
+            rt,
+            "slack/post",
+            params(format!("{name}: {fallback}"), None),
+        )
+        .await;
+    }
+    match answer {
+        Ok(answer) => match answer.get("outcome").and_then(Value::as_str) {
+            Some("delivered") => match answer.get("ts").and_then(Value::as_str) {
+                Some(ts) => CardPost::Posted(Card {
+                    channel_id: address.channel_id.clone(),
+                    ts: ts.to_owned(),
+                    text,
+                    question,
+                }),
+                None => CardPost::Settled,
+            },
+            Some("retryable") => CardPost::NotSent,
+            outcome => {
+                tracing::debug!(connection = %connection_id, ?outcome, "Slack request card not posted");
+                CardPost::Settled
             }
-            Ok(answer) => {
-                tracing::debug!(connection = %connection_id, outcome = ?answer.get("outcome"), "Slack request card not posted");
-            }
-            Err(err) => debug_failure("request card", &owner, &connection_id, &err),
+        },
+        Err(
+            SlackTransportError::NotSent(_)
+            | SlackTransportError::Unavailable(_)
+            | SlackTransportError::Refused(_),
+        ) => CardPost::NotSent,
+        Err(err) => {
+            debug_failure("request card", rt, connection_id, &err);
+            CardPost::Settled
         }
-    });
+    }
 }
 
 /// A request a card was posted for closed without a click here (answered in GOAT, expired,
@@ -1691,10 +1869,12 @@ mod unit {
         let result = |t: &str| ReplyLine {
             text: t.into(),
             is_result: true,
+            run_id: None,
         };
         let ack = |t: &str| ReplyLine {
             text: t.into(),
             is_result: false,
+            run_id: None,
         };
         assert!(already_shown(
             "Checking the tests. All pass.",
@@ -1707,6 +1887,37 @@ mod unit {
         ));
         assert!(!already_shown("Checking-in done", &result("in done")));
         assert!(!already_shown("Done.", &result("")));
+    }
+
+    #[test]
+    fn a_stream_only_covers_lines_of_its_own_run_once() {
+        let record = |id: i64, run: &str, text: &str| SlackStreamedText {
+            id,
+            thread_id: "thr".into(),
+            run_id: run.into(),
+            text: text.into(),
+            created_at_ms: 0,
+        };
+        let line = |run: Option<&str>, text: &str, is_result: bool| ReplyLine {
+            text: text.into(),
+            is_result,
+            run_id: run.map(str::to_owned),
+        };
+        let records = [
+            record(1, "run_1", "Checking now. All pass."),
+            record(2, "run_1", "Checking now."),
+        ];
+        let lines = [
+            // Another run says the same: posted.
+            line(Some("run_2"), "Checking now.", false),
+            // No run: posted.
+            line(None, "Checking now.", false),
+            line(Some("run_1"), "Checking now.", false),
+            line(Some("run_1"), "All pass.", true),
+            // Each record covers one line only.
+            line(Some("run_1"), "Checking now.", false),
+        ];
+        assert_eq!(plan(&records, &lines), [None, None, Some(2), Some(1), None]);
     }
 
     #[test]
