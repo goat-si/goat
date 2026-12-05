@@ -20,6 +20,8 @@ it("builds channel-specific Debian packages with a root-owned sandbox and deskto
       await writeFile(join(appDir, "chrome-sandbox"), "sandbox", { mode: 0o755 });
       await writeFile(join(appDir, name), "electron", { mode: 0o755 });
       await writeFile(join(appDir, "icon.png"), "icon");
+      await mkdir(join(appDir, "resources"), { recursive: true, mode: 0o777 });
+      await writeFile(join(appDir, "resources/release-public-key.pem"), "key", { mode: 0o666 });
       const helperPath = join(stage, "helper");
       await writeFile(helperPath, "installer", { mode: 0o755 });
       const debPath = join(dir, rt.linuxDebFileName(channel, version, "0123456789ab", arch));
@@ -30,6 +32,7 @@ it("builds channel-specific Debian packages with a root-owned sandbox and deskto
       assert.equal(field("Version"), version.replace("-nightly", "~nightly"));
       const listing = execFileSync("dpkg-deb", ["-c", debPath], { encoding: "utf8" });
       assert.match(listing, new RegExp(`^-rwsr-xr-x root/root .*\\./opt/${name}/chrome-sandbox$`, "m"));
+      assert.match(listing, /^-rw-r--r-- root\/root .*\/resources\/release-public-key.pem$/mu);
       const extract = join(stage, "extract");
       execFileSync("dpkg-deb", ["-x", debPath, extract]);
       const desktop = await readFile(join(extract, "usr/share/applications", name + ".desktop"), "utf8");

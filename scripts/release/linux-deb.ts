@@ -46,5 +46,8 @@ export async function buildLinuxDeb(options: DebOptions, runner: CommandRunner):
     "Maintainer: GOAT <jun@lidgeai.com>", "Section: devel", "Priority: optional",
     `Depends: ${depends.join(", ")}`, `Description: ${displayName} desktop application`, "",
   ].join("\n"));
+  // Builder umasks vary. No group or world writer may replace the installed key,
+  // privileged helper, Electron executable, or any of their parent directories.
+  await requireCommand(runner, "chmod", ["-R", "go-w", root]);
   await requireCommand(runner, "dpkg-deb", ["--root-owner-group", "-Zxz", "-z2", "--build", root, options.debPath]);
 }
