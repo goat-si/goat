@@ -1968,6 +1968,7 @@ async fn finish_watched_run(
             )
         };
         let event = LogEvent::UserNotified(UserNotified {
+            stall: None,
             run_id: run_id.cloned(),
             kind: NotifyKind::Result,
             text,

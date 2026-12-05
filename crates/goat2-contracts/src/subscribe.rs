@@ -1769,6 +1769,22 @@ pub enum ClientFrame {
         client_request_id: String,
         bot_id: BotId,
     },
+    /// Wait on a stalled worker (the person's Wait next to Stop on the watchdog's notice): its
+    /// work row leaves "no progress" and that quiet stretch is not reported again. Answers
+    /// `not_found` when the host tracks no such worker run.
+    WorkStallWait {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        run_id: RunId,
+        /// The notice's `stall.lastActivityAt`: a Wait from an older quiet stretch of the same run
+        /// answers `not_found` instead of quieting a newer stall.
+        last_activity_at: String,
+    },
     WriteBotNotes {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -6668,6 +6684,9 @@ impl ClientFrame {
             | Self::ListBotNotes {
                 client_request_id, ..
             }
+            | Self::WorkStallWait {
+                client_request_id, ..
+            }
             | Self::WriteBotNotes {
                 client_request_id, ..
             }
@@ -8248,6 +8267,12 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_thread_context: bool,
+        /// True when this host's bot work watchdog runs (`GOAT2_BOT_WATCHDOG`): a bot's worker quiet
+        /// for 20 minutes is told on the bot's thread (`user.notified` `stall`) and `work_stall_wait`
+        /// is answered. The Stop/Wait line shows only then. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        bot_stall_alerts: bool,
         /// True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).
         /// The UI draws Add a machine only then. Omitted when false, as a host before this field sends.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

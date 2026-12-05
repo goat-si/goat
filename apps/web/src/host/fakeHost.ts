@@ -2850,6 +2850,7 @@ export class FakeHost implements Transport {
         return this.unavailable("fake_host_unsupported", "unavailable", "The demo host does not serve mark_read.");
       case "list_bot_notes":
       case "write_bot_notes":
+      case "work_stall_wait":
         // Not simulated: the demo host says so instead of pretending the command worked.
         return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
       case "stop_computer_use": {

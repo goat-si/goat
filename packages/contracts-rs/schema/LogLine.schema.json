@@ -2374,7 +2374,8 @@
           "enum": [
             "session",
             "fallback",
-            "fixed"
+            "fixed",
+            "watchdog"
           ],
           "type": "string"
         },
@@ -2388,7 +2389,8 @@
         {
           "enum": [
             "ack",
-            "result"
+            "result",
+            "notice"
           ],
           "type": "string"
         },
@@ -6161,6 +6163,17 @@
             }
           ]
         },
+        "stall": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkStall"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A stalled worker this notice is about (`source: \"watchdog\"`): the UI offers Stop\n(`stop_thread`) and Wait (`work_stall_wait`) on it."
+        },
         "text": {
           "type": "string"
         }
@@ -6202,6 +6215,27 @@
         "wide"
       ],
       "type": "string"
+    },
+    "WorkStall": {
+      "description": "[UserNotified::stall]: a bot's worker run with no progress for 20 minutes (GOAT 1\n`channelWorkerStall.ts:6-43` @ 916b5ccc1b2). One notice per quiet stretch: its key is\n`stall:<threadId>:<runId>:<lastActivityAt>`.",
+      "properties": {
+        "lastActivityAt": {
+          "description": "The worker's last progress (RFC 3339): where the quiet stretch began.",
+          "type": "string"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "runId",
+        "lastActivityAt"
+      ],
+      "type": "object"
     },
     "WorkspaceNote": {
       "description": "Bounded display note; the runtime limit counts UTF-16 units.",

@@ -4329,6 +4329,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::RestoreBot { .. }
         | Command::SetProviderInstance { .. }
         | Command::UpdateBot { .. }
+        | Command::WorkStallWait { .. }
         | Command::WriteBotNotes { .. } => 6,
         Command::AcceptAcpRegistryUrlAuth { .. }
         | Command::PrepareAcpRegistryAgent { .. }
@@ -7068,6 +7069,24 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         Command::ListBotNotes { bot_id, .. } => crate::bot::commands::list_bot_notes(host, &bot_id)
             .await
             .map_err(Refused::from),
+        Command::WorkStallWait {
+            thread_id,
+            run_id,
+            last_activity_at,
+            ..
+        } => {
+            if crate::bot::watchdog::stall_wait(host, &thread_id, &run_id, &last_activity_at) {
+                Ok(CommandValue {
+                    thread_id: Some(thread_id),
+                    ..Default::default()
+                })
+            } else {
+                Err(Refused::from(command_error(
+                    Reason::ThreadNotFound,
+                    "no tracked work of this thread is on that run",
+                )))
+            }
+        }
         Command::WriteBotNotes {
             bot_id,
             text,
@@ -9804,6 +9823,9 @@ impl WsHost for Host {
     }
     fn serves_remote_thread_context(&self) -> bool {
         true
+    }
+    fn serves_bot_stall_alerts(&self) -> bool {
+        crate::bot::watchdog::enabled()
     }
     fn serves_ssh_connect(&self) -> bool {
         true

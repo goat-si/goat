@@ -488,6 +488,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_remote_thread_context(&self) -> bool {
         false
     }
+    /// The bot work watchdog runs and tells the person about stalled workers (lane
+    /// goat2_p7_host_events S2): sent as `host_status.botStallAlerts`.
+    fn serves_bot_stall_alerts(&self) -> bool {
+        false
+    }
     /// This host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH): sent as
     /// `host_status.sshConnect`.
     fn serves_ssh_connect(&self) -> bool {

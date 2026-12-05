@@ -960,6 +960,7 @@ export type * from "./WebhookIngressDecision.ts";
 export type * from "./WebhookIngressVerdict.ts";
 export type * from "./WebhookSignatureEncoding.ts";
 export type * from "./WidgetDisplayMode.ts";
+export type * from "./WorkStall.ts";
 export type * from "./WorkspaceEntry.ts";
 export type * from "./WorkspaceEntryKind.ts";
 export type * from "./WorkspaceFile.ts";

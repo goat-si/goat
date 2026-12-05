@@ -729,6 +729,7 @@ async fn write_notice_once(host: &Host, bot_id: &BotId, text: &str) -> Result<()
     host.append(
         &thread,
         vec![LogEvent::UserNotified(UserNotified {
+            stall: None,
             run_id: None,
             kind: NotifyKind::Result,
             text: text.to_owned(),

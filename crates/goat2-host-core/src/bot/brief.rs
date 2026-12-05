@@ -770,6 +770,12 @@ pub fn tail(host: &Host, thread: &ThreadId, exclude: &[goat2_contracts::InputId]
                 {
                     Said::Person(i.text)
                 }
+                // The watchdog's stall notice is the host's, not the bot's words.
+                LogEvent::UserNotified(n)
+                    if n.source == Some(goat2_contracts::NotificationSource::Watchdog) =>
+                {
+                    continue;
+                }
                 LogEvent::UserNotified(n) => Said::Bot(n.text),
                 _ => continue,
             };
