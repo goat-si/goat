@@ -2225,7 +2225,11 @@ fn registry_schema_fields_match_structs() {
         match e["path"].as_str().unwrap() {
             "thread.fork" => fields::<api::ThreadForkArgs>(e),
             "thread.merge_back" => fields::<api::ThreadMergeBackArgs>(e),
-            "thread.organize" => fields::<goat2_contracts::ThreadOrganizeInput>(e),
+            "thread.organize" => {
+                let mut args = e["examples"][0]["args"].clone();
+                args["host"] = json!("peer-b");
+                fields_of::<goat2_contracts::ThreadOrganizeInput>(e, args);
+            }
             "thread.start" => {
                 // Absent-only optional fields are omitted on the wire when None (C5-41).
                 let mut full = e.clone();

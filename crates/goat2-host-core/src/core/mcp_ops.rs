@@ -954,8 +954,9 @@ impl Host {
 
     /// Atomically applies an outside client's `pin` / `unpin` / `archive` / `unarchive` action
     /// under the target thread's card write lock (`append_decided`) so a concurrent runtime-mode
-    /// raise can never race past the client's ceiling.
-    fn apply_outside_client_organize(
+    /// raise can never race past the client's ceiling. A peer's `thread.organize` with `host`
+    /// runs here too, under the caller's ceiling (remote_dispatch `handle_remote_organize`).
+    pub(crate) fn apply_outside_client_organize(
         &self,
         id: &ThreadId,
         action: goat2_contracts::ThreadOrganizeInput,
@@ -1065,6 +1066,12 @@ impl Host {
         if let Err(error) = written {
             return internal(error);
         }
+        // An archive closes the thread's terminals and releases its devices, as a person's archive
+        // does (commands `archive_thread`); a cascade closes its side chats' too.
+        let mut closed: Vec<ThreadId> = Vec::new();
+        if !noop && matches!(action, In::Archive { .. }) {
+            closed.push(id.clone());
+        }
         if !noop && let Some((archived, stamp)) = archive_side_chats {
             let sides: Vec<ThreadCard> = self
                 .inner
@@ -1077,7 +1084,7 @@ impl Host {
                 if let Some(at) = stamp {
                     for side in sides {
                         if side.archived_at.is_none() {
-                            let _ = self.append(
+                            let appended = self.append(
                                 &side.id,
                                 vec![LogEvent::ThreadChanged(Box::new(
                                     goat2_contracts::ThreadChanged {
@@ -1086,6 +1093,9 @@ impl Host {
                                     },
                                 ))],
                             );
+                            if appended.is_ok() {
+                                closed.push(side.id);
+                            }
                         }
                     }
                 }
@@ -1105,6 +1115,8 @@ impl Host {
                 }
             }
         }
+        super::commands::spawn_release_thread_devices(self, closed.clone());
+        super::commands::spawn_close_thread_terminals(self, closed);
         match self.inner.store.card(id) {
             Some(card) => SurfaceResult::ok(json!({ "sequence": card.applied_seq })),
             None => err(ErrorCode::NotFound, "thread_not_found", "thread not found"),
@@ -6893,6 +6905,24 @@ impl McpHost for Host {
         caller: &Caller,
         args: &goat2_contracts::ThreadOrganizeInput,
     ) -> Result<(), crate::api::SurfaceError> {
+        // A thread on another machine is authorized there (its launch binding, or a full peer),
+        // as for thread.interrupt and thread.send.
+        match crate::mcp::remote_dispatch::resolve_target_host(
+            self,
+            args.host().map(|h| h.as_str()),
+        ) {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => {}
+            Err(SurfaceResult::Error { error }) => return Err(error),
+            Err(_) => {
+                return Err(SurfaceError::new(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "invalid host",
+                    false,
+                ));
+            }
+        }
         self.organize_target(caller, args)
             .map(|_| ())
             .map_err(refusal)
@@ -6909,6 +6939,19 @@ impl McpHost for Host {
     ) -> SurfaceResult {
         use crate::thread_actions::OrganizeOp;
         use goat2_contracts::ThreadOrganizeInput as In;
+        match crate::mcp::remote_dispatch::resolve_target_host(
+            self,
+            args.host().map(|h| h.as_str()),
+        ) {
+            Ok(Some(peer_host)) => {
+                return crate::mcp::remote_dispatch::thread_organize_remote(
+                    self, caller, &peer_host, args,
+                )
+                .await;
+            }
+            Ok(None) => {}
+            Err(e) => return e,
+        }
         let (id, own) = match self.organize_target(caller, &args) {
             Ok(target) => target,
             Err(error) => return *error,
@@ -14400,6 +14443,7 @@ mod mcp3b_contract_tests {
             goat2_contracts::ThreadOrganizeInput::Pin {
                 thread_id: Some(target.id.clone()),
                 client_request_id: None,
+                host: None,
             },
             &ceiling,
         );
