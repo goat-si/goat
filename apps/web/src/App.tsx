@@ -27,6 +27,8 @@ import { useReadBaselines } from "./threads/useReadBaselines.ts";
 import { clock, duration } from "./lib/format.ts";
 import { botChatRows } from "./bot-home/botChatRows.ts";
 import { BotChatTranscriptLayer, BotReplyChip, useBotChatPolish } from "./bot-home/BotChatPolish.tsx";
+import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "./bot-home/BotEmptyState.tsx";
+import { hasVisibleBotChatActivity } from "./bot-home/botChatText.ts";
 import { addComposerFolders, notifyFileAttachmentsUnavailable, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "./bot-home/Face.tsx";
 import { BOT_HOME_MACHINES_SETTINGS_PATH } from "./bot-home/BotOverviewComputers.tsx";
@@ -1336,10 +1338,46 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
 
   // Worker threads are listed in the right panel (Tasks), not in the chat (owner 2026-11-30).
   const botThreadId = bot.threadId;
+  const startingTurn = !fenced && (thread.starting.length > 0 || hasActiveOutbox);
+  const showEmptyState = isBotChatEmpty({
+    hasThread: botThreadId !== null,
+    caughtUp: view?.caughtUp === true,
+    loadingOlder: view?.pageReqId !== null && view?.pageReqId !== undefined,
+    hasOlder: thread.hasOlder,
+    subscriptionError: view?.subscriptionError ?? null,
+    hasVisibleActivity: hasVisibleBotChatActivity(view?.lines, fenced ? BOT_NO_STREAMING : view?.streaming, fenced ? BOT_NO_RUNNING : view?.running),
+    running,
+    starting: startingTurn,
+    outboxCount: outbox.length,
+    pendingCount: pending.length,
+    openRequestCount: thread.openRequests.length,
+    connected: snap.connection === "open",
+    everConnected: Boolean(snap.everConnected),
+    threadEntryCount: thread.entries.length,
+  });
+  const emptyStateNode = showEmptyState ? (
+    <BotEmptyState
+      bot={bot}
+      disabled={Boolean(fenced || dock.inputDisabled)}
+      onPickPrompt={(prompt) => {
+        if (fenced || dock.inputDisabled) return;
+        if (editing !== null) {
+          setEditing(null);
+          setEditingDraft("");
+        }
+        const current = inputRef.current?.getValue() ?? draft;
+        const next = seedEmptyDraft(current, prompt);
+        if (next !== current) dock.onInput(next);
+        requestAnimationFrame(() => {
+          inputRef.current?.focusAtEnd();
+        });
+      }}
+    />
+  ) : null;
   const transcript =
     botThreadId && view ? (
       // Scoped strictly to the transcript lane: Paper bot-home shell (header, sidebar, composer) stays outside [data-v1].
-      <BotChatTranscriptLayer polish={polish}>
+      <BotChatTranscriptLayer polish={polish} emptyState={emptyStateNode}>
       <V1Boundary
         data-bot-timeline={botThreadId}
         data-transcript=""
@@ -1362,13 +1400,13 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
           awaitingRequestId={dock.activeRequestId}
           history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(botThreadId) }}
           pending={pending}
-          starting={!fenced && (thread.starting.length > 0 || hasActiveOutbox)}
+          starting={startingTurn}
           locale={locale}
           rowsFilter={botChatRows}
         />
       </V1Boundary>
       </BotChatTranscriptLayer>
-    ) : (
+    ) : emptyStateNode ?? (
       fallbackTranscript()
     );
 

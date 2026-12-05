@@ -4,10 +4,22 @@
 import { useEffect, useRef } from "react";
 import { V1BotMarkdown } from "@v1/surfaces";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { documentOutline, replyExcerpt, shareableHtml, type BotAnswer } from "./botChatText.ts";
+import { documentOutline, documentWordCount, replyExcerpt, shareableHtml, type BotAnswer } from "./botChatText.ts";
 import { canWriteRichClipboard, useCopyFeedback, writeClipboardRich, writeClipboardText, type CopyState } from "./useCopyFeedback.ts";
-import { CheckGlyph, CloseGlyph, CopyGlyph, ReplyGlyph } from "./botChatIcons.tsx";
-import { useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
+import {
+  BotActionChip,
+  BotMetaChip,
+  CheckGlyph,
+  CloseGlyph,
+  CopyGlyph,
+  DocumentGlyph,
+  FormattedDocGlyph,
+  ReplyGlyph,
+  SectionsGlyph,
+  TableGlyph,
+  WordsGlyph,
+} from "./BotSvgChips.tsx";
+import { fillCopy, useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import type { BotChatPolish } from "./BotChatPolish.tsx";
 
 function copyText(copy: BotHomeCopy, state: CopyState, idle: string): string {
@@ -17,6 +29,7 @@ function copyText(copy: BotHomeCopy, state: CopyState, idle: string): string {
 export function BotDocumentViewer({ answer, polish }: { readonly answer: BotAnswer; readonly polish: BotChatPolish }) {
   const copy = useBotHomeCopy();
   const outline = documentOutline(answer.text);
+  const words = documentWordCount(answer.text);
   const title = outline?.title ?? replyExcerpt(answer.text, 60);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -57,32 +70,61 @@ export function BotDocumentViewer({ answer, polish }: { readonly answer: BotAnsw
       }}
     >
       <div style={{ borderBottom: "1px solid var(--goat2-border, #ECECEC)", flexShrink: 0 }}>
-        <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", flexWrap: "wrap", gap: 8, margin: "0 auto", maxWidth: 748, padding: "10px 24px" }}>
-          <h2
-            ref={headingRef}
-            tabIndex={-1}
-            style={{ color: "var(--goat2-ink, #0D0D0D)", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 15, fontWeight: 600, lineHeight: "22px", margin: 0, minWidth: 160, outline: "none", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-          >
-            {title}
-          </h2>
-          <button type="button" className="bot-polish-button" data-bot-document-ask="" onClick={() => polish.startReply(answer)}>
-            <ReplyGlyph />
+        <div className="bot-doc-viewer-head">
+          <div className="bot-doc-viewer-title-wrap">
+            <span style={{ color: "var(--goat2-muted, #5D5D5D)", display: "inline-flex", flexShrink: 0 }}>
+              <DocumentGlyph size={16} />
+            </span>
+            <h2
+              ref={headingRef}
+              tabIndex={-1}
+              style={{ color: "var(--goat2-ink, #0D0D0D)", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 15, fontWeight: 600, lineHeight: "22px", margin: 0, minWidth: 120, outline: "none", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+            >
+              {title}
+            </h2>
+          </div>
+          <BotActionChip variant="outline" data-bot-document-ask="" icon={<ReplyGlyph />} onClick={() => polish.startReply(answer)}>
             <span>{copy.docAsk}</span>
-          </button>
-          <button type="button" className="bot-polish-button" data-bot-document-copy="" onClick={() => markdownCopy.run(() => writeClipboardText(answer.text))}>
-            {markdownCopy.state === "copied" ? <CheckGlyph /> : <CopyGlyph />}
+          </BotActionChip>
+          <BotActionChip
+            variant="outline"
+            data-bot-document-copy=""
+            icon={markdownCopy.state === "copied" ? <CheckGlyph /> : <CopyGlyph />}
+            onClick={() => markdownCopy.run(() => writeClipboardText(answer.text))}
+          >
             <span aria-live="polite">{copyText(copy, markdownCopy.state, copy.copy)}</span>
-          </button>
+          </BotActionChip>
           {rich ? (
-            <button type="button" className="bot-polish-button" data-bot-document-copy-formatted="" onClick={copyFormatted}>
-              {formattedCopy.state === "copied" ? <CheckGlyph /> : <CopyGlyph />}
+            <BotActionChip
+              variant="outline"
+              data-bot-document-copy-formatted=""
+              icon={formattedCopy.state === "copied" ? <CheckGlyph /> : <FormattedDocGlyph />}
+              onClick={copyFormatted}
+            >
               <span aria-live="polite">{copyText(copy, formattedCopy.state, copy.docCopyFormatted)}</span>
-            </button>
+            </BotActionChip>
           ) : null}
-          <button type="button" className="bot-polish-button" data-variant="icon" aria-label={copy.docClose} onClick={polish.closeDocument}>
+          <BotActionChip variant="icon" aria-label={copy.docClose} onClick={polish.closeDocument}>
             <CloseGlyph />
-          </button>
+          </BotActionChip>
         </div>
+        {outline ? (
+          <div className="bot-doc-viewer-meta">
+            <BotMetaChip kind="sections" icon={<SectionsGlyph />}>
+              {fillCopy(outline.sections === 1 ? copy.docSectionsOne : copy.docSectionsMany, { count: outline.sections })}
+            </BotMetaChip>
+            {outline.tables > 0 ? (
+              <BotMetaChip kind="tables" icon={<TableGlyph size={14} />}>
+                {fillCopy(outline.tables === 1 ? copy.docTablesOne : copy.docTablesMany, { count: outline.tables })}
+              </BotMetaChip>
+            ) : null}
+            {words > 0 ? (
+              <BotMetaChip kind="words" icon={<WordsGlyph />}>
+                {fillCopy(words === 1 ? copy.docWordsOne : copy.docWordsMany, { count: words })}
+              </BotMetaChip>
+            ) : null}
+          </div>
+        ) : null}
       </div>
       <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
         <div ref={bodyRef} data-bot-document-body="" style={{ boxSizing: "border-box", margin: "0 auto", maxWidth: 748, padding: "20px 24px 40px" }}>
