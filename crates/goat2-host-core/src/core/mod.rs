@@ -25,10 +25,10 @@ mod mcp_telemetry_tests;
 mod mcp_terminal;
 #[cfg(all(test, unix))]
 mod mcp_terminal_tests;
-pub(crate) mod pr_sync;
 pub mod memory_withdraw;
 #[cfg(test)]
 mod memory_withdraw_tests;
+pub(crate) mod pr_sync;
 pub(crate) mod pr_watch;
 pub mod production;
 pub mod provider_wait;

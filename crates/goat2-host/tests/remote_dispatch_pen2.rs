@@ -6295,6 +6295,8 @@ async fn a_child_syncs_for_its_home_only_while_idle_and_holds_new_runs_until_ocx
         "{outcome:?}"
     );
     assert_eq!(backend.started.lock().unwrap().len(), 1);
+}
+
 /// Lane goat2_decision_free_text: a coordinator lists, reads and answers (in its own words) the
 /// decision of a worker it launched on another machine, as a local parent would its worker's;
 /// another thread of the coordinator's machine sees and answers nothing there, and the item stays
