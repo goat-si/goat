@@ -400,6 +400,13 @@ pub fn enabled() -> bool {
     std::env::var(SWITCH_ENV).ok().as_deref() == Some("1")
 }
 
+/// Whether this host serves bot work rows (`host_status.botWorkLedger`, `list_bot_work`, rows on
+/// cards answers): only while the watchdog runs. Switched off, a ledger saved by an earlier run is
+/// never read for them (S5 review R2 P1).
+pub(crate) fn serves_rows(host: &Host) -> bool {
+    super::work_ledger::admission_on(host)
+}
+
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }

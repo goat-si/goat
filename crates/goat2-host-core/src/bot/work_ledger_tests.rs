@@ -2939,10 +2939,13 @@ async fn bot_work_changed_is_sent_only_when_the_rows_change() {
 async fn list_bot_work_is_answered_on_the_command_path() {
     let dir = tempfile::tempdir().unwrap();
     let host = test_host(dir.path()).await;
-    assert_eq!(
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    assert!(
         crate::api::WsHost::serves_bot_work_ledger(&host),
-        watchdog::enabled(),
-        "host_status.botWorkLedger follows GOAT2_BOT_WATCHDOG"
+        "host_status.botWorkLedger is on while the watchdog runs"
     );
     let (b, _, card) = worker(&host, "Deploy");
     watchdog::observe(&host, &running(&card), T0);
@@ -2969,5 +2972,24 @@ async fn list_bot_work_is_answered_on_the_command_path() {
     )
     .await;
     assert!(missing.is_err());
+
+    // S5 review R2 P1: with the watchdog off, the ledger (saved by an earlier run with the
+    // switch on) stays unread: the capability is false and the command answers no rows.
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    if !watchdog::enabled() {
+        assert!(!crate::api::WsHost::serves_bot_work_ledger(&host));
+        assert!(crate::api::WsHost::bot_work_rows(&host, &b).is_empty());
+        let off = crate::api::WsHost::command(
+            &host,
+            goat2_contracts::ClientFrame::ListBotWork {
+                req_id: "r".into(),
+                client_request_id: "list-work-3".into(),
+                bot_id: b.clone(),
+            },
+        )
+        .await
+        .expect("answered");
+        assert_eq!(off.bot_work, Some(Vec::new()), "no rows while switched off");
+    }
     host.shutdown().await;
 }
