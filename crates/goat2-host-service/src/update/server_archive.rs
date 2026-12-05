@@ -28,9 +28,9 @@ const SERVER_HELPERS: [&str; 3] = ["engine-helper", "forge-helper", "browser-hel
 pub const PEN_BINARY: &str = "goat2-pen";
 
 /// Targets whose server archive bundles the pinned `cua-driver` files (`CUA_DRIVER_BUNDLE_PLATFORMS`,
-/// scripts/release/server-archive-layout.ts). Linux is out until cua-driver-rs is rebuilt for the
-/// glibc 2.28 release floor (scripts/release/verify-abi-floor.ts); add "linux" back with it.
-pub const CUA_BUNDLED_OSES: [&str; 1] = ["windows"];
+/// scripts/release/server-archive-layout.ts). Linux needs a cua-driver-rs build within the glibc 2.28
+/// release floor (scripts/release/verify-abi-floor.ts): goat-cu cua-driver-rs-v0.73.1-goat.3 and later.
+pub const CUA_BUNDLED_OSES: [&str; 2] = ["linux", "windows"];
 /// Linux `cua-driver` binaries and Wayland helper files (shipped only when [CUA_BUNDLED_OSES] has "linux").
 pub const LINUX_CUA_ENTRIES: [&str; 5] = [
     "cua-driver",
@@ -378,6 +378,11 @@ mod tests {
             "hc",
             "herdr-core/LICENSE",
             "herdr-core/THIRD-PARTY-NOTICES",
+            "cua-driver",
+            "cua-cursor-theme",
+            "wayland-helper/install.sh",
+            "wayland-helper/winrects@cua/metadata.json",
+            "wayland-helper/winrects@cua/extension.js",
         ];
         let mut linux_expected = linux_expected;
         linux_expected.extend([

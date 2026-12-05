@@ -8,15 +8,14 @@ export function serverOrtRelPath(platform: ReleasePlatform): string | null { ret
 
 /**
  * Platforms whose desktop and server archives bundle the pinned cua-driver files beside goat2-host.
- * Linux is out until goat-cu rebuilds cua-driver-rs for the glibc 2.28 floor (verify-abi-floor.ts
- * LINUX_MAX_GLIBC_VERSION): the cua-driver-rs-v0.73.1-goat.2 Linux prebuilts need GLIBC_2.29/2.30, so
- * the release ABI audit refuses them. Without the bundle a Linux host runs a driver only from
- * GOAT2_CUA_DRIVER (driver.rs choose_executable), as before the bundling landed. To bring Linux back, add
- * "linux" here and to CUA_BUNDLED_OSES in crates/goat2-host-service/src/update/server_archive.rs, the
- * cua entries to linux_server_pieces in scripts/install-goat2-server.sh, and the fetch in goat2-release.yml
- * and scripts/build-goat2-server-archive.sh.
+ * Linux needs a cua-driver-rs build within the glibc 2.28 floor (verify-abi-floor.ts
+ * LINUX_MAX_GLIBC_VERSION); goat-cu builds its Linux assets against glibc 2.28 from
+ * cua-driver-rs-v0.73.1-goat.3 on. To drop a platform again, remove it here and from CUA_BUNDLED_OSES in
+ * crates/goat2-host-service/src/update/server_archive.rs, and for Linux also the cua entries of
+ * linux_server_pieces in scripts/install-goat2-server.sh and the fetch in goat2-release.yml and
+ * scripts/build-goat2-server-archive.sh.
  */
-export const CUA_DRIVER_BUNDLE_PLATFORMS: readonly ReleasePlatform[] = ["windows"];
+export const CUA_DRIVER_BUNDLE_PLATFORMS: readonly ReleasePlatform[] = ["linux", "windows"];
 
 /** Pinned cua-driver files for Linux and Windows (shipped only on CUA_DRIVER_BUNDLE_PLATFORMS). */
 export const GOAT2_LINUX_CUA_ENTRIES = [
