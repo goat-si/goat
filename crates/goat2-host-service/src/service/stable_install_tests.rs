@@ -427,3 +427,63 @@ fn holds_checks_the_stable_binary_not_only_the_marker() {
     fs::remove_file(layout.exe()).unwrap();
     assert!(!layout.holds(&a, "1.0.0"));
 }
+
+/// Review r2 P2: when the stable folder's install id cannot be read (an I/O error, not absence),
+/// recovery cannot tell whether the swap happened, so it keeps the journal and the copy aside.
+#[test]
+fn recovery_refuses_when_the_install_id_cannot_be_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let prefix = tmp.path();
+    let a = publish(prefix, "1.0.0", "a");
+    let b = publish(prefix, "2.0.0", "b");
+    let layout = layout(prefix);
+    layout
+        .prepare(&a, "1.0.0")
+        .unwrap()
+        .activate()
+        .unwrap()
+        .commit()
+        .unwrap();
+    let activation = layout.prepare(&b, "2.0.0").unwrap().activate().unwrap();
+    let aside = activation.aside().to_path_buf();
+    std::mem::forget(activation);
+    // Make the id unreadable: a folder where the file belongs (EISDIR, not NotFound).
+    let id = layout.dir().join(INSTALL_ID);
+    fs::remove_file(&id).unwrap();
+    fs::create_dir(&id).unwrap();
+
+    assert!(layout.prepare(&b, "2.0.0").is_err());
+    assert_eq!(read(aside.join(HOST)), "host a");
+    assert!(
+        prefix
+            .join(CURRENT_DIR)
+            .join(format!(".{LABEL}.swap"))
+            .exists()
+    );
+}
+
+/// Review r2 P3: trash a killed run left under previous/ is swept for this label only.
+#[test]
+fn trash_under_previous_is_swept_for_this_label() {
+    let tmp = tempfile::tempdir().unwrap();
+    let prefix = tmp.path();
+    let a = publish(prefix, "1.0.0", "a");
+    let layout = layout(prefix);
+    let mine = prefix
+        .join(PREVIOUS_DIR)
+        .join(format!(".{LABEL}.trash.dead"));
+    let other = prefix
+        .join(PREVIOUS_DIR)
+        .join(".si.goat.goat2.host.abcd1234.trash.live");
+    fs::create_dir_all(mine.join("x")).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    layout
+        .prepare(&a, "1.0.0")
+        .unwrap()
+        .activate()
+        .unwrap()
+        .commit()
+        .unwrap();
+    assert!(!mine.exists());
+    assert!(other.exists());
+}
