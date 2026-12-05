@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { blankCard } from "../host/fakeHost.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { quietCardsEqual, sameApartFromStreaming } from "./quietCards.ts";
+import { listCardsOf } from "./ThreadMode.tsx";
+import { excerptKey } from "./readState.ts";
 
 // GOAT 1 sameApartFromStreaming (packages/client-runtime/src/state/threadShell.ts:117-142 @ 916b5ccc1b2), on cards.
 const running = (patch: Partial<ThreadCard> = {}): ThreadCard => ({
@@ -36,6 +38,21 @@ describe("quiet cards (sidebar keeps a running thread's card while only its stre
     expect(quietCardsEqual({ t: a }, { t: a, u: b })).toBe(false);
     expect(quietCardsEqual({ t: a, u: b }, { t: a })).toBe(false);
     expect(quietCardsEqual({ t: a, u: b }, { t: a, v: b })).toBe(false);
+  });
+});
+
+
+describe("the sidebar's read marks with quiet cards (light check P2 on 4be333cdd)", () => {
+  it("decides unread on the live card: reading a running thread clears its mark while its row keeps the quiet card", () => {
+    const quiet = { ...running({ latestAnswerExcerpt: "First answer." }), id: "t" };
+    const live = { ...quiet, latestAnswerExcerpt: "Third answer.", appliedSeq: 12, cardSeq: 40 };
+    // The person opened the running thread after its third answer, then went elsewhere: the read mark holds that answer.
+    const ui = { readPositions: { t: { seq: 12, excerpt: excerptKey("Third answer.") } }, firstSeenAnswers: {}, hostReadState: false, threadId: null };
+    const shown = listCardsOf({ t: quiet }, ui, new Set(), false, { t: live });
+    expect(shown.t?.unread ?? false).toBe(false);
+    expect(shown.t?.latestAnswerExcerpt).toBe("First answer.");
+    // Without the live card (before this fix) the quiet card's older answer read as unread.
+    expect(listCardsOf({ t: quiet }, ui, new Set(), false).t?.unread).toBe(true);
   });
 });
 

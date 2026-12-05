@@ -238,17 +238,22 @@ const marksOf = (ui: ListReadState) => ({ positions: ui.readPositions ?? {}, fir
  * "Show bot conversations in Threads" (Settings > Bots, settings/bot/botThreadsVisibility.ts) is on: a bot's own thread,
  * the threads under it that are not coding work, and its coding work while it runs (the "Bots · N running" line at the
  * top shows that, BotCodingFold.tsx; botCodingFold.ts walks the lineage). */
-function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>, manualUnread: ReadonlySet<string>, showBotConversations: boolean, cards: Readonly<Record<string, ThreadCard>>): ThreadCard | null {
+function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>, manualUnread: ReadonlySet<string>, showBotConversations: boolean, cards: Readonly<Record<string, ThreadCard>>, live: ThreadCard = c): ThreadCard | null {
   if (c.archivedAt) return null;
   if (!showBotConversations && (c.kind === "bot" || hiddenAsBotConversation(c, cards))) return null;
-  const unread = unreadOf(c, ui.threadId, marks, manualUnread);
+  const unread = unreadOf(live, ui.threadId, marks, manualUnread);
   return unread === (c.unread ?? false) ? c : withUnread(c, unread);
 }
-export function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: ListReadState, manualUnread: ReadonlySet<string>, showBotConversations = false): Record<string, ThreadCard> {
+/** live: the store's current cards, when cards is the sidebar's quiet copy (quietCards.ts): a running row keeps its
+ * quiet card for what it draws, but read state is decided on the current card, so reading a running thread clears its
+ * unread mark at once (GOAT 1 decides unread on the visit, not on the quiet shell). */
+export function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: ListReadState, manualUnread: ReadonlySet<string>, showBotConversations = false, live: Readonly<Record<string, ThreadCard>> = cards): Record<string, ThreadCard> {
   const out: Record<string, ThreadCard> = {};
   const marks = marksOf(ui);
-  for (const c of Object.values(cards)) {
-    const shown = listCardOf(c, ui, marks, manualUnread, showBotConversations, cards);
+  for (const key in cards) {
+    const c = cards[key];
+    if (c === undefined) continue;
+    const shown = listCardOf(c, ui, marks, manualUnread, showBotConversations, cards, live[key] ?? c);
     if (shown !== null) out[threadKey(c.id, c.machine)] = shown;
   }
   return out;
@@ -1008,7 +1013,9 @@ const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = Object.freeze({});
 function ThreadSidebarCards({ ui, manualUnread, showBotConversations, ...props }: Omit<ComponentProps<typeof ThreadSidebarList>, "cards"> & { ui: UiState; manualUnread: ReadonlySet<string>; showBotConversations: boolean }) {
   // GOAT 1 quiet shells (quietCards.ts): a running thread's routine frame keeps the cards the sidebar has.
   const cards = useHostSelector((s) => s.state.cards, quietCardsEqual);
-  const listCards = useMemo(() => listCardsOf(cards, ui, manualUnread, showBotConversations), [cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
+  const client = useClient();
+  // Read state is decided on the live cards whenever the list is derived (a read mark, a non-quiet frame).
+  const listCards = useMemo(() => listCardsOf(cards, ui, manualUnread, showBotConversations, client.getSnapshot().state.cards), [cards, client, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
   return <ThreadSidebarList cards={listCards} {...props} />;
 }
 
