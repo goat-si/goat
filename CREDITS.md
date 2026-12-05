@@ -216,3 +216,173 @@ This is a conservative file-level inventory, not a claim that every line in each
 - `packages/v1/provider-opencode/src/server/protocolLogger.test.ts` — **identical** (GOAT 1: `packages/provider-opencode/src/server/protocolLogger.test.ts`); `146de729e73`
 - `packages/v1/provider-opencode/src/server/v2/requestDelivery.ts` — **identical** (GOAT 1: `packages/provider-opencode/src/server/v2/requestDelivery.ts`); `1a1e95213f4`
 - `packages/v1/shared/src/quotaAccountName.ts` — **identical** (GOAT 1: `packages/shared/src/quotaAccountName.ts`); `43617bf1bae`
+
+#### Pull requests opened by renningg on goat-si/goat
+
+Generated with `gh pr list --author renningg --state all` on 2026-12-05: 159 pull requests (0 merged, 3 open, 156 closed without merge). Merged and carried work also appears in the commit list above when the landing commit credited renningg; pull requests closed without merge are listed because their changes were often carried into maintainer commits.
+
+| PR | Title | State | Merged |
+| --- | --- | --- | --- |
+| [#4092](https://github.com/goat-si/goat/pull/4092) | feat(super-room): add project group chats with bounded agent handoffs | open |  |
+| [#4091](https://github.com/goat-si/goat/pull/4091) | fix(desktop): explain Windows computer use restart failures | open |  |
+| [#4089](https://github.com/goat-si/goat/pull/4089) | feat(cua): ask before switching macOS Spaces | open |  |
+| [#4088](https://github.com/goat-si/goat/pull/4088) | fix(memory): respect remote store budgets in imports and Fleet | closed |  |
+| [#4087](https://github.com/goat-si/goat/pull/4087) | fix(mobile): localize project creation and repository cloning | closed |  |
+| [#4086](https://github.com/goat-si/goat/pull/4086) | fix(mobile): localize voice transcription and model settings | closed |  |
+| [#4085](https://github.com/goat-si/goat/pull/4085) | fix(mobile): localize hub devices and Child setup status | closed |  |
+| [#4084](https://github.com/goat-si/goat/pull/4084) | fix(web): translate cloud machine and remote launch settings | closed |  |
+| [#4083](https://github.com/goat-si/goat/pull/4083) | fix(web): translate capture shortcut setup | closed |  |
+| [#4082](https://github.com/goat-si/goat/pull/4082) | fix(web): translate the custom model price editor | closed |  |
+| [#4081](https://github.com/goat-si/goat/pull/4081) | fix(web): translate provider host sync and ACP session management | closed |  |
+| [#4080](https://github.com/goat-si/goat/pull/4080) | fix(web): translate pull request filters | closed |  |
+| [#4079](https://github.com/goat-si/goat/pull/4079) | fix(web): translate guest link notices | closed |  |
+| [#4078](https://github.com/goat-si/goat/pull/4078) | fix(web): translate GOAT Bot work triggers | closed |  |
+| [#4077](https://github.com/goat-si/goat/pull/4077) | fix(web): translate the add provider wizard | closed |  |
+| [#4075](https://github.com/goat-si/goat/pull/4075) | fix(web): translate review diff controls and comment submission | closed |  |
+| [#4074](https://github.com/goat-si/goat/pull/4074) | fix(web): translate computer pairing in the setup wizard | closed |  |
+| [#4073](https://github.com/goat-si/goat/pull/4073) | fix(web): translate feedback in project content search | closed |  |
+| [#4072](https://github.com/goat-si/goat/pull/4072) | fix(web): translate unsupported attachment previews | closed |  |
+| [#4071](https://github.com/goat-si/goat/pull/4071) | fix(web): translate process history columns and the first sample status | closed |  |
+| [#4070](https://github.com/goat-si/goat/pull/4070) | fix(web): translate startup recovery and error report actions | closed |  |
+| [#4069](https://github.com/goat-si/goat/pull/4069) | fix: localize provider error titles in thread timelines | closed |  |
+| [#4068](https://github.com/goat-si/goat/pull/4068) | fix(web): translate thread attribution and handoff states | closed |  |
+| [#4067](https://github.com/goat-si/goat/pull/4067) | fix(web): localize Bot replies, retries and custom answers | closed |  |
+| [#4066](https://github.com/goat-si/goat/pull/4066) | fix(desktop): localize native menus and startup recovery | closed |  |
+| [#4065](https://github.com/goat-si/goat/pull/4065) | fix(web): localize usage filters and model breakdowns | closed |  |
+| [#4064](https://github.com/goat-si/goat/pull/4064) | fix(mobile): translate the iOS microphone permission prompt | closed |  |
+| [#4063](https://github.com/goat-si/goat/pull/4063) | fix(mobile): translate native navigation accessibility labels | closed |  |
+| [#4062](https://github.com/goat-si/goat/pull/4062) | fix(mobile): translate the bot task retry action | closed |  |
+| [#4061](https://github.com/goat-si/goat/pull/4061) | fix(mobile): translate disabled review guide notices | closed |  |
+| [#4060](https://github.com/goat-si/goat/pull/4060) | fix(mobile): translate the memory search field | closed |  |
+| [#4059](https://github.com/goat-si/goat/pull/4059) | fix(mobile): translate file preview loading states | closed |  |
+| [#4058](https://github.com/goat-si/goat/pull/4058) | fix(mobile): translate connection diagnostics and environment actions | closed |  |
+| [#4057](https://github.com/goat-si/goat/pull/4057) | fix(mobile): translate usage limit recovery | closed |  |
+| [#4056](https://github.com/goat-si/goat/pull/4056) | fix(mobile): translate decision inbox and approval prompts | closed |  |
+| [#4055](https://github.com/goat-si/goat/pull/4055) | fix(web): translate slow request notifications | closed |  |
+| [#4054](https://github.com/goat-si/goat/pull/4054) | fix(web): localize the decisions workspace and approval controls | closed |  |
+| [#4053](https://github.com/goat-si/goat/pull/4053) | fix(web): localize thread sidebar and toolbar labels | closed |  |
+| [#4051](https://github.com/goat-si/goat/pull/4051) | fix(web): localize the desktop CLI command setting | closed |  |
+| [#4032](https://github.com/goat-si/goat/pull/4032) | fix(server): inspect only the worktrees a cleanup sweep reaches | closed |  |
+| [#4031](https://github.com/goat-si/goat/pull/4031) | fix(server): deliver retried remote workspace results to the parent | closed |  |
+| [#4030](https://github.com/goat-si/goat/pull/4030) | perf(desktop): shrink arm64 Debian packages with stable tar order | closed |  |
+| [#4029](https://github.com/goat-si/goat/pull/4029) | perf(desktop): stabilize amd64 Debian package order for differential downloads | closed |  |
+| [#4027](https://github.com/goat-si/goat/pull/4027) | perf(desktop): reuse fonts and device models in macOS updates | closed |  |
+| [#3998](https://github.com/goat-si/goat/pull/3998) | refactor(web): group related thread context menu actions | closed |  |
+| [#3997](https://github.com/goat-si/goat/pull/3997) | fix(web): translate thread menus and deletion confirmations | closed |  |
+| [#3995](https://github.com/goat-si/goat/pull/3995) | fix(web): localize notes, local connections and shortcut conditions | closed |  |
+| [#3994](https://github.com/goat-si/goat/pull/3994) | feat(desktop): show the transfer rate while downloading an update | closed |  |
+| [#3993](https://github.com/goat-si/goat/pull/3993) | fix(desktop): offer recovery actions for failed updates | closed |  |
+| [#3992](https://github.com/goat-si/goat/pull/3992) | fix(desktop): confirm updates when the workspace mounts | closed |  |
+| [#3991](https://github.com/goat-si/goat/pull/3991) | fix(desktop): open release notes from the update card | closed |  |
+| [#3990](https://github.com/goat-si/goat/pull/3990) | feat(release): include highlights in stable release notes | closed |  |
+| [#3989](https://github.com/goat-si/goat/pull/3989) | fix(web): show the result of manual desktop update checks | closed |  |
+| [#3988](https://github.com/goat-si/goat/pull/3988) | docs: align the overview and user guides with current behavior | closed |  |
+| [#3961](https://github.com/goat-si/goat/pull/3961) | fix(web): translate snapshot setup and capture status | closed |  |
+| [#3960](https://github.com/goat-si/goat/pull/3960) | fix(web): localize scheduled tasks and webhook deliveries | closed |  |
+| [#3959](https://github.com/goat-si/goat/pull/3959) | fix(web): localize hub settings and device actions | closed |  |
+| [#3958](https://github.com/goat-si/goat/pull/3958) | fix(web): localize project settings and checkout actions | closed |  |
+| [#3957](https://github.com/goat-si/goat/pull/3957) | fix(web): localize provider settings and model configuration | closed |  |
+| [#3956](https://github.com/goat-si/goat/pull/3956) | fix(web): localize typography and theme settings | closed |  |
+| [#3955](https://github.com/goat-si/goat/pull/3955) | fix(web): localize GOAT Bot settings and channel controls | closed |  |
+| [#3954](https://github.com/goat-si/goat/pull/3954) | fix(web): localize integration settings and browser controls | closed |  |
+| [#3953](https://github.com/goat-si/goat/pull/3953) | feat(mcp): inspect video metadata on a thread attachment | closed |  |
+| [#3952](https://github.com/goat-si/goat/pull/3952) | fix(web): localize disk usage and worktree cleanup settings | closed |  |
+| [#3951](https://github.com/goat-si/goat/pull/3951) | fix(web): translate shortcut commands and the condition editor | closed |  |
+| [#3950](https://github.com/goat-si/goat/pull/3950) | fix(web): localize source control settings and merge choices | closed |  |
+| [#3949](https://github.com/goat-si/goat/pull/3949) | fix(web): translate populated decision inbox rows and answer controls | closed |  |
+| [#3948](https://github.com/goat-si/goat/pull/3948) | fix(web): localize tool visibility options and guest links in Beta settings | closed |  |
+| [#3947](https://github.com/goat-si/goat/pull/3947) | fix(web): localize timestamps in populated archived thread lists | closed |  |
+| [#3946](https://github.com/goat-si/goat/pull/3946) | fix(web): localize privacy controls and settings navigation | closed |  |
+| [#3945](https://github.com/goat-si/goat/pull/3945) | feat(mcp): retain attachment evidence for each run attempt | closed |  |
+| [#3944](https://github.com/goat-si/goat/pull/3944) | fix(onboarding): report project import progress and skipped threads | closed |  |
+| [#3943](https://github.com/goat-si/goat/pull/3943) | fix(web): localize memory settings and record actions | closed |  |
+| [#3942](https://github.com/goat-si/goat/pull/3942) | feat(memory): pause GOAT memory in conversations | closed |  |
+| [#3941](https://github.com/goat-si/goat/pull/3941) | perf(codex): reuse shared GOAT tool discovery instructions | closed |  |
+| [#3939](https://github.com/goat-si/goat/pull/3939) | feat(memory): show saved preferences in their source conversation | closed |  |
+| [#3938](https://github.com/goat-si/goat/pull/3938) | test(memory): evaluate preference corrections across projects | closed |  |
+| [#3936](https://github.com/goat-si/goat/pull/3936) | fix(server): read the stopped worker's task result | closed |  |
+| [#3932](https://github.com/goat-si/goat/pull/3932) | feat(bot): track and retry required worker results | closed |  |
+| [#3931](https://github.com/goat-si/goat/pull/3931) | test(eval): measure parallel and dependent Bot work | closed |  |
+| [#3929](https://github.com/goat-si/goat/pull/3929) | feat(bot): show worker evidence in task details | closed |  |
+| [#3928](https://github.com/goat-si/goat/pull/3928) | test(eval): check that simple Bot replies avoid delegation | closed |  |
+| [#3927](https://github.com/goat-si/goat/pull/3927) | fix(server): redeliver delegated results after a workspace retry | closed |  |
+| [#3926](https://github.com/goat-si/goat/pull/3926) | fix(server): ignore disposed delegated wakes when settling Bot tasks | closed |  |
+| [#3925](https://github.com/goat-si/goat/pull/3925) | test(eval): measure how bots report missing delegated results | closed |  |
+| [#3923](https://github.com/goat-si/goat/pull/3923) | fix(opencode): attribute memory recalls to the requesting turn | closed |  |
+| [#3922](https://github.com/goat-si/goat/pull/3922) | test(memory): evaluate revised memories across threads | closed |  |
+| [#3921](https://github.com/goat-si/goat/pull/3921) | fix(eval): require a fresh Calculator result and final reset | closed |  |
+| [#3920](https://github.com/goat-si/goat/pull/3920) | fix(web): translate Fleet machine filters and descriptions | closed |  |
+| [#3918](https://github.com/goat-si/goat/pull/3918) | fix(web): translate the phone pairing dialog | closed |  |
+| [#3894](https://github.com/goat-si/goat/pull/3894) | fix(web): show usage period loading and coalesce quick switches | closed |  |
+| [#3893](https://github.com/goat-si/goat/pull/3893) | perf(server): batch temporary SQLite writes for usage summaries | closed |  |
+| [#3892](https://github.com/goat-si/goat/pull/3892) | fix(web): refine the new-thread project picker | closed |  |
+| [#3891](https://github.com/goat-si/goat/pull/3891) | fix(web): translate the add-project source picker | closed |  |
+| [#3890](https://github.com/goat-si/goat/pull/3890) | fix(web): translate destination rail tooltips | closed |  |
+| [#3889](https://github.com/goat-si/goat/pull/3889) | fix(web): translate connection and phone pairing headings | closed |  |
+| [#3888](https://github.com/goat-si/goat/pull/3888) | fix(web): translate the Hub introduction and setting headings | closed |  |
+| [#3887](https://github.com/goat-si/goat/pull/3887) | fix(web): translate the Integrations browser access controls | closed |  |
+| [#3886](https://github.com/goat-si/goat/pull/3886) | fix(web): translate storage settings headings and worktree location | closed |  |
+| [#3885](https://github.com/goat-si/goat/pull/3885) | fix(web): translate memory generation settings | closed |  |
+| [#3884](https://github.com/goat-si/goat/pull/3884) | fix(web): translate the GOAT Bot introduction and task thread setting | closed |  |
+| [#3883](https://github.com/goat-si/goat/pull/3883) | fix(web): translate scheduled task settings headings and empty state | closed |  |
+| [#3882](https://github.com/goat-si/goat/pull/3882) | fix(web): translate the project selection prompts in Settings | closed |  |
+| [#3881](https://github.com/goat-si/goat/pull/3881) | fix(web): translate repository defaults in Source Control | closed |  |
+| [#3880](https://github.com/goat-si/goat/pull/3880) | fix(web): translate Beta design and thread ordering settings | closed |  |
+| [#3879](https://github.com/goat-si/goat/pull/3879) | fix(web): translate the provider settings introduction and heading | closed |  |
+| [#3878](https://github.com/goat-si/goat/pull/3878) | fix(web): translate decision inbox controls and empty states | closed |  |
+| [#3877](https://github.com/goat-si/goat/pull/3877) | fix(web): translate screen snapshot settings availability | closed |  |
+| [#3876](https://github.com/goat-si/goat/pull/3876) | fix(web): translate archive settings status and actions | closed |  |
+| [#3875](https://github.com/goat-si/goat/pull/3875) | fix(web): translate the keep-awake setting in General | closed |  |
+| [#3874](https://github.com/goat-si/goat/pull/3874) | fix(web): translate keybindings navigation and search | closed |  |
+| [#3873](https://github.com/goat-si/goat/pull/3873) | fix(web): translate appearance settings | closed |  |
+| [#3872](https://github.com/goat-si/goat/pull/3872) | perf(web): ship only WOFF2 for KaTeX preview fonts | closed |  |
+| [#3871](https://github.com/goat-si/goat/pull/3871) | ci(desktop): break down macOS bundle sizes by payload | closed |  |
+| [#3870](https://github.com/goat-si/goat/pull/3870) | perf(desktop): exclude staged pnpm patches from app.asar | closed |  |
+| [#3869](https://github.com/goat-si/goat/pull/3869) | perf(release): download nightly staging parts two at a time | closed |  |
+| [#3868](https://github.com/goat-si/goat/pull/3868) | fix(web): translate the Fleet graph legend and machine selection hint | closed |  |
+| [#3867](https://github.com/goat-si/goat/pull/3867) | fix(web): localize Fleet telemetry and SSH status summaries | closed |  |
+| [#3866](https://github.com/goat-si/goat/pull/3866) | ci(release): stage third-party notices for release assembly | closed |  |
+| [#3860](https://github.com/goat-si/goat/pull/3860) | perf(desktop): build the macOS computer-use launcher for the target architecture | closed |  |
+| [#3859](https://github.com/goat-si/goat/pull/3859) | perf(web): load the Word viewer while preparing the document | closed |  |
+| [#3854](https://github.com/goat-si/goat/pull/3854) | perf(desktop): provision SSH runtimes on demand in release builds | closed |  |
+| [#3852](https://github.com/goat-si/goat/pull/3852) | ci(desktop): summarize macOS release download and bundle sizes | closed |  |
+| [#3851](https://github.com/goat-si/goat/pull/3851) | perf(ci): skip outer compression for macOS desktop release artifacts | closed |  |
+| [#3850](https://github.com/goat-si/goat/pull/3850) | fix(codex): restore compacted context before starting the next turn | closed |  |
+| [#3849](https://github.com/goat-si/goat/pull/3849) | fix(web): localize browser preview page search | closed |  |
+| [#3845](https://github.com/goat-si/goat/pull/3845) | fix(web): localize the preview address bar | closed |  |
+| [#3843](https://github.com/goat-si/goat/pull/3843) | fix(web): localize the project file picker | closed |  |
+| [#3842](https://github.com/goat-si/goat/pull/3842) | fix(web): keep GOAT Bot drafts when opening a task | closed |  |
+| [#3841](https://github.com/goat-si/goat/pull/3841) | fix(web): localize PDF find controls | closed |  |
+| [#3840](https://github.com/goat-si/goat/pull/3840) | fix(web): localize workspace file browser controls | closed |  |
+| [#3837](https://github.com/goat-si/goat/pull/3837) | fix(web): localize bot sidebar and chat activity controls | closed |  |
+| [#3835](https://github.com/goat-si/goat/pull/3835) | fix(web): translate the provider refresh action | closed |  |
+| [#3834](https://github.com/goat-si/goat/pull/3834) | fix(web): translate the provider health interval settings row | closed |  |
+| [#3833](https://github.com/goat-si/goat/pull/3833) | fix(web): translate the advanced background profile summary and scope hint | closed |  |
+| [#3832](https://github.com/goat-si/goat/pull/3832) | perf(desktop): package the macOS Cua Driver for the target architecture | closed |  |
+| [#3827](https://github.com/goat-si/goat/pull/3827) | fix(web): translate accessible names for interval controls | closed |  |
+| [#3826](https://github.com/goat-si/goat/pull/3826) | fix(web): localize background activity pause conditions | closed |  |
+| [#3824](https://github.com/goat-si/goat/pull/3824) | fix(web): keep bot note edits when the message box is occupied | closed |  |
+| [#3810](https://github.com/goat-si/goat/pull/3810) | feat(mobile): expose app update checks and beta builds in About | closed |  |
+| [#3809](https://github.com/goat-si/goat/pull/3809) | fix(desktop): retry interrupted automatic update downloads | closed |  |
+| [#3808](https://github.com/goat-si/goat/pull/3808) | fix(desktop): show local updates and interrupted downloads in the sidebar | closed |  |
+| [#3801](https://github.com/goat-si/goat/pull/3801) | feat(memory): show which memories reached a turn | closed |  |
+| [#3800](https://github.com/goat-si/goat/pull/3800) | feat(memory): check imported Codex memories for updates | closed |  |
+| [#3793](https://github.com/goat-si/goat/pull/3793) | fix(web): localize Memory search controls | closed |  |
+| [#3792](https://github.com/goat-si/goat/pull/3792) | fix(web): disable quarantine filtering during Memory search | closed |  |
+| [#3791](https://github.com/goat-si/goat/pull/3791) | fix(memory): advertise a boolean history opt-in over MCP | closed |  |
+| [#3777](https://github.com/goat-si/goat/pull/3777) | fix(server): settle delegated bot tasks from their final report | closed |  |
+| [#3776](https://github.com/goat-si/goat/pull/3776) | fix(web): localize desktop update feedback | closed |  |
+| [#3775](https://github.com/goat-si/goat/pull/3775) | fix(web): localize sidebar snooze controls | closed |  |
+| [#3774](https://github.com/goat-si/goat/pull/3774) | fix(web): localize settings results in the command palette | closed |  |
+| [#3772](https://github.com/goat-si/goat/pull/3772) | feat(providers): opt in to MiniMax Code account quota | closed |  |
+| [#3767](https://github.com/goat-si/goat/pull/3767) | feat(providers): add MiniMax Code setup and account quota | closed |  |
+| [#3766](https://github.com/goat-si/goat/pull/3766) | fix(web): translate new thread defaults in settings | closed |  |
+| [#3765](https://github.com/goat-si/goat/pull/3765) | fix(web): translate general preferences and device settings | closed |  |
+| [#3764](https://github.com/goat-si/goat/pull/3764) | fix(web): translate thread behavior and editor preferences | closed |  |
+| [#3763](https://github.com/goat-si/goat/pull/3763) | fix(web): translate settings navigation and scope controls | closed |  |
+| [#3760](https://github.com/goat-si/goat/pull/3760) | fix(web): translate composer hints and permission modes | closed |  |
+| [#3759](https://github.com/goat-si/goat/pull/3759) | fix(web): translate the new task heading and project picker | closed |  |
+
+#### Issues opened by renningg
+
+- [#4094](https://github.com/goat-si/goat/issues/4094) Document the default branch history change and preserve attribution for GOAT 1 contributions (open)
