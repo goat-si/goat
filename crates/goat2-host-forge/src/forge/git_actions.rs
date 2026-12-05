@@ -353,9 +353,15 @@ fn validate_file_path(path: &str) -> Result<(), GitActionError> {
         ));
     }
     let p = Path::new(path);
+    // `is_absolute` alone misses Windows `/x` and `\x` (rooted, no drive: the current drive's
+    // root), so any root or prefix component is refused.
     if p.is_absolute()
-        || p.components()
-            .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_)))
+        || p.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
     {
         return Err(GitActionError::InvalidRequest(
             "Commit file paths must be relative to the repository.".to_owned(),
