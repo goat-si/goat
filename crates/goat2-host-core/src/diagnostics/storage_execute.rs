@@ -28,12 +28,132 @@ pub(crate) enum Admission {
     Finished(Vec<ItemResult>),
 }
 
+pub(crate) struct PendingApproval {
+    pub thread: ThreadId,
+    pub request_id: String,
+    pub expires_at_ms: u64,
+}
+
 fn stale() -> io::Error {
     io::Error::other("storage approval is stale or unavailable")
 }
 
 fn now_ms() -> io::Result<u64> {
     u64::try_from(chrono::Utc::now().timestamp_millis()).map_err(io::Error::other)
+}
+
+/// Return a handoff only for a current, unchanged ticket with a matching open request.
+pub(crate) async fn pending_approval(
+    host: &Host,
+    token: &str,
+    expected_thread: Option<&ThreadId>,
+) -> io::Result<Option<PendingApproval>> {
+    let environment = std::fs::read_to_string(
+        host.inner
+            .opts
+            .data_dir
+            .join(goat2_fleet::identity::DEVICE_ID_FILE),
+    )?;
+    let environment =
+        environment.trim_matches(goat2_contracts::serde_util::is_ecmascript_whitespace);
+    let (thread, request_id, items, saved_hash, expires_at_ms) =
+        file_store::transact::<ConsentLedger, _, _>(&host.inner.opts.data_dir, |ledger| {
+            let view = ledger
+                .lookup_token(
+                    token,
+                    environment,
+                    expected_thread.map(ThreadId::as_str),
+                    now_ms()?,
+                )
+                .map_err(|_| stale())?;
+            if !matches!(view.state, ExecutionState::Issued) {
+                return Err(stale());
+            }
+            Ok((
+                ThreadId::new(view.thread_id),
+                view.request_id.to_owned(),
+                view.items.to_vec(),
+                view.plan_hash.to_owned(),
+                view.expires_at_ms,
+            ))
+        })?;
+    let request = RequestId::new(&request_id);
+    match super::storage_resolution::lookup(host, environment, &thread, &request, &items) {
+        Err(super::storage_resolution::LookupError::Pending) => (),
+        Ok(_) => return Ok(None),
+        Err(_) => return Err(stale()),
+    }
+    // Ignore only the exact verified pending request while retaining all other
+    // liveness and ownership checks for every selected item.
+    use goat2_host_diagnostics::storage_measure::ScanLimits;
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut observed = Vec::with_capacity(items.len());
+    for item in &items {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or_else(stale)?;
+        let limits = ScanLimits {
+            max_entries: 100_000,
+            max_depth: 128,
+            deadline,
+        };
+        let row = crate::worktree::storage_candidates::resolve_for_pending(
+            host,
+            &item.item_id,
+            100,
+            remaining,
+            limits,
+            &thread,
+            &request,
+        )
+        .await
+        .map_err(|_| stale())?
+        .ok_or_else(stale)?;
+        if row.thread_id.as_deref() != Some(thread.as_str()) {
+            return Err(stale());
+        }
+        let metadata = row.metadata.ok_or_else(stale)?;
+        let path = row.path.to_str().ok_or_else(stale)?.to_owned();
+        let stamp: String = metadata
+            .stamp
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        observed.push(PlanItem {
+            item_id: row.id,
+            path,
+            bytes: metadata.logical_bytes,
+            mtime_hash: stamp,
+        });
+    }
+    if plan_hash(environment, &observed).map_err(|_| stale())? != saved_hash {
+        return Err(stale());
+    }
+    if !matches!(
+        super::storage_resolution::lookup(host, environment, &thread, &request, &items),
+        Err(super::storage_resolution::LookupError::Pending)
+    ) {
+        return Err(stale());
+    }
+    // Ensure expiry and claim state did not change during the scan and log lookup.
+    file_store::transact::<ConsentLedger, _, _>(&host.inner.opts.data_dir, |ledger| {
+        let view = ledger
+            .lookup_token(token, environment, Some(thread.as_str()), now_ms()?)
+            .map_err(|_| stale())?;
+        if !matches!(view.state, ExecutionState::Issued)
+            || view.request_id != request_id
+            || view.plan_hash != saved_hash
+        {
+            return Err(stale());
+        }
+        Ok(())
+    })?;
+    Ok(Some(PendingApproval {
+        thread,
+        request_id,
+        expires_at_ms,
+    }))
 }
 
 fn execution(results: Vec<ItemResult>) -> StorageCleanupExecution {
@@ -378,6 +498,20 @@ mod tests {
         };
         let completed = issue("one", "request-one", true);
         let interrupted = issue("two", "request-two", false);
+        let expired = file_store::transact::<ConsentLedger, _, _>(dir.path(), |ledger| {
+            ledger
+                .issue_idempotent(IdempotentIssue {
+                    environment: &environment,
+                    thread_id: "owner",
+                    client_request_id: "expired",
+                    request_id: "request-expired",
+                    items: &items,
+                    now_ms: 1,
+                })
+                .map(|receipt| receipt.token)
+                .map_err(io::Error::other)
+        })
+        .unwrap();
         let replay = execute(&host, "retry", &completed, Some(&ThreadId::new("owner")))
             .await
             .unwrap();
@@ -390,6 +524,248 @@ mod tests {
                 .is_err()
         );
         assert!(execute(&host, "retry", &interrupted, None).await.is_err());
+        assert!(pending_approval(&host, &expired, None).await.is_err());
+        assert!(pending_approval(&host, "wrong-token", None).await.is_err());
+        host.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn real_worktree_pending_declined_stale_then_snapshot_and_replay() {
+        use crate::store::ThreadStore;
+        use goat2_contracts::{
+            FollowUpMode, LogEvent, ProjectId, ProjectText, RequestId, RequestResolved,
+            ThreadChanged, ThreadCreated, ThreadKind,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let root = dir.path().join("repo");
+        let data = dir.path().join("data");
+        let wt = data.join("worktrees/project/checkout");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let git = |args: &[&str]| {
+            let result = goat2_host_testkit::git()
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@goat.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "git fixture failed: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("file"), "fixture").unwrap();
+        git(&["add", "file"]);
+        git(&["commit", "-q", "-m", "fixture"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "cleanup",
+            wt.to_str().unwrap(),
+            "main",
+        ]);
+        let projects =
+            crate::projects::Projects::open(crate::projects::ProjectsOptions::for_data_dir(&data))
+                .unwrap();
+        projects
+            .create(crate::projects::ProjectCreate {
+                project_id: ProjectId::new("proj"),
+                title: ProjectText::parse("proj").unwrap(),
+                workspace_root: root.display().to_string(),
+                create_workspace_root_if_missing: false,
+                scripts: None,
+                key: None,
+            })
+            .unwrap();
+        drop(projects);
+        let store = Arc::new(crate::store::LaneAStore::open(&data).unwrap().0);
+        let owner = ThreadId::new("owner");
+        let card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        let workspace = serde_json::from_value(serde_json::json!({"mode":"worktree", "root":root, "worktreePath":wt, "branch":"cleanup", "baseRef":null, "managed":true, "preparation":null})).unwrap();
+        store
+            .create(
+                &owner,
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "Owner".into(),
+                    project_id: Some(ProjectId::new("proj")),
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: Some(workspace),
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: card.engine,
+                    follow_up_mode: FollowUpMode::Followup,
+                    bot_work_kind: None,
+                },
+            )
+            .unwrap();
+        store
+            .append(
+                &owner,
+                vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                    archived_at: Some(Some("2026-01-01T00:00:00Z".into())),
+                    ..Default::default()
+                }))],
+            )
+            .unwrap();
+        let checkout = crate::worktree::prepare::CreatedCheckout {
+            path: wt.display().to_string(),
+            branch: "cleanup".into(),
+        };
+        crate::worktree::ownership_receipt::record(&data, &owner, &root, &checkout).unwrap();
+        assert_eq!(
+            crate::worktree::ownership_receipt::check(&data, &owner, &root, &checkout),
+            crate::worktree::ownership_receipt::Ownership::Confirmed,
+            "fixture ownership receipt was not recorded"
+        );
+        let mut opts = crate::core::HostOptions::new(
+            data.clone(),
+            1,
+            "test".into(),
+            dir.path().display().to_string(),
+        );
+        opts.storage_cleanup_approval_enabled = true;
+        opts.storage_cleanup_backend_ready_for_test = true;
+        let host = Host::open_with_factories(
+            opts,
+            store,
+            BTreeMap::new(),
+            crate::stall::StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+
+        let rows = super::super::storage_cleanup::candidates(&host)
+            .await
+            .unwrap();
+        let row = rows
+            .items
+            .iter()
+            .find(|row| row.thread_id.as_ref() == Some(&owner))
+            .unwrap();
+        assert!(row.eligible, "{}", row.reason);
+        let ids = vec![row.item_id.clone()];
+        let items = super::super::storage_cleanup::resolve_selection(&host, &ids)
+            .await
+            .unwrap();
+        let declined =
+            super::super::storage_request::open(&host, &owner, "declined", &items).unwrap();
+        let pending = pending_approval(&host, &declined.token, Some(&owner))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.thread, owner);
+        assert_eq!(pending.request_id, declined.request_id.as_str());
+        assert_eq!(pending.expires_at_ms, declined.expires_at_ms);
+        assert!(
+            pending_approval(&host, &declined.token, Some(&ThreadId::new("wrong")))
+                .await
+                .is_err()
+        );
+        assert!(
+            execute(&host, "pending", &declined.token, Some(&owner))
+                .await
+                .is_err()
+        );
+        assert!(wt.exists());
+        let resolve = |request_id: &RequestId, outcome| {
+            host.append(
+                &owner,
+                vec![LogEvent::RequestResolved(RequestResolved {
+                    request_id: request_id.clone(),
+                    outcome,
+                    option_id: None,
+                    text: None,
+                    answers: None,
+                })],
+            )
+            .unwrap()
+        };
+        resolve(&declined.request_id, RequestOutcome::Decline);
+        assert!(
+            pending_approval(&host, &declined.token, Some(&owner))
+                .await
+                .is_err()
+        );
+        assert!(
+            execute(&host, "declined", &declined.token, Some(&owner))
+                .await
+                .is_err()
+        );
+        assert!(wt.exists());
+        let items = super::super::storage_cleanup::resolve_selection(&host, &ids)
+            .await
+            .unwrap();
+        let stale = super::super::storage_request::open(&host, &owner, "stale", &items).unwrap();
+        std::fs::write(wt.join("file"), "changed while pending").unwrap();
+        assert!(
+            pending_approval(&host, &stale.token, Some(&owner))
+                .await
+                .is_err()
+        );
+        resolve(&stale.request_id, RequestOutcome::Accept);
+        std::fs::write(wt.join("file"), "changed after approval").unwrap();
+        assert!(
+            execute(&host, "stale", &stale.token, Some(&owner))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(wt.join("file")).unwrap(),
+            "changed after approval"
+        );
+        std::fs::write(wt.join("file"), "fixture").unwrap();
+        let items = super::super::storage_cleanup::resolve_selection(&host, &ids)
+            .await
+            .unwrap();
+        let accepted =
+            super::super::storage_request::open(&host, &owner, "accepted", &items).unwrap();
+        resolve(&accepted.request_id, RequestOutcome::Accept);
+        let result = execute(&host, "execute", &accepted.token, Some(&owner))
+            .await
+            .unwrap();
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(
+            result.items[0].outcome,
+            StorageCleanupItemStatus::Deleted,
+            "{:?}",
+            result.items[0]
+        );
+        assert!(!wt.exists());
+        assert!(
+            host.inner
+                .worktree_snapshots
+                .latest_for_thread(&crate::worktree::git::Git::default(), owner.as_str())
+                .await
+                .is_some()
+        );
+        let retry = execute(&host, "retry", &accepted.token, Some(&owner))
+            .await
+            .unwrap();
+        assert_eq!(retry, result);
         host.shutdown().await;
     }
 }
