@@ -4,7 +4,7 @@
 // MutationObserver places slots again as rows mount; slots are removed when the bot chat unmounts.
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { answerFor, isLongBotBubble, tableToTsv, type BotAnswer } from "./botChatText.ts";
+import { answerFor, botBubbleHasLiveVisual, isLongBotBubble, tableToTsv, type BotAnswer } from "./botChatText.ts";
 import { scrolledToBottom } from "./botChatUnread.ts";
 import { useCopyFeedback, writeClipboardText, type CopyState } from "./useCopyFeedback.ts";
 import { useThreadFindQueryForId } from "@v1/surfaces";
@@ -31,6 +31,8 @@ interface SlotEntry {
 }
 
 const ANSWER_ROW = '[data-timeline-row-kind="message"][data-message-role="assistant"]';
+/** What ChatMarkdown draws for a live visual (LiveVisualFrame), a chart (ChartJsonCard) or an embedded page. */
+const LIVE_VISUAL = "[data-live-visual], [data-chart-json], iframe";
 const USER_ROW = '[data-timeline-row-kind="message"][data-message-role="user"]';
 /** v1's per-answer meta row (MessagesTimeline AssistantMessageMeta) holds this button; Reply joins it there. */
 const V1_META_COPY = 'button[aria-label="Copy message"]';
@@ -78,6 +80,7 @@ function clearRow(row: Element) {
     md.removeAttribute("data-bot-foldable");
     md.removeAttribute("data-bot-folded");
   }
+  for (const md of row.querySelectorAll("[data-bot-visual]")) md.removeAttribute("data-bot-visual");
 }
 
 interface FoldOverride {
@@ -205,8 +208,12 @@ function placeSlots(
     } else divider?.remove();
 
     const markdown = body.querySelector<HTMLElement>(":scope > [data-thread-find-text]");
+    // goat-viz: a bubble holding a live visual takes the chat's width and never folds (botChatPolish.css).
+    const visual = markdown !== null && (botBubbleHasLiveVisual(answer.text) || markdown.querySelector(LIVE_VISUAL) !== null);
+    if (markdown && visual) markdown.dataset.botVisual = "true";
+    else markdown?.removeAttribute("data-bot-visual");
     let fold = childSlot(body, "fold");
-    if (markdown && isLongBotBubble(answer.text)) {
+    if (markdown && !visual && isLongBotBubble(answer.text)) {
       const expanded = isExpandedFold(`${threadId ?? ""}:${answer.key}`, answer.text, foldOverrides, findQuery);
       markdown.dataset.botFoldable = "true";
       markdown.dataset.botFolded = expanded ? "false" : "true";
@@ -368,6 +375,7 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
         folded.removeAttribute("data-bot-foldable");
         folded.removeAttribute("data-bot-folded");
       }
+      for (const visual of root.querySelectorAll("[data-bot-visual]")) visual.removeAttribute("data-bot-visual");
     };
   }, [root]);
 

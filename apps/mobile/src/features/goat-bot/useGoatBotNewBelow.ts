@@ -1,5 +1,10 @@
 import { useCallback, useMemo, useState } from "react";
 
+/** What the "new messages" pill counts: the bot's messages and the pages it made (html.render). */
+export function goatBotNewBelowIds(rows: ReadonlyArray<{ readonly kind: string; readonly id: string }>): string[] {
+  return rows.flatMap((row) => (row.kind === "bot" || row.kind === "html-render" ? [row.id] : []));
+}
+
 /**
  * Which bot messages arrived below while the person read further up the chat, as the web's bot chat
  * counts them (apps/web/src/bot-home/botChatUnread.ts). A message that arrives while the chat shows
@@ -56,14 +61,15 @@ export function goatBotNewBelowReducer(
 }
 
 /**
- * The count for the chat's "new messages" pill that points down: bot messages that arrived since
- * the person scrolled up. `scope` names the conversation; another one starts with nothing new.
+ * The count for the chat's "new messages" pill that points down: bot messages and pages that
+ * arrived since the person scrolled up. `scope` names the conversation; another one starts with
+ * nothing new.
  */
 export function useGoatBotNewBelow(
   rows: ReadonlyArray<{ readonly kind: string; readonly id: string }>,
   scope: string,
 ) {
-  const ids = useMemo(() => rows.flatMap((row) => (row.kind === "bot" ? [row.id] : [])), [rows]);
+  const ids = useMemo(() => goatBotNewBelowIds(rows), [rows]);
   const [state, setState] = useState(() => initialGoatBotNewBelow(scope, ids));
   const base = state.scope === scope ? state : initialGoatBotNewBelow(scope, ids);
   const current = goatBotNewBelowReducer(base, { type: "messages", ids });

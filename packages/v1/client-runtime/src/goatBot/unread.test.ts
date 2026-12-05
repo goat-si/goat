@@ -36,6 +36,17 @@ const task: GoatBotRow = {
 };
 const visit = "2026-01-02T00:00:00Z";
 describe("goatBotUnreadIds", () => {
+  it("counts a page the bot made since the visit", () => {
+    const page = {
+      kind: "html-render" as const,
+      id: "page",
+      createdAt: "2026-01-03T00:00:00Z",
+      render: { attachmentId: "att-1", title: "Report", height: 320 },
+      firstInGroup: true,
+      groupPosition: "single" as const,
+    };
+    expect([...goatBotUnreadIds([bot("old", visit), page], visit)]).toEqual(["page"]);
+  });
   it("is empty when nothing is unread", () => {
     expect([...goatBotUnreadIds([bot("old", visit)], visit)]).toEqual([]);
   });

@@ -50,6 +50,17 @@ const card = (id: string, created: number, updated: number): GoatBotRow => ({
 const day: GoatBotRow = { kind: "day", id: "day", at: at(0) };
 
 describe("goatBotUnreadMark", () => {
+  it("marks a page the bot made while the person was away", () => {
+    const page: GoatBotRow = {
+      ...base,
+      kind: "html-render",
+      id: "page",
+      createdAt: at(6),
+      render: { attachmentId: "att-1", title: "Report", height: 320 },
+    };
+    expect(goatBotUnreadMark([bot("old", 1), page], at(4), at(30))).toMatchObject({ firstId: "page", count: 1 });
+  });
+
   it("marks the first bot message or kept card after the read position and counts them", () => {
     const rows = [
       day,

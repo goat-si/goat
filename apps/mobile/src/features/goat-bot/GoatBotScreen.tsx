@@ -111,6 +111,7 @@ import {
 import { GoatBotDeferredSwitch } from "./GoatBotDeferredSwitch";
 import { goatBotModelPillMenu } from "./goatBotModelPillMenu";
 import { GoatBotReplyCards } from "./GoatBotReplyCards";
+import { GoatBotHtmlRenderRow } from "./GoatBotHtmlRender";
 import { MobileBotLiveStatusFooter } from "./MobileBotLiveStatusFooter";
 import { useMobileBotEditing } from "./MobileNewBotNameRow";
 import { chatFilesScope, GoatBotFilesProvider, GoatBotReplyFiles } from "./GoatBotReplyFiles";
@@ -179,6 +180,8 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   readonly onOpenEvent?: ((subject: GoatBotEventSubject) => (() => void) | undefined) | undefined;
   /** The environment whose bot history is shown; thread links in bot text open there. */
   readonly environmentId?: EnvironmentId | null;
+  /** The shown conversation's thread, where a page the bot made (html.render) lives. */
+  readonly threadId?: string | null;
   /** Who the conversation belongs to; its name heads each run of bot messages. */
   readonly botName?: string;
   /** The bot's profile avatar, shown beside its name. */
@@ -197,6 +200,15 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   const [nowMs] = useState(() => Date.now());
   if (row.kind === "day") {
     return <GoatBotDayStamp at={row.at} nowMs={nowMs} formatTime={goatBotTime} />;
+  }
+  if (row.kind === "html-render") {
+    return (
+      <GoatBotHtmlRenderRow
+        row={row}
+        environmentId={props.environmentId ?? null}
+        threadId={props.threadId ?? null}
+      />
+    );
   }
   if (row.kind === "event") {
     if (row.botProposal) {
@@ -312,6 +324,8 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
         failed={row.tone === "failure"}
         environmentId={props.environmentId ?? null}
         onSelectThread={props.onSelectThread}
+        streaming={props.streaming}
+        visualScopeId={`goat-bot:${row.id}`}
       />
     ) : (
       <Text
@@ -630,6 +644,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             resolveProposal={session.resolveProposal}
             onOpenEvent={onOpenEvent}
             environmentId={session.historyEnvironmentId}
+            threadId={session.threadId}
             botName={title}
             botEmoji={botEmoji}
             accent={accent}
@@ -655,6 +670,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       onOpenEvent,
       session.resolveProposal,
       session.historyEnvironmentId,
+      session.threadId,
       title,
       botEmoji,
       accent,

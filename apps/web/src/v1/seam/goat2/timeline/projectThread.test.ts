@@ -660,4 +660,89 @@ describe("bot user.notified multi-bubble projection and dedup", () => {
     const projected = projectGoat2Thread({ threadId: "t", lines, streaming: {} });
     expect(projected.visibleTurnItems.filter((r) => r.item.type === "assistant_message")).toHaveLength(0);
   });
+
+  const steered = (seq: number, inputId: string, runId: string): LogLine =>
+    line(seq, at(seq), { type: "input.delivered", inputId, runId, as: "steer", outcome: "accepted" });
+  const bubbles = (lines: LogLine[], streaming: Record<string, string> = {}) =>
+    projectGoat2Thread({ threadId: "t", lines, streaming, isBotThread: true })
+      .visibleTurnItems.filter((r) => r.item.type === "assistant_message")
+      .map((r) => (r.item.type === "assistant_message" ? `${r.item.streaming ? "live:" : ""}${r.item.text}` : ""));
+
+  it("hides turn-closing chatter after a goat_send_to_user result, completed and while it streams", () => {
+    const head: LogLine[] = [
+      accepted(1, "i-1", "하이"),
+      started(2, "r-1", ["i-1"]),
+      notified(3, "r-1", "result", "안녕하세요! GOAT입니다.", "session"),
+    ];
+    expect(bubbles(head, { "a-9": "전송했" })).toEqual(["안녕하세요! GOAT입니다."]);
+    expect(bubbles([...head, answer(5, "r-1", "a-9", "전송했습니다."), finished(6, "r-1")])).toEqual(["안녕하세요! GOAT입니다."]);
+  });
+
+  it("keeps a direct reply as one bubble while it streams and after the run_finished mirror", () => {
+    const head: LogLine[] = [accepted(1, "i-1", "Hello"), started(2, "r-1", ["i-1"])];
+    expect(bubbles(head, { "a-1": "Hey" })).toEqual(["live:Hey"]);
+    expect(bubbles([...head, answer(3, "r-1", "a-1", "Hey there!"), finished(4, "r-1"), notified(5, "r-1", "result", "Hey there!", "session")])).toEqual(["Hey there!"]);
+  });
+
+  it("never hides a direct reply after an ack, and keeps every result bubble of a run", () => {
+    expect(bubbles([accepted(1, "i-1", "Check"), started(2, "r-1", ["i-1"]), notified(3, "r-1", "ack", "On it.", "session"), answer(4, "r-1", "a-1", "All checks pass.")])).toEqual(["On it.", "All checks pass."]);
+    expect(
+      bubbles([
+        accepted(1, "i-1", "Deploy"),
+        started(2, "r-1", ["i-1"]),
+        notified(3, "r-1", "result", "Staging passed.", "session"),
+        notified(4, "r-1", "result", "Production is live.", "session"),
+        answer(5, "r-1", "a-1", "Sent."),
+        finished(6, "r-1"),
+      ]),
+    ).toEqual(["Staging passed.", "Production is live."]);
+  });
+
+  it("shows replies to a message steered in after the result", () => {
+    const head: LogLine[] = [
+      accepted(1, "i-1", "하이"),
+      started(2, "r-1", ["i-1"]),
+      notified(3, "r-1", "result", "안녕하세요!", "session"),
+      answer(4, "r-1", "a-1", "전송했습니다."),
+      accepted(5, "i-2", "날씨 어때?"),
+      steered(6, "i-2", "r-1"),
+    ];
+    expect(bubbles(head, { "a-2": "맑아" })).toEqual(["안녕하세요!", "live:맑아"]);
+    expect(bubbles([...head, answer(7, "r-1", "a-2", "맑아요.")])).toEqual(["안녕하세요!", "맑아요."]);
+  });
+
+  it("keeps the reply to a message steered in before the first result until that message has its own result", () => {
+    const head: LogLine[] = [
+      accepted(1, "i-1", "Check the deploy"),
+      started(2, "r-1", ["i-1"]),
+      accepted(3, "i-2", "Also the docs"),
+      steered(4, "i-2", "r-1"),
+      notified(5, "r-1", "result", "Deploy is green.", "session"),
+    ];
+    // The host still owes i-2 an answer: what the run says now is that answer, live and completed.
+    expect(bubbles(head, { "a-2": "Docs are" })).toEqual(["Deploy is green.", "live:Docs are"]);
+    const answered = [...head, answer(6, "r-1", "a-2", "Docs are updated.")];
+    expect(bubbles(answered)).toEqual(["Deploy is green.", "Docs are updated."]);
+    // Once both messages have a result, the closing words are chatter again.
+    expect(bubbles([...answered, notified(7, "r-1", "result", "Both done.", "session"), answer(8, "r-1", "a-3", "Sent.")])).toEqual([
+      "Deploy is green.",
+      "Docs are updated.",
+      "Both done.",
+    ]);
+  });
+
+  it("only a session result hides later chatter; host fallback lines and other runs do not", () => {
+    expect(bubbles([accepted(1, "i-1", "Hi"), started(2, "r-1", ["i-1"]), notified(3, "r-1", "result", "Still working.", "fallback"), answer(4, "r-1", "a-1", "Done: all set.")])).toEqual(["Still working.", "Done: all set."]);
+    expect(
+      bubbles([
+        accepted(1, "i-1", "Hi"),
+        started(2, "r-1", ["i-1"]),
+        notified(3, "r-1", "result", "Hello!", "session"),
+        finished(4, "r-1"),
+        accepted(5, "i-2", "Next"),
+        started(6, "r-2", ["i-2"]),
+        answer(7, "r-2", "a-2", "Next answer."),
+      ]),
+    ).toEqual(["Hello!", "Next answer."]);
+  });
 });

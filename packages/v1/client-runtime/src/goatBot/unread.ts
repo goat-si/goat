@@ -1,6 +1,6 @@
 import type { GoatBotRow } from "./rows.ts";
 
-/** The bot messages and work cards that are newer than the person's last visit. */
+/** The bot messages, pages and work cards that are newer than the person's last visit. */
 export function goatBotUnreadIds(
   rows: ReadonlyArray<GoatBotRow>,
   lastVisitedAt: string | null,
@@ -10,7 +10,7 @@ export function goatBotUnreadIds(
     rows
       .filter(
         (row) =>
-          (row.kind === "bot" && Date.parse(row.createdAt) > visitedAt) ||
+          ((row.kind === "bot" || row.kind === "html-render") && Date.parse(row.createdAt) > visitedAt) ||
           (row.kind === "task" && Date.parse(row.card.updatedAt) > visitedAt),
       )
       .map((row) => row.id),

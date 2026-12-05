@@ -71,6 +71,7 @@ import {
   GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD,
   hasEarlierThreadHistory,
   hasVisibleTimelineContent,
+  isGoat2BotThreadProjection,
   MAX_EXPANDED_THREAD_LINES,
   MAX_IN_MEMORY_THREAD_LINES,
   newestRunId,
@@ -78,6 +79,7 @@ import {
   type Goat2ThreadState,
 } from "./threadProjection.ts";
 import { deriveGoat2PendingQueueIds } from "./threadProjectionQueue.ts";
+import { goat2PostResultRunIds } from "./threadProjectionUserNotified.ts";
 import { recordGoat2BotModelPolicyLines } from "./botModelPolicyMethods.ts";
 import { makePersistThrottle } from "./shellLive.ts";
 import {
@@ -773,6 +775,11 @@ export function subscribeGoat2Thread(
           syncStateAttachments(state);
         }
         const streamCache = createIncrementalThreadStreamCache(input.threadId);
+        // Bot threads, as read by the latest full projection: live assistant text of a run that already delivered its
+        // result is turn-closing chatter the projection leaves out, so the direct item events leave it out too.
+        let botThread = false;
+        const hidesBotAssistantText = (runId: string | null) =>
+          botThread && runId !== null && goat2PostResultRunIds(state.lines, state.checkpointFold).has(runId);
 
         const next = () => ++sequence;
         const emit = (item: OrchestrationV2ThreadStreamItem) => {
@@ -971,6 +978,7 @@ export function subscribeGoat2Thread(
           }
         };
         const syncProjectionCache = (projection: OrchestrationV2ThreadProjection) => {
+          botThread = isGoat2BotThreadProjection(projection);
           streamCache.sync(state, projection);
           syncThreadRegistry(state, projection);
         };
@@ -1016,6 +1024,7 @@ export function subscribeGoat2Thread(
             syncProjectionCache(projectThread(state));
           }
           for (const entry of streamCache.flushDirty(state, dirtySet)) {
+            if (entry.item.type === "assistant_message" && hidesBotAssistantText(entry.item.runId)) continue;
             emitDirectItemEvents(streamCache.getThreadId(), entry.item, entry.message);
           }
           saveCursor();
@@ -1249,6 +1258,10 @@ export function subscribeGoat2Thread(
                   saveCursor();
                   return;
                 }
+                if (isKnownTurnItem(frame.item) && frame.item.type === "assistant_message" && hidesBotAssistantText(frame.item.runId)) {
+                  saveCursor();
+                  return;
+                }
                 if (options?.projectThread === undefined && streamCache.isInitialized()) {
                   const entry = streamCache.projectItemStarted(state, frame.item);
                   if (entry !== null) {
@@ -1329,6 +1342,14 @@ export function subscribeGoat2Thread(
                     line.item.type === "subagent" ||
                     line.item.type === "screen_cell"
                   ) {
+                    emit(emitSnapshot());
+                    saveCursor();
+                    return;
+                  }
+                  if (line.item.type === "assistant_message" && hidesBotAssistantText(line.runId)) {
+                    // Turn-closing chatter after the run's delivered result: the projection leaves it out, and a
+                    // snapshot also drops any live copy of it a client already holds.
+                    streamCache.deleteItem(line.item.id);
                     emit(emitSnapshot());
                     saveCursor();
                     return;

@@ -1,6 +1,7 @@
 // Shared pure helpers for bot thread `user.notified` multi-bubble dedup and user request message ids.
 // Lives under `src/host/` (outside `src/v1/`) so both GOAT 2 (`bot-home/`) and the v1 seam (`projectThread.ts`)
 // share identical logic without crossing the `@v1/surfaces` compiler boundary.
+import type { LogLine } from "./wire.ts";
 
 export const USER_REQUEST_MESSAGE_ID_PREFIX = "req:";
 
@@ -11,6 +12,108 @@ export function userMessageIdForRequest(clientRequestId: string): string {
 
 export function normalizeBotBubbleText(text: string): string {
   return text.trim().replace(/\r\n?/g, "\n").replace(/\s+/g, " ");
+}
+
+/**
+ * Bot threads: the host owes a run one result per person's message it carries (its start inputs and accepted steers;
+ * guards.rs `bind` / `sent`), and once every one has a session result (`goat_send_to_user` kind "result", source
+ * "session") it owes nothing more and writes no last_answer mirror (`run_finished`). From then on any assistant_message
+ * of the run is the model closing its turn ("전송했습니다.", "Sent.") and never a bubble. An ack never counts; a
+ * message steered in after the result is owed its own answer, so the run's words show again until that one is sent.
+ * Feed every line in log order; `hides(runId)` answers for an assistant message met at that point.
+ */
+export interface BotResultWatermarks {
+  observe(line: LogLine): void;
+  hides(runId: string | null): boolean;
+  /** When `hides(runId)`: the time of the run's latest result, else null. */
+  resultAt(runId: string | null): string | null;
+  /** Runs answered in full (after every line observed so far). */
+  hiddenRunIds(): Set<string>;
+}
+
+interface RunAnswers {
+  /** The person's messages the run carries, in the order they joined it. */
+  readonly inputs: string[];
+  readonly answered: Set<string>;
+  results: number;
+  at: string | null;
+}
+
+export function createBotResultWatermarks(): BotResultWatermarks {
+  // Inputs that are not a person's message (a child's report, a system wake, an agent's send) are owed nothing.
+  const notPerson = new Set<string>();
+  const runs = new Map<string, RunAnswers>();
+  // Runs whose start (and so every message they carry) is in view; a run seen only in part is never hidden.
+  const known = new Set<string>();
+  const run = (runId: string) => {
+    let entry = runs.get(runId);
+    if (!entry) {
+      entry = { inputs: [], answered: new Set(), results: 0, at: null };
+      runs.set(runId, entry);
+    }
+    return entry;
+  };
+  const bind = (runId: string, inputId: string) => {
+    if (notPerson.has(inputId)) return;
+    const entry = run(runId);
+    if (!entry.inputs.includes(inputId)) entry.inputs.push(inputId);
+  };
+  const learn = (inputId: string, person: boolean) => {
+    if (person) notPerson.delete(inputId);
+    else notPerson.add(inputId);
+  };
+  const answered = (runId: string | null) => {
+    if (runId === null || !known.has(runId)) return null;
+    const entry = runs.get(runId);
+    return entry && entry.results > 0 && entry.inputs.every((id) => entry.answered.has(id)) ? entry : null;
+  };
+  return {
+    observe(line) {
+      switch (line.type) {
+        case "input.accepted":
+          learn(line.inputId, line.from.kind === "user" && line.createdBy !== "agent");
+          break;
+        case "checkpoint":
+          for (const q of [...line.fold.queuedInputs, ...(line.fold.steeredInputs ?? [])]) {
+            learn(q.inputId, q.source.kind === "user" && q.createdBy !== "agent");
+          }
+          if (line.fold.activeRunId !== null) {
+            known.add(line.fold.activeRunId);
+            for (const id of line.fold.activeRunInputIds) bind(line.fold.activeRunId, id);
+            for (const q of line.fold.steeredInputs ?? []) bind(line.fold.activeRunId, q.inputId);
+          }
+          break;
+        case "run.started":
+          known.add(line.runId);
+          for (const id of line.inputIds) bind(line.runId, id);
+          break;
+        case "input.delivered":
+          if (line.outcome === "accepted") bind(line.runId, line.inputId);
+          else {
+            const entry = runs.get(line.runId);
+            const index = entry ? entry.inputs.indexOf(line.inputId) : -1;
+            if (entry && index >= 0) entry.inputs.splice(index, 1);
+            entry?.answered.delete(line.inputId);
+          }
+          break;
+        case "user.notified":
+          if (line.runId !== null && line.kind === "result" && line.source === "session" && line.text.trim().length > 0) {
+            const entry = run(line.runId);
+            entry.results += 1;
+            entry.at = line.at;
+            // Each result answers the oldest message still owed one (guards.rs `sent`); later ones are more bubbles.
+            const owed = entry.inputs.find((id) => !entry.answered.has(id));
+            if (owed !== undefined) entry.answered.add(owed);
+          }
+          break;
+        default:
+          break;
+      }
+    },
+    hides: (runId) => answered(runId) !== null,
+    resultAt: (runId) => answered(runId)?.at ?? null,
+    hiddenRunIds: () => new Set([...runs.keys()].filter((runId) => answered(runId) !== null)),
+  };
 }
 
 export interface BotNotifyDeduper {

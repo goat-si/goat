@@ -24,7 +24,7 @@ import { askAnswer } from "../../../../host/askAnswer.ts";
 import { upgradeLegacyContextMessage } from "../../../packages/shared/src/composerContextLegacy.ts";
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
 import { userMessageIdForRequest } from "./outboxTimeline.tsx";
-import { createBotNotifyDeduper } from "../../../../host/botNotifyDedup.ts";
+import { createBotNotifyDeduper, createBotResultWatermarks } from "../../../../host/botNotifyDedup.ts";
 import {
   createComputerUseHistoryTracker,
   cuaHistoryEntryAttachmentId,
@@ -235,6 +235,8 @@ export interface ProjectedLines extends ProjectedThread {
   readonly nextOrdinal: number;
   /** Which run owns each item id (itemKeys.ts), for the live items drawn after the lines. */
   readonly itemOwners: ItemIdOwners;
+  /** Bot threads: runs whose result already reached the person; their live assistant text is turn-closing chatter. */
+  readonly postResultRunIds?: ReadonlySet<string> | undefined;
 }
 
 /** A whole thread: its lines, then the items still streaming. */
@@ -348,6 +350,7 @@ export function projectGoat2Lines(
   const owners = new ItemIdOwners();
   let botThread = isBotThread ?? false;
   const notifyDeduper = createBotNotifyDeduper();
+  const resultWatermarks = createBotResultWatermarks();
   // One quiet line per ask (structure/70): "Asked: <summary> · waiting", then the answer; answering is the dock's.
   // Computer Use requests stay in the Composer Dock while open and emit single-line chronological receipts once resolved.
   const cuaHistory = createComputerUseHistoryTracker();
@@ -486,6 +489,7 @@ export function projectGoat2Lines(
   };
 
   for (const line of input.lines) {
+    resultWatermarks.observe(line);
     switch (line.type) {
       case "thread.created":
         if (isBotThread === undefined && line.kind === "bot") botThread = true;
@@ -612,8 +616,10 @@ export function projectGoat2Lines(
           place(enc);
           break;
         }
-        if (isKnownTurnItem(item) && item.type === "assistant_message" && !item.streaming && botThread) {
-          if (!notifyDeduper.acceptAssistantMessage(line.runId, item.text)) break;
+        if (isKnownTurnItem(item) && item.type === "assistant_message" && botThread) {
+          // After the run's delivered result: the model closing its turn, never a bubble (botNotifyDedup.ts).
+          if (resultWatermarks.hides(line.runId)) break;
+          if (!item.streaming && !notifyDeduper.acceptAssistantMessage(line.runId, item.text)) break;
         }
         place(keyed(fromTurnItem(item), owners, line.runId, owners.claim(item.id, line.runId)));
         break;
@@ -715,7 +721,9 @@ export function projectGoat2Lines(
   // Late items can discover an older run after the active run. Keep inferred runs before runs
   // with lifecycle events so consumers do not mistake the late item for the latest run.
   const orderedRuns = [...runs.values()].sort((a, b) => Number(inferredRunIds.has(b.runId)) - Number(inferredRunIds.has(a.runId)));
-  return { visibleTurnItems, runs: orderedRuns, activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, computerUseHistoryByAttachmentId, nextOrdinal: ordinal, itemOwners: owners };
+  const answeredRuns = botThread ? resultWatermarks.hiddenRunIds() : undefined;
+  const postResultRunIds = answeredRuns && answeredRuns.size > 0 ? answeredRuns : undefined;
+  return { visibleTurnItems, runs: orderedRuns, activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, computerUseHistoryByAttachmentId, nextOrdinal: ordinal, itemOwners: owners, postResultRunIds };
 }
 
 /** Streamed text for unfinished items, after the lines' items (decoded per delta; only these few items are new). */
@@ -726,15 +734,22 @@ export function withStreaming(projected: ProjectedLines, input: Pick<Goat2Thread
   if (entries.length === 0 && running.length === 0) return projected;
   const { threadId } = input;
   const { activeRunId, activeRunStartedAt } = projected;
+  // Bot threads: the live run already delivered its result, so its assistant text is turn-closing chatter.
+  const hidesLiveText = activeRunId !== null && projected.postResultRunIds?.has(activeRunId) === true;
   let ordinal = projected.nextOrdinal;
   const owners = projected.itemOwners;
-  const order: Encoded[] = running.filter(shownAsRow).map((item) => ({ ...keyed(fromTurnItem(item), owners, item.runId, owners.key(item.id, item.runId)), ordinal: ordinal++ }));
+  const order: Encoded[] = running
+    .filter(shownAsRow)
+    .filter((item) => !(item.type === "assistant_message" && item.runId !== null && projected.postResultRunIds?.has(item.runId) === true))
+    .map((item) => ({ ...keyed(fromTurnItem(item), owners, item.runId, owners.key(item.id, item.runId)), ordinal: ordinal++ }));
   for (const [itemId, text] of entries) {
+    const kind = input.streamKinds?.[itemId] ?? "assistant_text";
+    if (hidesLiveText && kind === "assistant_text") continue;
     const at = activeRunStartedAt ?? new Date(0).toISOString();
     // A live stream belongs to the live run (itemKeys.ts).
     const key = owners.key(itemId, activeRunId);
     const head = base(threadId, key, activeRunId, at, "running", ordinal++);
-    switch (input.streamKinds?.[itemId] ?? "assistant_text") {
+    switch (kind) {
       case "assistant_text":
         // Same message id as the finished item (engines finish under the streamed item's id), so the row keeps its key.
         order.push({ ...head, type: "assistant_message", messageId: key, text, streaming: true });

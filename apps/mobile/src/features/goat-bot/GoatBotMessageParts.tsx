@@ -97,13 +97,21 @@ export function GoatBotUpdateLabel(props: {
 export function GoatBotCard(props: {
   readonly children: ReactNode;
   readonly groupPosition?: GoatBotGroupPosition;
+  /** Holds a live visual: takes the chat's full width, so the chart or page is never squeezed. */
+  readonly wide?: boolean;
 }) {
   const groupedCorners = goatBotGroupedCornerStyle(props.groupPosition);
   return (
     <View
-      className="self-start bg-goat-bot-message"
+      testID={props.wide ? "goat-bot-card-wide" : undefined}
+      className={props.wide ? "self-stretch bg-goat-bot-message" : "self-start bg-goat-bot-message"}
       style={[
-        { borderRadius: 18, paddingHorizontal: 14, paddingVertical: 9, maxWidth: "88%" },
+        {
+          borderRadius: 18,
+          paddingHorizontal: 14,
+          paddingVertical: 9,
+          maxWidth: props.wide ? "100%" : "88%",
+        },
         groupedCorners,
       ]}
     >
