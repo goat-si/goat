@@ -371,27 +371,6 @@
     "Linking...",
     "Link"
   ],
-  "apps/web/src/v1/seam/components/search/ProjectContentSearchDialog.tsx": [
-    "Search workspace contents...",
-    "Searching workspace contents",
-    "Search options",
-    "Match case",
-    "Aa",
-    "Match whole word",
-    "ab",
-    "Use regular expression",
-    "Invalid regular expression — searched as plain text:",
-    "Open a thread with a workspace folder to search contents.",
-    "Not connected to GOAT host.",
-    "Type to search across files in this workspace.",
-    "Searching workspace contents...",
-    "No matching lines found.",
-    "Workspace content matches",
-    "Open a thread with a workspace folder",
-    "Search files in workspace",
-    "Showing first {} matches (truncated)",
-    "↑↓ Navigate · ↵ Open · Esc Close"
-  ],
   "apps/web/src/v1/seam/components/settings/ProviderAuthTerminal.tsx": [
     "Provider sign-in terminal"
   ],

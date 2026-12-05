@@ -4463,5 +4463,21 @@
   "files.truncatedMatches": "Mostrando os primeiros {count} resultados (truncado)",
   "files.keyboardHelp": "↑↓ Navegar · ↵ Abrir · Esc Fechar",
   "files.searchFailed": "Não foi possível pesquisar os itens do espaço de trabalho.",
-  "files.countOne": "{count} arquivo"
+  "files.countOne": "{count} arquivo",
+  "search.contentsPlaceholder": "Pesquisar no espaço de trabalho...",
+  "search.contentsSearching": "Pesquisando no espaço de trabalho",
+  "search.contentsSearchingProgress": "Pesquisando no espaço de trabalho...",
+  "search.options": "Opções de pesquisa",
+  "search.matchCase": "Diferenciar maiúsculas e minúsculas",
+  "search.wholeWord": "Palavra inteira",
+  "search.regex": "Usar expressão regular",
+  "search.regexFallback": "Expressão regular inválida; pesquisa como texto: {error}",
+  "search.workspaceRequired": "Abra uma conversa com uma pasta de trabalho para pesquisar o conteúdo.",
+  "search.contentsHint": "Digite para pesquisar nos arquivos deste espaço de trabalho.",
+  "search.noLines": "Nenhuma linha correspondente encontrada.",
+  "search.contentMatches": "Resultados no espaço de trabalho",
+  "search.workspaceFilesHint": "Pesquisar arquivos no espaço de trabalho",
+  "search.matchOne": "{count} resultado",
+  "search.matchOther": "{count} resultados",
+  "search.contentsFailed": "Não foi possível pesquisar no espaço de trabalho."
 }

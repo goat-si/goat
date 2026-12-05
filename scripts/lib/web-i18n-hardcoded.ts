@@ -169,7 +169,10 @@ export interface KeepEntry {
  * GOAT 1 (916b5ccc1b2) keeps the same kinds of text untranslated: product and provider names, example values in
  * inputs, keyboard key names and design-scene fixtures that never ship as a product surface.
  */
-export const HARDCODED_UI_KEEP: readonly KeepEntry[] = [];
+export const HARDCODED_UI_KEEP: readonly KeepEntry[] = [
+  { file: "apps/web/src/v1/seam/components/search/ProjectContentSearchDialog.tsx", text: "Aa", reason: "Example letters illustrate case-sensitive search." },
+  { file: "apps/web/src/v1/seam/components/search/ProjectContentSearchDialog.tsx", text: "ab", reason: "Example letters illustrate whole-word search." },
+];
 
 function walk(dir: string, repoRoot: string, out: string[]): void {
   if (!NodeFS.existsSync(dir)) return;

@@ -4463,5 +4463,21 @@
   "files.truncatedMatches": "Showing first {count} matches (truncated)",
   "files.keyboardHelp": "↑↓ Navigate · ↵ Open · Esc Close",
   "files.searchFailed": "Workspace entries could not be searched.",
-  "files.countOne": "{count} file"
+  "files.countOne": "{count} file",
+  "search.contentsPlaceholder": "Search workspace contents...",
+  "search.contentsSearching": "Searching workspace contents",
+  "search.contentsSearchingProgress": "Searching workspace contents...",
+  "search.options": "Search options",
+  "search.matchCase": "Match case",
+  "search.wholeWord": "Match whole word",
+  "search.regex": "Use regular expression",
+  "search.regexFallback": "Invalid regular expression — searched as plain text: {error}",
+  "search.workspaceRequired": "Open a thread with a workspace folder to search contents.",
+  "search.contentsHint": "Type to search across files in this workspace.",
+  "search.noLines": "No matching lines found.",
+  "search.contentMatches": "Workspace content matches",
+  "search.workspaceFilesHint": "Search files in workspace",
+  "search.matchOne": "{count} match",
+  "search.matchOther": "{count} matches",
+  "search.contentsFailed": "Workspace contents could not be searched."
 }
