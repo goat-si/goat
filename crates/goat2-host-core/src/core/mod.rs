@@ -5083,7 +5083,7 @@ impl Host {
             && configured == crate::pressure::SAMPLE_INTERVAL
             && self.inner.opts.pressure_sampler.is_none();
         let events = Arc::new(tokio::sync::Notify::new());
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if adaptive {
             let events = events.clone();
             let watcher = tokio::spawn(goat2_host_kit::pressure_events::watch(events));
