@@ -1652,6 +1652,7 @@ async fn r5_lru_capacity_eviction_on_30_machine_mesh_pins_focus_and_keeps_evicte
         None,
         PenLinksConfig {
             max_active_links: CAP,
+            max_child_links: 0,
             idle_evict_after: Duration::from_secs(300),
         },
     );
@@ -1799,6 +1800,7 @@ async fn r5_evict_idle_links_reaps_idle_visible_and_mux_streams_but_preserves_fo
         None,
         PenLinksConfig {
             max_active_links: 8,
+            max_child_links: 0,
             idle_evict_after: Duration::from_millis(400),
         },
     );
@@ -2027,6 +2029,7 @@ async fn reconcile_links_clears_connection_path_on_both_uninterest_and_capacity_
         None,
         PenLinksConfig {
             max_active_links: 1,
+            max_child_links: 0,
             idle_evict_after: Duration::from_secs(300),
         },
     );
@@ -2240,6 +2243,7 @@ async fn detach_vs_attach_concurrency_never_drops_wanted_link_or_leaks_unwanted_
         None,
         PenLinksConfig {
             max_active_links: 8,
+            max_child_links: 0,
             idle_evict_after: Duration::ZERO,
         },
     );

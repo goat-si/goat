@@ -1731,3 +1731,177 @@ async fn delayed_gate_release_before_deadline_does_not_mark_healthy_remote_goat_
     release.notify_one();
     pen.stop();
 }
+
+const FLEET: usize = 20;
+
+fn fleet_node(i: usize) -> String {
+    let hi = (b'a' + (i / 26) as u8) as char;
+    let lo = (b'a' + (i % 26) as u8) as char;
+    format!("kid{hi}{lo}aaaaaaaaaaaaaaaaaaaaa")
+}
+
+fn fleet_dev(i: usize) -> String {
+    format!("fleet-dev-{i:02}")
+}
+
+/// A 20-machine fleet (all bound and online, links never connect) under the default caps.
+fn child_fleet() -> (Arc<PenLinks>, Arc<RemoteLinks>) {
+    let bindings = Arc::new(Bindings::in_memory());
+    for i in 1..=FLEET {
+        bindings
+            .check_and_bind(&fleet_dev(i), &fleet_node(i), T)
+            .unwrap();
+    }
+    let remote_links = RemoteLinks::new();
+    let pen = PenLinks::with_transport_and_config(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        remote_links.clone(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+        PenLinksConfig::default(),
+    );
+    pen.sync(
+        &(1..=FLEET)
+            .map(|i| member(&fleet_node(i)))
+            .collect::<Vec<_>>(),
+    );
+    (pen, remote_links)
+}
+
+fn fleet_linked(remote_links: &RemoteLinks) -> HashSet<usize> {
+    (1..=FLEET)
+        .filter(|i| remote_links.has_link(&fleet_dev(*i)))
+        .collect()
+}
+
+fn fleet_devs(ids: &[usize]) -> Vec<String> {
+    ids.iter().copied().map(fleet_dev).collect()
+}
+
+/// P0 remote dispatch visible: on a 20-machine fleet with the default caps (8 + 8), a machine an
+/// open thread launched children on keeps a card link past the 8-link cap. Idle host holds give
+/// their slots up first, a person's own visible machines are never displaced by children, and the
+/// launched-child links stay bounded by `max_child_links`.
+#[tokio::test]
+async fn launched_child_machines_of_open_threads_stay_linked_past_the_cap_and_idle_holds_go_first()
+{
+    let config = PenLinksConfig::default();
+    assert_eq!(
+        (config.max_active_links, config.max_child_links),
+        (DEFAULT_MAX_ACTIVE_LINKS, DEFAULT_MAX_CHILD_LINKS)
+    );
+    assert_eq!((config.max_active_links, config.max_child_links), (8, 8));
+    let (pen, remote_links) = child_fleet();
+    let linked = || fleet_linked(&remote_links);
+
+    // Week-old dispatch holds on machines 1..=8 fill the 8 slots; nobody looks at them (idle).
+    for i in 1..=8 {
+        pen.hold_machine(&fleet_dev(i));
+    }
+    assert_eq!(linked(), (1..=8).collect());
+
+    // The open coordinator launched a child on machine 9: it takes an idle hold's slot.
+    pen.set_child_machines(fleet_devs(&[9]));
+    let now = linked();
+    assert!(
+        now.contains(&9),
+        "launched-child machine must be linked: {now:?}"
+    );
+    assert_eq!(now.len(), 8, "still within the base cap: {now:?}");
+    assert_eq!(
+        now.iter().filter(|i| (1..=8).contains(*i)).count(),
+        7,
+        "exactly one idle hold gave its slot up: {now:?}"
+    );
+
+    // A person's UI shows machines 10..=17 (8 of them): they take every base slot, the idle holds
+    // all go, and the child machine stays linked in the extra pool past the 8-link cap.
+    for i in 10..=17 {
+        pen.set_machine_interest(1, None, &fleet_dev(i), MachineInterest::Visible)
+            .unwrap();
+    }
+    let now = linked();
+    assert!(
+        (10..=17).all(|i| now.contains(&i)),
+        "the person's visible machines are never displaced: {now:?}"
+    );
+    assert!(
+        now.contains(&9),
+        "child machine stays linked past the cap: {now:?}"
+    );
+    assert!(
+        !(1..=8).any(|i| now.contains(&i)),
+        "idle holds are evicted first: {now:?}"
+    );
+    assert_eq!(now.len(), 9);
+    assert_eq!(pen.interest_level(&fleet_dev(9)), MachineInterest::Visible);
+
+    // Children on 11 machines: the extra pool stays bounded at 8.
+    pen.set_child_machines(fleet_devs(&[9, 1, 2, 3, 4, 5, 6, 7, 8, 18, 19]));
+    let now = linked();
+    assert!((10..=17).all(|i| now.contains(&i)), "{now:?}");
+    assert_eq!(
+        now.len(),
+        config.max_active_links + config.max_child_links,
+        "total links stay bounded: {now:?}"
+    );
+
+    // The thread is closed: its children's machines lose their extra links again.
+    pen.set_child_machines(Vec::new());
+    assert_eq!(linked(), (10..=17).collect());
+    assert_eq!(pen.interest_level(&fleet_dev(18)), MachineInterest::Summary);
+    pen.stop();
+}
+
+/// Review r1 P1: a launched child's machine that a person's UI also shows, but that loses the base
+/// race to 8 more recently active visible machines, still takes an extra child link.
+#[tokio::test]
+async fn a_child_machine_the_ui_also_shows_takes_an_extra_link_when_it_misses_the_base_slots() {
+    let (pen, remote_links) = child_fleet();
+    // Machine 1 first, so it is the least recently active of nine visible machines.
+    for i in 1..=9 {
+        pen.set_machine_interest(1, None, &fleet_dev(i), MachineInterest::Visible)
+            .unwrap();
+    }
+    assert!(!fleet_linked(&remote_links).contains(&1));
+    pen.set_child_machines(fleet_devs(&[1]));
+    let now = fleet_linked(&remote_links);
+    assert!(
+        now.contains(&1),
+        "visible child machine must be linked: {now:?}"
+    );
+    assert_eq!(now.len(), 9, "{now:?}");
+    pen.stop();
+}
+
+/// Review r1 P1: a long-lived coordinator wants every machine it ever launched onto; the newest
+/// launches win the child links even when the machines of old launches were active more recently.
+#[tokio::test]
+async fn the_newest_launches_win_the_child_links_over_more_recently_active_old_ones() {
+    let (pen, remote_links) = child_fleet();
+    for i in 13..=20 {
+        pen.set_machine_interest(1, None, &fleet_dev(i), MachineInterest::Visible)
+            .unwrap();
+    }
+    // Machines 2..=12 were active more recently than machine 1 (each touched by an open after it).
+    for i in 1..=12 {
+        pen.set_machine_interest(2, None, &fleet_dev(i), MachineInterest::Visible)
+            .unwrap();
+        pen.set_machine_interest(2, None, &fleet_dev(i), MachineInterest::Summary)
+            .unwrap();
+    }
+    // Launch order, newest first: 1 (just launched), then the coordinator's old launches 2..=12.
+    let order = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    pen.set_child_machines(fleet_devs(&order));
+    let now = fleet_linked(&remote_links);
+    let children: HashSet<usize> = now.iter().copied().filter(|i| *i <= 12).collect();
+    assert_eq!(
+        children,
+        order[..8].iter().copied().collect(),
+        "the 8 newest launches hold the child links: {now:?}"
+    );
+    assert!((13..=20).all(|i| now.contains(&i)), "{now:?}");
+    pen.stop();
+}
