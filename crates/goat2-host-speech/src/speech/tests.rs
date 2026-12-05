@@ -1472,7 +1472,7 @@ async fn speech_http_status_and_models_require_auth_and_report_honest_availabili
     );
     assert_eq!(models_body.models, status.models);
 
-    // Dynamically attach a backend -> status transitions cleanly to ready
+    // A backend alone is insufficient until the selected model is installed.
     service.attach_backend(MockSpeechBackend::simple());
     let ready_resp = client
         .get(format!("http://127.0.0.1:{port}{SPEECH_STATUS_PATH}"))
@@ -1483,8 +1483,21 @@ async fn speech_http_status_and_models_require_auth_and_report_honest_availabili
     assert_eq!(ready_resp.status(), reqwest::StatusCode::OK);
     let ready_status: SpeechCapabilityStatus = ready_resp.json().await.expect("parse ready status");
     assert!(ready_status.backend_attached);
-    assert_eq!(ready_status.state, SpeechCapabilityState::Ready);
-    assert_eq!(ready_status.reason, None);
+    assert_eq!(ready_status.state, SpeechCapabilityState::Unavailable);
+    assert_eq!(
+        ready_status.reason.as_deref(),
+        Some("No voice model is downloaded yet.")
+    );
+    let model = service.model(&service.settings().model_id).unwrap();
+    std::fs::create_dir_all(service.models().models_dir()).unwrap();
+    std::fs::File::create(service.models().models_dir().join(&model.filename))
+        .unwrap()
+        .set_len(model.size)
+        .unwrap();
+    assert_eq!(
+        service.capability_status().state,
+        SpeechCapabilityState::Ready
+    );
 
     server.abort();
 }

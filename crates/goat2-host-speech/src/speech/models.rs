@@ -248,7 +248,18 @@ impl ModelDownloadManager {
         &self,
         entry: &SpeechModelEntry,
         source: &dyn ModelByteSource,
+        cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<DownloadOutcome, ModelDownloadError> {
+        self.download_with_progress(entry, source, cancel, &|_, _| {})
+            .await
+    }
+
+    pub async fn download_with_progress(
+        &self,
+        entry: &SpeechModelEntry,
+        source: &dyn ModelByteSource,
         mut cancel: tokio::sync::watch::Receiver<bool>,
+        progress: &(dyn Fn(u64, bool) + Send + Sync),
     ) -> Result<DownloadOutcome, ModelDownloadError> {
         entry.validate()?;
         if *cancel.borrow() {
@@ -291,6 +302,7 @@ impl ModelDownloadManager {
             }
             let existing_len = meta.len();
             if existing_len == entry.size_bytes {
+                progress(existing_len, true);
                 // Already fully written to `.part`: verify and promote if intact, else restart.
                 match verify_file_sha256(&part_path, entry.size_bytes, &entry.sha256).await {
                     Ok(actual) => {
@@ -344,6 +356,7 @@ impl ModelDownloadManager {
                 stream.start_offset, range_start
             )));
         };
+        progress(written_bytes, false);
 
         let mut buf = vec![0u8; STREAM_BUFFER_BYTES];
         loop {
@@ -377,6 +390,7 @@ impl ModelDownloadManager {
             }
 
             file.write_all(&buf[..n]).await?;
+            progress(written_bytes, false);
         }
 
         file.flush().await?;
@@ -391,6 +405,7 @@ impl ModelDownloadManager {
             });
         }
 
+        progress(written_bytes, true);
         let actual_sha256 =
             match verify_file_sha256(&part_path, entry.size_bytes, &entry.sha256).await {
                 Ok(digest) => digest,

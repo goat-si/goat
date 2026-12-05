@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod fallback;
+pub mod management;
 pub mod models;
 pub mod relay;
 pub mod settings;
@@ -78,6 +79,10 @@ pub struct SpeechCapabilityStatus {
     pub active_sessions: usize,
     pub models_dir: String,
     pub models: Vec<InstalledSpeechModel>,
+    pub catalog: bool,
+    pub selected_model_id: String,
+    pub helper_available: bool,
+    pub download: Option<management::DownloadSnapshot>,
 }
 
 /// Structured response returned by `GET /api/speech/models`.
@@ -203,6 +208,7 @@ pub struct SpeechService {
     models: ModelDownloadManager,
     fallback: AccelerationStateMachine,
     settings: RwLock<SpeechSettings>,
+    download_state: Mutex<management::DownloadState>,
     backend: RwLock<Option<Arc<dyn SpeechBackend>>>,
     http_transcribe_semaphore: Arc<Semaphore>,
     shutdown_tx: watch::Sender<bool>,
@@ -256,6 +262,7 @@ impl SpeechService {
             sessions_empty_notify: Notify::new(),
             models,
             settings: RwLock::new(settings),
+            download_state: Mutex::new(management::DownloadState::default()),
             fallback,
             backend: RwLock::new(backend),
             http_transcribe_semaphore: Arc::new(Semaphore::new(
@@ -303,6 +310,10 @@ impl SpeechService {
     /// Builds an honest capability and installed-model status snapshot for `GET /api/speech/status`.
     pub fn capability_status(&self) -> SpeechCapabilityStatus {
         let backend_attached = self.is_backend_attached();
+        let selected_model_id = self.settings().model_id;
+        let installed = self
+            .model(&selected_model_id)
+            .is_some_and(|m| self.model_installed(&m));
         let shutting_down = self.is_shutting_down();
         let (state, reason) = if shutting_down {
             (
@@ -312,7 +323,12 @@ impl SpeechService {
         } else if !backend_attached {
             (
                 SpeechCapabilityState::Unavailable,
-                Some("No local speech transcription engine is attached yet.".to_owned()),
+                Some("This build has no speech engine.".to_owned()),
+            )
+        } else if !installed {
+            (
+                SpeechCapabilityState::Unavailable,
+                Some("No voice model is downloaded yet.".to_owned()),
             )
         } else {
             (SpeechCapabilityState::Ready, None)
@@ -325,6 +341,10 @@ impl SpeechService {
             active_sessions: self.active_session_count(),
             models_dir: SPEECH_MODELS_RELATIVE_DIR.to_owned(),
             models: self.models.list_installed_models(),
+            catalog: true,
+            selected_model_id,
+            helper_available: backend_attached,
+            download: self.download_snapshot(),
         }
     }
 

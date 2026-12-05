@@ -189,6 +189,14 @@ fn router_inner(
             SPEECH_MODELS_PATH,
             get(models_http).options(preflight_get_http),
         )
+        .route(
+            "/api/speech/catalog",
+            get(catalog_http).options(preflight_get_http),
+        )
+        .route(
+            "/api/speech/models/{action}",
+            post(model_action_http).options(preflight_post_http),
+        )
         .merge(transcribe_route)
         .with_state(SpeechRouteState {
             service,
@@ -273,6 +281,151 @@ async fn models_http(State(state): State<SpeechRouteState>, headers: HeaderMap) 
     } else {
         Json(state.service.models_snapshot()).into_response()
     };
+    attach_origin_cors(&state.http_guard, &headers, &mut response);
+    response
+}
+
+async fn catalog_http(State(state): State<SpeechRouteState>, headers: HeaderMap) -> Response {
+    let mut response = if !is_bearer_authorized(&state.service, &headers) {
+        json_error(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "valid bearer token is required",
+        )
+    } else if let Ok(catalog) = super::catalog::catalog() {
+        let selected = state.service.settings().model_id;
+        let models: Vec<_> = catalog.models.iter().map(|m| serde_json::json!({
+            "id": m.id, "name": m.name, "description": m.description, "size": m.size,
+            "languages": m.languages, "recommended": m.recommended, "supportsStreaming": m.supports_streaming,
+            "installed": state.service.model_installed(m), "selected": m.id == selected,
+        })).collect();
+        Json(serde_json::json!({"models": models, "selectedModelId": selected, "download": state.service.download_snapshot()})).into_response()
+    } else {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "catalog_error",
+            "Speech catalog is invalid",
+        )
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut response);
+    response
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ModelAction {
+    model_id: String,
+}
+
+async fn model_action_http(
+    State(state): State<SpeechRouteState>,
+    Path(action): Path<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let result = async {
+        if !is_bearer_authorized(&state.service, &headers) {
+            return json_error(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "valid bearer token is required",
+            );
+        }
+        let Ok(bytes) = axum::body::to_bytes(body, 4096).await else {
+            return json_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "body_too_large",
+                "Request body is too large",
+            );
+        };
+        let Ok(request) = serde_json::from_slice::<ModelAction>(&bytes) else {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "Expected modelId",
+            );
+        };
+        let Some(model) = state.service.model(&request.model_id) else {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "unknown_model",
+                "Unknown speech model",
+            );
+        };
+        let service = &state.service;
+        let result = match action.as_str() {
+            "download" => {
+                service.start_download(&request.model_id, Arc::new(super::management::HttpsSource))
+            }
+            "cancel" => service.cancel_download(&request.model_id),
+            "select" => {
+                if !service.model_installed(&model) {
+                    Err("not_installed")
+                } else {
+                    let mut settings = service.settings();
+                    settings.model_id = model.id;
+                    service.save_settings(settings).map_err(|_| "storage_error")
+                }
+            }
+            "remove" => {
+                let sessions = service
+                    .active_sessions
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                let downloads = service
+                    .download_state
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if !sessions.is_empty() || downloads.cancel.is_some() {
+                    Err("speech_busy")
+                } else {
+                    let path = service
+                        .models()
+                        .final_path(&model.download_entry())
+                        .map_err(|_| "storage_error");
+                    match path.and_then(|path| {
+                        std::fs::remove_file(path)
+                            .or_else(|e| {
+                                if e.kind() == std::io::ErrorKind::NotFound {
+                                    Ok(())
+                                } else {
+                                    Err(e)
+                                }
+                            })
+                            .map_err(|_| "storage_error")
+                    }) {
+                        Ok(()) => Ok(()),
+                        Err(e) => Err(e),
+                    }
+                }
+            }
+            _ => return json_error(StatusCode::NOT_FOUND, "not_found", "Unknown action"),
+        };
+        match result {
+            Ok(()) => (
+                if action == "download" {
+                    StatusCode::ACCEPTED
+                } else {
+                    StatusCode::OK
+                },
+                Json(serde_json::json!({"ok":true})),
+            )
+                .into_response(),
+            Err(code) => json_error(
+                if code == "unknown_model" {
+                    StatusCode::NOT_FOUND
+                } else if code == "storage_error" {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                } else {
+                    StatusCode::CONFLICT
+                },
+                code,
+                code,
+            ),
+        }
+    }
+    .await;
+    let mut response = result;
     attach_origin_cors(&state.http_guard, &headers, &mut response);
     response
 }

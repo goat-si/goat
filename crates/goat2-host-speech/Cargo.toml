@@ -16,20 +16,22 @@ layer = 2
 
 [dependencies]
 goat2-host-kit.workspace = true
+goat2-engine-api.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
 futures-util.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-util = { version = "0.7", features = ["io"] }
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-reqwest = { workspace = true, features = ["stream"] }
 tempfile.workspace = true
 tokio-tungstenite.workspace = true
