@@ -247,15 +247,12 @@ describe("DeviceAuthModal", () => {
       );
     });
 
-    await vi.waitFor(() => {
-      expect(document.body.textContent).toContain("IP:PAIR_PORT");
-      expect(document.body.textContent).toContain("IP:CONNECT_PORT");
-      expect(document.body.textContent).toContain("5555");
-    });
+    await vi.waitFor(() => expect(document.body.textContent).toContain("pairing address"));
+    expect(document.body.textContent).not.toContain("5555");
 
-    const pairAddrInput = document.body.querySelector<HTMLInputElement>('input[placeholder="IP:PAIR_PORT"]')!;
+    const pairAddrInput = document.body.querySelector<HTMLInputElement>('input[placeholder="192.168.1.42:37123"]')!;
     const codeInput = document.body.querySelector<HTMLInputElement>('input[placeholder="123456"]')!;
-    const connectAddrInput = document.body.querySelector<HTMLInputElement>('input[placeholder="IP:CONNECT_PORT"]')!;
+    const connectAddrInput = document.body.querySelector<HTMLInputElement>('input[placeholder="192.168.1.42:40123"]')!;
     const pairButton = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
       (btn) => btn.textContent?.trim() === "Pair device",
     )!;
@@ -272,6 +269,8 @@ describe("DeviceAuthModal", () => {
       pairButton.click();
     });
     expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("6-digit");
+    expect(codeInput.getAttribute("aria-invalid")).toBe("true");
+    expect(document.getElementById(codeInput.getAttribute("aria-describedby")!)?.textContent).toContain("6-digit");
     expect(pairBodies).toEqual([]);
 
     // Failed pair must NOT echo the pairing code in error alert.
@@ -438,7 +437,7 @@ describe("DeviceAuthModal", () => {
     await act(async () => {
       androidTab.click();
     });
-    const pairAddrInput = document.body.querySelector<HTMLInputElement>('input[placeholder="IP:PAIR_PORT"]')!;
+    const pairAddrInput = document.body.querySelector<HTMLInputElement>('input[placeholder="192.168.1.42:37123"]')!;
     const codeInput = document.body.querySelector<HTMLInputElement>('input[placeholder="123456"]')!;
     const pairButton = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
       (btn) => btn.textContent?.trim() === "Pair device",
@@ -451,7 +450,7 @@ describe("DeviceAuthModal", () => {
       pairButton.click();
     });
     await vi.waitFor(() => {
-      expect(document.body.textContent).toContain("Agent access is currently on");
+      expect(document.body.textContent).toContain("Agent access is on");
       expect(document.body.textContent).not.toContain("Paired. Agent control is off.");
     });
 
@@ -494,6 +493,9 @@ describe("DeviceRuntimeAuthCard", () => {
     expect(dialog.getAttribute("aria-describedby")).toBeTruthy();
     expect(dialog.textContent).toContain("Test phone");
     expect(dialog.textContent).toContain("USB");
+    expect(dialog.textContent).not.toContain("thr_123");
+    expect(heading.className).toContain("focus-visible:ring-2");
+    expect(dialog.querySelector('button[aria-label="Close"]')).not.toBeNull();
     expect(dialog.textContent).toContain("Face ID required");
     expect(dialog.textContent).toContain("queued agent inputs");
     const resumeButton = [...container.querySelectorAll("button")].find(

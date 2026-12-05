@@ -1,6 +1,7 @@
 // Adapted from v1 apps/web/src/components/device/DevicePanel.tsx @ 916b5ccc1b2:
 // Stage 1 focuses on Local Mac iOS Simulators, adds a safe 2-step Erase simulator action
 // (never creating simulators), and keeps devices docked (GOAT 2 has no mini player).
+import { useWebT } from "~/seam/goat2/device/webI18n";
 import { DeviceHostUpdates } from "./DeviceHostUpdates";
 import { AuthSettingsWriteScope } from "@goat/contracts";
 import type {
@@ -33,7 +34,6 @@ import { Dialog } from "~/components/ui/dialog";
 import { WizardPopup } from "~/components/ui/wizard";
 import { Spinner } from "~/components/ui/spinner";
 import { Switch } from "~/components/ui/switch";
-import { toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
 import { focusPanelTerminalAfterClose } from "~/lib/terminalFocus";
@@ -74,6 +74,7 @@ export function DevicePanel(props: {
   readonly visible: boolean;
   readonly onDismissSetup: () => void;
 }) {
+  const t = useWebT();
   const { environmentId, threadId } = props.threadRef;
   const { state, loaded, error: stateError, refresh: refreshState } = useDeviceState(environmentId);
   const list = useAtomCommand(deviceEnvironment.list, { reportFailure: false });
@@ -286,15 +287,6 @@ export function DevicePanel(props: {
     if (result._tag === "Failure") setStopError(formatEnvironmentQueryError(result.cause));
   };
 
-  const floatActive = () => {
-    if (!activeDevice) return;
-    toastManager.add({
-      type: "info",
-      title: "Docked in right panel",
-      description: `${activeDevice.name} stays docked in the right panel.`,
-    });
-  };
-
   const closeSurface = () => {
     const store = useRightPanelStore.getState();
     const { activeSurfaceId } = selectThreadRightPanelState(store.byThreadKey, props.threadRef);
@@ -338,7 +330,7 @@ export function DevicePanel(props: {
           {
             hostId: host.id,
             label: host.label,
-            detail: detail ?? "Device discovery is incomplete.",
+            detail: t("deviceUi.discovery"),
             incomplete,
           },
         ]
@@ -363,7 +355,7 @@ export function DevicePanel(props: {
   return (
     <PreviewPanelShell mode="embedded">
       <div
-        className="relative flex min-h-0 flex-1 flex-col"
+        className="relative flex min-h-0 flex-1 flex-col [html:lang(ko)_&]:break-keep"
         data-model-sources={DEVICE_MODEL_SOURCES_URL}
       >
         <div
@@ -405,7 +397,6 @@ export function DevicePanel(props: {
                 deviceName={waitAuthDevice.name}
                 platform={waitAuthDevice.platform}
                 transport={waitAuthMeta.transport}
-                threadLabel={waitAuthMeta.waitAuth.threadId ?? threadId}
                 reason={waitAuthMeta.waitAuth.reason}
                 canOperate={canConfigure}
                 pendingAction={runtimeAuthPending}
@@ -446,9 +437,9 @@ export function DevicePanel(props: {
                 <span className="font-medium text-foreground">
                   {threadProjectId
                     ? projectOverride !== undefined
-                      ? "Agent access (project override)"
-                      : "Agent access (this project)"
-                    : "Agent access"}
+                      ? t("deviceUi.projectOverride")
+                      : t("deviceUi.projectAccess")
+                    : t("deviceUi.agentAccess")}
                 </span>
                 {!effectiveAgentAccess && activeProjectGrantIds.length > 0 ? (
                   <span className="text-muted-foreground">
@@ -464,23 +455,24 @@ export function DevicePanel(props: {
                   size="xs"
                   onClick={() => void navigate({ to: "/settings/devices" })}
                 >
-                  Device settings
+                  {t("deviceUi.deviceSettings")}
                   <ArrowUpRight className="size-3" />
                 </Button>
                 {activeProjectGrantIds.length > 0 ? (
                   <Button
                     variant="ghost"
                     size="xs"
-                    disabled={configuringAgentAccess}
+                    disabled={!canConfigure || configuringAgentAccess}
                     onClick={() => void revokeAllProjectGrants()}
                   >
-                    Revoke grants
+                    {t("deviceUi.revokeGrants")}
                   </Button>
                 ) : null}
                 <Switch
+                  className="relative before:absolute before:inset-1/2 before:size-6 before:-translate-x-1/2 before:-translate-y-1/2"
                   checked={effectiveAgentAccess}
-                  disabled={configuringAgentAccess}
-                  aria-label="Agent device access"
+                  disabled={!canConfigure || configuringAgentAccess}
+                  aria-label={t("deviceUi.agentAccess")}
                   onCheckedChange={(checked) => void toggleAgentAccess(checked)}
                 />
               </div>
@@ -497,12 +489,9 @@ export function DevicePanel(props: {
               hostLabel={
                 state.hosts.find((host) => host.id === activeDevice.hostId)?.label ?? "Device host"
               }
-              hostDiagnostics={
-                diagnostics.find(({ hostId }) => hostId === activeDevice.hostId)?.detail
-              }
+              hostDiagnostics={diagnostics.find(({ hostId }) => hostId === activeDevice.hostId)?.detail}
               visible={props.visible}
               onOpenSettings={() => void navigate({ to: "/settings/devices" })}
-              onFloat={floatActive}
               onClose={() => closeActive(false)}
               onPowerOff={() => closeActive(true)}
             />
@@ -522,7 +511,7 @@ export function DevicePanel(props: {
                     ? "Opening device…"
                     : "Starting device…"
                   : state.hostStatus === "installing"
-                    ? (state.hostStatusDetail ?? "Installing device support…")
+                    ? t("settings.deviceSettings.checking")
                     : "Finding devices…")
               }
               error={loadError !== null}
@@ -549,7 +538,7 @@ export function DevicePanel(props: {
                       tabIndex={state.hostStatus === "failed" ? 0 : undefined}
                     >
                       {state.hostStatus === "failed"
-                        ? (state.hostStatusDetail ?? "The device hub failed to start.")
+                        ? t("settings.deviceSettings.attention")
                         : "No simulators, emulators, or connected physical devices were found."}
                     </p>
                   </>
@@ -572,18 +561,18 @@ export function DevicePanel(props: {
                               isStopping(device) || isErasing(device) || pendingDeviceKey === key;
                             const confirmingErase = confirmEraseKey === key;
                             return (
-                              <div key={key} className="flex items-center gap-3 px-3 py-3">
+                              <div key={key} className="flex flex-wrap items-center gap-3 px-3 py-3">
                                 <span className="grid size-8 shrink-0 place-items-center rounded-md border border-border/60">
                                   <Smartphone className="size-4" />
                                 </span>
-                                <div className="flex min-w-0 flex-1 flex-col">
+                                <div className="flex min-w-0 flex-1 basis-[calc(100%-3rem)] flex-col @[440px]:basis-auto">
                                   <span className="truncate text-sm font-medium text-foreground">
                                     {device.name}
                                   </span>
                                   <span className="truncate text-xs text-muted-foreground">
-                                    {`${state.hosts.find((host) => host.id === device.hostId)?.label ?? "This machine"} · ${device.version} · ${device.booted ? "Running" : "Stopped"}`}
+                                    {`${state.hosts.find((host) => host.id === device.hostId)?.label ?? "This machine"} · ${device.version} · ${t(device.booted ? "deviceUi.running" : "deviceUi.stopped")}`}
                                   </span>
-                                  {device.physical ? <span className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs">Physical{meta.transport ? ` · ${meta.transport === "usb" ? "USB" : "Wi-Fi"}` : ""}</span> : null}
+                                  {device.physical ? <span className="inline-flex self-start items-center gap-1 rounded-full border px-2 py-0.5 text-xs">{t("deviceUi.physical")}{meta.transport ? ` · ${meta.transport === "usb" ? "USB" : "Wi-Fi"}` : ""}</span> : null}
                                   <DeviceOwnership
                                     environmentId={environmentId}
                                     threadId={threadId}
@@ -613,7 +602,7 @@ export function DevicePanel(props: {
                                 ) : (
                                   <>
                                     {meta.wirelessAdb ? (
-                                      <Button variant="outline" size="sm" disabled={!canConfigure || busyRow || physicalPending.has(key)} onClick={() => void runPhysicalAction(device, async () => { const result = await disconnect({ environmentId, input: { address: device.id } }); if (result._tag === "Failure") setStopError(formatEnvironmentQueryError(result.cause)); })}>Disconnect</Button>
+                                      <Button variant="outline" size="sm" disabled={!canConfigure || busyRow || physicalPending.has(key)} onClick={() => void runPhysicalAction(device, async () => { const result = await disconnect({ environmentId, input: { address: device.id } }); if (result._tag === "Failure") setStopError(formatEnvironmentQueryError(result.cause)); })}>{t("deviceUi.disconnect")}</Button>
                                     ) : null}
                                     {device.physical && device.platform === "ios" && meta.allowControl !== null ? (
                                       <Button
@@ -630,13 +619,13 @@ export function DevicePanel(props: {
                                           })
                                         }
                                       >
-                                        {meta.allowControl ? "Control: On" : "Control: Off"}
+                                        {t(meta.allowControl ? "deviceUi.controlOn" : "deviceUi.controlOff")}
                                       </Button>
                                     ) : null}
                                     {device.physical && device.platform === "ios" ? (
                                       meta.paused === null ? (
                                         <span className="inline-flex items-center rounded-full border px-2 py-0.5 text-xs text-muted-foreground">
-                                          Control state unknown
+                                          {t("deviceUi.unknownControl")}
                                         </span>
                                       ) : (
                                         <Tooltip>
@@ -658,10 +647,10 @@ export function DevicePanel(props: {
                                               />
                                             }
                                           >
-                                            {meta.paused ? "Resume" : "Pause"}
+                                            {t(meta.paused ? "deviceUi.resume" : "deviceUi.pause")}
                                           </TooltipTrigger>
                                           <TooltipPopup>
-                                            Pausing drops queued agent inputs. Only the operator can resume.
+                                            {t("deviceUi.pauseHint")}
                                           </TooltipPopup>
                                         </Tooltip>
                                       )
@@ -710,7 +699,7 @@ export function DevicePanel(props: {
                                         isStopping(device) ||
                                         isErasing(device)
                                       }
-                                      aria-label={`${device.booted ? "Open" : "Start"} ${device.name}`}
+                                      aria-label={`${t(device.booted ? "deviceUi.open" : "deviceUi.start")} ${device.name}`}
                                       onClick={() => void selectDevice(key)}
                                     >
                                       {pendingDeviceKey === key ? (
@@ -720,7 +709,7 @@ export function DevicePanel(props: {
                                       ) : (
                                         <Play />
                                       )}
-                                      {device.booted ? "Open" : "Start"}
+                                      {t(device.booted ? "deviceUi.open" : "deviceUi.start")}
                                     </Button>
                                   </>
                                 )}
@@ -744,9 +733,9 @@ export function DevicePanel(props: {
                       size="sm"
                       onClick={() => void list({ environmentId, input: {} })}
                     >
-                      Refresh devices
+                      {t("deviceUi.refreshDevices")}
                     </Button>
-                    {stoppable.length > 0 ? (
+                    {state.hostStatus !== "failed" && stoppable.length > 0 ? (
                       <Button
                         variant="outline"
                         size="sm"
@@ -755,7 +744,7 @@ export function DevicePanel(props: {
                           void stopDevices(stoppable.filter((device) => !isStopping(device)))
                         }
                       >
-                        Stop all devices
+                        {t("deviceUi.stopAll")}
                       </Button>
                     ) : null}
                   </div>
@@ -812,9 +801,8 @@ function DeviceDiscoveryWarning(props: {
   if (dismissed) return null;
   return (
     <DeviceNotice tone="warning" onDismiss={() => setDismissed(true)}>
-      <p className="font-medium">Device discovery warning · {props.label}</p>
-      {props.incomplete.length > 0 ? <p>Some devices may be missing or out of date.</p> : null}
-      {props.detail}
+      <p className="font-medium">{props.label}</p>
+      <p>{props.detail}</p>
     </DeviceNotice>
   );
 }
