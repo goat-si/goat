@@ -653,28 +653,6 @@
     "Create draft {}",
     "Create {}"
   ],
-  "apps/web/src/v1/seam/goat2/forge/V1PullRequestDetailSurface.tsx": [
-    "Back to pull requests",
-    "All pull requests",
-    "Open PR #{} on {}",
-    "Refresh pull request",
-    "Refresh pull request",
-    "Open on",
-    "Pull request sections",
-    "Retry",
-    "Loading pull request",
-    "Loading pull request…",
-    "Pull request unavailable.",
-    "Checks",
-    "Description",
-    "No description provided.",
-    "Author",
-    "opened #",
-    "Last updated",
-    "{} changed file(s)",
-    "Changed files",
-    "Open in Changes tab"
-  ],
   "apps/web/src/v1/seam/goat2/forkOperation.ts": [
     "Fork outcome unknown",
     "Check the thread list for the fork. This fork remains blocked while its outcome is unknown.",

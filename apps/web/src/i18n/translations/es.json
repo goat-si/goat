@@ -4554,5 +4554,22 @@
   "pullRequest.referenceLink": "Enlace de PR",
   "pullRequest.referenceNumber": "Número de PR",
   "pullRequest.referenceCopied": "{label} copiado",
-  "pullRequest.referenceCopyFailed": "No se pudo copiar {label}"
+  "pullRequest.referenceCopyFailed": "No se pudo copiar {label}",
+  "pullRequest.backToList": "Volver a pull requests",
+  "pullRequest.all": "Todas las pull requests",
+  "pullRequest.refresh": "Actualizar pull request",
+  "pullRequest.sections": "Secciones de pull request",
+  "pullRequest.loading": "Cargando pull request",
+  "pullRequest.loadingProgress": "Cargando pull request…",
+  "pullRequest.unavailable": "Pull request no disponible.",
+  "pullRequest.description": "Descripción",
+  "pullRequest.noDescription": "No se proporcionó una descripción.",
+  "pullRequest.openedBy": "{author} abrió #{number}",
+  "pullRequest.lastUpdated": "Última actualización {time}",
+  "pullRequest.changedFileOne": "{count} archivo modificado",
+  "pullRequest.changedFileOther": "{count} archivos modificados",
+  "pullRequest.changedFiles": "Archivos modificados",
+  "pullRequest.openChangesTab": "Abrir en la pestaña Cambios",
+  "pullRequest.workspaceRequired": "Se necesita una carpeta de trabajo para cargar los detalles de la pull request.",
+  "pullRequest.detailLoadFailed": "No se pudieron cargar los detalles de la pull request."
 }

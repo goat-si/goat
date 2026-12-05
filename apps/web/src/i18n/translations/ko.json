@@ -4554,5 +4554,22 @@
   "pullRequest.referenceLink": "PR 링크",
   "pullRequest.referenceNumber": "PR 번호",
   "pullRequest.referenceCopied": "{label}을(를) 복사했어요",
-  "pullRequest.referenceCopyFailed": "{label}을(를) 복사하지 못했어요"
+  "pullRequest.referenceCopyFailed": "{label}을(를) 복사하지 못했어요",
+  "pullRequest.backToList": "풀 리퀘스트 목록으로 돌아가기",
+  "pullRequest.all": "모든 풀 리퀘스트",
+  "pullRequest.refresh": "풀 리퀘스트 새로고침",
+  "pullRequest.sections": "풀 리퀘스트 섹션",
+  "pullRequest.loading": "풀 리퀘스트를 불러오는 중",
+  "pullRequest.loadingProgress": "풀 리퀘스트를 불러오는 중…",
+  "pullRequest.unavailable": "풀 리퀘스트를 사용할 수 없어요.",
+  "pullRequest.description": "설명",
+  "pullRequest.noDescription": "설명이 없어요.",
+  "pullRequest.openedBy": "{author}이(가) #{number}을(를) 열었어요",
+  "pullRequest.lastUpdated": "마지막 업데이트 {time}",
+  "pullRequest.changedFileOne": "변경된 파일 {count}개",
+  "pullRequest.changedFileOther": "변경된 파일 {count}개",
+  "pullRequest.changedFiles": "변경된 파일",
+  "pullRequest.openChangesTab": "변경 사항 탭에서 열기",
+  "pullRequest.workspaceRequired": "풀 리퀘스트 상세 정보를 불러오려면 작업 공간 폴더가 필요해요.",
+  "pullRequest.detailLoadFailed": "풀 리퀘스트 상세 정보를 불러오지 못했어요."
 }

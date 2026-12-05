@@ -4554,5 +4554,22 @@
   "pullRequest.referenceLink": "PR 链接",
   "pullRequest.referenceNumber": "PR 编号",
   "pullRequest.referenceCopied": "已复制{label}",
-  "pullRequest.referenceCopyFailed": "无法复制{label}"
+  "pullRequest.referenceCopyFailed": "无法复制{label}",
+  "pullRequest.backToList": "返回拉取请求列表",
+  "pullRequest.all": "所有拉取请求",
+  "pullRequest.refresh": "刷新拉取请求",
+  "pullRequest.sections": "拉取请求部分",
+  "pullRequest.loading": "正在加载拉取请求",
+  "pullRequest.loadingProgress": "正在加载拉取请求…",
+  "pullRequest.unavailable": "拉取请求不可用。",
+  "pullRequest.description": "描述",
+  "pullRequest.noDescription": "未提供描述。",
+  "pullRequest.openedBy": "{author} 打开了 #{number}",
+  "pullRequest.lastUpdated": "上次更新于 {time}",
+  "pullRequest.changedFileOne": "{count} 个已更改文件",
+  "pullRequest.changedFileOther": "{count} 个已更改文件",
+  "pullRequest.changedFiles": "已更改的文件",
+  "pullRequest.openChangesTab": "在更改标签中打开",
+  "pullRequest.workspaceRequired": "加载拉取请求详情需要工作区文件夹。",
+  "pullRequest.detailLoadFailed": "无法加载拉取请求详情。"
 }

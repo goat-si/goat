@@ -4554,5 +4554,22 @@
   "pullRequest.referenceLink": "PR-Link",
   "pullRequest.referenceNumber": "PR-Nummer",
   "pullRequest.referenceCopied": "{label} kopiert",
-  "pullRequest.referenceCopyFailed": "{label} konnte nicht kopiert werden"
+  "pullRequest.referenceCopyFailed": "{label} konnte nicht kopiert werden",
+  "pullRequest.backToList": "Zurück zu Pull Requests",
+  "pullRequest.all": "Alle Pull Requests",
+  "pullRequest.refresh": "Pull Request aktualisieren",
+  "pullRequest.sections": "Pull-Request-Bereiche",
+  "pullRequest.loading": "Pull Request wird geladen",
+  "pullRequest.loadingProgress": "Pull Request wird geladen…",
+  "pullRequest.unavailable": "Pull Request nicht verfügbar.",
+  "pullRequest.description": "Beschreibung",
+  "pullRequest.noDescription": "Keine Beschreibung vorhanden.",
+  "pullRequest.openedBy": "{author} hat #{number} geöffnet",
+  "pullRequest.lastUpdated": "Zuletzt aktualisiert {time}",
+  "pullRequest.changedFileOne": "{count} geänderte Datei",
+  "pullRequest.changedFileOther": "{count} geänderte Dateien",
+  "pullRequest.changedFiles": "Geänderte Dateien",
+  "pullRequest.openChangesTab": "Im Änderungen-Tab öffnen",
+  "pullRequest.workspaceRequired": "Zum Laden der Pull-Request-Details ist ein Arbeitsbereich erforderlich.",
+  "pullRequest.detailLoadFailed": "Pull-Request-Details konnten nicht geladen werden."
 }

@@ -4554,5 +4554,22 @@
   "pullRequest.referenceLink": "PR リンク",
   "pullRequest.referenceNumber": "PR 番号",
   "pullRequest.referenceCopied": "{label} をコピーしました",
-  "pullRequest.referenceCopyFailed": "{label} をコピーできませんでした"
+  "pullRequest.referenceCopyFailed": "{label} をコピーできませんでした",
+  "pullRequest.backToList": "プルリクエスト一覧に戻る",
+  "pullRequest.all": "すべてのプルリクエスト",
+  "pullRequest.refresh": "プルリクエストを更新",
+  "pullRequest.sections": "プルリクエストのセクション",
+  "pullRequest.loading": "プルリクエストを読み込み中",
+  "pullRequest.loadingProgress": "プルリクエストを読み込み中…",
+  "pullRequest.unavailable": "プルリクエストを利用できません。",
+  "pullRequest.description": "説明",
+  "pullRequest.noDescription": "説明はありません。",
+  "pullRequest.openedBy": "{author} が #{number} を開きました",
+  "pullRequest.lastUpdated": "最終更新 {time}",
+  "pullRequest.changedFileOne": "変更されたファイル {count} 件",
+  "pullRequest.changedFileOther": "変更されたファイル {count} 件",
+  "pullRequest.changedFiles": "変更されたファイル",
+  "pullRequest.openChangesTab": "変更タブで開く",
+  "pullRequest.workspaceRequired": "プルリクエストの詳細を読み込むにはワークスペースフォルダーが必要です。",
+  "pullRequest.detailLoadFailed": "プルリクエストの詳細を読み込めませんでした。"
 }

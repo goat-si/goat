@@ -4554,5 +4554,22 @@
   "pullRequest.referenceLink": "PR link",
   "pullRequest.referenceNumber": "PR number",
   "pullRequest.referenceCopied": "{label} copied",
-  "pullRequest.referenceCopyFailed": "Failed to copy {label}"
+  "pullRequest.referenceCopyFailed": "Failed to copy {label}",
+  "pullRequest.backToList": "Back to pull requests",
+  "pullRequest.all": "All pull requests",
+  "pullRequest.refresh": "Refresh pull request",
+  "pullRequest.sections": "Pull request sections",
+  "pullRequest.loading": "Loading pull request",
+  "pullRequest.loadingProgress": "Loading pull request…",
+  "pullRequest.unavailable": "Pull request unavailable.",
+  "pullRequest.description": "Description",
+  "pullRequest.noDescription": "No description provided.",
+  "pullRequest.openedBy": "{author} opened #{number}",
+  "pullRequest.lastUpdated": "Last updated {time}",
+  "pullRequest.changedFileOne": "{count} changed file(s)",
+  "pullRequest.changedFileOther": "{count} changed file(s)",
+  "pullRequest.changedFiles": "Changed files",
+  "pullRequest.openChangesTab": "Open in Changes tab",
+  "pullRequest.workspaceRequired": "A workspace folder is required to load pull request details.",
+  "pullRequest.detailLoadFailed": "Could not load pull request details."
 }

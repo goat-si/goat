@@ -4554,5 +4554,22 @@
   "pullRequest.referenceLink": "Ссылка PR",
   "pullRequest.referenceNumber": "Номер PR",
   "pullRequest.referenceCopied": "Скопировано: {label}",
-  "pullRequest.referenceCopyFailed": "Не удалось скопировать {label}"
+  "pullRequest.referenceCopyFailed": "Не удалось скопировать {label}",
+  "pullRequest.backToList": "Назад к pull request",
+  "pullRequest.all": "Все pull request",
+  "pullRequest.refresh": "Обновить pull request",
+  "pullRequest.sections": "Разделы pull request",
+  "pullRequest.loading": "Загрузка pull request",
+  "pullRequest.loadingProgress": "Загрузка pull request…",
+  "pullRequest.unavailable": "Pull request недоступен.",
+  "pullRequest.description": "Описание",
+  "pullRequest.noDescription": "Описание отсутствует.",
+  "pullRequest.openedBy": "{author} открыл(а) #{number}",
+  "pullRequest.lastUpdated": "Последнее обновление {time}",
+  "pullRequest.changedFileOne": "{count} изменённый файл",
+  "pullRequest.changedFileOther": "{count} изменённых файлов",
+  "pullRequest.changedFiles": "Изменённые файлы",
+  "pullRequest.openChangesTab": "Открыть во вкладке изменений",
+  "pullRequest.workspaceRequired": "Для загрузки сведений о pull request нужна папка рабочей области.",
+  "pullRequest.detailLoadFailed": "Не удалось загрузить сведения о pull request."
 }
