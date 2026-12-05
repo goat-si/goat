@@ -81,6 +81,10 @@ and sent full-resolution screenshots, while GOAT 1 fits every image to 2000 px a
 (`useComposerAttachmentIntake.ts:262-285`, `imageAttachmentSize.ts`: Anthropic refuses larger images once a request
 holds more than 20). A full-screen Retina screenshot (3024 x 1964) is over 10 MB as PNG.
 
+- S5 LANDED `c2ce096224f` (light check APPROVE @ `394b2eda2`). S5b fixes its P2s forward: a dropped image with no file
+  type gets its extension's type before compression (it was uploaded at full size), a tile removed while another image
+  compresses is never decoded, and the 80 MB image total counts a preparing image at most at the 10 MB limit.
+
 ## Status
 
 - S1 LANDED `a04941caa3d` (light check APPROVE @ `fe21db9eb` after one P1 round).

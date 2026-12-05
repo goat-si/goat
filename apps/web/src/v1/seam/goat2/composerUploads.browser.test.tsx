@@ -255,3 +255,15 @@ it("keeps a small screenshot as it is", async () => {
   await expect.poll(() => get().attachments.length, { timeout: 30_000 }).toBe(1);
   expect(get().items[0]).toMatchObject({ name: "small.png", mimeType: "image/png", sizeBytes: small.size, status: "ready" });
 });
+
+it("fits a dropped PNG whose file type the system left empty, as GOAT 1 normalizes it first", async () => {
+  const { get } = mount(true, "t-copy");
+  await expect.poll(() => get()?.available).toBe(true);
+  const canvas = new OffscreenCanvas(3024, 1964);
+  canvas.getContext("2d")!.fillRect(0, 0, 3024, 1964);
+  const typeless = new File([await canvas.convertToBlob({ type: "image/png" })], "Screenshot.png", { type: "" });
+  get().add([typeless]);
+  await expect.poll(() => get().attachments.length, { timeout: 30_000 }).toBe(1);
+  const bitmap = await createImageBitmap(await (await fetch(get().items[0]!.previewUrl!)).blob());
+  expect(Math.max(bitmap.width, bitmap.height)).toBe(2000);
+});

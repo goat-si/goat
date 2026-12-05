@@ -66,7 +66,9 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
     const toPrepare: Array<{ id: string; file: File }> = [];
     const existing = entriesRef.current.filter((entry) => !entry.error);
     let count = existing.length;
-    let imageBytes = existing.reduce((total, entry) => total + (entry.attachment.mimeType.toLowerCase().startsWith("image/") ? entry.attachment.sizeBytes : 0), 0);
+    // A preparing image will be at most the image limit once compressed (GOAT 1 accepts images before compressing them).
+    const imageSize = (entry: FileEntry) => (entry.preparing ? Math.min(entry.attachment.sizeBytes, ATTACHMENT_IMAGE_MAX_BYTES) : entry.attachment.sizeBytes);
+    let imageBytes = existing.reduce((total, entry) => total + (entry.attachment.mimeType.toLowerCase().startsWith("image/") ? imageSize(entry) : 0), 0);
     for (const file of files) {
       const name = file.name || "file";
       let mimeType = file.type.toLowerCase();
@@ -89,14 +91,17 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
       else if (!image && file.size > ATTACHMENT_FILE_MAX_BYTES) entry.error = `'${name}' exceeds the 50 MB attachment limit.`;
       else if (file.size === 0) entry.error = `'${name}' is empty or could not be read.`;
       else if (count >= ATTACHMENTS_PER_INPUT_MAX) entry.error = `You can attach up to ${ATTACHMENTS_PER_INPUT_MAX} files per message.`;
-      else if (imageLike && imageBytes + file.size > ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX) entry.error = "Images can total at most 80 MB per message.";
+      else if (imageLike && imageBytes + (prepare ? Math.min(file.size, ATTACHMENT_IMAGE_MAX_BYTES) : file.size) > ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX) entry.error = "Images can total at most 80 MB per message.";
       else if (!available) entry.error = "Attachments are unavailable.";
       else {
         count++;
         if (imageLike) imageBytes += prepare ? Math.min(file.size, ATTACHMENT_IMAGE_MAX_BYTES) : file.size;
         if (prepare) {
           entry.preparing = true;
-          toPrepare.push({ id, file });
+          // The compressor reads the File's own type; a drop with no type is named by its extension, as GOAT 1 does
+          // before preparing (useComposerAttachmentIntake.ts:191-192).
+          const typed = file.type.toLowerCase() === mimeType ? file : new File([file], name, { type: mimeType, lastModified: file.lastModified });
+          toPrepare.push({ id, file: typed });
         } else {
           startAttachmentUpload({ environmentId: GOAT2_ENVIRONMENT_ID, image: entry.attachment, ...uploadTarget(threadId, machine) });
         }
@@ -111,6 +116,8 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
   /** One image at a time (GOAT 1 compresses sequentially); a tile removed meanwhile is dropped. */
   const prepareImages = async (images: ReadonlyArray<{ id: string; file: File }>) => {
     for (const { id, file } of images) {
+      // Removed from the strip while an earlier image was compressing: never decode it (GOAT 1 :265-267).
+      if (!entriesRef.current.some((entry) => entry.attachment.id === id && entry.preparing)) continue;
       const result = await prepareImageForAttachment(file, ATTACHMENT_IMAGE_MAX_BYTES).catch(() => ({ ok: false, reason: "unreadable" }) as const);
       const index = entriesRef.current.findIndex(({ attachment }) => attachment.id === id);
       const current = entriesRef.current[index];
