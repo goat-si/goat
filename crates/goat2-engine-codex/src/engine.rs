@@ -940,6 +940,13 @@ async fn start_launched(
     redact: Redactor,
     rejected: Arc<crate::auth::Rejections>,
 ) -> Result<EngineHandle, EngineError> {
+    let timezone = match launch.env_set.iter().rev().find(|(key, _)| key == "TZ") {
+        Some((_, value)) => value.to_str().and_then(crate::retry::timezone),
+        None => match std::env::var_os("TZ") {
+            Some(value) => value.to_str().and_then(crate::retry::timezone),
+            None => jiff::tz::TimeZone::try_system().ok(),
+        },
+    };
     let mut child = ChildProcess::spawn(&launch).map_err(|error| {
         EngineError::StartFailed(format!(
             "spawn {}: {}",
@@ -1007,6 +1014,7 @@ async fn start_launched(
         instance,
         redact: redact.clone(),
         output_redaction: output_redaction.clone(),
+        timezone,
         options,
         spec_thread: spec.thread_id.clone(),
         cwd: spec.engine.cwd.clone(),
@@ -2033,6 +2041,7 @@ struct Actor {
     redact: Redactor,
     /// What a command's live output must not show (GOAT MCP token, private home), chunk-aware.
     output_redaction: crate::output::OutputRedaction,
+    timezone: Option<jiff::tz::TimeZone>,
     options: CodexEngineOptions,
     spec_thread: ThreadId,
     cwd: String,
@@ -3717,7 +3726,11 @@ impl Actor {
                             let conn = self.conn.clone();
                             let internal = self.internal.clone();
                             let generation = self.usage.generation();
-                            let failure = failure.clone();
+                            let mut failure = failure.clone();
+                            failure.reset_at = self.timezone.as_ref().and_then(|zone| {
+                                crate::retry::message_reset(&failure.message, now_ms(), zone)
+                                    .map(Some)
+                            });
                             tokio::spawn(async move {
                                 let read = tokio::time::timeout(
                                     Duration::from_secs(10),
@@ -5314,7 +5327,7 @@ impl Actor {
                         self.emit(EngineEvent::ProviderUsage { usage });
                     }
                 }
-                failure.reset_at = self.usage.exhausted_reset().map(Some);
+                failure.reset_at = self.usage.exhausted_reset().map(Some).or(failure.reset_at);
                 self.emit(EngineEvent::TurnFinished {
                     turn_id,
                     outcome: TurnOutcome::ProviderFailed { failure },

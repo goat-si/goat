@@ -3261,7 +3261,7 @@ async fn sharing_limit_never_uses_the_account_reset() {
         panic!("entry 22 is turn/completed")
     };
     done["params"]["turn"]["status"] = json!("failed");
-    done["params"]["turn"]["error"] = json!({"message": "usage limit reached", "codexErrorInfo": "usageLimitExceeded", "additionalDetails": "{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\"}}"});
+    done["params"]["turn"]["error"] = json!({"message": "usage limit reached. Try again at Nov 11th, 2099 3:37 PM.", "codexErrorInfo": "usageLimitExceeded", "additionalDetails": "{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\"}}"});
     entries.push(emit(done));
     let t = synthetic("sharing-limit", entries);
     let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
@@ -3291,6 +3291,99 @@ async fn sharing_limit_never_uses_the_account_reset() {
 }
 
 #[tokio::test]
+async fn terminal_limit_uses_message_reset_in_instance_timezone() {
+    let zone = jiff::tz::TimeZone::get("America/New_York").unwrap();
+    let today = jiff::Timestamp::now().to_zoned(zone.clone()).date();
+    let tomorrow = zone
+        .to_ambiguous_timestamp(today.at(23, 59, 0, 0))
+        .later()
+        .unwrap()
+        .checked_add(Duration::from_secs(60))
+        .unwrap()
+        .to_string()
+        .replace('Z', ".000Z");
+    for (message, expected, read) in [
+        (
+            "Usage limit. Try again at Nov 11th, 2099 3:37 PM.",
+            "2099-11-11T20:38:00.000Z",
+            json!({"id": 99, "error": {"code": -32603, "message": "read failed"}}),
+        ),
+        (
+            "Usage limit. Try again at 11:59 PM.",
+            tomorrow.as_str(),
+            json!({"id": 99, "result": {"rateLimits": {"limitId": "other", "primary": {"usedPercent": 100, "resetsAt": 1795960000}}}}),
+        ),
+    ] {
+        let t = load("codex-0.167.0/basic.json");
+        let mut entries: Vec<Entry> = t.entries[..12].to_vec();
+        let Entry::EmitInbound {
+            frame: mut done, ..
+        } = t.entries[22].clone()
+        else {
+            panic!("entry 22 is turn/completed")
+        };
+        done["params"]["turn"]["status"] = json!("failed");
+        done["params"]["turn"]["error"] =
+            json!({"message": message, "codexErrorInfo": "usageLimitExceeded"});
+        entries.push(emit(done));
+        entries.push(expect(
+            json!({"id": 99, "method": "account/rateLimits/read"}),
+        ));
+        entries.push(emit(read));
+        let path = write_temp(&synthetic("message-limit-zone", entries));
+        let factory = CodexEngineFactory::new(CodexEngineOptions {
+            program: env!("CARGO_BIN_EXE_goat2-fake-codex").into(),
+            env_set: vec![
+                (
+                    "GOAT2_FAKE_CODEX_TRANSCRIPT".into(),
+                    path.clone().into_os_string(),
+                ),
+                ("TZ".into(), "UTC".into()),
+            ],
+            ..CodexEngineOptions::default()
+        });
+        let mut s = spec(RuntimeMode::ApprovalRequired, None);
+        s.instance = Some(goat2_engine_api::ProviderTarget {
+            instance_id: "codex".into(),
+            launch: Some(goat2_engine_api::LaunchSpec {
+                binary: None,
+                args: Vec::new(),
+                env: [("TZ".into(), "America/New_York".into())]
+                    .into_iter()
+                    .collect(),
+            }),
+            home: None,
+            shared_home: None,
+            server_url: None,
+            server_password: None,
+        });
+        let mut h = factory.start(s).await.expect("start");
+        accepted(
+            h.session
+                .start_turn(
+                    input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                    &settings(RuntimeMode::ApprovalRequired),
+                )
+                .await,
+        );
+        let events = until(&mut h, is_finished).await;
+        let Some(EngineEvent::TurnFinished {
+            outcome: TurnOutcome::ProviderFailed { failure },
+            ..
+        }) = events.last()
+        else {
+            panic!("{events:#?}")
+        };
+        assert_eq!(
+            failure.reset_at.as_ref().and_then(|v| v.as_deref()),
+            Some(expected)
+        );
+        finish(h).await;
+        std::fs::remove_file(path).expect("remove test transcript");
+    }
+}
+
+#[tokio::test]
 async fn first_turn_429_reads_account_reset_before_terminal() {
     let t = load("codex-0.167.0/basic.json");
     let mut entries: Vec<Entry> = t.entries[..12].to_vec();
@@ -3301,7 +3394,7 @@ async fn first_turn_429_reads_account_reset_before_terminal() {
         panic!("entry 22 is turn/completed")
     };
     done["params"]["turn"]["status"] = json!("failed");
-    done["params"]["turn"]["error"] = json!({"message": "usage limit reached", "codexErrorInfo": {"responseTooManyFailedAttempts": {"httpStatusCode": 429}}});
+    done["params"]["turn"]["error"] = json!({"message": "usage limit reached. Try again at Nov 11th, 2099 3:37 PM.", "codexErrorInfo": {"responseTooManyFailedAttempts": {"httpStatusCode": 429}}});
     entries.push(emit(done));
     entries.push(expect(
         json!({"id": 99, "method": "account/rateLimits/read"}),

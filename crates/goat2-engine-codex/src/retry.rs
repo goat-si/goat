@@ -8,6 +8,93 @@ use serde_json::Value;
 
 use crate::protocol::client::TurnError;
 
+pub(crate) fn timezone(name: &str) -> Option<jiff::tz::TimeZone> {
+    jiff::tz::TimeZone::get(name.strip_prefix(':').unwrap_or(name)).ok()
+}
+
+pub(crate) fn message_reset(
+    message: &str,
+    failed_ms: i64,
+    zone: &jiff::tz::TimeZone,
+) -> Option<String> {
+    let mut matches = message
+        .match_indices("Try again at ")
+        .chain(message.match_indices("try again at "));
+    let (index, prefix) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let text = message[index + prefix.len()..].split_once('.')?.0;
+    let parts: Vec<_> = text.split(' ').collect();
+    let failed = jiff::Timestamp::from_millisecond(failed_ms).ok()?;
+    let today = failed.to_zoned(zone.clone()).date();
+    let (year, month, day, time, meridiem) = match parts.as_slice() {
+        [time, meridiem] => (today.year(), today.month(), today.day(), *time, *meridiem),
+        [month, day, year, time, meridiem] => {
+            let month = [
+                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+            ]
+            .iter()
+            .position(|m| m == month)? as i8
+                + 1;
+            let day = day.strip_suffix(',')?;
+            let day = ["st", "nd", "rd", "th"]
+                .iter()
+                .find_map(|suffix| day.strip_suffix(suffix))?;
+            if day.is_empty()
+                || day.len() > 2
+                || !day.bytes().all(|b| b.is_ascii_digit())
+                || year.len() != 4
+                || !year.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            (
+                year.parse().ok()?,
+                month,
+                day.parse().ok()?,
+                *time,
+                *meridiem,
+            )
+        }
+        _ => return None,
+    };
+    let (hour, minute) = time.split_once(':')?;
+    if hour.is_empty()
+        || hour.len() > 2
+        || minute.len() != 2
+        || !hour.bytes().all(|b| b.is_ascii_digit())
+        || !minute.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let hour: i8 = hour.parse().ok()?;
+    let minute: i8 = minute.parse().ok()?;
+    if !(1..=12).contains(&hour) || minute > 59 {
+        return None;
+    }
+    let hour = hour % 12
+        + match meridiem {
+            "AM" => 0,
+            "PM" => 12,
+            _ => return None,
+        };
+    let local = jiff::civil::DateTime::new(year, month, day, hour, minute, 0, 0).ok()?;
+    let ambiguous = zone.to_ambiguous_timestamp(local);
+    if matches!(ambiguous.offset(), jiff::tz::AmbiguousOffset::Gap { .. }) {
+        return None;
+    }
+    let reset = ambiguous
+        .later()
+        .ok()?
+        .checked_add(std::time::Duration::from_secs(60))
+        .ok()?;
+    if reset <= failed {
+        return None;
+    }
+    Some(format!("{}.000Z", reset.to_string().strip_suffix('Z')?))
+}
+
 /// The CodexErrorInfo codes this build knows (codex app-server ServerNotification
 /// CodexErrorInfo, as v1's generated schema.gen.ts). Only these leave the driver: the code is
 /// provider text, shown on the card and kept in the log, so an unknown one is dropped, never
@@ -195,6 +282,43 @@ pub(crate) fn retry(error: &TurnError, previous: Option<u32>) -> (ProviderFailur
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn message_reset_parses_local_dates_and_rejects_invalid_times() {
+        let zone = jiff::tz::TimeZone::get("America/New_York").unwrap();
+        let failed = "2026-11-01T04:00:00Z"
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .as_millisecond();
+        assert_eq!(
+            message_reset("Try again at 1:30 AM.", failed, &zone).as_deref(),
+            Some("2026-11-01T06:31:00.000Z")
+        );
+        assert_eq!(
+            message_reset("try again at Nov 11th, 2026 3:37 PM.", failed, &zone).as_deref(),
+            Some("2026-11-11T20:38:00.000Z")
+        );
+        assert_eq!(
+            message_reset("Try again at Feb 30th, 2027 3:37 PM.", failed, &zone),
+            None
+        );
+        assert_eq!(message_reset("Try again at 13:37 PM.", failed, &zone), None);
+        assert_eq!(
+            message_reset("Try again at Mar 14th, 2027 2:30 AM.", failed, &zone),
+            None
+        );
+        assert_eq!(message_reset("Try again at 0:00 AM.", failed, &zone), None);
+        assert_eq!(message_reset("Try again at 12:99 PM.", failed, &zone), None);
+        assert_eq!(
+            message_reset("Try again at Nov 1st, 2025 1:30 AM.", failed, &zone),
+            None
+        );
+        assert_eq!(
+            message_reset("Try again at 1:30 AM. Try again at 2:30 AM.", failed, &zone),
+            None
+        );
+        assert!(timezone("Not/A_Zone").is_none());
+    }
 
     fn err(message: &str, info: Value) -> TurnError {
         TurnError {
