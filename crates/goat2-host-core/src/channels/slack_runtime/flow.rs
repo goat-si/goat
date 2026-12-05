@@ -323,6 +323,7 @@ async fn deliver(
         source: None,
         request_hash: None,
         target_boundary: None,
+        model_override: None,
     };
     let ceiling = accepted.effective_runtime_mode.clone();
     // Where the live status and the stream of the run this message starts go. Noted before the

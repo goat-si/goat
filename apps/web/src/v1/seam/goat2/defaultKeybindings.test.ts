@@ -55,6 +55,8 @@ describe("GOAT 2 default keybindings", () => {
     expect(keyOf("terminal.toggle")).toEqual(["mod+j"]);
     expect(keyOf("sideChat.toggle")).toEqual(["mod+/"]);
     expect(keyOf("usage.open")).toEqual(["mod+u"]);
+    expect(keyOf("inbox.open")).toEqual([]);
+    expect(keyOf("workspace.nextNeedsAnswer")).toEqual(["mod+shift+u"]);
     expect(keyOf("modelPicker.toggle")).toEqual(["mod+shift+m"]);
     expect(keyOf("composer.effort")).toEqual(["mod+shift+e"]);
     expect(keyOf("thread.previous")).toEqual(["mod+shift+["]);

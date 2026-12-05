@@ -32,6 +32,7 @@ import { HumanHandoffCard } from "../threads/HumanHandoffCard";
 import { PendingUserInputBody } from "../threads/PendingUserInputBody";
 import { Button } from "../../components/ui/Button";
 import { DecisionDurableCard } from "./DecisionDurableCard";
+import { RemoteInboxThreadRow } from "./RemoteInboxThreadRow";
 import { useDecisionInboxSideChat } from "./decisionInboxSideChat";
 import { useDecisionInbox, useDecisionInboxSessionState } from "./useDecisionInbox";
 
@@ -108,7 +109,7 @@ function FocusedDecisionsContent(props: {
   const connection = useSavedRemoteConnection(current?.ref.environmentId ?? null);
   const insets = useSafeAreaInsets();
   const userInput = current?.kind === "user_input" ? current.request : null;
-  const partial = state.loadingRefs.length > 0 || state.errors.length > 0;
+  const partial = state.loadingRefs.length > 0 || state.errors.length > 0 || Boolean(state.overflowRefs?.length);
   if (
     read !== undefined &&
     !loadingHandoff &&
@@ -153,12 +154,19 @@ function FocusedDecisionsContent(props: {
               Checking this decision before you answer.
             </Text>
           ) : null}
-          {state.errors.length > 0 ? (
+          {state.overflowRefs?.map((ref) => (
+            <RemoteInboxThreadRow key={JSON.stringify([ref.environmentId, ref.threadId])} threadRef={ref}
+              onOpen={() => selectDetail({ name: "Thread", params: ref })} />
+          ))}
+          {state.errors.filter((error) => error.code === "remote_outdated").map(({ ref }) => (
+            <RemoteInboxThreadRow key={JSON.stringify([ref.environmentId, ref.threadId])} threadRef={ref} />
+          ))}
+          {state.errors.some((error) => error.code !== "remote_outdated") ? (
             <View className="gap-3">
               <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
                 Some decisions could not be loaded.
               </Text>
-              {state.errors.map(({ ref, message }) => (
+              {state.errors.filter((error) => error.code !== "remote_outdated").map(({ ref, message }) => (
                 <View key={JSON.stringify([ref.environmentId, ref.threadId])} className="gap-2">
                   <Text className="text-sm text-foreground-muted">{message}</Text>
                   <Button

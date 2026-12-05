@@ -2,7 +2,8 @@
 export type MobileBotSettingsPage =
   | "SettingsEnvironments"
   | "SettingsEnvironmentNew"
-  | "SettingsGoatBot";
+  | "SettingsGoatBot"
+  | "SettingsChannels";
 
 export type MobileBotSuggestionId = "pair-computer" | "new-routine" | "customize";
 

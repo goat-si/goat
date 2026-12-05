@@ -1636,3 +1636,141 @@ async fn describe_shows_nested_argument_shapes_and_errors_name_the_misfit() {
 
     running.shutdown().await;
 }
+
+/// Lane goat2_mcp_reply_delivery S1: an outside MCP client sends with `waitForReply` and gets the
+/// reply to its own message in the same call, then waits for replies with `thread.wait` in reply
+/// mode under the read scope `thread.read` uses; a plain `thread.wait` (a child's waiter) stays
+/// thread-only, and a wait above 60 s is refused at the edge.
+#[tokio::test]
+async fn outside_client_gets_the_reply_to_its_own_send_without_polling() {
+    let dir = tempfile::tempdir().unwrap();
+    let work_dir = dir.path().join("workspace");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let running =
+        goat2_host::server::start_with_engine(cfg(dir.path()), Some(Arc::new(fake.clone())))
+            .await
+            .unwrap();
+    let mcp_url = running.ready.mcp_url.clone();
+    let client = reqwest::Client::new();
+    let target = create_thread(
+        &running.host,
+        "reply-target",
+        "Reply Target",
+        None,
+        &work_dir,
+        Some(RuntimeMode::ApprovalRequired),
+    )
+    .await;
+    let (_, full_token, _) = create_client_token_cli(
+        dir.path(),
+        &[
+            "auth",
+            "client",
+            "create",
+            "--label",
+            "Reply Client",
+            "--mode",
+            "full-access",
+            "--json",
+        ],
+    );
+    let (_, ro_token, _) = create_client_token_cli(
+        dir.path(),
+        &[
+            "auth",
+            "client",
+            "create",
+            "--label",
+            "Reply Reader",
+            "--mode",
+            "read-only",
+            "--json",
+        ],
+    );
+
+    let too_long = mcp_call(
+        &client,
+        &mcp_url,
+        &full_token,
+        "thread.send",
+        json!({"threadId": target, "text": "never", "waitForReply": true, "waitTimeoutMs": 60001}),
+    )
+    .await;
+    assert_eq!(too_long["status"], "error", "{too_long}");
+    assert_eq!(too_long["error"]["reason"], "invalid_params", "{too_long}");
+
+    let sending = {
+        let (client, url, token, target) = (
+            client.clone(),
+            mcp_url.clone(),
+            full_token.clone(),
+            target.clone(),
+        );
+        tokio::spawn(async move {
+            mcp_call(
+                &client,
+                &url,
+                &token,
+                "thread.send",
+                json!({"threadId": target, "text": "outside question", "waitForReply": true,
+                    "waitTimeoutMs": 30000}),
+            )
+            .await
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while fake.active_turn(&target).is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the sent message never started a run"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(fake.finish_turn(&target, "outside answer"));
+    let sent = sending.await.unwrap();
+    assert_eq!(sent["status"], "ok", "{sent}");
+    let value = &sent["value"];
+    assert_eq!(value["reply"]["outcome"], "replied", "{sent}");
+    assert_eq!(value["reply"]["replyText"], "outside answer", "{sent}");
+    assert_eq!(value["reply"]["inputId"], value["inputId"], "{sent}");
+    let baseline = value["baselineSeq"].as_u64().expect("baselineSeq");
+
+    // A read-only client waits for that reply the way thread.read lets it read it.
+    let waited = mcp_call(
+        &client,
+        &mcp_url,
+        &ro_token,
+        "thread.wait",
+        json!({"threadId": target, "afterSeq": baseline, "inputId": value["inputId"],
+            "returnReply": true, "timeoutMs": 1000}),
+    )
+    .await;
+    assert_eq!(waited["status"], "ok", "{waited}");
+    assert_eq!(waited["value"]["outcome"], "replied", "{waited}");
+    assert_eq!(waited["value"]["replyText"], "outside answer", "{waited}");
+
+    let plain = mcp_call(
+        &client,
+        &mcp_url,
+        &ro_token,
+        "thread.wait",
+        json!({"threadId": target, "timeoutMs": 10}),
+    )
+    .await;
+    assert_eq!(plain["status"], "error", "{plain}");
+    assert_eq!(
+        plain["error"]["reason"], "thread_credential_required",
+        "{plain}"
+    );
+    assert!(
+        plain["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("afterSeq"),
+        "{plain}"
+    );
+}

@@ -28,6 +28,10 @@ pub trait RemoteThreadView: Send + Sync {
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
+    /// Host-owned root for local storage measurement.
+    fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Restore and expire origin-owned remote card subscriptions for this Pen session.
     fn reconcile_remote_card_holds(&self, _links: &Arc<crate::pen_links::PenLinks>) {}
     /// The UI bearer token (`GOAT2_HOST_TOKEN` or generated).
@@ -36,11 +40,22 @@ pub trait WsHost: Send + Sync + 'static {
     fn store(&self) -> Arc<dyn ThreadStore>;
     /// Current bot profiles.
     fn bots(&self) -> Vec<BotProfile>;
+    /// The bot's work rows (S5, `bot_work_changed`): sent with every cards answer too, so a
+    /// subscription that lagged or reset gets the rows it may have missed. Empty by default.
+    fn bot_work_rows(&self, _bot_id: &goat2_contracts::BotId) -> Vec<goat2_contracts::BotWorkRow> {
+        Vec::new()
+    }
     /// A card as clients see it: the stored card with host-derived state overlaid (`unread`, and
     /// `fenced` from the host's memory). Every card a cards subscription hands out goes through this.
     fn serve_card(&self, card: ThreadCard) -> ThreadCard {
         card
     }
+    /// Serve an initial answer without reading historical logs. The flag requests a later refresh.
+    fn serve_snapshot_card(&self, card: ThreadCard) -> (ThreadCard, bool) {
+        (self.serve_card(card), false)
+    }
+    /// Resolve snapshot cards whose historical unread state was not cached.
+    fn refresh_snapshot_cards(&self, _threads: Vec<ThreadId>) {}
     /// Threads whose card carries host-only state now (fenced threads): a resumed cards
     /// subscription sends them even when their cardSeq is at or below its cursor.
     fn overlaid_threads(&self) -> Vec<ThreadId> {
@@ -284,6 +299,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn soft_delete_receipts(&self) -> Option<bool> {
         None
     }
+    /// Whether this host runs the bot model policy: sent as `host_status.botModelPolicy` and
+    /// advertised in the mesh hello ([goat2_contracts::BOT_MODEL_POLICY_CAPABILITY]).
+    fn bot_model_policy(&self) -> bool {
+        false
+    }
     /// The latest storage cleanup report, now and on every change (C5-37); None = this host has
     /// no storage cleanup (the feed answers not_available).
     #[allow(clippy::type_complexity)]
@@ -493,9 +513,18 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_bot_stall_alerts(&self) -> bool {
         false
     }
+    /// The bot work ledger runs and its rows are served (S5): sent as `host_status.botWorkLedger`.
+    fn serves_bot_work_ledger(&self) -> bool {
+        false
+    }
     /// This host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH): sent as
     /// `host_status.sshConnect`.
     fn serves_ssh_connect(&self) -> bool {
+        false
+    }
+    /// This host keeps `update_bot.tools` (lane goat2_p7_host_events S1): sent as
+    /// `host_status.botTools`.
+    fn serves_bot_tools(&self) -> bool {
         false
     }
     /// This host answers `identity_read` and `identity_set` (owner and machine name, first run): sent as
