@@ -602,6 +602,16 @@ export function answerGoat2Decision(
         }),
       );
     } else if (input.text !== undefined) {
+      // Checked on the live connection at send time (reset when it closes): a host that has not said it takes typed
+      // answers is never sent one, even when the card was drawn while an earlier host did.
+      if (wire.decisionFreeText() !== true) {
+        return yield* Effect.fail(
+          new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "This GOAT 2 host does not take answers in your own words. Pick one of the options.",
+          }),
+        );
+      }
       // GOAT 2: a durable decision answered in the person's own words (host status decisionFreeText).
       body = { type: "resolve_request", threadId: target.threadId, requestId: target.requestId, outcome: "answered", text: input.text };
       answer = input.text;

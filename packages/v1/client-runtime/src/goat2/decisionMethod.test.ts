@@ -400,13 +400,21 @@ describe("GOAT 2 decisionAnswer", () => {
     });
     const results = await runScoped(host, (wire) =>
       Effect.gen(function* () {
+        yield* wire.hello;
+        // A host that has not said it takes typed answers (no status yet, an older host, or one replaced by an
+        // older one after a reconnect) is never sent one.
+        const unsupported = yield* Effect.flip(
+          answerGoat2Decision(wire, { id: "d-typed", text: "Ship Friday", reason: "Wrote it" }),
+        );
+        host.push({ type: "host_status", decisionFreeText: true });
         const both = yield* Effect.flip(
           answerGoat2Decision(wire, { id: "d-typed", optionId: "opt-a", text: "Ship Friday", reason: "r" }),
         );
         const typed = yield* answerGoat2Decision(wire, { id: "d-typed", text: "Ship Friday", reason: "Wrote it" });
-        return { both, typed };
+        return { unsupported, both, typed };
       }),
     );
+    expect(results.unsupported).toMatchObject({ code: "invalid_request" });
     expect(results.both).toMatchObject({ code: "invalid_request" });
     expect(results.typed).toMatchObject({ id: "d-typed", status: "answered", answer: "Ship Friday" });
     const resolves = host.sent.filter((f) => f.type === "resolve_request");
