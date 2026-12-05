@@ -233,6 +233,7 @@ fn send(key: &str, thread: &ThreadId, to: &str, attachments: Vec<ChatAttachment>
         mode: InputMode::Followup,
         attachments: Some(attachments),
         workspace_strategy: None,
+        model_override: None,
     }
 }
 

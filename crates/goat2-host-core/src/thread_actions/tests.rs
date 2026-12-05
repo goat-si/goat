@@ -92,6 +92,7 @@ fn queued(id: &str, source: InputSource) -> QueuedInput {
         mode: InputMode::Followup,
         source,
         attachments: Vec::new(),
+        model_override: None,
     }
 }
 
@@ -2019,6 +2020,7 @@ mod promote_and_delete_receipt_tests {
                     client_request_id: "after-promote-1".into(),
                     caller_run: None,
                     target_boundary: None,
+                    model_override: None,
                 },
                 tx,
             )

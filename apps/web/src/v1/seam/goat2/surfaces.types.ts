@@ -1871,3 +1871,8 @@ export declare function getSidebarRowLayout(): SidebarRowLayout;
 export declare function setSidebarRowLayout(layout: SidebarRowLayout): void;
 export declare function useSidebarRowLayout(): SidebarRowLayout;
 export declare function resolveSidebarRowVariant(section: "priority" | "pinned" | "active" | "settled" | "snoozed", parentVariant: "card" | "slim" | undefined, layout: SidebarRowLayout): "card" | "slim";
+
+export declare function startWorkspaceFocus(): () => void;
+export declare function moveWorkspaceFocus(direction: 1 | -1, fromArea?: string): boolean;
+export declare function workspaceAreaProps(name: string, order: number, label?: string): { "data-workspace-area": string; "data-workspace-order": number; "aria-label"?: string; role?: "region"; tabIndex: -1 };
+export declare function toggleThreadRightPanelMaximized(threadId: string | null): boolean;

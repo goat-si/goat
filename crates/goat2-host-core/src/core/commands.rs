@@ -42,6 +42,8 @@ pub(crate) struct RebuiltInput {
     /// The thread's project (thread.created): a resent start_thread that names another project
     /// is not this start.
     pub project_id: Option<goat2_contracts::ProjectId>,
+    /// `input.accepted.modelOverride`: a resend with another override (or none) is not this send.
+    pub model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
 }
 
 /// A remembered command result. `args: None` = rebuilt from the log at startup (checked via
@@ -69,10 +71,12 @@ impl DedupeEntry {
                     text,
                     attachments,
                     context_records,
+                    model_override,
                     ..
                 } => {
                     *thread_id == rebuilt.thread_id
                         && *text == rebuilt.text
+                        && *model_override == rebuilt.model_override
                         && same_sent_attachments(
                             attachments.as_deref().unwrap_or(&[]),
                             &rebuilt.attachments,
@@ -2866,6 +2870,7 @@ async fn handle_merge_back_inner(
             // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
             | Command::OpenMachine { .. }
             | Command::SetMachineInterest { .. }
+            | Command::SetMachineEnabled { .. }
             | Command::StartThread { machine: Some(_), .. }
         );
     let (guard, answered) = if alongside {
@@ -3777,6 +3782,7 @@ async fn send_with_attachments(
     context_records: Vec<goat2_contracts::ComposerContextRecord>,
     client_request_id: String,
     caller_run: Option<CallerRun>,
+    model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
 ) -> Executed {
     // Validate structured composer context records before persisting, binding, or enqueueing.
     if let Err(msg) = goat2_contracts::validate_composer_context_records(&context_records) {
@@ -3881,6 +3887,7 @@ async fn send_with_attachments(
             context_records,
             mode: Some(mode),
             client_request_id,
+            model_override,
         },
     )
     .await;
@@ -3914,11 +3921,19 @@ async fn execute_send_for(host: &Host, frame: Command, caller_run: CallerRun) ->
         attachments,
         workspace_strategy,
         context_records,
+        model_override,
         ..
     } = frame
     else {
         unreachable!("only send_input reaches here")
     };
+    if model_override.is_some() {
+        return Err(command_error(
+            Reason::NotAvailable,
+            "an agent run cannot override the model of a reply",
+        )
+        .into());
+    }
     if workspace_strategy.is_some() || thread_id != caller_run.thread_id {
         return Err(command_error(
             Reason::NotAvailable,
@@ -3935,6 +3950,7 @@ async fn execute_send_for(host: &Host, frame: Command, caller_run: CallerRun) ->
         context_records.unwrap_or_default(),
         client_request_id,
         Some(caller_run),
+        None,
     )
     .await
 }
@@ -4158,6 +4174,7 @@ async fn merge_back(host: &Host, frame: Command, caller_run: Option<CallerRun>) 
         request_hash: Some(digest),
         target_boundary: Some(cursor),
         caller_run,
+        model_override: None,
     };
     let (tx, rx) = oneshot::channel();
     if !host.send(&target_thread_id, Msg::Input(input, tx)) {
@@ -4273,6 +4290,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::LocateThread { .. }
         | Command::GetMachineNewThreadOptions { .. }
         | Command::SetMachineInterest { .. }
+        | Command::SetMachineEnabled { .. }
         | Command::StartThread { .. } => 1,
         Command::AnswerPhonePairing { .. }
         | Command::BrowseDirectory { .. }
@@ -4382,6 +4400,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribePreviewFrames { .. }
         | Command::QueryUsage { .. }
         | Command::KeybindingsGet { .. }
+        | Command::MeasureStorage { .. }
         | Command::KeybindingsSave { .. }
         | Command::SubscribeProjectClones { .. }
         | Command::SubscribeProjects { .. }
@@ -5369,6 +5388,38 @@ async fn execute_1(
 ) -> Executed {
     let store = host.inner.store.clone();
     match frame {
+        Command::SetMachineEnabled {
+            machine, enabled, ..
+        } => {
+            if crate::api::WsHost::this_machine(host)
+                .is_some_and(|local| local.node_id == machine.node_id)
+            {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "the local machine cannot be switched off here",
+                )
+                .into());
+            }
+            let links = host.inner.pen_links.lock().expect("pen links").clone();
+            let Some(links) = links else {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "remote machines are not available on this host now",
+                ));
+            };
+            match links.set_machine_enabled(&machine.node_id, enabled) {
+                Ok(()) => Ok(CommandValue::default()),
+                Err(crate::pen_links::MachineEnableError::NotFound) => Err(command_error(
+                    Reason::MachineNotFound,
+                    "no authorized remote machine matches that device id",
+                )
+                .into()),
+                Err(crate::pen_links::MachineEnableError::Persist(_)) => Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "the machine setting could not be saved",
+                )),
+            }
+        }
         Command::OpenMachine { machine, .. } => {
             if crate::api::WsHost::this_machine(host)
                 .is_some_and(|local| local.node_id == machine.node_id)
@@ -5733,6 +5784,7 @@ async fn execute_1(
                         context_records,
                         mode: None,
                         client_request_id,
+                        model_override: None,
                     },
                 )
                 .await
@@ -6339,11 +6391,36 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             attachments,
             workspace_strategy,
             context_records,
+            model_override,
             ..
         } => {
             let context_records = context_records.unwrap_or_default();
             if let Err(msg) = goat2_contracts::validate_composer_context_records(&context_records) {
                 return Err(command_error(Reason::InvalidRequest, msg).into());
+            }
+            // Bot model policy: a one-reply override is checked before anything is written; a
+            // host with the policy off refuses it (never runs the thread's model in its place).
+            if let Some(model_override) = &model_override {
+                let card = store
+                    .card(&thread_id)
+                    .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+                use crate::bot::model_policy::{OverrideRefusal, admit_override, command_refusal};
+                match admit_override(host, &card.engine.model_selection, model_override) {
+                    Ok(()) => {}
+                    Err(OverrideRefusal::Off) => {
+                        return Err(command_error(
+                            Reason::NotAvailable,
+                            "this host does not run one-reply model overrides (bot model policy off)",
+                        )
+                        .into());
+                    }
+                    Err(OverrideRefusal::Invalid(why)) => {
+                        return Err(command_error(Reason::InvalidRequest, why).into());
+                    }
+                    Err(OverrideRefusal::Unavailable(unavailable)) => {
+                        return Err(Refused::passing_error(command_refusal(&unavailable)));
+                    }
+                }
             }
             if crate::bot::registry::bot_of_thread(host, &thread_id)
                 .is_some_and(|b| b.archived_at.is_some())
@@ -6411,6 +6488,7 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 context_records,
                 client_request_id,
                 None,
+                model_override,
             )
             .await
         }
@@ -6697,6 +6775,20 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     .into());
                 }
             }
+            // Bot model policy: options the picked model does not offer are refused before anything
+            // changes (with the policy off they are dropped, as before).
+            if let Some(selection) = &model_selection
+                && let Some(card) = store.card(&thread_id)
+                && let Err(unavailable) = crate::bot::model_policy::explicit_pick(
+                    host,
+                    selection,
+                    selection.instance_id != card.engine.provider_instance_id,
+                )
+            {
+                return Err(Refused::passing_error(
+                    crate::bot::model_policy::command_refusal(&unavailable),
+                ));
+            }
             // Bot threads share one unified cross-provider switching path with `update_bot`
             // (unstarted move, idle handoff, deferred switch while running, option sanitization).
             if let Some(bot) = crate::bot::registry::bot_of_thread(host, &thread_id) {
@@ -6706,6 +6798,19 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                         "this bot is archived; restore it before changing its settings",
                     )
                     .into());
+                }
+                // The bot's backup models must still fit its new model (consent is per provider),
+                // checked before anything is written.
+                if let Some(selection) = &model_selection
+                    && let Err(why) = goat2_contracts::validate_approved_fallbacks(
+                        selection,
+                        &bot.approved_fallbacks,
+                    )
+                {
+                    return Err(Refused::passing_error(command_error(
+                        Reason::InvalidRequest,
+                        crate::bot::commands::backups_refused(&why),
+                    )));
                 }
                 if interaction_mode.is_some() {
                     change(
@@ -6884,6 +6989,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             purpose,
             face,
             model_selection,
+            approved_fallbacks,
             ..
         } => {
             if name.trim().is_empty() {
@@ -6926,7 +7032,12 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 .into());
             }
             let model_selection =
-                crate::bot::models::sanitize_selection_options(host, &model_selection, false);
+                crate::bot::model_policy::explicit_pick(host, &model_selection, false).map_err(
+                    |u| Refused::passing_error(crate::bot::model_policy::command_refusal(&u)),
+                )?;
+            let approved_fallbacks = approved_fallbacks.unwrap_or_default();
+            goat2_contracts::validate_approved_fallbacks(&model_selection, &approved_fallbacks)
+                .map_err(|why| Refused::from(command_error(Reason::InvalidRequest, why)))?;
             let profile = crate::bot::registry::create_bot(
                 host,
                 name,
@@ -6936,6 +7047,17 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 BotRole::Member,
             )
             .map_err(store_error)?;
+            // Saved after the bot exists: a crash between leaves it without backups (it never
+            // switches model by itself), never with an unchecked list.
+            let profile = if approved_fallbacks.is_empty() {
+                profile
+            } else {
+                crate::bot::registry::update_bot(host, &profile.bot_id, |b| {
+                    b.approved_fallbacks = approved_fallbacks
+                })
+                .map_err(store_error)?
+                .unwrap_or(profile)
+            };
             // A bot created after the catalog was published gets its model resolved too.
             crate::bot::models::request(host);
             Ok(CommandValue {
@@ -7042,6 +7164,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             default_model_selection,
             instructions,
             exclude_shared_memory,
+            approved_fallbacks,
             ..
         } => crate::bot::commands::update_bot_with_memory_isolation(
             host,
@@ -7052,6 +7175,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 face,
                 default_model_selection,
                 instructions,
+                approved_fallbacks,
             },
             exclude_shared_memory,
         )
@@ -9731,6 +9855,7 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
                             context_records: input.context_records,
                             first_input,
                             project_id: project_id.clone(),
+                            model_override: input.model_override,
                         };
                         found.push((
                             line.at,
@@ -9769,6 +9894,9 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
 
 #[async_trait]
 impl WsHost for Host {
+    fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.inner.opts.data_dir.clone())
+    }
     fn auto_update_state(&self) -> Option<goat2_contracts::FleetAutoUpdateState> {
         self.inner
             .auto_update
@@ -9799,6 +9927,9 @@ impl WsHost for Host {
     }
     fn soft_delete_receipts(&self) -> Option<bool> {
         Some(Host::soft_delete_receipts_enabled(self))
+    }
+    fn bot_model_policy(&self) -> bool {
+        crate::bot::model_policy::enabled(self)
     }
     fn overlaid_threads(&self) -> Vec<ThreadId> {
         self.overlaid_threads()
@@ -12389,6 +12520,7 @@ mod dedupe_tests {
                 context_records: Vec::new(),
                 first_input: true,
                 project_id: None,
+                model_override: None,
             }),
             reply: Ok(CommandValue::default()),
             rerun: false,
@@ -12563,6 +12695,7 @@ mod dedupe_tests {
                         stopped_by: None,
                         reason: None,
                         token_usage: None,
+                        model_unavailable: None,
                     }),
                 ],
             )
@@ -13331,6 +13464,7 @@ mod dedupe_tests {
                 context_records: Vec::new(),
                 first_input: true,
                 project_id: None,
+                model_override: None,
             }),
             reply: Ok(CommandValue {
                 thread_id: Some(thread_id.clone()),
@@ -13349,6 +13483,7 @@ mod dedupe_tests {
             attachments: None,
             workspace_strategy: None,
             context_records: None,
+            model_override: None,
         };
         let diff_text = Command::SendInput {
             machine: None,
@@ -13360,6 +13495,7 @@ mod dedupe_tests {
             attachments: None,
             workspace_strategy: None,
             context_records: None,
+            model_override: None,
         };
         let diff_cmd = Command::StopThread {
             machine: None,
