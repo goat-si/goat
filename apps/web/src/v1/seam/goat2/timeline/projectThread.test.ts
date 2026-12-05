@@ -541,6 +541,7 @@ describe("decode cache (goat2_ts_web_perf: a new line decodes only what changed)
     expect(notice(after)).not.toBe(notice(waiting));
     const tail = turns(6).slice(15);
     const tailOnly = projectGoat2Lines("t", tail, undefined, cache);
+    expect(cache.size).toBe(tailOnly.visibleTurnItems.length);
     const paged = projectGoat2Lines("t", turns(6), undefined, cache);
     expect(paged.visibleTurnItems).toEqual(projectGoat2Lines("t", turns(6)).visibleTurnItems);
     expect(paged.visibleTurnItems.map((r) => r.position)).toEqual(paged.visibleTurnItems.map((_, i) => i));

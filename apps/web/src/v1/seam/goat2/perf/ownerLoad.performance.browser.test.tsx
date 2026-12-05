@@ -18,6 +18,7 @@ import { memoryStorage } from '../../../../host/outbox'
 import { demoWorld } from '../../../../host/demoWorld'
 import { FakeHost, item } from '../../../../host/fakeHost'
 import { OWNER_LONG_THREAD, OWNER_PEERS, ownerRemoteId, withOwnerLoad } from '../../../../host/demoOwnerLoad'
+import { wireFrames } from '../../../../host/demoPerfSubagents'
 import { threadKey } from '../../../../host/threadIdentity'
 import { UiStore } from '../../../../ui-state/uiState'
 import { frames, longTaskRecorder, startProfile } from './mainThreadProbe'
@@ -33,14 +34,19 @@ let client: HostClient
 let ui: UiStore
 let root: Root
 let host: HTMLDivElement
-const fakeInternals = () => fake as unknown as { emit(frame: unknown): void; append(t: unknown, ev: unknown): void; world: { threads: Record<string, { card: { id: string } }> } }
+const fakeInternals = () => fake as unknown as { emit(frame: unknown): void; append(t: unknown, ev: unknown): void; touch(t: unknown, patch: Record<string, unknown>): void; world: { threads: Record<string, { card: { id: string } }> } }
+/** What the host sends after a running thread finishes an item: new updatedAt, appliedSeq, cardSeq and latest answer. */
+const routineFrame = (id: string, n: number) => { const internals = fakeInternals(); internals.touch(internals.world.threads[id], { latestAnswerExcerpt: 'Finished step ' + n + ' of the investigation.' }) }
+const ROW_COMPONENTS = ['SidebarRowItem', 'SortableThreadRow', 'SidebarThreadRow', 'SidebarThreadHoverPreview']
+const rowRenders = (c: { counts: { byName: ReadonlyMap<string, number> } }) => ROW_COMPONENTS.reduce((n, name) => n + (c.counts.byName.get(name) ?? 0), 0)
 const timelineItems = () => client.getSnapshot().state.threads[OWNER_LONG_THREAD]?.lines.filter((l) => l.type === 'item.completed').length ?? 0
 const runningLocal = () => Object.values(client.getSnapshot().state.cards).filter((c) => c.status === 'running' && !c.machine && c.id.startsWith('owner-thread-'))
 
 beforeAll(async () => {
   await page.viewport(1440, 900)
   fake = new FakeHost(withOwnerLoad(demoWorld()))
-  client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: 'integration' })
+  // Frames decoded per message as over the WebSocket (unchanged nested card fields are new objects each frame).
+  client = new HostClient(wireFrames(fake), { outbox: memoryStorage(), cache: null, demo: 'integration' })
   ui = new UiStore({ mode: 'threads', threadId: OWNER_LONG_THREAD, sidebarOpen: true }, null)
   host = document.createElement('div'); host.style.cssText = 'width:1440px;height:900px'; document.body.append(host)
 }, 60_000)
@@ -92,6 +98,31 @@ it('idle on the threads screen (calibration: nothing changes)', async () => {
   const costs = []
   for (let n = 0; n < 5; n++) costs.push(await measure('threads idle ' + n, () => {}, 250))
   console.log('Q5 THREADS IDLE avg taskMs=' + Math.round(costs.reduce((s, c) => s + c.taskMs, 0) / costs.length * 10) / 10 + ' elements=' + elements())
+})
+
+// GOAT 1 keeps a running thread's sidebar shell while only its streaming fields move (quietCards.ts). Before: 51 renders
+// and the row re-rendered for every finished item of every running thread, local or relayed.
+it('a running thread\'s routine card frame re-renders no sidebar row, local or relayed', async () => {
+  const local = runningLocal().slice(0, 5).map((c) => c.id)
+  const remote = [0, 1, 2].map((p) => ownerRemoteId(p, 0))
+  const costs = []
+  for (const [n, id] of [...local, ...remote].entries()) costs.push(await measure('routine frame ' + n, () => routineFrame(id, n), 250))
+  const rows = costs.reduce((s, c) => s + rowRenders(c), 0)
+  const renders = Math.round(costs.reduce((s, c) => s + c.renders, 0) / costs.length * 10) / 10
+  console.log('Q5 ROUTINE FRAME avg ' + JSON.stringify({ renders, rowRenders: rows, taskMs: Math.round(costs.reduce((s, c) => s + c.taskMs, 0) / costs.length * 10) / 10 }))
+  expect(client.getSnapshot().state.cards[local[0]!]?.latestAnswerExcerpt).toBe('Finished step 0 of the investigation.')
+  expect(rows).toBe(0)
+  expect(renders).toBeLessThan(5)
+})
+
+it('a running thread\'s real change still shows in its row at once', async () => {
+  const id = runningLocal()[0]!.id
+  const internals = fakeInternals()
+  internals.touch(internals.world.threads[id], { title: 'Renamed while running' })
+  await until(() => document.querySelector('nav, [data-sidebar]')?.textContent?.includes('Renamed while running') === true || document.body.textContent?.includes('Renamed while running') === true, 5000)
+  const remote = ownerRemoteId(1, 1)
+  internals.touch(internals.world.threads[remote], { title: 'Remote renamed while running' })
+  await until(() => document.body.textContent?.includes('Remote renamed while running') === true, 5000)
 })
 
 it('a local running thread\'s card change', async () => {

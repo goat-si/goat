@@ -48,7 +48,9 @@ CI runs the same file in React's dev build (`--project browser-perf`); the budge
 
 | # | Item | Verdict | Before → after (same test, production) |
 |---|---|---|---|
-| 1 | Long thread: every new log line decodes every loaded item again with v1's Schema | FIXED (slice 1) | Schema time over 5 appended turns at 2,000 items 186 → 5 ms (dev build 211 → 16, the budget is 30); append 118 → 69-78 ms a turn; page-back to 2,000 items 987 → 827-863 ms |
+| 1 | Long thread: every new log line decodes every loaded item again with v1's Schema | FIXED (slice 1, LANDED da0193739ad) | Schema time over 5 appended turns at 2,000 items 186 → 5 ms (dev build 211 → 16, the budget is 30); append 118 → 69-78 ms a turn; page-back to 2,000 items 987 → 827-863 ms |
+| 2 | Sidebar re-renders a running thread's row on every routine card frame (local or relayed) | FIXED (slice 2) | owner load, 8 routine frames (5 local, 3 relayed): 67 renders, 40 of them rows, 36 ms → 1 render (the effect-only WorkspaceCardSync), 0 rows, 7 ms (idle window 4-5 ms). Q2's swarm (subagentsScale, 151 card frames of a launch family): sidebar group closed 4,227 → 921 renders (React 374 → 95 ms), open 15,137 → 1,259 (1,100 → 141 ms), thread view 3,574 → 1,839 |
+| 3 | mesh-30 renderer misses (coordinator 2026-12-05): 31-59 long tasks a phase, reset render 3,549 ms, hidden CPU 9.9 % | MEASURED, next slice | harness: 10,000 relayed cards on 30 machines (`demoMeshLoad.ts`, mesh30 world), `meshScale.performance.browser.test.tsx`: 5 s of churn at 500 changes a second: 43 long tasks, 4,734 ms in long tasks (the page is saturated); every batch rebuilds the sidebar over 10,000 cards (profile: `ownRank` a `toISOString` per row per pass, `deriveSidebarPartition`, v1 `toSortableTimestamp` in sort comparators, `sortProjectSnapshots`, the palette's `useSortedProjectGroups`, `listCardsOf`, `useReadBaselines`); reset of 10,000 cards 687 ms to quiet here (mesh-30's 3,549 ms includes the socket delivery) |
 
 ## Slice 1: decode cache (projectThread.ts)
 
@@ -64,12 +66,29 @@ Red-first: `projectThread.test.ts` "decode cache" (an appended line keeps every 
 without the cache; an answered ask is decoded again; prepended pages move positions) fails on cf70b53da (no cache), and the
 browser-perf budget (Schema self time over 5 appended turns < 30 ms) measured 211 ms there in the dev build and 16 ms after.
 
+Light check P2s (fixed in slice 2): the cache prunes every key the projection did not produce (also after a failed decode
+or a duplicate key), and a failed decode drops its entry. Not changed: a cached encoded item keeps references to nested
+objects of its log line; log lines are never mutated in place (the store replaces them, `apply` in host/store.ts), so a
+nested in-place change cannot happen.
+
+## Slice 2: quiet sidebar cards (threads/quietCards.ts)
+
+GOAT 1's sidebar reads quiet thread shells (`apps/web/src/components/Sidebar.tsx:918` `useQuietThreadShells`;
+`packages/client-runtime/src/state/threadShell.ts:117-142` `sameApartFromStreaming`, `:302-313` @ 916b5ccc1b2): while a run is
+active, a shell change that only moves its timestamps, item counts and latest message keeps the previous shell, except the
+zero crossing. GOAT 2 has the same fields on the card: `updatedAt`, `appliedSeq`, `cardSeq`, `latestAnswerExcerpt` (its
+zero crossing marks the thread answered, cardShell.ts). `ThreadSidebarCards` now selects the cards with `quietCardsEqual`:
+when every card is unchanged or a running card changed only those fields (compared structurally: a frame decodes every
+card afresh), the sidebar keeps the cards it has. Any other change, a run ending, or a card added or removed hands it the
+current map. As in GOAT 1, a running row's time and excerpt are as of its last kept change; click handlers read the store.
+
+Red-first (production React, `ownerLoad.performance.browser.test.tsx`, frames decoded as over the WebSocket with Q2's
+`wireFrames`): "a running thread's routine card frame re-renders no sidebar row" had 40 row renders on da0193739ad, 0 after;
+"a running thread's real change still shows in its row at once" (a rename, local and relayed) passes before and after.
+`quietCards.test.ts` pins the rule's cases.
+
 ## Open (measured, next slices)
 
-- Sidebar quiet rule: GOAT 1's sidebar reads quiet shells (`Sidebar.tsx:918` `useQuietThreadShells`;
-  `packages/client-runtime/src/state/threadShell.ts:117-142,302-313` @ 916b5ccc1b2): while a run is active, a change that
-  only moves timestamps, item counts and the latest message keeps the previous shell. GOAT 2 re-renders the row on every
-  routine card frame of a running thread (51 renders, local or relayed).
 - Timeline rows still re-render on every log line through row contexts (lifted v1 MessagesTimeline): ~900 renders per
   appended turn even with only the tail loaded; remaining per-line work: `useTallEnoughToFold` measure, LegendList
   measure, `deriveMessagesTimelineRows`, `latestCompletedItems` (a `JSON.stringify` key per item).
