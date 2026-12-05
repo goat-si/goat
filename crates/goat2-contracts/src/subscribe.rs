@@ -1112,6 +1112,10 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         auto_pull: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        repository_actions_enabled: Option<bool>,
         /// Only the known icon kinds (v1 `ProjectIconOverride`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -10138,6 +10142,7 @@ type UpdateProjectFields = (
     Option<crate::ProjectText>,
     Option<Option<ModelSelection>>,
     Option<bool>,
+    Option<bool>,
     Option<Option<crate::KnownProjectIcon>>,
     Option<Option<crate::ProjectText>>,
     Option<Option<crate::card::ThreadEnvModeKnown>>,
@@ -10158,6 +10163,7 @@ fn closed_update_project<'de, D: serde::Deserializer<'de>>(
         input.workspace_root,
         input.default_model_selection,
         input.auto_pull,
+        input.repository_actions_enabled,
         input.project_icon,
         input.favicon_path,
         input.default_thread_env_mode,
