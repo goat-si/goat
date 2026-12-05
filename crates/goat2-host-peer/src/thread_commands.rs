@@ -28,7 +28,21 @@ pub enum ThreadCommandKind {
     MoreCommand,
     /// Workspace status, restore, change and worktree handoff.
     Workspace,
+    /// Managed worktree removal requires owner trust.
+    RemoveWorktree,
 }
+
+/// Person controls that also require ManageThreads on the owner, before receipt lookup.
+pub fn requires_manage_threads(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::DeleteThread { .. }
+            | ClientFrame::ArchiveThread { .. }
+            | ClientFrame::RemoveWorktree { .. }
+    )
+}
+
+pub const MANAGE_THREADS_DENIED: &str = "Peer is not permitted to manage threads on this machine";
 
 macro_rules! forwarded {
     ($frame:expr, $bind:ident => $body:expr, $none:expr) => {
@@ -63,6 +77,9 @@ macro_rules! forwarded {
             ClientFrame::DeleteThread { machine: $bind, .. }
             | ClientFrame::ArchiveThread { machine: $bind, .. } => {
                 $body(ThreadCommandKind::DeleteArchive)
+            }
+            ClientFrame::RemoveWorktree { machine: $bind, .. } => {
+                $body(ThreadCommandKind::RemoveWorktree)
             }
             ClientFrame::AnswerSecretRequest { machine: $bind, .. } => {
                 $body(ThreadCommandKind::SecretAnswer)

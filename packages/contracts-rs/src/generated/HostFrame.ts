@@ -139,6 +139,10 @@ remoteMoreThreadCommands?: boolean,
  */
 remoteThreadWorkspace?: boolean,
 /**
+ * This host forwards thread-targeted worktree removal to its owning machine.
+ */
+remoteRemoveWorktree?: boolean,
+/**
  * True when this host's `delete_thread` keeps a 7-day recovery receipt (Recently deleted),
  * false when it deletes permanently (`GOAT2_SOFT_DELETE_RECEIPTS=0`), so delete dialogs say
  * which before they ask. Absent from a host before this field (it soft-deletes by default).

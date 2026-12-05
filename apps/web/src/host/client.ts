@@ -529,6 +529,7 @@ export class HostClient {
   /** The host forwards reorder_pinned_thread and stop_held_turn for another machine's thread (host_status remoteMoreThreadCommands). */
   private remoteMoreThreadCommandsSupported: boolean | null = null;
   private remoteThreadWorkspaceSupported: boolean | null = null;
+  private remoteRemoveWorktreeSupported: boolean | null = null;
   /** The host marks checkpoint-reverted turns itself (host_status checkpointRevertMarkers, backlog P1.md:318). */
   private checkpointRevertMarkersSupported: boolean | null = null;
   /** The host relays a remote thread's live preview frames from its machine (host_status remotePreview). */
@@ -708,6 +709,7 @@ export class HostClient {
       this.remoteSideChatForkSupported = event === "status" ? typed?.remoteSideChatFork === true : null;
       this.remoteMoreThreadCommandsSupported = event === "status" ? typed?.remoteMoreThreadCommands === true : null;
       this.remoteThreadWorkspaceSupported = event === "status" ? typed?.remoteThreadWorkspace === true : null;
+      this.remoteRemoveWorktreeSupported = event === "status" ? typed?.remoteRemoveWorktree === true : null;
       this.checkpointRevertMarkersSupported = event === "status" ? typed?.checkpointRevertMarkers === true : null;
       this.remotePreviewSupported = event === "status" ? typed?.remotePreview === true : null;
       // A remote card's preview that waited for this host's status starts once the host relays it.
@@ -2382,7 +2384,7 @@ export class HostClient {
 
   /** The host status flags REMOTE_THREAD_OPS reads ("since"). */
   private remoteHostCapabilities() {
-    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported, remoteSideChatFork: this.remoteSideChatForkSupported, remoteMoreThreadCommands: this.remoteMoreThreadCommandsSupported, remoteThreadWorkspace: this.remoteThreadWorkspaceSupported };
+    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported, remoteSideChatFork: this.remoteSideChatForkSupported, remoteMoreThreadCommands: this.remoteMoreThreadCommandsSupported, remoteThreadWorkspace: this.remoteThreadWorkspaceSupported, remoteRemoveWorktree: this.remoteRemoveWorktreeSupported };
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath).
@@ -2883,7 +2885,7 @@ export class HostClient {
     return this.trackedMutation({ type: "delete_thread", threadId, ...(machine ? { machine } : {}) });
   }
 
-  removeWorktree(target: { path: string; threadId?: never } | { threadId: string; path?: never }, opts: Pick<CommandBody<"remove_worktree">, "force" | "deleteBranch" | "deleteUnsavedBranch"> = {}): Promise<CommandResult> {
+  removeWorktree(target: { path: string; threadId?: never; machine?: never } | { threadId: string; path?: never; machine?: MachineRef }, opts: Pick<CommandBody<"remove_worktree">, "force" | "deleteBranch" | "deleteUnsavedBranch"> = {}): Promise<CommandResult> {
     return this.trackedMutation({ type: "remove_worktree", ...target, ...opts });
   }
 

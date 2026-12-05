@@ -15,7 +15,7 @@ struct Identity {
     admin_dir: PathBuf,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedRecord {
     pub worktree_path: PathBuf,

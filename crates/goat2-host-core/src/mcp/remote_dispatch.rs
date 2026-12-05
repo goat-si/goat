@@ -1189,6 +1189,7 @@ pub(crate) struct PeerRpcClient {
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_MORE_THREAD_COMMANDS].
     supports_ui_more_thread_commands: bool,
     supports_ui_thread_workspace: bool,
+    supports_ui_remove_worktree: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC].
     supports_opencodex_child_sync: bool,
     deadline: tokio::time::Instant,
@@ -1447,6 +1448,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_THREAD_WORKSPACE),
+        supports_ui_remove_worktree: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOVE_WORKTREE),
         deadline,
     })
 }
@@ -5414,20 +5420,19 @@ pub async fn handle_peer_rpc_with_access(
             }
             // Delete and archive: owner-trusted (full) peers only (D-2026-12-03-B). Fails closed
             // without an access policy too.
-            if matches!(
-                frame,
-                goat2_contracts::ClientFrame::DeleteThread { .. }
-                    | goat2_contracts::ClientFrame::ArchiveThread { .. }
-            ) && !access
-                .is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageThreads))
+            if goat2_host_peer::thread_commands::requires_manage_threads(&frame)
+                && !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageThreads))
             {
                 return PeerRpcResponse::err(
                     req_id,
                     ErrorCode::PermissionDenied,
                     "not_allowed",
-                    "Peer is not permitted to delete or archive threads on this machine",
+                    goat2_host_peer::thread_commands::MANAGE_THREADS_DENIED,
                     false,
                 );
+            }
+            if matches!(frame, goat2_contracts::ClientFrame::RemoveWorktree { .. }) {
+                return Box::pin(ui_remove_worktree(host, peer, frame, req_id)).await;
             }
             // ui_thread_control.side_chat_fork/1: a side chat start goes through the durable,
             // peer-scoped start receipt (as a person's launch does), and a fork's key is scoped
@@ -5994,6 +5999,29 @@ async fn run_ui_start(
     }
 }
 
+async fn ui_remove_worktree(
+    host: &Host,
+    peer: &Peer,
+    frame: goat2_contracts::ClientFrame,
+    req_id: String,
+) -> PeerRpcResponse {
+    let Some(request_id) = frame.client_request_id() else {
+        return PeerRpcResponse::err(
+            req_id,
+            ErrorCode::InvalidRequest,
+            "invalid_request",
+            "A removal requires a request ID",
+            false,
+        );
+    };
+    let key = peer_workspace_request_id(&peer.node_id, request_id);
+    let reply = Box::pin(crate::core::commands::remove_peer_thread_worktree(
+        host, frame, &key,
+    ))
+    .await;
+    encode_ui_reply(req_id, reply)
+}
+
 /// A forwarded thread command's answer on `/mesh/rpc`: the owner's own command reply.
 fn encode_ui_reply(req_id: String, reply: crate::api::CommandReply) -> PeerRpcResponse {
     match serde_json::to_value(reply) {
@@ -6355,6 +6383,16 @@ pub(crate) async fn ui_thread_control(
     // An older peer would refuse the frame shape; say so instead of an opaque refusal (checked before the
     // machine is cleared, so nothing is sent).
     match goat2_host_peer::thread_commands::thread_command_machine(&frame).map(|(_, kind)| kind) {
+        Some(ThreadCommandKind::RemoveWorktree) if !client.supports_ui_remove_worktree => {
+            return Err(outdated(&format!(
+                "Update GOAT 2 on {}",
+                if machine.name.trim().is_empty() {
+                    &machine.node_id
+                } else {
+                    &machine.name
+                }
+            )));
+        }
         Some(ThreadCommandKind::Workspace) if !client.supports_ui_thread_workspace => {
             return Err(outdated(&format!(
                 "Update GOAT 2 on {}",

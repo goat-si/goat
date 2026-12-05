@@ -695,7 +695,7 @@ pub enum ClientFrame {
         deserialize_with = "closed_remove_worktree",
         serialize_with = "write_remove_worktree"
     )]
-    #[schemars(extend("additionalProperties" = false, "oneOf" = [{"required":["path"],"not":{"required":["threadId"]}}, {"required":["threadId"],"not":{"required":["path"]}}]))]
+    #[schemars(extend("additionalProperties" = false, "oneOf" = [{"required":["path"],"not":{"anyOf":[{"required":["threadId"]},{"required":["machine"]}]}}, {"required":["threadId"],"not":{"required":["path"]}}]))]
     RemoveWorktree {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -714,6 +714,11 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "ThreadId")]
         thread_id: Option<ThreadId>,
+        /// The thread's machine (host status `remoteRemoveWorktree`); only valid with threadId.
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         #[ts(optional)]
         #[schemars(with = "bool")]
@@ -8232,6 +8237,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_thread_workspace: bool,
+        /// This host forwards thread-targeted worktree removal to its owning machine.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_remove_worktree: bool,
         /// True when this host's `delete_thread` keeps a 7-day recovery receipt (Recently deleted),
         /// false when it deletes permanently (`GOAT2_SOFT_DELETE_RECEIPTS=0`), so delete dialogs say
         /// which before they ask. Absent from a host before this field (it soft-deletes by default).
@@ -9953,12 +9962,13 @@ fn write_remove_worktree<S: serde::Serializer>(
     client_request_id: &String,
     path: &Option<crate::ProjectText>,
     thread_id: &Option<ThreadId>,
+    machine: &Option<crate::MachineRef>,
     force: &Option<bool>,
     delete_branch: &Option<bool>,
     delete_unsaved_branch: &Option<bool>,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    if path.is_some() == thread_id.is_some() {
+    if path.is_some() == thread_id.is_some() || (machine.is_some() && thread_id.is_none()) {
         return Err(serde::ser::Error::custom("invalid client frame"));
     }
     #[derive(Serialize)]
@@ -9974,6 +9984,8 @@ fn write_remove_worktree<S: serde::Serializer>(
         #[serde(skip_serializing_if = "Option::is_none")]
         thread_id: &'a Option<ThreadId>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        machine: &'a Option<crate::MachineRef>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         force: &'a Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         delete_branch: &'a Option<bool>,
@@ -9985,6 +9997,7 @@ fn write_remove_worktree<S: serde::Serializer>(
         client_request_id,
         path,
         thread_id,
+        machine,
         force,
         delete_branch,
         delete_unsaved_branch,
@@ -10001,6 +10014,7 @@ fn closed_remove_worktree<'de, D: serde::Deserializer<'de>>(
         String,
         Option<crate::ProjectText>,
         Option<ThreadId>,
+        Option<crate::MachineRef>,
         Option<bool>,
         Option<bool>,
         Option<bool>,
@@ -10021,6 +10035,8 @@ fn closed_remove_worktree<'de, D: serde::Deserializer<'de>>(
         path: Option<crate::ProjectText>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         force: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
@@ -10029,7 +10045,7 @@ fn closed_remove_worktree<'de, D: serde::Deserializer<'de>>(
         delete_unsaved_branch: Option<bool>,
     }
     let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
-    if r.path.is_some() == r.thread_id.is_some() {
+    if r.path.is_some() == r.thread_id.is_some() || (r.machine.is_some() && r.thread_id.is_none()) {
         return Err(serde::de::Error::custom("invalid client frame"));
     }
     Ok((
@@ -10037,6 +10053,7 @@ fn closed_remove_worktree<'de, D: serde::Deserializer<'de>>(
         r.client_request_id,
         r.path,
         r.thread_id,
+        r.machine,
         r.force,
         r.delete_branch,
         r.delete_unsaved_branch,

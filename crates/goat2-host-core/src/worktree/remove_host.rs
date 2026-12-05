@@ -145,6 +145,7 @@ pub struct PendingReceipt {
     pub data_dir: PathBuf,
     pub key: String,
     pub args: String,
+    key_guard: std::sync::Arc<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 fn real(path: &Path) -> PathBuf {
@@ -300,14 +301,28 @@ pub async fn host_remove_worktree_with_path(
     host: &crate::core::Host,
     request: &RemoveRequest,
 ) -> Result<(String, WorktreeRemoval), RemoveRefusal> {
-    Box::pin(host_remove_worktree_with_path_inner(host, request)).await
+    Box::pin(host_remove_worktree_with_path_inner(host, request, false)).await
 }
 
 async fn host_remove_worktree_with_path_inner(
     host: &crate::core::Host,
     request: &RemoveRequest,
+    require_managed: bool,
 ) -> Result<(String, WorktreeRemoval), RemoveRefusal> {
     let git = Git::default();
+    let _workspace_change = if require_managed {
+        let id =
+            goat2_contracts::ThreadId::from(request.thread_id.as_deref().ok_or_else(|| {
+                RemoveRefusal::NotAWorktree("remote removal requires a thread ID".into())
+            })?);
+        Some(
+            super::wiring::WorkspaceChangeGuard::acquire(host, &id).ok_or_else(|| {
+                RemoveRefusal::InUse("another workspace change is in progress".into())
+            })?,
+        )
+    } else {
+        None
+    };
     let target = match (&request.path, &request.thread_id) {
         (Some(path), None) => path.clone(),
         (None, Some(id)) => {
@@ -329,6 +344,23 @@ async fn host_remove_worktree_with_path_inner(
                 "give exactly one of path and threadId".into(),
             ));
         }
+    };
+    let peer_record = if require_managed {
+        let records = super::managed_record::load(&host.inner.opts.data_dir).map_err(|e| {
+            RemoveRefusal::Unavailable(format!("cannot read managed worktree records: {e}"))
+        })?;
+        Some(
+            records
+                .into_iter()
+                .find(|r| super::managed_record::owns(r, &target))
+                .ok_or_else(|| {
+                    RemoveRefusal::NotAWorktree(
+                        "thread worktree is not owned by GOAT or its identity changed".into(),
+                    )
+                })?,
+        )
+    } else {
+        None
     };
     let ctx = host_context(host).map_err(|e| match e {
         InventoryError::Unavailable(m) | InventoryError::InvalidRequest(m) => {
@@ -353,6 +385,11 @@ async fn host_remove_worktree_with_path_inner(
         .iter()
         .find(|r| super::managed_record::matches_path(r, &facts.entry.path))
         .cloned();
+    if require_managed && facts.entry.missing {
+        return Err(RemoveRefusal::NotAWorktree(
+            "managed worktree folder is missing".into(),
+        ));
+    }
     if request.cleanup {
         if sweep_blocker(&facts).is_some() {
             return Err(RemoveRefusal::InUse(
@@ -457,12 +494,40 @@ async fn host_remove_worktree_with_path_inner(
         let cleanup = request.cleanup;
         let expected_head = facts.head.clone();
         let pending = request.pending.clone();
+        let peer_thread = require_managed.then(|| request.thread_id.clone()).flatten();
+        let selected_target = target.clone();
         match remove(
             &git,
             &host.inner.worktree_snapshots,
             &input,
             None,
             async move || {
+                if let Some(id) = peer_thread {
+                    let bound = host
+                        .inner
+                        .store
+                        .card(&goat2_contracts::ThreadId::from(id.as_str()))
+                        .and_then(|card| card.workspace)
+                        .and_then(|workspace| workspace.worktree_path)
+                        .map(PathBuf::from);
+                    if bound.as_deref() != Some(selected_target.as_path()) {
+                        return Some("thread workspace binding changed".into());
+                    }
+                }
+                if let Some(expected) = peer_record {
+                    let current = match super::managed_record::load(&host.inner.opts.data_dir) {
+                        Ok(records) => records,
+                        Err(e) => {
+                            return Some(format!("cannot recheck managed worktree records: {e}"));
+                        }
+                    };
+                    if !current
+                        .iter()
+                        .any(|r| r == &expected && super::managed_record::owns(r, &path))
+                    {
+                        return Some("managed worktree record or identity changed".into());
+                    }
+                }
                 if expected_managed
                     .as_ref()
                     .is_some_and(|r| !super::managed_record::owns(r, &path))
@@ -509,8 +574,12 @@ async fn host_remove_worktree_with_path_inner(
                         unknown: Some(PENDING.into()),
                     };
                     let dir = p.data_dir.clone();
-                    let written =
-                        tokio::task::spawn_blocking(move || record_receipt(&dir, receipt)).await;
+                    let guard = p.key_guard;
+                    let written = tokio::task::spawn_blocking(move || {
+                        let _guard = guard;
+                        record_receipt(&dir, receipt)
+                    })
+                    .await;
                     match written {
                         Ok(Ok(())) => {}
                         Ok(Err(e)) => {
@@ -777,6 +846,23 @@ struct ReceiptsFile {
 }
 
 static RECEIPTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+// Bound memory independently of the number of request keys. Collisions only serialize unrelated
+// removals; both local and peer callers take the same stripe before reading or writing receipts.
+static REMOVAL_KEYS: std::sync::LazyLock<Vec<std::sync::Arc<tokio::sync::Mutex<()>>>> =
+    std::sync::LazyLock::new(|| {
+        (0..64)
+            .map(|_| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+            .collect()
+    });
+
+fn removal_key_stripe(data_dir: &Path, key: &str) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    data_dir.hash(&mut hash);
+    key.hash(&mut hash);
+    (hash.finish() % REMOVAL_KEYS.len() as u64) as usize
+}
 const RECEIPT_KEEP: usize = 500;
 const RECEIPT_DAYS_MS: i64 = 30 * 86_400_000;
 
@@ -853,7 +939,39 @@ pub async fn host_remove_worktree_keyed(
     args: &str,
     request: &RemoveRequest,
 ) -> Result<WorktreeRemoval, RemoveRefusal> {
+    host_remove_worktree_keyed_inner(host, key, args, request, false).await
+}
+
+/// Peer-only constraint: the caller must authorize ManageThreads before calling this.
+/// The constraint is internal and cannot be selected by a wire request.
+pub(crate) async fn host_remove_worktree_peer_keyed(
+    host: &crate::core::Host,
+    key: &str,
+    args: &str,
+    request: &RemoveRequest,
+) -> Result<WorktreeRemoval, RemoveRefusal> {
+    if request.path.is_some() || request.thread_id.is_none() || request.cleanup {
+        return Err(RemoveRefusal::NotAWorktree(
+            "remote removal requires a thread ID".into(),
+        ));
+    }
+    host_remove_worktree_keyed_inner(host, key, args, request, true).await
+}
+
+async fn host_remove_worktree_keyed_inner(
+    host: &crate::core::Host,
+    key: &str,
+    args: &str,
+    request: &RemoveRequest,
+    require_managed: bool,
+) -> Result<WorktreeRemoval, RemoveRefusal> {
     let data_dir = host.inner.opts.data_dir.clone();
+    let key_guard = std::sync::Arc::new(
+        REMOVAL_KEYS[removal_key_stripe(&data_dir, key)]
+            .clone()
+            .lock_owned()
+            .await,
+    );
     let found = {
         let (data_dir, key) = (data_dir.clone(), key.to_string());
         tokio::task::spawn_blocking(move || find_receipt(&data_dir, &key))
@@ -881,8 +999,15 @@ pub async fn host_remove_worktree_keyed(
         data_dir: data_dir.clone(),
         key: key.to_string(),
         args: args.to_string(),
+        key_guard: key_guard.clone(),
     });
-    let result = host_remove_worktree(host, &keyed).await;
+    let result = Box::pin(host_remove_worktree_with_path_inner(
+        host,
+        &keyed,
+        require_managed,
+    ))
+    .await
+    .map(|(_, removal)| removal);
     let receipt = |removal: Option<WorktreeRemoval>, unknown: Option<String>| Receipt {
         key: key.to_string(),
         args: args.to_string(),
@@ -896,9 +1021,12 @@ pub async fn host_remove_worktree_keyed(
         Err(_) => None,
     };
     let (dir, key) = (data_dir, key.to_string());
-    let stored = tokio::task::spawn_blocking(move || match write {
-        Some(r) => record_receipt(&dir, r),
-        None => forget_receipt(&dir, &key),
+    let stored = tokio::task::spawn_blocking(move || {
+        let _guard = key_guard;
+        match write {
+            Some(r) => record_receipt(&dir, r),
+            None => forget_receipt(&dir, &key),
+        }
     })
     .await;
     match stored {

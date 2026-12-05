@@ -2982,6 +2982,7 @@ async fn host_status(
                         remote_side_chat_fork: true,
                         remote_more_thread_commands: true,
                         remote_thread_workspace: true,
+                        remote_remove_worktree: true,
                         soft_delete_receipts: host.soft_delete_receipts(),
                         remote_settings: true,
                         // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).

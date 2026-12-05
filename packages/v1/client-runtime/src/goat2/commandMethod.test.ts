@@ -1383,6 +1383,28 @@ describe("GOAT 2 command methods", () => {
 });
 
 describe("remote thread commands at the wire (REMOTE_THREAD_OPS)", () => {
+  it("gates remote worktree removal and preserves identity and flags", async () => {
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status" });
+      const frame = { type: "remove_worktree", threadId: "goat2-remote:peer-1:thread-1", force: true, deleteBranch: true, deleteUnsavedBranch: false } as const;
+      const refused = yield* Effect.flip(wire.command(frame));
+      const before = host.sent.filter(f => f.type === "remove_worktree");
+      host.push({ type: "host_status", remoteRemoveWorktree: true });
+      yield* wire.command(frame);
+      yield* wire.command({ type: "remove_worktree", path: "/local/worktree", force: false });
+      return { refused, before, sent: host.sent.filter(f => f.type === "remove_worktree"), flag: wire.remoteRemoveWorktree() };
+    })));
+    expect(result.refused).toMatchObject({ reason: "remote_unsupported", message: expect.stringContaining("Update GOAT 2") });
+    expect(result.before).toEqual([]);
+    expect(result.flag).toBe(true);
+    expect(result.sent).toMatchObject([
+      { type: "remove_worktree", threadId: "thread-1", machine: { nodeId: "peer-1" }, force: true, deleteBranch: true, deleteUnsavedBranch: false },
+      { type: "remove_worktree", path: "/local/worktree", force: false },
+    ]);
+    expect(result.sent[0]).not.toHaveProperty("path");
+    expect(result.sent[1]).not.toHaveProperty("machine");
+  });
   it("gates all remote workspace frames on host status and forwards them without the panel capability", async () => {
     const remoteId = "goat2-remote:peer-1:thread-1";
     const frames = [

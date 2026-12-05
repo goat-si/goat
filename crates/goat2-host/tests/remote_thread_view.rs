@@ -1102,6 +1102,110 @@ fn remote_workspace_controls_preserve_phone_scopes() {
 }
 
 #[tokio::test]
+async fn remote_remove_worktree_requires_trust_and_removes_only_owned_checkout() {
+    let mesh = Mesh::new().await;
+    let repo = mesh.b._dir.path().join("workspace-repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = goat2_host_testkit::git()
+            .args([
+                "-c",
+                "user.name=GOAT Test",
+                "-c",
+                "user.email=test@goat.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("README"), "test\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "initial"]);
+    let project = mesh.b.host.command(serde_json::from_value(json!({"type":"create_project","reqId":"project","clientRequestId":"project","title":"repo","workspaceRoot":repo})).unwrap()).await.unwrap().project_created.unwrap().project.id;
+    let id = mesh.b.host.command(serde_json::from_value(json!({"type":"start_thread","reqId":"ws-start","clientRequestId":"ws-start","kind":"user","title":"Workspace owner","cwd":repo,"projectId":project,"modelSelection":{"instanceId":"codex","model":"test-model"},"runtimeMode":"full-access"})).unwrap()).await.unwrap().thread_id.unwrap();
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"handoff_worktree","reqId":"handoff-rm","clientRequestId":"handoff-rm","threadId":id,"machine":remote(),"branch":"feature/remove","baseRef":"main","startFromOrigin":false})).await;
+    let handoff = command_result(&mut ws, "handoff-rm").await;
+    assert_eq!(handoff["ok"], true, "{handoff}");
+    let path = std::path::PathBuf::from(
+        handoff["value"]["worktreeHandoff"]["worktreePath"]
+            .as_str()
+            .unwrap(),
+    );
+    let lookalike = mesh.b._dir.path().join("unmanaged-lookalike");
+    git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "lookalike",
+        lookalike.to_str().unwrap(),
+        "main",
+    ]);
+    for (req, role) in [("worker-rm", PeerRole::Worker)] {
+        mesh.access.set_member_role("node-a", role);
+        send(&mut ws, json!({"type":"remove_worktree","reqId":req,"clientRequestId":req,"threadId":id,"machine":remote()})).await;
+        let denied = command_result(&mut ws, req).await;
+        assert_eq!(denied["ok"], false, "{denied}");
+        assert_eq!(denied["error"]["reason"], "not_allowed", "{denied}");
+        assert!(path.is_dir());
+    }
+    mesh.access.set_member_role("node-a", PeerRole::Peer);
+    mesh.access
+        .set_members(["node-b".to_string()].into_iter().collect());
+    send(&mut ws, json!({"type":"remove_worktree","reqId":"no-access-rm","clientRequestId":"no-access-rm","threadId":id,"machine":remote()})).await;
+    let denied = command_result(&mut ws, "no-access-rm").await;
+    assert_eq!(denied["ok"], false, "{denied}");
+    assert!(path.is_dir());
+    mesh.access.set_members(
+        ["node-a".to_string(), "node-b".to_string()]
+            .into_iter()
+            .collect(),
+    );
+    let other = mesh.b.host.command(serde_json::from_value(json!({"type":"start_thread","reqId":"outside-start","clientRequestId":"outside-start","kind":"user","title":"Outside","cwd":repo,"projectId":project,"modelSelection":{"instanceId":"codex","model":"test-model"},"runtimeMode":"full-access"})).unwrap()).await.unwrap().thread_id.unwrap();
+    mesh.b.host.command(serde_json::from_value(json!({"type":"change_thread_workspace","reqId":"outside-change","clientRequestId":"outside-change","threadId":other,"workspaceStrategy":{"type":"existing_worktree","worktreePath":lookalike,"branch":"lookalike"}})).unwrap()).await.unwrap();
+    send(&mut ws, json!({"type":"remove_worktree","reqId":"outside-rm","clientRequestId":"outside-rm","threadId":other,"machine":remote()})).await;
+    let outside = command_result(&mut ws, "outside-rm").await;
+    assert_eq!(outside["ok"], false, "{outside}");
+    assert_eq!(outside["error"]["reason"], "not_a_worktree", "{outside}");
+    assert!(lookalike.is_dir());
+    send(&mut ws, json!({"type":"remove_worktree","reqId":"trusted-rm","clientRequestId":"trusted-rm","threadId":id,"machine":remote()})).await;
+    let removed = command_result(&mut ws, "trusted-rm").await;
+    assert_eq!(removed["ok"], true, "{removed}");
+    send(&mut ws, json!({"type":"remove_worktree","reqId":"replay-ok","clientRequestId":"trusted-rm","threadId":id,"machine":remote()})).await;
+    let replay_ok = command_result(&mut ws, "replay-ok").await;
+    assert_eq!(replay_ok["ok"], true, "{replay_ok}");
+    assert_eq!(
+        replay_ok["value"]["worktreeRemoval"],
+        removed["value"]["worktreeRemoval"]
+    );
+    send(&mut ws, json!({"type":"remove_worktree","reqId":"replay-conflict","clientRequestId":"trusted-rm","threadId":id,"force":true,"machine":remote()})).await;
+    let conflict = command_result(&mut ws, "replay-conflict").await;
+    assert_eq!(
+        conflict["error"]["reason"], "idempotency_conflict",
+        "{conflict}"
+    );
+    // A receipt is not an authorization bypass after trust is revoked.
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    send(&mut ws, json!({"type":"remove_worktree","reqId":"replay-denied","clientRequestId":"trusted-rm","threadId":id,"machine":remote()})).await;
+    let replay = command_result(&mut ws, "replay-denied").await;
+    assert_eq!(replay["error"]["reason"], "not_allowed", "{replay}");
+    assert!(!path.exists(), "managed checkout must be removed on owner");
+    assert!(lookalike.is_dir(), "unmanaged checkout must remain");
+    drop(ws);
+    mesh.close().await;
+}
+
+#[tokio::test]
 async fn workspace_controls_apply_and_replay_on_the_owner() {
     let mesh = Mesh::new().await;
     let repo = mesh.b._dir.path().join("workspace-repo");
@@ -2135,6 +2239,7 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
             json!({"workspaceStrategy":{"type":"root"}}),
         ),
         ("handoff_worktree", json!({"branch":"topic"})),
+        ("remove_worktree", json!({})),
     ] {
         let mut frame = json!({"type":req,"reqId":req,"clientRequestId":req,"threadId":"t-remote","machine":remote()});
         frame

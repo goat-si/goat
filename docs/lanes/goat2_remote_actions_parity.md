@@ -125,3 +125,10 @@ The owner records the workspace and continuation, then reports setup and continu
 **Open item (P3-R).** Wave 2 defers `mcp_app_request`. In the production Rust host at `99a6882cc93`, `core/commands.rs` classifies the frame, and host-ws has no handler for its tool, resource or context operations. Remote app views depend on that local backend.
 
 **Open item (handoff setup output).** GOAT 1 returns a live terminal ID for a started setup script (`packages/contracts/src/worktreeMcp.ts:34–38`). Wave 2 uses the GOAT 2 approved setup runner and reports completion with exit status and a short output tail, or a background start. Attaching that output to a terminal view is deferred.
+
+
+GOAT 1 resolves a removal by thread ID to that thread’s worktree, refuses unmanaged checkouts, and rereads repository facts while holding removal leases
+(`apps/server/src/mcp/WorktreeInventoryService.ts:756–773,795–799,642–673` at `916b5ccc1b2`).
+For a remote removal, GOAT 2 also requires ManageThreads on the owner and checks its managed record against the checkout identity.
+
+**S1 review follow-ups.** Preserve the person’s handoff request key and recovery feedback if its reply is lost after binding. Extend managed-record recovery at lease acquisition to MCP-initiated handoffs. The person’s handoff has the durable recovery path from S1.

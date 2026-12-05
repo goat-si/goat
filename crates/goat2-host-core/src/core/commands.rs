@@ -1705,6 +1705,7 @@ fn box_handle_merge_back_inner<'a>(
                 | Command::RestoreThreadWorkspace { .. }
                 | Command::ChangeThreadWorkspace { .. }
                 | Command::HandoffWorktree { .. }
+                | Command::RemoveWorktree { .. }
         )
         && is_remote_control(host, &frame)
     {
@@ -6181,88 +6182,8 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         }
         // C5-39 remove_worktree (P5-W, worktree/remove_host.rs): keyed. Refusals made before the
         // folder moved pass (a same-key retry runs again); an outcome after it is unknown and kept.
-        Command::RemoveWorktree {
-            client_request_id,
-            path,
-            thread_id,
-            force,
-            delete_branch,
-            delete_unsaved_branch,
-            ..
-        } => {
-            use crate::worktree::remove_host::{
-                RemoveRefusal, RemoveRequest, host_remove_worktree_keyed,
-            };
-            let args = serde_json::json!([
-                path.as_ref().map(|p| p.as_str()),
-                thread_id.as_ref().map(|t| t.as_str()),
-                force,
-                delete_branch,
-                delete_unsaved_branch
-            ])
-            .to_string();
-            use goat2_contracts::AgentSurfaceErrorCode as Code;
-            let request = RemoveRequest {
-                path: path.map(|p| std::path::PathBuf::from(p.as_str())),
-                thread_id: thread_id.map(|t| t.as_str().to_string()),
-                force: force.unwrap_or(false),
-                delete_branch: delete_branch.unwrap_or(false),
-                delete_unsaved_branch: delete_unsaved_branch.unwrap_or(false),
-                cleanup: false,
-                pending: None,
-            };
-            let refuse = |code: Code, reason: &str, message: String| Refused {
-                error: CommandError {
-                    code,
-                    reason: reason.to_string(),
-                    message,
-                    retryable: false,
-                    details: None,
-                },
-                passing: true,
-                reconcile_fork: false,
-            };
-            // Receipts (replay, pending before the move, outcome after) live in remove_host.rs.
-            match Box::pin(host_remove_worktree_keyed(
-                host,
-                &client_request_id,
-                &args,
-                &request,
-            ))
-            .await
-            {
-                Ok(removal) => Ok(CommandValue {
-                    worktree_removal: Some(Box::new(removal)),
-                    ..CommandValue::default()
-                }),
-                Err(RemoveRefusal::Conflict(m)) => {
-                    Err(command_error(Reason::IdempotencyConflict, m).into())
-                }
-                Err(RemoveRefusal::Busy(m)) => Err(refuse(Code::FailedPrecondition, "busy", m)),
-                Err(RemoveRefusal::MainCheckout(m)) => {
-                    Err(refuse(Code::FailedPrecondition, "main_checkout", m))
-                }
-                Err(RemoveRefusal::ProjectFolder(m)) => {
-                    Err(refuse(Code::FailedPrecondition, "project_folder", m))
-                }
-                Err(RemoveRefusal::UnsavedWork(m)) => {
-                    Err(refuse(Code::FailedPrecondition, "unsaved_work", m))
-                }
-                Err(RemoveRefusal::InUse(m)) => Err(refuse(Code::Conflict, "in_use", m)),
-                Err(RemoveRefusal::NotAWorktree(m)) => {
-                    Err(refuse(Code::NotFound, "not_a_worktree", m))
-                }
-                Err(RemoveRefusal::Unavailable(m)) => {
-                    Err(Refused::passing(Reason::NotAvailable, m))
-                }
-                // A GOAT 2 reason (v1 branchBlocker's default-branch refusal), passing.
-                Err(RemoveRefusal::DefaultBranch(m)) => {
-                    Err(refuse(Code::FailedPrecondition, "default_branch", m))
-                }
-                Err(RemoveRefusal::Unknown(m)) => {
-                    Err(command_error(Reason::UnknownOutcome, m).into())
-                }
-            }
+        frame @ Command::RemoveWorktree { .. } => {
+            Box::pin(remove_worktree_command(host, frame, None)).await
         }
         // C5-36: a URL to PUT one attachment's bytes to (assets/uploads.rs). The thread's upload
         // record keeps the answer, so the same key replays it after a restart or once the command
@@ -6418,6 +6339,103 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             })
         }
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+pub(crate) async fn remove_peer_thread_worktree(
+    host: &Host,
+    frame: Command,
+    key: &str,
+) -> CommandReply {
+    Box::pin(remove_worktree_command(host, frame, Some(key)))
+        .await
+        .map_err(|refusal| refusal.error)
+}
+
+async fn remove_worktree_command(host: &Host, frame: Command, peer_key: Option<&str>) -> Executed {
+    let Command::RemoveWorktree {
+        client_request_id,
+        path,
+        thread_id,
+        force,
+        delete_branch,
+        delete_unsaved_branch,
+        ..
+    } = frame
+    else {
+        return Err(command_error(Reason::InvalidRequest, "Expected remove_worktree").into());
+    };
+    use crate::worktree::remove_host::{
+        RemoveRefusal, RemoveRequest, host_remove_worktree_keyed, host_remove_worktree_peer_keyed,
+    };
+    let args = serde_json::json!([
+        path.as_ref().map(|p| p.as_str()),
+        thread_id.as_ref().map(|t| t.as_str()),
+        force,
+        delete_branch,
+        delete_unsaved_branch
+    ])
+    .to_string();
+    use goat2_contracts::AgentSurfaceErrorCode as Code;
+    let request = RemoveRequest {
+        path: path.map(|p| std::path::PathBuf::from(p.as_str())),
+        thread_id: thread_id.map(|t| t.as_str().to_string()),
+        force: force.unwrap_or(false),
+        delete_branch: delete_branch.unwrap_or(false),
+        delete_unsaved_branch: delete_unsaved_branch.unwrap_or(false),
+        cleanup: false,
+        pending: None,
+    };
+    let refuse = |code: Code, reason: &str, message: String| Refused {
+        error: CommandError {
+            code,
+            reason: reason.to_string(),
+            message,
+            retryable: false,
+            details: None,
+        },
+        passing: true,
+        reconcile_fork: false,
+    };
+    // Receipts (replay, pending before the move, outcome after) live in remove_host.rs.
+    let removed = match peer_key {
+        Some(key) => Box::pin(host_remove_worktree_peer_keyed(host, key, &args, &request)).await,
+        None => {
+            Box::pin(host_remove_worktree_keyed(
+                host,
+                &client_request_id,
+                &args,
+                &request,
+            ))
+            .await
+        }
+    };
+    match removed {
+        Ok(removal) => Ok(CommandValue {
+            worktree_removal: Some(Box::new(removal)),
+            ..CommandValue::default()
+        }),
+        Err(RemoveRefusal::Conflict(m)) => {
+            Err(command_error(Reason::IdempotencyConflict, m).into())
+        }
+        Err(RemoveRefusal::Busy(m)) => Err(refuse(Code::FailedPrecondition, "busy", m)),
+        Err(RemoveRefusal::MainCheckout(m)) => {
+            Err(refuse(Code::FailedPrecondition, "main_checkout", m))
+        }
+        Err(RemoveRefusal::ProjectFolder(m)) => {
+            Err(refuse(Code::FailedPrecondition, "project_folder", m))
+        }
+        Err(RemoveRefusal::UnsavedWork(m)) => {
+            Err(refuse(Code::FailedPrecondition, "unsaved_work", m))
+        }
+        Err(RemoveRefusal::InUse(m)) => Err(refuse(Code::Conflict, "in_use", m)),
+        Err(RemoveRefusal::NotAWorktree(m)) => Err(refuse(Code::NotFound, "not_a_worktree", m)),
+        Err(RemoveRefusal::Unavailable(m)) => Err(Refused::passing(Reason::NotAvailable, m)),
+        // A GOAT 2 reason (v1 branchBlocker's default-branch refusal), passing.
+        Err(RemoveRefusal::DefaultBranch(m)) => {
+            Err(refuse(Code::FailedPrecondition, "default_branch", m))
+        }
+        Err(RemoveRefusal::Unknown(m)) => Err(command_error(Reason::UnknownOutcome, m).into()),
     }
 }
 

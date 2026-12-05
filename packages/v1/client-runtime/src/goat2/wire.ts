@@ -131,6 +131,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   let remoteThreadCommandsSupported: boolean | null = null;
   /** Host status remoteThreadWorkspace: the paired host forwards workspace operations. */
   let remoteThreadWorkspaceSupported: boolean | null = null;
+  let remoteRemoveWorktreeSupported: boolean | null = null;
   let remoteDeleteArchiveSupported: boolean | null = null;
   let remotePanelsSupported: boolean | null = null;
   let softDeleteReceipts: boolean | null = null;
@@ -179,6 +180,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     statusWaiters.clear();
     remoteThreadCommandsSupported = null;
     remoteThreadWorkspaceSupported = null;
+    remoteRemoveWorktreeSupported = null;
     remoteDeleteArchiveSupported = null;
     remotePanelsSupported = null;
     softDeleteReceipts = null;
@@ -236,6 +238,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       statusWaiters.clear();
       remoteThreadCommandsSupported = frame.remoteThreadCommands === true;
       remoteThreadWorkspaceSupported = frame.remoteThreadWorkspace === true;
+      remoteRemoveWorktreeSupported = frame.remoteRemoveWorktree === true;
       remoteDeleteArchiveSupported = frame.remoteDeleteArchive === true;
       remotePanelsSupported = frame.remotePanels === true;
       softDeleteReceipts = typeof frame.softDeleteReceipts === "boolean" ? frame.softDeleteReceipts : null;
@@ -437,7 +440,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     statusWaiters.add(finishWait);
     return Effect.sync(() => { clearTimeout(deadline); statusWaiters.delete(finishWait); });
   });
-  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteThreadWorkspace: () => remoteThreadWorkspaceSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, botModelPolicy: () => botModelPolicySupported, slackChannel: () => slackChannelSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, vcsLiveStatus: () => vcsLiveStatusSupported, supportsPullRequestMethod: (method: string) => pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
+  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteThreadWorkspace: () => remoteThreadWorkspaceSupported, remoteRemoveWorktree: () => remoteRemoveWorktreeSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, botModelPolicy: () => botModelPolicySupported, slackChannel: () => slackChannelSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, vcsLiveStatus: () => vcsLiveStatusSupported, supportsPullRequestMethod: (method: string) => pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };
@@ -480,8 +483,8 @@ export function scopeRemoteThreadCommand<T extends { readonly type: string }>(bo
   if (REMOTE_PANEL_TYPES.has(body.type) && (wire as { remotePanels?: () => boolean | null } | undefined)?.remotePanels?.() !== true) {
     return new Goat2CommandError({ code: "failed_precondition", reason: "remote_unsupported", message: `Update GOAT 2 on the paired host to use panels on ${target.machine?.name ?? "the remote machine"}.` });
   }
-  const flags = wire as { readonly remoteThreadCommands?: () => boolean | null; readonly remoteThreadWorkspace?: () => boolean | null; readonly remoteSecretAnswers?: () => boolean | null; readonly remoteAssets?: () => boolean | null; readonly remoteSkills?: () => boolean | null } | undefined;
-  const op = remoteThreadOp(body.type, { remoteThreadCommands: flags?.remoteThreadCommands?.() ?? null, remoteThreadWorkspace: flags?.remoteThreadWorkspace?.() ?? null, remoteSecretAnswers: flags?.remoteSecretAnswers?.() ?? null, remoteAssets: flags?.remoteAssets?.() ?? null, remoteSkills: flags?.remoteSkills?.() ?? null });
+  const flags = wire as { readonly remoteThreadCommands?: () => boolean | null; readonly remoteThreadWorkspace?: () => boolean | null; readonly remoteRemoveWorktree?: () => boolean | null; readonly remoteSecretAnswers?: () => boolean | null; readonly remoteAssets?: () => boolean | null; readonly remoteSkills?: () => boolean | null } | undefined;
+  const op = remoteThreadOp(body.type, { remoteThreadCommands: flags?.remoteThreadCommands?.() ?? null, remoteThreadWorkspace: flags?.remoteThreadWorkspace?.() ?? null, remoteRemoveWorktree: flags?.remoteRemoveWorktree?.() ?? null, remoteSecretAnswers: flags?.remoteSecretAnswers?.() ?? null, remoteAssets: flags?.remoteAssets?.() ?? null, remoteSkills: flags?.remoteSkills?.() ?? null });
   if (op?.remote === "owner") {
     const explicit = (body as { readonly machine?: unknown }).machine;
     return { ...body, threadId: target.threadId, ...(explicit ? {} : { machine: target.machine }) } as T;

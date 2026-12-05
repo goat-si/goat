@@ -29,7 +29,7 @@ export type MachineScopedFrameType = FrameTypeWithKey<"machine">;
  */
 export interface RemoteOwnerOp { readonly remote: "owner"; readonly since?: RemoteHostCapability; readonly what?: string }
 /** Host status flags that turn on more forwarded frames. */
-export type RemoteHostCapability = "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace";
+export type RemoteHostCapability = "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace" | "remoteRemoveWorktree";
 /** Deliberately served by the connected host for any thread (say why). */
 export interface RemoteLocalOp { readonly remote: "local"; readonly why: string }
 /** Not available for a thread on another machine yet; `what` names the action for the person ("Renaming"). */
@@ -102,7 +102,7 @@ export const REMOTE_THREAD_OPS = {
   restore_thread_workspace: { remote: "owner", since: "remoteThreadWorkspace", what: "Restoring the workspace of" },
   change_thread_workspace: { remote: "owner", since: "remoteThreadWorkspace", what: "Changing the workspace of" },
   handoff_worktree: { remote: "owner", since: "remoteThreadWorkspace", what: "Handing off the worktree of" },
-  remove_worktree: no("Removing the worktree of"), handoff_take_over: no("Taking over"),
+  remove_worktree: { remote: "owner", since: "remoteRemoveWorktree", what: "Removing the worktree of" }, handoff_take_over: no("Taking over"),
   // thread organization
   // Created on the thread's machine (goat2-host-peer thread_commands.rs SideChatFork, ui_thread_control.side_chat_fork/1);
   // a side chat start is start_thread {sideChatOf, machine}, which names no threadId.
@@ -137,6 +137,9 @@ export function remoteThreadOp(type: string, host?: Partial<Record<RemoteHostCap
 export function remoteThreadOpRefusal(op: RemoteUnsupportedOp, machineName: string): string {
   if (op.missingCapability === "remoteThreadWorkspace") {
     return `Update GOAT 2 on the connected host to use workspace actions on ${machineName}.`;
+  }
+  if (op.missingCapability === "remoteRemoveWorktree") {
+    return `Update GOAT 2 on the connected host to remove the worktree on ${machineName}.`;
   }
   return `${op.what} a thread on ${machineName} isn't available from here yet.`;
 }

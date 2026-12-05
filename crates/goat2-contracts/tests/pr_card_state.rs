@@ -322,6 +322,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         remote_side_chat_fork: false,
         remote_more_thread_commands: false,
         remote_thread_workspace: false,
+        remote_remove_worktree: false,
         soft_delete_receipts: None,
         remote_settings: false,
         checkpoint_revert_markers: false,

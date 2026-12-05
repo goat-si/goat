@@ -356,6 +356,15 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "runSetupScript",
             "continuationPrompt",
         ],
+        Some("remove_worktree") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "force",
+            "deleteBranch",
+            "deleteUnsavedBranch",
+        ],
         Some("mark_read") => &["type", "reqId", "clientRequestId", "threadId", "seq"],
         Some("delete_thread") => &["type", "reqId", "clientRequestId", "threadId"],
         Some("archive_thread") => &["type", "reqId", "clientRequestId", "threadId", "archived"],
@@ -484,6 +493,11 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err(D::Error::custom("unknown UI command field"));
+    }
+    if object.get("type").and_then(Value::as_str) == Some("remove_worktree")
+        && !object.get("threadId").is_some_and(Value::is_string)
+    {
+        return Err(D::Error::custom("remove_worktree requires threadId"));
     }
     if object.get("type").and_then(Value::as_str) == Some("start_thread")
         && (object.get("kind").and_then(Value::as_str) != Some("user")
@@ -888,6 +902,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn remote_remove_worktree_accepts_only_thread_target() {
+        let request = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type":"remove_worktree","reqId":"r","clientRequestId":"c","threadId":"t","force":true}}});
+        let parsed: PeerRpcRequest = serde_json::from_value(request.clone()).unwrap();
+        let wire = serde_json::to_value(parsed).unwrap();
+        assert!(
+            serde_json::from_value::<PeerRpcRequest>(wire.clone()).is_ok(),
+            "{wire}"
+        );
+        for (key, value) in [
+            ("path", json!("/outside")),
+            ("machine", json!({"nodeId":"x","name":"X"})),
+            ("surprise", json!(true)),
+        ] {
+            let mut forged = request.clone();
+            forged["body"]["frame"][key] = value;
+            assert!(serde_json::from_value::<PeerRpcRequest>(forged).is_err());
+        }
+        let mut missing = request;
+        missing["body"]["frame"]
+            .as_object_mut()
+            .unwrap()
+            .remove("threadId");
+        assert!(serde_json::from_value::<PeerRpcRequest>(missing).is_err());
     }
 
     #[test]

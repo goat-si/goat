@@ -52,6 +52,7 @@ import { openThreadPullRequest, rightPanelThreadRef } from "../rightPanel/V1Thre
 import { ThreadProjectScriptsControl } from "../terminal/projectScripts";
 import { ComputerUseAppsSection } from "./ComputerUseAppsSection";
 import { RemoteRunContextRow } from "./RemoteRunContextRow";
+import { RemoteWorktreeRemove } from "./RemoteWorktreeRemove";
 import { useNavigate } from "../../npm/tanstack-react-router";
 
 const noop = () => {};
@@ -204,6 +205,7 @@ function Details({ card, threadId, agents, density, stamp }: {
         <div><div className={`${THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS} flex h-auto items-center break-all`}><FolderIcon className="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden />{workspacePath || writable.disabledReason || t("details.workspaceUnavailable")}</div><div className="mx-2 my-2 text-xs text-muted-foreground">{projectsUnavailable ? t("details.projectUnavailableWithReason", { reason: projectsUnavailable }) : t("details.projectUnavailable")}</div></div>) : null}
       {density !== "essential" && !card.machine ? <OpenInPicker keybindings={keybindings} environmentId={GOAT2_ENVIRONMENT_ID}
         availableEditors={availableEditors} openInCwd={effectiveThreadCwd(card)} enableShortcut={availableEditors.length > 0} displayMode="panel" /> : null}
+      {density === "full" && card.machine && worktreePath && client ? <RemoteWorktreeRemove client={client} threadId={card.id} machine={card.machine} path={worktreePath} /> : null}
       {!card.machine && project && offersGit && (writable.disabledReason ? (
         <div className="mx-2 my-1 text-xs text-muted-foreground" role="status">{writable.disabledReason}</div>
       ) : client ? (

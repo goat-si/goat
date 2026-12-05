@@ -4385,8 +4385,17 @@
       "oneOf": [
         {
           "not": {
-            "required": [
-              "threadId"
+            "anyOf": [
+              {
+                "required": [
+                  "threadId"
+                ]
+              },
+              {
+                "required": [
+                  "machine"
+                ]
+              }
             ]
           },
           "required": [
@@ -4421,6 +4430,11 @@
         "force": {
           "default": null,
           "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "default": null,
+          "description": "The thread's machine (host status `remoteRemoveWorktree`); only valid with threadId."
         },
         "path": {
           "default": null,

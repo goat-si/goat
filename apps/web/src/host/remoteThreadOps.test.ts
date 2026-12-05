@@ -125,6 +125,17 @@ describe("HostClient remote thread guard", () => {
     } as unknown as HostFrame);
   }
 
+  it("gates remote worktree removal and sends only the owner thread and requested flags", async () => {
+    const { transport, client } = connected();
+    const refused = await client.command({ type: "remove_worktree", threadId: "t-remote", force: true });
+    expect(refused).toMatchObject({ ok: false, error: { message: expect.stringContaining("Update GOAT 2") } });
+    expect(transport.sent.filter(f => f.type === "remove_worktree")).toHaveLength(0);
+    hostStatus(transport, { remoteRemoveWorktree: true });
+    void client.command({ type: "remove_worktree", threadId: "t-remote", force: true, deleteBranch: true, deleteUnsavedBranch: false });
+    expect(transport.sent.filter(f => f.type === "remove_worktree")).toMatchObject([{ threadId: "t-remote", machine: { nodeId: "mbp-hub" }, force: true, deleteBranch: true, deleteUnsavedBranch: false }]);
+    client.close();
+  });
+
   it("gates workspace actions on remoteThreadWorkspace and scopes them to the owner", async () => {
     const { transport, client } = connected();
     const frames = [
