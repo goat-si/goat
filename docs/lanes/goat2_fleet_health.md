@@ -19,8 +19,8 @@ there), so those tests ran on a larger Linux lane machine.
 | `docs/backlog/MERGE_BACKLOG.md:129` | GOAT-managed worktrees cannot be swept on headless hosts | FIXED, landed `934be8ef4ac` (Desk B train B1): `scripts/sweep-lane.sh` takes `~/.goat2*/worktrees/<project>/goat2_<lane>-<id>` and removes through the worktree's own repository (only `~/Developer/goat` or `~/Developer/goat2`); `goat2_fleet_health_fresh` makes it count a commit as pushed when it is on any origin head, and `goat2_fleet_health_sweep_ls` (landed `54716b79f71`) makes that check a fixed three git calls (one `ls-remote`, one `cat-file --batch-check`, one `rev-list`) instead of two per origin head, which did not finish in 20 minutes for 549 heads on a loaded lane VM. `goat2_fleet_health_sweep_repo` (landed `c2f32fcf2be`) also takes a goat checkout outside `~/Developer` whose origin is the goat repository, with the same clean, pushed and protected-name rules. `worktree.remove` keeps GOAT 1's rule that the repository is a registered project's (GOAT 1 `WorktreeInventoryService.ts:388-406`), so the host side is N/A |
 | `docs/backlog/P1.md:236` | worker model route lost after reboot | FIXED, landed `04d048cd73` (contract and host side, Desk A train 25). Contract `goat2_fleet_health_contracts` @ `92ac383b9` (`host_status.providerRoutes`, full review APPROVE). Host side `goat2_fleet_health_routes` (Codex route from its probe, 2 s TCP check in the background after each probe and every minute, the minute tick also starts the first probes on a headless host, host status, mesh `PeerHostStatus`, `host.status` metrics): review round 2 APPROVE @ `0edc89b4d`, P2 fixed forward at `bb385b036`. The worker setup checklist is outside goat2: draft below, sent to the coordinator |
 | `docs/backlog/P1.md:239` | isolate and reap Pen test nodes | N/A after audit: a scratch data dir's Pen node is `<data>/pen` (`crates/goat2-host-peer/src/pen.rs:26-35`), the supervisor starts only for an initialized node (`crates/goat2-host/src/pen_service.rs:164-189`), and the installed-service check applies only to the real `~/.goat2/pen` (`crates/goat2-host/src/pen_supervisor.rs:540-548`). Detached real-host e2e specs kill the process group; the others kill the host, whose stdio children end on EOF. N9's own fix landed with N9 (`c572fddade`) |
-| `docs/prd/catchup/P1.md:44` | P1-03.1 fenced Child sync (mesh) | PARKED: the remote-thread lane's H6 (`goat2_remote_preview_h6@37be1017`) is READY but not landed; H7 waits for owner field data (coordinator, 2026-12-04) |
-| `docs/prd/catchup/P1.md:47` | P1-03.4 hub diagnostics and revocation (mesh) | PARKED: same dependency as :44 |
+| `docs/prd/catchup/P1.md:44` | P1-03.1 fenced Child sync (mesh) | IN PROGRESS on H6 (landed); H7 not needed (coordinator, 2026-12-05). Defect confirmed from source; design below, contract-first slice next |
+| `docs/prd/catchup/P1.md:47` | P1-03.4 hub diagnostics and revocation (mesh) | IN PROGRESS on H6 (landed): item audit of #3761, #3762, #3731 and #3732 running |
 | `docs/prd/catchup/P1.md:50` | P1-03.7 host memory budgets and SSH/storage/search perf | (a) N/A as written: its source, GOAT 1 PR #4088, was closed unmerged (coordinator: no contract slice). (b) N/A: GOAT 2 keeps no SSH sessions to reconnect; its only SSH code is one-shot host preparation (`crates/goat2-host-service/src/ssh/host_prepare.rs`: BatchMode install, then waits for `/health`), and remote machines are reached over Pen, so GOAT 1 #4044's reconnect storm has no counterpart. (c) the 12 perf invariants: split into a later lane of their own (coordinator, 2026-12-04) |
 
 Coordinator additions: the Pen relay owner-slot deflake (`ownerslot_test.go:318`, 2/50 red under load before, 200/200
@@ -46,6 +46,54 @@ Lines to add for every worker machine whose providers route through a local mode
    `unreachable` names the `host:port` that refused; `unknown` means the route is not a URL the host can check.
 4. After a proxy restart, wait one minute: the host checks every known route each minute and `host.status` turns
    `ok` without a provider refresh.
+
+## P1-03.1 design: fenced OpenCodex Child sync (docs/prd/catchup/P1.md:44)
+
+Defect, from source. An OpenCodex link Child that applies a sync restarts its client runtime, and that ends any turn
+relayed for it (lidge-jun/opencodex `src/cli/sync-command.ts:105-123`, `restartRuntimeAfterApply`). GOAT 2's
+`opencodex_sync` (`crates/goat2-host-service/src/service/fleet_updater.rs:833`) runs plain `ocx sync` on every Child
+over SSH (`:2916-2955`). It never checks or holds that machine's work and never binds the sync to the link. A timeout
+is reported as a failure, although the sync may still run. GOAT 2 has no hub join or `hub.device_repair`, so
+`opencodex_sync` is the only Child sync, and GOAT 1 #3004's repair-rung item (6) is N/A.
+
+The fence lives on the Child. GOAT 2 already updates each machine by itself, under its own hold: `hold_new_work`
+(`crates/goat2-host-core/src/auto_update.rs:88-94`) closes admission and answers only when no thread works.
+`busy_threads` counts a run waiting for the person, since its `active_run` stays set (`core/mod.rs:1696-1704`).
+
+1. New mesh RPC `PeerRpcBody::OpencodexChildSync { linkId }` (`crates/goat2-host-peer/src/rpc.rs`), served by
+   `/mesh/rpc` to an authenticated, unrevoked mesh member. The capability is `opencodexChildSync`, appended to
+   `MESH_CAPABILITIES`. A Child without it is never synced: it is deferred with "update GOAT 2 on <machine>".
+2. The Child's handler takes `hold_new_work`; no hold means deferred `busy`. Under the hold it runs
+   `ocx sync --json --expect-link <linkId>` and drops the hold only after the process ends, including OpenCodex's
+   own restart. Exit 5 reads the last stderr line `{"phase":"child_link_mismatch","reason":R}` into a closed enum,
+   with `other` for an unknown R, so the reason reaches the person typed and is never reworded.
+3. The Home binds each Child to its link. `ocx link status --json` on the Home lists `{id, alias}`. The Child's
+   fleet target is the link whose alias is the target's SSH alias. A Child with no such link, or two, is deferred
+   `noLink`.
+4. A timeout or a lost stream is outcome `unknown`, never "failed, nothing changed": the sync may have run. The
+   Home reports it per machine; the next `opencodex_sync` reconciles.
+5. Machines reached only over SSH (no GOAT host over Pen) cannot be fenced. They are deferred `notFenced`, with the
+   honest manual step: run `ocx sync` there when nothing works on it, which ends running turns.
+6. Who may ask: any member of this owner's mesh with remote-dispatch access, as for other mesh RPCs. The Child also
+   checks the link itself through `--expect-link`. OpenCodex runs started by hand outside GOAT are not fenced;
+   the deferral and result copy says so.
+
+Contract slice (C4, contract-first, full review), additive and backward compatible:
+`crates/goat2-contracts/src/fleet_update.rs`
+- `OpenCodexChildSyncOutcome`: `synced {modelsLoaded}` | `deferred {reason}` | `linkMismatch {reason}` |
+  `unknown {why}` | `failed {message}`.
+- `OpenCodexSyncDeferral`: `busy` | `activityUnknown` | `noLink` | `notFenced` | `childTooOld`.
+- `ChildLinkMismatchReason`: OpenCodex's reasons plus `other`.
+- `OpenCodexSyncResult` gains `deferredHosts` and `unknownHosts`, both serde-default empty.
+
+Host slice (C4): `fleet_updater.rs` (Home: link binding, RPC per Child, outcomes), `goat2-host-core` (RPC
+handler under the hold), `goat2-host-peer/src/{rpc.rs,peer.rs}`, and `apps/web/src/host/fleetUpdateRpc.ts`
+(read the new fields). Red-first tests:
+- a busy Child is synced today; after the fix it is deferred;
+- a waiting-for-input run counts as busy;
+- exit 5 keeps its typed reason;
+- a timeout reports `unknown`;
+- a run that asks to start during the sync waits for it.
 
 ## Reproductions
 
