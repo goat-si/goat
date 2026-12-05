@@ -181,3 +181,45 @@ fn older_open_reader_preserves_thermal_and_future_signals() {
     }
     assert!(serde_json::from_str::<goat2_contracts::HostPressureSignal>("42").is_err());
 }
+
+#[test]
+fn hard_hold_is_optional_and_roundtrips() {
+    let legacy = pressure();
+    let parsed: HostPressure = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), legacy);
+    let mut marked = legacy.clone();
+    marked["hardHold"] = json!(true);
+    let parsed: HostPressure = serde_json::from_value(marked.clone()).unwrap();
+    assert_eq!(parsed.hard_hold, Some(true));
+    assert!(schema::<HostPressure>(&legacy));
+    assert!(schema::<HostPressure>(&marked));
+    assert_eq!(serde_json::to_value(parsed).unwrap(), marked);
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct OldPressure {
+        level: goat2_contracts::HostPressureLevel,
+        since: String,
+        reasons: Vec<HostPressureReason>,
+        load_per_core: Option<f64>,
+        event_loop_delay_ms: Option<u32>,
+    }
+    let old: OldPressure = serde_json::from_value(marked.clone()).unwrap();
+    assert_eq!(serde_json::to_value(old).unwrap(), legacy);
+    for invalid in [json!("true"), json!(1)] {
+        marked["hardHold"] = invalid;
+        assert!(!schema::<HostPressure>(&marked));
+        assert!(serde_json::from_value::<HostPressure>(marked.clone()).is_err());
+    }
+}
+
+#[test]
+fn host_sample_custom_reader_preserves_optional_hard_hold() {
+    let mut sample: Value =
+        serde_json::from_str(include_str!("fixtures/host_sample/example.json")).unwrap();
+    let old: goat2_contracts::HostSample = serde_json::from_value(sample.clone()).unwrap();
+    assert_eq!(old.pressure.hard_hold, None);
+    sample["pressure"]["hardHold"] = json!(true);
+    let current: goat2_contracts::HostSample = serde_json::from_value(sample.clone()).unwrap();
+    assert_eq!(current.pressure.hard_hold, Some(true));
+    assert_eq!(serde_json::to_value(current).unwrap(), sample);
+}

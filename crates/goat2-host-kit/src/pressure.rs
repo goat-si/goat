@@ -851,6 +851,7 @@ impl Snapshot {
         (
             goat2_contracts::HostPressure {
                 level: level(self.level),
+                hard_hold: self.hard_hold.then_some(true),
                 since: rfc3339(self.since),
                 reasons,
                 load_per_core: self.load_per_core.filter(|v| v.is_finite() && *v >= 0.0),
@@ -1271,6 +1272,34 @@ mod tests {
             assert_eq!(snap.level, Level::Ok);
             assert!(!snap.hard_hold);
         }
+    }
+
+    #[test]
+    fn contract_marks_only_hard_holds() {
+        let off = Monitor::new(Settings::default(), at(0));
+        let on = Monitor::new(enabled_settings(), at(0));
+        let bad = Sample {
+            memory_free_ratio: Some(0.01),
+            ..Sample::default()
+        };
+        for t in (0..180).step_by(30) {
+            off.feed_resources(&bad, SAMPLE_INTERVAL, at(t));
+        }
+        let soft = off.feed_resources(&bad, SAMPLE_INTERVAL, at(180));
+        assert_eq!(soft.level, Level::Critical);
+        let hard = on.feed_resources(&bad, SAMPLE_INTERVAL, at(0));
+        for snapshot in [Snapshot::quiet(at(0)), soft] {
+            let value = serde_json::to_value(snapshot.to_contract().0).unwrap();
+            assert!(value.get("hardHold").is_none());
+        }
+        let value = serde_json::to_value(hard.to_contract().0).unwrap();
+        assert_eq!(value["hardHold"], true);
+        assert!(
+            value["reasons"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("healthy for")
+        );
     }
 
     #[test]

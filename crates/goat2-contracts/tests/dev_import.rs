@@ -60,6 +60,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         provider_routes: Vec::new(),
         pressure: HostPressure {
             level: HostPressureLevel::Ok,
+            hard_hold: None,
             since: "2026-12-03T00:00:00Z".into(),
             reasons: vec![],
             load_per_core: None,

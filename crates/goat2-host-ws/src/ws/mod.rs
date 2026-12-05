@@ -14358,6 +14358,7 @@ mod tests {
                 heavy_slots: 2,
                 pressure: goat2_contracts::HostPressure {
                     level: goat2_contracts::HostPressureLevel::Ok,
+                    hard_hold: None,
                     since: "2026-12-01T12:00:00Z".into(),
                     reasons: Vec::new(),
                     load_per_core: Some(0.5),

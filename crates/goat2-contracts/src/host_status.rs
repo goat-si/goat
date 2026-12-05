@@ -58,6 +58,10 @@ pub struct HostPressureReason {
 #[serde(rename_all = "camelCase")]
 pub struct HostPressure {
     pub level: HostPressureLevel,
+    /// Present and true when admission is held by hard pressure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub hard_hold: Option<bool>,
     #[serde(deserialize_with = "timestamp", serialize_with = "serialize_timestamp")]
     #[schemars(regex(pattern = crate::serde_util::RFC3339_PATTERN))]
     pub since: String,

@@ -6635,6 +6635,13 @@
             "null"
           ]
         },
+        "hardHold": {
+          "description": "Present and true when admission is held by hard pressure.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "level": {
           "$ref": "#/$defs/HostPressureLevel"
         },
