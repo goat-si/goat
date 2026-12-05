@@ -10667,8 +10667,14 @@
         "threadKey": {
           "$ref": "#/$defs/ScreenRelayThreadKey"
         },
+        "title": {
+          "type": "string"
+        },
         "type": {
           "const": "screen_tab_event",
+          "type": "string"
+        },
+        "url": {
           "type": "string"
         }
       },

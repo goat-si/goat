@@ -4254,7 +4254,9 @@ export const host_frame__browser_tab_owner = {
   "subId": "s",
   "tabId": "tab",
   "threadId": "t",
-  "type": "browser_tab_owner"
+  "title": "Example",
+  "type": "browser_tab_owner",
+  "url": "https://example.test/"
 } satisfies HostFrame;
 
 export const host_frame__browser_tab_owners_caught_up = {

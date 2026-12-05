@@ -144,7 +144,7 @@ function readValue(result: Record<string, unknown>): Record<string, unknown> | n
 }
 
 /** The tab event the host follows (state and lease_lost); cdp and overflow stay on the desktop. */
-export function eventFrame(threadKey: string, event: AutomationEvent): Record<string, unknown> | null {
+export function eventFrame(threadKey: string, event: AutomationEvent, ownerMetadata = false): Record<string, unknown> | null {
   if (event.kind === "state") {
     // These updates do not change ownership or tab generation. Keeping them local avoids
     // repeating a sticky human owner report without changing the relay wire contract.
@@ -155,6 +155,7 @@ export function eventFrame(threadKey: string, event: AutomationEvent): Record<st
       tabRef: event.ref,
       kind: "state",
       controller: event.controller,
+      ...(ownerMetadata && event.controller === "agent" && event.title !== undefined && event.url !== undefined ? { title: event.title, url: event.url } : {}),
       ...(event.reset ? { reset: event.reset } : {}),
       navPhase: event.nav.phase,
       canGoBack: event.nav.canGoBack,
@@ -299,6 +300,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
   let attaches = 0;
   let attachReqId: string | null = null;
   let attached = false;
+  let ownerMetadata = false;
   let stopped = false;
   /** The host refused this attach (switched off, credential or version): wait for a new host start (a changed target). */
   let refusedTarget = false;
@@ -375,6 +377,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     const old = socket;
     socket = null;
     attached = false;
+    ownerMetadata = false;
     attachReqId = null;
     closePorts();
     if (old) {
@@ -409,9 +412,9 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
         backoff = Math.min(backoff * 2, retry.max);
         return;
       }
-      const frame = eventFrame(threadKey, event);
+      const frame = eventFrame(threadKey, event, ownerMetadata);
       if (frame && attached) send(own, frame);
-    });
+    }, { includeOwnerMetadata: ownerMetadata });
     ports.set(threadKey, { port, off });
     return port;
   };
@@ -511,6 +514,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
       case "host_status": {
         if (frame["subId"] !== STATUS_SUB || attached || attachReqId !== null) return;
         if (frame["screenRelay"] === true) {
+          ownerMetadata = frame["screenRelayOwnerMetadata"] === true;
           attachTo?.(own);
           return;
         }

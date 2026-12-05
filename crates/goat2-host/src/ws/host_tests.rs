@@ -2501,13 +2501,14 @@ mod phone {
             tab_id: ScreenRelayTabId::new("phone-test-tab").unwrap(),
             generation: 1,
         };
-        assert!(relay.event_with_controller(
+        assert!(relay.event_with_metadata(
             seq,
             &key,
             &tab,
             &ScreenTabEventKind::State,
             None,
-            Some(&ScreenTabController::Agent)
+            Some(&ScreenTabController::Agent),
+            Some(("Example", "https://example.test/"))
         ));
         let (client_io, server_io) = tokio::io::duplex(1 << 16);
         h.streams
@@ -2543,8 +2544,35 @@ mod phone {
             received.is_ok(),
             "phone subscription must replay browser owner and barrier"
         );
-        assert_eq!(owner.unwrap()["owner"], "agent");
+        let owner = owner.unwrap();
+        assert_eq!(owner["owner"], "agent");
+        assert_eq!(owner["title"], "Example");
+        assert_eq!(owner["url"], "https://example.test/");
         assert_eq!(received.unwrap()["ownerEpoch"], relay.owner_epoch());
+        assert!(relay.event_with_metadata(
+            seq,
+            &key,
+            &tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Human),
+            Some(("private", "https://private.test/"))
+        ));
+        let person = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let message = ws.next().await.unwrap().unwrap();
+                let WsMsg::Text(text) = message else { continue };
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if value["type"] == "browser_tab_owner" {
+                    return value;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(person["owner"], "person");
+        assert!(person.get("title").is_none());
+        assert!(person.get("url").is_none());
     }
 
     #[tokio::test]

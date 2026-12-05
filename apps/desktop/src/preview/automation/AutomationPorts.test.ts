@@ -127,7 +127,7 @@ test("agent ownership reports navigation metadata, human reports never do", asyn
   const h = harness();
   const events: AutomationEvent[] = [];
   const port = h.ports.portFor(THREAD);
-  port.subscribe((event) => events.push(event));
+  port.subscribe((event) => events.push(event), { includeOwnerMetadata: true });
   const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
   await flush();
   const runtime = h.attach(7, { navStatus: { kind: "Loading", url: "https://example.com/", title: "Example" } });
@@ -613,6 +613,25 @@ test("I3a observe: Chromium snapshots -> masked, delivered observation; field va
   assert.equal(((await other.observe(ref)) as { reason?: string }).reason, "not_owner");
   h.setDevtools(true);
   assert.equal(((await port.observe(ref)) as { reason?: string }).reason, "devtools_open");
+});
+
+test("owner metadata masks learned secrets without consuming agent delivery history", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const privateEvents: AutomationEvent[] = [];
+  const ordinaryEvents: AutomationEvent[] = [];
+  port.subscribe((event) => privateEvents.push(event), { includeOwnerMetadata: true });
+  port.subscribe((event) => ordinaryEvents.push(event));
+  const { ref, runtime } = await openTab(h, port);
+  h.setSources(echoPage("Zq8Wn4Tr6"));
+  const observed = await port.observe(ref);
+  assert.ok(!("kind" in observed));
+  assert.deepEqual(observed.delivery, { recipient: THREAD, seq: 1, historyReset: true });
+  const current = h.tabs.get(runtime) as DesktopPreviewTabState;
+  h.set(runtime, { ...current, navStatus: { kind: "Loading", url: "https://example.test/", title: "Zq8Wn4Tr6" } });
+  await flush();
+  assert.ok(!JSON.stringify(privateEvents.at(-1)).includes("Zq8Wn4Tr6"));
+  assert.ok(!JSON.stringify(ordinaryEvents.at(-1)).includes("https://example.test/"));
 });
 
 test("I3b logs: console, exceptions and failed requests, masked and scrubbed, paged by since; collector ends with the tab", async () => {

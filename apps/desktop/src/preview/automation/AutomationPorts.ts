@@ -293,7 +293,16 @@ export function createAutomationPorts(deps: {
   const newTabId = deps.newTabId ?? (() => crypto.randomUUID());
   const ledger = createReceiptLedger(epoch);
   /** The redaction delivery sessions, one per thread (DeliverySession.ts); memory only (owner decision A). */
-  const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
+  const primarySessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
+  const metadataSessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
+  const sessions = {
+    ...primarySessions,
+    remember: (...args: Parameters<typeof primarySessions.remember>) => {
+      const accepted = primarySessions.remember(...args);
+      if (accepted) metadataSessions.remember(...args);
+      return accepted;
+    },
+  };
   /** Post-fill fence (R1-P1-1): blocks evaluate/screenshots after secret fills until navigation. */
   const fence = createSecretFence();
   const readDoc = createDocIdentityReader(deps.tabs);
@@ -380,6 +389,7 @@ export function createAutomationPorts(deps: {
   /** runtime tab id -> agent tab. */
   const agentTabs = new Map<string, AgentTab>();
   const listeners = new Set<(event: AutomationEvent, threadKey: string) => void>();
+  const metadataSubscribers = new Map<string, number>();
   /** Opens waiting for their guest: runtime tab id -> settle. */
   const pendingOpens = new Map<string, (tab: AgentTab) => void>();
   let destroyed = false;
@@ -390,8 +400,9 @@ export function createAutomationPorts(deps: {
   const emit = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, reset?: SurfaceResetReason, ownerReport = true) => {
     const nav = state ? toAutomationNavState(state.navStatus, state) : { phase: "idle" as const, canGoBack: false, canGoForward: false };
     const raw = state && state.navStatus.kind !== "Idle" ? state.navStatus : null;
-    const metadata = tab.controller === "agent" && !tab.closed && raw
-      ? maskAndAdmitStrings(sessions, tab.threadKey, [raw.title, raw.url], DEFAULT_OBSERVATION_LIMITS.maxUrlChars, DEFAULT_OBSERVATION_LIMITS.maxTextChars)
+    const canReportMetadata = ownerReport && metadataSubscribers.has(tab.threadKey) && tab.controller === "agent" && !tab.closed && raw;
+    const metadata = canReportMetadata && !("kind" in primarySessions.masking(tab.threadKey))
+      ? maskAndAdmitStrings(metadataSessions, tab.threadKey, [raw.url, raw.title], DEFAULT_OBSERVATION_LIMITS.maxUrlChars, DEFAULT_OBSERVATION_LIMITS.maxTextChars)
       : null;
     const event: AutomationEvent = {
       kind: "state",
@@ -399,7 +410,7 @@ export function createAutomationPorts(deps: {
       surfaceGeneration: tab.surfaceGeneration,
       controller: tab.controller,
       ...(ownerReport ? {} : { ownerReport: false }),
-      ...(metadata && Array.isArray(metadata) ? { title: metadata[0], url: metadata[1] } : {}),
+      ...(metadata && Array.isArray(metadata) ? { url: metadata[0], title: metadata[1] } : {}),
       nav,
       ...(reset ? { reset } : {}),
     };
@@ -858,6 +869,8 @@ export function createAutomationPorts(deps: {
       subscribe(listener, options) {
         if (disposed || destroyed) return () => undefined;
         let ended = false;
+        const metadata = options?.includeOwnerMetadata === true;
+        if (metadata) metadataSubscribers.set(threadKey, (metadataSubscribers.get(threadKey) ?? 0) + 1);
         // A listener that throws ends its own subscription; nothing escapes into the main process (review P2 on ba281b4).
         const deliver = (event: AutomationEvent) => {
           if (ended) return;
@@ -871,7 +884,10 @@ export function createAutomationPorts(deps: {
         let scheduled = false;
         const onEvent = (event: AutomationEvent, eventThread: string) => {
           if (eventThread !== threadKey) return;
-          queue.push(event);
+          if (!metadata && event.kind === "state") {
+            const { title: _title, url: _url, ...withoutMetadata } = event;
+            queue.push(withoutMetadata);
+          } else queue.push(event);
           if (!scheduled) {
             scheduled = true;
             queueMicrotask(() => {
@@ -883,6 +899,11 @@ export function createAutomationPorts(deps: {
         const end = () => {
           if (ended) return;
           ended = true;
+          if (metadata) {
+            const remaining = (metadataSubscribers.get(threadKey) ?? 1) - 1;
+            if (remaining === 0) metadataSubscribers.delete(threadKey);
+            else metadataSubscribers.set(threadKey, remaining);
+          }
           listeners.delete(onEvent);
           own.delete(onOwn);
           ends.delete(end);

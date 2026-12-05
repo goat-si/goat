@@ -1635,9 +1635,9 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     _ => error(&tx,None,None,"not_authorized","this connection is not the attached screen relay"),
                                 }
                             }
-                            ClientFrame::ScreenTabEvent { thread_key, tab_ref, kind, reset, controller, .. } => {
+                            ClientFrame::ScreenTabEvent { thread_key, tab_ref, kind, reset, controller, title, url, .. } => {
                                 match (app.host.screen_relay(), relay_seq) {
-                                    (Some(relay), Some(seq)) => { relay.event_with_controller(seq, &thread_key, &tab_ref, &kind, reset.as_ref(), controller.as_ref()); }
+                                    (Some(relay), Some(seq)) => { relay.event_with_metadata(seq, &thread_key, &tab_ref, &kind, reset.as_ref(), controller.as_ref(), title.as_deref().zip(url.as_deref())); }
                                     _ => error(&tx,None,None,"not_authorized","this connection is not the attached screen relay"),
                                 }
                             }
@@ -3000,6 +3000,7 @@ async fn host_status(
                         // P3-S: the desktop attaches only when this host serves the relay (the switch).
                         screen_relay: host.screen_relay().is_some_and(|relay| relay.serves()),
                         screen_relay_ready: value.screen_relay_ready,
+                        screen_relay_owner_metadata: true,
                         // P3-G: forge/PR capability switch (true when this host has a forge service).
                         forge: host.serves_forge(),
                         // Live VCS status/branch subscriptions + isolated upstream refresh.
@@ -5727,6 +5728,8 @@ fn send_owner(tx: &Tx, sub: &str, thread: &ThreadId, record: crate::screen::rela
             generation: record.tab_ref.generation,
             owner: record.owner,
             sequence: record.sequence,
+            title: record.title,
+            url: record.url,
             closed: record.closed,
         },
     );
@@ -13982,20 +13985,36 @@ mod tests {
         let credential = host.screen_relay.credential_for_host_json().to_owned();
         let mut desktop = connect(&url).await;
         write(&mut desktop, json!({"type":"desktop_screen_attach","reqId":"a","version":2,"epoch":"0123456789abcdef0123456789abcdef","relayCredential":credential})).await;
-        assert_eq!(read_until(&mut desktop, |f| f["type"] == "command_result").await["ok"], true);
+        assert_eq!(
+            read_until(&mut desktop, |f| f["type"] == "command_result").await["ok"],
+            true
+        );
         let mut subscriber = connect(&url).await;
-        write(&mut subscriber, json!({"type":"subscribe_thread","subId":"s","threadId":"t"})).await;
-        read_until(&mut subscriber, |f| f["type"] == "browser_tab_owners_caught_up").await;
+        write(
+            &mut subscriber,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        read_until(&mut subscriber, |f| {
+            f["type"] == "browser_tab_owners_caught_up"
+        })
+        .await;
         for (controller, owner) in [("agent", "agent"), ("human", "person"), ("none", "unknown")] {
             write(&mut desktop, json!({"type":"screen_tab_event", "threadKey":"env:t", "tabRef":{"threadId":"env:t", "tabId":"tab", "generation":1}, "kind":"state", "controller":controller, "title":"Example", "url":"https://example.test/"})).await;
             let received = tokio::time::timeout(Duration::from_secs(2), async {
                 loop {
                     let message = subscriber.next().await.unwrap().unwrap();
                     let frame: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
-                    if frame["type"] == "browser_tab_owner" { break frame; }
+                    if frame["type"] == "browser_tab_owner" {
+                        break frame;
+                    }
                 }
-            }).await;
-            assert!(received.is_ok(), "desktop owner event must reach the subscriber");
+            })
+            .await;
+            assert!(
+                received.is_ok(),
+                "desktop owner event must reach the subscriber"
+            );
             let received = received.unwrap();
             assert_eq!(received["owner"], owner);
             if controller == "agent" {
