@@ -1657,6 +1657,59 @@ mod removal_tests {
             .get_mut(&tid)
             .unwrap()
             .session_alive = false;
+        // C4 (GOAT2_POOL=1): inside an MCP call of the Pool's main bot whose brain permit ran
+        // out, the removal, a cleanup sweep and the terminal operations change nothing.
+        {
+            use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE};
+            let passed = BrainDeadline {
+                until: std::time::Instant::now() + std::time::Duration::from_secs(60),
+                until_wall_ms: goat2_host_ports::brain_deadline::wall_now_ms() - 1,
+            };
+            CALL_BRAIN_DEADLINE
+                .scope(passed, async {
+                    let refused = host_remove_worktree(
+                        &host,
+                        &RemoveRequest {
+                            path: Some(wt.clone()),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap_err();
+                    assert!(
+                        matches!(refused, RemoveRefusal::BrainFenced(_)),
+                        "{refused:?}"
+                    );
+                    assert!(wt.exists(), "the worktree is still there");
+                    assert!(matches!(
+                        terminals.write_for_mcp(&t_wt.address, b"x", 80, 24).await,
+                        Err(crate::terminal::TerminalError::BrainDeadline)
+                            | Err(crate::terminal::TerminalError::Core(
+                                crate::terminal::HcError::BrainDeadline
+                            ))
+                    ));
+                    assert!(matches!(
+                        terminals.close(&t_sibling.address).await,
+                        Err(crate::terminal::TerminalError::BrainDeadline)
+                            | Err(crate::terminal::TerminalError::Core(
+                                crate::terminal::HcError::BrainDeadline
+                            ))
+                    ));
+                    assert!(matches!(
+                        terminals.clear(&t_sub.address).await,
+                        Err(crate::terminal::TerminalError::BrainDeadline)
+                            | Err(crate::terminal::TerminalError::Core(
+                                crate::terminal::HcError::BrainDeadline
+                            ))
+                    ));
+                })
+                .await;
+            let log = core.log();
+            for addr in [&t_wt.address, &t_sub.address, &t_sibling.address] {
+                assert!(!log.contains(&format!("kill {addr}")), "{log:?}");
+            }
+            assert_eq!(terminals.list(tid.as_str()).await.unwrap().len(), 3);
+        }
         let removed = host_remove_worktree(
             &host,
             &RemoveRequest {

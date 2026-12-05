@@ -429,6 +429,11 @@ pub async fn finish(
     }
 }
 
+/// Why a removal step of the Pool's main bot was not taken (GOAT2_POOL=1): the brain permit of its
+/// MCP call ran out first. Callers map a kept removal with this reason to their brain refusal.
+pub const BRAIN_PERMIT_RAN_OUT: &str =
+    "not removed: this machine's Pool brain permit ran out before this step";
+
 /// The whole removal of one worktree.
 ///
 /// Under the exclusive workspace lease (v1 `tryWithWorkspaceSubtree`; runs, fork captures and
@@ -455,6 +460,13 @@ pub async fn remove(
         };
         if let Some(reason) = still_free().await {
             return RemovalOutcome::Kept { reason };
+        }
+        // Nothing awaits from here to the move: inside an MCP call of the Pool's main bot
+        // (GOAT2_POOL=1) its brain deadline still holds.
+        if goat2_engine_api::brain_deadline::call_brain_deadline_passed() {
+            return RemovalOutcome::Kept {
+                reason: BRAIN_PERMIT_RAN_OUT.into(),
+            };
         }
         match move_aside(input) {
             Ok(m) => (prepared, m),

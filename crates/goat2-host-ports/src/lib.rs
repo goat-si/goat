@@ -9,6 +9,7 @@
 
 pub mod api;
 pub mod bot;
+pub mod brain_deadline;
 pub mod checkpoint;
 pub mod control;
 pub mod core;

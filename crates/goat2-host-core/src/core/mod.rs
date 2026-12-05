@@ -2895,10 +2895,14 @@ impl Host {
             return Ok(());
         };
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-        if tx
-            .send(actor::Msg::StopIdleForWorkspace(generation, reply_tx))
-            .is_err()
-        {
+        // Inside an MCP call of the Pool's main bot (GOAT2_POOL=1) the stop carries the call's
+        // brain deadline: the actor drops it if it takes it later, and checks it before it acts.
+        let msg = actor::Msg::StopIdleForWorkspace(generation, reply_tx);
+        let msg = match goat2_host_ports::brain_deadline::call_brain_deadline() {
+            Some(deadline) => actor::Msg::Fenced(deadline, Box::new(msg)),
+            None => msg,
+        };
+        if tx.send(msg).is_err() {
             return Ok(());
         }
         match reply_rx.await {

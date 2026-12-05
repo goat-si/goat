@@ -1354,15 +1354,32 @@ pub(crate) async fn ask<T>(
     make: impl FnOnce(oneshot::Sender<Result<T, Refusal>>) -> Msg,
 ) -> Result<T, Refusal> {
     let (tx, rx) = oneshot::channel();
-    if !host.send(id, make(tx)) {
+    // Inside an MCP call of the Pool's main bot (GOAT2_POOL=1) the message carries the call's
+    // brain deadline to the actor, which checks it when it takes the message and right before
+    // its effect.
+    let deadline = goat2_host_ports::brain_deadline::call_brain_deadline();
+    let msg = match deadline {
+        Some(deadline) => Msg::Fenced(deadline, Box::new(make(tx))),
+        None => make(tx),
+    };
+    if !host.send(id, msg) {
         return Err(Refusal::new(
             Reason::ThreadNotFound,
             format!("thread {id} not found"),
         ));
     }
-    rx.await
-        .unwrap_or_else(|_| Err(Refusal::new(Reason::Internal, "the thread's actor stopped")))
+    rx.await.unwrap_or_else(|_| {
+        Err(match deadline {
+            // Dropped unanswered: the actor took it after the deadline.
+            Some(d) if d.passed() => Refusal::new(Reason::BrainFenced, BRAIN_PERMIT_RAN_OUT),
+            _ => Refusal::new(Reason::Internal, "the thread's actor stopped"),
+        })
+    })
 }
+
+/// A thread write of the Pool's main bot taken after its MCP call's brain deadline (GOAT2_POOL=1).
+pub(crate) const BRAIN_PERMIT_RAN_OUT: &str =
+    "not done: this machine's Pool brain permit ran out before the thread took it";
 
 /// The per-thread fence that serializes a thread's model changes (ChangeThread) and bot
 /// reconciliation without making other threads wait.
@@ -6388,6 +6405,10 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 }
                 Err(RemoveRefusal::Unknown(m)) => {
                     Err(command_error(Reason::UnknownOutcome, m).into())
+                }
+                // Only an MCP call of the Pool's main bot carries a brain deadline.
+                Err(RemoveRefusal::BrainFenced(m)) => {
+                    Err(refuse(Code::FailedPrecondition, "brain_fenced", m))
                 }
             }
         }

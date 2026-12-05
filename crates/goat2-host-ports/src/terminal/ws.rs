@@ -169,6 +169,8 @@ fn reason(e: &TerminalError) -> Reason {
             Reason::InvalidRequest
         }
         TerminalError::Core(_) | TerminalError::Tui(_) => Reason::Internal,
+        // Only an MCP call of the Pool's main bot carries a brain deadline.
+        TerminalError::BrainDeadline => Reason::NotAllowed,
         // The rerun's own reason; the message says the old terminal is gone.
         TerminalError::RestartFailed(_, cause) => reason(cause),
     }

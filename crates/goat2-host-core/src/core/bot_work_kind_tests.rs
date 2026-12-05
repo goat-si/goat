@@ -409,6 +409,7 @@ fn peer_launch(
     kind: Option<BotWorkKindKnown>,
 ) -> PeerRpcRequest {
     PeerRpcRequest {
+        brain_fence: None,
         req_id: format!("rpc-{n}"),
         body: PeerRpcBody::LaunchThread {
             caller_thread_id: ThreadId::new("thr_origin_bot"),

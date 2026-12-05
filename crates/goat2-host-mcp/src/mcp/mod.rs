@@ -1041,7 +1041,64 @@ const PLAN_MODE_ASK_REPORT_PATHS: &[&str] = &[
     "user.send",
 ];
 
+/// Whether the router asks [api::McpHost::brain_fence] before `path`: every registry entry whose
+/// `effect` is not `read` (`write` and `destructive`, and an entry with no effect at all), except
+/// the two containers whose inner calls each come back through the router (`code.run`,
+/// `surface.call`).
+pub fn brain_fenced_path(path: &str, entry: &Value) -> bool {
+    !matches!(path, "code.run" | "surface.call") && entry["effect"].as_str() != Some("read")
+}
+
+/// Runs one handler: the brain fence again right before it (after authorization, which may wait
+/// on a person, and key reservation), and a gated handler inside its brain deadline.
 async fn dispatch(
+    service: &Service,
+    caller: &api::Caller,
+    screen_capable: bool,
+    code_mode_exposed: bool,
+    path: &str,
+    args: Value,
+    e: &Value,
+) -> SurfaceResult {
+    let host = service.host.as_ref();
+    if brain_fenced_path(path, e) {
+        if let Err(refused) = host.brain_fence(caller, path).await {
+            return refused;
+        }
+        match host.brain_deadline(caller) {
+            Err(refused) => return refused,
+            Ok(None) => {}
+            Ok(Some(deadline)) => {
+                return goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE
+                    .scope(
+                        deadline,
+                        run_handler(
+                            service,
+                            caller,
+                            screen_capable,
+                            code_mode_exposed,
+                            path,
+                            args,
+                            e,
+                        ),
+                    )
+                    .await;
+            }
+        }
+    }
+    run_handler(
+        service,
+        caller,
+        screen_capable,
+        code_mode_exposed,
+        path,
+        args,
+        e,
+    )
+    .await
+}
+
+async fn run_handler(
     service: &Service,
     caller: &api::Caller,
     screen_capable: bool,
@@ -2676,6 +2733,13 @@ impl Service {
                 ),
                 false,
             );
+        }
+        // The Pool's main bot changes nothing unless this machine holds the Pool's brain: one
+        // chokepoint for every non-read tool, so a new write tool is fenced without its own call.
+        if brain_fenced_path(path, e)
+            && let Err(refused) = self.host.brain_fence(&caller, path).await
+        {
+            return refused;
         }
         if path == "code.run" {
             if let Some(reason) = self.host.sandbox_gate_reason() {

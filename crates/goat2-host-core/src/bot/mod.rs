@@ -176,9 +176,9 @@ pub(crate) fn input_accepted(host: &Host, card: &ThreadCard, input: &InputId, fr
     }
 }
 
-/// Hook (the MCP write fence of a bot run): the Pool's main bot replies or dispatches only while
-/// this machine holds the Pool's brain under a fence a quorum confirmed ([pool_brain]). Always
-/// allowed with the Pool off or outside a Pool.
+/// Hook (the MCP router's brain fence for every non-read tool, and the write fence of a bot run):
+/// the Pool's main bot changes anything only while this machine holds the Pool's brain under a
+/// fence a quorum confirmed ([pool_brain]). Always allowed with the Pool off or outside a Pool.
 pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(), String> {
     pool_brain::output_allowed(host, thread)
         .await

@@ -38,6 +38,17 @@ struct Fake {
     history_read_delay_ms: std::sync::atomic::AtomicU64,
     history_in_flight: AtomicUsize,
     history_max_in_flight: AtomicUsize,
+    /// The Pool brain refuses the bot (as a stale or unconfirmed fence would).
+    brain_fenced: std::sync::atomic::AtomicBool,
+    /// Paths the router asked the brain fence for.
+    brain_asks: std::sync::Mutex<Vec<String>>,
+    /// Some(n): the brain fence passes n more bot asks, then refuses (the brain moved mid-call).
+    brain_passes_left: std::sync::Mutex<Option<usize>>,
+    /// The brain deadline the host gives a gated bot call.
+    brain_deadline_given: std::sync::Mutex<Option<goat2_host_ports::brain_deadline::BrainDeadline>>,
+    /// The call deadline terminal.write saw inside its handler.
+    terminal_saw_deadline:
+        std::sync::Mutex<Vec<Option<goat2_host_ports::brain_deadline::BrainDeadline>>>,
 }
 
 impl Fake {
@@ -54,6 +65,37 @@ impl Fake {
 
 #[async_trait]
 impl McpHost for Fake {
+    async fn brain_fence(&self, caller: &api::Caller, path: &str) -> Result<(), SurfaceResult> {
+        self.brain_asks.lock().unwrap().push(path.to_owned());
+        let lost = caller.kind == ThreadKind::Bot
+            && match self.brain_passes_left.lock().unwrap().as_mut() {
+                Some(0) => true,
+                Some(n) => {
+                    *n -= 1;
+                    false
+                }
+                None => false,
+            };
+        if lost || (caller.kind == ThreadKind::Bot && self.brain_fenced.load(Ordering::SeqCst)) {
+            return Err(SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "brain_fenced",
+                "not sent: this machine does not hold the Pool's brain",
+                false,
+            ));
+        }
+        Ok(())
+    }
+    fn brain_deadline(
+        &self,
+        caller: &api::Caller,
+    ) -> Result<Option<goat2_host_ports::brain_deadline::BrainDeadline>, SurfaceResult> {
+        Ok(if caller.kind == ThreadKind::Bot {
+            *self.brain_deadline_given.lock().unwrap()
+        } else {
+            None
+        })
+    }
     async fn provider_list(&self, _: &api::Caller, args: api::ProviderListArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("provider.list");
         self.provider_searches.lock().unwrap().push(args.search);
@@ -106,6 +148,10 @@ impl McpHost for Fake {
     }
     async fn terminal_write(&self, _: &api::Caller, _: api::TerminalWriteArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("terminal.write");
+        self.terminal_saw_deadline
+            .lock()
+            .unwrap()
+            .push(goat2_host_ports::brain_deadline::call_brain_deadline());
         SurfaceResult::ok(json!({}))
     }
     async fn terminal_clear(
@@ -5747,4 +5793,185 @@ async fn tier1_history_reads_bounded_by_semaphore_of_two() {
         max_in_flight
     );
     assert_eq!(host.history_in_flight.load(Ordering::SeqCst), 0);
+}
+
+/// GOAT2_POOL=1 blocker 1: the router asks the host's brain fence before every registry tool whose
+/// effect is not `read` (each with its own example arguments), so a refused bot changes nothing
+/// and no write tool, present or added later, can skip it. Reads never ask; the containers'
+/// inner calls ask on their own; an open fence lets the writes through.
+#[tokio::test]
+async fn every_non_read_tool_of_a_bot_asks_the_brain_fence_before_it_runs() {
+    let host = Arc::new(Fake::default());
+    host.brain_fenced.store(true, Ordering::SeqCst);
+    let svc = Service::for_test(host.clone());
+    let breaker = circuit_breaker::McpCircuitBreaker::default();
+    // "parent" resolves to a bot caller with an active run.
+    let grant = host.grant("parent").unwrap();
+    let mut fenced = Vec::new();
+    let mut leaked = Vec::new();
+    for e in registry() {
+        let path = e["path"].as_str().unwrap();
+        let args = e["examples"][0]["args"].clone();
+        host.routes.lock().unwrap().clear();
+        host.brain_asks.lock().unwrap().clear();
+        let result = svc.call(&breaker, grant.clone(), path, args).await;
+        if !brain_fenced_path(path, e) {
+            assert!(
+                host.brain_asks.lock().unwrap().iter().all(|p| p != path),
+                "{path} is {} and must not ask the brain fence",
+                e["effect"]
+            );
+            continue;
+        }
+        match &result {
+            SurfaceResult::Error { error } if error.reason == "brain_fenced" => {
+                fenced.push(path.to_owned());
+            }
+            other => leaked.push(format!("{path}: {other:?}")),
+        }
+        assert!(
+            host.routes.lock().unwrap().is_empty(),
+            "{path} reached the host past a refused brain fence"
+        );
+    }
+    assert!(leaked.is_empty(), "not fenced: {leaked:#?}");
+    let expected: Vec<String> = registry()
+        .iter()
+        .filter(|e| e["effect"].as_str() != Some("read"))
+        .map(|e| e["path"].as_str().unwrap().to_owned())
+        .filter(|p| p != "code.run" && p != "surface.call")
+        .collect();
+    assert_eq!(fenced, expected);
+    // Writes that never take Host::fence are fenced here too.
+    for path in [
+        "user.send",
+        "thread.launch",
+        "task.create",
+        "thread.send",
+        "memory.remember",
+        "memory.forget",
+        "schedule.create",
+        "bot.update",
+        "project.create",
+        "workspace.write",
+        "terminal.write",
+        "screen.run",
+        "decision.answer",
+        "origin.report",
+    ] {
+        assert!(fenced.iter().any(|p| p == path), "{path}");
+    }
+
+    // A container's inner write is fenced on its own.
+    let nested = svc
+        .call(
+            &breaker,
+            grant.clone(),
+            "surface.call",
+            json!({"path": "user.send", "args": {"kind": "ack", "text": "hi"}}),
+        )
+        .await;
+    assert!(
+        matches!(&nested, SurfaceResult::Error { error } if error.reason == "brain_fenced"),
+        "{nested:?}"
+    );
+
+    // An open fence (the Pool off, or this machine holds the brain) lets the same writes run.
+    host.brain_fenced.store(false, Ordering::SeqCst);
+    host.routes.lock().unwrap().clear();
+    host.brain_asks.lock().unwrap().clear();
+    let terminal = registry()
+        .iter()
+        .find(|e| e["path"] == "terminal.write")
+        .unwrap();
+    let passed = svc
+        .call(
+            &breaker,
+            grant,
+            "terminal.write",
+            terminal["examples"][0]["args"].clone(),
+        )
+        .await;
+    assert!(
+        !matches!(&passed, SurfaceResult::Error { error } if error.reason == "brain_fenced"),
+        "{passed:?}"
+    );
+    // Asked at the router's entry and again right before the handler.
+    assert_eq!(
+        *host.brain_asks.lock().unwrap(),
+        ["terminal.write", "terminal.write"]
+    );
+    assert_eq!(*host.routes.lock().unwrap(), ["terminal.write"]);
+}
+
+/// Review R1 P1: the brain may move after the router's first check (a person's approval, a slow
+/// authorization): the router asks again right before the handler, the write does not run, and
+/// its key is released so a retry runs once the brain is back.
+#[tokio::test]
+async fn a_brain_lost_after_the_first_check_stops_the_write_and_releases_its_key() {
+    let host = Arc::new(Fake::default());
+    let svc = Service::for_test(host.clone());
+    let breaker = circuit_breaker::McpCircuitBreaker::default();
+    let grant = host.grant("parent").unwrap();
+    let terminal = registry()
+        .iter()
+        .find(|e| e["path"] == "terminal.write")
+        .unwrap();
+    let args = terminal["examples"][0]["args"].clone();
+    assert!(args["clientRequestId"].is_string(), "a keyed write: {args}");
+    *host.brain_passes_left.lock().unwrap() = Some(1);
+    let lost = svc
+        .call(&breaker, grant.clone(), "terminal.write", args.clone())
+        .await;
+    assert!(
+        matches!(&lost, SurfaceResult::Error { error } if error.reason == "brain_fenced"),
+        "{lost:?}"
+    );
+    assert!(
+        host.routes.lock().unwrap().is_empty(),
+        "nothing was written"
+    );
+    assert_eq!(host.brain_asks.lock().unwrap().len(), 2);
+    // The brain is back: the same key runs (the refusal released it).
+    *host.brain_passes_left.lock().unwrap() = None;
+    let retried = svc.call(&breaker, grant, "terminal.write", args).await;
+    assert!(matches!(retried, SurfaceResult::Ok { .. }), "{retried:?}");
+    assert_eq!(*host.routes.lock().unwrap(), ["terminal.write"]);
+}
+
+/// Review R2 P1: the handler of a gated call runs inside the brain deadline its gate confirmed, so
+/// a mutation after a wait in it (terminal, workspace, worktree, screen) is checked against that
+/// absolute deadline; an ungated call (a person's thread, the Pool off) has none.
+#[tokio::test]
+async fn a_gated_handler_runs_inside_its_brain_deadline() {
+    use goat2_host_ports::brain_deadline::{BrainDeadline, wall_now_ms};
+    let host = Arc::new(Fake::default());
+    let svc = Service::for_test(host.clone());
+    let breaker = circuit_breaker::McpCircuitBreaker::default();
+    let terminal = registry()
+        .iter()
+        .find(|e| e["path"] == "terminal.write")
+        .unwrap();
+    let args = |key: &str| {
+        let mut a = terminal["examples"][0]["args"].clone();
+        a["clientRequestId"] = json!(key);
+        a
+    };
+    let deadline = BrainDeadline {
+        until: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        until_wall_ms: wall_now_ms() + 60_000,
+    };
+    *host.brain_deadline_given.lock().unwrap() = Some(deadline);
+    let bot = host.grant("parent").unwrap();
+    let ok = svc.call(&breaker, bot, "terminal.write", args("k1")).await;
+    assert!(matches!(ok, SurfaceResult::Ok { .. }), "{ok:?}");
+    let worker = host.grant("good").unwrap();
+    let ok = svc
+        .call(&breaker, worker, "terminal.write", args("k2"))
+        .await;
+    assert!(matches!(ok, SurfaceResult::Ok { .. }), "{ok:?}");
+    assert_eq!(
+        *host.terminal_saw_deadline.lock().unwrap(),
+        [Some(deadline), None]
+    );
 }

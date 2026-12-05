@@ -335,6 +335,13 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         "not_your_child" => before(PermissionDenied),
         // Caller resolution (mcp_ops.rs caller): before any tool runs.
         "no_active_run" => before(FailedPrecondition),
+        // The Pool brain fence (GOAT2_POOL=1): refused before anything ran; the same key may run
+        // once this machine holds the brain again (or the peer can check the fence).
+        "brain_fenced" => fixable(FailedPrecondition),
+        "brain_unverified" => fixable(Unavailable),
+        "brain_fence_unsupported" => fixable(FailedPrecondition),
+        "brain_fence_mismatch" => before(PermissionDenied),
+        "unfenced_dispatch" => before(Internal),
         "stale_host_generation" => before(Unauthenticated),
         "stale_process_generation" => before(Unauthenticated),
         // Argument checks before dispatch.

@@ -703,6 +703,8 @@ pub(super) async fn execute_code_run(
                 code_ctx: Some(code_ctx),
                 binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
                 upload_roots: &[],
+                // Each goat.call of the cell goes through the router's brain fence on its own.
+                brain_deadline: None,
             },
         )
         .await;

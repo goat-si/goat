@@ -1219,6 +1219,7 @@ async fn remote_list_refs_refuses_unknown_mismatch_legacy_no_dialer_and_unauthor
             goat2_host::mcp::remote_dispatch::PeerRpcRequest {
                 req_id: "bad-req".into(),
                 body: goat2_host::mcp::remote_dispatch::PeerRpcBody::UiListRefs { request: bad },
+                brain_fence: None,
             },
         )
         .await;

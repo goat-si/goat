@@ -1,0 +1,610 @@
+//! GOAT2_POOL=1 blocker 1 (C4): `remote_dispatch` carries the Pool brain fence of the main bot
+//! and the receiving machine checks it again before anything runs. Two hosts share one real
+//! control record (as two machines of one Pool); the receiver answers over a real `/mesh/rpc`
+//! WebSocket through [handle_peer_rpc].
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use goat2_contracts::{BotRole, HostFrame, MachineRef, MeshHello, RunId, ThreadId, ThreadKind};
+use serde_json::Value;
+use tokio_tungstenite::tungstenite::Message;
+
+use super::*;
+use crate::bot::pool::PoolRole;
+use crate::bot::pool::{self, LocalMain};
+use crate::bot::pool_brain::{
+    BrainCtx, BrainPermit, HeldBrain, NodeBrain, held, keep_once, set_held, set_permit,
+};
+use crate::core::HostOptions;
+use crate::engine::fake::{FakeEngine, FakeScript};
+use crate::stall::StallRecorder;
+
+const SENDER: &str = "m-solo";
+const RECEIVER: &str = "m-b";
+
+async fn open_host(dir: &Path, machine: &str) -> Host {
+    let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
+    let host = Host::open(
+        HostOptions::new(dir.to_path_buf(), 1, "t".into(), dir.display().to_string()),
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..Default::default()
+        })),
+        StallRecorder::open(dir).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.set_machine(MachineRef {
+        node_id: machine.into(),
+        name: machine.into(),
+    });
+    host.start(&[]).await.unwrap();
+    host
+}
+
+/// The receiving machine as the sender dials it: a `/mesh/rpc` socket whose hello advertises
+/// `caps`, each request answered by [handle_peer_rpc] on `receiver` for the Pen-proved sender.
+struct Loop {
+    receiver: Host,
+    caps: Vec<String>,
+    /// Every request frame that reached the receiver, as sent on the wire.
+    seen: Arc<Mutex<Vec<Value>>>,
+}
+
+#[async_trait]
+impl PeerDialer for Loop {
+    async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let (receiver, caps, seen) = (self.receiver.clone(), self.caps.clone(), self.seen.clone());
+        tokio::spawn(async move {
+            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+            let hello = HostFrame::MeshHello {
+                hello: MeshHello {
+                    protocol_version: 1,
+                    min_protocol_version: 1,
+                    capabilities: caps,
+                    host_version: "test".into(),
+                },
+                machine: MachineRef {
+                    node_id: RECEIVER.into(),
+                    name: RECEIVER.into(),
+                },
+            };
+            ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                .await
+                .unwrap();
+            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                let raw: Value = serde_json::from_str(&text).unwrap();
+                seen.lock().unwrap().push(raw);
+                let req: PeerRpcRequest = serde_json::from_str(&text).unwrap();
+                let peer = Peer {
+                    node_id: SENDER.into(),
+                    name: SENDER.into(),
+                };
+                let resp = handle_peer_rpc(&receiver, &peer, req).await;
+                let _ = ws
+                    .send(Message::Text(serde_json::to_string(&resp).unwrap().into()))
+                    .await;
+            }
+        });
+        Ok(OpenedPeerStream {
+            stream: crate::ws::peer::peer_io(Vec::new(), client),
+            peer_node_id: RECEIVER.into(),
+            peer_name: RECEIVER.into(),
+            expect_device: Some(RECEIVER.into()),
+        })
+    }
+}
+
+/// The receiver knows the sender as a bound peer (as Pen binds a linked machine).
+struct Bound;
+
+#[async_trait]
+impl PeerDialer for Bound {
+    async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        Err(RemoteDialError::UnknownPeer("unused".into()))
+    }
+    fn is_bound_peer(&self, node_id: &str) -> bool {
+        node_id == SENDER
+    }
+}
+
+struct Pair {
+    sender: Host,
+    receiver: Host,
+    cp: Arc<crate::control_plane::ControlPlaneHandle>,
+    /// A run of the sender's main bot (its session thread).
+    bot: Caller,
+    seen: Arc<Mutex<Vec<Value>>>,
+    _dirs: (tempfile::TempDir, tempfile::TempDir),
+}
+
+impl Pair {
+    fn wall_now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    }
+
+    async fn renew(&self) {
+        let node = self.cp.node().unwrap();
+        let me = BrainCtx {
+            machine: SENDER.into(),
+            node: node.id(),
+            role: PoolRole::Desktop,
+        };
+        keep_once(
+            &self.sender,
+            &NodeBrain(node),
+            &me,
+            Self::wall_now(),
+            &Instant::now,
+        )
+        .await
+        .unwrap();
+    }
+
+    fn receiver_cards(&self) -> usize {
+        self.receiver.inner.store.cards().len()
+    }
+
+    async fn shutdown(self) {
+        self.sender.shutdown().await;
+        self.receiver.shutdown().await;
+        self.cp.shutdown().await;
+    }
+}
+
+/// Both machines with the Pool on, in one record; the sender's main bot holds the brain.
+async fn pair(fence_cap: bool) -> Pair {
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let sender = open_host(dir_a.path(), SENDER).await;
+    let receiver = open_host(dir_b.path(), RECEIVER).await;
+    let cp = crate::control_plane::ControlPlaneHandle::start(
+        crate::control_plane::ControlPlaneConfig::standalone(
+            dir_a.path().to_path_buf(),
+            SENDER.into(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(sender.inner.control_plane.set(cp.clone()).is_ok());
+    assert!(receiver.inner.control_plane.set(cp.clone()).is_ok());
+    for h in [&sender, &receiver] {
+        h.inner
+            .bot
+            .pool_on
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let node = cp.node().unwrap();
+    let join = pool::JoinCtx {
+        machine: SENDER.into(),
+        node: node.id(),
+        label: "solo".into(),
+        pooled: false,
+    };
+    let start = Instant::now();
+    while !pool::reconcile(&sender, &pool::NodeRecord(node.clone()), &join)
+        .await
+        .is_ok_and(|r| r.local_main == LocalMain::Kept)
+    {
+        assert!(start.elapsed() < Duration::from_secs(20), "join");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut caps = vec![
+        MESH_CAP_REMOTE_DISPATCH.to_owned(),
+        MESH_CAP_REMOTE_DISPATCH_INTERACTION.to_owned(),
+        MESH_CAP_REMOTE_DISPATCH_LINEAGE.to_owned(),
+    ];
+    if fence_cap {
+        caps.push(goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE.to_owned());
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    sender.set_peer_dialer(Arc::new(Loop {
+        receiver: receiver.clone(),
+        caps,
+        seen: seen.clone(),
+    }));
+    receiver.set_peer_dialer(Arc::new(Bound));
+    let main = sender
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap();
+    let bot = active(&sender, &main.session_thread_id, ThreadKind::Bot);
+    let pair = Pair {
+        sender,
+        receiver,
+        cp,
+        bot,
+        seen,
+        _dirs: (dir_a, dir_b),
+    };
+    pair.renew().await;
+    assert!(held(&pair.sender).is_some(), "the sender holds the brain");
+    pair
+}
+
+/// Makes `thread` an MCP caller with an active run.
+fn active(host: &Host, thread: &ThreadId, kind: ThreadKind) -> Caller {
+    let run = RunId::new(format!("run-{thread}"));
+    host.inner.runtime.lock().unwrap().insert(
+        thread.clone(),
+        crate::core::Runtime {
+            active_run: Some(run.clone()),
+            session_alive: true,
+            process_generation: 1,
+            kind: Some(kind.clone()),
+            ..crate::core::Runtime::default()
+        },
+    );
+    Caller {
+        thread_id: thread.clone(),
+        run_id: run,
+        process_generation: 1,
+        kind,
+    }
+}
+
+fn launch(title: &str) -> crate::api::ThreadLaunchArgs {
+    crate::api::ThreadLaunchArgs {
+        title: title.into(),
+        host: Some(RECEIVER.into()),
+        project_id: None,
+        cwd: None,
+        scratch: Some(true),
+        generate_title: None,
+        model_selection: None,
+        runtime_mode: None,
+        workspace_strategy: None,
+        message: Some("work".into()),
+        notify_on_completion: Some(false),
+        report_delivery: None,
+        client_request_id: None,
+        bot_work_kind: None,
+        interaction_mode: None,
+    }
+}
+
+fn reason(result: &SurfaceResult) -> Option<&str> {
+    match result {
+        SurfaceResult::Error { error } => Some(error.reason.as_str()),
+        _ => None,
+    }
+}
+
+/// A person's thread on the sender (not gated).
+fn person(host: &Host, dir_hint: &str) -> Caller {
+    let card = crate::core::commands::create_thread(
+        host,
+        Some(ThreadId::new("thr_person")),
+        crate::core::commands::NewThread {
+            kind: ThreadKind::User,
+            title: "person".into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            bot_work_kind: None,
+            side_chat_of: None,
+            engine: crate::core::commands::engine_config(
+                &goat2_contracts::ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-6.1-terra".into(),
+                    options: None,
+                },
+                goat2_contracts::RuntimeMode::FullAccess,
+                dir_hint.into(),
+            ),
+            project_id: None,
+        },
+    )
+    .unwrap();
+    active(host, &card.id, ThreadKind::User)
+}
+
+/// Sender and receiver: a valid fence goes out with the launch and the receiver runs it; a stale
+/// fence (a sender that still believes its permit, as a delayed dispatch would) is refused by
+/// the receiver's own quorum check before any thread exists; a fresh check after the keeper
+/// renews runs again; a person's thread carries no fence and is unchanged.
+#[tokio::test]
+async fn a_pooled_main_bots_dispatch_carries_its_fence_and_the_receiver_checks_it_before_running() {
+    let p = pair(true).await;
+    let fence = held(&p.sender).unwrap();
+
+    let before = p.receiver_cards();
+    let ok = p.sender.thread_launch(&p.bot, launch("valid")).await;
+    assert!(matches!(ok, SurfaceResult::Ok { .. }), "{ok:?}");
+    assert_eq!(
+        p.receiver_cards(),
+        before + 1,
+        "the launch ran on the receiver"
+    );
+    let wire = p.seen.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(wire["body"]["op"], "launch_thread");
+    assert_eq!(wire["brainFence"]["machine"], SENDER);
+    assert_eq!(wire["brainFence"]["fence"], fence.fence);
+    assert!(
+        wire["brainFence"]["botId"]
+            .as_str()
+            .is_some_and(|b| !b.is_empty())
+    );
+
+    // Stale: the sender's own gate reuses a permit it believes good, under a fence the record
+    // no longer has. The receiver refuses before anything runs.
+    let stale = fence.fence + 1_000;
+    set_held(
+        &p.sender,
+        Some(HeldBrain {
+            fence: stale,
+            ..fence.clone()
+        }),
+    );
+    set_permit(
+        &p.sender,
+        &p.bot.thread_id,
+        Some(Some(BrainPermit {
+            until: Instant::now() + Duration::from_secs(60),
+            until_wall_ms: Pair::wall_now() + 60_000,
+            fence: stale,
+        })),
+    );
+    let before = p.receiver_cards();
+    let refused = p.sender.thread_launch(&p.bot, launch("stale")).await;
+    assert_eq!(reason(&refused), Some("brain_fenced"), "{refused:?}");
+    assert_eq!(p.receiver_cards(), before, "nothing ran on the receiver");
+    let wire = p.seen.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(
+        wire["brainFence"]["fence"], stale,
+        "the receiver saw it and refused it"
+    );
+
+    // The keeper renews: a fresh quorum check, the launch runs again.
+    p.renew().await;
+    let again = p.sender.thread_launch(&p.bot, launch("renewed")).await;
+    assert!(matches!(again, SurfaceResult::Ok { .. }), "{again:?}");
+
+    // A person's thread is not gated: no fence on the wire, the launch runs.
+    let person = person(&p.sender, p._dirs.0.path().to_str().unwrap());
+    let before = p.receiver_cards();
+    let plain = p.sender.thread_launch(&person, launch("person")).await;
+    assert!(matches!(plain, SurfaceResult::Ok { .. }), "{plain:?}");
+    assert_eq!(p.receiver_cards(), before + 1);
+    let wire = p.seen.lock().unwrap().last().cloned().unwrap();
+    assert!(wire.get("brainFence").is_none(), "{wire}");
+    p.shutdown().await;
+}
+
+/// The receiver alone: a fence of another machine than the Pen-proved sender, a fence it cannot
+/// check (the Pool off here) and a stale fence are refused before anything runs; a request
+/// without a fence runs as before.
+#[tokio::test]
+async fn the_receiver_refuses_a_fence_it_cannot_confirm_before_anything_runs() {
+    let p = pair(true).await;
+    let fence = held(&p.sender).unwrap();
+    let request = |n: &str, brain: Option<PeerBrainFence>| PeerRpcRequest {
+        req_id: format!("rpc-{n}"),
+        body: PeerRpcBody::LaunchThread {
+            caller_thread_id: p.bot.thread_id.clone(),
+            caller_runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+            correlation_id: format!("corr-{n}"),
+            work_kind: RemoteWorkKind::Launch,
+            title: format!("direct {n}"),
+            project_id: None,
+            cwd: None,
+            scratch: Some(true),
+            model_selection: Some(goat2_contracts::ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            }),
+            fallback_model_selection: None,
+            runtime_mode: Some(goat2_contracts::RuntimeMode::FullAccess),
+            interaction_mode: None,
+            workspace_strategy: None,
+            message: None,
+            notify_on_completion: false,
+            report_delivery: ReportDeliveryMode::None,
+            client_request_id: None,
+            caller_thread_title: None,
+            launched_by: None,
+            bot_work_kind: None,
+        },
+        brain_fence: brain,
+    };
+    let claim = |machine: &str, fence: u64| {
+        Some(PeerBrainFence {
+            bot_id: "goat".into(),
+            machine: machine.into(),
+            fence,
+        })
+    };
+    let from_sender = Peer {
+        node_id: SENDER.into(),
+        name: SENDER.into(),
+    };
+    let error_reason = |r: &PeerRpcResponse| r.error.as_ref().map(|e| e.reason.clone());
+    let before = p.receiver_cards();
+
+    let mismatch = handle_peer_rpc(
+        &p.receiver,
+        &from_sender,
+        request("x", claim("m-other", fence.fence)),
+    )
+    .await;
+    assert_eq!(
+        error_reason(&mismatch).as_deref(),
+        Some("brain_fence_mismatch")
+    );
+    let stale = handle_peer_rpc(
+        &p.receiver,
+        &from_sender,
+        request("s", claim(SENDER, fence.fence + 7)),
+    )
+    .await;
+    assert_eq!(error_reason(&stale).as_deref(), Some("brain_fenced"));
+    assert!(!stale.error.as_ref().unwrap().retryable);
+    p.receiver
+        .inner
+        .bot
+        .pool_on
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let off = handle_peer_rpc(
+        &p.receiver,
+        &from_sender,
+        request("o", claim(SENDER, fence.fence)),
+    )
+    .await;
+    assert_eq!(error_reason(&off).as_deref(), Some("brain_unverified"));
+    assert_eq!(p.receiver_cards(), before, "no refused request ran");
+
+    p.receiver
+        .inner
+        .bot
+        .pool_on
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let live = handle_peer_rpc(
+        &p.receiver,
+        &from_sender,
+        request("l", claim(SENDER, fence.fence)),
+    )
+    .await;
+    assert!(live.ok, "{live:?}");
+    let plain = handle_peer_rpc(&p.receiver, &from_sender, request("p", None)).await;
+    assert!(plain.ok, "{plain:?}");
+    assert_eq!(p.receiver_cards(), before + 2);
+    p.shutdown().await;
+}
+
+/// Fail closed on the sender: a peer that does not advertise remote_dispatch.brain_fence/1 gets
+/// nothing from the Pool's main bot (a person's thread still dispatches there); a main bot that no
+/// longer holds the brain sends nothing; an agent write on a stream nobody stamped is refused
+/// unsent.
+#[tokio::test]
+async fn the_pooled_main_bot_sends_nothing_it_cannot_fence() {
+    let p = pair(false).await;
+    let refused = p.sender.thread_launch(&p.bot, launch("old peer")).await;
+    assert_eq!(
+        reason(&refused),
+        Some("brain_fence_unsupported"),
+        "{refused:?}"
+    );
+    assert!(
+        p.seen.lock().unwrap().is_empty(),
+        "nothing reached the old peer"
+    );
+    let person = person(&p.sender, p._dirs.0.path().to_str().unwrap());
+    let plain = p.sender.thread_launch(&person, launch("person")).await;
+    assert!(matches!(plain, SurfaceResult::Ok { .. }), "{plain:?}");
+    assert_eq!(p.seen.lock().unwrap().len(), 1);
+
+    // No brain held (another machine took it, or none was granted): refused before dialing.
+    set_held(&p.sender, None);
+    set_permit(&p.sender, &p.bot.thread_id, None);
+    let fenced = p.sender.thread_launch(&p.bot, launch("not holder")).await;
+    assert_eq!(reason(&fenced), Some("brain_fenced"), "{fenced:?}");
+    assert_eq!(p.seen.lock().unwrap().len(), 1);
+
+    // A dispatch path that skipped the stamp: refused before the frame is written.
+    let mut client = open_and_handshake_peer_rpc(&p.sender.inner.remote_dispatch, RECEIVER)
+        .await
+        .unwrap();
+    let deadline = client.deadline;
+    let body = PeerRpcBody::StopThread {
+        caller_thread_id: p.bot.thread_id.clone(),
+        thread_id: ThreadId::new("thr_any"),
+    };
+    let unstamped = rpc_round_trip(&mut client, body, deadline).await;
+    let Err(error) = unstamped else {
+        panic!("an unstamped agent write must not be sent: {unstamped:?}");
+    };
+    assert_eq!(reason(&error), Some("unfenced_dispatch"));
+    assert_eq!(p.seen.lock().unwrap().len(), 1, "the frame never left");
+    p.shutdown().await;
+}
+
+/// Fresh review P1: the receiver runs a fenced request inside the deadline of its own
+/// confirmation, across waits and the task a keyed launch spawns: a launch that reaches its
+/// effect after that deadline (this machine stalled or slept after confirming) creates nothing,
+/// keyed or not; within it, the same launch runs.
+#[tokio::test]
+async fn a_receiver_write_after_its_confirmation_ran_out_creates_nothing() {
+    use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE, wall_now_ms};
+    let p = pair(true).await;
+    let launch = |n: &str, key: Option<&str>| PeerRpcBody::LaunchThread {
+        caller_thread_id: p.bot.thread_id.clone(),
+        caller_runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+        correlation_id: format!("corr-late-{n}"),
+        work_kind: RemoteWorkKind::Launch,
+        title: format!("late {n}"),
+        project_id: None,
+        cwd: None,
+        scratch: Some(true),
+        model_selection: Some(goat2_contracts::ModelSelection {
+            instance_id: "codex".into(),
+            model: "gpt-6.1-terra".into(),
+            options: None,
+        }),
+        fallback_model_selection: None,
+        runtime_mode: Some(goat2_contracts::RuntimeMode::FullAccess),
+        interaction_mode: None,
+        workspace_strategy: None,
+        message: None,
+        notify_on_completion: false,
+        report_delivery: ReportDeliveryMode::None,
+        client_request_id: key.map(str::to_owned),
+        caller_thread_title: None,
+        launched_by: None,
+        bot_work_kind: None,
+    };
+    let from_sender = Peer {
+        node_id: SENDER.into(),
+        name: SENDER.into(),
+    };
+    let passed = BrainDeadline {
+        until: Instant::now() + Duration::from_secs(60),
+        until_wall_ms: wall_now_ms() - 1,
+    };
+    let before = p.receiver_cards();
+    for (n, key) in [("plain", None), ("keyed", Some("late-key"))] {
+        let reply = CALL_BRAIN_DEADLINE
+            .scope(
+                passed,
+                handle_peer_rpc_body(
+                    &p.receiver,
+                    &from_sender,
+                    format!("rpc-{n}"),
+                    launch(n, key),
+                    None,
+                ),
+            )
+            .await;
+        assert_eq!(
+            reply.error.as_ref().map(|e| e.reason.as_str()),
+            Some("brain_fenced"),
+            "{n}: {reply:?}"
+        );
+    }
+    assert_eq!(p.receiver_cards(), before, "no thread was created");
+    let open = BrainDeadline {
+        until: Instant::now() + Duration::from_secs(60),
+        until_wall_ms: wall_now_ms() + 60_000,
+    };
+    let reply = CALL_BRAIN_DEADLINE
+        .scope(
+            open,
+            handle_peer_rpc_body(
+                &p.receiver,
+                &from_sender,
+                "rpc-open".into(),
+                launch("open", Some("open-key")),
+                None,
+            ),
+        )
+        .await;
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(p.receiver_cards(), before + 1);
+    p.shutdown().await;
+}

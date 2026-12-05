@@ -1269,6 +1269,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
         .handle_peer_rpc(
             &spoofed_peer,
             PeerRpcRequest {
+                brain_fence: None,
                 req_id: "spoof-1".into(),
                 body: PeerRpcBody::ReadThread {
                     caller_thread_id: coord_1_id,
@@ -1288,6 +1289,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
         .handle_peer_rpc(
             &spoofed_peer,
             PeerRpcRequest {
+                brain_fence: None,
                 req_id: "spoof-list".into(),
                 body: PeerRpcBody::ListThreads {
                     caller_thread_id: ThreadId::new("spoofed-caller"),
@@ -1625,6 +1627,7 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
                 name: "peer-b".into(),
             },
             PeerRpcRequest {
+                brain_fence: None,
                 req_id: "question-retry".into(),
                 body: PeerRpcBody::DeliverOriginReport {
                     correlation_id: correlation_id.clone(),
@@ -1757,6 +1760,7 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
                 name: "peer-c".into(),
             },
             PeerRpcRequest {
+                brain_fence: None,
                 req_id: "spoof-rpt".into(),
                 body: PeerRpcBody::DeliverOriginReport {
                     correlation_id: correlation_id.clone(),
@@ -2327,6 +2331,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
     // frames omit optional callerThreadTitle/launchedBy when absent, and inbound legacy v1
     // LaunchThread frames without those fields parse cleanly and produce expected LaunchLineage.
     let wire_req = PeerRpcRequest {
+        brain_fence: None,
         req_id: "compat-launch-1".into(),
         body: PeerRpcBody::LaunchThread {
             interaction_mode: None,
@@ -2672,6 +2677,7 @@ async fn remote_launch_carries_caller_title_and_never_trusts_spoofed_launched_by
         name: "Authenticated Peer".into(),
     };
     let req = PeerRpcRequest {
+        brain_fence: None,
         req_id: "spoof-lineage-1".into(),
         body: PeerRpcBody::LaunchThread {
             interaction_mode: None,
@@ -5112,6 +5118,7 @@ async fn a_remote_launch_cwd_with_tilde_runs_in_the_receiving_hosts_home() {
         name: "Origin".into(),
     };
     let launch = |req_id: &str, cwd: &str| PeerRpcRequest {
+        brain_fence: None,
         req_id: req_id.into(),
         body: PeerRpcBody::LaunchThread {
             caller_thread_id: ThreadId::new("thr_tilde_origin"),
@@ -5427,6 +5434,7 @@ async fn remote_interrupt_enforces_the_carried_ceiling_on_the_owning_machine() {
         name: "peer-a".into(),
     };
     let interrupt = |key: &str, ceiling: Option<RuntimeMode>| PeerRpcRequest {
+        brain_fence: None,
         req_id: key.into(),
         body: PeerRpcBody::InterruptThread {
             caller_thread_id: coord_id.clone(),
@@ -5616,6 +5624,7 @@ async fn remote_delete_needs_an_owner_trusted_peer_policy() {
     };
     let request = |kind: &str| {
         PeerRpcRequest {
+        brain_fence: None,
         req_id: kind.into(),
         body: serde_json::from_value(serde_json::json!({"op":"ui_thread_control", "frame": if kind == "delete_thread" {
             serde_json::json!({"type": kind, "reqId":"r", "clientRequestId": kind, "threadId": id})
@@ -6655,6 +6664,7 @@ async fn a_child_syncs_for_its_home_only_while_idle_and_holds_new_runs_until_ocx
         name: "peer-a".into(),
     };
     let request = || PeerRpcRequest {
+        brain_fence: None,
         req_id: "sync".into(),
         body: serde_json::from_value(
             serde_json::json!({"op": "opencodex_child_sync", "linkId": LINK}),

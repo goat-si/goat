@@ -144,6 +144,7 @@ pub(crate) fn thread_send_refusal(r: crate::core::actor::Refusal) -> SurfaceResu
         Reason::InvalidParams => err(ErrorCode::InvalidRequest, "invalid_params", r.message),
         Reason::InvalidRequest => err(ErrorCode::InvalidRequest, "invalid_request", r.message),
         Reason::PayloadTooLarge => err(ErrorCode::InvalidRequest, "payload_too_large", r.message),
+        Reason::BrainFenced => err(ErrorCode::FailedPrecondition, "brain_fenced", r.message),
         _ => err(ErrorCode::Conflict, "thread_not_sendable", r.message),
     }
 }
@@ -2321,6 +2322,23 @@ impl Host {
             Ok(guard) => guard,
             Err(error) => return *error,
         };
+        // The Pool's main bot: the cell runs under the absolute end of the brain permit its fence
+        // confirmed, so no input of it is sent after another machine may hold the brain, however
+        // long the cell waits to start (GOAT2_POOL=1).
+        let brain_deadline = if caller.kind == ThreadKind::Bot {
+            match crate::bot::pool_brain::output_permit(self, &caller.thread_id) {
+                Ok(permit) => permit.map(|p| (p.until, p.until_wall_ms)),
+                Err(why) => {
+                    return err(
+                        ErrorCode::FailedPrecondition,
+                        "brain_fenced",
+                        why.to_string(),
+                    );
+                }
+            }
+        } else {
+            None
+        };
         if !screen_capable {
             return SurfaceResult::err(
                 ErrorCode::Unavailable,
@@ -2436,6 +2454,7 @@ impl Host {
                     code_ctx: None,
                     binding_hints: &runtime.screen_binding_hints,
                     upload_roots: &upload_roots,
+                    brain_deadline,
                 },
             )
             .await;
@@ -3598,6 +3617,10 @@ impl McpHost for Host {
             // durable router key (a removal stopped mid-way replays as unknown from that row).
             pending: None,
         };
+        // Right before the removal: the Pool brain deadline of this call still holds.
+        if let Some(refusal) = crate::bot::pool_brain::call_deadline_refusal() {
+            return refusal;
+        }
         match host_remove_worktree_with_path(self, &request).await {
             Ok((path, result)) => {
                 let mut value = json!(result);
@@ -3644,6 +3667,9 @@ impl McpHost for Host {
                     // arguments); the MCP path is unkeyed there, so it is mapped as the UI maps it.
                     RemoveRefusal::Conflict(m) => (ErrorCode::Conflict, "idempotency_conflict", m),
                     RemoveRefusal::Unknown(m) => (ErrorCode::UnknownOutcome, "unknown_outcome", m),
+                    RemoveRefusal::BrainFenced(m) => {
+                        (ErrorCode::FailedPrecondition, "brain_fenced", m)
+                    }
                 };
                 err(code, reason, message)
             }
@@ -3686,6 +3712,9 @@ impl McpHost for Host {
         let swept = if args.dry_run {
             crate::worktree::inventory::cleanup_preview(&git, &ctx, repo).await
         } else {
+            if let Some(refusal) = crate::bot::pool_brain::call_deadline_refusal() {
+                return refusal;
+            }
             crate::worktree::remove_host::host_cleanup_sweep(self, &ctx, repo).await
         };
         match swept {
@@ -3901,6 +3930,8 @@ impl McpHost for Host {
             return refusal;
         }
         let internal_dir = self.inner.opts.data_dir.clone();
+        // Captured here: the blocking thread below does not see this task's call deadline.
+        let brain_deadline = goat2_host_ports::brain_deadline::call_brain_deadline();
         match tokio::task::spawn_blocking(move || {
             if !file_io::known_workspace(&root, &known) {
                 return err(
@@ -3995,6 +4026,10 @@ impl McpHost for Host {
                     "invalid_params",
                     "Encoded contents exceed 32768 bytes",
                 );
+            }
+            // Right before the write: the Pool brain deadline of this call still holds.
+            if brain_deadline.is_some_and(|d| d.passed()) {
+                return crate::bot::pool_brain::deadline_refusal();
             }
             let result = match args.expected_version.as_deref() {
                 None => file_io::create(cwd, &relative, &args.contents, format.as_ref()),
@@ -4760,6 +4795,40 @@ impl McpHost for Host {
             return false;
         }
         self.is_thread_in_plan_mode(&caller.thread_id)
+    }
+
+    async fn brain_fence(&self, caller: &Caller, _path: &str) -> Result<(), SurfaceResult> {
+        // An outside MCP client has no bot thread; with the Pool off the gate is one atomic load.
+        if caller.kind != ThreadKind::Bot || outside_client_for_caller(caller).is_some() {
+            return Ok(());
+        }
+        crate::bot::output_allowed(self, &caller.thread_id)
+            .await
+            .map_err(|why| err(ErrorCode::FailedPrecondition, "brain_fenced", why))
+    }
+
+    fn brain_deadline(
+        &self,
+        caller: &Caller,
+    ) -> Result<Option<goat2_host_ports::brain_deadline::BrainDeadline>, SurfaceResult> {
+        if caller.kind != ThreadKind::Bot || outside_client_for_caller(caller).is_some() {
+            return Ok(None);
+        }
+        // Right after brain_fence passed: the permit it confirmed (gone already: refused).
+        crate::bot::pool_brain::output_permit(self, &caller.thread_id)
+            .map(|permit| {
+                permit.map(|p| goat2_host_ports::brain_deadline::BrainDeadline {
+                    until: p.until,
+                    until_wall_ms: p.until_wall_ms,
+                })
+            })
+            .map_err(|why| {
+                err(
+                    ErrorCode::FailedPrecondition,
+                    "brain_fenced",
+                    why.to_string(),
+                )
+            })
     }
 
     async fn screen_run(

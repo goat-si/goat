@@ -780,6 +780,10 @@ pub struct CancelTaskOutcome {
 }
 
 pub enum Msg {
+    /// A message sent inside an MCP call of the Pool's main bot (GOAT2_POOL=1, [crate::core::commands::ask]
+    /// wraps it): handled inside that call's brain deadline, and dropped unanswered (the asker then
+    /// refuses it as fenced) when it is dequeued after the deadline.
+    Fenced(goat2_host_ports::brain_deadline::BrainDeadline, Box<Msg>),
     AcquireForkHead {
         id: String,
         expected_engine_ref: goat2_contracts::EngineRef,
@@ -1023,6 +1027,7 @@ impl std::fmt::Debug for Msg {
             Msg::AcquireForkHead { .. } => "acquire_fork_head",
             Msg::ReleaseForkHead { .. } => "release_fork_head",
             Msg::Input(..) | Msg::InputWithCeiling(..) | Msg::TracedInput(..) => "input",
+            Msg::Fenced(_, inner) => return std::fmt::Debug::fmt(inner.as_ref(), f),
             Msg::Wake(..) => "wake",
             Msg::CancelWatchWakes(..) => "cancel_watch_wakes",
             Msg::OpenTui(..) => "open_tui",
@@ -1768,6 +1773,10 @@ struct Actor {
     /// Queued input IDs accepted from non-terminal PR watch progress wakes (`pr-watch:progress:`),
     /// so `start_run` marks `Runtime.latest_run_background_wake` accurately.
     progress_wake_inputs: std::collections::HashSet<InputId>,
+    /// Set when a stop or interrupt of the Pool's main bot reached its fenced screen step after
+    /// the brain deadline of its MCP call (GOAT2_POOL=1): nothing was stopped, and the handler
+    /// answers it as fenced.
+    brain_refused: std::sync::atomic::AtomicBool,
     /// Set when a write to this thread's log fails. A failed write can leave the store refusing
     /// writes until restart, and an engine request nobody can see must not wait: the fenced
     /// thread stops its engine session and starts no run until the host restarts.
@@ -1888,6 +1897,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         forgotten: false,
         continuations: Vec::new(),
         progress_wake_inputs: std::collections::HashSet::new(),
+        brain_refused: std::sync::atomic::AtomicBool::new(false),
         tx: tx.clone(),
         brief_due: None,
         deferred_bot_switch,
@@ -1902,6 +1912,17 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         }
         while let Some(msg) = rx.recv().await {
             let started = Instant::now();
+            // The Pool's main bot (GOAT2_POOL=1): a message taken after its brain deadline is
+            // dropped unanswered (the asker refuses it as fenced); else it runs inside the
+            // deadline, whose effects check it right before they commit. Unwrapped here so the
+            // large handle future is never nested.
+            let (deadline, msg) = match msg {
+                Msg::Fenced(deadline, inner) => (Some(deadline), *inner),
+                msg => (None, msg),
+            };
+            if deadline.is_some_and(|d| d.passed()) {
+                continue;
+            }
             let label = format!("{msg:?}");
             let trace = match &msg {
                 Msg::TracedInput(_, _, trace) => Some(trace.clone()),
@@ -1912,8 +1933,18 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             // that first spawns a thread's actor overflowed the 2 MiB test stack).
             if let Some(trace) = trace {
                 trace.mark("mailbox_dequeue");
-                crate::send_trace::ACTIVE
-                    .scope(trace, Box::pin(actor.handle(msg)))
+                let handled = crate::send_trace::ACTIVE.scope(trace, Box::pin(actor.handle(msg)));
+                match deadline {
+                    Some(d) => {
+                        goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE
+                            .scope(d, handled)
+                            .await
+                    }
+                    None => handled.await,
+                }
+            } else if let Some(d) = deadline {
+                goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE
+                    .scope(d, Box::pin(actor.handle(msg)))
                     .await;
             } else {
                 Box::pin(actor.handle(msg)).await;
@@ -1980,9 +2011,21 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
 
 /// After [Msg::Delete]: every request is answered "thread not found"; engine and timer messages
 /// are dropped.
+/// Inside a fenced message (the Pool's main bot, GOAT2_POOL=1): refused once its brain deadline
+/// has passed; checked right before a thread effect, after the waits before it.
+fn brain_refusal() -> Option<Refusal> {
+    goat2_host_ports::brain_deadline::call_brain_deadline_passed().then(|| {
+        Refusal::new(
+            Reason::BrainFenced,
+            crate::core::commands::BRAIN_PERMIT_RAN_OUT,
+        )
+    })
+}
+
 fn refuse_deleted(msg: Msg) {
     let gone = || Refusal::new(Reason::ThreadNotFound, "thread not found");
     match msg {
+        Msg::Fenced(_, inner) => refuse_deleted(*inner),
         Msg::Input(_, reply)
         | Msg::InputWithCeiling(_, _, reply)
         | Msg::TracedInput(_, reply, _) => drop(reply.send(Err(gone()))),
@@ -2612,6 +2655,15 @@ impl Actor {
             return;
         }
         match msg {
+            // The mailbox loop unwraps one wrapper; a nested one (never sent) is held to its
+            // deadline the same way.
+            Msg::Fenced(deadline, inner) => {
+                if !deadline.passed() {
+                    goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE
+                        .scope(deadline, Box::pin(self.handle(*inner)))
+                        .await;
+                }
+            }
             Msg::Delete(reply) => {
                 // v1 cancels queued, starting and active runs (ThreadDeletion.ts:70-88). A run
                 // going ends as interrupted, so a waiting parent hears the child ended
@@ -2821,9 +2873,24 @@ impl Actor {
                 cascade,
                 reply,
             } => {
+                self.brain_refused
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
+                if let Some(refused) = brain_refusal() {
+                    let _ = reply.send(Err(refused));
+                    return;
+                }
                 let outcome = self
                     .interrupt(run_id, hold, reason, stopped_by, cascade)
                     .await;
+                // The fence wait outlasted the brain permit: nothing was interrupted.
+                if self
+                    .brain_refused
+                    .swap(false, std::sync::atomic::Ordering::Relaxed)
+                    && let Some(refused) = brain_refusal()
+                {
+                    let _ = reply.send(Err(refused));
+                    return;
+                }
                 let _ = reply.send(Ok(outcome));
             }
             Msg::StopStalled {
@@ -2855,6 +2922,10 @@ impl Actor {
                 ceiling,
                 reply,
             } => {
+                if let Some(refused) = brain_refusal() {
+                    let _ = reply.send(Err(refused));
+                    return;
+                }
                 let result = self
                     .interrupt_with_ceiling(run_id, hold, reason, stopped_by, ceiling)
                     .await;
@@ -2878,7 +2949,26 @@ impl Actor {
                 let _ = reply.send(result);
             }
             Msg::Stop { hold, reply } => {
+                self.brain_refused
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
+                if let Some(refused) = brain_refusal() {
+                    if let Some(reply) = reply {
+                        let _ = reply.send(Err(refused));
+                    }
+                    return;
+                }
                 let stopped = self.stop(hold).await;
+                // The fence wait outlasted the brain permit: nothing was stopped.
+                if self
+                    .brain_refused
+                    .swap(false, std::sync::atomic::Ordering::Relaxed)
+                    && let Some(refused) = brain_refusal()
+                {
+                    if let Some(reply) = reply {
+                        let _ = reply.send(Err(refused));
+                    }
+                    return;
+                }
                 if let Err(error) = super::pr_watch::end_thread(&self.host, &self.id).await {
                     tracing::warn!(thread = %self.id, %error, "could not stop pull request watches");
                 }
@@ -3323,6 +3413,11 @@ impl Actor {
                 }
             }
             Msg::StopIdleForWorkspace(expected_generation, reply) => {
+                // A cleanup of the Pool's main bot whose brain permit ran out: nothing is stopped.
+                if let Some(refused) = brain_refusal() {
+                    let _ = reply.send(Err(refused));
+                    return;
+                }
                 self.prune_ended_subagents();
                 let busy = expected_generation.is_some_and(|generation| {
                     self.session.as_ref().is_none_or(|s| s.pgen != generation)
@@ -3740,6 +3835,11 @@ impl Actor {
             .store
             .card(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+        // After the last wait before the input is written: inside a fenced message, the Pool
+        // brain deadline still holds.
+        if let Some(refused) = brain_refusal() {
+            return Err(refused);
+        }
         if let Some(ref ceiling) = runtime_mode_ceiling
             && let Some(above) = [Some(&card.engine.runtime_mode), self.turn_runtime_mode()]
                 .into_iter()
@@ -10036,6 +10136,13 @@ impl Actor {
     async fn stop_screen(&self) {
         let fence = self.host.fence_lock(&self.id);
         let _guard = fence.lock_owned().await;
+        // After the fence wait: inside a stop or interrupt of the Pool's main bot whose brain
+        // permit ran out meanwhile, nothing is stopped (the handler answers it as fenced).
+        if brain_refusal().is_some() {
+            self.brain_refused
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
         self.host.runtime_update(&self.id, |rt| rt.stopping = true);
         self.host.inner.screen.cancel(self.id.as_str());
     }
@@ -10074,6 +10181,18 @@ impl Actor {
             };
         }
         self.stop_screen().await;
+        if self
+            .brain_refused
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            // Answered as fenced by the handler; nothing was interrupted.
+            return InterruptOutcome {
+                status: InterruptStatus::NothingToInterrupt,
+                run_id: None,
+                stop_cascade: false,
+                children_stopped: Vec::new(),
+            };
+        }
         self.interrupt_after_screen(hold, reason, stopped_by, cascade)
             .await
     }
@@ -10145,6 +10264,10 @@ impl Actor {
             let fence = self.host.fence_lock(&self.id);
             let _guard = fence.lock_owned().await;
             self.check_runtime_mode_ceiling(&ceiling)?;
+            // After the fence wait: the Pool brain permit of this interrupt still holds.
+            if let Some(refused) = brain_refusal() {
+                return Err(refused);
+            }
             self.host.runtime_update(&self.id, |rt| rt.stopping = true);
             self.host.inner.screen.cancel(self.id.as_str());
         }
@@ -10228,6 +10351,12 @@ impl Actor {
     ) -> Option<RunId> {
         if matches!(self.phase, Phase::Running(_)) {
             self.stop_screen().await;
+            if self
+                .brain_refused
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return None;
+            }
         }
         let active = match &self.phase {
             Phase::Running(run) => Some(&run.run_id),

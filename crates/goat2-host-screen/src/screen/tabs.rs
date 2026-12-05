@@ -4205,6 +4205,7 @@ mod tests {
         upload_roots: &[std::path::PathBuf],
     ) -> crate::screen::supervisor::CellResult {
         let request = CellRequest {
+            brain_deadline: None,
             binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
             upload_roots,
             run_id: "run",
@@ -4410,6 +4411,7 @@ mod tests {
         let ticket = s.admit("t").unwrap();
         let ticket_images = ticket.images();
         let request = CellRequest {
+            brain_deadline: None,
             binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
             upload_roots: &[],
             run_id: "run",
@@ -4497,6 +4499,7 @@ mod tests {
             .run(
                 s.admit("t").unwrap(),
                 CellRequest {
+                    brain_deadline: None,
                     binding_hints: &hints,
                     upload_roots: &[],
                     run_id: "run",
@@ -6687,6 +6690,7 @@ mod tests {
             .run(
                 s.admit("t").unwrap(),
                 CellRequest {
+                    brain_deadline: None,
                     binding_hints: &hints,
                     upload_roots: &[],
                     run_id: "run",
@@ -6846,6 +6850,7 @@ mod tests {
             .run(
                 ticket,
                 CellRequest {
+                    brain_deadline: None,
                     run_id: "run",
                     turn_id: "turn-shot",
                     cell_id: "c-shot",

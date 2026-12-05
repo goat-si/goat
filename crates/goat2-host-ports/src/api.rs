@@ -777,6 +777,30 @@ pub trait McpHost: Send + Sync + 'static {
     async fn caller_in_plan_mode(&self, _caller: &Caller) -> bool {
         false
     }
+    /// The Pool brain fence of one non-read call (`GOAT2_POOL=1`): the MCP router asks it for every
+    /// tool whose registry `effect` is not `read` (the `code.run` and `surface.call` containers
+    /// excepted: each call inside them comes back through the router), after the Plan guard and
+    /// before any authorization, key reservation or effect. A refusal is returned as is and
+    /// nothing runs. The host refuses the Pool's main bot unless this machine holds the Pool's
+    /// brain under a quorum-confirmed fence; every other caller, and every caller with the Pool
+    /// off, passes.
+    #[allow(clippy::result_large_err)]
+    async fn brain_fence(&self, caller: &Caller, path: &str) -> Result<(), SurfaceResult> {
+        let _ = (caller, path);
+        Ok(())
+    }
+    /// The end of the brain permit the last [McpHost::brain_fence] of this caller confirmed, when
+    /// the call is gated: the router runs the handler inside
+    /// [crate::brain_deadline::CALL_BRAIN_DEADLINE] so a mutation after a wait is checked against
+    /// it. None when not gated; refused when the permit is already gone.
+    #[allow(clippy::result_large_err)]
+    fn brain_deadline(
+        &self,
+        caller: &Caller,
+    ) -> Result<Option<crate::brain_deadline::BrainDeadline>, SurfaceResult> {
+        let _ = caller;
+        Ok(None)
+    }
     /// Admit one screen request from the active caller.
     async fn screen_run(
         &self,

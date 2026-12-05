@@ -125,11 +125,57 @@ both confirm them.
 
 ### `GOAT2_POOL=1` (default off)
 
-S1c-1 and S1c-2 landed as `cc7cb84d1a1`. Two blockers remain:
+S1c-1 and S1c-2 landed as `cc7cb84d1a1`. Of its two blockers, the first is
+done and the second remains:
 
-1. Carry `brain_lease.fence` through the roughly 27 MCP write paths and
-   `remote_dispatch`. Re-verify the fence on the receiver in the C4
-   peer-protocol lane.
+1. Done (W6 C4, `goat2_w6_pool_c4_brain_fence`). Every MCP tool whose registry
+   `effect` is not `read` (86 tools today, `code.run` and `surface.call`
+   excepted because each inner call comes back through the router) passes one
+   chokepoint in the MCP router, `McpHost::brain_fence`, before any
+   authorization, key reservation or effect. A new write tool is fenced
+   without its own call; `every_non_read_tool_of_a_bot_asks_the_brain_fence_before_it_runs`
+   (`crates/goat2-host-mcp/src/mcp/tests.rs`) walks the whole registry with
+   each tool's example. The gate covers the main bot's session thread and its
+   channel conversations (`pool_brain::main_bot_of`). A permit that is still
+   good under the held fence is reused, so the router's gate and
+   `Host::fence` of one call cost one quorum check. `remote_dispatch` agent
+   writes (launch, send, stop, interrupt, decision answer, report) carry
+   `PeerRpcRequest.brainFence` `{botId, machine, fence}`. They are sent
+   only to peers advertising `remote_dispatch.brain_fence/1`; an older peer
+   gets `brain_fence_unsupported` and nothing is sent. An agent write on a
+   stream that skipped the stamp is refused unsent (`unfenced_dispatch`).
+   The receiver re-checks a presented fence with `check_brain_fence` before
+   anything runs. The fence must name the Pen-proved sender
+   (`brain_fence_mismatch`) and be its live lease with the margin to spare
+   (`brain_fenced`). A receiver with the Pool off cannot check it, so it
+   refuses (`brain_unverified`). A request without a fence, from any thread
+   other than the Pool's main bot, runs as before. Consequence: with the Pool
+   on, the main bot dispatches only to machines of its own Pool.
+   The router asks at a call's entry and again right before its handler
+   (after authorization and key reservation; the refusal releases the key),
+   then runs the handler inside the absolute end of the confirmed permit
+   (both clocks; `goat2_engine_api::brain_deadline`). The effect sites check
+   it right before they act, inside the services that wait: the terminal
+   service (input, clear, close, start), worktree removal (session stop,
+   prune, the folder move; each item of a cleanup sweep) and
+   `workspace.write`; `Host::fence` takers check again at their fence; a
+   main-bot `screen.run` cell refuses every input after it, however late the
+   cell started. Thread writes carry it into the thread's actor
+   (`Msg::Fenced`): a write taken after it is refused `brain_fenced`, and input,
+   stop and interrupt check it again right before they commit. Terminal frames
+   carry it to the socket writer, which never starts one after it (the send
+   reports the refusal; a frame whose own write began before it and ended after
+   it is reported as an unknown outcome). Stop and interrupt check it again
+   after their fence wait. The receiver runs a fenced request inside the deadline of its
+   own confirmation (carried into a keyed launch's spawned task) and checks it
+   before the thread is created, the input queued, the stop, interrupt,
+   decision answer or report wake. A quorum answer that arrives after its
+   permit ended confirms nothing. Still open: an effect that keeps running on
+   its own after it started under a valid permit (a clone, an SSH host prep, a
+   terminal frame already being written) is not called back when the permit
+   ends; the record grants no other machine the brain until the lease lapses
+   and the taker has waited one more ttl. Threads the main bot launched are
+   separate workers and are not gated.
 2. Replicate the main bot's conversation and memory for live stand-in
    replies (Step 4). Wire the UI callers for `PoolPrimarySet` and
    `failover_notice`.
