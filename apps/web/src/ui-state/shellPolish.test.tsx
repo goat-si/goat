@@ -667,7 +667,10 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     expect(appSrc).not.toContain('<P.RailMemory key="memory" button={plannedProps("library-memory")}');
     // R3 P2: V1CommandPalette.onToggleRightPanel routes via toggleBotRightPanel & narrow overlay closes on mode switch / Cmd+W.
     expect(appSrc).toContain('if (ui.mode !== "bots") closeRightPanelOverlay();');
-    expect(appSrc).toMatch(/dispatchDailyShortcut\([\s\S]*?toggleBotRightPanel[\s\S]*?closeRightPanelOverlay/);
+    // Keys pressed in the app and chords forwarded out of a focused web page share one deps factory.
+    expect(appSrc).toMatch(/const deps = \(\) => \(\{[\s\S]*?toggleBotRightPanel,\s*closeRightPanelOverlay,\s*\}\);/);
+    expect(appSrc).toContain("dispatchDailyShortcut(e, deps());");
+    expect(appSrc).toContain("dispatchForwardedCommand(command, deps());");
     const dispatchSrc = fs.readFileSync(path.join(srcRoot, "ui-state/v1ShortcutsDispatch.ts"), "utf8");
     expect(dispatchSrc).toContain("else if (cur.rightPanelOverlayOpen && deps.closeRightPanelOverlay) deps.closeRightPanelOverlay();");
     expect(appSrc).toMatch(/onToggleRightPanel=\{[\s\S]*?toggleBotRightPanel\(\)/);

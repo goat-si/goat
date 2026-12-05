@@ -21,7 +21,7 @@ import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemSho
 import { useResponsiveSidebar } from "./ui-state/useNarrowViewport.ts";
 import { bindUiHistory } from "./ui-state/history.ts";
 import { isImeComposingEvent } from "./ui-state/ime.ts";
-import { dispatchDailyShortcut, subscribeModelPickerToggle } from "./ui-state/v1ShortcutsDispatch.ts";
+import { dispatchDailyShortcut, dispatchForwardedCommand, subscribeModelPickerToggle } from "./ui-state/v1ShortcutsDispatch.ts";
 import { resolveV1Navigation } from "./ui-state/v1Navigation.ts";
 import { useReadBaselines } from "./threads/useReadBaselines.ts";
 import { clock, duration } from "./lib/format.ts";
@@ -284,24 +284,32 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const shortcutStateRef = useRef(shortcutState());
   shortcutStateRef.current = shortcutState();
   useEffect(() => {
+    const deps = () => ({
+      state: shortcutStateRef.current,
+      client,
+      setUi,
+      toggleSidebar: () => {
+        const mode = shortcutStateRef.current.ui.mode;
+        if (mode !== "inbox" && mode !== "usage" && mode !== "routines" && mode !== "pulls") toggleSidebar();
+      },
+      toggleSidebarActivity: () => {
+        void sidebarActivityRef.current.toggleActivity();
+      },
+      toggleBotRightPanel,
+      closeRightPanelOverlay,
+    });
     const onKey = (e: KeyboardEvent) => {
-      dispatchDailyShortcut(e, {
-        state: shortcutStateRef.current,
-        client,
-        setUi,
-        toggleSidebar: () => {
-          const mode = shortcutStateRef.current.ui.mode;
-          if (mode !== "inbox" && mode !== "usage" && mode !== "routines" && mode !== "pulls") toggleSidebar();
-        },
-        toggleSidebarActivity: () => {
-          void sidebarActivityRef.current.toggleActivity();
-        },
-        toggleBotRightPanel,
-        closeRightPanelOverlay,
-      });
+      dispatchDailyShortcut(e, deps());
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    // Chords pressed in a focused web page reach the app as forwarded menu actions (Goat2BrowserHost asks for them).
+    const unsubscribeForwarded = window.goat2Desktop?.onMenuAction?.((command) => {
+      dispatchForwardedCommand(command, deps());
+    });
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      unsubscribeForwarded?.();
+    };
   }, [client, closeRightPanelOverlay, setUi, toggleBotRightPanel, toggleSidebar]);
 
   const lights = desktop ? <div data-no-drag="" style={{ width: 52, height: 12, flexShrink: 0 }} /> : <P.TrafficLights />;

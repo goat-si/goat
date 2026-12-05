@@ -28,7 +28,7 @@ others / to the right / all, the "+" launcher with v1's disabled reasons, scroll
 | 5d | Reopen closed tab, Cmd+Shift+T (`view.reopenClosed`), panel tabs and browser tabs with their page | `ReopenClosedViewShortcut.tsx`, `reopenClosedView.ts`, `preview/closePreviewSession.ts:44` | closed panel tabs are recorded (`rightPanelStore.ts:1229-1255`) but nothing reopens them; closing a browser tab records nothing | **slice S2** |
 | 5e | Browser toggle, Cmd+Shift+J (`preview.toggle`) | `shortcuts/chatRouteCommands.ts:118-136` → `useRightPanelActions.ts:186-199` | bound in the keymap, no handler (`previewActionBus` "toggle-panel" only reaches an already open Browser tab) | **slice S2** |
 | 5f | `rightPanel.toggleMaximized` | `useRightPanelActions.ts:322` | no handler; v1 gives it no default key (desktop menu / user binding only) | open (no default key, nothing a person sees by default) |
-| 5g | Panel chords while a web page has focus (Cmd+W, Cmd+T, Cmd+Alt+B, Cmd+Shift+T, …) | `ReopenClosedViewShortcut.tsx:50-63,233-261` forwards them out of the guest page as menu actions | `Goat2BrowserHost.tsx` forwards only find / URL / zoom (`DEFAULT_PREVIEW_FORWARDED_SHORTCUTS`) | **slice S3** |
+| 5g | Panel chords while a web page has focus (Cmd+W, Cmd+T, Cmd+Alt+B, Cmd+Shift+T, …) | `ReopenClosedViewShortcut.tsx:50-63,233-261` forwards them out of the guest page as menu actions | `Goat2BrowserHost.tsx` forwards only find / URL / zoom (`DEFAULT_PREVIEW_FORWARDED_SHORTCUTS`) | **slice S3**; v1 also forwards `rightPanel.toggleMaximized` and `workspace.focusNext/Previous`, which GOAT 2 has no handler for (open, with 5f) |
 | 1a | Engine + machine pill on the Browser tab | none (one engine); v1's outline Badge in the address row's leading slot names a non-default profile (`preview/PreviewView.tsx:959-967`) | nothing | **slice S1** |
 | 1b | Engine + machine pill on agent browser cards | none | nothing | **slice S1** |
 | 1c | Timeline screen_run rows | none | `ComputerUseHistorySection.tsx:94` shows `item.engine` when the host sets it | host never sets an engine (only one engine exists); recording engine + device per cell belongs with the engine-choice work (P3-S, PRD engines.md section 2), no READY now: nothing a person sees would change |
@@ -62,13 +62,21 @@ others / to the right / all, the "+" launcher with v1's disabled reasons, scroll
 
 | Slice | What a person sees | Red-first evidence | Verdict |
 |---|---|---|---|
-| S1 | Browser tab address row: "mac-studio" pill (full "in GOAT browser · mac-studio" in a wide panel / tooltip); agent browser cards: "in GOAT browser · mac-studio" line | `V1BrowserTab.browser.test.tsx` "says in the address row…" and "names only the engine…", `PreviewSessionStack.test.tsx` "says on a browser card…": failed before (no pill), pass after | light check gpt-6.1-terra xhigh APPROVE @ `996e6a48e` |
-| S2 | Cmd+Shift+T reopens the last closed right-panel tab (a Browser tab at its page) and shows its thread; Cmd+Shift+J opens / closes the Browser tab | `rightPanel/panelKeyboard.browser.test.tsx`: 3 of 4 failed before (nothing came back / no Browser tab), 4/4 after; the 4th (agent close not offered back) guards S2's own recording | in review |
-| S3 | Panel chords work while a web page has focus | | |
+| S1 | Browser tab address row: "mac-studio" pill (full "in GOAT browser · mac-studio" in a wide panel / tooltip); agent browser cards: "in GOAT browser · mac-studio" line | `V1BrowserTab.browser.test.tsx` "says in the address row…" and "names only the engine…", `PreviewSessionStack.test.tsx` "says on a browser card…": failed before (no pill), pass after | LANDED `a887543b48e` (light check gpt-6.1-terra xhigh APPROVE @ `996e6a48e`) |
+| S2 | Cmd+Shift+T reopens the last closed right-panel tab (a Browser tab at its page) and shows its thread; Cmd+Shift+J opens / closes the Browser tab | `rightPanel/panelKeyboard.browser.test.tsx`: 3 of 4 failed before (nothing came back / no Browser tab), 4/4 after; the 4th (agent close not offered back) guards S2's own recording | LANDED `f738f65120e` (light check gpt-6.1-terra xhigh APPROVE @ `eb4e392c8`) |
+| S3 | Cmd+W, Cmd+T, Cmd+Alt+B, Cmd+B, Cmd+Alt+U and (when a closed tab can come back) Cmd+Shift+T work while a web page has focus; after Close all, Cmd+Shift+T brings back the tab that was showing first (S2 P2) | `panelKeyboard.browser.test.tsx` "Cmd+W and Cmd+Shift+T work while the web page itself has focus" and "after closing every tab…": both failed before, pass after | in review |
 
 NOT RUN in this lane: the packaged desktop app, full CI.
 
 ## Open fix-forward
+
+- P2 (S2 light check), fixed in S3: Close all remembered Browser tabs after the other tabs and in strip order, so
+  Cmd+Shift+T brought a Browser tab back before the tab that was showing.
+- P2 (S2 light check), open: a reopened Browser tab gets its page, profile and viewport back but not its zoom or colour
+  scheme (v1 `reopenClosedView.ts:81-90` restores both). GOAT 2 keeps those only in the desktop's live tab state, with
+  no per-tab setting to seed before the page exists; GOAT 2's own Duplicate carries the same three.
+- P2 (S2 light check), rebutted: Cmd+Shift+J with no thread selected opens the Browser on the new-thread page's own
+  panel (`rightPanelThreadRef(null)`, which the new-thread page shows, as v1 keeps a panel for its draft thread).
 
 - P2 (S1 light check): below a 34rem Browser tab the address-row pill shows the machine name only; the engine is in the
   tooltip and accessible name, not on screen. Room for both there would squeeze the address field (screenshot check).

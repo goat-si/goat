@@ -13,8 +13,11 @@ const listeners = new Set<Listener>();
 type AgentTabListener = (request: { action: "open"; threadKey: string; tabId: string; url: string } | { action: "close"; threadKey: string; tabId: string }) => void;
 const agentTabListeners = new Set<AgentTabListener>();
 const noop = async () => undefined;
+type Forwarded = ReadonlyArray<{ command: string; shortcut: { key: string; modKey: boolean; shiftKey: boolean; altKey: boolean } }>;
+const forwarded = { last: [] as Forwarded };
+const menuListeners = new Set<(action: string) => void>();
 const fakePreview = Object.freeze({
-  setForwardedShortcuts: noop, createTab: noop, closeTab: noop, registerWebview: noop, navigate: noop, goBack: noop, goForward: noop,
+  setForwardedShortcuts: async (shortcuts: Forwarded) => { forwarded.last = shortcuts; }, createTab: noop, closeTab: noop, registerWebview: noop, navigate: noop, goBack: noop, goForward: noop,
   refresh: noop, stopLoading: noop, zoomIn: noop, zoomOut: noop, resetZoom: noop, setZoomFactor: noop, hardReload: noop,
   setAudioMuted: noop, openDevTools: noop,
   getPreviewConfig: async () => ({ partition: "persist:goat2-browser", webPreferences: "sandbox=yes" }),
@@ -23,7 +26,13 @@ const fakePreview = Object.freeze({
   recording: { onInput: () => () => undefined, onPrivate: () => () => undefined },
   onAgentTab: (listener: AgentTabListener) => { agentTabListeners.add(listener); return () => agentTabListeners.delete(listener); },
 });
-(window as unknown as { goat2Desktop: unknown }).goat2Desktop = Object.freeze({ platform: "darwin", preview: fakePreview });
+(window as unknown as { goat2Desktop: unknown }).goat2Desktop = Object.freeze({
+  platform: "darwin",
+  preview: fakePreview,
+  onMenuAction: (listener: (action: string) => void) => { menuListeners.add(listener); return () => menuListeners.delete(listener); },
+});
+/** The desktop forwarding a chord pressed in a focused web page (apps/desktop/src/preview/Input.ts -> menu action). */
+const pressInPage = (command: string) => { for (const listener of menuListeners) listener(command); };
 
 const { useRightPanelStore, selectThreadRightPanelState } = await import("../../../rightPanelStore");
 const { useClosedViewStore } = await import("../../../closedViewStore");
@@ -31,7 +40,7 @@ const { V1Boundary } = await import("../../V1Boundary");
 const { rightPanelThreadRef, V1ThreadRightPanel } = await import("./V1ThreadRightPanel");
 const { Goat2BrowserHost } = await import("../browser/Goat2BrowserHost");
 const { openGoat2BrowserTab } = await import("../../previewStateStore");
-const { dispatchDailyShortcut, liveDailyShortcutLookup } = await import("../../../../ui-state/v1ShortcutsDispatch");
+const { dispatchDailyShortcut, dispatchForwardedCommand, liveDailyShortcutLookup } = await import("../../../../ui-state/v1ShortcutsDispatch");
 const { DEFAULT_UI } = await import("../../../../ui-state/uiState");
 const { scopedThreadKey } = await import("@goat/client-runtime/environment");
 
@@ -55,19 +64,22 @@ async function mount(shownThread: string) {
   document.body.append(row);
   const root = createRoot(row);
   const setUi = vi.fn();
-  const onKey = (event: KeyboardEvent) =>
-    dispatchDailyShortcut(event, {
-      state: { ui: { ...DEFAULT_UI, mode: "threads", threadId: shownThread }, rows: [], main: null, bot: null, cards: { [THREAD]: card(THREAD), [OTHER]: card(OTHER) }, projects: [] },
-      client: { command: vi.fn() } as never,
-      setUi,
-      toggleSidebar: vi.fn(),
-      lookup: liveDailyShortcutLookup,
-      platform: "MacIntel",
-      confirmDialogActive: false,
-    });
+  const deps = () => ({
+    state: { ui: { ...DEFAULT_UI, mode: "threads" as const, threadId: shownThread }, rows: [], main: null, bot: null, cards: { [THREAD]: card(THREAD), [OTHER]: card(OTHER) }, projects: [] },
+    client: { command: vi.fn() } as never,
+    setUi,
+    toggleSidebar: vi.fn(),
+    lookup: liveDailyShortcutLookup,
+    platform: "MacIntel",
+    confirmDialogActive: false,
+  });
+  const onKey = (event: KeyboardEvent) => dispatchDailyShortcut(event, deps());
   window.addEventListener("keydown", onKey);
+  // As App.tsx routes forwarded chords.
+  const unsubscribeForwarded = window.goat2Desktop!.onMenuAction!((command) => dispatchForwardedCommand(command, deps()));
   cleanups.push(() => {
     window.removeEventListener("keydown", onKey);
+    unsubscribeForwarded();
     root.unmount();
     row.remove();
   });
@@ -139,4 +151,45 @@ it("Cmd+Shift+J opens the Browser tab, closes the panel showing it, and opens th
   await expect.poll(() => panel(ref).isOpen).toBe(true);
   expect(panel(ref).activeSurfaceId).toBe(first);
   expect(panel(ref).surfaces.filter((surface) => surface.kind === "preview")).toHaveLength(1);
+});
+
+const forwardedChords = () =>
+  forwarded.last.map(({ command, shortcut }) => command + "=" + (shortcut.modKey ? "mod+" : "") + (shortcut.altKey ? "alt+" : "") + (shortcut.shiftKey ? "shift+" : "") + shortcut.key);
+
+it("Cmd+W and Cmd+Shift+T work while the web page itself has focus (GOAT 1 forwards them out of the page)", async () => {
+  openGoat2BrowserTab(ref, "tab-1", "https://example.com/");
+  useRightPanelStore.getState().openBrowser(ref, "tab-1");
+  await mount(THREAD);
+  await expect.poll(() => webviewSrcs()).toEqual(["https://example.com/"]);
+
+  // The desktop is asked to hand back v1's layout chords from a focused page; Cmd+Shift+T only once something can come back.
+  await expect.poll(forwardedChords).toEqual(expect.arrayContaining(["rightPanel.close=mod+w", "rightPanel.toggle=mod+alt+b", "rightPanel.new=mod+t", "sidebar.toggle=mod+b"]));
+  expect(forwardedChords().some((chord) => chord.startsWith("view.reopenClosed="))).toBe(false);
+
+  pressInPage("rightPanel.close");
+  await expect.poll(() => tabs().length).toBe(0);
+  await expect.poll(forwardedChords).toContain("view.reopenClosed=mod+shift+t");
+
+  pressInPage("view.reopenClosed");
+  await expect.poll(() => tabs().length).toBe(1);
+  await expect.poll(() => webviewSrcs()).toEqual(["https://example.com/"]);
+});
+
+it("after closing every tab, Cmd+Shift+T first brings back the tab that was showing", async () => {
+  openGoat2BrowserTab(ref, "tab-1", "https://example.com/");
+  useRightPanelStore.getState().openBrowser(ref, "tab-1");
+  // The Agents tab is showing (its page is the thread's own; none is passed here). "Close all" is the store action the
+  // tab menu runs (RightPanelTabs.tsx "close-all" -> onCloseAllSurfaces).
+  useRightPanelStore.getState().openAgents(ref);
+  await mount(THREAD);
+  expect(panel(ref).activeSurfaceId).toBe("agents");
+  await expect.poll(() => agentTabListeners.size).toBeGreaterThan(0);
+
+  useRightPanelStore.getState().closeAllSurfaces(ref);
+  await expect.poll(() => panel(ref).surfaces.length).toBe(0);
+
+  await userEvent.keyboard("{Meta>}{Shift>}t{/Shift}{/Meta}");
+  await expect.poll(() => panel(ref).surfaces.map((surface) => surface.id)).toEqual(["agents"]);
+  await userEvent.keyboard("{Meta>}{Shift>}t{/Shift}{/Meta}");
+  await expect.poll(() => panel(ref).surfaces.map((surface) => surface.kind)).toEqual(["agents", "preview"]);
 });

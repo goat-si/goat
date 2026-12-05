@@ -34,6 +34,7 @@ import {
   resolveDailyShortcut,
   topOfPinnedRunOrderKey,
   visibleSidebarThreadIds,
+  type DailyShortcutAction,
   type DailyShortcutLookup,
   type ShortcutKeyEventLike,
 } from "./shortcuts.ts";
@@ -191,6 +192,7 @@ export function resolveFavoriteEditorTarget(
 export function dispatchDailyShortcut(
   event: DispatchableKeyboardEvent,
   deps: DailyShortcutDispatchDeps,
+  forwardedAction?: DailyShortcutAction,
 ): boolean {
   const cur = deps.state;
   const activeThreadId =
@@ -208,7 +210,7 @@ export function dispatchDailyShortcut(
     ...(deps.platform !== undefined ? { platform: deps.platform } : {}),
     doc,
   });
-  const action = resolveDailyShortcut(event, ctx, deps.lookup ?? liveDailyShortcutLookup);
+  const action = forwardedAction ?? resolveDailyShortcut(event, ctx, deps.lookup ?? liveDailyShortcutLookup);
   if (!action) return false;
 
   const notifyError =
@@ -488,4 +490,33 @@ export function dispatchDailyShortcut(
       return false;
     }
   }
+}
+
+/** v1 forwarded layout commands (browser/forwardedShortcuts.ts) and the daily action each one runs here. */
+const FORWARDED_COMMAND_ACTIONS: Readonly<Record<string, DailyShortcutAction>> = {
+  "sidebar.toggle": { type: "toggle_sidebar" },
+  "sidebar.toggleActivity": { type: "toggle_sidebar_activity" },
+  "rightPanel.toggle": { type: "toggle_right_panel" },
+  "rightPanel.close": { type: "close_active" },
+  "view.reopenClosed": { type: "reopen_closed_view" },
+};
+
+const FORWARDED_EVENT: DispatchableKeyboardEvent = {
+  key: "",
+  metaKey: false,
+  ctrlKey: false,
+  altKey: false,
+  shiftKey: false,
+  preventDefault: () => undefined,
+};
+
+/**
+ * Runs a chord the desktop forwarded out of a focused web page (a menu action named by its keybinding command, GOAT 1
+ * ReopenClosedViewShortcut.tsx:218-222 and the chat route's menu actions @ 916b5ccc1b2) as if it had been pressed in
+ * the app. Other menu actions (rightPanel.new, preview.*) have their own listeners; returns false for them.
+ */
+export function dispatchForwardedCommand(command: string, deps: DailyShortcutDispatchDeps): boolean {
+  const action = FORWARDED_COMMAND_ACTIONS[command];
+  if (!action) return false;
+  return dispatchDailyShortcut(FORWARDED_EVENT, deps, action);
 }
