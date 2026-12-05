@@ -36,8 +36,7 @@ use super::git_actions::{
     CheckoutBranchInput, CreateBranchInput, CreatePrInput, DeleteBranchInput, ForgePrDriver,
     GitActionError, GitStatusOptions, GitTextOptions, PublishRepositoryLookup, StackedActionInput,
     checkout_branch, create_branch, delete_branch, ensure_repo_root, init_repository,
-    read_git_status, read_git_status_with_options, resolve_common_dir,
-    run_stacked_action_with_text_options,
+    read_git_status, resolve_common_dir, run_stacked_action_with_text_options,
 };
 use super::helper::{HelperBackend, HelperConfig};
 use super::vcs_broadcaster::{
@@ -1634,12 +1633,13 @@ impl ForgeHost {
         if options.refresh_upstream {
             let _ = self.refresh_upstream(cwd).await;
         }
-        let mut status = read_git_status_with_options(
+        let mut status = super::git_actions::read_status_for_request(
             &self.git,
             cwd,
             GitStatusOptions {
                 include_branch_changes: options.include_branch_changes,
             },
+            options.refresh_upstream,
         )
         .await?;
         // Boxed helper: an inline publish-fence read grows every git_status future on the remote panel path.

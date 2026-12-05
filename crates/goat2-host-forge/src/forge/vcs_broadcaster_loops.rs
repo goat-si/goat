@@ -23,7 +23,7 @@ use tokio::sync::watch;
 use crate::worktree::git::Git;
 
 use super::git_actions::isolated_fetch::{UpstreamFetchCoordinator, UpstreamRefreshOutcome};
-use super::git_actions::{GitActionError, GitStatusOptions, read_git_status_with_options};
+use super::git_actions::{GitActionError, GitStatusOptions, read_fresh_git_status_with_options};
 use super::vcs_broadcaster::{BranchEntry, StatusEntry, VcsStatusUpdate};
 use super::vcs_noisy_policy::{
     DirtyFingerprintBatch, compute_dirty_fingerprint_batch, refresh_cached_noisy_policies,
@@ -162,7 +162,7 @@ pub(super) async fn read_status_with_lock_retry(
     shutdown_rx: &mut watch::Receiver<bool>,
 ) -> Result<GitStatusResult, GitActionError> {
     retry_status_read(shutdown_rx, INDEX_LOCK_RETRY_BASE, || {
-        read_git_status_with_options(
+        read_fresh_git_status_with_options(
             git,
             canonical_cwd,
             GitStatusOptions {

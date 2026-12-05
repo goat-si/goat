@@ -36,7 +36,7 @@ use tokio::task::JoinHandle;
 use crate::worktree::git::Git;
 
 use super::git_actions::isolated_fetch::{UpstreamFetchCoordinator, UpstreamRefreshOutcome};
-use super::git_actions::{GitActionError, GitStatusOptions, read_git_status_with_options};
+use super::git_actions::{GitActionError, GitStatusOptions, read_fresh_git_status_with_options};
 use super::vcs_broadcaster_loops::{
     publish_status_update, read_status_with_lock_retry, run_branch_debouncer, run_status_debouncer,
     run_upstream_poller, wait_ready,
@@ -435,7 +435,7 @@ impl VcsStatusBroadcaster {
             || active_entry
                 .as_ref()
                 .is_some_and(|e| e.branch_changes_demand.load(Ordering::Acquire) > 0);
-        let status = read_git_status_with_options(
+        let status = read_fresh_git_status_with_options(
             &self.git,
             &canonical,
             GitStatusOptions {
@@ -501,7 +501,7 @@ impl VcsStatusBroadcaster {
             return;
         };
         let want_branch = entry.branch_changes_demand.load(Ordering::Acquire) > 0;
-        if let Ok(status) = read_git_status_with_options(
+        if let Ok(status) = read_fresh_git_status_with_options(
             &self.git,
             &canonical,
             GitStatusOptions {

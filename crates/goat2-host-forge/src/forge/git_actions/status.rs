@@ -1,0 +1,511 @@
+use super::*;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Instant;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, Semaphore, SemaphorePermit};
+
+const RESULT_TTL: Duration = Duration::from_millis(150);
+const MAX_IDLE_SLOTS: usize = 16;
+static READS: Semaphore = Semaphore::const_new(2);
+static WORKTREES: LazyLock<Mutex<HashMap<PathBuf, Arc<WorktreeSlot>>>> =
+    LazyLock::new(Mutex::default);
+
+struct Snapshot {
+    status: GitStatusResult,
+    branch_changes: tokio::sync::OnceCell<Option<goat2_contracts::GitBranchChanges>>,
+    primary_remote: Option<String>,
+    default_branch: Option<String>,
+    has_untracked: bool,
+}
+
+struct Completed {
+    started: Instant,
+    finished: Instant,
+    snapshot: Result<Arc<Snapshot>, GitActionError>,
+}
+
+#[derive(Default)]
+struct WorktreeSlot {
+    gate: Arc<AsyncMutex<()>>,
+    completed: Mutex<Option<Completed>>,
+}
+
+// --show-toplevel resolves subdirectories and symlinks but distinguishes linked worktrees.
+fn slot_for(root: &Path) -> Arc<WorktreeSlot> {
+    let mut slots = WORKTREES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = slots.get(root) {
+        return Arc::clone(existing);
+    }
+    let full = slots.len() >= MAX_IDLE_SLOTS;
+    slots.retain(|_, slot| {
+        Arc::strong_count(slot) > 1
+            || (!full
+                && slot
+                    .completed
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .is_some_and(|last| last.finished.elapsed() < RESULT_TTL))
+    });
+    Arc::clone(slots.entry(root.to_owned()).or_default())
+}
+
+// The Git runner retains this through child exit on cancellation, including the registry
+// entry so another request cannot acquire a new gate for the same path during cleanup.
+struct ReadPermit {
+    _slot: Arc<WorktreeSlot>,
+    _worktree: OwnedMutexGuard<()>,
+    _global: SemaphorePermit<'static>,
+}
+
+impl WorktreeSlot {
+    async fn read(
+        self: &Arc<Self>,
+        git: &Git,
+        root: &Path,
+        root_path: Option<String>,
+        requested: Instant,
+        fresh: bool,
+    ) -> Result<Arc<Snapshot>, GitActionError> {
+        let lock = Arc::clone(&self.gate).lock_owned().await;
+        {
+            let completed = self.completed.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(last) = completed.as_ref()
+                && requested <= (if fresh { last.started } else { last.finished })
+                && last.finished.elapsed() <= RESULT_TTL
+            {
+                return last.snapshot.clone();
+            }
+        }
+        let global = READS
+            .acquire()
+            .await
+            .expect("static status semaphore stays open");
+        let permit = Arc::new(ReadPermit {
+            _slot: Arc::clone(self),
+            _worktree: lock,
+            _global: global,
+        });
+        // The scan belongs to the worktree. A disconnected RPC can stop awaiting it
+        // while another caller still receives its result.
+        let git = git.clone();
+        let root = root.to_owned();
+        let slot = Arc::clone(self);
+        tokio::spawn(async move {
+            let started = Instant::now();
+            let snapshot = scan(&git, &root, root_path, Arc::clone(&permit))
+                .await
+                .map(Arc::new);
+            *slot.completed.lock().unwrap_or_else(|e| e.into_inner()) = Some(Completed {
+                started,
+                finished: Instant::now(),
+                snapshot: snapshot.clone(),
+            });
+            drop(permit);
+            snapshot
+        })
+        .await
+        .map_err(|_| GitActionError::Unavailable("Git status worker stopped.".into()))?
+    }
+}
+
+/// Options controlling extra computed fields in [`read_git_status_with_options`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GitStatusOptions {
+    pub include_branch_changes: bool,
+}
+
+/// Read local Git status (v1 `GitVcsDriverCore.statusDetails`, `:2040-2235`).
+pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, GitActionError> {
+    read_fresh_git_status_with_options(git, cwd, GitStatusOptions::default()).await
+}
+
+/// Read local Git status with optional branch-vs-base diff totals and remote-derived provider.
+pub async fn read_git_status_with_options(
+    git: &Git,
+    cwd: &Path,
+    options: GitStatusOptions,
+) -> Result<GitStatusResult, GitActionError> {
+    read_status_for_request(git, cwd, options, false).await
+}
+
+/// Watch events, explicit upstream refreshes and mutation preconditions need a scan begun
+/// after the event or mutation, even if another caller was already scanning.
+pub(crate) async fn read_fresh_git_status_with_options(
+    git: &Git,
+    cwd: &Path,
+    options: GitStatusOptions,
+) -> Result<GitStatusResult, GitActionError> {
+    read_status_for_request(git, cwd, options, true).await
+}
+
+pub(crate) async fn read_status_for_request(
+    git: &Git,
+    cwd: &Path,
+    options: GitStatusOptions,
+    fresh: bool,
+) -> Result<GitStatusResult, GitActionError> {
+    let requested = Instant::now();
+    if !cwd.is_absolute() {
+        return Err(GitActionError::InvalidRequest(
+            "cwd must be an absolute path.".to_owned(),
+        ));
+    }
+    if !cwd.is_dir() {
+        return Err(GitActionError::Unavailable(
+            "Workspace folder is unavailable.".to_owned(),
+        ));
+    }
+
+    // Index lock check + repository root in one spawn (v1 GitVcsDriverCore.ts:1490-1497,2049-2084).
+    let rev_out = git
+        .run(
+            "git_actions.status.index_path",
+            cwd,
+            &["rev-parse", "--git-path", "index", "--show-toplevel"],
+            GitOptions {
+                allow_non_zero_exit: true,
+                env: non_interactive_env(),
+                timeout: Some(QUICK_TIMEOUT),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(map_git_error)?;
+    if !rev_out.success() {
+        if is_non_repository_stderr(&rev_out.stderr) {
+            return Ok(non_repo_status());
+        }
+        return Err(GitActionError::GitFailed("Git status failed.".to_owned()));
+    }
+    let mut rev_lines = rev_out.stdout.lines();
+    let index_rel = rev_lines
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(['\r', '\n']);
+    let root_path = rev_lines
+        .next()
+        .map(|s| s.trim_end_matches(['\r', '\n']).to_owned())
+        .filter(|s| !s.is_empty());
+    if !index_rel.is_empty() {
+        let index_path = if Path::new(index_rel).is_absolute() {
+            PathBuf::from(index_rel)
+        } else {
+            cwd.join(index_rel)
+        };
+        let mut lock_os = index_path.into_os_string();
+        lock_os.push(".lock");
+        if PathBuf::from(lock_os).exists() {
+            return Err(GitActionError::Precondition(
+                "Git index is locked. Status will resume when the index lock is removed."
+                    .to_owned(),
+            ));
+        }
+    }
+
+    let root = root_path.as_deref().map(Path::new).unwrap_or(cwd);
+    let slot = slot_for(root);
+    let snapshot = slot
+        .read(git, root, root_path.clone(), requested, fresh)
+        .await?;
+    let mut result = snapshot.status.clone();
+    if options.include_branch_changes && result.is_repo {
+        result.branch_changes = snapshot
+            .branch_changes
+            .get_or_init(|| {
+                branch_changes::read_branch_change_totals(
+                    git,
+                    branch_changes::BranchChangesInput {
+                        cwd: root,
+                        root_path: root_path.as_deref(),
+                        branch: result.ref_name.as_deref(),
+                        is_default_ref: result.is_default_ref,
+                        primary_remote: snapshot.primary_remote.as_deref(),
+                        default_branch: snapshot.default_branch.as_deref(),
+                        has_untracked: snapshot.has_untracked,
+                    },
+                )
+            })
+            .await
+            .clone();
+    }
+    Ok(result)
+}
+
+async fn scan(
+    git: &Git,
+    cwd: &Path,
+    root_path: Option<String>,
+    permit: Arc<ReadPermit>,
+) -> Result<Snapshot, GitActionError> {
+    // Run independent local reads concurrently (v1 GitVcsDriverCore.ts:1535-1580).
+    // Pass `--untracked-files=normal` explicitly so user gitconfig (`status.showUntrackedFiles=all`)
+    // never forces recursive crawls through large untracked directories.
+    let (status_res, remotes_res, default_branch) = tokio::join!(
+        git.run(
+            "git_actions.status.porcelain",
+            cwd,
+            &[
+                "status",
+                "--porcelain=2",
+                "--branch",
+                "-z",
+                "--untracked-files=normal",
+            ],
+            GitOptions {
+                hold_until_exit: Some(permit),
+                allow_non_zero_exit: true,
+                env: non_interactive_env(),
+                timeout: Some(QUICK_TIMEOUT),
+                ..Default::default()
+            },
+        ),
+        list_remotes(git, cwd),
+        resolve_default_branch(git, cwd),
+    );
+    let status_out = status_res.map_err(map_git_error)?;
+    if !status_out.success() {
+        if is_non_repository_stderr(&status_out.stderr) {
+            return Ok(Snapshot {
+                status: non_repo_status(),
+                branch_changes: Default::default(),
+                default_branch: None,
+                primary_remote: None,
+                has_untracked: false,
+            });
+        }
+        if status_out
+            .stderr
+            .to_ascii_lowercase()
+            .contains("index.lock")
+        {
+            return Err(GitActionError::Precondition(
+                "Git index is locked. Status will resume when the index lock is removed."
+                    .to_owned(),
+            ));
+        }
+        return Err(GitActionError::GitFailed("Git status failed.".to_owned()));
+    }
+
+    let mut ref_name: Option<String> = None;
+    let mut upstream_ref: Option<String> = None;
+    let mut ahead_count: u32 = 0;
+    let mut behind_count: u32 = 0;
+    let mut upstream_live = false;
+    let mut has_working_tree_changes = false;
+    let mut status_paths: BTreeSet<String> = BTreeSet::new();
+    let mut tracked_paths: BTreeSet<String> = BTreeSet::new();
+
+    let records: Vec<&str> = status_out.stdout.split('\0').collect();
+    let mut idx = 0;
+    while idx < records.len() {
+        let line = records[idx];
+        idx += 1;
+        if let Some(rest) = line.strip_prefix("# branch.head ") {
+            let trimmed = rest.trim();
+            ref_name =
+                (!trimmed.is_empty() && !trimmed.starts_with('(')).then(|| trimmed.to_owned());
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("# branch.upstream ") {
+            let trimmed = rest.trim();
+            upstream_ref = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("# branch.ab ") {
+            upstream_live = true;
+            let (a, b) = parse_branch_ab(rest.trim());
+            ahead_count = a;
+            behind_count = b;
+            continue;
+        }
+        if line == "# branch.oid (initial)" {
+            upstream_live = true;
+        }
+        if !line.is_empty() && !line.starts_with('#') {
+            has_working_tree_changes = true;
+            let is_tracked = !line.starts_with("? ");
+            if let Some(path) = parse_porcelain_path(line) {
+                status_paths.insert(path.to_owned());
+                if is_tracked {
+                    tracked_paths.insert(path.to_owned());
+                }
+            }
+            if line.starts_with("2 ")
+                && let Some(orig) = records.get(idx).copied()
+            {
+                idx += 1;
+                if !orig.is_empty() {
+                    status_paths.insert(orig.to_owned());
+                    tracked_paths.insert(orig.to_owned());
+                }
+            }
+        }
+    }
+
+    // Numstat against HEAD, with unborn-HEAD fallback (v1 GitVcsDriverCore.ts:2108-2137).
+    // Skip `diff-index` entirely when porcelain reported zero tracked changes, and scope it to
+    // the changed tracked paths (from repo root with `--literal-pathspecs`) when small so large
+    // repositories with stale stat caches never re-hash unchanged files twice.
+    let mut numstat = BTreeMap::new();
+    if !tracked_paths.is_empty() {
+        let diff_out = if should_scope_diff_index(&tracked_paths)
+            && let Some(root) = root_path.as_deref()
+        {
+            let mut args: Vec<&str> = Vec::with_capacity(7 + tracked_paths.len());
+            args.extend([
+                "--literal-pathspecs",
+                "diff-index",
+                "-M",
+                "--numstat",
+                "-z",
+                "HEAD",
+                "--",
+            ]);
+            args.extend(tracked_paths.iter().map(String::as_str));
+            git.run(
+                "git_actions.status.numstat",
+                Path::new(root),
+                &args,
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    env: non_interactive_env(),
+                    timeout: Some(QUICK_TIMEOUT),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(map_git_error)?
+        } else {
+            git.run(
+                "git_actions.status.numstat",
+                cwd,
+                &["diff-index", "-M", "--numstat", "-z", "HEAD", "--"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    env: non_interactive_env(),
+                    timeout: Some(QUICK_TIMEOUT),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(map_git_error)?
+        };
+        if diff_out.success() {
+            numstat = parse_numstat_z(&diff_out.stdout);
+        } else if is_unborn_head_stderr(&diff_out.stderr) {
+            for args in [
+                &["diff", "--cached", "--numstat", "-z"][..],
+                &["diff-files", "--numstat", "-z"][..],
+            ] {
+                if let Ok(out) = git
+                    .run(
+                        "git_actions.status.numstat_unborn",
+                        cwd,
+                        args,
+                        GitOptions {
+                            allow_non_zero_exit: true,
+                            env: non_interactive_env(),
+                            timeout: Some(QUICK_TIMEOUT),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    && out.success()
+                {
+                    for (path, (add, del)) in parse_numstat_z(&out.stdout) {
+                        let entry = numstat.entry(path).or_insert((0, 0));
+                        entry.0 = entry.0.saturating_add(add);
+                        entry.1 = entry.1.saturating_add(del);
+                    }
+                }
+            }
+        }
+    }
+
+    let has_untracked = branch_changes::has_untracked_entries(&status_paths, &tracked_paths);
+    for path in status_paths {
+        numstat.entry(path).or_insert((0, 0));
+    }
+    let mut total_ins: u32 = 0;
+    let mut total_del: u32 = 0;
+    let files: Vec<GitStatusFile> = numstat
+        .into_iter()
+        .map(|(path, (insertions, deletions))| {
+            total_ins = total_ins.saturating_add(insertions);
+            total_del = total_del.saturating_add(deletions);
+            GitStatusFile {
+                path,
+                insertions,
+                deletions,
+            }
+        })
+        .collect();
+
+    let remotes = remotes_res?;
+    let has_primary_remote = !remotes.is_empty();
+    let primary_remote = crate::worktree::default_branch::resolve_primary_remote(&remotes);
+    // v1 gitPushDestinationChecks.ts:50-56 and GitVcsDriverCore.ts:1678-1710 @ 064e2b2814d.
+    if !upstream_live {
+        upstream_ref = None;
+    }
+    let is_default_ref = ref_name.as_deref().is_some_and(|b| {
+        default_branch.as_deref() == Some(b)
+            || (default_branch.is_none() && matches!(b, "main" | "master"))
+    });
+    let (base_ahead, source_control_provider) = tokio::join!(
+        async {
+            if let Some(branch) = ref_name
+                .as_deref()
+                .filter(|_| !is_default_ref || upstream_ref.is_none())
+            {
+                upstream::ahead_against_base(
+                    git,
+                    cwd,
+                    branch,
+                    primary_remote,
+                    default_branch.as_deref(),
+                )
+                .await
+            } else {
+                0
+            }
+        },
+        provider::resolve_source_control_provider(git, cwd, &remotes),
+    );
+    if upstream_ref.is_none() && ref_name.is_some() {
+        ahead_count = base_ahead;
+        behind_count = 0;
+    }
+    let ahead_of_default_count = if is_default_ref { 0 } else { base_ahead };
+
+    let status = GitStatusResult {
+        is_repo: true,
+        source_control_provider,
+        has_primary_remote,
+        publish_pending: None,
+        is_default_ref,
+        ref_name,
+        has_upstream: upstream_ref.is_some(),
+        upstream_ref,
+        ahead_count,
+        behind_count,
+        ahead_of_default_count,
+        has_working_tree_changes,
+        working_tree: GitWorkingTreeStatus {
+            root_path,
+            files,
+            insertions: total_ins,
+            deletions: total_del,
+        },
+        branch_changes: None,
+        pr: None,
+    };
+    Ok(Snapshot {
+        status,
+        branch_changes: Default::default(),
+        primary_remote: primary_remote.map(str::to_owned),
+        default_branch,
+        has_untracked,
+    })
+}
