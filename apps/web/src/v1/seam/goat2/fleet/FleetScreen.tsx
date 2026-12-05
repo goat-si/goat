@@ -217,6 +217,8 @@ export interface FleetScreenProps {
    * the Update dialog reads, refreshed every 30 minutes). null: no check yet.
    */
   readonly updateCheck?: FleetUpdateCheckResult | null;
+  /** Drawn beside the Table | Analysis tabs (Add a machine). */
+  readonly headerAction?: ReactNode;
 }
 
 const NO_SUBSCRIBE = () => () => {};
@@ -453,6 +455,7 @@ export function FleetScreen(props: FleetScreenProps) {
                   : tr("fleet.status.lastKnownReason", { reason: props.unavailable })}
             </div>
           </div>
+          {props.headerAction}
           <Tabs tab={props.tab} onTab={props.onTab} analysis />
         </div>
 

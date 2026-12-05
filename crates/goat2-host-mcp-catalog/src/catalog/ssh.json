@@ -45,7 +45,7 @@
     "path": "ssh.host_list",
     "name": "goat_ssh_host_list",
     "summary": "List remote hosts available for thread launch",
-    "description": "List this machine and bound remote Pen 2 hosts available for remote execution, backed by machine.status.",
+    "description": "List this machine and bound remote Pen 2 hosts available for remote execution, backed by machine.status. sshTargets lists the SSH hosts goat_ssh_host_add takes: literal Host names from ~/.ssh/config and its includes, Pen aliases, GOAT's own aliases and known_hosts entries no config names (target and source only).",
     "effect": "read",
     "requires": "thread",
     "inputSchema": {
@@ -60,7 +60,7 @@
         "args": {}
       }
     ],
-    "guide": "Inspect available remote hosts and this machine's identity before calling ssh.thread_launch or thread.launch.",
+    "guide": "Inspect available remote hosts and this machine's identity before calling ssh.thread_launch or thread.launch. To add a machine that is not in the fleet yet, pick a target from sshTargets (source ssh_config, pen, goat or known_hosts) and pass it to goat_ssh_host_add.",
     "annotations": {
       "title": "List available remote hosts",
       "idempotentHint": true,
@@ -142,6 +142,81 @@
       "title": "Prepare remote SSH host",
       "idempotentHint": true,
       "openWorldHint": true
+    }
+  },
+  {
+    "path": "ssh.host_add",
+    "name": "goat_ssh_host_add",
+    "aliases": ["connection.add_ssh", "goat_connection_add_ssh"],
+    "summary": "Add a machine over SSH and join it to this fleet",
+    "description": "Connect an SSH host to this fleet: an alias from goat_ssh_host_list sshTargets or an address (user@host[:port]). GOAT checks the host key, signs in with keys only, installs or starts GOAT there and waits for it to join. A key nobody approved returns needs_human: a person reviews it in Fleet > Add a machine; agents never see or approve keys. goat_connection_add_ssh runs the same handler.",
+    "effect": "write",
+    "capability": "threads.remote",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "ssh.host_list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "host": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "user": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "clientRequestId": { "type": "string", "minLength": 1, "maxLength": 256 }
+      },
+      "required": ["host", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Add a host from ~/.ssh/config",
+        "args": {
+          "host": "build-linux-1",
+          "clientRequestId": "ssh-add-1"
+        }
+      }
+    ],
+    "guide": "Top-level owner threads only; child and worker threads are refused. host also takes [v6]:port; user and port apply to an address only. GOAT signs in with keys or ssh-agent only and never replaces a changed key. outcome connected names the machine that joined; failed carries failure, message and fix (a command for the person, such as ssh-copy-id). On needs_human relay the handoff title to the person (they can also run goat2 ssh add <host> in a terminal) and wait; once they trust the key, call goat_ssh_host_add again with the same host and a new clientRequestId (a repeated clientRequestId replays the earlier answer). Reconcile with ssh.host_list.",
+    "annotations": {
+      "title": "Add a machine over SSH",
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "ssh.host_forget",
+    "name": "goat_ssh_host_forget",
+    "summary": "Forget an SSH host GOAT added for an address",
+    "description": "Remove the SSH alias and pinned host key GOAT made for an address (~/.ssh/goat2-hosts). Hosts from ~/.ssh/config, Pen and known_hosts are not GOAT's and stay. The machine stays in the fleet until it is forgotten there (machine.forget). removed false means GOAT had nothing to remove.",
+    "effect": "destructive",
+    "capability": "threads.remote",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "ssh.host_list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "alias": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "clientRequestId": { "type": "string", "minLength": 1, "maxLength": 256 }
+      },
+      "required": ["alias", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Forget a GOAT-made alias",
+        "args": {
+          "alias": "goat2-10-0-0-5-2222",
+          "clientRequestId": "ssh-forget-1"
+        }
+      }
+    ],
+    "guide": "Top-level owner threads only. Pass an alias with source goat from goat_ssh_host_list's sshTargets. Forgetting a host that is already gone reports removed false. Reconcile with ssh.host_list.",
+    "annotations": {
+      "title": "Forget an SSH host",
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   }
 ]

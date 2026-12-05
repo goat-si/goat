@@ -2120,9 +2120,21 @@
           "$ref": "#/$defs/SlackChannelResult",
           "description": "Result of `slack_channel`: the Slack connection (never its tokens) and the op's answer."
         },
+        "sshConnect": {
+          "$ref": "#/$defs/SshConnectResult",
+          "description": "Result of `ssh_connect`."
+        },
+        "sshForget": {
+          "$ref": "#/$defs/SshForgetResult",
+          "description": "Result of `ssh_forget`."
+        },
         "sshHostPrepare": {
           "$ref": "#/$defs/SshHostPrepareResult",
           "description": "Result of `ssh_host_prepare`."
+        },
+        "sshHosts": {
+          "$ref": "#/$defs/SshHostList",
+          "description": "Result of `ssh_hosts_list`."
         },
         "stopAgents": {
           "description": "`stop_agents`: one result per target, in request order. Absent for every other command;\nnever null.",
@@ -16502,6 +16514,310 @@
       ],
       "type": "string"
     },
+    "SshConnectFailure": {
+      "description": "Why an `ssh_connect` failed.",
+      "oneOf": [
+        {
+          "const": "invalid_target",
+          "description": "The address or user/port did not parse.",
+          "type": "string"
+        },
+        {
+          "const": "unreachable",
+          "description": "No answer from the host (name, network, port or sshd).",
+          "type": "string"
+        },
+        {
+          "const": "host_key_changed",
+          "description": "The host presented a different key than the one known or approved. GOAT never replaces a key; Forget the\nhost and add it again to review the new one.",
+          "type": "string"
+        },
+        {
+          "const": "host_key_unverified",
+          "description": "The host key could not be read, or the approval no longer matches what was reviewed (another key, another\nendpoint, an expired or used trust token).",
+          "type": "string"
+        },
+        {
+          "const": "auth_failed",
+          "description": "The host refused this computer's SSH key (GOAT signs in with keys or ssh-agent only).",
+          "type": "string"
+        },
+        {
+          "const": "ssh_config_conflict",
+          "description": "`~/.ssh/config` overrides what GOAT pinned, or a file GOAT would write is not a plain file.",
+          "type": "string"
+        },
+        {
+          "const": "pen_unavailable",
+          "description": "This machine's Pen is not running, so GOAT cannot invite the host into the fleet.",
+          "type": "string"
+        },
+        {
+          "const": "install_failed",
+          "description": "Installing or starting GOAT on the host failed (see `prepare`).",
+          "type": "string"
+        },
+        {
+          "const": "join_timed_out",
+          "description": "GOAT started on the host but it did not join this fleet in time.",
+          "type": "string"
+        }
+      ]
+    },
+    "SshConnectOutcome": {
+      "description": "How an `ssh_connect` ended.",
+      "oneOf": [
+        {
+          "const": "connected",
+          "description": "GOAT runs on the machine and the machine joined this fleet (`machine` names it).",
+          "type": "string"
+        },
+        {
+          "const": "needs_trust",
+          "description": "The host presented a key nobody approved yet (`hostKey`, `trustToken`): a person checks the fingerprint\nand connects again with `trustToken`.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "`failure` says why.",
+          "type": "string"
+        }
+      ]
+    },
+    "SshConnectResult": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "needs_trust"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "failure"
+                  ]
+                },
+                {
+                  "required": [
+                    "machine"
+                  ]
+                }
+              ]
+            },
+            "required": [
+              "hostKey",
+              "trustToken"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "connected"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "failure"
+                  ]
+                },
+                {
+                  "required": [
+                    "hostKey"
+                  ]
+                },
+                {
+                  "required": [
+                    "trustToken"
+                  ]
+                }
+              ]
+            },
+            "required": [
+              "machine"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "machine"
+                  ]
+                },
+                {
+                  "required": [
+                    "hostKey"
+                  ]
+                },
+                {
+                  "required": [
+                    "trustToken"
+                  ]
+                }
+              ]
+            },
+            "required": [
+              "failure"
+            ]
+          }
+        }
+      ],
+      "description": "Result of `ssh_connect`. Closed, absent-only optional members; decoding refuses a result whose members do not\nfit its outcome (needs_trust carries `hostKey` and `trustToken` and nothing else does; connected carries\n`machine`; failed carries `failure`).",
+      "properties": {
+        "alias": {
+          "default": null,
+          "type": "string"
+        },
+        "failure": {
+          "$ref": "#/$defs/SshConnectFailure",
+          "default": null
+        },
+        "fix": {
+          "default": null,
+          "type": "string"
+        },
+        "hostKey": {
+          "$ref": "#/$defs/SshHostKey",
+          "default": null
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "default": null
+        },
+        "message": {
+          "default": null,
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/SshConnectOutcome"
+        },
+        "prepare": {
+          "$ref": "#/$defs/SshHostPrepareResult",
+          "default": null
+        },
+        "step": {
+          "$ref": "#/$defs/SshConnectStep"
+        },
+        "target": {
+          "type": "string"
+        },
+        "trustToken": {
+          "default": null,
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "outcome",
+        "step"
+      ],
+      "type": "object"
+    },
+    "SshConnectStep": {
+      "description": "The step an `ssh_connect` reached (v1 preflight rows, `SshPreflightChecklist.tsx:22-38`).",
+      "enum": [
+        "address",
+        "reachability",
+        "host_key",
+        "sign_in",
+        "install",
+        "join",
+        "done"
+      ],
+      "type": "string"
+    },
+    "SshForgetResult": {
+      "additionalProperties": false,
+      "description": "Result of `ssh_forget`: whether GOAT removed its alias and pinned key for the host.",
+      "properties": {
+        "alias": {
+          "type": "string"
+        },
+        "removed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "alias",
+        "removed"
+      ],
+      "type": "object"
+    },
+    "SshHostEntry": {
+      "additionalProperties": false,
+      "description": "One host a person can pick in Add a machine.",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/SshHostSource"
+        },
+        "target": {
+          "description": "What `ssh_connect.target` takes for this host: the alias, or for a known_hosts entry its name with any\nnon-default port (`host:2222`, `[v6]:2222`), so two ports of one host stay two entries.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "source"
+      ],
+      "type": "object"
+    },
+    "SshHostKey": {
+      "additionalProperties": false,
+      "description": "A host key for the person to review: `SHA256:<base64>` and the key algorithm (v1 `hostKey.ts:104-134`).",
+      "properties": {
+        "algorithm": {
+          "type": "string"
+        },
+        "fingerprint": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "fingerprint",
+        "algorithm"
+      ],
+      "type": "object"
+    },
+    "SshHostList": {
+      "additionalProperties": false,
+      "description": "Result of `ssh_hosts_list`: sorted by target, one entry per target.",
+      "properties": {
+        "hosts": {
+          "items": {
+            "$ref": "#/$defs/SshHostEntry"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "hosts"
+      ],
+      "type": "object"
+    },
     "SshHostPrepareResult": {
       "description": "Structured result returned by `ssh_host_prepare` / `ssh.host_prepare`.",
       "properties": {
@@ -16580,6 +16896,31 @@
         "installing"
       ],
       "type": "string"
+    },
+    "SshHostSource": {
+      "description": "Where an SSH host name came from.",
+      "oneOf": [
+        {
+          "const": "ssh_config",
+          "description": "A literal `Host` name in `~/.ssh/config` or a file it includes.",
+          "type": "string"
+        },
+        {
+          "const": "pen",
+          "description": "A Pen alias (`goat2-pen-<name>`) from Pen's own ssh config, pinned by Pen.",
+          "type": "string"
+        },
+        {
+          "const": "goat",
+          "description": "An alias GOAT made for a typed address after the person approved its host key\n(`~/.ssh/goat2-hosts/<alias>.conf`).",
+          "type": "string"
+        },
+        {
+          "const": "known_hosts",
+          "description": "A host in `~/.ssh/known_hosts` that no config names.",
+          "type": "string"
+        }
+      ]
     },
     "StopAgentResult": {
       "description": "One entry of `CommandValue.stopAgents`, in the order of the request's targets.",
@@ -22103,6 +22444,10 @@
         },
         "softDeleteReceipts": {
           "description": "True when this host's `delete_thread` keeps a 7-day recovery receipt (Recently deleted),\nfalse when it deletes permanently (`GOAT2_SOFT_DELETE_RECEIPTS=0`), so delete dialogs say\nwhich before they ask. Absent from a host before this field (it soft-deletes by default).",
+          "type": "boolean"
+        },
+        "sshConnect": {
+          "description": "True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).\nThe UI draws Add a machine only then. Omitted when false, as a host before this field sends.",
           "type": "boolean"
         },
         "subId": {

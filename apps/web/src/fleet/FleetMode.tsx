@@ -11,6 +11,9 @@ import { useClient, useMachineInterest, useMachineOpenState } from "../host/Host
 import { useMemo, useState } from "react";
 
 import { SETTINGS_MACHINES_PATH } from "../settings/MachinesSettingsPage.tsx";
+import { useWebT } from "../i18n/index.ts";
+import { Button } from "../providers/ui.tsx";
+import { useAddMachine } from "./useAddMachine.tsx";
 
 export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore["set"]; readonly top: ReactNode; readonly rail: ReactNode; readonly sidebarOpen?: boolean; readonly wrapSidebar?: (content: ReactNode) => ReactNode; readonly onDismissOverlay?: (() => void) | undefined }) {
   const { ui, setUi, onDismissOverlay } = props;
@@ -27,6 +30,8 @@ export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore
   useMachineInterest(selectedRemoteMachine, "focus", { open: true });
   const openState = useMachineOpenState(selectedRemoteMachine?.nodeId ?? null);
   const actions = useMachineActions();
+  const webT = useWebT();
+  const addMachine = useAddMachine();
   const alerts = identityAlerts(feed.snapshot);
   // Kept while the alerts, open-machine error and action state are unchanged, so a snapshot tick does not redraw the alert area.
   const alertsNode = useMemo(() => {
@@ -126,7 +131,9 @@ export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore
           onDrainMachine={fleetControl.onDrainMachine}
           onRetryControlPlane={fleetControl.onRetryControlPlane}
           onOpenControlPlaneDetails={() => openSettings()}
-          alerts={alertsNode} />
+          alerts={alertsNode}
+          headerAction={addMachine.available ? <span data-fleet-add-machine=""><Button onClick={addMachine.open}>{webT("fleet.add.open")}</Button></span> : null} />
+        {addMachine.dialog}
       </V1Boundary>} />
   );
 }

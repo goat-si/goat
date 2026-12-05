@@ -1498,6 +1498,11 @@ export class FakeHost implements Transport {
       case "opencodex_sync":
       case "ssh_host_prepare":
         return this.fail("not_available", "Handled before command dispatch.");
+      // Add a machine over SSH needs a real host (~/.ssh, ssh, Pen); the fake host does not advertise sshConnect.
+      case "ssh_hosts_list":
+      case "ssh_connect":
+      case "ssh_forget":
+        return this.fail("not_available", "Add a machine over SSH needs a real host.");
       case "fork_thread": {
         const source = this.world.threads[frame.threadId];
         if (!source) return this.fail("thread_not_found", "No such thread.");

@@ -2162,6 +2162,20 @@ export const client_frame__snooze_thread = {
   "type": "snooze_thread"
 } satisfies ClientFrame;
 
+export const client_frame__ssh_connect = {
+  "clientRequestId": "cli-ssh-connect-1",
+  "reqId": "req-ssh-connect-1",
+  "target": "build-linux-1",
+  "type": "ssh_connect"
+} satisfies ClientFrame;
+
+export const client_frame__ssh_forget = {
+  "alias": "goat2-devbox-1a2b3c4d",
+  "clientRequestId": "cli-ssh-forget-1",
+  "reqId": "req-ssh-forget-1",
+  "type": "ssh_forget"
+} satisfies ClientFrame;
+
 export const client_frame__ssh_host_prepare = {
   "clientRequestId": "cli-ssh-prepare-1",
   "dataDir": "~/.goat2",
@@ -2169,6 +2183,12 @@ export const client_frame__ssh_host_prepare = {
   "port": 3773,
   "reqId": "req-ssh-prepare-1",
   "type": "ssh_host_prepare"
+} satisfies ClientFrame;
+
+export const client_frame__ssh_hosts_list = {
+  "clientRequestId": "cli-ssh-hosts-1",
+  "reqId": "req-ssh-hosts-1",
+  "type": "ssh_hosts_list"
 } satisfies ClientFrame;
 
 export const client_frame__start_thread = {

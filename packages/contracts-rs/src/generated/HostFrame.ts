@@ -218,6 +218,11 @@ slackChannel?: boolean,
  */
 remoteThreadContext?: boolean,
 /**
+ * True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).
+ * The UI draws Add a machine only then. Omitted when false, as a host before this field sends.
+ */
+sshConnect?: boolean,
+/**
  * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
  * importable state. Absent on Dev hosts or when no Dev data dir exists.
  */

@@ -132,6 +132,15 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         args::CliCommand::UpdateCheck { .. } | args::CliCommand::UpdateApply { .. } => {
             update_cmd::execute(&data_dir, &parsed.command).await
         }
+        args::CliCommand::Ssh(cmd @ args::SshCommand::Add { .. }) => {
+            use std::io::IsTerminal as _;
+            let mut terminal = domains::ssh_cmd::TerminalPrompt;
+            let interactive =
+                !parsed.json && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+            let prompt: Option<&mut dyn domains::ssh_cmd::TrustPrompt> =
+                interactive.then_some(&mut terminal as _);
+            domains::ssh_cmd::execute_add(&data_dir, cmd, prompt).await
+        }
         _ => client::execute(&data_dir, &parsed.command).await,
     };
     output::format_outcome(&outcome, Some(&parsed.command), parsed.json)

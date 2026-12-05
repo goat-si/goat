@@ -697,6 +697,9 @@ pub struct Inner {
     pub remote_update_executor: Mutex<Arc<dyn crate::remote_update_dispatch::RemoteUpdateExecutor>>,
     /// Pluggable SSH transport for `ssh_host_prepare` / `ssh.host_prepare`.
     pub ssh_transport: Mutex<Arc<dyn crate::ssh::host_prepare::SshTransport>>,
+    /// Add a machine over SSH (\`ssh_hosts_list\`, \`ssh_connect\`, \`ssh_forget\`): made on first use; holds the
+    /// pending host-key reviews.
+    pub ssh_connector: OnceLock<Arc<crate::ssh::connect::SshConnector>>,
     /// Fleet-wide auto-updater coordinator (`fleet_update_check`, `fleet_update_apply`, `opencodex_sync`).
     pub fleet_updater: Mutex<Arc<crate::service::fleet_updater::FleetUpdater>>,
     /// This machine's paired phones (R-D phones slice 3b): set by the server from the data folder.
@@ -1331,7 +1334,10 @@ impl Host {
                 remote_update_executor: Mutex::new(Arc::new(
                     crate::remote_update_dispatch::DefaultRemoteUpdateExecutor,
                 )),
-                ssh_transport: Mutex::new(Arc::new(crate::ssh::host_prepare::ProcessSshTransport)),
+                ssh_transport: Mutex::new(Arc::new(
+                    crate::ssh::host_prepare::ProcessSshTransport::default(),
+                )),
+                ssh_connector: OnceLock::new(),
                 fleet_updater: Mutex::new(default_fleet_updater),
                 phones: OnceLock::new(),
                 auto_update: OnceLock::new(),
@@ -1594,6 +1600,19 @@ impl Host {
             .ssh_transport
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = transport;
+    }
+
+    /// This host's Add a machine connector.
+    pub fn ssh_connector(&self) -> Arc<crate::ssh::connect::SshConnector> {
+        self.inner
+            .ssh_connector
+            .get_or_init(|| crate::ssh_connect::default_connector(&self.inner.opts.data_dir))
+            .clone()
+    }
+
+    /// Installs the Add a machine connector (tests: a scripted ssh and home). First call wins.
+    pub fn set_ssh_connector(&self, connector: Arc<crate::ssh::connect::SshConnector>) {
+        let _ = self.inner.ssh_connector.set(connector);
     }
 
     /// Configured fleet auto-updater coordinator.

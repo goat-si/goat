@@ -1,0 +1,458 @@
+//! Native Windows (OpenSSH) targets of [super::prepare_host_with_config], GOAT 1 parity with
+//! packages/ssh/src/runtimeWindows.ts:84-136 @ 916b5ccc1b2: a host whose sh cannot start is asked again through
+//! PowerShell, and a host that answers as native Windows is prepared with PowerShell only. Git Bash is not needed
+//! (v1 apps/server/src/cloud/sshRuntimeGitBash.ts looked for it): scripts/install-goat2-server.ps1 installs.
+//!
+//! Windows OpenSSH hands the remote command to its DefaultShell (cmd.exe unless the machine set PowerShell or Git
+//! Bash), so every command here is "powershell.exe ... -EncodedCommand <base64 of the UTF-16LE script>": base64
+//! holds nothing any of those shells interprets, and no value is quoted for them. Values inside a script are
+//! PowerShell single-quoted ([ps_quote]). The installer is uploaded with the transport's scp to a folder in the
+//! user's home: scp resolves a relative remote path there, on Windows as on POSIX.
+
+use std::time::Duration;
+
+use base64::Engine as _;
+use uuid::Uuid;
+
+use super::{
+    ArtifactKind, DEFAULT_INSTALL_SCRIPT, MAX_VERSION_BYTES, PROVIDER_CLIS, ProbeInfo,
+    SshExecOutput, SshHostPrepareConfig, SshTransport, ValidatedRequest, command_output_text,
+    exec_on, format_exec_failure, probe_fields, probe_info,
+};
+
+/// Embedded copy of scripts/install-goat2-server.ps1, the native Windows installer.
+pub const DEFAULT_WINDOWS_INSTALL_SCRIPT: &str =
+    include_str!("../../../../scripts/install-goat2-server.ps1");
+
+const POWERSHELL: &str =
+    "powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ";
+
+/// cmd.exe refuses a command line over 8191 characters; a command stays well inside it (v1
+/// runtimeWindowsScripts.ts:49-62 keeps 7000).
+const MAX_COMMAND_CHARS: usize = 8000;
+
+/// v1 runtimeWindows.ts:78: the installer and GOAT need .NET calls a constrained PowerShell denies.
+const CONSTRAINED: &str = "PowerShell on this Windows host runs in Constrained Language Mode; GOAT needs Full Language mode for this account.";
+
+/// Every script starts here: no progress records (Windows PowerShell writes them to stderr as CLIXML when its
+/// output is a pipe) and UTF-8 output without a byte order mark where the console allows it (a BOM would precede
+/// the first line; [super::exec_on] drops one anyway).
+const PROLOGUE: &str = "$ProgressPreference='SilentlyContinue'\ntry{[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding $false}catch{}\n";
+
+/// Sets $p (the install prefix of install-goat2-server.ps1) and $b (its goat2-host shim, else goat2-host on PATH,
+/// else empty).
+const FIND_HOST: &str = r"$p=Join-Path $env:LOCALAPPDATA 'goat2-host'
+$b=Join-Path $p 'bin\goat2-host.cmd'
+if(-not(Test-Path -LiteralPath $b -PathType Leaf)){$b='';$c=Get-Command goat2-host -CommandType Application,ExternalScript -ErrorAction SilentlyContinue|Select-Object -First 1;if($c){$b=$c.Source}}
+";
+
+/// Sets $pen: the goat2-pen.exe installed beside the goat2-host.exe the shim runs (the installer puts the archive's
+/// Pen 2 node there), else goat2-pen.exe on PATH, else $null. Mirrors install-goat2-server.ps1's own lookup.
+const FIND_PEN: &str = r"$p=Join-Path $env:LOCALAPPDATA 'goat2-host'
+$pen=$null;$s=Join-Path $p 'bin\goat2-host.cmd'
+if(Test-Path -LiteralPath $s -PathType Leaf){$m=[regex]::Match((Get-Content -LiteralPath $s -Raw),'versions\\([A-Za-z0-9_+.-]+)\\goat2-host\.exe');if($m.Success){$x=Join-Path $p ('versions\'+$m.Groups[1].Value+'\goat2-pen.exe');if(Test-Path -LiteralPath $x -PathType Leaf){$pen=$x}}}
+if(-not $pen){$g=Get-Command goat2-pen.exe -CommandType Application -ErrorAction SilentlyContinue|Select-Object -First 1;if($g){$pen=$g.Source}}
+";
+
+/// Which shell family a prepared host speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Platform {
+    Posix,
+    Windows,
+}
+
+/// The command that runs `script` in Windows PowerShell, whatever the DefaultShell; refused when cmd.exe could not
+/// take it. Never logged: it may carry the join code (encoded, not hidden).
+pub(super) fn powershell_command(script: &str) -> Result<String, String> {
+    let full = format!("{PROLOGUE}{script}");
+    let utf16: Vec<u8> = full.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let command = format!(
+        "{POWERSHELL}{}",
+        base64::engine::general_purpose::STANDARD.encode(utf16)
+    );
+    if command.len() > MAX_COMMAND_CHARS {
+        return Err(
+            "the Windows command exceeds cmd.exe's command-line limit (shorten data_dir or base_url)"
+                .into(),
+        );
+    }
+    Ok(command)
+}
+
+/// A PowerShell single-quoted literal. PowerShell also ends a single-quoted string at the typographic quotes
+/// U+2018-U+201B, so each of those is doubled as well.
+pub(super) fn ps_quote(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('\'');
+    for ch in value.chars() {
+        if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(ch);
+        }
+        out.push(ch);
+    }
+    out.push('\'');
+    out
+}
+
+/// A remote path as a PowerShell expression: a leading ~ is the user's home, as for POSIX.
+fn ps_path(path: &str) -> String {
+    if path == "~" {
+        return "$HOME".into();
+    }
+    match path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        Some(rest) => format!("(Join-Path $HOME {})", ps_quote(&rest.replace('/', "\\"))),
+        None => ps_quote(path),
+    }
+}
+
+/// A path relative to the user's home (the staging folder) as a PowerShell expression.
+fn home_path(relative: &str) -> String {
+    format!(
+        "(Join-Path $HOME {})",
+        ps_quote(&relative.replace('/', "\\"))
+    )
+}
+
+/// Whether a POSIX probe answer means sh did not run on a POSIX system: it failed, printed no OS, or ran on
+/// Windows (Git Bash, MSYS2 or Cygwin as DefaultShell print MINGW64_NT-..., MSYS_NT-..., CYGWIN_NT-...).
+fn posix_probe_missed(exit_code: i32, stdout: &str) -> bool {
+    if exit_code != 0 {
+        return true;
+    }
+    let os = probe_fields(stdout)
+        .get("OS")
+        .copied()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    os.is_empty()
+        || ["MINGW", "MSYS", "CYGWIN", "WINDOWS"]
+            .iter()
+            .any(|p| os.starts_with(p))
+}
+
+fn build_probe_command(port: u16) -> Result<String, String> {
+    let script = format!(
+        r#"$ErrorActionPreference='SilentlyContinue'
+if($env:OS -ne 'Windows_NT'){{exit 2}}
+$m=$ExecutionContext.SessionState.LanguageMode
+$a=if($env:PROCESSOR_ARCHITEW6432){{$env:PROCESSOR_ARCHITEW6432}}else{{$env:PROCESSOR_ARCHITECTURE}}
+{FIND_HOST}$v='';if($b){{$v=[string](@(& $b version 2>$null)|Select-Object -First 1)}}
+$h='no';try{{if((Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 -Uri 'http://127.0.0.1:{port}/health').StatusCode -eq 200){{$h='yes'}}}}catch{{}}
+$w='no';try{{New-Item -ItemType Directory -Force -Path $p -ErrorAction Stop|Out-Null;$t=Join-Path $p '.goat2-write-probe';Set-Content -LiteralPath $t -Value '' -ErrorAction Stop;Remove-Item -LiteralPath $t -Force;$w='yes'}}catch{{}}
+"OS=windows`nARCH=$a`nBIN=$b`nVERSION=$v`nHEALTHY=$h`nWRITABLE=$w`nLANGUAGE=$m""#
+    );
+    powershell_command(&script)
+}
+
+/// The Windows probe's answer: native Windows in Full Language mode on x64 or arm64, else a refusal.
+fn parse_probe_output(stdout: &str, join_code: Option<&str>) -> Result<ProbeInfo, String> {
+    let kv = probe_fields(stdout);
+    if kv.get("LANGUAGE").copied() != Some("FullLanguage") {
+        return Err(CONSTRAINED.into());
+    }
+    let raw_arch = kv.get("ARCH").copied().unwrap_or_default();
+    let arch = match raw_arch.to_ascii_uppercase().as_str() {
+        "AMD64" | "X64" | "X86_64" => "x64",
+        "ARM64" | "AARCH64" => "arm64",
+        _ => {
+            return Err(format!(
+                "unsupported remote architecture: {}",
+                if raw_arch.is_empty() {
+                    "unknown".to_owned()
+                } else {
+                    command_output_text(raw_arch, join_code, MAX_VERSION_BYTES)
+                }
+            ));
+        }
+    };
+    Ok(probe_info(&kv, "windows", arch, join_code))
+}
+
+/// After a POSIX probe that missed ([posix_probe_missed]), asks the host through PowerShell. None when the POSIX
+/// answer stands: it did not miss, or PowerShell did not answer as native Windows, and the caller reports the POSIX
+/// failure (v1 runtimeWindows.ts:116-125). Some(Err) when the host is Windows but GOAT cannot run there.
+pub(super) async fn native_probe<T: SshTransport + ?Sized>(
+    transport: &T,
+    validated: &ValidatedRequest,
+    config: &SshHostPrepareConfig,
+    posix: &SshExecOutput,
+) -> Option<Result<ProbeInfo, String>> {
+    if !posix_probe_missed(posix.exit_code, &posix.stdout) {
+        return None;
+    }
+    let cmd = build_probe_command(validated.port).ok()?;
+    let out = exec_on(
+        transport,
+        &validated.host,
+        &cmd,
+        config.command_timeout,
+        validated.join_code.as_deref(),
+    )
+    .await
+    .ok()?;
+    if out.exit_code != 0 || probe_fields(&out.stdout).get("OS").copied() != Some("windows") {
+        return None;
+    }
+    Some(parse_probe_output(
+        &out.stdout,
+        validated.join_code.as_deref(),
+    ))
+}
+
+/// Creates a fresh staging folder in the user's home and returns its name (relative to the home: the upload path).
+async fn create_staging_dir<T: SshTransport + ?Sized>(
+    transport: &T,
+    host: &str,
+    cmd_timeout: Duration,
+    join_code: Option<&str>,
+) -> Result<String, String> {
+    let name = format!(
+        ".goat2-prepare-{}",
+        &Uuid::new_v4().simple().to_string()[..16]
+    );
+    let script = format!(
+        "$ErrorActionPreference='Stop'\n$d={}\nif(Test-Path -LiteralPath $d){{exit 3}}\nNew-Item -ItemType Directory -Path $d|Out-Null\n{}",
+        home_path(&name),
+        ps_quote(&name)
+    );
+    let cmd = powershell_command(&script)?;
+    let out = exec_on(transport, host, &cmd, cmd_timeout, join_code)
+        .await
+        .map_err(|e| format!("failed to create remote staging directory: {e}"))?;
+    if out.exit_code != 0 {
+        return Err(format_exec_failure(
+            "remote staging directory",
+            &out,
+            join_code,
+        ));
+    }
+    if out.stdout.lines().last().map(str::trim) != Some(name.as_str()) {
+        return Err("remote staging directory was not created".into());
+    }
+    Ok(name)
+}
+
+/// Runs the uploaded install-goat2-server.ps1 with the same choices the POSIX installer gets. The installer verifies
+/// the archive against -Sha256 or the release's SHA256SUMS itself; a throw becomes exit 1 with its message.
+fn install_command(
+    remote_script_path: &str,
+    staged_artifact: Option<&(ArtifactKind, String, String)>,
+    validated: &ValidatedRequest,
+) -> Result<String, String> {
+    let mut args = Vec::new();
+    if let Some((kind, remote_path, sha256)) = staged_artifact {
+        let flag = match kind {
+            ArtifactKind::Archive => "-Archive",
+            ArtifactKind::Binary => "-Binary",
+        };
+        args.push(format!("{flag} {}", home_path(remote_path)));
+        args.push(format!("-Sha256 {}", ps_quote(sha256)));
+    } else if let Some(base_url) = &validated.base_url {
+        args.push(format!("-BaseUrl {}", ps_quote(base_url)));
+        if let Some(sha256) = &validated.sha256 {
+            args.push(format!("-Sha256 {}", ps_quote(sha256)));
+        }
+    }
+    if let Some(version) = &validated.version {
+        args.push(format!("-Version {}", ps_quote(version)));
+    }
+    args.push(format!("-DataDir {}", ps_path(&validated.data_dir)));
+    if let Some(join_code) = &validated.join_code {
+        args.push(format!("-Join {}", ps_quote(join_code)));
+    }
+    args.push("-Yes".into());
+    powershell_command(&format!(
+        "$ErrorActionPreference='Stop'\ntry{{& {} {};exit 0}}catch{{[Console]::Error.WriteLine([string]$_.Exception.Message);exit 1}}",
+        home_path(remote_script_path),
+        args.join(" ")
+    ))
+}
+
+fn service_command(subcommand: &str, data_dir: &str) -> Result<String, String> {
+    powershell_command(&format!(
+        "{FIND_HOST}if(-not $b){{[Console]::Error.WriteLine('goat2-host binary not found');exit 127}}\n& $b service {subcommand} --data-dir {}\nexit $LASTEXITCODE",
+        ps_path(data_dir)
+    ))
+}
+
+fn health_command(port: u16) -> Result<String, String> {
+    powershell_command(&format!(
+        "$c=0;try{{$c=[int](Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 -Uri 'http://127.0.0.1:{port}/health').StatusCode}}catch{{}}\n\"HTTP_STATUS=$c\"\nif($c -eq 200){{\n{FIND_HOST}if($b){{'VERSION='+[string](@(& $b version 2>$null)|Select-Object -First 1)}}}}"
+    ))
+}
+
+/// Joins an installed, healthy host: the verified goat2-pen joins the node goat2-host supervises
+/// (<data dir>\pen), as install-goat2-server.ps1 does after a fresh install.
+fn pen_join_command(join_code: &str, data_dir: &str) -> Result<String, String> {
+    powershell_command(&format!(
+        "{FIND_PEN}if(-not $pen){{[Console]::Error.WriteLine('verified Pen 2 (goat2-pen) is not installed on remote host');exit 1}}
+$o=((@(& $pen identity --json goat2-installer-probe 2>&1)|ForEach-Object{{\"$_\"}}) -join \"`n\").Trim();$r=$LASTEXITCODE
+if($r -ne 2 -or $o -cne 'usage: goat2-pen identity [--json]'){{[Console]::Error.WriteLine('goat2-pen binary could not be verified');exit 1}}
+$env:GOAT2_PEN_HOME=Join-Path {} 'pen'
+& $pen join {}
+exit $LASTEXITCODE",
+        ps_path(data_dir),
+        ps_quote(join_code)
+    ))
+}
+
+/// The Pen node identity of a prepared Windows host (connect.rs reads its node id from it): the node goat2-host
+/// supervises at <data dir>\\pen, never one an inherited GOAT2_PEN_HOME names.
+pub(crate) fn pen_identity_command(data_dir: &str) -> Result<String, String> {
+    powershell_command(&format!(
+        "{FIND_PEN}if(-not $pen){{exit 1}}\n$env:GOAT2_PEN_HOME=Join-Path {} 'pen'\n& $pen identity --json\nexit $LASTEXITCODE",
+        ps_path(data_dir)
+    ))
+}
+
+/// The same PROVIDER lines as the POSIX diagnosis (tab separated: name, installed, path, healthy, version or why).
+fn provider_diagnosis_command() -> Result<String, String> {
+    let clis = PROVIDER_CLIS
+        .iter()
+        .map(|c| ps_quote(c))
+        .collect::<Vec<_>>()
+        .join(",");
+    powershell_command(&format!(
+        r#"$env:Path=(Join-Path $env:LOCALAPPDATA 'goat2-host\bin')+';'+$env:Path
+foreach($n in @({clis})){{
+$c=Get-Command $n -CommandType Application,ExternalScript -ErrorAction SilentlyContinue|Select-Object -First 1
+if(-not $c){{"PROVIDER`t$n`t0`t`t0`tnot installed";continue}}
+$q=$c.Source -replace "[`t`r`n]",' '
+$global:LASTEXITCODE=0
+$l=[string](@(& $c.Source --version 2>&1|ForEach-Object{{"$_"}})|Select-Object -First 1) -replace "[`t`r`n]",' '
+$r=$LASTEXITCODE
+if($r -eq 0){{"PROVIDER`t$n`t1`t$q`t1`t$l"}}else{{"PROVIDER`t$n`t1`t$q`t0`texit ${{r}}: $l"}}
+}}"#
+    ))
+}
+
+/// The remote commands of one platform. POSIX ones are the sh commands of host_prepare.rs.
+impl Platform {
+    pub(super) fn not_writable(self) -> &'static str {
+        match self {
+            Self::Posix => {
+                "remote install paths (~/.local/share/goat2-host and ~/.local/bin) are not writable"
+            }
+            Self::Windows => "remote install path (%LOCALAPPDATA%\\goat2-host) is not writable",
+        }
+    }
+
+    pub(super) fn install_script(self, config: &SshHostPrepareConfig) -> &str {
+        match self {
+            Self::Posix => config
+                .install_script_source
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_INSTALL_SCRIPT),
+            Self::Windows => DEFAULT_WINDOWS_INSTALL_SCRIPT,
+        }
+    }
+
+    pub(super) fn install_script_name(self) -> &'static str {
+        match self {
+            Self::Posix => "install-goat2-server.sh",
+            Self::Windows => "install-goat2-server.ps1",
+        }
+    }
+
+    /// The staged artifact's name (Expand-Archive takes only a .zip).
+    pub(super) fn artifact_name(self, kind: ArtifactKind) -> &'static str {
+        match (self, kind) {
+            (Self::Posix, ArtifactKind::Archive) => "goat2-host.tar.gz",
+            (Self::Posix, ArtifactKind::Binary) => "goat2-host",
+            (Self::Windows, ArtifactKind::Archive) => "goat2-host.zip",
+            (Self::Windows, ArtifactKind::Binary) => "goat2-host.exe",
+        }
+    }
+
+    pub(super) async fn create_staging_dir<T: SshTransport + ?Sized>(
+        self,
+        transport: &T,
+        host: &str,
+        cmd_timeout: Duration,
+        join_code: Option<&str>,
+    ) -> Result<String, String> {
+        match self {
+            Self::Posix => {
+                super::create_remote_staging_dir(transport, host, cmd_timeout, join_code).await
+            }
+            Self::Windows => create_staging_dir(transport, host, cmd_timeout, join_code).await,
+        }
+    }
+
+    pub(super) fn cleanup_command(self, stage: &str) -> Result<String, String> {
+        match self {
+            Self::Posix => Ok(format!("rm -rf -- {}", super::shell_quote(stage))),
+            Self::Windows => powershell_command(&format!(
+                "Remove-Item -LiteralPath {} -Recurse -Force -ErrorAction SilentlyContinue",
+                home_path(stage)
+            )),
+        }
+    }
+
+    pub(super) fn sha256_command(self, remote_path: &str) -> Result<String, String> {
+        match self {
+            Self::Posix => Ok(super::build_remote_sha256_command(remote_path)),
+            Self::Windows => powershell_command(&format!(
+                "$ErrorActionPreference='Stop'\n(Get-FileHash -LiteralPath {} -Algorithm SHA256).Hash.ToLowerInvariant()",
+                home_path(remote_path)
+            )),
+        }
+    }
+
+    pub(super) fn install_command(
+        self,
+        remote_script_path: &str,
+        staged_artifact: Option<&(ArtifactKind, String, String)>,
+        validated: &ValidatedRequest,
+    ) -> Result<String, String> {
+        match self {
+            Self::Posix => Ok(super::build_install_command(
+                remote_script_path,
+                staged_artifact,
+                validated,
+            )),
+            Self::Windows => install_command(remote_script_path, staged_artifact, validated),
+        }
+    }
+
+    pub(super) fn service_command(
+        self,
+        subcommand: &str,
+        data_dir: &str,
+    ) -> Result<String, String> {
+        match self {
+            Self::Posix => Ok(super::build_service_command(subcommand, data_dir)),
+            Self::Windows => service_command(subcommand, data_dir),
+        }
+    }
+
+    pub(super) fn health_command(self, port: u16) -> Result<String, String> {
+        match self {
+            Self::Posix => Ok(super::build_health_check_command(port)),
+            Self::Windows => health_command(port),
+        }
+    }
+
+    pub(super) fn pen_join_command(
+        self,
+        join_code: &str,
+        data_dir: &str,
+    ) -> Result<String, String> {
+        match self {
+            Self::Posix => Ok(super::build_pen_join_command(join_code, data_dir)),
+            Self::Windows => pen_join_command(join_code, data_dir),
+        }
+    }
+
+    pub(super) fn provider_diagnosis_command(self) -> Result<String, String> {
+        match self {
+            Self::Posix => Ok(super::build_provider_diagnosis_command()),
+            Self::Windows => provider_diagnosis_command(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "host_prepare_windows_tests.rs"]
+mod tests;

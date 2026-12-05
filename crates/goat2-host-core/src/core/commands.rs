@@ -2444,6 +2444,8 @@ async fn handle_merge_back_inner(
             | Command::ListBotNotes { .. }
             | Command::SearchAcpRegistry { .. }
             | Command::ComputerUsePermissions { .. }
+            // ssh_hosts_list reads ~/.ssh again on every call (lane goat2_ssh_fleet_connect review R1 P2).
+            | Command::SshHostsList { .. }
     );
     // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
     // thread's actor when it admits the input (see [send_with_attachments]).
@@ -3799,6 +3801,9 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::DeleteScheduledTask { .. }
         | Command::RunScheduledTask { .. } => 12,
         Command::SshHostPrepare { .. }
+        | Command::SshHostsList { .. }
+        | Command::SshConnect { .. }
+        | Command::SshForget { .. }
         | Command::FleetUpdateCheck { .. }
         | Command::FleetUpdateApply { .. }
         | Command::OpencodexSync { .. }
@@ -4259,6 +4264,50 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
             let result = updater.opencodex_sync(hosts).await;
             Ok(CommandValue {
                 opencodex_sync: Some(Box::new(result)),
+                ..CommandValue::default()
+            })
+        }
+        Command::SshHostsList { .. } => {
+            let connector = host.ssh_connector();
+            let list = tokio::task::spawn_blocking(move || connector.list())
+                .await
+                .map_err(|e| command_error(Reason::Internal, format!("ssh hosts: {e}")))?;
+            Ok(CommandValue {
+                ssh_hosts: Some(Box::new(list)),
+                ..CommandValue::default()
+            })
+        }
+        Command::SshConnect {
+            target,
+            user,
+            port,
+            trust_token,
+            ..
+        } => {
+            let connector = host.ssh_connector();
+            let join = crate::ssh_connect::HostFleetJoin { host };
+            let result = connector
+                .connect(
+                    &join,
+                    &target,
+                    user.as_deref(),
+                    port,
+                    trust_token.as_deref(),
+                )
+                .await;
+            Ok(CommandValue {
+                ssh_connect: Some(Box::new(result)),
+                ..CommandValue::default()
+            })
+        }
+        Command::SshForget { alias, .. } => {
+            let connector = host.ssh_connector();
+            let forgotten = tokio::task::spawn_blocking(move || connector.forget(&alias))
+                .await
+                .map_err(|e| command_error(Reason::Internal, format!("ssh forget: {e}")))?
+                .map_err(|m| command_error(Reason::InvalidRequest, m))?;
+            Ok(CommandValue {
+                ssh_forget: Some(Box::new(forgotten)),
                 ..CommandValue::default()
             })
         }
@@ -8737,6 +8786,9 @@ impl WsHost for Host {
         crate::channels::slack_runtime::runtime(self).is_some_and(|rt| rt.serves())
     }
     fn serves_remote_thread_context(&self) -> bool {
+        true
+    }
+    fn serves_ssh_connect(&self) -> bool {
         true
     }
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {

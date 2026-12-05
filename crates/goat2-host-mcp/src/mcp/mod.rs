@@ -333,6 +333,8 @@ pub(crate) fn check_outside_client_policy(
             | "remote_update.rollback"
             | "ssh.thread_launch"
             | "ssh.host_prepare"
+            | "ssh.host_add"
+            | "ssh.host_forget"
     ) {
         return Err(outside_client_thread_required(path));
     }
@@ -664,7 +666,7 @@ pub(crate) fn circuit_key_for_call(
     // Remote SSH commands targeting an external host.
     if matches!(
         path,
-        "ssh.thread_launch" | "ssh.host_status" | "ssh.host_prepare"
+        "ssh.thread_launch" | "ssh.host_status" | "ssh.host_prepare" | "ssh.host_add"
     ) {
         let target = args
             .get("host")
@@ -2248,6 +2250,8 @@ impl Service {
                 | "remote_update.apply_staged_restart"
                 | "remote_update.rollback"
                 | "ssh.host_prepare"
+                | "ssh.host_add"
+                | "ssh.host_forget"
         ) && args
             .get("clientRequestId")
             .and_then(Value::as_str)
@@ -3991,6 +3995,8 @@ mod core_signature_tests {
             "html.render",
             "bot.notes_change",
             "ssh.thread_launch",
+            "ssh.host_add",
+            "ssh.host_forget",
             "remote_update.pre_stage",
             "remote_update.apply_staged_restart",
             "remote_update.rollback",
