@@ -359,9 +359,6 @@ export function createAutomationActions(ctx: ActionContext): Pick<
       ctx.liveForLiveFrame ? ctx.liveForLiveFrame(targetRef, allowHumanOwner) : ctx.live(targetRef);
     const checked = checkLive(ref);
     if ("kind" in checked) return checked;
-    if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, liveOriginOf(checked.state, checked.tab.url), readDoc, historyWired)) {
-      return refusal("redaction_refused", "Live frames are unavailable after filling a secret until the filled page navigates to a new document or closes.");
-    }
     const maxWidth = options?.maxWidth ?? 960;
     const quality = options?.quality ?? 70;
     const maxBytes = options?.maxBytes ?? 256 * 1024;
@@ -381,47 +378,69 @@ export function createAutomationActions(ctx: ActionContext): Pick<
     if (options?.deadlineAt !== undefined && deadlineClock() >= options.deadlineAt) {
       return refusal("expired", "The deadline passed before the browser acted.");
     }
-    if (!ctx.tabs.captureRedactedPng) {
+    const captureRedactedPng = ctx.tabs.captureRedactedPng;
+    if (!captureRedactedPng) {
       return refusal("unavailable", "Redacted live frame capture is not wired on this desktop build.");
     }
-    const filledSecrets = ctx.fence.secretsForThread(ctx.threadKey);
-    const captured = await ctx.tabs.captureRedactedPng(ref.tabId, {
-      format: "jpeg",
-      quality,
-      maxWidth,
-      maxBytes,
-      ...(filledSecrets.length > 0 ? { filledSecrets } : {}),
+    const initialOrigin = liveOriginOf(checked.state, checked.tab.url);
+    // Serialize with concurrent fill_secret / fill_login / fill_card on the same (threadKey, origin)
+    // so live_frame can never observe a DOM mid-fill before recordFill activates the secret fence.
+    return ctx.fence.withOriginGate(ctx.threadKey, initialOrigin, async () => {
+      const gated = checkLive(ref);
+      if ("kind" in gated) return gated;
+      const gatedOrigin = liveOriginOf(gated.state, gated.tab.url);
+      if (gatedOrigin !== initialOrigin) {
+        return refusal("redaction_refused", "The tab navigated to a different origin before live_frame ran; retry the call.");
+      }
+      if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, gatedOrigin, readDoc, historyWired)) {
+        return refusal("redaction_refused", "Live frames are unavailable after filling a secret until the filled page navigates to a new document or closes.");
+      }
+      if (options?.deadlineAt !== undefined && deadlineClock() >= options.deadlineAt) {
+        return refusal("expired", "The deadline passed before the browser acted.");
+      }
+      const filledSecrets = ctx.fence.secretsForThread(ctx.threadKey);
+      const captured = await captureRedactedPng(ref.tabId, {
+        format: "jpeg",
+        quality,
+        maxWidth,
+        maxBytes,
+        ...(filledSecrets.length > 0 ? { filledSecrets } : {}),
+      });
+      if (captured === "redaction_refused") {
+        return refusal("redaction_refused", "The page could not be verified for secrets; no live frame was taken.");
+      }
+      if (captured === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
+      if (captured === "capture_timeout") {
+        return refusal("capture_timeout", "The live frame timed out waiting for a rendered frame; try again.");
+      }
+      if (captured === "capture_surface_unavailable") {
+        return refusal("capture_surface_unavailable", "The browser tab display surface was unavailable for live capture; try again.");
+      }
+      if (captured === "unavailable") return refusal("unavailable", "The live frame capture failed; try again.");
+      if (captured === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
+      // Fail closed if ownership changed, tab closed/navigated, origin drifted, or secret fence tripped mid-capture.
+      const recheck = checkLive(ref);
+      if ("kind" in recheck) return recheck;
+      const postOrigin = liveOriginOf(recheck.state, recheck.tab.url);
+      if (postOrigin !== initialOrigin) {
+        return refusal("redaction_refused", "The tab navigated to a different origin during live_frame; no live frame was emitted.");
+      }
+      if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, postOrigin, readDoc, historyWired)) {
+        return refusal("redaction_refused", "Live frames are unavailable after filling a secret until the filled page navigates to a new document or closes.");
+      }
+      if (captured.mimeType !== "image/jpeg") {
+        return refusal("unavailable", "The live frame encoder did not produce JPEG bytes.");
+      }
+      if (captured.png.byteLength === 0 || captured.png.byteLength > maxBytes) {
+        return refusal("image_too_large", "The live frame exceeded the byte budget.");
+      }
+      return {
+        png: captured.png,
+        width: captured.width,
+        height: captured.height,
+        mimeType: "image/jpeg",
+      };
     });
-    if (captured === "redaction_refused") {
-      return refusal("redaction_refused", "The page could not be verified for secrets; no live frame was taken.");
-    }
-    if (captured === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
-    if (captured === "capture_timeout") {
-      return refusal("capture_timeout", "The live frame timed out waiting for a rendered frame; try again.");
-    }
-    if (captured === "capture_surface_unavailable") {
-      return refusal("capture_surface_unavailable", "The browser tab display surface was unavailable for live capture; try again.");
-    }
-    if (captured === "unavailable") return refusal("unavailable", "The live frame capture failed; try again.");
-    if (captured === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
-    // Fail closed if ownership changed, tab closed/navigated, or secret fence tripped mid-capture.
-    const recheck = checkLive(ref);
-    if ("kind" in recheck) return recheck;
-    if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, liveOriginOf(recheck.state, recheck.tab.url), readDoc, historyWired)) {
-      return refusal("redaction_refused", "Live frames are unavailable after filling a secret until the filled page navigates to a new document or closes.");
-    }
-    if (captured.mimeType !== "image/jpeg") {
-      return refusal("unavailable", "The live frame encoder did not produce JPEG bytes.");
-    }
-    if (captured.png.byteLength === 0 || captured.png.byteLength > maxBytes) {
-      return refusal("image_too_large", "The live frame exceeded the byte budget.");
-    }
-    return {
-      png: captured.png,
-      width: captured.width,
-      height: captured.height,
-      mimeType: "image/jpeg",
-    };
   };
 
   return {

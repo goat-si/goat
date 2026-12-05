@@ -1742,6 +1742,105 @@ async fn a_remote_preview_is_wiped_when_its_machine_goes_silent_or_drops_the_str
     }
 }
 
+/// Mixed-version fail-closed: an older remote peer that advertises `ui_remote_panels.preview/1`
+/// (desktop CUA) but NOT `ui_remote_panels.browser_preview/1` would silently drop unknown
+/// `surface`/`tabId` fields and stream desktop CUA pixels. Require the browser-preview capability
+/// and fail closed with Private wipe + `remote_outdated` without sending the subscription frame.
+#[tokio::test]
+async fn remote_browser_preview_fails_closed_on_older_peer_without_browser_preview_capability() {
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::ws::peer::{MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_PREVIEW};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct LegacyDesktopPreviewPeer {
+        received_frames: Arc<AtomicUsize>,
+    }
+    #[async_trait]
+    impl PeerDialer for LegacyDesktopPreviewPeer {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(4096);
+            let received_frames = Arc::clone(&self.received_frames);
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            MESH_CAP_UI_REMOTE_PANELS.into(),
+                            MESH_CAP_UI_REMOTE_PREVIEW.into(),
+                        ],
+                        host_version: "legacy".into(),
+                    },
+                    machine: serde_json::from_value(json!({"nodeId":"device-b","name":"B"}))
+                        .unwrap(),
+                };
+                let _ = ws
+                    .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await;
+                while let Some(Ok(Message::Text(_))) = ws.next().await {
+                    received_frames.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "node-b".into(),
+                peer_name: "B".into(),
+                expect_device: Some("device-b".into()),
+            })
+        }
+    }
+
+    let received_frames = Arc::new(AtomicUsize::new(0));
+    let mesh = Mesh::new().await;
+    mesh.a
+        .host
+        .set_peer_dialer(Arc::new(LegacyDesktopPreviewPeer {
+            received_frames: Arc::clone(&received_frames),
+        }));
+    let mut ws = mesh.connect().await;
+    send(
+        &mut ws,
+        json!({
+            "type": "subscribe_preview_frames",
+            "subId": "pf-browser",
+            "threadId": "t-remote",
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1",
+            "maxWidth": 720,
+            "frameIntervalMs": 250
+        }),
+    )
+    .await;
+    let mut events = Vec::new();
+    let err = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let frame = receive(&mut ws).await;
+            if frame["type"] == "preview_frame" && frame["subId"] == "pf-browser" {
+                events.push(frame["event"].clone());
+            } else if frame["type"] == "error" && frame["subId"] == "pf-browser" {
+                return frame;
+            }
+        }
+    })
+    .await
+    .expect("expected remote_outdated refusal");
+    assert_eq!(err["code"], "remote_outdated", "{err}");
+    assert_eq!(
+        events,
+        vec![json!({"type": "unavailable", "reason": "private"})],
+        "older peer must fail closed with Private wipe and zero desktop pixels"
+    );
+    assert_eq!(
+        received_frames.load(Ordering::SeqCst),
+        0,
+        "must not transmit subscribe_preview_frames(browser) to an older peer"
+    );
+    drop(ws);
+    mesh.close().await;
+}
+
 /// The owner decides: a member it does not let control its threads (a worker) gets a refusal and
 /// the thread stays as it was.
 #[tokio::test]

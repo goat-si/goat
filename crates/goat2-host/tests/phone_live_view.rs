@@ -250,7 +250,90 @@ async fn phone_subscribe_preview_frames_browser_enforces_switch_redaction_and_re
     }
     assert!(saw_private, "expected Private wipe after RedactionRefused");
 
-    // Phone revocation closes the live-view stream immediately.
+    // 3. Switch ON + narrowed scopes (missing orchestration:read): subscribe is refused not_authorized.
+    let limited_phone = ServiceClient {
+        id: "dddddddddddddddddddddddddd".into(),
+        noise_pub: "ZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQ".into(),
+    };
+    phones.add_phone_with_grant_for_test(
+        &limited_phone.id,
+        &limited_phone.noise_pub,
+        goat2_contracts::PhoneTrustLevel::Owner,
+        vec!["orchestration:operate".into()],
+    );
+    let mut ws_limited = open_phone_ws(&tx_on, &limited_phone).await;
+    assert_eq!(
+        read_phone_json(&mut ws_limited).await["type"],
+        "phone_hello"
+    );
+    assert_eq!(
+        read_phone_json(&mut ws_limited).await["type"],
+        "computer_use_state"
+    );
+    send_phone_json(
+        &mut ws_limited,
+        json!({
+            "type": "subscribe_preview_frames",
+            "subId": "pf-no-read",
+            "threadId": "t-1",
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+    let err_limited = read_phone_json(&mut ws_limited).await;
+    assert_eq!(err_limited["type"], "error");
+    assert_eq!(err_limited["code"], "not_authorized");
+    drop(ws_limited);
+
+    // 4. Live single-phone revocation (`phones.remove`) closes an active live-view stream immediately.
+    let revocable = ServiceClient {
+        id: "eeeeeeeeeeeeeeeeeeeeeeeeee".into(),
+        noise_pub: "ZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWU".into(),
+    };
+    phones.add_phone_for_test(&revocable.id, &revocable.noise_pub);
+    port.private_mode.store(false, Ordering::Release);
+    browser_hub.notify_state_change();
+    let mut ws_rev = open_phone_ws(&tx_on, &revocable).await;
+    assert_eq!(read_phone_json(&mut ws_rev).await["type"], "phone_hello");
+    assert_eq!(
+        read_phone_json(&mut ws_rev).await["type"],
+        "computer_use_state"
+    );
+    send_phone_json(
+        &mut ws_rev,
+        json!({
+            "type": "subscribe_preview_frames",
+            "subId": "pf-rev",
+            "threadId": "t-1",
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+    assert_eq!(read_phone_json(&mut ws_rev).await["type"], "preview_frame");
+    phones
+        .remove(std::slice::from_ref(&revocable.id))
+        .await
+        .expect("remove phone");
+    let rev_closed = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match ws_rev.next().await {
+                None
+                | Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_)))
+                | Some(Err(_)) => return true,
+                Some(Ok(_)) => continue,
+            }
+        }
+    })
+    .await;
+    assert_eq!(
+        rev_closed,
+        Ok(true),
+        "expected stream close after live Phones::remove"
+    );
+
+    // 5. PhoneGate revocation closes the remaining live-view stream immediately.
     gate.close_all();
     let closed = tokio::time::timeout(Duration::from_secs(3), ws_on.next()).await;
     assert!(

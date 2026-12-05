@@ -57,7 +57,8 @@ fn subscribe_preview_frames_round_trips_and_rejects_null_optionals() {
         }
     );
 
-    // Browser live-view subscription with surface, tabId, and interactive maxWidth <= 960.
+    // Browser live-view subscription with surface, tabId, interactive maxWidth <= 960, and
+    // browser frameIntervalMs down to PREVIEW_FRAME_BROWSER_MIN_INTERVAL_MS (100 ms).
     let browser_sub = ClientFrame::SubscribePreviewFrames {
         sub_id: "pf-browser".into(),
         thread_id: ThreadId::new("t-1"),
@@ -67,7 +68,7 @@ fn subscribe_preview_frames_round_trips_and_rejects_null_optionals() {
         bundle_id: None,
         target: None,
         max_width: Some(limits::PREVIEW_FRAME_BROWSER_MAX_WIDTH),
-        frame_interval_ms: Some(limits::PREVIEW_FRAME_MIN_INTERVAL_MS),
+        frame_interval_ms: Some(limits::PREVIEW_FRAME_BROWSER_MIN_INTERVAL_MS),
     };
     let browser_wire = serde_json::to_value(&browser_sub).expect("serialize browser sub");
     assert_eq!(
@@ -79,12 +80,35 @@ fn subscribe_preview_frames_round_trips_and_rejects_null_optionals() {
             "surface": "browser",
             "tabId": "tab-7",
             "maxWidth": 960,
-            "frameIntervalMs": 500
+            "frameIntervalMs": 100
         })
     );
     let client_validator =
         jsonschema::validator_for(&codegen::schema_value::<ClientFrame>()).expect("client schema");
     assert!(client_validator.is_valid(&browser_wire));
+    assert!(client_validator.is_valid(&json!({
+        "type": "subscribe_preview_frames",
+        "subId": "pf-browser-default",
+        "threadId": "t-1",
+        "surface": "browser",
+        "tabId": "tab-7",
+        "maxWidth": 720,
+        "frameIntervalMs": 250
+    })));
+    assert!(!client_validator.is_valid(&json!({
+        "type": "subscribe_preview_frames",
+        "subId": "pf-browser-too-fast",
+        "threadId": "t-1",
+        "surface": "browser",
+        "frameIntervalMs": 99
+    })));
+    assert!(!client_validator.is_valid(&json!({
+        "type": "subscribe_preview_frames",
+        "subId": "pf-browser-too-slow",
+        "threadId": "t-1",
+        "surface": "browser",
+        "frameIntervalMs": 60001
+    })));
     assert_eq!(
         serde_json::from_value::<ClientFrame>(browser_wire).expect("deserialize browser sub"),
         browser_sub

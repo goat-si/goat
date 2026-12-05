@@ -948,7 +948,9 @@ pub enum ClientFrame {
             deserialize_with = "crate::serde_util::present_nonnull"
         )]
         #[ts(optional)]
-        #[schemars(with = "u32", range(min = 500, max = 60000))]
+        // Browser live view allows down to PREVIEW_FRAME_BROWSER_MIN_INTERVAL_MS (100 ms);
+        // desktop CUA clamps to PREVIEW_FRAME_MIN_INTERVAL_MS (500 ms) in ViewerAsk::clamped.
+        #[schemars(with = "u32", range(min = 100, max = 60000))]
         frame_interval_ms: Option<u32>,
     },
     /// One-shot read of the multi-window usage ledger snapshot. Answered by `command_result` with

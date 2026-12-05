@@ -2058,7 +2058,7 @@ impl FallbackTabPort {
         let (resolved_tab_id, record) = found;
         match record.backend {
             TabBackend::Desktop if !self.desktop_ready() => return None,
-            TabBackend::Helper if !self.helper.as_ref().is_some_and(|h| !h.is_closed()) => {
+            TabBackend::Helper if self.helper.as_ref().is_none_or(|h| h.is_closed()) => {
                 return None;
             }
             _ => {}
@@ -2088,6 +2088,11 @@ impl FallbackTabPort {
         &self,
     ) -> tokio::sync::broadcast::Receiver<crate::screen::relay::TabOwner> {
         self.desktop.subscribe_owners()
+    }
+
+    /// Registers the browser live-frames synchronous gate signal on the desktop [TabRelay].
+    pub fn set_live_frames_signal(&self, signal: Arc<crate::screen::live_frames::LiveStateSignal>) {
+        self.desktop.set_live_frames_signal(signal);
     }
 }
 

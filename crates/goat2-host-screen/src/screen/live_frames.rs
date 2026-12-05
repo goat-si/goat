@@ -133,6 +133,7 @@ pub trait BrowserLiveFramePort: Send + Sync {
     fn subscribe_desktop_owners(&self) -> Option<tokio::sync::broadcast::Receiver<TabOwner>> {
         None
     }
+    fn register_state_signal(&self, _signal: Arc<LiveStateSignal>) {}
 }
 
 #[async_trait]
@@ -164,6 +165,10 @@ impl BrowserLiveFramePort for FallbackTabPort {
 
     fn subscribe_desktop_owners(&self) -> Option<tokio::sync::broadcast::Receiver<TabOwner>> {
         Some(FallbackTabPort::subscribe_desktop_owners(self))
+    }
+
+    fn register_state_signal(&self, signal: Arc<LiveStateSignal>) {
+        FallbackTabPort::set_live_frames_signal(self, signal);
     }
 }
 
@@ -249,8 +254,18 @@ impl ViewerQueue {
 struct ViewerEntry {
     watch: BrowserPreviewWatch,
     queue: Arc<ViewerQueue>,
-    last_sent_at: Option<Instant>,
+    next_due_at: Option<Instant>,
     last_unavailable: Option<PreviewFrameNoPicture>,
+}
+
+struct OwnerWatcherGuard(Option<tokio::task::JoinHandle<()>>);
+
+impl Drop for OwnerWatcherGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
 }
 
 /// Host-wide hub streaming redacted live browser frames to subscribed UI / phone / peer viewers.
@@ -276,9 +291,11 @@ impl std::fmt::Debug for BrowserLiveFramesHub {
 
 impl BrowserLiveFramesHub {
     pub fn new(port: Arc<dyn BrowserLiveFramePort>) -> Arc<Self> {
+        let signal = LiveStateSignal::new();
+        port.register_state_signal(Arc::clone(&signal));
         Arc::new(Self {
             port,
-            signal: LiveStateSignal::new(),
+            signal,
             next_viewer_id: AtomicU64::new(1),
             next_frame_seq: AtomicU64::new(1),
             viewers: Mutex::new(HashMap::new()),
@@ -349,7 +366,7 @@ impl BrowserLiveFramesHub {
                 ViewerEntry {
                     watch,
                     queue: queue.clone(),
-                    last_sent_at: None,
+                    next_due_at: None,
                     last_unavailable: None,
                 },
             );
@@ -386,8 +403,9 @@ impl BrowserLiveFramesHub {
 
     fn handle_desktop_owner_event(&self, owner: TabOwner) {
         let is_closed = owner.closed;
+        let is_indeterminate = !is_closed && owner.owner == BrowserTabOwner::Indeterminate;
         let is_local_human = !is_closed && owner.owner == BrowserTabOwner::Person;
-        if !is_closed && !is_local_human {
+        if !is_closed && !is_indeterminate && !is_local_human {
             return;
         }
         let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
@@ -421,6 +439,26 @@ impl BrowserLiveFramesHub {
                         .push_unavailable(PreviewFrameNoPicture::WindowGone, gate_gen);
                 }
             }
+            drop(viewers);
+            self.wake.notify_one();
+            return;
+        }
+        if is_indeterminate {
+            // Fail closed on relay disconnect/overflow/poisoned ownership: bump generation, forget
+            // stale tab tracking, and pause matching viewers immediately.
+            let gate_gen = self.signal.bump();
+            for (id, thread_id) in matching_ids {
+                self.port
+                    .forget_live_tab(&thread_id, owner.tab_ref.tab_id.as_str());
+                if let Some(entry) = viewers.get_mut(&id) {
+                    entry.last_unavailable = Some(PreviewFrameNoPicture::Paused);
+                    entry
+                        .queue
+                        .push_unavailable(PreviewFrameNoPicture::Paused, gate_gen);
+                }
+            }
+            drop(viewers);
+            self.wake.notify_one();
             return;
         }
         // Local desktop human takeover pauses viewers unless phone human takeover is explicitly active.
@@ -441,14 +479,54 @@ impl BrowserLiveFramesHub {
                         .push_unavailable(PreviewFrameNoPicture::Paused, gate_gen);
                 }
             }
+            drop(viewers);
+            self.wake.notify_one();
         }
     }
 
+    fn handle_desktop_owner_lag(&self) {
+        // Missed owner events fail closed across every watched browser tab: bump generation to
+        // cancel mid-flight/queued JPEGs and push Paused immediately.
+        let gate_gen = self.signal.bump();
+        let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
+        for entry in viewers.values_mut() {
+            entry.last_unavailable = Some(PreviewFrameNoPicture::Paused);
+            entry
+                .queue
+                .push_unavailable(PreviewFrameNoPicture::Paused, gate_gen);
+        }
+        drop(viewers);
+        self.wake.notify_one();
+    }
+
     async fn run_worker(self: Arc<Self>) {
-        let mut owners_rx = self.port.subscribe_desktop_owners();
+        // Drain desktop TabOwner events concurrently in a dedicated task so mid-flight captures
+        // or multi-tab workloads can NEVER block or starve owner/close fencing.
+        let _owner_watcher =
+            OwnerWatcherGuard(self.port.subscribe_desktop_owners().map(|mut rx| {
+                let hub = Arc::clone(&self);
+                tokio::spawn(async move {
+                    loop {
+                        match rx.recv().await {
+                            Ok(owner) => hub.handle_desktop_owner_event(owner),
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                hub.handle_desktop_owner_lag();
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                })
+            }));
+
+        let mut in_flight: HashSet<(String, Option<String>)> = HashSet::new();
+        let mut in_flight_tasks: tokio::task::JoinSet<(String, Option<String>)> =
+            tokio::task::JoinSet::new();
+
         loop {
-            let plan = self.build_capture_plan();
+            let plan = self.build_capture_plan(&in_flight);
             if plan.empty {
+                in_flight_tasks.abort_all();
+                in_flight.clear();
                 self.worker_running.store(false, Ordering::Release);
                 // Re-check after clearing flag so a concurrent subscribe never orphans the hub.
                 let still_empty = self
@@ -469,31 +547,27 @@ impl BrowserLiveFramesHub {
 
             if !plan.due.is_empty() {
                 for target in plan.due {
-                    self.capture_target(target).await;
+                    let key = (target.thread_id.as_str().to_owned(), target.tab_id.clone());
+                    if in_flight.insert(key.clone()) {
+                        let hub = Arc::clone(&self);
+                        in_flight_tasks.spawn(async move {
+                            hub.capture_target(target).await;
+                            key
+                        });
+                    }
                 }
-                continue;
             }
 
-            let sleep_until = plan
-                .next_wake
-                .unwrap_or_else(|| Instant::now() + Duration::from_millis(NO_TAB_RETRY_MS));
-            let sleep = tokio::time::sleep_until(sleep_until);
-            tokio::pin!(sleep);
             let wake = self.wake.notified();
             tokio::pin!(wake);
-
-            if let Some(rx) = owners_rx.as_mut() {
+            if let Some(sleep_until) = plan.next_wake {
+                let sleep = tokio::time::sleep_until(sleep_until);
+                tokio::pin!(sleep);
                 tokio::select! {
                     biased;
-                    owner_ev = rx.recv() => {
-                        match owner_ev {
-                            Ok(owner) => self.handle_desktop_owner_event(owner),
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                                self.signal.bump();
-                            }
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                                owners_rx = None;
-                            }
+                    Some(joined) = in_flight_tasks.join_next(), if !in_flight_tasks.is_empty() => {
+                        if let Ok(key) = joined {
+                            in_flight.remove(&key);
                         }
                     }
                     () = &mut wake => {}
@@ -501,14 +575,19 @@ impl BrowserLiveFramesHub {
                 }
             } else {
                 tokio::select! {
+                    biased;
+                    Some(joined) = in_flight_tasks.join_next(), if !in_flight_tasks.is_empty() => {
+                        if let Ok(key) = joined {
+                            in_flight.remove(&key);
+                        }
+                    }
                     () = &mut wake => {}
-                    () = &mut sleep => {}
                 }
             }
         }
     }
 
-    fn build_capture_plan(&self) -> CapturePlan {
+    fn build_capture_plan(&self, in_flight: &HashSet<(String, Option<String>)>) -> CapturePlan {
         let now = Instant::now();
         let viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
         if viewers.is_empty() {
@@ -524,11 +603,14 @@ impl BrowserLiveFramesHub {
         let mut earliest_wake: Option<Instant> = None;
 
         for (&id, entry) in viewers.iter() {
-            let interval = Duration::from_millis(u64::from(entry.watch.ask.frame_interval_ms));
-            let due_at = entry
-                .last_sent_at
-                .map(|last| last + interval)
-                .unwrap_or(now);
+            let key = (
+                entry.watch.thread_id.as_str().to_owned(),
+                entry.watch.tab_id.clone(),
+            );
+            if in_flight.contains(&key) {
+                continue;
+            }
+            let due_at = entry.next_due_at.unwrap_or(now);
             if due_at > now {
                 earliest_wake = Some(match earliest_wake {
                     Some(prev) => prev.min(due_at),
@@ -536,10 +618,6 @@ impl BrowserLiveFramesHub {
                 });
                 continue;
             }
-            let key = (
-                entry.watch.thread_id.as_str().to_owned(),
-                entry.watch.tab_id.clone(),
-            );
             let group = grouped.entry(key).or_insert_with(|| GroupedTarget {
                 thread_id: entry.watch.thread_id.clone(),
                 tab_id: entry.watch.tab_id.clone(),
@@ -609,7 +687,7 @@ impl BrowserLiveFramesHub {
                 let age_ms =
                     u64::try_from(captured_done.saturating_duration_since(now).as_millis())
                         .unwrap_or(0);
-                match validate_live_frame_value(val.as_value(), seq, age_ms) {
+                match validate_live_frame_value(val.as_value(), seq, age_ms, target.max_width) {
                     Some(event) => {
                         self.deliver_frame(&target.viewer_ids, event, gen_before, captured_done);
                     }
@@ -694,7 +772,8 @@ impl BrowserLiveFramesHub {
         let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
         for id in viewer_ids {
             if let Some(entry) = viewers.get_mut(id) {
-                entry.last_sent_at = Some(at);
+                let interval = Duration::from_millis(u64::from(entry.watch.ask.frame_interval_ms));
+                entry.next_due_at = Some(at + interval);
             }
         }
     }
@@ -709,7 +788,8 @@ impl BrowserLiveFramesHub {
         let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
         for id in viewer_ids {
             if let Some(entry) = viewers.get_mut(id) {
-                entry.last_sent_at = Some(at);
+                let interval = Duration::from_millis(u64::from(entry.watch.ask.frame_interval_ms));
+                entry.next_due_at = Some(at + interval);
                 entry.last_unavailable = None;
                 entry.queue.push_frame(event.clone(), generation);
             }
@@ -731,7 +811,13 @@ impl BrowserLiveFramesHub {
         let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
         for id in viewer_ids {
             if let Some(entry) = viewers.get_mut(id) {
-                entry.last_sent_at = Some(at);
+                let retry_delay = match reason {
+                    PreviewFrameNoPicture::WindowGone | PreviewFrameNoPicture::Unsupported => {
+                        Duration::from_millis(NO_TAB_RETRY_MS)
+                    }
+                    _ => Duration::from_millis(u64::from(entry.watch.ask.frame_interval_ms)),
+                };
+                entry.next_due_at = Some(at + retry_delay);
                 // Always emit Private wipes; deduplicate repeated non-Private unavailable notices.
                 let should_send = reason == PreviewFrameNoPicture::Private
                     || entry.last_unavailable != Some(reason);
@@ -786,6 +872,7 @@ fn validate_live_frame_value(
     val: &serde_json::Value,
     seq: u64,
     age_ms: u64,
+    target_max_width: u32,
 ) -> Option<PreviewFrameEvent> {
     let obj = val.as_object()?;
     if obj.get("mimeType")?.as_str()? != "image/jpeg" {
@@ -793,9 +880,8 @@ fn validate_live_frame_value(
     }
     let width = u32::try_from(obj.get("width")?.as_u64()?).ok()?;
     let height = u32::try_from(obj.get("height")?.as_u64()?).ok()?;
-    if !(1..=limits::PREVIEW_FRAME_BROWSER_MAX_WIDTH).contains(&width)
-        || !(1..=MAX_BROWSER_FRAME_HEIGHT).contains(&height)
-    {
+    let max_width = target_max_width.min(limits::PREVIEW_FRAME_BROWSER_MAX_WIDTH);
+    if !(1..=max_width).contains(&width) || !(1..=MAX_BROWSER_FRAME_HEIGHT).contains(&height) {
         return None;
     }
     let data = obj.get("base64")?.as_str()?;
@@ -809,10 +895,16 @@ fn validate_live_frame_value(
     {
         return None;
     }
-    let captured_at = obj
-        .get("capturedAt")
-        .and_then(|v| v.as_u64())
-        .unwrap_or_else(now_millis);
+    let captured_at = match obj.get("capturedAt") {
+        Some(raw) => {
+            let v = raw.as_u64()?;
+            if v > limits::MAX_SAFE_WIRE_INTEGER {
+                return None;
+            }
+            v
+        }
+        None => now_millis(),
+    };
     Some(PreviewFrameEvent::Frame {
         seq,
         mime: PreviewFrameMime::ImageJpeg,
@@ -837,10 +929,12 @@ mod tests {
     use serde_json::json;
     use std::sync::atomic::AtomicUsize;
 
+    type OutcomeHandler = Box<dyn Fn(&ScreenTabRequest) -> TabSend + Send + Sync>;
+
     struct FakeBrowserPort {
         enabled: AtomicBool,
         tab: Mutex<Option<ScreenTabRef>>,
-        outcome: Mutex<Box<dyn Fn(&ScreenTabRequest) -> TabSend + Send + Sync>>,
+        outcome: Mutex<OutcomeHandler>,
         calls: AtomicUsize,
         owners_tx: tokio::sync::broadcast::Sender<TabOwner>,
     }
@@ -1089,6 +1183,7 @@ mod tests {
                 }),
                 1,
                 0,
+                960,
             )
             .is_none()
         );
@@ -1105,6 +1200,7 @@ mod tests {
                 }),
                 1,
                 0,
+                960,
             )
             .is_none()
         );
@@ -1120,6 +1216,41 @@ mod tests {
                 }),
                 1,
                 0,
+                960,
+            )
+            .is_none()
+        );
+
+        // Width exceeding the subscribed target max_width fails closed.
+        assert!(
+            validate_live_frame_value(
+                &json!({
+                    "mimeType": "image/jpeg",
+                    "base64": valid_jpeg_b64(),
+                    "width": 720,
+                    "height": 450,
+                    "capturedAt": 1
+                }),
+                1,
+                0,
+                480,
+            )
+            .is_none()
+        );
+
+        // capturedAt above MAX_SAFE_WIRE_INTEGER fails closed so safe_u64_nonnull never drops it.
+        assert!(
+            validate_live_frame_value(
+                &json!({
+                    "mimeType": "image/jpeg",
+                    "base64": valid_jpeg_b64(),
+                    "width": 480,
+                    "height": 300,
+                    "capturedAt": limits::MAX_SAFE_WIRE_INTEGER + 1
+                }),
+                1,
+                0,
+                480,
             )
             .is_none()
         );
@@ -1163,5 +1294,226 @@ mod tests {
             }
         );
         assert!(gen_after > gen_before);
+    }
+
+    struct BlockingBrowserPort {
+        tab: Mutex<Option<ScreenTabRef>>,
+        capture_started: Notify,
+        release_capture: Notify,
+        owners_tx: tokio::sync::broadcast::Sender<TabOwner>,
+    }
+
+    #[async_trait]
+    impl BrowserLiveFramePort for BlockingBrowserPort {
+        fn enabled(&self) -> bool {
+            true
+        }
+
+        fn thread_key(&self, thread_id: &ThreadId) -> Option<String> {
+            Some(format!("goat2-local:{}", thread_id.as_str()))
+        }
+
+        fn resolve_live_tab(
+            &self,
+            _thread_id: &ThreadId,
+            _tab_id: Option<&str>,
+        ) -> Option<ScreenTabRef> {
+            self.tab.lock().unwrap().clone()
+        }
+
+        fn forget_live_tab(&self, _thread_id: &ThreadId, _tab_id: &str) {
+            *self.tab.lock().unwrap() = None;
+        }
+
+        async fn send_live_frame(
+            &self,
+            _thread_id: &ThreadId,
+            _request: ScreenTabRequest,
+            _deadline: Instant,
+        ) -> TabSend {
+            self.capture_started.notify_waiters();
+            self.release_capture.notified().await;
+            TabSend::Answered(ScreenTabOutcome::Ok {
+                tab_ref: None,
+                value: ScreenRelayValue::new(json!({
+                    "mimeType": "image/jpeg",
+                    "base64": valid_jpeg_b64(),
+                    "width": 640,
+                    "height": 400,
+                    "capturedAt": 1_700_000_000_000u64
+                })),
+                receipt: None,
+                truncated: false,
+            })
+        }
+
+        fn subscribe_desktop_owners(&self) -> Option<tokio::sync::broadcast::Receiver<TabOwner>> {
+            Some(self.owners_tx.subscribe())
+        }
+    }
+
+    #[tokio::test]
+    async fn mid_flight_desktop_owner_events_fence_immediately_and_discard_late_jpeg() {
+        for (case_name, owner_kind, closed, expected_reason) in [
+            (
+                "local_person_takeover",
+                BrowserTabOwner::Person,
+                false,
+                PreviewFrameNoPicture::Paused,
+            ),
+            (
+                "tab_closed",
+                BrowserTabOwner::Indeterminate,
+                true,
+                PreviewFrameNoPicture::WindowGone,
+            ),
+            (
+                "indeterminate_fail_closed",
+                BrowserTabOwner::Indeterminate,
+                false,
+                PreviewFrameNoPicture::Paused,
+            ),
+        ] {
+            let (owners_tx, _) = tokio::sync::broadcast::channel(16);
+            let port = Arc::new(BlockingBrowserPort {
+                tab: Mutex::new(Some(sample_tab())),
+                capture_started: Notify::new(),
+                release_capture: Notify::new(),
+                owners_tx,
+            });
+            let hub = BrowserLiveFramesHub::new(port.clone());
+            let started = port.capture_started.notified();
+            tokio::pin!(started);
+            let mut rx = hub.subscribe(BrowserPreviewWatch {
+                thread_id: ThreadId::new("t-1"),
+                tab_id: Some("tab-1".into()),
+                ask: BrowserViewerAsk::clamped(Some(640), Some(5_000)),
+            });
+
+            // Wait until send_live_frame is actively blocked mid-flight.
+            tokio::time::timeout(Duration::from_secs(2), started)
+                .await
+                .expect("capture did not enter mid-flight");
+            let gen_before = hub.state_signal().generation();
+
+            // Send desktop owner transition WHILE capture is blocked mid-flight.
+            let _ = port
+                .owners_tx
+                .send(TabOwner::for_test(sample_tab(), owner_kind, 1, closed));
+
+            // Unavailable event MUST arrive immediately while send_live_frame is STILL blocked,
+            // and state_signal().generation() MUST have advanced immediately.
+            let (ev, gen_after, _) =
+                tokio::time::timeout(Duration::from_secs(1), rx.next_stamped())
+                    .await
+                    .expect("expected immediate fence delivery while capture blocked")
+                    .expect("stream ended");
+            assert_eq!(
+                ev,
+                PreviewFrameEvent::Unavailable {
+                    reason: expected_reason
+                },
+                "{case_name}"
+            );
+            assert!(
+                gen_after > gen_before,
+                "{case_name}: generation must advance immediately"
+            );
+
+            // Now release the blocked capture with a valid JPEG: the late JPEG MUST be discarded!
+            port.release_capture.notify_waiters();
+            let late = tokio::time::timeout(Duration::from_millis(200), rx.next_stamped()).await;
+            assert!(
+                late.is_err(),
+                "{case_name}: late JPEG from pre-fence capture must be discarded, got {late:?}"
+            );
+        }
+    }
+
+    struct TwoTabHeadOfLinePort {
+        slow_started: Notify,
+        release_slow: Notify,
+    }
+
+    #[async_trait]
+    impl BrowserLiveFramePort for TwoTabHeadOfLinePort {
+        fn enabled(&self) -> bool {
+            true
+        }
+
+        fn thread_key(&self, thread_id: &ThreadId) -> Option<String> {
+            Some(format!("goat2-local:{}", thread_id.as_str()))
+        }
+
+        fn resolve_live_tab(
+            &self,
+            thread_id: &ThreadId,
+            tab_id: Option<&str>,
+        ) -> Option<ScreenTabRef> {
+            Some(ScreenTabRef {
+                thread_id: ThreadId::new(format!("goat2-local:{}", thread_id.as_str())),
+                tab_id: ScreenRelayTabId::new(tab_id.unwrap_or("tab-1"))?,
+                generation: 1,
+            })
+        }
+
+        fn forget_live_tab(&self, _thread_id: &ThreadId, _tab_id: &str) {}
+
+        async fn send_live_frame(
+            &self,
+            thread_id: &ThreadId,
+            _request: ScreenTabRequest,
+            _deadline: Instant,
+        ) -> TabSend {
+            if thread_id.as_str() == "t-slow" {
+                self.slow_started.notify_waiters();
+                self.release_slow.notified().await;
+            }
+            TabSend::Answered(ScreenTabOutcome::Ok {
+                tab_ref: None,
+                value: ScreenRelayValue::new(json!({
+                    "mimeType": "image/jpeg",
+                    "base64": valid_jpeg_b64(),
+                    "width": 640,
+                    "height": 400,
+                    "capturedAt": 1_700_000_000_000u64
+                })),
+                receipt: None,
+                truncated: false,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_tab_does_not_head_of_line_block_healthy_tab() {
+        let port = Arc::new(TwoTabHeadOfLinePort {
+            slow_started: Notify::new(),
+            release_slow: Notify::new(),
+        });
+        let hub = BrowserLiveFramesHub::new(port.clone());
+        let slow_started = port.slow_started.notified();
+        tokio::pin!(slow_started);
+
+        let _rx_slow = hub.subscribe(BrowserPreviewWatch {
+            thread_id: ThreadId::new("t-slow"),
+            tab_id: Some("tab-slow".into()),
+            ask: BrowserViewerAsk::clamped(Some(640), Some(100)),
+        });
+        tokio::time::timeout(Duration::from_secs(2), slow_started)
+            .await
+            .expect("slow tab capture started");
+
+        // Subscribe a second healthy tab while t-slow is still stalled mid-capture.
+        let mut rx_fast = hub.subscribe(BrowserPreviewWatch {
+            thread_id: ThreadId::new("t-fast"),
+            tab_id: Some("tab-fast".into()),
+            ask: BrowserViewerAsk::clamped(Some(640), Some(100)),
+        });
+        let (ev, _, _) = tokio::time::timeout(Duration::from_secs(1), rx_fast.next_stamped())
+            .await
+            .expect("healthy tab must not be blocked by slow tab")
+            .expect("ended");
+        assert!(matches!(ev, PreviewFrameEvent::Frame { width: 640, .. }));
+        port.release_slow.notify_waiters();
     }
 }

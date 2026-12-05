@@ -4733,7 +4733,7 @@
         "frameIntervalMs": {
           "format": "uint32",
           "maximum": 60000,
-          "minimum": 500,
+          "minimum": 100,
           "type": "integer"
         },
         "machine": {
