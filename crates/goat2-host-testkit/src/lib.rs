@@ -1,5 +1,7 @@
 //! Test helpers shared by goat2-host and the goat2-host-* crates (dev-dependency only, PART_HOT Wave 0a).
 
+pub mod verbatim;
+
 /// The running test binary, for tests that re-run one test of it in a child process. On Linux it
 /// is /proc/self/exe, which still executes the binary after the file was deleted mid-run (kache's
 /// auto_clean_superseded_executables, or another build in the same target/, deletes superseded test

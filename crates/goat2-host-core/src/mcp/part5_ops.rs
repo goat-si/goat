@@ -2936,7 +2936,10 @@ mod tests {
     #[tokio::test]
     async fn clone_and_register_destination_clones_real_repo_and_cleans_up_on_reg_failure() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
+        // run_git hands these paths to git as arguments, and git for Windows cannot open a verbatim
+        // (`\\?\`) one, which canonicalize gives there.
+        let base = goat2_host_testkit::verbatim::plain_path(&dir.path().canonicalize().unwrap())
+            .into_owned();
         let data = base.join("data");
         let seed = base.join("seed");
         let bare = base.join("sample.git");

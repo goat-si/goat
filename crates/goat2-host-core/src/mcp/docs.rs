@@ -809,6 +809,12 @@ pub(crate) fn search_docs(
 }
 
 /// Validates a caller-provided documentation path strictly against traversal or OS escapes.
+///
+/// A backslash is refused on every OS. On Windows it is a separator (`..\x.md` would traverse), on
+/// Unix it is a filename character; refusing it everywhere means one `path` names the same page on
+/// every host. GOAT 1 never opened a caller path at all: `docs.read` looked the page up by exact name
+/// among its bundled guides (v1 `userDocs/UserDocs.ts:219-222`), so no separator of either kind ever
+/// reached the file system there.
 fn validate_doc_path(raw: &str) -> Result<String, &'static str> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
