@@ -883,7 +883,7 @@ fn forge_error_to_surface(err: ForgeHostError) -> SurfaceResult {
         ForgeHostError::NotAllowed(msg) => {
             SurfaceResult::err(ErrorCode::PermissionDenied, "not_allowed", msg, false)
         }
-        ForgeHostError::Unavailable(msg) => {
+        ForgeHostError::Unavailable(msg) | ForgeHostError::Disabled(msg) => {
             SurfaceResult::err(ErrorCode::Unavailable, "forge_unavailable", msg, true)
         }
         ForgeHostError::RateLimited { .. } => SurfaceResult::err(

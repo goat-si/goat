@@ -1830,6 +1830,7 @@ async fn handle_merge_back_inner(
                             host: &owned_host,
                             key: &key,
                             answered: Some(answered),
+                            persist_unknown_on_drop: false,
                             unknown_on_drop: true,
                         };
                         #[cfg(test)]
@@ -1937,6 +1938,7 @@ async fn handle_merge_back_inner(
                             host: &owned_host,
                             key: &key,
                             answered: Some(answered),
+                            persist_unknown_on_drop: false,
                             unknown_on_drop: true,
                         };
                         #[cfg(test)]
@@ -1970,6 +1972,7 @@ async fn handle_merge_back_inner(
             value
         });
     }
+    let pr_write = super::command_receipts::is_pr_write(&frame);
     let durable = super::command_receipts::is_durable_receipt_command(&frame);
     // Stop must remain usable even if the durable key store is unavailable (fall back to memory
     // DedupeCache instead of disabling the Stop button).
@@ -1979,6 +1982,13 @@ async fn handle_merge_back_inner(
         _ => None,
     };
     if durable
+        && !(pr_write
+            && host
+                .inner
+                .in_flight
+                .lock()
+                .expect("in flight")
+                .contains_key(&key))
         && let Some(reply) =
             box_find_command_receipt(host, &key, &args, receipt_best_effort, fork_worktree).await
     {
@@ -2155,6 +2165,7 @@ async fn handle_merge_back_inner(
             host,
             key: &key,
             answered: Some(answered),
+            persist_unknown_on_drop: false,
             unknown_on_drop: false,
         };
         let executed = Box::pin(execute(host, frame, arrived, conn_id, conn_alive.as_ref())).await;
@@ -2279,6 +2290,7 @@ async fn handle_merge_back_inner(
                 host,
                 key: &key,
                 answered: Some(answered),
+                persist_unknown_on_drop: false,
                 unknown_on_drop: true,
             };
             finish.answer(reply.clone());
@@ -2293,6 +2305,7 @@ async fn handle_merge_back_inner(
                     host,
                     key: &key,
                     answered: Some(answered),
+                    persist_unknown_on_drop: false,
                     unknown_on_drop: true,
                 };
                 let reply = Err(command_error(
@@ -2308,6 +2321,7 @@ async fn handle_merge_back_inner(
                     host: &owned_host,
                     key: &task_key,
                     answered: Some(answered),
+                    persist_unknown_on_drop: false,
                     unknown_on_drop: true,
                 };
                 let executed = task.await;
@@ -2397,6 +2411,32 @@ async fn handle_merge_back_inner(
         drop(guard);
         return reply;
     }
+    // Reserve the key durably before a forge mutation can reach its transport. Identical
+    // in-flight retries have already joined above; a receipt here is from a previous execution.
+    if pr_write {
+        let key_host = host.clone();
+        let keys = tokio::task::spawn_blocking(move || key_host.keys())
+            .await
+            .map_err(|_| {
+                command_error(Reason::NotAvailable, "command receipt store unavailable")
+            })?;
+        match super::command_receipts::reserve_pr_write(&keys, &key, &args).await {
+            Ok(None) => {}
+            Ok(Some(super::command_receipts::Found::Conflict)) => {
+                return Err(command_error(
+                    Reason::IdempotencyConflict,
+                    "clientRequestId was already used with different arguments",
+                ));
+            }
+            Ok(Some(super::command_receipts::Found::Replay(reply))) => return *reply,
+            Err(()) => {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "command receipt store unavailable",
+                ));
+            }
+        }
+    }
     // External work runs outside the lock so other commands can proceed.
     if matches!(frame, Command::GitRunAction { .. })
         && !crate::forge::git_actions::progress::admission_allowed()
@@ -2429,6 +2469,16 @@ async fn handle_merge_back_inner(
             // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
             | Command::GitRunAction { .. }
             | Command::GitPull { .. }
+            | Command::PullRequestRunAction { .. }
+            | Command::PullRequestUpdate { .. }
+            | Command::PullRequestComment { .. }
+            | Command::PullRequestUpdateComment { .. }
+            | Command::PullRequestSubmitReview { .. }
+            | Command::PullRequestReplyThread { .. }
+            | Command::PullRequestSetThreadResolution { .. }
+            | Command::PullRequestSetReaction { .. }
+            | Command::PullRequestRequestReviewers { .. }
+            | Command::PullRequestSetLabels { .. }
             | Command::GitCreateBranch { .. }
             | Command::GitCheckoutBranch { .. }
             | Command::GitInit { .. }
@@ -2475,10 +2525,33 @@ async fn handle_merge_back_inner(
         host,
         key: &key,
         answered,
+        persist_unknown_on_drop: matches!(
+            &frame,
+            Command::PullRequestRunAction { .. }
+                | Command::PullRequestUpdate { .. }
+                | Command::PullRequestComment { .. }
+                | Command::PullRequestUpdateComment { .. }
+                | Command::PullRequestSubmitReview { .. }
+                | Command::PullRequestReplyThread { .. }
+                | Command::PullRequestSetThreadResolution { .. }
+                | Command::PullRequestSetReaction { .. }
+                | Command::PullRequestRequestReviewers { .. }
+                | Command::PullRequestSetLabels { .. }
+        ),
         unknown_on_drop: remote_control
             || matches!(
                 frame,
                 Command::GitRunAction { .. }
+                    | Command::PullRequestRunAction { .. }
+                    | Command::PullRequestUpdate { .. }
+                    | Command::PullRequestComment { .. }
+                    | Command::PullRequestUpdateComment { .. }
+                    | Command::PullRequestSubmitReview { .. }
+                    | Command::PullRequestReplyThread { .. }
+                    | Command::PullRequestSetThreadResolution { .. }
+                    | Command::PullRequestSetReaction { .. }
+                    | Command::PullRequestRequestReviewers { .. }
+                    | Command::PullRequestSetLabels { .. }
                     | Command::GitPull { .. }
                     | Command::GitCreateBranch { .. }
                     | Command::GitCheckoutBranch { .. }
@@ -2538,13 +2611,25 @@ async fn handle_merge_back_inner(
             Ok(v) => Ok(v),
             Err(r) => Err(&r.error),
         };
-        if box_record_command_receipt(host, &key, &args, reply_ref, receipt_best_effort)
-            .await
-            .is_err()
-        {
+        let recorded = if pr_write {
+            let key_host = host.clone();
+            match tokio::task::spawn_blocking(move || key_host.keys()).await {
+                Ok(keys) => {
+                    super::command_receipts::finish_pr_write(&keys, &key, &args, reply_ref).await
+                }
+                Err(_) => Err(()),
+            }
+        } else {
+            box_record_command_receipt(host, &key, &args, reply_ref, receipt_best_effort).await
+        };
+        if recorded.is_err() {
             Err(command_error(
                 Reason::UnknownOutcome,
-                "command completed but its receipt could not be stored",
+                if pr_write {
+                    "The change may have been applied. Check the pull request before trying again."
+                } else {
+                    "command completed but its receipt could not be stored"
+                },
             )
             .into())
         } else {
@@ -2821,6 +2906,7 @@ fn spawn_detached_start(host: &Host, start: DetachedStart) {
             host: &owned_host,
             key: &key,
             answered: Some(answered),
+            persist_unknown_on_drop: false,
             unknown_on_drop: true,
         };
         #[cfg(test)]
@@ -3161,6 +3247,7 @@ async fn refresh_command(
         host,
         key: &key,
         answered: Some(answered),
+        persist_unknown_on_drop: false,
         unknown_on_drop: false,
     };
     let executed = execute(host, frame, arrived, 0, None).await;
@@ -3174,6 +3261,7 @@ struct FinishInFlight<'a> {
     host: &'a Host,
     key: &'a str,
     answered: Option<tokio::sync::watch::Sender<Option<CommandReply>>>,
+    persist_unknown_on_drop: bool,
     unknown_on_drop: bool,
 }
 
@@ -3193,6 +3281,40 @@ impl FinishInFlight<'_> {
 
 impl Drop for FinishInFlight<'_> {
     fn drop(&mut self) {
+        if self.persist_unknown_on_drop && self.answered.is_some() {
+            // Keep the in-flight entry until a command-lock turn has passed: a concurrent retry
+            // may already have read the cache and still needs to find this reservation.
+            let mut error = command_error(
+                Reason::UnknownOutcome,
+                "The change may have been applied. Check the pull request before trying again.",
+            );
+            error.retryable = false;
+            {
+                let mut dedupe = self.host.inner.dedupe.lock().expect("dedupe");
+                let in_flight = self.host.inner.in_flight.lock().expect("in flight");
+                if let Some(entry) = in_flight.get(self.key) {
+                    dedupe.insert(
+                        self.key.to_owned(),
+                        DedupeEntry {
+                            args: Some(entry.args.clone()),
+                            rebuilt: None,
+                            reply: Err(error.clone()),
+                            rerun: false,
+                        },
+                    );
+                }
+            }
+            if let Some(answered) = self.answered.take() {
+                let _ = answered.send(Some(Err(error)));
+            }
+            let host = self.host.clone();
+            let key = self.key.to_owned();
+            tokio::spawn(async move {
+                let _guard = host.inner.command_lock.lock("pr_write_cancelled").await;
+                host.inner.in_flight.lock().expect("in flight").remove(&key);
+            });
+            return;
+        }
         self.answer(Err(command_error(
             if self.unknown_on_drop {
                 Reason::UnknownOutcome
@@ -3809,6 +3931,16 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::UpdateSettings { .. }
         | Command::UpsertMcpServer { .. } => 9,
         Command::GitRunAction { .. } => 14,
+        Command::PullRequestRunAction { .. }
+        | Command::PullRequestUpdate { .. }
+        | Command::PullRequestComment { .. }
+        | Command::PullRequestUpdateComment { .. }
+        | Command::PullRequestSubmitReview { .. }
+        | Command::PullRequestReplyThread { .. }
+        | Command::PullRequestSetThreadResolution { .. }
+        | Command::PullRequestSetReaction { .. }
+        | Command::PullRequestRequestReviewers { .. }
+        | Command::PullRequestSetLabels { .. } => 15,
         Command::RemoveGlobalSkill { .. }
         | Command::SubscribeFleet { .. }
         | Command::SubscribeFleetSummary { .. }
@@ -3858,6 +3990,13 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ForgeProviders { .. }
         | Command::PullRequestList { .. }
         | Command::PullRequestGet { .. }
+        | Command::PullRequestCapabilities { .. }
+        | Command::PullRequestReviewerCandidates { .. }
+        | Command::PullRequestLabelCandidates { .. }
+        | Command::PullRequestTimeline { .. }
+        | Command::PullRequestDiff { .. }
+        | Command::PullRequestDiffFileContents { .. }
+        | Command::PullRequestLinkedThreads { .. }
         | Command::ThreadPullRequest { .. }
         | Command::LinkThreadPullRequest { .. }
         | Command::UnlinkThreadPullRequest { .. }
@@ -3947,6 +4086,11 @@ fn execute_boxed<'a>(
         12 => Box::pin(execute_12(host, frame)),
         13 => Box::pin(execute_13(host, frame)),
         14 => Box::pin(execute_14(host, frame)),
+        15 => Box::pin(async move {
+            crate::forge::ws::pr_writes::execute_write(host, &host.inner.forge, frame)
+                .await
+                .map_err(Into::into)
+        }),
         _ => Box::pin(execute_10(host, frame, arrived)),
     }
 }
@@ -7348,6 +7492,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                             | crate::forge::host::ForgeHostError::Precondition(_)
                             | crate::forge::host::ForgeHostError::NotFound(_)
                             | crate::forge::host::ForgeHostError::Unavailable(_)
+                            | crate::forge::host::ForgeHostError::Disabled(_)
                     );
                     let wire = crate::forge::ws::map_forge_error(err);
                     if passing {
@@ -7570,6 +7715,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                             | crate::forge::host::ForgeHostError::Precondition(_)
                             | crate::forge::host::ForgeHostError::NotFound(_)
                             | crate::forge::host::ForgeHostError::Unavailable(_)
+                            | crate::forge::host::ForgeHostError::Disabled(_)
                     );
                     let wire = crate::forge::ws::map_forge_error(err);
                     if passing {
@@ -7621,6 +7767,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                             | crate::forge::host::ForgeHostError::Precondition(_)
                             | crate::forge::host::ForgeHostError::NotFound(_)
                             | crate::forge::host::ForgeHostError::Unavailable(_)
+                            | crate::forge::host::ForgeHostError::Disabled(_)
                     );
                     let wire = crate::forge::ws::map_forge_error(err);
                     if passing {

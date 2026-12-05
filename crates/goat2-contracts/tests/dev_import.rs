@@ -97,6 +97,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         secrets: false,
         slack_channel: false,
         remote_thread_context: false,
+        pull_request_methods: Vec::new(),
         ssh_connect: false,
         machine_identity: false,
         dev_import: Some(DevImportStatus {

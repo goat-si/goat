@@ -9,6 +9,16 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+#[path = "subscribe_pr.rs"]
+mod subscribe_pr;
+use subscribe_pr::{
+    closed_pr_diff, closed_pr_diff_file_contents, closed_pr_linked_threads, closed_pr_timeline,
+};
+
+#[path = "subscribe_pr_write.rs"]
+mod subscribe_pr_write;
+use subscribe_pr_write::*;
+
 use crate::bot::{BotFace, BotProfile};
 use crate::card::{FollowUpMode, FollowUpModeKnown, ThreadCard, ThreadKind, ThreadKindKnown};
 use crate::ids::{BotId, Epoch, InputId, ItemId, RequestId, RunId, ThreadId};
@@ -2908,6 +2918,14 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        refresh: Option<bool>,
     },
     /// Read one pull request summary or full detail + checks through the host forge service
     /// (P3-G). Answer: `command_result` with `pullRequest` (and `pullRequestDetail` when
@@ -5683,6 +5701,547 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
     },
+    #[serde(deserialize_with = "closed_pr_run_action")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestRunAction {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        input: crate::PullRequestActionWireInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_update")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestUpdate {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        input: crate::PullRequestUpdateWireInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_comment")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestComment {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        input: crate::PullRequestCommentWireInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_update_comment")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestUpdateComment {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        input: crate::PullRequestCommentUpdateWireInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_submit_review")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestSubmitReview {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        input: crate::PullRequestSubmitReviewWireInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_reply_thread")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestReplyThread {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        input: crate::PullRequestThreadReplyWireInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_set_thread_resolution")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestSetThreadResolution {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        input: crate::PullRequestThreadResolutionWireInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_set_reaction")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestSetReaction {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        input: crate::PullRequestReactionWireInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_request_reviewers")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestRequestReviewers {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        input: crate::PullRequestReviewerRequestWireInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_set_labels")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestSetLabels {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        input: crate::PullRequestLabelChangeWireInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_reviewer_candidates")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestReviewerCandidates {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        input: crate::PullRequestReviewerCandidatesWireInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_label_candidates")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestLabelCandidates {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        input: crate::PullRequestLabelCandidatesWireInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_capabilities")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestCapabilities {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String")]
+        expected_account_id: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_timeline")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestTimeline {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_diff")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestDiff {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1))]
+        cursor: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1))]
+        commit: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 4096))]
+        path: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::PullRequestDiffRevision")]
+        revision: Option<crate::PullRequestDiffRevision>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_diff_file_contents")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestDiffFileContents {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1))]
+        commit: Option<String>,
+        change_type: crate::PullRequestChangeType,
+        #[schemars(length(min = 1))]
+        old_path: String,
+        #[schemars(length(min = 1))]
+        new_path: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_linked_threads")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestLinkedThreads {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
 }
 
 impl ClientFrame {
@@ -5999,6 +6558,57 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::PullRequestGet {
+                client_request_id, ..
+            }
+            | Self::PullRequestRunAction {
+                client_request_id, ..
+            }
+            | Self::PullRequestUpdate {
+                client_request_id, ..
+            }
+            | Self::PullRequestComment {
+                client_request_id, ..
+            }
+            | Self::PullRequestUpdateComment {
+                client_request_id, ..
+            }
+            | Self::PullRequestSubmitReview {
+                client_request_id, ..
+            }
+            | Self::PullRequestReplyThread {
+                client_request_id, ..
+            }
+            | Self::PullRequestSetThreadResolution {
+                client_request_id, ..
+            }
+            | Self::PullRequestSetReaction {
+                client_request_id, ..
+            }
+            | Self::PullRequestRequestReviewers {
+                client_request_id, ..
+            }
+            | Self::PullRequestSetLabels {
+                client_request_id, ..
+            }
+            | Self::PullRequestReviewerCandidates {
+                client_request_id, ..
+            }
+            | Self::PullRequestLabelCandidates {
+                client_request_id, ..
+            }
+            | Self::PullRequestCapabilities {
+                client_request_id, ..
+            }
+            | Self::PullRequestTimeline {
+                client_request_id, ..
+            }
+            | Self::PullRequestDiff {
+                client_request_id, ..
+            }
+            | Self::PullRequestDiffFileContents {
+                client_request_id, ..
+            }
+            | Self::PullRequestLinkedThreads {
                 client_request_id, ..
             }
             | Self::ThreadPullRequest {
@@ -6916,6 +7526,71 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::DevImportReport")]
     pub dev_import: Option<crate::DevImportReport>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::PullRequestActivity")]
+    pub pull_request_timeline: Option<Box<crate::PullRequestActivity>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::PullRequestActionResult")]
+    pub pull_request_action: Option<Box<crate::PullRequestActionResult>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::PullRequestPermissionsResult")]
+    pub pull_request_capabilities: Option<Box<crate::PullRequestPermissionsResult>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::PullRequestReviewerCandidateList")]
+    pub pull_request_reviewer_candidates: Option<Box<crate::PullRequestReviewerCandidateList>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::PullRequestLabelCandidateList")]
+    pub pull_request_label_candidates: Option<Box<crate::PullRequestLabelCandidateList>>,
+
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::PullRequestDiffResult")]
+    pub pull_request_diff: Option<Box<crate::PullRequestDiffResult>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::PullRequestDiffFileContentsResult")]
+    pub pull_request_diff_file_contents: Option<Box<crate::PullRequestDiffFileContentsResult>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::PullRequestLinkedThreads")]
+    pub pull_request_linked_threads: Option<Box<crate::PullRequestLinkedThreads>>,
 }
 
 /// Wire summary of a 7-day soft-delete recovery receipt for a deleted thread.
@@ -7317,6 +7992,10 @@ pub enum HostFrame {
         #[ts(optional)]
         #[schemars(with = "crate::DevImportStatus")]
         dev_import: Option<crate::DevImportStatus>,
+        /// PR wire commands served by this host; omitted when forge is disabled.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(optional, as = "Option<Vec<String>>")]
+        pull_request_methods: Vec<String>,
         /// Route health of this host's provider instances: whether each reaches the model endpoint it routes
         /// through (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has
         /// nothing to say, which is also what a host before this field sends.
@@ -9822,6 +10501,7 @@ type PullRequestListFields = (
     Option<crate::PullRequestListCursor>,
     Option<ThreadId>,
     Option<crate::MachineRef>,
+    Option<bool>,
 );
 fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -9849,6 +10529,8 @@ fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
         thread_id: Option<ThreadId>,
         #[serde(default, deserialize_with = "closed_optional_machine_ref")]
         machine: Option<crate::MachineRef>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        refresh: Option<bool>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -9897,6 +10579,7 @@ fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
         r.cursor,
         r.thread_id,
         r.machine,
+        r.refresh,
     ))
 }
 

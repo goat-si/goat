@@ -1404,6 +1404,23 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::ForgeProviders { .. }
                                 | ClientFrame::PullRequestList { .. }
                                 | ClientFrame::PullRequestGet { .. }
+                                | ClientFrame::PullRequestRunAction { .. }
+                                | ClientFrame::PullRequestUpdate { .. }
+                                | ClientFrame::PullRequestComment { .. }
+                                | ClientFrame::PullRequestUpdateComment { .. }
+                                | ClientFrame::PullRequestSubmitReview { .. }
+                                | ClientFrame::PullRequestReplyThread { .. }
+                                | ClientFrame::PullRequestSetThreadResolution { .. }
+                                | ClientFrame::PullRequestSetReaction { .. }
+                                | ClientFrame::PullRequestRequestReviewers { .. }
+                                | ClientFrame::PullRequestSetLabels { .. }
+                                | ClientFrame::PullRequestCapabilities { .. }
+                                | ClientFrame::PullRequestReviewerCandidates { .. }
+                                | ClientFrame::PullRequestLabelCandidates { .. }
+                                | ClientFrame::PullRequestTimeline { .. }
+                                | ClientFrame::PullRequestDiff { .. }
+                                | ClientFrame::PullRequestDiffFileContents { .. }
+                                | ClientFrame::PullRequestLinkedThreads { .. }
                         )
                             && let Err(refusal) = crate::core::commands::require_local_thread_for_command(&*app.host, &frame) {
                             if matches!(frame, ClientFrame::WorkspaceReadFile { .. } | ClientFrame::WorkspaceAssetUrl { .. } | ClientFrame::WorkspaceGitStatus { .. } | ClientFrame::WorkspaceSearchEntries { .. } | ClientFrame::WorkspaceSearchContents { .. }) {
@@ -1421,6 +1438,13 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     | ClientFrame::ForgeProviders { .. }
                                     | ClientFrame::PullRequestList { .. }
                                     | ClientFrame::PullRequestGet { .. }
+                                    | ClientFrame::PullRequestCapabilities { .. }
+                                    | ClientFrame::PullRequestReviewerCandidates { .. }
+                                    | ClientFrame::PullRequestLabelCandidates { .. }
+                                    | ClientFrame::PullRequestTimeline { .. }
+                                    | ClientFrame::PullRequestDiff { .. }
+                                    | ClientFrame::PullRequestDiffFileContents { .. }
+                                    | ClientFrame::PullRequestLinkedThreads { .. }
                                     | ClientFrame::ThreadPullRequest { .. }
                             ) {
                                 let taken = crate::forge::ws::take_read_frame(frame.clone()).expect("forge read");
@@ -2866,6 +2890,38 @@ async fn host_status(
                         machine_identity: host.serves_machine_identity(),
                         // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).
                         dev_import: dev_import.clone(),
+                        pull_request_methods: if host.serves_forge() {
+                            [
+                                "pull_request_list",
+                                "pull_request_get",
+                                "thread_pull_request",
+                                "link_thread_pull_request",
+                                "unlink_thread_pull_request",
+                                "subscribe_pull_request",
+                                "pull_request_capabilities",
+                                "pull_request_run_action",
+                                "pull_request_update",
+                                "pull_request_comment",
+                                "pull_request_update_comment",
+                                "pull_request_submit_review",
+                                "pull_request_reply_thread",
+                                "pull_request_set_thread_resolution",
+                                "pull_request_set_reaction",
+                                "pull_request_reviewer_candidates",
+                                "pull_request_request_reviewers",
+                                "pull_request_label_candidates",
+                                "pull_request_set_labels",
+                                "pull_request_timeline",
+                                "pull_request_diff",
+                                "pull_request_diff_file_contents",
+                                "pull_request_linked_threads",
+                            ]
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect()
+                        } else {
+                            Vec::new()
+                        },
                     },
                 );
                 last = Some(current);

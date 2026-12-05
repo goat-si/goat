@@ -1,0 +1,9 @@
+{
+  "projectId": "p",
+  "repository": "a/b",
+  "number": 1,
+  "labels": [
+    "bug"
+  ],
+  "applied": true
+}

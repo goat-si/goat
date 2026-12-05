@@ -3166,6 +3166,28 @@ fn should_scope_diff_index_enforces_both_path_count_and_windows_byte_budget() {
     let too_many: BTreeSet<String> = (0..257).map(|i| format!("f{i}")).collect();
     assert!(!should_scope_diff_index(&too_many));
 }
+#[test]
+fn pr_read_operations_are_distinct() {
+    let timeline = PrReadParams::Timeline.operation();
+    let diff = PrReadParams::Diff {
+        cursor: None,
+        commit: None,
+        path: None,
+        revision: None,
+    }
+    .operation();
+    let contents = PrReadParams::Contents {
+        commit: None,
+        change_type: "change".into(),
+        old_path: "a".into(),
+        new_path: "a".into(),
+    }
+    .operation();
+    assert_ne!(timeline, diff);
+    assert_ne!(timeline, contents);
+    assert_ne!(diff, contents);
+    assert_ne!(timeline, ForgeOperation::PullRequestActivity);
+}
 
 #[cfg(unix)]
 #[tokio::test]

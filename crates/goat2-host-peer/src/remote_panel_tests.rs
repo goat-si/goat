@@ -88,6 +88,28 @@ fn deserialize_ui_thread_panel_accepts_valid_thread_scoped_frames() {
 }
 
 #[test]
+fn pr_reads_are_accepted_as_thread_scoped_peer_frames() {
+    for kind in [
+        "pull_request_timeline",
+        "pull_request_diff",
+        "pull_request_diff_file_contents",
+        "pull_request_linked_threads",
+    ] {
+        let mut frame = json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"thr-1","pullRequest":{"host":"github.com","repository":"a/b","number":1}});
+        if kind == "pull_request_diff_file_contents" {
+            frame["changeType"] = "change".into();
+            frame["oldPath"] = "a".into();
+            frame["newPath"] = "a".into();
+        }
+        let parsed: PanelEnvelope = serde_json::from_value(json!({"frame": frame})).unwrap();
+        assert_eq!(
+            panel_thread_id(&parsed.frame).map(ThreadId::as_str),
+            Some("thr-1")
+        );
+    }
+}
+
+#[test]
 fn deserialize_ui_thread_panel_rejects_unknown_and_disallowed_frame_types() {
     let disallowed = [
         json!({ "type": "unknown_panel_op", "reqId": "r", "threadId": "thr-1" }),
@@ -225,4 +247,14 @@ fn deserialize_ui_thread_panel_rejects_missing_thread_id() {
             "unexpected error for {frame}: {msg}"
         );
     }
+}
+
+#[test]
+fn pr_write_is_accepted_as_thread_scoped_peer_frame() {
+    let frame = json!({"type":"pull_request_comment","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"thr-1","pullRequest":{"host":"github.com","repository":"a/b","number":1},"input":{"body":"hello"}});
+    let parsed: PanelEnvelope = serde_json::from_value(json!({"frame":frame})).unwrap();
+    assert_eq!(
+        panel_thread_id(&parsed.frame).map(ThreadId::as_str),
+        Some("thr-1")
+    );
 }

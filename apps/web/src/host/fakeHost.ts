@@ -1708,6 +1708,23 @@ export class FakeHost implements Transport {
       }
       case "forge_providers":
       case "thread_pull_request":
+      case "pull_request_run_action":
+      case "pull_request_update":
+      case "pull_request_comment":
+      case "pull_request_update_comment":
+      case "pull_request_submit_review":
+      case "pull_request_reply_thread":
+      case "pull_request_set_thread_resolution":
+      case "pull_request_set_reaction":
+      case "pull_request_request_reviewers":
+      case "pull_request_set_labels":
+      case "pull_request_capabilities":
+      case "pull_request_reviewer_candidates":
+      case "pull_request_label_candidates":
+      case "pull_request_timeline":
+      case "pull_request_diff":
+      case "pull_request_diff_file_contents":
+      case "pull_request_linked_threads":
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       case "respond_worktree_cleanup_preview": {
         if (!this.cleanupServed) return this.fail("not_available", "storage cleanup is not available on this host yet");

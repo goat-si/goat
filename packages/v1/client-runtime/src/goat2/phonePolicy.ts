@@ -38,6 +38,30 @@ export const GOAT2_PHONE_FRAME_POLICY_SCOPES: ReadonlySet<AuthEnvironmentScope> 
   AuthSettingsWriteScope,
 ]);
 
+// v1 apps/server/src/auth/RpcAuthorization.ts:223-230; these reads use orchestration:read.
+export const GOAT2_PHONE_PR_READ_METHOD_SCOPES: ReadonlyMap<string, AuthEnvironmentScope> = new Map([
+  ["pullRequests.activity", AuthOrchestrationReadScope],
+  ["pullRequests.diff", AuthOrchestrationReadScope],
+  ["pullRequests.diffFileContents", AuthOrchestrationReadScope],
+  ["pullRequests.linkedThreads", AuthOrchestrationReadScope],
+  ["pullRequests.reviewerCandidates", AuthOrchestrationReadScope],
+  ["pullRequests.labelCandidates", AuthOrchestrationReadScope],
+]);
+
+// v1 packages/contracts/src/clientRpcPermissions.ts:138-148.
+export const GOAT2_PHONE_PR_WRITE_METHOD_SCOPES: ReadonlyMap<string, AuthEnvironmentScope> = new Map([
+  ["pullRequests.runAction", AuthSourceControlWriteScope],
+  ["pullRequests.update", AuthSourceControlWriteScope],
+  ["pullRequests.comment", AuthSourceControlWriteScope],
+  ["pullRequests.updateComment", AuthSourceControlWriteScope],
+  ["pullRequests.submitReview", AuthSourceControlWriteScope],
+  ["pullRequests.replyToThread", AuthSourceControlWriteScope],
+  ["pullRequests.setThreadResolution", AuthSourceControlWriteScope],
+  ["pullRequests.setReaction", AuthSourceControlWriteScope],
+  ["pullRequests.requestReviewers", AuthSourceControlWriteScope],
+  ["pullRequests.setLabels", AuthSourceControlWriteScope],
+]);
+
 /**
  * Reconciles host-announced `phone_hello.scopes` against the phone socket's frame policy so
  * controls gated purely on local-only scopes stay hidden on paired phones.
