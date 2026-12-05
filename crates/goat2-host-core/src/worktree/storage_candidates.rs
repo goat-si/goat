@@ -17,6 +17,7 @@ use goat2_host_diagnostics::storage_measure::{
 use super::{
     git::{Git, GitOptions, complete},
     inventory::{self, InventoryContext},
+    lease::WorkspaceLease,
     ownership_receipt,
     prepare::CreatedCheckout,
 };
@@ -242,12 +243,24 @@ async fn has_submodules(git: &Git, path: &Path) -> Result<bool, ()> {
         .any(|entry| entry.starts_with("160000 ")))
 }
 
+fn candidate_lease(
+    path: &Path,
+    existing: Option<&WorkspaceLease>,
+) -> Result<Option<WorkspaceLease>, ()> {
+    match existing {
+        Some(lease) if lease.covers_exact(path) => Ok(None),
+        Some(_) => Err(()),
+        None => super::lease::try_lease(path).map(Some).ok_or(()),
+    }
+}
+
 async fn evaluate(
     host: &crate::core::Host,
     ctx: &InventoryContext,
     card: &ThreadCard,
     path: PathBuf,
     limits: ScanLimits,
+    existing_lease: Option<&WorkspaceLease>,
 ) -> Candidate {
     let mut row = Candidate {
         id: candidate_id(card, &path),
@@ -328,8 +341,9 @@ async fn evaluate(
         let _ = checkout;
         protect!("GOAT creation ownership is unknown")
     };
-    let Some(_lease) = super::lease::try_lease(&row.path) else {
-        protect!("worktree is in use or lease is unavailable");
+    let _lease = match candidate_lease(&row.path, existing_lease) {
+        Ok(lease) => lease,
+        Err(()) => protect!("worktree is in use or lease does not match"),
     };
     if let Err(reason) = inventory::unsaved_work(&git, &facts).await {
         protect!(reason);
@@ -389,7 +403,11 @@ pub async fn list(
             break;
         }
         let path = PathBuf::from(path);
-        match tokio::time::timeout_at(until, evaluate(host, &ctx, card, path.clone(), limits)).await
+        match tokio::time::timeout_at(
+            until,
+            evaluate(host, &ctx, card, path.clone(), limits, None),
+        )
+        .await
         {
             Ok(row) => rows.push(row),
             Err(_) => {
@@ -423,7 +441,31 @@ pub async fn resolve(
     id: &str,
     limit: usize,
     deadline: Duration,
+    limits: ScanLimits,
+) -> Result<Option<Candidate>, inventory::InventoryError> {
+    resolve_with_lease(host, id, limit, deadline, limits, None).await
+}
+
+/// Re-evaluate a server-owned candidate while the caller holds its exclusive Part 5 lease.
+/// A mismatched lease leaves the candidate protected, and ownerless entries remain protected.
+pub async fn revalidate_under_lease(
+    host: &crate::core::Host,
+    id: &str,
+    limit: usize,
+    deadline: Duration,
+    limits: ScanLimits,
+    lease: &WorkspaceLease,
+) -> Result<Option<Candidate>, inventory::InventoryError> {
+    resolve_with_lease(host, id, limit, deadline, limits, Some(lease)).await
+}
+
+async fn resolve_with_lease(
+    host: &crate::core::Host,
+    id: &str,
+    limit: usize,
+    deadline: Duration,
     mut limits: ScanLimits,
+    lease: Option<&WorkspaceLease>,
 ) -> Result<Option<Candidate>, inventory::InventoryError> {
     limits.deadline = limits.deadline.min(std::time::Instant::now() + deadline);
     let ctx = inventory::host_context(host)?;
@@ -443,8 +485,11 @@ pub async fn resolve(
             .into_iter()
             .find(|row| row.id == id));
     };
-    let result =
-        tokio::time::timeout(deadline, evaluate(host, &ctx, card, path.clone(), limits)).await;
+    let result = tokio::time::timeout(
+        deadline,
+        evaluate(host, &ctx, card, path.clone(), limits, lease),
+    )
+    .await;
     Ok(Some(match result {
         Ok(row) => row,
         Err(_) => Candidate {
@@ -460,6 +505,21 @@ pub async fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matching_lease_is_reused_and_unrelated_lease_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let selected = dir.path().join("selected");
+        let other = dir.path().join("other");
+        std::fs::create_dir(&selected).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let held = super::super::lease::try_lease(&selected).unwrap();
+        assert!(candidate_lease(&selected, Some(&held)).unwrap().is_none());
+        assert!(candidate_lease(&other, Some(&held)).is_err());
+        assert!(candidate_lease(&selected, None).is_err());
+        drop(held);
+        assert!(candidate_lease(&selected, None).unwrap().is_some());
+    }
 
     #[cfg(unix)]
     #[test]

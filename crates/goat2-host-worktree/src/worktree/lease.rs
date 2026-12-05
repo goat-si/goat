@@ -104,6 +104,18 @@ pub struct WorkspaceLease {
     _record: Option<Record>,
 }
 
+impl WorkspaceLease {
+    /// Whether this live exclusive claim was acquired for exactly this resolved path.
+    pub fn covers_exact(&self, path: &Path) -> bool {
+        let path = key(path);
+        LEASES
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(id, held, kind)| *id == self.id && *kind == Kind::Exclusive && *held == path)
+    }
+}
+
 impl Drop for WorkspaceLease {
     fn drop(&mut self) {
         release(self.id);
