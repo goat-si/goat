@@ -4559,6 +4559,9 @@ async fn cards_answer(
             .collect()
     };
     let mut present: HashSet<ThreadId> = HashSet::new();
+    // A combined remote answer takes its remote snapshot in this same burst. Keep it
+    // synchronous so a remote catch-up cannot overtake a local overflow recovery.
+    let stream_local = remote.is_none() && read.cards.len() >= 32;
     let mut sent = 0usize;
     let mut deferred = Vec::new();
     for card in read.cards {
@@ -4584,7 +4587,7 @@ async fn cards_answer(
                 },
             );
             // Let the socket writer deliver the first usable card while we encode the rest.
-            if sent.is_multiple_of(32) {
+            if stream_local && sent.is_multiple_of(32) {
                 tokio::task::yield_now().await;
             }
             sent += 1;
