@@ -328,7 +328,7 @@ function MicrophoneRow(props: {
           <Text numberOfLines={1} className="text-lg text-foreground">
             {title}
           </Text>
-          <Text numberOfLines={1} className="text-sm text-foreground-muted">
+          <Text numberOfLines={2} className="text-sm text-foreground-muted">
             {isMicrophoneDevice(entry) ? kind.label : kind.rowDescription}
           </Text>
         </View>

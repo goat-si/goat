@@ -21,8 +21,10 @@ import { useSavedRemoteConnections } from "../../state/use-remote-environment-re
 import { SettingsActionRow } from "./components/SettingsActionRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
+import { useGT } from "../../i18n/I18nProvider";
 
 export function SettingsClientStorageRouteScreen() {
+  const gt = useGT();
   const insets = useSafeAreaInsets();
   const summaryResult = useAtomValue(clientCacheSummaryAtom);
   const clearResult = useAtomValue(clearClientCacheAtom);
@@ -68,7 +70,7 @@ export function SettingsClientStorageRouteScreen() {
   };
 
   return (
-    <SettingsScreen title="Client Storage">
+    <SettingsScreen title={gt("Storage on this device")}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         bottomPadding={Math.max(insets.bottom, 18) + 18}

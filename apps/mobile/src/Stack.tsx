@@ -445,7 +445,7 @@ const SETTINGS_SCREENS = {
     linking: "settings/client-storage",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
-      title: "Client Storage",
+      title: "Storage on this device",
     },
   }),
   SettingsDiagnostics: createNativeStackScreen({

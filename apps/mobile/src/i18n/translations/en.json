@@ -631,5 +631,14 @@
   "c192ff8403be781a": "Group by repository path",
   "6c0baae0cb823c61": "Keep monorepo paths separate.",
   "27b88cb89b5cb56d": "Keep separate",
-  "21e3a43e89b1cf74": "Show every workspace as its own project."
+  "21e3a43e89b1cf74": "Show every workspace as its own project.",
+  "a0be24dc0faf9cd3": "No machine paired",
+  "c718c80845db1b3d": "Pair this phone with a computer running GOAT to reach its bots, threads, and approvals here.",
+  "092ea374db26ab4c": "Change machine",
+  "ff684b0cb3c6f0f2": "Pair another machine",
+  "0ca2a7af586d6c05": "Storage on this device",
+  "6aa1c88c4fa5be28": "Diagnostics",
+  "fb29e435b1219373": "Open source licenses",
+  "6a48fd0a37e725a1": "Legal",
+  "0b5792b85faa1fe9": "Version"
 }

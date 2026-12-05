@@ -1,4 +1,3 @@
-import { GOAT_CONNECT_COMING_SOON } from "@goat/shared/goatConnect";
 import * as Dialog from "../../components/ui/Dialog";
 import { AuthRelayWriteScope } from "@goat/contracts";
 import { readEnvironmentScope } from "../../state/session";
@@ -12,7 +11,6 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Linking, Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { AppText as Text } from "../../components/ui/AppText";
 import {
   isAtomCommandInterrupted,
   reportAtomCommandResult,
@@ -65,10 +63,6 @@ export function SettingsNotificationsRouteScreen() {
           contentContainerClassName="gap-6 px-5 pt-4"
         >
           <GoatBotLocalNotificationsSettings />
-          <Text className="text-base text-foreground-muted">
-            {GOAT_CONNECT_COMING_SOON.title} · {GOAT_CONNECT_COMING_SOON.status}.{" "}
-            {GOAT_CONNECT_COMING_SOON.description}
-          </Text>
         </ScrollView>
       </SettingsScreen>
     );

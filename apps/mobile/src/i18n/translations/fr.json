@@ -631,5 +631,14 @@
   "c192ff8403be781a": "Regrouper par chemin du dépôt",
   "6c0baae0cb823c61": "Garde séparés les chemins d’un monorepo.",
   "27b88cb89b5cb56d": "Garder séparés",
-  "21e3a43e89b1cf74": "Chaque espace de travail apparaît comme un projet."
+  "21e3a43e89b1cf74": "Chaque espace de travail apparaît comme un projet.",
+  "a0be24dc0faf9cd3": "Aucune machine associée",
+  "c718c80845db1b3d": "Associez ce téléphone à un ordinateur qui exécute GOAT pour retrouver ici ses bots, conversations et approbations.",
+  "092ea374db26ab4c": "Changer de machine",
+  "ff684b0cb3c6f0f2": "Associer une autre machine",
+  "0ca2a7af586d6c05": "Stockage sur cet appareil",
+  "6aa1c88c4fa5be28": "Diagnostics",
+  "fb29e435b1219373": "Licences open source",
+  "6a48fd0a37e725a1": "Mentions légales",
+  "0b5792b85faa1fe9": "Version"
 }

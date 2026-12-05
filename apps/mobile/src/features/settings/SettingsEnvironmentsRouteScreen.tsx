@@ -105,6 +105,16 @@ export function SettingsEnvironmentsRouteScreen() {
   const openEnvironment = (environmentId: EnvironmentId) => {
     navigation.navigate("SettingsEnvironmentDetail", { environmentId });
   };
+  // The row and the header + open the same page, named after it: Pair a machine, or Change
+  // machine once one is paired (the pairing page replaces the current machine then).
+  const pairingLabel = hub ? gt("Change machine") : gt("Pair a machine");
+  const openPairing = () =>
+    navigation.navigate(
+      "SettingsEnvironmentNew",
+      hubEnvironmentId
+        ? { intent: "change-hub", replaceEnvironmentId: hubEnvironmentId }
+        : { intent: "hub" },
+    );
   const handleUpdateEnvironment = (
     environmentId: EnvironmentId,
     updates: { readonly label: string; readonly displayUrl: string },
@@ -131,23 +141,28 @@ export function SettingsEnvironmentsRouteScreen() {
 
   const listHeader = (
     <View>
+      {catalogReady && localEnvironments.length === 0 ? (
+        <View className="mb-3 gap-1 px-4">
+          <Text className="text-base font-goat-medium text-foreground">
+            {gt("No machine paired")}
+          </Text>
+          <Text className="text-sm text-foreground-muted">
+            {gt(
+              "Pair this phone with a computer running GOAT to reach its bots, threads, and approvals here.",
+            )}
+          </Text>
+        </View>
+      ) : null}
       <View className="mb-4 gap-2">
         <Pressable
           accessibilityRole="button"
           disabled={!savedHub.loaded || !catalogReady}
-          onPress={() =>
-            navigation.navigate(
-              "SettingsEnvironmentNew",
-              hubEnvironmentId
-                ? { intent: "change-hub", replaceEnvironmentId: hubEnvironmentId }
-                : { intent: "hub" },
-            )
-          }
+          onPress={openPairing}
           className="min-h-13 flex-row items-center gap-3 rounded-[24px] bg-grouped-card px-4 active:opacity-70"
         >
           <View className="min-w-0 flex-1 py-3">
             <Text className="text-base text-foreground">
-              {hub ? gt("Change hub") : gt("Connect hub")}
+              {pairingLabel}
             </Text>
             {hub ? (
               <Text className="text-sm text-foreground-muted">{hub.environmentLabel}</Text>
@@ -207,32 +222,35 @@ export function SettingsEnvironmentsRouteScreen() {
             }
           : {})}
       />
-      <View className="mt-6 gap-2">
-        <Text className="px-4 text-sm font-goat-medium text-foreground-muted">
-          {gt("Advanced")}
-        </Text>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => navigation.navigate("SettingsEnvironmentNew", { intent: "add-server" })}
-          className="min-h-13 flex-row items-center gap-3 rounded-[24px] bg-grouped-card px-4 active:opacity-70"
-        >
-          <Text className="flex-1 text-base text-foreground">{gt("Add another server")}</Text>
-          <SymbolView
-            name="chevron.right"
-            size={14}
-            tintColorClassName="accent-chevron"
-            type="monochrome"
-            weight="semibold"
-          />
-        </Pressable>
-      </View>
+      {/* Before the first pairing "Pair a machine" above does the same job. */}
+      {localEnvironments.length > 0 ? (
+        <View className="mt-6 gap-2">
+          <Text className="px-4 text-sm font-goat-medium text-foreground-muted">
+            {gt("Advanced")}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => navigation.navigate("SettingsEnvironmentNew", { intent: "add-server" })}
+            className="min-h-13 flex-row items-center gap-3 rounded-[24px] bg-grouped-card px-4 active:opacity-70"
+          >
+            <Text className="flex-1 text-base text-foreground">{gt("Pair another machine")}</Text>
+            <SymbolView
+              name="chevron.right"
+              size={14}
+              tintColorClassName="accent-chevron"
+              type="monochrome"
+              weight="semibold"
+            />
+          </Pressable>
+        </View>
+      ) : null}
       <PullRequestRoutingSettings />
     </View>
   );
 
   return (
     <SettingsScreen
-      title={gt("Environments")}
+      title={gt("Machines")}
       trailing={
         Platform.OS === "android" && relaySession ? (
           <AndroidAnchoredMenu
@@ -270,10 +288,12 @@ export function SettingsEnvironmentsRouteScreen() {
             ]
           : []),
         {
-          accessibilityLabel: gt("Add environment"),
+          accessibilityLabel: pairingLabel,
           icon: "plus",
           tintColor: headerIconColor,
-          onPress: () => navigation.navigate("SettingsEnvironmentNew"),
+          // Like the row: wait for the saved machine, or the page could replace the wrong one.
+          disabled: !savedHub.loaded || !catalogReady,
+          onPress: openPairing,
         },
       ]}
     >

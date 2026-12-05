@@ -67,10 +67,12 @@ export function VoiceEnvironmentSettings() {
           />
         ))}
       </SettingsSection>
-      <Text className="px-2 text-sm text-foreground-muted">
-        Choosing an environment sends this device's recordings there for transcription. This choice
-        stays on this device.
-      </Text>
+      {environments.length > 0 ? (
+        <Text className="px-2 text-sm text-foreground-muted">
+          Choosing a machine sends this device's recordings there for transcription. This choice
+          stays on this device.
+        </Text>
+      ) : null}
       {error ? (
         <Text accessibilityRole="alert" className="px-2 text-sm text-danger-foreground">
           {error}
