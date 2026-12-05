@@ -133,3 +133,68 @@ it("with a host that forwards thread commands, remote pin and settle shortcuts n
     expect.objectContaining({ type: "settle_thread", threadId: threadKey("same-id", machine) }),
   ]);
 });
+
+describe("dispatchDailyShortcut -> composer controls and queue steer (GOAT 1 composerShortcuts / steerNext)", () => {
+  function composer(html: string): HTMLElement {
+    const shell = document.createElement("div");
+    shell.setAttribute("data-slot", "composer-shell");
+    shell.innerHTML = html;
+    document.body.appendChild(shell);
+    return shell;
+  }
+
+  it("Cmd+Shift+E opens the reasoning control of the composer the person is in", () => {
+    const other = composer('<button data-composer-shortcut="composer.effort">Other</button>');
+    const mine = composer('<textarea></textarea><button data-composer-shortcut="composer.effort">Reasoning</button>');
+    const otherClick = vi.fn();
+    const mineClick = vi.fn();
+    other.querySelector("button")!.addEventListener("click", otherClick);
+    mine.querySelector("button")!.addEventListener("click", mineClick);
+    mine.querySelector("textarea")!.focus();
+    const evt = makeEvent("e", { metaKey: true, shiftKey: true, code: "KeyE" });
+    expect(dispatchDailyShortcut(evt, makeDeps("threads"))).toBe(true);
+    expect(evt.prevented()).toBe(true);
+    expect(mineClick).toHaveBeenCalledTimes(1);
+    expect(otherClick).not.toHaveBeenCalled();
+  });
+
+  it("Cmd+Shift+H and Cmd+Shift+X open the machine and workspace control; a disabled control is left alone", () => {
+    const shell = composer('<button data-composer-shortcut="composer.host composer.workspace">Run context</button><button data-composer-shortcut="composer.mode" disabled>Mode</button>');
+    const click = vi.fn();
+    shell.querySelector("button")!.addEventListener("click", click);
+    expect(dispatchDailyShortcut(makeEvent("h", { metaKey: true, shiftKey: true, code: "KeyH" }), makeDeps("threads"))).toBe(true);
+    expect(dispatchDailyShortcut(makeEvent("x", { metaKey: true, shiftKey: true, code: "KeyX" }), makeDeps("threads"))).toBe(true);
+    expect(click).toHaveBeenCalledTimes(2);
+    const mode = makeEvent("a", { metaKey: true, shiftKey: true, code: "KeyA" });
+    expect(dispatchDailyShortcut(mode, makeDeps("threads"))).toBe(false);
+    expect(mode.prevented()).toBe(false);
+  });
+
+  it("Cmd+Shift+Enter steers the active thread's first queued message, never another thread's", () => {
+    const deps = () => {
+      const base = makeDeps("threads");
+      return { ...base, state: { ...base.state, ui: { ...base.state.ui, threadId: "t-1" } } };
+    };
+    const shell = composer('<button data-queued-steer="t-other">Steer</button>');
+    const otherClick = vi.fn();
+    shell.querySelector("button")!.addEventListener("click", otherClick);
+    // Only another thread (a side chat, a second pane) has a queue: nothing happens.
+    const none = makeEvent("Enter", { metaKey: true, shiftKey: true, code: "Enter" });
+    expect(dispatchDailyShortcut(none, deps())).toBe(false);
+    expect(none.prevented()).toBe(false);
+    expect(otherClick).not.toHaveBeenCalled();
+
+    const mine = composer('<button data-queued-steer="t-1">Steer</button><button data-queued-steer="t-1">Steer</button>');
+    const [first, second] = Array.from(mine.querySelectorAll("button"));
+    const firstClick = vi.fn();
+    const secondClick = vi.fn();
+    first!.addEventListener("click", firstClick);
+    second!.addEventListener("click", secondClick);
+    const evt = makeEvent("Enter", { metaKey: true, shiftKey: true, code: "Enter" });
+    expect(dispatchDailyShortcut(evt, deps())).toBe(true);
+    expect(firstClick).toHaveBeenCalledTimes(1);
+    expect(secondClick).not.toHaveBeenCalled();
+    expect(otherClick).not.toHaveBeenCalled();
+  });
+});
+

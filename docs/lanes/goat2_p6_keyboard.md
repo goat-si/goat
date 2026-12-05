@@ -36,3 +36,48 @@ rendered), typing `Thread 0042` finds that one thread from the cards while the b
 client sends zero frames to the host from opening to typing. Raising `RECENT_THREAD_LIMIT` to 2000 makes it fail
 (21 thread rows rendered).
 
+
+## Default set (slice 4, coordinator decision A, 2026-12-05)
+
+GOAT 1's default rules (`packages/shared/src/keybindings.ts:168-300` @ `916b5ccc1b2`, lifted to
+`apps/web/src/v1/packages/shared/src/keybindings.ts`, now an `adapted:` lift in `scripts/v1-lift.d/shortcuts.txt`)
+less the rules GOAT 2 has no handler for. The global core (rules that hold anywhere, outside a feature's focus) is 33
+commands (`defaultKeybindings.test.ts` counts it: palette, files, project search, find, new thread (3), sidebar,
+activity, back, forward, previous and next thread, `mod+1`..`mod+9`, side chat, terminal, right panel toggle and close,
+diff, usage, theme and appearance, model, effort, machine, mode, workspace, stash, steer queued, pin, settle, copy
+reference, open in editor). Feature keys (terminal panes, file tree and file view, preview, usage page, model picker,
+composer send keys, right panel new) stay as feature defaults; Settings > Shortcuts shows and rebinds all of them.
+
+Dropped (no GOAT 2 handler; a person can still bind the command in keybindings.json):
+
+| GOAT 1 rule | GOAT 1 line | Why no handler |
+|---|---|---|
+| `f6`, `shift+f6`, `mod+f6`, `mod+shift+f6` workspace.focusNext / focusPrevious | `:170-173` | GOAT 2 has no workspace focus controller (`v1/seam/lib/workspaceFocus.ts:3`) |
+| `mod+shift+b` threadPanel.toggle | `:179` | no thread panel command; only listed for forwarding in `BrowserDocumentFrame.tsx:76` |
+| `mod+shift+t` view.reopenClosed | `:187` | no handler |
+| `mod+shift+j` preview.toggle | `:189` | no handler (forwarding list only) |
+| `mod+alt+shift+t` themeEditor.toggle | `:239` | the theme editor is not in GOAT 2 (the seam shows a "not available yet" toast); the palette item stays |
+| `alt+arrowup` thread.editQueuedMessage | `:242` | no handler (GOAT 1 `ChatView.tsx:2814` editLatest not lifted) |
+| `mod+alt+enter` composer.sendAndNewThread | `:254-258` | no handler |
+| `mod+alt+shift+j` goatBot.nextAsk | `:259` | no handler |
+| `mod+n` notes.new, `mod+\` notes.toggleList | `:265-266` | Notes is not in GOAT 2 |
+| `mod+shift+g` composer.branch | `:273` | no handler (GOAT 1 `composerShortcuts.ts` branch picker not lifted) |
+| `mod+shift+k` pullRequest.copyNumber | `:274` | no handler |
+| `mod+z` thread.undo | `:283` | no handler |
+
+Wired instead of dropped, because the PRD keeps them in the core and GOAT 2 already renders their targets:
+`composer.host` / `composer.effort` / `composer.mode` / `composer.workspace` (`mod+shift+h/e/a/x`) open the composer
+control as GOAT 1's `openControl` did (`ChatComposer.tsx:3043-3061`: the visible enabled
+`button[data-composer-shortcut~=…]`, preferring the focused composer), and `thread.steerQueuedMessage` (`mod+shift+enter`)
+steers the first queued message of a running thread (`ChatView.tsx:2812` steerNext; the strip's Steer button carries
+`data-queued-steer` with its thread id while the thread runs; only the active thread's queue is steered, never from a
+side chat). `composer.stash` (`mod+s`) stays: the composer handles Mod+S itself
+(`promptStashStore.ts` `isPromptStashShortcut`).
+
+Not in this slice: the PRD's inbox shortcut and next "needs answer" pane (`⌘⇧U`) have no command yet; `mod+1`..`mod+9`
+already switch rail slots (main bot, rail bots, Threads, Inbox, Fleet) outside the thread list (`v1ShortcutsDispatch.ts`
+`jump_slot`).
+
+Known limits of the steer shortcut (light check P2): a collapsed queue hides its Steer buttons, so the shortcut does
+nothing until it is expanded; with the send key set to Mod+Enter the composer takes Mod+Shift+Enter as its alternate
+send first (`ComposerPromptEditor.tsx:381-400`), as GOAT 1's composer did with that setting.

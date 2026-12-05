@@ -225,8 +225,9 @@ describe("projectScriptForShortcut", () => {
   });
 
   it("leaves a chord v1 binds by default to its own command (v1 resolveChatShortcutCommand: primary first)", () => {
-    const onReopen = [compileResolvedKeybindingRule({ key: "mod+shift+t", command: "script.test.run" })!];
-    const reopen = key({ key: "t", code: "KeyT" });
-    expect(projectScriptForShortcut(reopen, scripts, onReopen, { terminalFocus: false, terminalOpen: false }, "MacIntel")).toBeNull();
+    // mod+shift+m is the model picker's default (GOAT 2 dropped GOAT 1's handler-less mod+shift+t reopen-closed-view).
+    const onModelPicker = [compileResolvedKeybindingRule({ key: "mod+shift+m", command: "script.test.run" })!];
+    const modelPicker = key({ key: "m", code: "KeyM" });
+    expect(projectScriptForShortcut(modelPicker, scripts, onModelPicker, { terminalFocus: false, terminalOpen: false }, "MacIntel")).toBeNull();
   });
 });

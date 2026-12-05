@@ -159,6 +159,17 @@ function pinnedOrderKeysFromCards(cards: Readonly<Record<string, ThreadCard>>): 
   return keys;
 }
 
+/** The first visible match, preferring one inside the `scope` that holds the focused element (GOAT 1 openControl). */
+function findVisibleButton(doc: Document | null | undefined, selector: string, scope: string): HTMLButtonElement | null {
+  if (!doc) return null;
+  const visible = (el: HTMLButtonElement) =>
+    el.closest("[inert]") === null &&
+    (typeof el.checkVisibility !== "function" || el.checkVisibility({ visibilityProperty: true }));
+  const focusedScope = doc.activeElement?.closest?.(scope) ?? null;
+  const inFocused = focusedScope ? Array.from(focusedScope.querySelectorAll<HTMLButtonElement>(selector)).find(visible) : undefined;
+  return inFocused ?? Array.from(doc.querySelectorAll<HTMLButtonElement>(selector)).find(visible) ?? null;
+}
+
 export function resolveFavoriteEditorTarget(
   card: ThreadCard | null,
   projects: ReadonlyArray<Project>,
@@ -412,6 +423,35 @@ export function dispatchDailyShortcut(
       event.preventDefault();
       deps.setUi({ mode: cur.ui.mode === "usage" ? "threads" : "usage" });
       return true;
+
+    case "open_composer_control": {
+      // GOAT 1 ChatComposer.tsx:3043-3061 openControl: the visible, enabled trigger of that control in the composer
+      // the person is in (else the first composer showing it) gets focus and a click.
+      const trigger = findVisibleButton(doc, `button[data-composer-shortcut~="${action.command}"]:not(:disabled)`, '[data-slot="composer-shell"]');
+      if (!trigger) return false;
+      event.preventDefault();
+      trigger.focus({ preventScroll: true });
+      trigger.click();
+      return true;
+    }
+
+    case "steer_queued_message": {
+      // GOAT 1 ChatView.tsx:2812 thread.steerQueuedMessage -> QueuedRunsControl.steerNext: steer the first queued
+      // message of the active thread only (its Steer buttons carry its id while it runs); never another thread's.
+      if (!activeThreadId || !doc) return false;
+      // The strip carries the card's id; the active id of a thread on another machine is its machine-scoped key.
+      const activeIds = new Set([activeThreadId, ...(activeCard ? [activeCard.id] : [])]);
+      const steer = Array.from(doc.querySelectorAll<HTMLButtonElement>("button[data-queued-steer]:not(:disabled)")).find(
+        (button) =>
+          activeIds.has(button.getAttribute("data-queued-steer") ?? "") &&
+          button.closest("[inert]") === null &&
+          (typeof button.checkVisibility !== "function" || button.checkVisibility({ visibilityProperty: true })),
+      );
+      if (!steer) return false;
+      event.preventDefault();
+      steer.click();
+      return true;
+    }
 
     case "jump_slot": {
       // In Threads mode with visible thread rows (or derived collapsed-sidebar order), Cmd+1..9 jumps to the Nth thread.

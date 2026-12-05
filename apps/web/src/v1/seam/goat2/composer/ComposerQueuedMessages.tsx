@@ -333,6 +333,8 @@ export function ComposerQueuedMessages({
                                       ? webT("composer.queued.steerNowAria")
                                       : webT("composer.queued.sendNowAria")
                                   }
+                                  // thread.steerQueuedMessage (mod+shift+enter) clicks the active thread's first marked Steer.
+                                  data-queued-steer={running ? threadId : undefined}
                                   onClick={() => {
                                     if (!running) {
                                       void run({ type: "resume_queue", threadId, ...scope });
