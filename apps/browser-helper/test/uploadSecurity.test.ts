@@ -2,9 +2,24 @@ import * as NodeFs from "node:fs";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vitest";
-import { stageUploadFiles, validateUploadFiles } from "../src/uploadSecurity.ts";
+import { stageUploadFiles, sweepOrphanUploadStaging, validateUploadFiles } from "../src/uploadSecurity.ts";
 
 describe("uploadSecurity", () => {
+  it("sweeps old staging directories owned by dead processes, preserving live and fresh directories", async () => {
+    const baseDir = NodeFs.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "goat2-sweep-test-"));
+    try {
+      const old = NodePath.join(baseDir, "goat2-bh-up-99999999-old");
+      const live = NodePath.join(baseDir, `goat2-bh-up-${process.pid}-live`);
+      const fresh = NodePath.join(baseDir, "goat2-bh-up-99999999-fresh");
+      for (const dir of [old, live, fresh]) NodeFs.mkdirSync(dir);
+      const nowMs = Date.now();
+      for (const dir of [old, live]) NodeFs.utimesSync(dir, new Date(nowMs - 21 * 60_000), new Date(nowMs - 21 * 60_000));
+      await sweepOrphanUploadStaging({ baseDir, nowMs });
+      expect(NodeFs.existsSync(old)).toBe(false);
+      expect(NodeFs.existsSync(live)).toBe(true);
+      expect(NodeFs.existsSync(fresh)).toBe(true);
+    } finally { NodeFs.rmSync(baseDir, { recursive: true, force: true }); }
+  });
   it("fails closed when allowedRoots is missing or empty, and allows regular files strictly inside root", () => {
     const tmpRoot = NodeFs.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "goat2-bh-upload-sec-"));
     const outsideDir = NodeFs.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "goat2-bh-upload-out-"));

@@ -1034,6 +1034,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                 .enumerate()
                 .map(|(index, text)| {
                     LogEvent::UserNotified(UserNotified {
+                        stall: None,
                         run_id: Some(RunId::new(format!("option-run-{index}"))),
                         kind: NotifyKind::Ack,
                         text: format!("{text} {}", "x".repeat(50)),

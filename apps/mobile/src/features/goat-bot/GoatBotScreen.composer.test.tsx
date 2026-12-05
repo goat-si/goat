@@ -6,6 +6,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 import {
   bot,
+  composer,
   models,
   picker,
   render,
@@ -163,6 +164,75 @@ it("fills the empty composer from a starter chip without overwriting existing us
     expect(codingStarter).not.toBeNull();
     await act(async () => codingStarter?.click());
     expect(chat.box()?.value).toBe("My existing note");
+  } finally {
+    await chat.view.unmount();
+  }
+});
+
+it("adds an image pasted into the box to the message, inside the surface, and sends it", async () => {
+  const chat = await open(<GoatBotScreen visible />);
+  try {
+    expect(chat.view.container.querySelector('[aria-label="Attachments"]')).toBeNull();
+    await act(async () => picker.paste?.(["file:///paste/screenshot.png"]));
+    expect(picker.pasted).toEqual([["file:///paste/screenshot.png"]]);
+    const strip = chat.view.container.querySelector('[aria-label="Attachments"]');
+    expect(chat.surface()?.contains(strip)).toBe(true);
+    expect(strip?.getAttribute("data-count")).toBe("1");
+    // An image alone is a message.
+    expect(chat.send()?.disabled).toBe(false);
+    await act(async () => chat.send()?.click());
+    expect(screenSession.send).toHaveBeenCalledWith(
+      "",
+      [expect.objectContaining({ type: "image", mimeType: "image/png" })],
+    );
+    expect(chat.view.container.querySelector('[aria-label="Attachments"]')).toBeNull();
+  } finally {
+    await chat.view.unmount();
+  }
+});
+
+it("takes no pasted image where the chat takes no files or no messages, and deletes its copies", async () => {
+  setupComposer();
+  composer.support = null;
+  screenSession.rows = [];
+  const noFiles = await render(<GoatBotScreen visible />);
+  try {
+    await act(async () => picker.paste?.(["file:///paste/screenshot.png"]));
+    expect(picker.pasted).toEqual([]);
+    expect(picker.discarded).toEqual([["file:///paste/screenshot.png"]]);
+    expect(noFiles.container.querySelector('[aria-label="Attachments"]')).toBeNull();
+  } finally {
+    await noFiles.unmount();
+  }
+  setupComposer();
+  composer.canSend = false;
+  const closed = await render(<GoatBotScreen visible />);
+  try {
+    await act(async () => picker.paste?.(["file:///paste/screenshot.png"]));
+    expect(picker.pasted).toEqual([]);
+    expect(picker.discarded).toEqual([["file:///paste/screenshot.png"]]);
+    expect(closed.container.querySelector('[aria-label="Attachments"]')).toBeNull();
+  } finally {
+    await closed.unmount();
+  }
+});
+
+it("waits for a pasted image still being read before it sends the message", async () => {
+  const chat = await open(<GoatBotScreen visible />);
+  try {
+    picker.holdPaste = true;
+    await typeInto(chat.view.container, "Here is the error");
+    await act(async () => picker.paste?.(["file:///paste/slow.png"]));
+    // The image belongs to this message: Send waits for it.
+    expect(chat.send()?.disabled).toBe(true);
+    await act(async () => chat.send()?.click());
+    expect(screenSession.send).not.toHaveBeenCalled();
+    await act(async () => picker.settlePaste?.());
+    expect(chat.send()?.disabled).toBe(false);
+    await act(async () => chat.send()?.click());
+    expect(screenSession.send).toHaveBeenCalledWith("Here is the error", [
+      expect.objectContaining({ type: "image" }),
+    ]);
   } finally {
     await chat.view.unmount();
   }

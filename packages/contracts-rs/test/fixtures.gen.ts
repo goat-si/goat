@@ -3077,6 +3077,15 @@ export const client_frame__watch_thread_pull_request = {
   "watching": true
 } satisfies ClientFrame;
 
+export const client_frame__work_stall_wait = {
+  "clientRequestId": "c",
+  "lastActivityAt": "2027-01-15T08:00:00.000Z",
+  "reqId": "r",
+  "runId": "run-1",
+  "threadId": "thr-worker",
+  "type": "work_stall_wait"
+} satisfies ClientFrame;
+
 export const client_frame__workspace_asset_url = {
   "clientRequestId": "c",
   "cwd": "/work/repo",
@@ -4245,6 +4254,23 @@ export const host_frame__bot_removed = {
   "botId": "example",
   "subId": "example",
   "type": "bot_removed"
+} satisfies HostFrame;
+
+export const host_frame__browser_tab_owner = {
+  "generation": 1,
+  "owner": "agent",
+  "sequence": 2,
+  "subId": "s",
+  "tabId": "tab",
+  "threadId": "t",
+  "type": "browser_tab_owner"
+} satisfies HostFrame;
+
+export const host_frame__browser_tab_owners_caught_up = {
+  "ownerEpoch": "0123456789abcdef",
+  "subId": "s",
+  "threadId": "t",
+  "type": "browser_tab_owners_caught_up"
 } satisfies HostFrame;
 
 export const host_frame__c537_report = {
