@@ -502,7 +502,7 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
         "wait-auth" => match parse(&bytes) { Ok(v) => service.wait_auth(&id, v).await.map(|x| json!(x)), Err(e) => Err(e) },
         "apps" => service.list_apps(&id).await.map(|x| json!({"ok":true,"apps":x})),
         "icons" => service.springboard_icons(&id).await.map(|x| json!({"ok":true,"icons":x})),
-        "control-lock" if method == axum::http::Method::POST => service.ensure_agent_not_revoked(&owner, agent_epoch).and_then(|_| parse::<LockInput>(&bytes)).and_then(|v| service.acquire_control_lock(&id, &owner, v.ttl_secs)).map(|x| json!({"ok":true,"lease":x})),
+        "control-lock" if method == axum::http::Method::POST => parse::<LockInput>(&bytes).and_then(|v| service.acquire_control_lock_with_agent_epoch(&id, &owner, v.ttl_secs, agent_epoch)).map(|x| json!({"ok":true,"lease":x})),
         "control-lock" => parse::<ReleaseInput>(&bytes).and_then(|v| service.release_control_lock(&id, &owner, &v.lease_id)).map(|_| json!({"ok":true})),
         "pair-wifi" => {
             let input: PairWifiInput = if bytes.is_empty() {

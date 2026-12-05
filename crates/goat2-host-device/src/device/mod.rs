@@ -833,7 +833,7 @@ impl DeviceService {
             || (self
                 .allow_usbmuxd_auto_poll
                 .load(std::sync::atomic::Ordering::Acquire)
-                && crate::physical_ios::has_attached_usb_ios_devices().await)
+                && has_attached_usb_ios_devices().await)
     }
 
     async fn readiness(&self, host_id: Option<&str>) -> Result<LocalHostReady, DeviceError> {
@@ -1725,3 +1725,46 @@ impl DeviceService {
 #[cfg(test)]
 #[path = "mod_tests.rs"]
 mod tests;
+
+/// Whether a usbmuxd `ListDevices` XML plist response contains an attached physical iOS device.
+pub(crate) fn parse_usbmuxd_list_has_devices(xml: &str) -> bool {
+    xml.split_once("<key>DeviceList</key>")
+        .and_then(|(_, tail)| tail.trim_start().strip_prefix("<array>"))
+        .and_then(|tail| tail.split_once("</array>"))
+        .is_some_and(|(array, _)| array.contains("<dict>"))
+}
+
+async fn has_attached_usb_ios_devices() -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    tokio::time::timeout(Duration::from_millis(300), async {
+        #[cfg(unix)]
+        let mut stream = tokio::net::UnixStream::connect("/var/run/usbmuxd")
+            .await
+            .ok()?;
+        #[cfg(windows)]
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", 27015))
+            .await
+            .ok()?;
+        const REQUEST: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>MessageType</key><string>ListDevices</string><key>ClientVersionString</key><string>GOAT</string><key>ProgName</key><string>GOAT</string></dict></plist>";
+        let len = (16 + REQUEST.len()) as u32;
+        for word in [len, 1, 8, 1] {
+            stream.write_all(&word.to_le_bytes()).await.ok()?;
+        }
+        stream.write_all(REQUEST.as_bytes()).await.ok()?;
+        let mut header = [0u8; 16];
+        stream.read_exact(&mut header).await.ok()?;
+        let len = u32::from_le_bytes(header[..4].try_into().ok()?) as usize;
+        if !(16..=1024 * 1024 + 16).contains(&len) {
+            return None;
+        }
+        let mut body = vec![0; len - 16];
+        stream.read_exact(&mut body).await.ok()?;
+        Some(parse_usbmuxd_list_has_devices(
+            std::str::from_utf8(&body).ok()?,
+        ))
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}

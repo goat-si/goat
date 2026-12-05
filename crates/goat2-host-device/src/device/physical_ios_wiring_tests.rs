@@ -60,6 +60,11 @@ struct FakeState {
     stream_ws_url: String,
     fg_entered: Option<Arc<tokio::sync::Notify>>,
     fg_release: Option<Arc<tokio::sync::Notify>>,
+    revoke_hold_udid: Option<String>,
+    revoke_entered: Option<Arc<tokio::sync::Notify>>,
+    revoke_release: Option<Arc<tokio::sync::Notify>>,
+    revoke_observed_udid: Option<String>,
+    revoke_observed_notify: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl Default for FakeState {
@@ -134,6 +139,11 @@ impl Default for FakeState {
             stream_ws_url: "ws://127.0.0.1:1/devices/00008140-001A2B3C4D5E6F7A/stream.hevc".into(),
             fg_entered: None,
             fg_release: None,
+            revoke_hold_udid: None,
+            revoke_entered: None,
+            revoke_release: None,
+            revoke_observed_udid: None,
+            revoke_observed_notify: None,
         }
     }
 }
@@ -367,14 +377,33 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
     }
 
     async fn revoke_control(&self, udid: &str, epoch: u64) -> Result<(), PhysicalIosError> {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push(BackendCall::RevokeControl {
+        let (entered, release, observed) = {
+            let mut s = self.state.lock().unwrap();
+            s.calls.push(BackendCall::RevokeControl {
                 udid: udid.into(),
                 epoch,
             });
+            let hold = s.revoke_hold_udid.as_deref() == Some(udid);
+            let observed = if s.revoke_observed_udid.as_deref() == Some(udid) {
+                s.revoke_observed_notify.clone()
+            } else {
+                None
+            };
+            (
+                hold.then(|| s.revoke_entered.clone()).flatten(),
+                hold.then(|| s.revoke_release.clone()).flatten(),
+                observed,
+            )
+        };
+        if let Some(n) = observed {
+            n.notify_one();
+        }
+        if let Some(n) = entered {
+            n.notify_one();
+        }
+        if let Some(n) = release {
+            n.notified().await;
+        }
         Ok(())
     }
 
@@ -1126,7 +1155,7 @@ print('{}', flush=True)
 
 #[test]
 fn physical_ios_usbmuxd_device_list_parsing() {
-    use crate::physical_ios::parse_usbmuxd_list_has_devices as parse;
+    use super::parse_usbmuxd_list_has_devices as parse;
     assert!(!parse("<key>DeviceList</key><array/>"));
     assert!(!parse("<key>DeviceList</key><array></array>"));
     assert!(parse("<key>DeviceList</key><array><dict></dict></array>"));
@@ -1281,6 +1310,12 @@ async fn physical_ios_agent_token_route_and_inflight_revocation() {
         .await
         .unwrap_err();
     assert_eq!(stale_err, PhysicalIosError::Unauthorized);
+    // Atomic lease check: stale agent_epoch cannot insert a lease after revocation, leaving device unlocked.
+    let stale_lease_err = phys
+        .acquire_control_lock_with_agent_epoch(UDID, "agent:proj-a", 10, 0)
+        .unwrap_err();
+    assert_eq!(stale_lease_err, PhysicalIosError::Unauthorized);
+    assert!(phys.acquire_control_lock(UDID, "operator", 10).is_ok());
     assert!(
         !f.backend
             .calls()
@@ -1442,4 +1477,126 @@ time.sleep(60)
         !started_marker.exists(),
         "sealed SidecarBackend must never spawn a new child after shutdown"
     );
+}
+
+#[tokio::test]
+async fn physical_ios_seal_shutdown_blocks_preempted_spawn_barrier() {
+    let Some(python) = find_test_python().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("must_not_spawn.py");
+    let marker = dir.path().join("spawned.marker");
+    std::fs::write(
+        &script,
+        r#"
+import os
+with open(os.environ['PHYSICAL_IOS_SPAWN_MARKER'], 'w', encoding='utf-8') as f:
+    f.write('spawned')
+"#,
+    )
+    .unwrap();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let backend = Arc::new(
+        SidecarBackend::new(SidecarConfig {
+            data_dir: dir.path().join("sidecar"),
+            install_mjpeg_fallback: false,
+            python_override: Some(python.into()),
+            script_override: Some(script),
+            extra_env: vec![(
+                "PHYSICAL_IOS_SPAWN_MARKER".into(),
+                marker.to_string_lossy().into_owned(),
+            )],
+        })
+        .unwrap()
+        .with_pre_spawn_barrier(entered.clone(), release.clone()),
+    );
+    let service = Arc::new(PhysicalIosService::new(backend));
+    let svc_for_list = service.clone();
+    let list_task = tokio::spawn(async move { svc_for_list.list_devices().await });
+    tokio::time::timeout(Duration::from_secs(3), entered.notified())
+        .await
+        .expect("startup task must reach pre-spawn barrier");
+    let shutdown_task = tokio::spawn({
+        let service = service.clone();
+        async move { service.shutdown().await }
+    });
+    // Wait until shutdown has sealed the service (revocation channel notifies synchronously after seal_shutdown).
+    let mut rev = service.subscribe_revocations();
+    if *rev.borrow() == 0 {
+        tokio::time::timeout(Duration::from_secs(3), rev.changed())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    release.notify_one();
+    let list_res = tokio::time::timeout(Duration::from_secs(3), list_task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        list_res,
+        Err(PhysicalIosError::SidecarUnavailable(_))
+    ));
+    let report = tokio::time::timeout(Duration::from_secs(3), shutdown_task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(report.stopped_sidecar);
+    assert!(
+        !marker.exists(),
+        "preempted startup task must never spawn after seal_shutdown"
+    );
+}
+
+#[tokio::test]
+async fn physical_ios_agent_revocation_fences_second_device_while_first_revoke_blocks() {
+    const SECOND_UDID: &str = "00008140-001B2C3D4E5F6A7B";
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    for udid in [UDID, SECOND_UDID] {
+        assert_eq!(
+            f.post(
+                &format!("{}/api/device/physical-ios/{udid}/control-mode", f.base),
+                UI,
+                json!({"allowControl": true}),
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+    }
+    let first_entered = Arc::new(tokio::sync::Notify::new());
+    let first_release = Arc::new(tokio::sync::Notify::new());
+    let second_fenced = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut s = f.backend.state.lock().unwrap();
+        s.revoke_hold_udid = Some(UDID.into());
+        s.revoke_entered = Some(first_entered.clone());
+        s.revoke_release = Some(first_release.clone());
+        s.revoke_observed_udid = Some(SECOND_UDID.into());
+        s.revoke_observed_notify = Some(second_fenced.clone());
+    }
+    let client = f.client.clone();
+    let cfg_url = format!("{}/api/device/configure", f.base);
+    let cfg_task = tokio::spawn(async move {
+        client
+            .post(cfg_url)
+            .bearer_auth(UI)
+            .json(&json!({"agentAccessEnabled": false}))
+            .send()
+            .await
+            .unwrap()
+    });
+    tokio::time::timeout(Duration::from_secs(3), first_entered.notified())
+        .await
+        .expect("first device revoke must enter");
+    // While first device's revoke_control is still held, second device MUST already be fenced concurrently!
+    tokio::time::timeout(Duration::from_secs(3), second_fenced.notified())
+        .await
+        .expect("second device must be fenced concurrently without waiting for first device");
+    first_release.notify_one();
+    assert_eq!(cfg_task.await.unwrap().status(), StatusCode::OK);
+    f.finish().await;
 }

@@ -288,20 +288,28 @@ impl PhysicalIosService {
         self.agent_revocation_epoch.load(Ordering::Acquire)
     }
     pub(crate) async fn revoke_agent_sessions_and_fence(&self) {
-        self.agent_revocation_epoch.fetch_add(1, Ordering::AcqRel);
-        self.revoke();
-        let udids: std::collections::BTreeSet<String> = {
+        let fenced: Vec<(String, u64)> = {
+            let mut leases = self.leases.lock().unwrap();
+            self.agent_revocation_epoch.fetch_add(1, Ordering::AcqRel);
+            self.revoke();
             let mut ids = std::collections::BTreeSet::new();
             ids.extend(self.policies.lock().unwrap().keys().cloned());
             ids.extend(self.control_epochs.lock().unwrap().keys().cloned());
             ids.extend(self.locks.lock().unwrap().keys().cloned());
-            ids
+            ids.into_iter()
+                .map(|udid| {
+                    let epoch = self.bump_control_epoch(&udid);
+                    leases.revoke_udid(&udid);
+                    (udid, epoch)
+                })
+                .collect()
         };
-        for udid in udids {
-            let epoch = self.bump_control_epoch(&udid);
-            self.leases.lock().unwrap().revoke_udid(&udid);
-            let _ = self.backend.revoke_control(&udid, epoch).await;
-        }
+        futures_util::future::join_all(
+            fenced
+                .iter()
+                .map(|(udid, epoch)| self.backend.revoke_control(udid, *epoch)),
+        )
+        .await;
     }
     pub(crate) fn ensure_agent_not_revoked(
         &self,
@@ -458,6 +466,24 @@ impl PhysicalIosService {
     ) -> Result<ControlLockLease, PhysicalIosError> {
         self.acquire_control_lock_at(id, owner, ttl, Instant::now())
     }
+    pub(crate) fn acquire_control_lock_with_agent_epoch(
+        &self,
+        id: &str,
+        owner: &str,
+        ttl: u64,
+        agent_epoch: u64,
+    ) -> Result<ControlLockLease, PhysicalIosError> {
+        let id = validate_udid(id)?;
+        self.ensure(&id, true)?;
+        let mut leases = self.leases.lock().unwrap();
+        self.ensure_agent_not_revoked(owner, agent_epoch)?;
+        self.control_epochs
+            .lock()
+            .unwrap()
+            .entry(id.clone())
+            .or_insert(0);
+        leases.acquire_at(&id, owner, ttl, Instant::now())
+    }
     pub fn acquire_control_lock_at(
         &self,
         id: &str,
@@ -467,7 +493,13 @@ impl PhysicalIosService {
     ) -> Result<ControlLockLease, PhysicalIosError> {
         let id = validate_udid(id)?;
         self.ensure(&id, true)?;
-        self.leases.lock().unwrap().acquire_at(&id, owner, ttl, now)
+        let mut leases = self.leases.lock().unwrap();
+        self.control_epochs
+            .lock()
+            .unwrap()
+            .entry(id.clone())
+            .or_insert(0);
+        leases.acquire_at(&id, owner, ttl, now)
     }
     pub fn release_control_lock(
         &self,
@@ -897,8 +929,8 @@ impl PhysicalIosService {
     }
     pub async fn shutdown(&self) -> IdleStepReport {
         self.shutting_down.store(true, Ordering::Release);
-        self.revoke();
         self.backend.seal_shutdown();
+        self.revoke();
         *self.last_list_activity.lock().unwrap() = None;
         let timeout = self
             .idle
