@@ -55,13 +55,15 @@ pub enum Probe {
     Answered(PermissionStatus),
 }
 
-/// Extra helper and toggle metadata reported alongside live macOS grants in `ComputerUsePermissions`.
+/// Extra helper, toggle, and cross-OS preflight metadata reported alongside live grants in
+/// `ComputerUsePermissions`.
 #[derive(Debug, Clone, Default)]
 pub struct StatusMeta {
     pub enabled: Option<bool>,
     pub helper: Option<HelperApp>,
     pub host_app_path: Option<PathBuf>,
     pub diagnostic_reason: Option<String>,
+    pub platform_preflight: Option<super::permissions::PlatformPreflightDiagnostics>,
 }
 
 /// The probe driver configured for a host whose data dir is `data_dir` (None: no driver).
@@ -69,8 +71,8 @@ pub fn launch_for(data_dir: &Path) -> Option<DriverLaunch> {
     DriverLaunch::for_host(data_dir.join(PROBE_DIR))
 }
 
-/// Full async helper resolution for a permissions probe (read-only shared signed helper adoption
-/// -> managed atomic helper install -> bundled fallback).
+/// Full async helper resolution for a permissions probe (GOAT 2 managed atomic helper install ->
+/// bundled GOAT 2 helper, with zero legacy fallback).
 pub async fn resolve_launch_for(
     data_dir: &Path,
     busy: bool,
@@ -115,6 +117,7 @@ pub async fn read_with_meta_and_input_monitoring(
     let _turn = ONE_AT_A_TIME.lock().await;
     let host = host_tcc().await;
     let helper = launch.as_ref().and_then(|l| l.helper.clone());
+    let driver_exe = launch.as_ref().map(|l| l.executable.clone());
     let host_app_path = std::env::current_exe()
         .ok()
         .and_then(|exe| super::driver::enclosing_bundle(&exe));
@@ -130,11 +133,26 @@ pub async fn read_with_meta_and_input_monitoring(
         }
         _ => None,
     };
+    let driver_source = match &probe {
+        Probe::Answered(status) => status.source.clone(),
+        _ => None,
+    };
+    let platform_preflight = tokio::task::spawn_blocking(move || {
+        let diag = super::permissions::probe_platform_preflight(
+            driver_exe.as_deref(),
+            driver_source.as_ref(),
+        );
+        (!diag.is_empty()).then_some(diag)
+    })
+    .await
+    .ok()
+    .flatten();
     let meta = StatusMeta {
         enabled: Some(enabled),
         helper,
         host_app_path,
         diagnostic_reason,
+        platform_preflight,
     };
     StatusProbeResult {
         permissions: answer_with_meta(&probe, &host, now_ms(), &meta),
@@ -300,7 +318,7 @@ pub fn answer_with_meta(
             .unwrap_or_else(|| app_name(host)),
     };
     let grant = |on: bool| if on { Granted } else { Missing };
-    let (state, accessibility, screen_recording, next_step) = match probe {
+    let (mut state, accessibility, screen_recording, mut next_step) = match probe {
         Probe::NoDriver => (
             ComputerUseReadiness::DriverUnavailable,
             Undetermined,
@@ -362,6 +380,15 @@ pub fn answer_with_meta(
             )
         }
     };
+    if let Some(preflight) = meta.platform_preflight.as_ref()
+        && preflight.has_blocking()
+        && state == ComputerUseReadiness::Ready
+    {
+        state = ComputerUseReadiness::DriverUnavailable;
+        if let Some(step) = preflight.next_step.clone() {
+            next_step = Some(step);
+        }
+    }
     let uses_helper = meta.helper.is_some()
         || matches!(
             probe,
@@ -423,6 +450,14 @@ pub fn answer_with_meta(
         (Some(a), Some(b)) => Some(format!("{a}; {b}")),
         (a, b) => a.or(b),
     };
+    let platform_note = meta
+        .platform_preflight
+        .as_ref()
+        .and_then(super::permissions::PlatformPreflightDiagnostics::diagnostic_note);
+    let combined_diagnostic = match (combined_diagnostic, platform_note) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (a, b) => a.or(b),
+    };
     let diagnostic_reason = combined_diagnostic
         .as_deref()
         .and_then(|s| clean_wire_line(s, 1024));
@@ -451,6 +486,12 @@ fn grantee(
     probe: &Probe,
     host: &HostTcc,
 ) -> Option<goat2_contracts::computer_use_permissions::ComputerUseGrantee> {
+    if matches!(probe, Probe::Answered(_))
+        && *host != HostTcc::NotApplicable
+        && !status_attributed(probe, host)
+    {
+        return None;
+    }
     match probe {
         // Named only for a host that is a GOAT app itself (grantee light check P3): from a
         // terminal the answer is identity_unverified and names no app.
@@ -761,6 +802,7 @@ mod tests {
             helper: Some(helper_app),
             host_app_path: Some(PathBuf::from("/Applications/GOAT 2.app")),
             diagnostic_reason: None,
+            platform_preflight: None,
         };
         let p = answer_with_meta(
             &Probe::HelperUnreachable("helper exited before answering hello".into()),
@@ -842,24 +884,25 @@ mod tests {
         let mut through = status(true, false, 4242);
         through.helper = Some(super::super::driver::HelperHello {
             pid: 4242,
-            bundle_id: "si.goat.desktop.nightly.computer-use".into(),
+            bundle_id: "si.goat.goat2.nightly.computer-use".into(),
             features: Vec::new(),
         });
         let helper_app = HelperApp {
             app: PathBuf::from(
-                "/Users/me/.goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app",
+                "/Users/me/.goat2-nightly/computer-use-helper/GOAT Computer Use.app",
             ),
             executable: PathBuf::from(
-                "/Users/me/.goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app/Contents/MacOS/GOAT Computer Use",
+                "/Users/me/.goat2-nightly/computer-use-helper/GOAT Computer Use.app/Contents/MacOS/GOAT Computer Use",
             ),
-            bundle_id: "si.goat.desktop.nightly.computer-use".into(),
-            source: super::super::helper::HelperSource::SharedNightly,
+            bundle_id: "si.goat.goat2.nightly.computer-use".into(),
+            source: super::super::helper::HelperSource::Installed,
         };
         let meta = StatusMeta {
             enabled: Some(true),
             helper: Some(helper_app.clone()),
             host_app_path: Some(PathBuf::from("/Applications/GOAT 2 (Dev).app")),
-            diagnostic_reason: Some("adopted shared helper\nwith clean line".into()),
+            diagnostic_reason: Some("installed goat2 helper\nwith clean line".into()),
+            platform_preflight: None,
         };
         let v = wire(&answer_with_meta(
             &Probe::Answered(through),
@@ -871,19 +914,34 @@ mod tests {
         assert_eq!(v["helperSource"], helper_app.source.to_contract().as_str());
         assert_eq!(
             v["helperPath"],
-            "/Users/me/.goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app"
+            "/Users/me/.goat2-nightly/computer-use-helper/GOAT Computer Use.app"
         );
         assert_eq!(v["showInFinderPath"], v["helperPath"]);
         assert_eq!(v["needsRestart"], false);
         assert_eq!(
             v["grantee"]["bundleId"],
-            "si.goat.desktop.nightly.computer-use"
+            "si.goat.goat2.nightly.computer-use"
         );
-        assert_eq!(v["grantee"]["name"], "GOAT Computer Use");
+        assert_eq!(v["grantee"]["name"], "GOAT 2 Computer Use (Nightly)");
         assert_eq!(
             v["diagnosticReason"],
-            "adopted shared helper with clean line"
+            "installed goat2 helper with clean line"
         );
+
+        // Legacy v1 helper bundle IDs are refused as identity_unverified (zero legacy fallback).
+        let mut legacy = status(true, true, 4242);
+        legacy.helper = Some(super::super::driver::HelperHello {
+            pid: 4242,
+            bundle_id: "si.goat.desktop.nightly.computer-use".into(),
+            features: Vec::new(),
+        });
+        let lv = wire(&answer(
+            &Probe::Answered(legacy),
+            &goat("si.goat.goat2.dev"),
+            42,
+        ));
+        assert_eq!(lv["state"], "identity_unverified");
+        assert!(lv.get("grantee").is_none());
 
         // Direct app mode without helper + missing Screen Recording sets needsRestart=true and
         // showInFinderPath to the enclosing GOAT app bundle.
@@ -892,6 +950,7 @@ mod tests {
             helper: None,
             host_app_path: Some(PathBuf::from("/Applications/GOAT 2 (Dev).app")),
             diagnostic_reason: None,
+            platform_preflight: None,
         };
         let dv = wire(&answer_with_meta(
             &Probe::Answered(status(true, false, 500)),
@@ -904,6 +963,76 @@ mod tests {
         assert!(dv.get("helperPath").is_none());
         assert_eq!(dv["showInFinderPath"], "/Applications/GOAT 2 (Dev).app");
         assert_eq!(dv["needsRestart"], true);
+    }
+
+    #[test]
+    fn windows_and_linux_preflight_diagnostics_surface_in_status_answer() {
+        use super::super::permissions::{
+            LinuxPreflightSnapshot, WindowsPreflightSnapshot, evaluate_linux_preflight,
+            evaluate_windows_preflight,
+        };
+
+        // Blocking Windows preflight (missing cua-driver-uia.exe) downgrades Ready -> DriverUnavailable.
+        let win_blocking = evaluate_windows_preflight(&WindowsPreflightSnapshot {
+            interactive_session: Some(true),
+            session_name: Some("Console".into()),
+            uipi_elevation_mismatch: true,
+            uia_helper_present: Some(false),
+            uia_helper_path: Some(PathBuf::from("/win/cua-driver-uia.exe")),
+        });
+        let win_v = wire(&answer_with_meta(
+            &Probe::Answered(status(true, true, 500)),
+            &HostTcc::NotApplicable,
+            100,
+            &StatusMeta {
+                enabled: Some(true),
+                platform_preflight: Some(win_blocking),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(win_v["state"], "driver_unavailable");
+        assert!(
+            win_v["nextStep"]
+                .as_str()
+                .unwrap()
+                .contains("cua-driver-uia.exe")
+        );
+        let win_diag = win_v["diagnosticReason"].as_str().unwrap();
+        assert!(win_diag.contains("cua-driver-uia.exe"), "{win_diag}");
+        assert!(win_diag.contains("UIPI elevation mismatch"), "{win_diag}");
+
+        // Non-blocking Linux GNOME Wayland extension advisory keeps Ready and surfaces install.sh guidance.
+        let linux_advisory = evaluate_linux_preflight(&LinuxPreflightSnapshot {
+            xdg_session_type: Some("wayland".into()),
+            wayland_display: Some("wayland-0".into()),
+            display: None,
+            xdg_runtime_dir: Some(PathBuf::from("/run/user/1000")),
+            xdg_runtime_dir_issue: None,
+            xdg_current_desktop: Some("GNOME".into()),
+            gnome_winrects_installed: Some(false),
+            wayland_install_script: Some(PathBuf::from("/opt/goat2/wayland-helper/install.sh")),
+            ..Default::default()
+        });
+        let linux_v = wire(&answer_with_meta(
+            &Probe::Answered(status(true, true, 500)),
+            &HostTcc::NotApplicable,
+            101,
+            &StatusMeta {
+                enabled: Some(true),
+                platform_preflight: Some(linux_advisory),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(linux_v["state"], "ready");
+        let linux_diag = linux_v["diagnosticReason"].as_str().unwrap();
+        assert!(
+            linux_diag.contains("winrects@cua/metadata.json"),
+            "{linux_diag}"
+        );
+        assert!(
+            linux_diag.contains("/opt/goat2/wayland-helper/install.sh"),
+            "{linux_diag}"
+        );
     }
 
     #[tokio::test]

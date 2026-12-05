@@ -31,15 +31,13 @@ pub const GOAT_DEVELOPER_ID_TEAM: &str = "U9ATA49N28";
 /// [BundleTrustMode::AllowAdHocDevOnly] is active.
 pub const GOAT_DEV_BUNDLE_IDS: &[&str] = &["si.goat.goat2.dev", "si.goat.goat2.dev.computer-use"];
 
-/// Release and Nightly GOAT bundle ids (GOAT 2 apps, GOAT 2 helpers, and shared signed helpers).
+/// Release and Nightly GOAT 2 bundle ids (GOAT 2 apps and GOAT 2 helpers).
 /// These ALWAYS require Developer ID Team [GOAT_DEVELOPER_ID_TEAM] (`U9ATA49N28`).
 pub const GOAT_RELEASE_OR_NIGHTLY_BUNDLE_IDS: &[&str] = &[
     "si.goat.goat2",
     "si.goat.goat2.nightly",
     "si.goat.goat2.computer-use",
     "si.goat.goat2.nightly.computer-use",
-    "si.goat.desktop.computer-use",
-    "si.goat.desktop.nightly.computer-use",
 ];
 
 /// True ONLY for dev-channel GOAT bundle IDs (`si.goat.goat2.dev` and
@@ -1098,7 +1096,9 @@ impl PermissionStatus {
         }
         let (expected, expected_bundle) = match &self.helper {
             None => (*host_pid, host_bundle.as_str()),
-            Some(helper) if super::driver::is_accepted_helper_bundle_id(&helper.bundle_id) => {
+            Some(helper)
+                if super::driver::HELPER_BUNDLE_IDS.contains(&helper.bundle_id.as_str()) =>
+            {
                 (helper.pid, helper.bundle_id.as_str())
             }
             Some(_) => return false,
@@ -1197,6 +1197,484 @@ pub fn grant_steps(missing: &[Permission], app_name: &str) -> Vec<String> {
         ));
     }
     steps
+}
+
+/// Cross-OS preflight diagnostics surfaced alongside permission status on Windows and Linux.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlatformPreflightDiagnostics {
+    /// Issues that prevent computer use from operating reliably in the current session.
+    pub blocking_issues: Vec<String>,
+    /// Non-blocking environment or companion guidance.
+    pub advisory_notes: Vec<String>,
+    /// Primary actionable next step when a blocking issue is present.
+    pub next_step: Option<String>,
+}
+
+impl PlatformPreflightDiagnostics {
+    pub fn is_empty(&self) -> bool {
+        self.blocking_issues.is_empty() && self.advisory_notes.is_empty()
+    }
+
+    pub fn has_blocking(&self) -> bool {
+        !self.blocking_issues.is_empty()
+    }
+
+    /// Single combined diagnostic line suitable for `ComputerUsePermissions.diagnostic_reason`.
+    pub fn diagnostic_note(&self) -> Option<String> {
+        let mut all = Vec::with_capacity(self.blocking_issues.len() + self.advisory_notes.len());
+        all.extend(self.blocking_issues.iter().cloned());
+        all.extend(self.advisory_notes.iter().cloned());
+        (!all.is_empty()).then(|| all.join("; "))
+    }
+}
+
+/// Pure input snapshot for Windows computer-use preflight evaluation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WindowsPreflightSnapshot {
+    /// `Some(false)` when running in a non-interactive Windows session (e.g. Session 0 / Services).
+    pub interactive_session: Option<bool>,
+    /// Windows `SESSIONNAME` environment variable when set (e.g. `"Console"`, `"Services"`).
+    pub session_name: Option<String>,
+    /// True when UIPI elevation mismatch prevents interacting with elevated/unelevated targets.
+    pub uipi_elevation_mismatch: bool,
+    /// `Some(false)` when sibling `cua-driver-uia.exe` is missing beside `cua-driver.exe`.
+    pub uia_helper_present: Option<bool>,
+    /// Expected path to sibling `cua-driver-uia.exe`, if known.
+    pub uia_helper_path: Option<std::path::PathBuf>,
+}
+
+/// Pure evaluator for Windows computer-use preflight diagnostics.
+pub fn evaluate_windows_preflight(
+    snapshot: &WindowsPreflightSnapshot,
+) -> PlatformPreflightDiagnostics {
+    let mut out = PlatformPreflightDiagnostics::default();
+    let non_interactive_by_name = snapshot
+        .session_name
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case("services"));
+    if snapshot.interactive_session == Some(false) || non_interactive_by_name {
+        let msg = "Windows session is non-interactive (Session 0 / service session); desktop input and screen capture require an interactive user desktop session.".to_owned();
+        out.blocking_issues.push(msg);
+        out.next_step = Some(
+            "Launch GOAT 2 from an interactive Windows desktop session (not as a background Session 0 service), then check again."
+                .to_owned(),
+        );
+    }
+    if snapshot.uia_helper_present == Some(false) {
+        let location = snapshot
+            .uia_helper_path
+            .as_ref()
+            .map(|p| format!(" at {}", p.display()))
+            .unwrap_or_default();
+        let msg =
+            format!("Missing sibling Windows UI Automation helper cua-driver-uia.exe{location}.");
+        out.blocking_issues.push(msg);
+        if out.next_step.is_none() {
+            out.next_step = Some(
+                "Reinstall a complete GOAT 2 Windows build (or re-provision the pinned cua-driver archive) so cua-driver-uia.exe sits beside cua-driver.exe, then check again."
+                    .to_owned(),
+            );
+        }
+    }
+    if snapshot.uipi_elevation_mismatch {
+        out.advisory_notes.push(
+            "Windows UIPI elevation mismatch detected: an unelevated host cannot send input to Administrator windows. Run target apps unelevated or match privilege levels."
+                .to_owned(),
+        );
+    }
+    out
+}
+
+/// Inspects live Windows session interactivity, UIPI signals, and sibling `cua-driver-uia.exe`.
+pub fn probe_windows_preflight(
+    driver_exe: Option<&std::path::Path>,
+    driver_source: Option<&Value>,
+) -> PlatformPreflightDiagnostics {
+    let session_name = std::env::var("SESSIONNAME")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    #[cfg(target_os = "windows")]
+    let interactive_session = {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcessId() -> u32;
+            fn ProcessIdToSessionId(dw_process_id: u32, p_session_id: *mut u32) -> i32;
+        }
+        let mut session_id: u32 = 0;
+        // SAFETY: passing valid pointer to local u32; kernel32 read-only query.
+        let ok = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session_id) } != 0;
+        if ok { Some(session_id != 0) } else { None }
+    };
+    #[cfg(not(target_os = "windows"))]
+    let interactive_session = driver_source
+        .and_then(|s| s.get("session_interactive"))
+        .and_then(Value::as_bool);
+
+    let source_uipi = driver_source.is_some_and(|s| {
+        s.get("uipi_elevation_mismatch")
+            .or_else(|| s.get("elevation_mismatch"))
+            .or_else(|| s.get("uipi_elevated"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    });
+    let (uia_helper_present, uia_helper_path) = match driver_exe.and_then(|p| p.parent()) {
+        Some(dir) => {
+            let uia = dir.join("cua-driver-uia.exe");
+            let present = std::fs::symlink_metadata(&uia).is_ok_and(|m| m.file_type().is_file());
+            (Some(present), Some(uia))
+        }
+        None => (None, None),
+    };
+    evaluate_windows_preflight(&WindowsPreflightSnapshot {
+        interactive_session,
+        session_name,
+        uipi_elevation_mismatch: source_uipi,
+        uia_helper_present,
+        uia_helper_path,
+    })
+}
+
+/// Pure input snapshot for Linux computer-use preflight evaluation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinuxPreflightSnapshot {
+    pub xdg_session_type: Option<String>,
+    pub wayland_display: Option<String>,
+    pub display: Option<String>,
+    /// Wayland compositor socket env vars detected even when `XDG_SESSION_TYPE=tty`.
+    pub swaysock: Option<String>,
+    pub hyprland_instance_signature: Option<String>,
+    pub niri_socket: Option<String>,
+    pub xdg_runtime_dir: Option<std::path::PathBuf>,
+    /// Problem describing why `XDG_RUNTIME_DIR` is missing, not a real dir, wrong owner, or not `0700`.
+    pub xdg_runtime_dir_issue: Option<String>,
+    pub xdg_current_desktop: Option<String>,
+    /// `Some(true)` when `$XDG_DATA_HOME/gnome-shell/extensions/winrects@cua/metadata.json` exists.
+    pub gnome_winrects_installed: Option<bool>,
+    /// Path to `wayland-helper/install.sh` (sibling of driver when known).
+    pub wayland_install_script: Option<std::path::PathBuf>,
+    /// `Some(false)` when `org.a11y.Status.IsEnabled` is disabled on the session accessibility bus.
+    pub a11y_enabled: Option<bool>,
+}
+
+/// Inspects `XDG_RUNTIME_DIR`: must exist as a real (non-symlink) directory owned by current euid
+/// with mode `0700`. Returns `None` when valid, or an actionable issue description.
+pub fn validate_xdg_runtime_dir(path: Option<&std::path::Path>) -> Option<String> {
+    let Some(dir) = path.filter(|p| !p.as_os_str().is_empty()) else {
+        return Some(
+            "XDG_RUNTIME_DIR is unset; set XDG_RUNTIME_DIR to a private 0700 directory owned by your user."
+                .to_owned(),
+        );
+    };
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return Some(format!(
+            "XDG_RUNTIME_DIR ({}) does not exist; create it with mode 0700 owned by your user.",
+            dir.display()
+        ));
+    };
+    if !meta.file_type().is_dir() {
+        return Some(format!(
+            "XDG_RUNTIME_DIR ({}) must be a real non-symlink directory with mode 0700.",
+            dir.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        if meta.uid() != me {
+            return Some(format!(
+                "XDG_RUNTIME_DIR ({}) is owned by uid {}, expected current user uid {me}.",
+                dir.display(),
+                meta.uid()
+            ));
+        }
+        let perms = meta.mode() & 0o777;
+        if perms != 0o700 {
+            return Some(format!(
+                "XDG_RUNTIME_DIR ({}) has permissions {:04o}, expected 0700 (run: chmod 0700 {}).",
+                dir.display(),
+                perms,
+                dir.display()
+            ));
+        }
+    }
+    None
+}
+
+/// Checks whether GNOME Shell's `winrects@cua/metadata.json` is installed as a regular file.
+pub fn gnome_winrects_extension_installed(
+    xdg_data_home: Option<&std::path::Path>,
+    home_dir: Option<&std::path::Path>,
+) -> bool {
+    let base = xdg_data_home
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| home_dir.map(|h| h.join(".local").join("share")));
+    let Some(base) = base else {
+        return false;
+    };
+    let metadata = base
+        .join("gnome-shell")
+        .join("extensions")
+        .join("winrects@cua")
+        .join("metadata.json");
+    std::fs::symlink_metadata(&metadata).is_ok_and(|m| m.file_type().is_file())
+}
+
+/// Parses `busctl --user get-property ... org.a11y.Status IsEnabled` (`b true`/`b false`) or
+/// `gdbus call ... Properties.Get org.a11y.Status IsEnabled` (`(<true>,)`/`(<false>,)`).
+pub fn parse_a11y_is_enabled_output(output: &str) -> Option<bool> {
+    let trimmed = output.trim();
+    if trimmed == "b true" || trimmed.contains("<true>") {
+        Some(true)
+    } else if trimmed == "b false" || trimmed.contains("<false>") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn probe_linux_a11y_enabled() -> Option<bool> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    fn run_short(mut cmd: Command) -> Option<String> {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).ok()?;
+        let deadline = Instant::now() + Duration::from_millis(500);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if !status.success() {
+                        return None;
+                    }
+                    let mut buf = Vec::new();
+                    if let Some(mut stdout) = child.stdout.take() {
+                        use std::io::Read;
+                        let _ = stdout.take(1024).read_to_end(&mut buf);
+                    }
+                    return String::from_utf8(buf).ok();
+                }
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+        }
+    }
+
+    let mut busctl = Command::new("busctl");
+    busctl.args([
+        "--user",
+        "get-property",
+        "org.a11y.Bus",
+        "/org/a11y/bus",
+        "org.a11y.Status",
+        "IsEnabled",
+    ]);
+    if let Some(out) = run_short(busctl)
+        && let Some(val) = parse_a11y_is_enabled_output(&out)
+    {
+        return Some(val);
+    }
+
+    let mut gdbus = Command::new("gdbus");
+    gdbus.args([
+        "call",
+        "--session",
+        "--dest",
+        "org.a11y.Bus",
+        "--object-path",
+        "/org/a11y/bus",
+        "--method",
+        "org.freedesktop.DBus.Properties.Get",
+        "org.a11y.Status",
+        "IsEnabled",
+    ]);
+    run_short(gdbus).and_then(|out| parse_a11y_is_enabled_output(&out))
+}
+
+/// Pure evaluator for Linux computer-use preflight diagnostics.
+///
+/// Wayland sessions using `xdg-desktop-portal` + `libei` are treated as valid out of the box
+/// without requiring `/dev/uinput` write access. Wayland compositors launched from a TTY
+/// (`SWAYSOCK`, `HYPRLAND_INSTANCE_SIGNATURE`, `NIRI_SOCKET`) are recognized even when
+/// `XDG_SESSION_TYPE=tty`.
+pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPreflightDiagnostics {
+    let mut out = PlatformPreflightDiagnostics::default();
+    let session = snapshot
+        .xdg_session_type
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase());
+    let has_wayland_display = snapshot
+        .wayland_display
+        .as_deref()
+        .is_some_and(|v| !v.trim().is_empty());
+    let has_wayland_compositor_socket = snapshot
+        .swaysock
+        .as_deref()
+        .is_some_and(|v| !v.trim().is_empty())
+        || snapshot
+            .hyprland_instance_signature
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty())
+        || snapshot
+            .niri_socket
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty());
+    let has_wayland = has_wayland_display || has_wayland_compositor_socket;
+    let has_x11 = snapshot
+        .display
+        .as_deref()
+        .is_some_and(|v| !v.trim().is_empty());
+
+    if !has_wayland && !has_x11 {
+        let session_desc = session.as_deref().unwrap_or("unset");
+        out.blocking_issues.push(format!(
+            "No graphical Linux display session detected (XDG_SESSION_TYPE={session_desc}, WAYLAND_DISPLAY and DISPLAY are both unset)."
+        ));
+        out.next_step = Some(
+            "Start GOAT 2 inside an active Wayland or X11 desktop session with WAYLAND_DISPLAY or DISPLAY set, then check again."
+                .to_owned(),
+        );
+    } else if session.as_deref() == Some("wayland") && !has_wayland {
+        out.blocking_issues.push(
+            "XDG_SESSION_TYPE=wayland but WAYLAND_DISPLAY is unset; Wayland desktop access cannot connect."
+                .to_owned(),
+        );
+        out.next_step = Some(
+            "Export WAYLAND_DISPLAY from your Wayland session (or launch GOAT 2 from your desktop session), then check again."
+                .to_owned(),
+        );
+    } else if session.as_deref() == Some("x11") && !has_x11 {
+        out.blocking_issues.push(
+            "XDG_SESSION_TYPE=x11 but DISPLAY is unset; X11 desktop access cannot connect."
+                .to_owned(),
+        );
+        out.next_step = Some(
+            "Export DISPLAY from your X11 session (for example DISPLAY=:0), then check again."
+                .to_owned(),
+        );
+    }
+
+    if let Some(issue) = &snapshot.xdg_runtime_dir_issue {
+        out.blocking_issues.push(issue.clone());
+        if out.next_step.is_none() {
+            out.next_step = Some(
+                "Ensure XDG_RUNTIME_DIR points to a private 0700 directory owned by your user, then check again."
+                    .to_owned(),
+            );
+        }
+    }
+
+    let is_wayland = session.as_deref() == Some("wayland") || has_wayland;
+    let is_gnome = snapshot
+        .xdg_current_desktop
+        .as_deref()
+        .is_some_and(|d| d.to_ascii_lowercase().contains("gnome"));
+    if is_wayland && is_gnome && snapshot.gnome_winrects_installed == Some(false) {
+        let install_sh = snapshot
+            .wayland_install_script
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "wayland-helper/install.sh".to_owned());
+        out.advisory_notes.push(format!(
+            "GNOME Wayland window-geometry extension (winrects@cua/metadata.json) is not installed; run `{install_sh}` and restart GNOME Shell for accurate window bounds."
+        ));
+    }
+    if snapshot.a11y_enabled == Some(false) {
+        out.advisory_notes.push(
+            "Linux accessibility bus is disabled (org.a11y.Status.IsEnabled=false); enable toolkit accessibility for semantic UI inspection (run: gsettings set org.gnome.desktop.interface toolkit-accessibility true)."
+                .to_owned(),
+        );
+    }
+    out
+}
+
+/// Inspects live Linux display session env (including TTY-launched Wayland compositors),
+/// `XDG_RUNTIME_DIR` (`0700` owned by euid), GNOME Wayland `winrects@cua/metadata.json` presence,
+/// and `org.a11y.Status.IsEnabled`.
+pub fn probe_linux_preflight(
+    driver_exe: Option<&std::path::Path>,
+    driver_source: Option<&Value>,
+) -> PlatformPreflightDiagnostics {
+    let env_nonempty = |k: &str| {
+        std::env::var(k)
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    let xdg_runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+    let xdg_runtime_dir_issue = validate_xdg_runtime_dir(xdg_runtime_dir.as_deref());
+    let xdg_data_home = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+    let home_dir = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+    let xdg_current_desktop = env_nonempty("XDG_CURRENT_DESKTOP")
+        .or_else(|| env_nonempty("XDG_SESSION_DESKTOP"))
+        .or_else(|| env_nonempty("DESKTOP_SESSION"));
+    let gnome_winrects_installed = Some(gnome_winrects_extension_installed(
+        xdg_data_home.as_deref(),
+        home_dir.as_deref(),
+    ));
+    let wayland_install_script = driver_exe
+        .and_then(|p| p.parent())
+        .map(|d| d.join("wayland-helper").join("install.sh"));
+    let source_a11y = driver_source.and_then(|s| {
+        s.get("a11y_enabled")
+            .or_else(|| s.get("atspi_enabled"))
+            .and_then(Value::as_bool)
+    });
+    #[cfg(target_os = "linux")]
+    let a11y_enabled = source_a11y.or_else(probe_linux_a11y_enabled);
+    #[cfg(not(target_os = "linux"))]
+    let a11y_enabled = source_a11y;
+    evaluate_linux_preflight(&LinuxPreflightSnapshot {
+        xdg_session_type: env_nonempty("XDG_SESSION_TYPE"),
+        wayland_display: env_nonempty("WAYLAND_DISPLAY"),
+        display: env_nonempty("DISPLAY"),
+        swaysock: env_nonempty("SWAYSOCK"),
+        hyprland_instance_signature: env_nonempty("HYPRLAND_INSTANCE_SIGNATURE"),
+        niri_socket: env_nonempty("NIRI_SOCKET"),
+        xdg_runtime_dir,
+        xdg_runtime_dir_issue,
+        xdg_current_desktop,
+        gnome_winrects_installed,
+        wayland_install_script,
+        a11y_enabled,
+    })
+}
+
+/// Probes platform-specific preflight diagnostics on Windows and Linux (empty on macOS).
+pub fn probe_platform_preflight(
+    driver_exe: Option<&std::path::Path>,
+    driver_source: Option<&Value>,
+) -> PlatformPreflightDiagnostics {
+    #[cfg(target_os = "windows")]
+    {
+        probe_windows_preflight(driver_exe, driver_source)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        probe_linux_preflight(driver_exe, driver_source)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = (driver_exe, driver_source);
+        PlatformPreflightDiagnostics::default()
+    }
 }
 
 #[cfg(test)]
@@ -1330,9 +1808,11 @@ mod tests {
             other.helper = Some(helper(900, "si.goat.goat2.dev.computer-use"));
             assert!(!other.host_attributed(&app()), "{responsible}");
         }
-        // A helper that is not an accepted GOAT helper (dev desktop or unrelated bundle ids).
+        // Legacy v1 helper bundle IDs and unrelated bundle IDs are rejected strictly.
         for id in [
             "si.goat.desktop.dev.computer-use",
+            "si.goat.desktop.nightly.computer-use",
+            "si.goat.desktop.computer-use",
             "com.example.helper",
             "si.goat.goat2.dev",
         ] {
@@ -1340,14 +1820,15 @@ mod tests {
             other.helper = Some(helper(900, id));
             assert!(!other.host_attributed(&app()), "{id}");
         }
-        // Adopted shared nightly and stable signed helpers are accepted when the host verified them.
+        // GOAT 2 release, nightly, and dev helpers are accepted.
         for id in [
-            "si.goat.desktop.nightly.computer-use",
-            "si.goat.desktop.computer-use",
+            "si.goat.goat2.computer-use",
+            "si.goat.goat2.nightly.computer-use",
+            "si.goat.goat2.dev.computer-use",
         ] {
-            let mut shared = answer(true, true, 900);
-            shared.helper = Some(helper(900, id));
-            assert!(shared.host_attributed(&app()), "{id}");
+            let mut valid = answer(true, true, 900);
+            valid.helper = Some(helper(900, id));
+            assert!(valid.host_attributed(&app()), "{id}");
         }
         // The host itself must run in a GOAT app.
         assert!(!status.host_attributed(&terminal()));
@@ -1885,15 +2366,35 @@ TeamIdentifier=not set\n";
     }
 
     #[test]
-    fn release_nightly_and_shared_helper_bundles_always_pin_developer_id_team() {
+    fn release_and_nightly_goat2_bundles_always_pin_developer_id_team_and_reject_legacy_ids() {
         let release_and_nightly = [
             "si.goat.goat2",
             "si.goat.goat2.nightly",
             "si.goat.goat2.computer-use",
             "si.goat.goat2.nightly.computer-use",
+        ];
+        // Legacy v1 helper bundle IDs are no longer trusted GOAT 2 bundle IDs.
+        for legacy_id in [
             "si.goat.desktop.computer-use",
             "si.goat.desktop.nightly.computer-use",
-        ];
+        ] {
+            assert!(
+                !is_release_or_nightly_goat_bundle_id(legacy_id),
+                "{legacy_id}"
+            );
+            assert!(!is_known_goat_bundle_id(legacy_id), "{legacy_id}");
+            let legacy_sig = CodeSignatureInfo {
+                bundle_id: legacy_id.into(),
+                cdhash: "a1b2c3d4e5f6".into(),
+                team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+            };
+            assert_eq!(
+                evaluate_goat_signature(&legacy_sig, None, BundleTrustMode::AllowAdHocDevOnly),
+                Err(SignatureRefusal::UnknownGoatBundleId {
+                    bundle_id: legacy_id.into(),
+                })
+            );
+        }
         for id in release_and_nightly {
             assert!(is_release_or_nightly_goat_bundle_id(id), "{id}");
             assert!(!is_dev_goat_bundle_id(id), "{id}");
@@ -2161,5 +2662,219 @@ TeamIdentifier=not set\n";
         assert!(via_helper.host_attributed_with_mode(&prod_signed, BundleTrustMode::StrictTeamPin));
         assert!(!via_helper.host_attributed(&prod_adhoc));
         assert!(!via_helper.host_attributed(&dev_wrong_team));
+    }
+
+    #[test]
+    fn windows_preflight_surfaces_non_interactive_missing_uia_and_uipi_mismatch() {
+        // Healthy interactive Windows session with sibling cua-driver-uia.exe.
+        let ok = evaluate_windows_preflight(&WindowsPreflightSnapshot {
+            interactive_session: Some(true),
+            session_name: Some("Console".into()),
+            uipi_elevation_mismatch: false,
+            uia_helper_present: Some(true),
+            uia_helper_path: Some(std::path::PathBuf::from(r"C:\goat2\cua-driver-uia.exe")),
+        });
+        assert!(ok.is_empty());
+        assert!(!ok.has_blocking());
+        assert_eq!(ok.diagnostic_note(), None);
+
+        // Non-interactive Session 0 / Services session blocks with actionable guidance.
+        let non_interactive = evaluate_windows_preflight(&WindowsPreflightSnapshot {
+            interactive_session: Some(false),
+            session_name: Some("Services".into()),
+            uipi_elevation_mismatch: false,
+            uia_helper_present: Some(true),
+            uia_helper_path: None,
+        });
+        assert!(non_interactive.has_blocking());
+        assert!(
+            non_interactive
+                .diagnostic_note()
+                .unwrap()
+                .contains("non-interactive")
+        );
+        assert!(
+            non_interactive
+                .next_step
+                .as_deref()
+                .unwrap()
+                .contains("interactive Windows desktop session")
+        );
+
+        // Missing sibling cua-driver-uia.exe + UIPI elevation mismatch.
+        let missing_uia_and_uipi = evaluate_windows_preflight(&WindowsPreflightSnapshot {
+            interactive_session: Some(true),
+            session_name: Some("Console".into()),
+            uipi_elevation_mismatch: true,
+            uia_helper_present: Some(false),
+            uia_helper_path: Some(std::path::PathBuf::from("/win/bin/cua-driver-uia.exe")),
+        });
+        assert!(missing_uia_and_uipi.has_blocking());
+        let note = missing_uia_and_uipi.diagnostic_note().unwrap();
+        assert!(note.contains("cua-driver-uia.exe"), "{note}");
+        assert!(note.contains("UIPI elevation mismatch"), "{note}");
+        assert!(
+            missing_uia_and_uipi
+                .next_step
+                .as_deref()
+                .unwrap()
+                .contains("cua-driver-uia.exe")
+        );
+    }
+
+    #[test]
+    fn linux_preflight_surfaces_display_runtime_dir_and_gnome_wayland_extension() {
+        // Headless session with missing XDG_RUNTIME_DIR.
+        let headless = evaluate_linux_preflight(&LinuxPreflightSnapshot {
+            xdg_session_type: Some("tty".into()),
+            xdg_runtime_dir_issue: Some("XDG_RUNTIME_DIR is unset".into()),
+            ..Default::default()
+        });
+        assert!(headless.has_blocking());
+        let note = headless.diagnostic_note().unwrap();
+        assert!(note.contains("WAYLAND_DISPLAY and DISPLAY"), "{note}");
+        assert!(note.contains("XDG_RUNTIME_DIR is unset"), "{note}");
+
+        // Wayland session without WAYLAND_DISPLAY.
+        let broken_wayland = evaluate_linux_preflight(&LinuxPreflightSnapshot {
+            xdg_session_type: Some("wayland".into()),
+            display: Some(":0".into()),
+            xdg_runtime_dir: Some(std::path::PathBuf::from("/run/user/1000")),
+            xdg_current_desktop: Some("GNOME".into()),
+            gnome_winrects_installed: Some(false),
+            wayland_install_script: Some(std::path::PathBuf::from(
+                "/opt/goat2/wayland-helper/install.sh",
+            )),
+            ..Default::default()
+        });
+        assert!(broken_wayland.has_blocking());
+        let note = broken_wayland.diagnostic_note().unwrap();
+        assert!(note.contains("WAYLAND_DISPLAY is unset"), "{note}");
+        assert!(note.contains("winrects@cua/metadata.json"), "{note}");
+        assert!(
+            note.contains("/opt/goat2/wayland-helper/install.sh"),
+            "{note}"
+        );
+
+        // Healthy GNOME Wayland with missing extension surfaces advisory remediation only
+        // (zero-root Wayland portal + libei does not require /dev/uinput write access).
+        let gnome_missing_ext = evaluate_linux_preflight(&LinuxPreflightSnapshot {
+            xdg_session_type: Some("wayland".into()),
+            wayland_display: Some("wayland-0".into()),
+            xdg_runtime_dir: Some(std::path::PathBuf::from("/run/user/1000")),
+            xdg_current_desktop: Some("ubuntu:GNOME".into()),
+            gnome_winrects_installed: Some(false),
+            wayland_install_script: Some(std::path::PathBuf::from(
+                "/opt/goat2/wayland-helper/install.sh",
+            )),
+            ..Default::default()
+        });
+        assert!(!gnome_missing_ext.has_blocking());
+        let note = gnome_missing_ext.diagnostic_note().unwrap();
+        assert!(note.contains("winrects@cua/metadata.json"), "{note}");
+        assert!(
+            note.contains("/opt/goat2/wayland-helper/install.sh"),
+            "{note}"
+        );
+
+        // Healthy GNOME Wayland with winrects@cua installed -> completely clean.
+        let gnome_ok = evaluate_linux_preflight(&LinuxPreflightSnapshot {
+            xdg_session_type: Some("wayland".into()),
+            wayland_display: Some("wayland-0".into()),
+            xdg_runtime_dir: Some(std::path::PathBuf::from("/run/user/1000")),
+            xdg_current_desktop: Some("GNOME".into()),
+            gnome_winrects_installed: Some(true),
+            a11y_enabled: Some(true),
+            ..Default::default()
+        });
+        assert!(gnome_ok.is_empty());
+
+        // TTY-launched Wayland compositors (Sway, Hyprland, Niri) are recognized even when
+        // XDG_SESSION_TYPE=tty and WAYLAND_DISPLAY is unset.
+        for compositor_snapshot in [
+            LinuxPreflightSnapshot {
+                xdg_session_type: Some("tty".into()),
+                swaysock: Some("/run/user/1000/sway-ipc.sock".into()),
+                xdg_runtime_dir: Some(std::path::PathBuf::from("/run/user/1000")),
+                ..Default::default()
+            },
+            LinuxPreflightSnapshot {
+                xdg_session_type: Some("tty".into()),
+                hyprland_instance_signature: Some("abc123".into()),
+                xdg_runtime_dir: Some(std::path::PathBuf::from("/run/user/1000")),
+                ..Default::default()
+            },
+            LinuxPreflightSnapshot {
+                xdg_session_type: Some("tty".into()),
+                niri_socket: Some("/run/user/1000/niri.wayland-1.sock".into()),
+                xdg_runtime_dir: Some(std::path::PathBuf::from("/run/user/1000")),
+                ..Default::default()
+            },
+        ] {
+            let diag = evaluate_linux_preflight(&compositor_snapshot);
+            assert!(
+                diag.is_empty(),
+                "expected TTY-launched Wayland compositor to pass cleanly: {diag:?}"
+            );
+        }
+
+        // Disabled AT-SPI accessibility bus surfaces actionable gsettings remediation hint.
+        let a11y_disabled = evaluate_linux_preflight(&LinuxPreflightSnapshot {
+            xdg_session_type: Some("wayland".into()),
+            wayland_display: Some("wayland-0".into()),
+            xdg_runtime_dir: Some(std::path::PathBuf::from("/run/user/1000")),
+            xdg_current_desktop: Some("ubuntu:GNOME".into()),
+            gnome_winrects_installed: Some(true),
+            a11y_enabled: Some(false),
+            ..Default::default()
+        });
+        assert!(!a11y_disabled.has_blocking());
+        let note = a11y_disabled.diagnostic_note().unwrap();
+        assert!(note.contains("org.a11y.Status.IsEnabled=false"), "{note}");
+        assert!(
+            note.contains("gsettings set org.gnome.desktop.interface toolkit-accessibility true"),
+            "{note}"
+        );
+
+        assert_eq!(parse_a11y_is_enabled_output("b true\n"), Some(true));
+        assert_eq!(parse_a11y_is_enabled_output("b false\n"), Some(false));
+        assert_eq!(parse_a11y_is_enabled_output("(<true>,)\n"), Some(true));
+        assert_eq!(parse_a11y_is_enabled_output("(<false>,)\n"), Some(false));
+        assert_eq!(parse_a11y_is_enabled_output("unexpected"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn xdg_runtime_dir_and_gnome_winrects_filesystem_checks_enforce_0700_and_regular_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("runtime");
+        std::fs::create_dir(&runtime).unwrap();
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bad_mode = validate_xdg_runtime_dir(Some(&runtime)).unwrap();
+        assert!(
+            bad_mode.contains("0755") && bad_mode.contains("0700"),
+            "{bad_mode}"
+        );
+
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(validate_xdg_runtime_dir(Some(&runtime)), None);
+
+        let link = dir.path().join("runtime-link");
+        std::os::unix::fs::symlink(&runtime, &link).unwrap();
+        assert!(
+            validate_xdg_runtime_dir(Some(&link))
+                .unwrap()
+                .contains("non-symlink")
+        );
+
+        // GNOME winrects@cua/metadata.json check via XDG_DATA_HOME.
+        let data_home = dir.path().join("xdg-data");
+        assert!(!gnome_winrects_extension_installed(Some(&data_home), None));
+        let meta_path = data_home.join("gnome-shell/extensions/winrects@cua/metadata.json");
+        std::fs::create_dir_all(meta_path.parent().unwrap()).unwrap();
+        std::fs::write(&meta_path, r#"{"uuid":"winrects@cua"}"#).unwrap();
+        assert!(gnome_winrects_extension_installed(Some(&data_home), None));
     }
 }

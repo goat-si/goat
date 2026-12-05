@@ -258,6 +258,16 @@ describe("BotOverviewTasks", () => {
     expect(host.querySelector('[data-task-ledger="same"]')?.textContent).toContain("Local twin");
   });
 
+  it("a running card the ledger says waits for the person reads Needs you (ledger review P2)", () => {
+    setWebLocaleForTest("en");
+    const card = makeTask("ask", { status: "running", activeRunId: "r-ask", activeRunStartedAt: "2026-12-01T11:30:00Z" });
+    const work = [{ workKey: "ask", threadId: "ask", title: "Task ask", state: "waiting_for_you", since: "2026-12-01T11:55:00Z" }] as const;
+    const host = render(createElement(BotOverviewTasks, { tasks: [card], work, now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "ready" }));
+    const row = host.querySelector<HTMLElement>('[data-task="ask"]')!;
+    expect(row.textContent).toContain("Needs you");
+    expect(row.querySelector('[data-task-glyph="needs_you"]')).not.toBeNull();
+  });
+
   it("names a task stopped by a tools change on its row and in its spoken name; a plain done row does not (PRD part7/index done-condition 2)", () => {
     setWebLocaleForTest("en");
     const host = render(

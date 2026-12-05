@@ -580,6 +580,25 @@ describe("bot user.notified multi-bubble projection and dedup", () => {
     ]);
   });
 
+  it("projects a watchdog or routine notice as a quiet system line, not a bot reply (goat2_p7_host_events S2/S3)", () => {
+    const lines: LogLine[] = [
+      accepted(1, "i-1", "Ship the release"),
+      started(2, "r-1", ["i-1"]),
+      notified(3, "r-1", "result", "On it.", "session"),
+      finished(4, "r-1"),
+      line(5, at(5), { type: "user.notified", runId: null, kind: "notice", text: "\"Fix CI\" has made no progress for 20 minutes. It may be stuck: stop it, or keep waiting.", source: "watchdog", stall: { threadId: "t-w", runId: "r-w", lastActivityAt: at(1) } }),
+      line(6, at(6), { type: "user.notified", runId: null, kind: "notice", text: "Missed 9:00 run of Daily PR check (GOAT was off).", source: "routine" }),
+    ];
+    const projected = projectGoat2Thread({ threadId: "t", lines, streaming: {}, isBotThread: true });
+    const assistantTexts = projected.visibleTurnItems.filter((r) => r.item.type === "assistant_message").map((r) => (r.item.type === "assistant_message" ? r.item.text : ""));
+    expect(assistantTexts).toEqual(["On it."]);
+    const notices = projected.visibleTurnItems.filter((r) => r.item.type === "system_notice").map((r) => (r.item.type === "system_notice" ? r.item.message : ""));
+    expect(notices).toEqual([
+      "\"Fix CI\" has made no progress for 20 minutes. It may be stuck: stop it, or keep waiting.",
+      "Missed 9:00 run of Daily PR check (GOAT was off).",
+    ]);
+  });
+
   it("dedupes user.notified against run_finished last_answer / assistant_message mirror so 1-bubble replies never duplicate", () => {
     const lines: LogLine[] = [
       accepted(1, "i-1", "Status?"),

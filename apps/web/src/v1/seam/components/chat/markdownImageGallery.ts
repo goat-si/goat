@@ -16,12 +16,16 @@ export function markdownImageGallery(
   selected: ExpandedImageItem,
   routeUrl?: ((url: string) => unknown) | null,
 ): ExpandedImagePreview {
+  const fallbackParent = element.closest("[data-markdown-image-expand]")?.parentElement ?? null;
   const scope =
     element.closest("[data-turn-media-gallery]") ??
     element.closest("[data-image-gallery]") ??
     element.closest(".chat-markdown") ??
-    element.closest("[data-markdown-image-expand]")?.parentElement ??
-    null;
+    (fallbackParent &&
+    fallbackParent !== document.body &&
+    fallbackParent !== document.documentElement
+      ? fallbackParent
+      : null);
   const images: ExpandedImageItem[] = [];
   let index = -1;
   for (const image of scope?.querySelectorAll("img") ?? []) {

@@ -517,3 +517,41 @@ A single settled-row change in a section of 10,000 triggered 239,700 parses of u
 | Predominantly settled fixture, reset | 193 / 12 | 172 / 12 |
 
 The supplemental fixture retained all needs-you cards and approximately one other active row per hundred so the full startup, churn and reset checks could run. At the median it processed 216 → 300 publications. The default reset's 2 ms increase was within its baseline range of 171–174 ms. With the same real-epoch instrumentation on each revision, median partition time fell from 111.5 to 77.1 ms across partial lists during replay and from 25.6 to 23.6 ms after caught-up. The instrumented full reset fell from 820.8 to 724.6 ms; the complete caught-up-to-paint interval rose from 104.3 to 123.7 ms. The independent normal mesh run took 689.8 ms, with return/focus interactions 3.0/0.1 ms and visible long tasks 1/0/1/0/4.
+
+Slice 15 landed as `12d3f422813`. In the first minimap candidate, the minimap subscribed to the full {index, atEnd} snapshot independently of its parent. A three-run scroll comparison at 120 frames showed 219 → 204 commits and 11,736 → 11,669 renders. Median script time was 270 → 269 ms, total task time 665 → 663 ms, and p95 frame time 21.5 ms on both. Although the parent stayed quiet, every change of target still rendered the minimap. The initial candidate was held for a narrower subscription to the actual button states.
+
+### Q21 slice 16 — minimap navigation during scrolling
+
+The minimap now subscribes to whether Previous and Next are available. When someone clicks or focuses a navigation control, it reads the latest measured target for the current thread and rows. Replacing the row set disables unmeasured targets, and a new thread gets its own store. The strip geometry, direct scroll input and follow behavior still use the existing list measurements. The first closed-over implementation caused seven minimap renders while both buttons remained enabled. The final Chromium case observed zero such renders and navigation selected the newly current target. Another regression observed the prior thread's index and end flag on the first commit. The replacement store began unmeasured. Suspended navigation and abandonment were also exercised. Both lifted components passed reconstruction checks. Terra xhigh reviewed the first implementation and approved the final one at fae288f71f.
+
+| Production median of three on lidge | 12d3f422813 | fae288f71f |
+|---|---:|---:|
+| 120-frame scroll, main-thread ms / script ms | 704 / 276 | 633 / 248 |
+| 120-frame scroll, commits / renders | 219 / 11,736 | 145 / 10,710 |
+| 120-frame scroll, p50 / p95 ms | 17.6 / 21.6 | 17.7 / 21.7 |
+| Q5 240-frame scroll, main-thread ms / p50 / p95 | 2,227 / 17 / 20 | 2,097 / 17 / 18 |
+| Q5 churn main-thread ms / commits | 2,279 / 147 | 2,266 / 147 |
+| Q5 reset main-thread ms / commits | 175 / 12 | 175 / 12 |
+
+Each 120-frame run delivered 121 scroll events and moved at least 29,000 pixels. The virtual list's measured heights varied across sessions. Three focused Chromium cases and three Playwright navigation cases passed. The separate real mesh run reported 2.1/0.2 ms first interaction, 1/0/1/0/4 visible long tasks and a 761.2 ms complete reset (675.7 ms to caught-up and 85.5 ms to paint).
+
+Slice 16 landed as `a6eca13aa46`. The merge preserved the other lane's CommandOutputPanel lift update and the Q21 MessagesTimeline hash. The combined lift check reported zero problems, both reconstruction suites passed and the post-push compile check completed.
+
+### Q21 slice 17 — computer-use completion lookup in a long thread
+
+The thumbnail and history consumers previously built deduplication keys for every kind of completed item. They now share the latest completed screen cells and dynamic tools for an immutable line array. They still collapse corrections before filtering a dynamic tool by name. A replacement that changes a screen call into a different tool removes the earlier call. The generic full collector still returns an independent result for other callers. The cache uses weak history keys and its selected arrays are immutable.
+
+The focused test counted 1,506 key constructions on the parent and two on the candidate across both consumers. In the mounted 120-turn fixture, card-only updates constructed 54,720 completion keys on the parent and zero after the change. Across the live turn the two methods constructed 242,672 and 2,280 keys respectively. The candidate visited 23,256 historical lines as new history arrays arrived, compared with 406,520 on the parent. The old generic helper accounted for 45 ms of inclusive sampled CPU on the parent; the new normal route bypasses that helper. Terra xhigh approved fc784f2f37. Forced GC released prior histories and nested payloads. A separate 1,500-step comparison checked history entries, image maps and screen-cell associations against both actual parent consumers.
+
+| Production median of three on lidge | a6eca13aa46 | fc784f2f37 |
+|---|---:|---:|
+| 120-turn cards, main-thread ms / script ms | 409 / 275 | 397 / 267 |
+| 120-turn stream, main-thread ms / script ms | 1,118 / 786 | 1,061 / 723 |
+| Q5 churn, main-thread ms / commits | 2,314 / 147 | 2,269 / 147 |
+| Q5 reset, main-thread ms / commits | 176 / 12 | 174 / 12 |
+
+The separate real mesh run measured 1.8/2.6 ms first interaction, 1/0/1/0/4 visible long tasks, and 611.8 ms for the 10,000-card reset.
+
+One paired stream run finished its timed phases but failed the separate held-completion viewport assertion. Its unchanged replacement run passed and supplied the third complete observation. Investigating the failure found that the test checked only the first matching text node, including a hidden or out-of-scroller copy. A dedicated browser regression reproduced that predicate error. Additional diagnostics also observed the correct complete text mounted below the viewport in a later fresh run, demonstrating why text presence alone cannot prove visibility.
+
+The viewport-check correction and investigation are tracked separately from the completion lookup change. In an instrumented passing run without user input, the viewport classified a scroll adjustment as navigation away from the end and later rearmed follow. The earlier failing run did not capture its navigation transitions, so it does not establish the reason for its final scroll position.

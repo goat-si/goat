@@ -7,7 +7,7 @@ say() { printf '%s\n' "$*" >&2; }
 archive='' binary='' sha='' join=''; base=${GOAT2_RELEASE_BASE_URL:-}; version=''
 # Every piece a Linux or macOS server archive must hold, relative to its folder (scripts/release/release-types.ts
 # requiredServerArchiveEntries; scripts/release/fetch-server-runtime.test.ts and server_archive.rs keep these equal).
-linux_server_pieces='goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen libonnxruntime.so LICENSE NOTICE runtime-manifest.json release-public-key.pem node/bin/node node/LICENSE engine-helper/package.json engine-helper/dist/main.js engine-helper/node_modules/ forge-helper/package.json forge-helper/dist/main.js forge-helper/node_modules/ browser-helper/package.json browser-helper/dist/main.js browser-helper/node_modules/ hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES speech-helper/package.json speech-helper/dist/main.js speech-helper/node_modules/'
+linux_server_pieces='goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen libonnxruntime.so LICENSE NOTICE runtime-manifest.json release-public-key.pem node/bin/node node/LICENSE engine-helper/package.json engine-helper/dist/main.js engine-helper/node_modules/ forge-helper/package.json forge-helper/dist/main.js forge-helper/node_modules/ browser-helper/package.json browser-helper/dist/main.js browser-helper/node_modules/ hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES cua-driver cua-cursor-theme wayland-helper/install.sh wayland-helper/winrects@cua/metadata.json wayland-helper/winrects@cua/extension.js speech-helper/package.json speech-helper/dist/main.js speech-helper/node_modules/'
 darwin_server_pieces='goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen LICENSE NOTICE runtime-manifest.json release-public-key.pem node/bin/node node/LICENSE engine-helper/package.json engine-helper/dist/main.js engine-helper/node_modules/ forge-helper/package.json forge-helper/dist/main.js forge-helper/node_modules/ browser-helper/package.json browser-helper/dist/main.js browser-helper/node_modules/ hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES speech-helper/package.json speech-helper/dist/main.js speech-helper/node_modules/'
 repo=${GOAT2_RELEASE_REPO:-goat-si/goat2-releases}; channel=${GOAT2_RELEASE_CHANNEL:-stable}
 prefix=$HOME/.local/share/goat2-host; data=$HOME/.goat2; service=1; unverified=0; preview=0
@@ -269,7 +269,7 @@ if [ -n "$archive" ]; then
  done
  # The archive folder is the version: helpers, Node, hc and the Pen 2 node sit beside goat2-host, where it looks for them.
  cp -R "$root/." "$work/version/" || fail 'cannot stage the archive contents'
- for bin_name in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen hc; do
+ for bin_name in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen hc cua-driver cua-cursor-theme wayland-helper/install.sh; do
   [ ! -f "$work/version/$bin_name" ] || chmod 755 "$work/version/$bin_name"
  done
  if [ "$os" = linux ] || [ "$os" = darwin ]; then

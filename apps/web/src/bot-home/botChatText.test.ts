@@ -167,4 +167,10 @@ describe("latestReadUserMessageId", () => {
       ]),
     ).toBeNull();
   });
+  it("a watchdog or routine notice is not a reply: it marks nothing read and is no bot answer (S2/S3)", () => {
+    const notice = (seq: number, source: string) => makeLine(seq, at(seq), { type: "user.notified", runId: null, kind: "notice", text: "Missed 9:00 run (GOAT was off).", source } as never);
+    expect(latestReadUserMessageId([accepted(1, "in-1", "cr-1"), notice(2, "routine")])).toBeNull();
+    expect(latestReadUserMessageId([accepted(1, "in-1", "cr-1"), notice(2, "watchdog")])).toBeNull();
+    expect(botAnswers([notice(1, "routine"), notice(2, "watchdog")])).toEqual([]);
+  });
 });

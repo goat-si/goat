@@ -1,16 +1,12 @@
 //! The macOS computer use helper lifecycle:
 //! 1. Service mode protocol 1: hello handshake (`protocol == 1`, `bundleId`, `pid`) and
 //!    `permissions` grant probes. Every helper GOAT 2 runs advertises GOAT 2's hello features
-//!    ([GOAT2_HELPER_FEATURES]); an older generation is refused (owner 2026-12-05).
+//!    ([GOAT2_HELPER_FEATURES]); an older generation is refused.
 //! 2. Atomic update-and-rollback installer for GOAT 2's managed copy at
 //!    `<dataDir>/computer-use-helper/GOAT Computer Use.app`, with active-restore on swap error
 //!    and private-dir ownership checks, or the bundled helper in `Contents/Helpers/` in place.
-//! 3. Only when GOAT 2 has no usable helper of its own: read-only adoption of an installed signed
-//!    GOAT 1 helper at `~/.goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app`
-//!    (then stable `~/.goat/desktop/userdata/...`), verified strictly BEFORE executing any binary:
-//!    Developer ID team `U9ATA49N28` + `--verify --strict --deep`, pinned `cua-driver` version
-//!    (`cua/pin.rs`), then a protocol 1 greeting with GOAT 2's hello features. Never mutates the
-//!    existing shared helper folders.
+//! 3. Zero legacy fallback: packaged macOS builds use only GOAT 2's own helper bundle and fail
+//!    closed with an actionable diagnostic when it is missing or unusable.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -246,26 +242,14 @@ pub fn write_version_floor(root: &Path, version: &str) -> Result<(), String> {
     result
 }
 
-/// Read-only shared signed helper candidates checked first for zero-regrant sharing (nightly before stable).
-pub const SHARED_HELPER_CANDIDATES: &[(&str, &str, HelperSource)] = &[
-    (
-        ".goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app",
-        "si.goat.desktop.nightly.computer-use",
-        HelperSource::SharedNightly,
-    ),
-    (
-        ".goat/desktop/userdata/computer-use-helper/GOAT Computer Use.app",
-        "si.goat.desktop.computer-use",
-        HelperSource::SharedStable,
-    ),
-];
-
 /// Where the active macOS computer use helper `.app` came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelperSource {
-    /// Read-only adoption of the existing installed nightly signed helper.
+    /// Legacy compatibility variant; never constructed by GOAT 2 helper resolution.
+    #[doc(hidden)]
     SharedNightly,
-    /// Read-only adoption of the existing installed stable signed helper.
+    /// Legacy compatibility variant; never constructed by GOAT 2 helper resolution.
+    #[doc(hidden)]
     SharedStable,
     /// GOAT 2's managed copy installed at `<dataDir>/computer-use-helper/GOAT Computer Use.app`.
     Installed,
@@ -768,228 +752,28 @@ fn verify_bundled_driver_version_sync(_bundle: &Path) -> Result<(), String> {
     Err("helper verification is macOS only".into())
 }
 
-/// Operations used to verify and adopt an existing installed signed helper (read-only). Abstracted
-/// so unit tests can verify strict ordering (never executing an unverified binary) without macOS certs.
-#[async_trait]
-pub trait SharedHelperOps: Send + Sync {
-    async fn assess_gatekeeper(
-        &self,
-        _bundle: &Path,
-        _info: &CodeSignatureInfo,
-        _mode: BundleTrustMode,
-    ) -> GatekeeperAssessment {
-        GatekeeperAssessment::Unavailable {
-            reason: "not checked".into(),
-        }
-    }
-    fn gatekeeper_policy(&self) -> GatekeeperPolicy {
-        GatekeeperPolicy::from_env()
-    }
-
-    /// Must verify strict deep code signature + Developer ID team `U9ATA49N28` + bundle id BEFORE
-    /// any binary inside the bundle is executed.
-    async fn verify_signed(
-        &self,
-        bundle: &Path,
-        required_team: &str,
-        expected_bundle_id: &str,
-    ) -> Option<CodeSignatureInfo>;
-
-    /// Resolves `Contents/MacOS/<CFBundleExecutable>` inside `bundle`, refusing symlinks or traversal.
-    async fn resolve_executable(&self, bundle: &Path) -> Option<PathBuf>;
-
-    /// Checks bundled `cua-driver --version` against `pin::DRIVER_VERSION`.
-    async fn verify_driver_version(&self, bundle: &Path) -> Result<(), String>;
-
-    /// Starts the helper and verifies protocol 1 greeting for `expected_bundle_id`.
-    async fn probe_protocol1(
-        &self,
-        executable: &Path,
-        expected_bundle_id: &str,
-    ) -> Result<HelperHello, HelperProbeError>;
-}
-
-/// Real macOS read-only adoption checks. Never writes to or mutates shared helper folders.
-pub struct MacSharedHelperOps;
-
-#[async_trait]
-impl SharedHelperOps for MacSharedHelperOps {
-    async fn assess_gatekeeper(
-        &self,
-        bundle: &Path,
-        info: &CodeSignatureInfo,
-        mode: BundleTrustMode,
-    ) -> GatekeeperAssessment {
+/// Resolves `Contents/MacOS/<CFBundleExecutable>` inside `bundle`, refusing symlinks or traversal.
+async fn resolve_bundle_executable(bundle: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
         let bundle = bundle.to_path_buf();
-        let info = info.clone();
         tokio::task::spawn_blocking(move || {
-            super::permissions::assess_gatekeeper(&bundle, &info, mode)
+            let name = super::permissions::bundle_executable(&bundle)?;
+            if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+                return None;
+            }
+            let exe = bundle.join("Contents").join("MacOS").join(&name);
+            is_regular_non_symlink_file(&exe).then_some(exe)
         })
         .await
-        .unwrap_or_else(|e| GatekeeperAssessment::Unavailable {
-            reason: format!("assessment failed: {e}"),
-        })
+        .ok()
+        .flatten()
     }
-
-    async fn verify_signed(
-        &self,
-        bundle: &Path,
-        required_team: &str,
-        expected_bundle_id: &str,
-    ) -> Option<CodeSignatureInfo> {
-        #[cfg(target_os = "macos")]
-        {
-            let bundle = bundle.to_path_buf();
-            let team = required_team.to_owned();
-            let id = expected_bundle_id.to_owned();
-            tokio::task::spawn_blocking(move || {
-                super::permissions::verify_signed_bundle(&bundle, Some(&team), Some(&id))
-            })
-            .await
-            .ok()
-            .flatten()
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (bundle, required_team, expected_bundle_id);
-            None
-        }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = bundle;
+        None
     }
-
-    async fn resolve_executable(&self, bundle: &Path) -> Option<PathBuf> {
-        #[cfg(target_os = "macos")]
-        {
-            let bundle = bundle.to_path_buf();
-            tokio::task::spawn_blocking(move || {
-                let name = super::permissions::bundle_executable(&bundle)?;
-                if name.is_empty() || name.contains('/') || name == "." || name == ".." {
-                    return None;
-                }
-                let exe = bundle.join("Contents").join("MacOS").join(&name);
-                is_regular_non_symlink_file(&exe).then_some(exe)
-            })
-            .await
-            .ok()
-            .flatten()
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = bundle;
-            None
-        }
-    }
-
-    async fn verify_driver_version(&self, bundle: &Path) -> Result<(), String> {
-        let bundle = bundle.to_path_buf();
-        tokio::task::spawn_blocking(move || verify_bundled_driver_version_sync(&bundle))
-            .await
-            .map_err(|e| format!("driver version check failed: {e}"))?
-    }
-
-    async fn probe_protocol1(
-        &self,
-        executable: &Path,
-        expected_bundle_id: &str,
-    ) -> Result<HelperHello, HelperProbeError> {
-        let deadline = tokio::time::Instant::now() + PROBE_DEADLINE;
-        probe_hello(executable, expected_bundle_id, deadline).await
-    }
-}
-
-/// Attempts read-only adoption of an existing installed signed helper (Nightly first, then Stable).
-/// Returns `(Some(HelperApp), None)` on adoption, or `(None, diagnostic_note)` if absent or
-/// incompatible. Never writes to or mutates shared helper directories.
-pub async fn adopt_shared_helper(
-    home_dir: &Path,
-    ops: &dyn SharedHelperOps,
-) -> (Option<HelperApp>, Option<String>) {
-    let mut diagnostics = Vec::new();
-    for &(rel_path, expected_bundle_id, source) in SHARED_HELPER_CANDIDATES {
-        let candidate = home_dir.join(rel_path);
-        // Never follow a symlink planted at the candidate path, and never touch nonexistent paths.
-        let Ok(meta) = std::fs::symlink_metadata(&candidate) else {
-            continue;
-        };
-        if !meta.file_type().is_dir() {
-            diagnostics.push(format!(
-                "skipped shared signed helper at {}: not a real bundle directory",
-                candidate.display()
-            ));
-            continue;
-        }
-        // Step (a): strict deep code signature + Developer ID team U9ATA49N28 BEFORE executing anything!
-        let Some(sig) = ops
-            .verify_signed(&candidate, GOAT_DEVELOPER_ID_TEAM, expected_bundle_id)
-            .await
-        else {
-            diagnostics.push(format!(
-                "skipped shared signed helper ({expected_bundle_id}): code signature or Developer ID team {GOAT_DEVELOPER_ID_TEAM} verification failed"
-            ));
-            continue;
-        };
-        if let Err(refusal) = evaluate_goat_signature(
-            &sig,
-            Some(expected_bundle_id),
-            BundleTrustMode::StrictTeamPin,
-        ) {
-            diagnostics.push(format!(
-                "skipped shared signed helper ({expected_bundle_id}): {refusal}"
-            ));
-            continue;
-        }
-        let assessment = ops
-            .assess_gatekeeper(&candidate, &sig, BundleTrustMode::StrictTeamPin)
-            .await;
-        if assessment.is_blocking(expected_bundle_id, ops.gatekeeper_policy()) {
-            diagnostics.push(
-                assessment
-                    .diagnostic_note(expected_bundle_id)
-                    .unwrap_or_default(),
-            );
-            continue;
-        }
-        if let Some(note) = assessment.diagnostic_note(expected_bundle_id) {
-            tracing::warn!("{note}");
-        }
-        let Some(executable) = ops.resolve_executable(&candidate).await else {
-            diagnostics.push(format!(
-                "skipped shared signed helper ({expected_bundle_id}): missing executable"
-            ));
-            continue;
-        };
-        // Step (c): bundled cua-driver version must match GOAT 2's pinned version (cua/pin.rs).
-        if let Err(why) = ops.verify_driver_version(&candidate).await {
-            diagnostics.push(format!(
-                "skipped shared signed helper ({expected_bundle_id}): {why}"
-            ));
-            continue;
-        }
-        // Step (b): protocol 1 greeting must succeed and speak GOAT 2's helper features.
-        match ops.probe_protocol1(&executable, expected_bundle_id).await {
-            Ok(hello) => {
-                if let Err(why) = require_goat2_helper_features(&hello) {
-                    diagnostics.push(format!("skipped shared signed helper: {why}"));
-                    continue;
-                }
-                return (
-                    Some(HelperApp {
-                        app: candidate,
-                        executable,
-                        bundle_id: expected_bundle_id.to_owned(),
-                        source,
-                    }),
-                    None,
-                );
-            }
-            Err(err) => {
-                diagnostics.push(format!(
-                    "skipped shared signed helper ({expected_bundle_id}): {err}"
-                ));
-            }
-        }
-    }
-    let note = (!diagnostics.is_empty()).then(|| diagnostics.join("; "));
-    (None, note)
 }
 
 /// Operations for GOAT 2's atomic update-and-rollback helper installer. Abstracted for full
@@ -1183,7 +967,7 @@ impl InstallerOps for MacInstallerOps {
     }
 
     async fn resolve_executable(&self, bundle: &Path) -> Option<PathBuf> {
-        MacSharedHelperOps.resolve_executable(bundle).await
+        resolve_bundle_executable(bundle).await
     }
 
     fn is_busy(&self) -> bool {
@@ -1846,23 +1630,20 @@ pub struct HelperResolution {
     pub diagnostic_reason: Option<String>,
 }
 
-/// Resolves the active computer use helper for a host (owner 2026-12-05: GOAT 2's own helper first,
-/// an older helper generation is refused and never used as a fallback):
+/// Resolves the active computer use helper for a host with zero legacy fallback:
 /// 1. Packaged host:
 ///    - GOAT 2's bundled helper (`<app>/Contents/Helpers/*.app`) installed atomically at
 ///      `<dataDir>/computer-use-helper/GOAT Computer Use.app` (for Developer ID builds), or run in
-///      place (`Bundled`) for ad-hoc builds / busy-or-error fallback.
-///    - Only when GOAT 2 has no usable helper of its own: a read-only shared GOAT 1 helper
-///      (Nightly, then Stable) that speaks GOAT 2's helper features ([GOAT2_HELPER_FEATURES]).
-///      GOAT 1's current helper does not, so macOS asks once for GOAT 2's own helper's grants
-///      (Settings shows "Waiting for macOS permission grants" with that helper's name and path).
+///      place (`Bundled`) for ad-hoc dev builds / busy-or-error fallback.
+///    - If GOAT 2's own helper is missing or unusable, fails closed with an actionable diagnostic
+///      and never scans or adopts legacy helper directories.
 /// 2. Unpackaged host: `GOAT2_CUA_HELPER` if set and valid.
 ///
 /// Serialized per process so concurrent status checks and engine starts never race installer directories.
 pub async fn resolve_helper(
     data_dir: &Path,
     host_exe: Option<&Path>,
-    home_dir: Option<&Path>,
+    _home_dir: Option<&Path>,
     helper_env: Option<&OsStr>,
     busy: bool,
 ) -> HelperResolution {
@@ -1893,10 +1674,8 @@ pub async fn resolve_helper(
             app_bundle,
             bundled,
             data_dir,
-            home_dir,
             busy,
         },
-        &MacSharedHelperOps,
         &MacInstallerOps,
     )
     .await
@@ -1909,22 +1688,18 @@ pub struct PackagedHelperInput<'a> {
     /// GOAT 2's own helper in `Contents/Helpers/`, if the bundle has one.
     pub bundled: Option<HelperApp>,
     pub data_dir: &'a Path,
-    pub home_dir: Option<&'a Path>,
     pub busy: bool,
 }
 
-/// Packaged-host resolution order: GOAT 2's own helper (managed install or bundled in place), then,
-/// only when GOAT 2 has none that is usable, a shared GOAT 1 helper that passes every adoption check
-/// including GOAT 2's helper features. A shared helper is never started while GOAT 2's own is usable.
+/// Packaged-host resolution order: GOAT 2's own helper (managed install or bundled in place).
+/// When GOAT 2's bundled helper is missing or fails verification, fails closed with an actionable
+/// diagnostic and never falls back to legacy helper paths.
 pub async fn resolve_packaged_helper(
     input: PackagedHelperInput<'_>,
-    shared_ops: &dyn SharedHelperOps,
     installer_ops: &dyn InstallerOps,
 ) -> HelperResolution {
     let mut notes = Vec::new();
 
-    // 1. GOAT 2's own helper: install/manage at the fixed user-data path (or run bundled in place
-    //    for ad-hoc / fallback).
     if let Some(bundled) = input.bundled {
         let install_input = HelperInstallInput {
             app: input.app_bundle,
@@ -1970,22 +1745,12 @@ pub async fn resolve_packaged_helper(
             }
             HelperInstallResult::Unusable { message } => notes.push(message),
         }
+    } else {
+        notes.push(format!(
+            "GOAT 2 is missing its bundled {MANAGED_HELPER_APP_NAME} helper in Contents/Helpers; reinstall a complete GOAT 2 build."
+        ));
     }
 
-    // 2. GOAT 2 has no usable helper of its own: a shared GOAT 1 helper, only if it speaks GOAT 2's
-    //    helper features (an older generation is refused).
-    if let Some(home) = input.home_dir {
-        let (adopted, note) = adopt_shared_helper(home, shared_ops).await;
-        if let Some(note) = note {
-            notes.push(note);
-        }
-        if let Some(helper) = adopted {
-            return HelperResolution {
-                helper: Some(helper),
-                diagnostic_reason: (!notes.is_empty()).then(|| notes.join("; ")),
-            };
-        }
-    }
     HelperResolution {
         helper: None,
         diagnostic_reason: (!notes.is_empty()).then(|| notes.join("; ")),
@@ -1996,7 +1761,7 @@ pub async fn resolve_packaged_helper(
 mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::Ordering;
 
     use super::*;
 
@@ -2014,26 +1779,26 @@ mod tests {
     #[test]
     fn greeting_parser_requires_protocol_1_and_matching_bundle_id() {
         let ok = parse_greeting_line(
-            r#"{"type":"hello","protocol":1,"pid":123,"bundleId":"si.goat.desktop.nightly.computer-use"}"#,
-            "si.goat.desktop.nightly.computer-use",
+            r#"{"type":"hello","protocol":1,"pid":123,"bundleId":"si.goat.goat2.nightly.computer-use"}"#,
+            "si.goat.goat2.nightly.computer-use",
         )
         .unwrap();
         assert_eq!(ok.pid, 123);
-        assert_eq!(ok.bundle_id, "si.goat.desktop.nightly.computer-use");
+        assert_eq!(ok.bundle_id, "si.goat.goat2.nightly.computer-use");
 
         // Wrong protocol version rejected.
         assert!(matches!(
             parse_greeting_line(
-                r#"{"type":"hello","protocol":2,"pid":123,"bundleId":"si.goat.desktop.nightly.computer-use"}"#,
-                "si.goat.desktop.nightly.computer-use",
+                r#"{"type":"hello","protocol":2,"pid":123,"bundleId":"si.goat.goat2.nightly.computer-use"}"#,
+                "si.goat.goat2.nightly.computer-use",
             ),
             Err(HelperProbeError::InvalidHello(_))
         ));
         // Missing protocol rejected.
         assert!(matches!(
             parse_greeting_line(
-                r#"{"type":"hello","pid":123,"bundleId":"si.goat.desktop.nightly.computer-use"}"#,
-                "si.goat.desktop.nightly.computer-use",
+                r#"{"type":"hello","pid":123,"bundleId":"si.goat.goat2.nightly.computer-use"}"#,
+                "si.goat.goat2.nightly.computer-use",
             ),
             Err(HelperProbeError::InvalidHello(_))
         ));
@@ -2041,7 +1806,7 @@ mod tests {
         assert!(matches!(
             parse_greeting_line(
                 r#"{"type":"hello","protocol":1,"pid":123,"bundleId":"com.evil.helper"}"#,
-                "si.goat.desktop.nightly.computer-use",
+                "si.goat.goat2.nightly.computer-use",
             ),
             Err(HelperProbeError::InvalidHello(_))
         ));
@@ -2049,323 +1814,13 @@ mod tests {
         assert!(matches!(
             parse_greeting_line(
                 r#"{"type":"refused","reason":"untrusted_parent","message":"not team U9ATA49N28"}"#,
-                "si.goat.desktop.nightly.computer-use",
+                "si.goat.goat2.nightly.computer-use",
             ),
             Err(HelperProbeError::Refused { ref reason, .. }) if reason == "untrusted_parent"
         ));
     }
 
-    struct FakeSharedOps {
-        gatekeeper_rejected: std::sync::atomic::AtomicBool,
-        enforce_gatekeeper: std::sync::atomic::AtomicBool,
-        signed: Mutex<HashMap<PathBuf, CodeSignatureInfo>>,
-        driver_ok: Mutex<HashMap<PathBuf, Result<(), String>>>,
-        probe_ok: Mutex<HashMap<PathBuf, Result<HelperHello, HelperProbeError>>>,
-        driver_calls: AtomicUsize,
-        probe_calls: AtomicUsize,
-    }
-
-    impl FakeSharedOps {
-        fn new() -> Self {
-            Self {
-                gatekeeper_rejected: std::sync::atomic::AtomicBool::new(false),
-                enforce_gatekeeper: std::sync::atomic::AtomicBool::new(false),
-                signed: Mutex::new(HashMap::new()),
-                driver_ok: Mutex::new(HashMap::new()),
-                probe_ok: Mutex::new(HashMap::new()),
-                driver_calls: AtomicUsize::new(0),
-                probe_calls: AtomicUsize::new(0),
-            }
-        }
-    }
-
-    #[async_trait]
-    impl SharedHelperOps for FakeSharedOps {
-        async fn assess_gatekeeper(
-            &self,
-            _bundle: &Path,
-            _info: &CodeSignatureInfo,
-            _mode: BundleTrustMode,
-        ) -> GatekeeperAssessment {
-            if self.gatekeeper_rejected.load(Ordering::SeqCst) {
-                GatekeeperAssessment::Rejected {
-                    reason: "rejected".into(),
-                }
-            } else {
-                GatekeeperAssessment::Accepted { source: None }
-            }
-        }
-        fn gatekeeper_policy(&self) -> GatekeeperPolicy {
-            if self.enforce_gatekeeper.load(Ordering::SeqCst) {
-                GatekeeperPolicy::EnforceRelease
-            } else {
-                GatekeeperPolicy::Advisory
-            }
-        }
-
-        async fn verify_signed(
-            &self,
-            bundle: &Path,
-            required_team: &str,
-            expected_bundle_id: &str,
-        ) -> Option<CodeSignatureInfo> {
-            let info = self.signed.lock().unwrap().get(bundle)?.clone();
-            if info.team_id.as_deref() == Some(required_team)
-                && info.bundle_id == expected_bundle_id
-            {
-                Some(info)
-            } else {
-                None
-            }
-        }
-
-        async fn resolve_executable(&self, bundle: &Path) -> Option<PathBuf> {
-            Some(bundle.join("Contents/MacOS/GOAT Computer Use"))
-        }
-
-        async fn verify_driver_version(&self, bundle: &Path) -> Result<(), String> {
-            self.driver_calls.fetch_add(1, Ordering::SeqCst);
-            self.driver_ok
-                .lock()
-                .unwrap()
-                .get(bundle)
-                .cloned()
-                .unwrap_or_else(|| Err("version mismatch".into()))
-        }
-
-        async fn probe_protocol1(
-            &self,
-            executable: &Path,
-            _expected_bundle_id: &str,
-        ) -> Result<HelperHello, HelperProbeError> {
-            self.probe_calls.fetch_add(1, Ordering::SeqCst);
-            let bundle = executable
-                .parent()
-                .and_then(Path::parent)
-                .and_then(Path::parent)
-                .unwrap()
-                .to_path_buf();
-            self.probe_ok
-                .lock()
-                .unwrap()
-                .get(&bundle)
-                .cloned()
-                .unwrap_or(Err(HelperProbeError::Closed { stderr: None }))
-        }
-    }
-
-    #[tokio::test]
-    async fn shared_gatekeeper_enforcement_stops_before_executing_helper() {
-        let home = tempfile::tempdir().unwrap();
-        let nightly = home.path().join(SHARED_HELPER_CANDIDATES[0].0);
-        std::fs::create_dir_all(&nightly).unwrap();
-        let ops = FakeSharedOps::new();
-        ops.signed.lock().unwrap().insert(
-            nightly.clone(),
-            CodeSignatureInfo {
-                bundle_id: SHARED_HELPER_CANDIDATES[0].1.into(),
-                cdhash: "abc123".into(),
-                team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            },
-        );
-        ops.driver_ok
-            .lock()
-            .unwrap()
-            .insert(nightly.clone(), Ok(()));
-        ops.probe_ok.lock().unwrap().insert(
-            nightly,
-            Ok(HelperHello {
-                pid: 1,
-                bundle_id: SHARED_HELPER_CANDIDATES[0].1.into(),
-                features: goat2_features(),
-            }),
-        );
-        ops.gatekeeper_rejected.store(true, Ordering::SeqCst);
-        ops.enforce_gatekeeper.store(true, Ordering::SeqCst);
-        let (helper, note) = adopt_shared_helper(home.path(), &ops).await;
-        assert!(helper.is_none() && note.unwrap().contains("Gatekeeper"));
-        assert_eq!(ops.driver_calls.load(Ordering::SeqCst), 0);
-        ops.enforce_gatekeeper.store(false, Ordering::SeqCst);
-        assert!(adopt_shared_helper(home.path(), &ops).await.0.is_some());
-    }
-
-    #[tokio::test]
-    async fn shared_helper_adoption_never_executes_untrusted_or_wrong_team_binary() {
-        let home = tempfile::tempdir().unwrap();
-        let nightly = home.path().join(SHARED_HELPER_CANDIDATES[0].0);
-        std::fs::create_dir_all(&nightly).unwrap();
-
-        let ops = FakeSharedOps::new();
-        // Wrong team ID (e.g. attacker or ad-hoc).
-        ops.signed.lock().unwrap().insert(
-            nightly.clone(),
-            CodeSignatureInfo {
-                bundle_id: "si.goat.desktop.nightly.computer-use".into(),
-                cdhash: "abc123".into(),
-                team_id: Some("EVILTEAM99".into()),
-            },
-        );
-        ops.driver_ok
-            .lock()
-            .unwrap()
-            .insert(nightly.clone(), Ok(()));
-        ops.probe_ok.lock().unwrap().insert(
-            nightly.clone(),
-            Ok(HelperHello {
-                pid: 100,
-                bundle_id: "si.goat.desktop.nightly.computer-use".into(),
-                features: goat2_features(),
-            }),
-        );
-
-        let (adopted, note) = adopt_shared_helper(home.path(), &ops).await;
-        assert!(adopted.is_none());
-        assert!(note.unwrap().contains("U9ATA49N28"));
-        // CRITICAL SECURITY INVARIANT: neither cua-driver nor helper was executed!
-        assert_eq!(ops.driver_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(ops.probe_calls.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test]
-    async fn shared_helper_adoption_rejects_symlink_and_mismatched_driver_without_probing_helper() {
-        let home = tempfile::tempdir().unwrap();
-        #[cfg(unix)]
-        let nightly = home.path().join(SHARED_HELPER_CANDIDATES[0].0);
-        let stable = home.path().join(SHARED_HELPER_CANDIDATES[1].0);
-
-        // Nightly is a symlink -> refused before any codesign/exec.
-        #[cfg(unix)]
-        {
-            let target = home.path().join("outside");
-            std::fs::create_dir_all(&target).unwrap();
-            std::fs::create_dir_all(nightly.parent().unwrap()).unwrap();
-            std::os::unix::fs::symlink(&target, &nightly).unwrap();
-        }
-        // Stable is signed by U9ATA49N28, but carries an older driver version (e.g. 0.40.1-goat.1).
-        std::fs::create_dir_all(&stable).unwrap();
-
-        let ops = FakeSharedOps::new();
-        ops.signed.lock().unwrap().insert(
-            stable.clone(),
-            CodeSignatureInfo {
-                bundle_id: "si.goat.desktop.computer-use".into(),
-                cdhash: "def456".into(),
-                team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            },
-        );
-        ops.driver_ok
-            .lock()
-            .unwrap()
-            .insert(stable.clone(), Err("cua-driver version mismatch".into()));
-
-        let (adopted, note) = adopt_shared_helper(home.path(), &ops).await;
-        assert!(adopted.is_none());
-        let note = note.unwrap();
-        assert!(note.contains("cua-driver version mismatch"), "{note}");
-        assert_eq!(ops.driver_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(ops.probe_calls.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test]
-    async fn shared_helper_adoption_prefers_nightly_and_is_strictly_read_only() {
-        let home = tempfile::tempdir().unwrap();
-        let nightly = home.path().join(SHARED_HELPER_CANDIDATES[0].0);
-        let stable = home.path().join(SHARED_HELPER_CANDIDATES[1].0);
-        std::fs::create_dir_all(&nightly).unwrap();
-        std::fs::create_dir_all(&stable).unwrap();
-
-        // Make shared helper folder read-only (0500) to prove adoption never writes to it.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let parent = nightly.parent().unwrap();
-            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o500)).unwrap();
-        }
-
-        let ops = FakeSharedOps::new();
-        ops.signed.lock().unwrap().insert(
-            nightly.clone(),
-            CodeSignatureInfo {
-                bundle_id: "si.goat.desktop.nightly.computer-use".into(),
-                cdhash: "nightly01".into(),
-                team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            },
-        );
-        ops.driver_ok
-            .lock()
-            .unwrap()
-            .insert(nightly.clone(), Ok(()));
-        ops.probe_ok.lock().unwrap().insert(
-            nightly.clone(),
-            Ok(HelperHello {
-                pid: 200,
-                bundle_id: "si.goat.desktop.nightly.computer-use".into(),
-                features: goat2_features(),
-            }),
-        );
-
-        let (adopted, note) = adopt_shared_helper(home.path(), &ops).await;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let parent = nightly.parent().unwrap();
-            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-
-        let helper = adopted.expect("nightly helper adopted");
-        assert!(note.is_none());
-        assert_eq!(helper.source, HelperSource::SharedNightly);
-        assert_eq!(helper.bundle_id, "si.goat.desktop.nightly.computer-use");
-        assert_eq!(helper.app, nightly);
-    }
-
-    #[tokio::test]
-    async fn shared_helper_adoption_falls_back_from_refused_nightly_to_valid_stable() {
-        let home = tempfile::tempdir().unwrap();
-        let nightly = home.path().join(SHARED_HELPER_CANDIDATES[0].0);
-        let stable = home.path().join(SHARED_HELPER_CANDIDATES[1].0);
-        std::fs::create_dir_all(&nightly).unwrap();
-        std::fs::create_dir_all(&stable).unwrap();
-
-        let ops = FakeSharedOps::new();
-        for (path, id, cdhash) in [
-            (&nightly, "si.goat.desktop.nightly.computer-use", "n1"),
-            (&stable, "si.goat.desktop.computer-use", "s1"),
-        ] {
-            ops.signed.lock().unwrap().insert(
-                path.clone(),
-                CodeSignatureInfo {
-                    bundle_id: id.into(),
-                    cdhash: cdhash.into(),
-                    team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-                },
-            );
-            ops.driver_ok.lock().unwrap().insert(path.clone(), Ok(()));
-        }
-        ops.probe_ok.lock().unwrap().insert(
-            nightly.clone(),
-            Err(HelperProbeError::Refused {
-                reason: "untrusted_parent".into(),
-                message: "parent not signed by team".into(),
-            }),
-        );
-        ops.probe_ok.lock().unwrap().insert(
-            stable.clone(),
-            Ok(HelperHello {
-                pid: 300,
-                bundle_id: "si.goat.desktop.computer-use".into(),
-                features: goat2_features(),
-            }),
-        );
-
-        let (adopted, note) = adopt_shared_helper(home.path(), &ops).await;
-        let helper = adopted.expect("stable helper adopted");
-        assert!(note.is_none());
-        assert_eq!(helper.source, HelperSource::SharedStable);
-        assert_eq!(helper.app, stable);
-    }
-
-    // ---- Atomic installer & rollback tests ----
+    // ---- Zero legacy fallback & atomic installer tests ----
 
     /// GOAT 2's helper hello features (`main.swift` runService with frame capture available).
     fn goat2_features() -> Vec<String> {
@@ -2381,35 +1836,6 @@ mod tests {
         .to_vec()
     }
 
-    fn signed_shared_candidate(
-        ops: &FakeSharedOps,
-        home: &Path,
-        index: usize,
-        features: Vec<String>,
-    ) -> PathBuf {
-        let (rel, id, _) = SHARED_HELPER_CANDIDATES[index];
-        let bundle = home.join(rel);
-        std::fs::create_dir_all(&bundle).unwrap();
-        ops.signed.lock().unwrap().insert(
-            bundle.clone(),
-            CodeSignatureInfo {
-                bundle_id: id.into(),
-                cdhash: format!("shared{index}"),
-                team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            },
-        );
-        ops.driver_ok.lock().unwrap().insert(bundle.clone(), Ok(()));
-        ops.probe_ok.lock().unwrap().insert(
-            bundle.clone(),
-            Ok(HelperHello {
-                pid: 700 + index as u32,
-                bundle_id: id.into(),
-                features,
-            }),
-        );
-        bundle
-    }
-
     #[test]
     fn goat2_helper_features_name_what_an_older_generation_lacks() {
         assert!(missing_goat2_helper_features(&goat2_features()).is_empty());
@@ -2418,12 +1844,12 @@ mod tests {
             .map(str::to_owned)
             .to_vec();
         assert!(missing_goat2_helper_features(&no_frames).is_empty());
-        // GOAT 1's helper (v1 main.swift:888-889): bare fd-3 acks and frames without privacy.
-        let goat1 = ["watch", "frames", "captureCheck", "sessions"]
+        // An older generation lacking overlayAck and framesPrivacy is rejected.
+        let legacy = ["watch", "frames", "captureCheck", "sessions"]
             .map(str::to_owned)
             .to_vec();
         assert_eq!(
-            missing_goat2_helper_features(&goat1),
+            missing_goat2_helper_features(&legacy),
             vec!["overlayAck", "framesPrivacy"]
         );
         assert_eq!(
@@ -2448,32 +1874,9 @@ mod tests {
         assert!(require_goat2_helper_features(&hello).is_ok());
     }
 
-    /// Antigravity run on Nightly 3e6d0dcfa68e: GOAT 1's Nightly helper (signed, pinned driver,
-    /// protocol 1) was adopted, and every screenshot failed `cursor_hide_unconfirmed` while live
-    /// frames stayed unsupported. Its hello lacks GOAT 2's features, so it is refused.
+    /// Zero legacy fallback: packaged hosts use only GOAT 2's own helper bundle.
     #[tokio::test]
-    async fn shared_adoption_refuses_the_goat1_helper_generation() {
-        let home = tempfile::tempdir().unwrap();
-        let ops = FakeSharedOps::new();
-        let goat1 = ["watch", "frames", "captureCheck", "sessions"]
-            .map(str::to_owned)
-            .to_vec();
-        signed_shared_candidate(&ops, home.path(), 0, goat1.clone());
-        signed_shared_candidate(&ops, home.path(), 1, goat1);
-        let (adopted, note) = adopt_shared_helper(home.path(), &ops).await;
-        assert!(adopted.is_none(), "{adopted:?}");
-        let note = note.unwrap();
-        assert!(note.contains("older than GOAT 2 needs"), "{note}");
-        assert!(
-            note.contains("missing: overlayAck, framesPrivacy"),
-            "{note}"
-        );
-    }
-
-    /// Owner 2026-12-05: GOAT 2's own helper first. A valid shared helper is never even started
-    /// while GOAT 2's own helper is usable.
-    #[tokio::test]
-    async fn goat2_own_helper_wins_and_the_shared_helper_is_never_started() {
+    async fn goat2_own_helper_resolves_without_legacy_fallback() {
         let dir = tempfile::tempdir().unwrap();
         let app = dir.path().join("GOAT 2 (Dev).app");
         let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
@@ -2487,8 +1890,6 @@ mod tests {
                 valid_seal: true,
             },
         );
-        let shared = FakeSharedOps::new();
-        signed_shared_candidate(&shared, dir.path(), 0, goat2_features());
         let bundled = HelperApp {
             app: source.clone(),
             executable: source.join("Contents/MacOS/GOAT Computer Use"),
@@ -2501,10 +1902,8 @@ mod tests {
                 app_bundle: app,
                 bundled: Some(bundled),
                 data_dir: &data,
-                home_dir: Some(dir.path()),
                 busy: false,
             },
-            &shared,
             &FakeInstallerOps::new(None),
         )
         .await;
@@ -2512,48 +1911,130 @@ mod tests {
         assert_eq!(helper.source, HelperSource::Bundled);
         assert_eq!(helper.app, source);
         assert_eq!(resolution.diagnostic_reason, None);
-        assert_eq!(shared.probe_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(shared.driver_calls.load(Ordering::SeqCst), 0);
     }
 
-    /// Without a usable GOAT 2 helper there is no fallback to an older generation: an old shared
-    /// helper is refused and nothing runs; only a shared helper with GOAT 2's features is adopted.
+    /// Negative zero-fallback test: when a packaged build is missing its own bundled helper, it
+    /// fails closed with an actionable diagnostic and NEVER scans or executes legacy helper paths
+    /// under `~/.goat/desktop*/userdata/computer-use-helper/`.
     #[tokio::test]
-    async fn without_goat2_helper_only_a_goat2_generation_shared_helper_is_adopted() {
+    async fn packaged_host_missing_bundled_helper_fails_closed_and_never_touches_legacy_paths() {
         let dir = tempfile::tempdir().unwrap();
-        let app = dir.path().join("GOAT 2 (Dev).app");
+        let home = dir.path().join("home");
+        let marker = dir.path().join("legacy-executed.marker");
+
+        // Plant plausible legacy helper bundles at both historical v1 paths with executable traps.
+        for rel in [
+            ".goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app",
+            ".goat/desktop/userdata/computer-use-helper/GOAT Computer Use.app",
+        ] {
+            let legacy_bundle = home.join(rel);
+            let macos = legacy_bundle.join("Contents/MacOS");
+            let driver_dir = legacy_bundle.join("Contents/Resources/cua-driver");
+            std::fs::create_dir_all(&macos).unwrap();
+            std::fs::create_dir_all(&driver_dir).unwrap();
+            #[cfg(unix)]
+            {
+                let trap = format!("#!/bin/sh\necho touched >> {:?}\nexit 0\n", marker);
+                super::super::test_script::write_fake_executable(
+                    &macos.join("GOAT Computer Use"),
+                    &trap,
+                );
+                super::super::test_script::write_fake_executable(
+                    &driver_dir.join("cua-driver"),
+                    &trap,
+                );
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::write(macos.join("GOAT Computer Use"), b"legacy").unwrap();
+                std::fs::write(driver_dir.join("cua-driver"), b"legacy").unwrap();
+            }
+        }
+
+        let app = dir.path().join("GOAT 2.app");
+        let host_exe = app.join("Contents/Resources/bin/goat2-host");
+        std::fs::create_dir_all(host_exe.parent().unwrap()).unwrap();
+        std::fs::write(&host_exe, b"host").unwrap();
         let data = dir.path().join("data");
-        let shared = FakeSharedOps::new();
-        signed_shared_candidate(
-            &shared,
-            dir.path(),
-            0,
-            ["watch", "frames", "captureCheck", "sessions"]
-                .map(str::to_owned)
-                .to_vec(),
-        );
-        let input = || PackagedHelperInput {
-            app_bundle: app.clone(),
-            bundled: None,
-            data_dir: &data,
-            home_dir: Some(dir.path()),
-            busy: false,
-        };
-        let refused = resolve_packaged_helper(input(), &shared, &FakeInstallerOps::new(None)).await;
-        assert_eq!(refused.helper, None);
+
+        // Direct packaged-helper call fails closed with actionable diagnostic.
+        let direct = resolve_packaged_helper(
+            PackagedHelperInput {
+                app_bundle: app.clone(),
+                bundled: None,
+                data_dir: &data,
+                busy: false,
+            },
+            &FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM)),
+        )
+        .await;
+        assert_eq!(direct.helper, None);
+        let note = direct
+            .diagnostic_reason
+            .as_deref()
+            .expect("missing bundled helper must report actionable diagnostic");
         assert!(
-            refused
-                .diagnostic_reason
-                .as_deref()
-                .is_some_and(|n| n.contains("older than GOAT 2 needs")),
-            "{refused:?}"
+            note.contains("Contents/Helpers") && note.contains("reinstall"),
+            "{note}"
         );
 
-        let nightly = signed_shared_candidate(&shared, dir.path(), 0, goat2_features());
-        let adopted = resolve_packaged_helper(input(), &shared, &FakeInstallerOps::new(None)).await;
-        let helper = adopted.helper.expect("GOAT 2 generation shared helper");
-        assert_eq!(helper.source, HelperSource::SharedNightly);
-        assert_eq!(helper.app, nightly);
+        // Full resolve_helper call passing the legacy home directory also fails closed and never
+        // executes any legacy binary.
+        let resolved = resolve_helper(&data, Some(&host_exe), Some(&home), None, false).await;
+        assert_eq!(resolved.helper, None);
+        assert!(
+            resolved
+                .diagnostic_reason
+                .as_deref()
+                .is_some_and(|n| n.contains("Contents/Helpers")),
+            "{resolved:?}"
+        );
+        assert!(
+            !marker.exists(),
+            "legacy helper paths must never be executed"
+        );
+    }
+
+    /// Negative zero-fallback test: when GOAT 2's bundled helper fails signature/policy checks,
+    /// packaged resolution fails closed with the refusal diagnostic rather than falling back.
+    #[tokio::test]
+    async fn packaged_host_with_unusable_bundled_helper_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("GOAT 2 (Dev).app");
+        let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
+        FakeInstallerOps::write_fake_bundle(
+            &source,
+            &FakeBundleMeta {
+                cdhash: "badteam1".into(),
+                team: Some("EVIL123456".into()),
+                bundle_id: "si.goat.goat2.dev.computer-use".into(),
+                driver: pin::DRIVER_VERSION.into(),
+                valid_seal: true,
+            },
+        );
+        let bundled = HelperApp {
+            app: source.clone(),
+            executable: source.join("Contents/MacOS/GOAT Computer Use"),
+            bundle_id: "si.goat.goat2.dev.computer-use".into(),
+            source: HelperSource::Bundled,
+        };
+        let data = dir.path().join("data");
+        let resolution = resolve_packaged_helper(
+            PackagedHelperInput {
+                app_bundle: app,
+                bundled: Some(bundled),
+                data_dir: &data,
+                busy: false,
+            },
+            &FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM)),
+        )
+        .await;
+        assert_eq!(resolution.helper, None);
+        let note = resolution
+            .diagnostic_reason
+            .as_deref()
+            .expect("policy failure diagnostic");
+        assert!(note.contains("signature policy"), "{note}");
     }
 
     struct FakeBundleMeta {
@@ -3498,7 +2979,7 @@ for line in sys.stdin:
             app: dir.path().join("FakeHelper.app"),
             executable: exe,
             bundle_id: bundle_id.to_owned(),
-            source: HelperSource::SharedNightly,
+            source: HelperSource::Bundled,
         };
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let err = probe_grants(&app, true, deadline)

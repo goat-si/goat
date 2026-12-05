@@ -207,6 +207,19 @@ describe("BotChat Grok UX integration (multi-bubble grouping, long-bubble fold, 
     return { transport, host: mounted.host, onOpenWork, subId: threadSubId(transport) };
   }
 
+  it("shows the watchdog's stall notice as a quiet line, not a bot reply (goat2_p7_host_events S2)", async () => {
+    const { transport, host, subId } = await openChat();
+    const notice = '"Fix CI" has made no progress for 20 minutes. It may be stuck: stop it, or keep waiting.';
+    act(() => {
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 1, at: "2026-12-05T00:00:01Z", type: "user.notified", runId: null, kind: "notice", text: notice, source: "watchdog", stall: { threadId: "t-w", runId: "r-w", lastActivityAt: "2026-12-04T23:40:00Z" } } });
+      transport.emit({ type: "thread_caught_up", subId, threadId: THREAD, cursor: { epoch: "e1", seq: 1 } });
+    });
+    await flush();
+    expect(host.textContent).toContain(notice);
+    const replies = [...host.querySelectorAll<HTMLElement>('[data-timeline-row-kind="message"][data-message-role="assistant"]')];
+    expect(replies.some((el) => el.textContent?.includes("made no progress"))).toBe(false);
+  });
+
   it("stamps data-bot-group on multi-bubble user.notified replies and single replies", async () => {
     const { transport, host, subId } = await openChat();
     act(() => {
