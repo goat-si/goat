@@ -37,6 +37,7 @@ import * as Persistence from "../platform/persistence.ts";
 import * as Loader from "../state/shellSnapshotHttp.ts";
 import { makeEnvironmentShellState } from "../state/shell.ts";
 import { presentThreadShell } from "../state/models.ts";
+import { deriveLogicalProjectKeyFromSettings } from "../state/projectGrouping.ts";
 import { makeGoat2RpcSession } from "./session.ts";
 import { makeGoat2Wire } from "./wire.ts";
 import {
@@ -1396,5 +1397,51 @@ describe("GOAT 2 shell stream", () => {
         }),
       ),
     );
+  });
+});
+
+describe("phone: threads on other machines under the project here (lane goat2_remote_workspace_identity)", () => {
+  beforeEach(() => {
+    clearDefaultGoat2ShellCursorStoreForTests();
+  });
+  const identity = (key: string) => ({ canonicalKey: key, locator: { source: "git-remote", remoteName: "origin", remoteUrl: "https://" + key + ".git" } });
+  const snapshotOf = async (cards: ReadonlyArray<ThreadCard>) => {
+    const host = makeHostDouble({ subscriptions: {
+      subscribe_cards: [...cards.map((c) => ({ type: "card_changed", card: c })), { type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 9 } }] as never,
+      subscribe_projects: [{ type: "projects", projects: [
+        { id: "goat2", title: "goat2", workspaceRoot: "/Users/you/goat2", repositoryIdentity: identity("github.com/goat-si/goat"), defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null },
+        { id: "fork", title: "fork", workspaceRoot: "/Users/you/elsewhere", repositoryIdentity: identity("github.com/someone/fork"), defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null },
+      ] }] as never,
+      subscribe_inbox: [{ type: "inbox", items: [] }],
+    } });
+    const items = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      return Array.from(yield* Stream.runCollect(Stream.take(subscribeGoat2Shell(wire, {}, { cursorStore: createGoat2ShellCursorStore(), includeRemote: true }), 1)));
+    })).pipe(Effect.timeout("10 seconds")));
+    const snap = items[0];
+    if (snap?.kind !== "snapshot") throw new Error("expected a snapshot");
+    return snap.snapshot;
+  };
+  const lane = (id: string, root: string, repositoryKey?: string): ThreadCard => ({
+    ...card(id), machine: { nodeId: "node-cc13", name: "cc-13" }, engine: { ...card(id).engine, cwd: root },
+    workspace: { mode: "worktree", root, worktreePath: root + "-wt", branch: "b", baseRef: "goat2", managed: true, preparation: "ready" },
+    ...(repositoryKey ? { repositoryKey } : {}),
+  } as ThreadCard);
+  const keyOf = (project: { readonly environmentId?: string } & Parameters<typeof deriveLogicalProjectKeyFromSettings>[0]) =>
+    deriveLogicalProjectKeyFromSettings(project, { sidebarProjectGroupingMode: "repository", sidebarProjectGroupingOverrides: {} });
+
+  it("gives a remote folder the identity of the project here with its repository key, so they group together", async () => {
+    const snapshot = await snapshotOf([lane("a", "/home/ubuntu/src/fork-checkout", "github.com/someone/fork"), lane("b", "/home/ubuntu/Developer/goat2")]);
+    const byTitle = (title: string, remote: boolean) => snapshot.projects.find((p) => p.title === title && p.id.startsWith("goat2-folder:remote:") === remote)!;
+    expect(byTitle("fork-checkout", true).repositoryIdentity).toEqual(byTitle("fork", false).repositoryIdentity);
+    // No key from an older host: the folder name joins the one project here with that folder.
+    expect(byTitle("goat2", true).repositoryIdentity).toEqual(byTitle("goat2", false).repositoryIdentity);
+    const env = { environmentId: "env" as never };
+    expect(keyOf({ ...byTitle("fork-checkout", true), ...env } as never)).toBe(keyOf({ ...byTitle("fork", false), ...env } as never));
+  });
+
+  it("never borrows the identity of another repository", async () => {
+    const snapshot = await snapshotOf([lane("c", "/home/ubuntu/Developer/goat2", "github.com/other/goat2")]);
+    expect(snapshot.projects.find((p) => p.id.startsWith("goat2-folder:remote:"))?.repositoryIdentity ?? null).toBeNull();
   });
 });

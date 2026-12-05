@@ -455,14 +455,24 @@ export function projectThreadShell(
   try { return shell(card, byId, inbox, activeChildrenByParent, localNodeId); } catch { reportSkipped(card); return null; }
 }
 export const folderProjectIdOf = (card: ThreadCard): string | null => card.projectId === null ? folderId(card) : null;
-export function folderProjectShell(id: string, members: Iterable<ThreadCard>): OrchestrationProjectShell | null {
+/**
+ * A folder project of cards without a project (here: on this host or, for `goat2-folder:remote:` ids, on another
+ * machine). `repositoryIdentity` joins it to the project group of that repository (v1 projectGrouping.ts:120-167
+ * @ 916b5ccc1b2 groups by `repositoryGroupingKeyOf`): a remote folder borrows the identity of the project here it
+ * belongs to (remoteFolderIdentity).
+ */
+export function folderProjectShell(
+  id: string,
+  members: Iterable<ThreadCard>,
+  repositoryIdentity: OrchestrationProjectShell["repositoryIdentity"] = null,
+): OrchestrationProjectShell | null {
   const group = [...members];
   if (group.length === 0) return null;
   const cwd = group[0]!.engine.cwd.trim();
   const times = group.map((card) => card.updatedAt).sort((a, b) => Date.parse(a) - Date.parse(b));
   // The v1 schema forbids an empty root; '/' is a display stand-in for No folder.
   try {
-    return Schema.decodeUnknownSync(OrchestrationProjectShell)({ id, title: cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop()?.trim() || cwd || "No folder", workspaceRoot: cwd || "/", scripts: [], defaultModelSelection: null, createdAt: times[0], updatedAt: times[times.length - 1] });
+    return Schema.decodeUnknownSync(OrchestrationProjectShell)({ id, title: cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop()?.trim() || cwd || "No folder", workspaceRoot: cwd || "/", ...(repositoryIdentity ? { repositoryIdentity } : {}), scripts: [], defaultModelSelection: null, createdAt: times[0], updatedAt: times[times.length - 1] });
   } catch {
     if (!skippedProjectIds.has(id)) { skippedProjectIds.add(id); console.warn("GOAT 2 shell skipped invalid folder project " + id); }
     return null;

@@ -29,6 +29,7 @@ import { dispatchGoat2Command, forkGoat2Thread, getGoat2TurnItem, launchGoat2Thr
 import { registerGoat2DecisionMethods } from "./decisionMethod.ts";
 import type { HostFrame } from "./frames.ts";
 import { encodeRemoteMachineThreadId, rememberRemoteMachine, REMOTE_MACHINE_ID_PREFIX } from "./remoteThreadIdentity.ts";
+import { remoteFolderIdentity } from "./remoteFolderIdentity.ts";
 import { enableGoat2Push, mergeCardCursor } from "./push.ts";
 import {
   isPromiseLike,
@@ -161,12 +162,14 @@ export function readCachedGoat2LocalCards(
 
 export { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 
+const REMOTE_FOLDER_PREFIX = "goat2-folder:remote:";
 const remoteFolderProjectIdOf = (card: ThreadCard): string | null => {
   if (!card.machine) return folderProjectIdOf(card);
   return card.projectId === null
-    ? `goat2-folder:remote:${encodeURIComponent(card.machine.nodeId)}:${card.engine.cwd || ""}`
+    ? `${REMOTE_FOLDER_PREFIX}${encodeURIComponent(card.machine.nodeId)}:${card.engine.cwd || ""}`
     : null;
 };
+
 
 const cardStoreKey = (threadId: string, machine?: MachineRef | null): string =>
   machine ? `${machine.nodeId}\0${threadId}` : threadId;
@@ -525,7 +528,9 @@ export function subscribeGoat2Shell(
         const refreshFolder = (id: string | null, out: Array<OrchestrationV2ShellStreamItem>, shouldEmit: boolean) => {
           if (!id) return;
           const group = folders.get(id);
-          const shell = group ? folderProjectShell(id, group.values()) : null;
+          // A folder of another machine joins the project here of its repository (remoteFolderIdentity).
+          const identity = group && id.startsWith(REMOTE_FOLDER_PREFIX) ? remoteFolderIdentity(group.values(), realProjects.values()) : null;
+          const shell = group ? folderProjectShell(id, group.values(), identity) : null;
           const before = folderShells.get(id);
           if (shell) {
             folderShells.set(id, shell);
@@ -775,6 +780,8 @@ export function subscribeGoat2Shell(
               }
               realProjects = nextProjects;
               readyProjects = true;
+              // Folders of other machines borrow these projects' identities: refresh them with the projects.
+              for (const id of folders.keys()) if (id.startsWith(REMOTE_FOLDER_PREFIX)) refreshFolder(id, out, live);
               if (live) {
                 emit(out);
                 saveCursorStore();
