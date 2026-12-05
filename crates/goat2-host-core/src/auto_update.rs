@@ -120,6 +120,11 @@ impl AutoUpdateHost for HostAdapter {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
     }
+
+    fn stopping(&self) -> bool {
+        // A host already gone counts as stopping: nothing may reopen its admission.
+        self.host().is_none_or(|host| host.is_shutting_down())
+    }
 }
 
 /// Creates this host's runner (once) and returns it; `service` is true when the host runs as

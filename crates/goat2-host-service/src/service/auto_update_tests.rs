@@ -193,10 +193,8 @@ struct FakeHost {
     open_holds: Arc<AtomicU64>,
     /// Ends the last detached updater this fake started.
     updater_done: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
-    /// Whether a forced end of the fake updater takes (it then reports its end).
-    terminate_ends: bool,
-    /// Forced ends asked for.
-    terminated: Arc<AtomicU64>,
+    /// The host accepted a stop.
+    stopping: Mutex<bool>,
 }
 
 struct HoldGuard(Arc<AtomicU64>);
@@ -224,8 +222,7 @@ impl FakeHost {
             holds: AtomicU64::new(0),
             open_holds: Arc::new(AtomicU64::new(0)),
             updater_done: Arc::new(Mutex::new(None)),
-            terminate_ends: true,
-            terminated: Arc::new(AtomicU64::new(0)),
+            stopping: Mutex::new(false),
         }
     }
     fn later(&self, ms: u64) {
@@ -255,18 +252,10 @@ impl AutoUpdateHost for FakeHost {
         self.replacements.lock().unwrap().push(version.to_owned());
         let (sender, done) = tokio::sync::oneshot::channel();
         *self.updater_done.lock().unwrap() = Some(sender);
-        let slot = Arc::clone(&self.updater_done);
-        let terminated = Arc::clone(&self.terminated);
-        let ends = self.terminate_ends;
-        Ok(UpdaterWatch {
-            done,
-            terminate: Box::new(move || {
-                terminated.fetch_add(1, Ordering::SeqCst);
-                if ends && let Some(sender) = slot.lock().unwrap().take() {
-                    let _ = sender.send(());
-                }
-            }),
-        })
+        Ok(UpdaterWatch { done })
+    }
+    fn stopping(&self) -> bool {
+        *self.stopping.lock().unwrap()
     }
     fn now_ms(&self) -> u64 {
         self.now.load(Ordering::SeqCst)
@@ -940,10 +929,10 @@ fn the_automatic_replacement_restarts_a_server_no_service_manager_runs() {
     let parsed = crate::update::Options::parse(args).unwrap();
     assert!(parsed.yes && parsed.restart_unmanaged);
 }
-/// Review R2 (2026-12-05): admission reopened on a 10/30 min timer while the detached updater
-/// could still stop the server. It now reopens only once the updater's end is confirmed: an
-/// updater still running at the cap is ended by force first, and an end that cannot be confirmed
-/// keeps admission closed.
+/// Review (2026-12-05): admission must never reopen while the detached updater may still stop this
+/// server. It reopens only once the updater's end is confirmed and this host is not stopping; no
+/// timer reopens it and the updater is never ended by force (GOAT 1 kills its replacement script
+/// only before its drain, sshRuntimeAutoUpdate.ts:286-288,322-325).
 #[tokio::test(start_paused = true)]
 async fn admission_stays_closed_until_the_detached_updater_ends() {
     let fleet = Arc::new(FakeFleet {
@@ -955,6 +944,9 @@ async fn admission_stays_closed_until_the_detached_updater_ends() {
         .lock()
         .unwrap()
         .insert("local".into(), server("0.4.0", "0.5.0"));
+
+    // Long past the old 10 and 30 min timers, the updater still runs: admission stays closed;
+    // once it ends, admission reopens.
     let host = Arc::new(FakeHost::new(true));
     let runner = runner(&fleet, &host, None);
     assert_eq!(
@@ -962,13 +954,38 @@ async fn admission_stays_closed_until_the_detached_updater_ends() {
         FleetAutoUpdateOutcome::Updating
     );
     assert_eq!(host.open_holds.load(Ordering::SeqCst), 1);
+    settle(Duration::from_secs(24 * 3600)).await;
+    assert_eq!(
+        host.open_holds.load(Ordering::SeqCst),
+        1,
+        "no timer reopens it"
+    );
+    end_updater(&host);
+    settle(Duration::ZERO).await;
+    assert_eq!(host.open_holds.load(Ordering::SeqCst), 0);
 
-    // Long past the old 10 and 30 min timers, the updater still runs: admission stays closed.
-    tokio::time::advance(Duration::from_secs(40 * 60)).await;
-    tokio::task::yield_now().await;
-    assert_eq!(host.open_holds.load(Ordering::SeqCst), 1);
+    // The updater got a stop accepted, then ended (say its stop answer was lost): this host is
+    // stopping, so admission stays closed until it exits.
+    let host = Arc::new(FakeHost::new(true));
+    runner_for(&fleet, &host).run_round().await;
+    *host.stopping.lock().unwrap() = true;
+    end_updater(&host);
+    settle(Duration::from_secs(3600)).await;
+    assert_eq!(host.open_holds.load(Ordering::SeqCst), 1, "stopping host");
 
-    // The updater ends: admission reopens.
+    // A lost watcher (its sender dropped) is never read as an end.
+    let host = Arc::new(FakeHost::new(true));
+    runner_for(&fleet, &host).run_round().await;
+    drop(host.updater_done.lock().unwrap().take());
+    settle(Duration::from_secs(24 * 3600)).await;
+    assert_eq!(host.open_holds.load(Ordering::SeqCst), 1, "lost watcher");
+}
+
+fn runner_for(fleet: &Arc<FakeFleet>, host: &Arc<FakeHost>) -> AutoUpdateRunner {
+    runner(fleet, host, None)
+}
+
+fn end_updater(host: &FakeHost) {
     host.updater_done
         .lock()
         .unwrap()
@@ -976,44 +993,10 @@ async fn admission_stays_closed_until_the_detached_updater_ends() {
         .unwrap()
         .send(())
         .unwrap();
-    for _ in 0..10 {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(host.open_holds.load(Ordering::SeqCst), 0);
-
-    assert_eq!(host.terminated.load(Ordering::SeqCst), 0);
-
-    // Still running at the cap: it is ended by force, and admission reopens once that ended.
-    let host = Arc::new(FakeHost::new(true));
-    runner_with(&fleet, &host).run_round().await;
-    settle_hold(SERVER_HOLD).await;
-    assert_eq!(host.terminated.load(Ordering::SeqCst), 1);
-    assert_eq!(host.open_holds.load(Ordering::SeqCst), 0);
-
-    // A forced end that does not take: admission stays closed, also long after.
-    let mut stuck = FakeHost::new(true);
-    stuck.terminate_ends = false;
-    let host = Arc::new(stuck);
-    runner_with(&fleet, &host).run_round().await;
-    settle_hold(SERVER_HOLD + TERMINATE_GRACE + Duration::from_secs(3600)).await;
-    assert_eq!(host.terminated.load(Ordering::SeqCst), 1);
-    assert_eq!(host.open_holds.load(Ordering::SeqCst), 1, "unconfirmed end");
-
-    // A lost watcher (its sender dropped) is never read as an end.
-    let host = Arc::new(FakeHost::new(true));
-    runner_with(&fleet, &host).run_round().await;
-    drop(host.updater_done.lock().unwrap().take());
-    settle_hold(SERVER_HOLD + TERMINATE_GRACE).await;
-    assert_eq!(host.open_holds.load(Ordering::SeqCst), 1, "lost watcher");
-    assert!(SERVER_HOLD > UPDATER_DEADLINE);
 }
 
-fn runner_with(fleet: &Arc<FakeFleet>, host: &Arc<FakeHost>) -> AutoUpdateRunner {
-    runner(fleet, host, None)
-}
-
-/// Lets the hold task run, then moves the paused clock on by `by` and lets it run again.
-async fn settle_hold(by: Duration) {
+/// Lets spawned tasks run, moves the paused clock on by `by`, and lets them run again.
+async fn settle(by: Duration) {
     for _ in 0..10 {
         tokio::task::yield_now().await;
     }

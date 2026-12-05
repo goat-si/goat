@@ -43,6 +43,8 @@ pub trait AutoUpdateHost: Send + Sync + 'static {
     /// Starts replacing this machine's server with `version`, detached from this process, with
     /// [UPDATER_DEADLINE] as its deadline, and returns how to watch and end that updater.
     fn start_server_replacement(&self, version: &str) -> Result<UpdaterWatch, String>;
+    /// True once this host is stopping (a stop was accepted): it refuses new runs and will exit.
+    fn stopping(&self) -> bool;
     fn now_ms(&self) -> u64;
     /// Closes admission of new runs, then answers the hold only when no thread works under it
     /// (GOAT 1 closes admission and rechecks idle before a replacement,
@@ -59,21 +61,15 @@ pub struct UpdaterWatch {
     /// unit is no longer active. It may never resolve when the replacement restarts this host
     /// first; a lost watcher drops its sender (Err), which never counts as an end.
     pub done: tokio::sync::oneshot::Receiver<()>,
-    /// Ends the updater by force (its process group, or its systemd unit).
-    pub terminate: Box<dyn FnOnce() + Send>,
 }
 
 /// After this long the detached updater never begins stopping or restarting a server
 /// (`goat2-host update --not-after-ms`); it may still stage and switch launchers. GOAT 1 bounds its
-/// detached replacement script too (sshRuntimeAutoUpdate.ts:51-53).
+/// detached replacement script too (sshRuntimeAutoUpdate.ts:51-53). It is the updater's own
+/// bound: the host never ends the updater by force (a forced end after the updater stopped this
+/// server could leave the machine with none, GOAT 1 kills only before its drain,
+/// sshRuntimeAutoUpdate.ts:286-288,322-325).
 pub const UPDATER_DEADLINE: Duration = Duration::from_secs(45 * 60);
-/// When a detached updater still runs this long after it started, this host ends it by force.
-/// Admission reopens only once the updater's end is confirmed (no timer reopens it while the
-/// updater may still stop this server); a healthy updater ends well before, at its own
-/// [UPDATER_DEADLINE] at the latest.
-pub const SERVER_HOLD: Duration = Duration::from_secs(60 * 60);
-/// How long a forced end of the updater may take to be confirmed.
-pub const TERMINATE_GRACE: Duration = Duration::from_secs(2 * 60);
 /// How long a round waits for this machine's own check to finish (FleetUpdater answers after a
 /// 15 s soft budget with `checkingMore`; the probe goes on and a later call joins it).
 pub const LOCAL_CHECK_PATIENCE: Duration = Duration::from_secs(60);
@@ -495,7 +491,7 @@ impl AutoUpdateRunner {
         }
 
         // The server goes last: its replacement restarts this host. Admission stays closed until
-        // the restart (or [SERVER_HOLD], if the replacement fails before restarting). A runtime
+        // the restart, or until the updater has ended ([hold_until_updater_ends]). A runtime
         // that failed this round never holds it back (GOAT 1 updates its server on its own loop,
         // autoUpdate.ts:104-216); that failure stays in the record and the state's detail.
         if let Some(server) = servers.into_iter().next() {
@@ -539,7 +535,7 @@ impl AutoUpdateRunner {
                     outcomes.push((server, false));
                 }
                 Ok(watch) => {
-                    tokio::spawn(hold_until_updater_ends(watch, hold));
+                    tokio::spawn(hold_until_updater_ends(watch, Arc::clone(&self.host), hold));
                     return self.state().unwrap_or_else(|| {
                         state(
                             switches,
@@ -924,35 +920,26 @@ fn held_state(
     )
 }
 
-/// Keeps admission closed (`hold`) until the detached updater has ended, confirmed. An updater
-/// still running after [SERVER_HOLD] is ended by force first. When its end cannot be confirmed (a
-/// lost watcher, or a forced end that does not take within [TERMINATE_GRACE]) admission stays
-/// closed until this host restarts: an unconfirmed updater may still stop this server, so new work
-/// never starts under it (GOAT 1 never lets its replacement script stop a server with work,
-/// sshRuntimeAutoUpdate.ts:667-700).
-pub async fn hold_until_updater_ends(watch: UpdaterWatch, hold: Box<dyn Send + Sync>) {
-    let UpdaterWatch {
-        mut done,
-        terminate,
-    } = watch;
-    let ended = tokio::select! {
-        ended = &mut done => ended.is_ok(),
-        () = tokio::time::sleep(SERVER_HOLD) => {
-            tracing::warn!("auto-update: the server updater still runs; ending it");
-            terminate();
-            matches!(tokio::time::timeout(TERMINATE_GRACE, &mut done).await, Ok(Ok(())))
-        }
-    };
-    if ended {
+/// Keeps admission closed (`hold`) while a detached server updater may still stop this server: it
+/// reopens only once the updater's end is confirmed and this host is not stopping (a stop the
+/// updater got accepted keeps it closed until this process exits). No timer reopens it and the
+/// updater is never ended by force; an end that cannot be confirmed (a lost watcher) keeps
+/// admission closed until this host restarts. GOAT 1 never lets its replacement stop a server with
+/// work either (sshRuntimeAutoUpdate.ts:667-700).
+pub async fn hold_until_updater_ends(
+    watch: UpdaterWatch,
+    host: Arc<dyn AutoUpdateHost>,
+    hold: Box<dyn Send + Sync>,
+) {
+    if watch.done.await.is_ok() && !host.stopping() {
         drop(hold);
-    } else {
-        tracing::warn!(
-            "auto-update: could not confirm that the server updater ended; new runs stay held"
-        );
-        // Keeps the hold (admission closed) for the rest of this host's life.
-        std::future::pending::<()>().await;
-        drop(hold);
+        return;
     }
+    tracing::warn!(
+        "auto-update: the server updater's end is not confirmed or this host is stopping; new runs stay held"
+    );
+    std::future::pending::<()>().await;
+    drop(hold);
 }
 
 /// The command that replaces this machine's server: the running `goat2-host` binary's own
@@ -1047,35 +1034,14 @@ pub fn start_detached_server_update(
     // Watch it from a thread (never wait on it here). Under systemd-run the client returns at once
     // while the update runs on in its own unit: then the unit is what is watched and ended.
     let (ended, done) = tokio::sync::oneshot::channel();
-    let child = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
-    let watched = std::sync::Arc::clone(&child);
+    let watched = std::sync::Mutex::new(Some(child));
     let watched_unit = unit.clone();
     std::thread::spawn(move || {
         if wait_for_child_exit(&watched) && (!in_unit || wait_for_unit_end(&watched_unit)) {
             let _ = ended.send(());
         }
     });
-    let terminate: Box<dyn FnOnce() + Send> = if in_unit {
-        Box::new(move || {
-            let mut cmd = Command::new("systemctl");
-            cmd.args(["--user", "stop", &unit])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            let _ = bounded_output(cmd);
-        })
-    } else {
-        Box::new(move || {
-            let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
-            // Still unreaped, so its process group id cannot have been reused.
-            if let Some(child) = child.as_mut() {
-                #[cfg(unix)]
-                goat2_engine_api::process::GroupGuard::new(Some(child.id())).kill();
-                let _ = child.kill();
-            }
-        })
-    };
-    Ok(UpdaterWatch { done, terminate })
+    Ok(UpdaterWatch { done })
 }
 
 /// Polls the child until it has exited (then reaps it). Errors are retried, never read as an end.

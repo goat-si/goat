@@ -58,3 +58,16 @@ and `.20261205.1` (`git merge-base --is-ancestor`). Bug 1 is not "shipped after 
 Follow-up, not in these slices: Codex updates that "still" report the old version on cc VMs (the updater updates an
 npm copy while the vendor installer's `~/.local/bin/codex` stays first on PATH).
 
+## Status (2026-12-05)
+
+- Web/desktop slice LANDED `b1a915b8c7c` (goat2_updater_parity_web@b8d0f041fe2, light check APPROVE). P2 fix forward:
+  the rail can count the app twice if a host ever reports a selectable app row; opening the rail after a failed download
+  starts a check that hides Retry; a newer version is marked checked before the check is accepted.
+- Host slice on goat2_updater_parity: review rounds (gpt-6.1-terra xhigh) found and the lane fixed: the admission hold
+  lapsing on a timer while the detached updater could still stop the server, a spawn failure skipping the previous-binary
+  fallback, a server success cutting a runtime's backoff short. Final design: the updater has a 45 min deadline after
+  which it never begins a stop or restart; the host reopens admission only once the updater's end is confirmed and the
+  host is not stopping; no timer reopens it and the host never kills the updater (GOAT 1 kills only before its drain).
+  Cost: an updater whose end cannot be confirmed keeps that host from starting new runs until it restarts.
+- Rollout: hosts run their old updater until they are on a build with this slice; the fleet-update-ops lane updates
+  this round by hand.
