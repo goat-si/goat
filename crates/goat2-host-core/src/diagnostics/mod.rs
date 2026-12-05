@@ -6,6 +6,7 @@
 //! this module re-exports them and keeps the test that needs a whole `Host`.
 
 pub use goat2_host_diagnostics::*;
+pub mod storage_request;
 
 // Tests that need the facade: a whole `Host`.
 #[cfg(test)]

@@ -1,6 +1,7 @@
 //! Exact, host-derived storage cleanup plans.
 
 pub mod file_store;
+pub mod request;
 
 use goat2_contracts::{RequestKind, RequestOutcome};
 use serde::{Deserialize, Serialize};
