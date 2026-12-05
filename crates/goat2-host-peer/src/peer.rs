@@ -26,6 +26,11 @@ pub const MESH_CAP_REMOTE_SEND_MODE: &str = "remote_dispatch.send_mode/1";
 /// Peer serves `PeerRpcBody::StopThread` and `PeerRpcBody::InterruptThread`: an agent stops a
 /// thread it launched there without sending it another input.
 pub const MESH_CAP_REMOTE_STOP: &str = "remote_dispatch.stop/1";
+/// Peer serves `PeerRpcBody::OrganizeThread`: an agent pins, snoozes, settles or archives a thread
+/// there (its launch, or any thread for a full peer) under the caller's runtime mode. Older peers
+/// decode `PeerRpcBody` with `deny_unknown_fields`, so the op is sent only to a peer that
+/// advertises this.
+pub const MESH_CAP_REMOTE_ORGANIZE: &str = "remote_dispatch.organize/1";
 /// Peer serves `PeerRpcBody::DecisionList`, `DecisionRead` and `DecisionAnswer`: an agent lists,
 /// reads and answers the decisions and questions of the threads it launched there, with the
 /// authority a local parent has over its workers' items.
@@ -102,7 +107,7 @@ pub const MESH_CAP_OPENCODEX_CHILD_SYNC: &str = "opencodex.child_sync/1";
 /// (`ThreadCard.botWorkKind`, S1b). Older `remote_dispatch/1` peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so the field is sent only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_work_kind/1";
-pub const MESH_CAPABILITIES: [&str; 37] = [
+pub const MESH_CAPABILITIES: [&str; 38] = [
     "cards",
     "host_status",
     "usage",
@@ -112,6 +117,7 @@ pub const MESH_CAPABILITIES: [&str; 37] = [
     MESH_CAP_REMOTE_DISPATCH_INTERACTION,
     MESH_CAP_REMOTE_SEND_MODE,
     MESH_CAP_REMOTE_STOP,
+    MESH_CAP_REMOTE_ORGANIZE,
     MESH_CAP_REMOTE_DECISIONS,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_START_INTERACTION,

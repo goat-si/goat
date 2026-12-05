@@ -9584,7 +9584,7 @@ pub(crate) fn driver_display_name(driver: &str) -> &str {
     }
 }
 
-fn spawn_close_thread_terminals(host: &Host, thread_ids: Vec<ThreadId>) {
+pub(crate) fn spawn_close_thread_terminals(host: &Host, thread_ids: Vec<ThreadId>) {
     if thread_ids.is_empty() {
         return;
     }
@@ -9603,7 +9603,7 @@ fn spawn_close_thread_terminals(host: &Host, thread_ids: Vec<ThreadId>) {
     host.track(&cleanup);
 }
 
-fn spawn_release_thread_devices(host: &Host, thread_ids: Vec<ThreadId>) {
+pub(crate) fn spawn_release_thread_devices(host: &Host, thread_ids: Vec<ThreadId>) {
     if thread_ids.is_empty() {
         return;
     }

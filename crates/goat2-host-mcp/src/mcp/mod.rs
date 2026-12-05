@@ -648,6 +648,7 @@ pub(crate) fn circuit_key_for_call(
             | "thread.unwatch"
             | "thread.interrupt"
             | "thread.stop"
+            | "thread.organize"
             | "task.create"
             | "task.read"
             | "task.cancel"

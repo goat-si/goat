@@ -6665,3 +6665,422 @@ async fn a_launcher_pages_through_more_remote_decisions_than_a_page_holds() {
     a.host.shutdown().await;
     b.host.shutdown().await;
 }
+
+fn organize(value: serde_json::Value) -> goat2_contracts::ThreadOrganizeInput {
+    serde_json::from_value(value).unwrap()
+}
+
+/// Two peers that can call each other over loopback mesh streams.
+async fn linked_pair() -> (PeerNodeHarness, PeerNodeHarness) {
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
+    dialer_b.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(dialer_b);
+    (a, b)
+}
+
+/// Owner request 2026-12-05: thread.organize with host archives (and pins, snoozes, settles) a
+/// thread on the machine that owns it. The owning machine's card changes, and the caller sees it
+/// through host; a repeat of the same clientRequestId answers the first result without applying
+/// it again, even after a person undid the change; the same key for another action is refused.
+#[tokio::test]
+async fn organize_with_host_changes_the_thread_on_the_owning_machine() {
+    let (a, b) = linked_pair().await;
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "org-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (tid, run) = remote_launch_running(&a, &b, &coord, "org-launch-1").await;
+    // A failed or finished worker is what one archives; stop it first so nothing is running.
+    unwrap_ok(
+        a.host
+            .thread_stop(
+                &coord,
+                goat2_host::api::ThreadStopArgs {
+                    thread_id: tid.clone(),
+                    host: Some("peer-b".into()),
+                },
+            )
+            .await,
+    );
+    wait_run_finished(&b.host, &tid, &run).await;
+
+    let archived = unwrap_ok(
+        a.host
+            .thread_organize(
+                &coord,
+                organize(serde_json::json!({
+                    "action": "archive", "threadId": tid, "host": "peer-b",
+                    "clientRequestId": "org-archive-1",
+                })),
+            )
+            .await,
+    );
+    assert_eq!(archived["host"], "peer-b", "{archived}");
+    assert_eq!(archived["threadId"], tid.as_str(), "{archived}");
+    assert!(archived["sequence"].as_u64().is_some(), "{archived}");
+    let card = b.host.store().card(&tid).unwrap();
+    assert!(card.archived_at.is_some(), "archived on the owning machine");
+    // The caller's view of that machine shows the archived card.
+    let listed = unwrap_ok(
+        a.host
+            .thread_list(
+                &coord,
+                ThreadListArgs {
+                    host: Some("peer-b".into()),
+                    include_finished: Some(true),
+                    detail: Some(goat2_host::api::ListDetail::Full),
+                    ..Default::default()
+                },
+            )
+            .await,
+    );
+    let seen = listed["threads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|t| t["threadId"] == tid.as_str())
+        .cloned();
+    assert!(
+        seen.as_ref().is_some_and(|t| t["archivedAt"].is_string()),
+        "the caller sees the thread archived: {listed}"
+    );
+
+    // A person on the owning machine unarchives it; the caller's retry of the same key answers the
+    // recorded result and leaves the person's change alone.
+    b.host
+        .command(ClientFrame::ArchiveThread {
+            machine: None,
+            req_id: "person-unarchive".into(),
+            client_request_id: "person-unarchive".into(),
+            thread_id: tid.clone(),
+            archived: false,
+        })
+        .await
+        .unwrap();
+    let again = unwrap_ok(
+        a.host
+            .thread_organize(
+                &coord,
+                organize(serde_json::json!({
+                    "action": "archive", "threadId": tid, "host": "peer-b",
+                    "clientRequestId": "org-archive-1",
+                })),
+            )
+            .await,
+    );
+    assert_eq!(again["deduplicated"], true, "{again}");
+    assert_eq!(again["sequence"], archived["sequence"], "{again}");
+    assert!(
+        b.host.store().card(&tid).unwrap().archived_at.is_none(),
+        "a retry never applies the archive twice"
+    );
+    let mismatch = surface_error(
+        a.host
+            .thread_organize(
+                &coord,
+                organize(serde_json::json!({
+                    "action": "pin", "threadId": tid, "host": "peer-b",
+                    "clientRequestId": "org-archive-1",
+                })),
+            )
+            .await,
+    );
+    assert_eq!(mismatch.reason, "idempotency_mismatch", "{mismatch:?}");
+
+    // Pin, snooze and settle land there too.
+    unwrap_ok(
+        a.host
+            .thread_organize(
+                &coord,
+                organize(serde_json::json!({
+                    "action": "pin", "threadId": tid, "host": "peer-b",
+                    "clientRequestId": "org-pin-1",
+                })),
+            )
+            .await,
+    );
+    assert!(
+        b.host.store().card(&tid).unwrap().pinned_at.is_some(),
+        "pinned there"
+    );
+    unwrap_ok(
+        a.host
+            .thread_organize(
+                &coord,
+                organize(serde_json::json!({
+                    "action": "snooze", "threadId": tid, "host": "peer-b",
+                    "snoozedUntil": "2030-01-01T00:00:00Z", "clientRequestId": "org-snooze-1",
+                })),
+            )
+            .await,
+    );
+    assert!(
+        b.host.store().card(&tid).unwrap().snoozed_until.is_some(),
+        "snoozed there"
+    );
+    unwrap_ok(
+        a.host
+            .thread_organize(
+                &coord,
+                organize(serde_json::json!({
+                    "action": "settle", "threadId": tid, "host": "peer-b",
+                    "clientRequestId": "org-settle-1",
+                })),
+            )
+            .await,
+    );
+    // Settled there, which (as a local settle) leaves Pinned and ends the snooze.
+    let card = b.host.store().card(&tid).unwrap();
+    assert!(card.settled_at.is_some(), "settled there");
+    assert!(
+        card.pinned_at.is_none() && card.snoozed_until.is_none(),
+        "{card:?}"
+    );
+
+    // With host, threadId is required (the caller's own thread is not on that machine).
+    let missing = surface_error(
+        a.host
+            .thread_organize(
+                &coord,
+                organize(serde_json::json!({
+                    "action": "archive", "host": "peer-b", "clientRequestId": "org-no-id",
+                })),
+            )
+            .await,
+    );
+    assert_eq!(missing.reason, "invalid_params", "{missing:?}");
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// The rules of a remote thread.send apply: a caller whose runtime mode is below the thread's is
+/// refused, and a worker member of the mesh reaches only the threads it launched there.
+#[tokio::test]
+async fn organize_with_host_keeps_the_runtime_mode_and_worker_rules() {
+    let (a, b) = linked_pair().await;
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "orgr-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (_, other) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "orgr-other",
+        "Restricted",
+        RuntimeMode::ApprovalRequired,
+    )
+    .await;
+    let (tid, _) = remote_launch_running(&a, &b, &coord, "orgr-launch-1").await;
+    let archive = |key: &str| {
+        organize(serde_json::json!({
+            "action": "archive", "threadId": tid, "host": "peer-b", "clientRequestId": key,
+        }))
+    };
+    // A full peer's other thread may organize any thread there, but not one above its own mode.
+    let above = surface_error(a.host.thread_organize(&other, archive("orgr-1")).await);
+    assert_eq!(above.reason, "runtime_mode_escalation_denied", "{above:?}");
+    // A worker member reaches only its own launches: the launcher still may, another thread not.
+    b.access.set_member_role("peer-a", PeerRole::Worker);
+    let pin = |key: &str| {
+        organize(serde_json::json!({
+            "action": "pin", "threadId": tid, "host": "peer-b", "clientRequestId": key,
+        }))
+    };
+    let (_, peer_full) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "orgr-full",
+        "Other",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let denied = surface_error(a.host.thread_organize(&peer_full, pin("orgr-2")).await);
+    assert_eq!(denied.reason, "not_authorized", "{denied:?}");
+    unwrap_ok(a.host.thread_organize(&coord, pin("orgr-3")).await);
+    let card = b.host.store().card(&tid).unwrap();
+    assert!(card.pinned_at.is_some(), "the launcher pinned it");
+    assert!(card.archived_at.is_none(), "nothing refused was applied");
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// A machine before remote_dispatch.organize/1 is told to update and is sent nothing (it would
+/// refuse the op as a bad frame).
+#[tokio::test]
+async fn organize_on_an_older_peer_is_refused_before_sending() {
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::ws::peer::{
+        MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE, MESH_CAP_REMOTE_STOP,
+    };
+    use tokio_tungstenite::tungstenite::Message;
+    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
+    #[async_trait]
+    impl PeerDialer for OlderPeer {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let frames = self.0.clone();
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            MESH_CAP_REMOTE_DISPATCH.into(),
+                            MESH_CAP_REMOTE_SEND_MODE.into(),
+                            MESH_CAP_REMOTE_STOP.into(),
+                        ],
+                        host_version: "test".into(),
+                    },
+                    machine: serde_json::from_value(
+                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
+                    )
+                    .unwrap(),
+                };
+                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .unwrap();
+                while let Some(Ok(message)) = ws.next().await {
+                    if matches!(message, Message::Text(_)) {
+                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "peer-b".into(),
+                peer_name: "peer-b".into(),
+                expect_device: Some("peer-b".into()),
+            })
+        }
+    }
+    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "orgo-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let refused = surface_error(
+        a.host
+            .thread_organize(
+                &coord,
+                organize(serde_json::json!({
+                    "action": "archive", "threadId": "thr_remote", "host": "peer-b",
+                    "clientRequestId": "orgo-1",
+                })),
+            )
+            .await,
+    );
+    assert_eq!(refused.reason, "remote_outdated", "{refused:?}");
+    assert!(
+        refused.message.contains("Update GOAT 2 on peer-b"),
+        "{}",
+        refused.message
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        frames.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "nothing was sent to the older peer"
+    );
+    a.host.shutdown().await;
+}
+
+/// Review P1 (round 1): an archive cascades to the thread's side chats, which have their own
+/// runtime mode. A side chat above the caller's mode refuses the whole call (nothing changes);
+/// once it is within the caller's mode the cascade archives it with the thread.
+#[tokio::test]
+async fn organize_with_host_never_archives_a_side_chat_above_the_caller() {
+    let (a, b) = linked_pair().await;
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "orgs-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (tid, _) = remote_launch_running(&a, &b, &coord, "orgs-launch-1").await;
+    let side = b
+        .host
+        .command(ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: "req-orgs-side".into(),
+            client_request_id: "orgs-side".into(),
+            kind: ThreadKind::User,
+            title: Some("Side chat".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: Some(tid.clone()),
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            }),
+            runtime_mode: Some(RuntimeMode::FullAccess),
+            cwd: Some("/tmp".into()),
+            text: Some("side".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert_eq!(
+        b.host.store().card(&side).unwrap().side_chat_of.as_ref(),
+        Some(&tid)
+    );
+    let archive = |key: &str| {
+        organize(serde_json::json!({
+            "action": "archive", "threadId": tid, "host": "peer-b", "clientRequestId": key,
+        }))
+    };
+    let above = surface_error(a.host.thread_organize(&coord, archive("orgs-1")).await);
+    assert_eq!(above.reason, "runtime_mode_escalation_denied", "{above:?}");
+    assert!(above.message.contains(side.as_str()), "{}", above.message);
+    assert!(b.host.store().card(&tid).unwrap().archived_at.is_none());
+    assert!(b.host.store().card(&side).unwrap().archived_at.is_none());
+    // A person lowers the side chat's mode: the archive now takes both.
+    b.host
+        .command(ClientFrame::ChangeThread {
+            machine: None,
+            req_id: "orgs-lower".into(),
+            client_request_id: "orgs-lower".into(),
+            thread_id: side.clone(),
+            model_selection: None,
+            runtime_mode: Some(RuntimeMode::Auto),
+            interaction_mode: None,
+            follow_up_mode: None,
+        })
+        .await
+        .unwrap();
+    unwrap_ok(a.host.thread_organize(&coord, archive("orgs-2")).await);
+    assert!(b.host.store().card(&tid).unwrap().archived_at.is_some());
+    assert!(b.host.store().card(&side).unwrap().archived_at.is_some());
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}

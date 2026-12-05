@@ -583,9 +583,10 @@
   },
   {
     "path": "thread.organize",
+    "hostRoutable": true,
     "name": "goat_thread_organize",
     "summary": "Organize a thread",
-    "description": "Pin, snooze, settle or archive a thread; marking it unread is not available in GOAT 2 yet. Settling your own active thread waits for successful turn completion; a failed or interrupted turn, or a queued message, leaves it active. Retry with the same clientRequestId.",
+    "description": "Pin, snooze, settle or archive a thread, on this machine or with host on another machine; marking it unread is not available in GOAT 2 yet. Settling your own active thread waits for successful turn completion; a failed or interrupted turn, or a queued message, leaves it active. Retry with the same clientRequestId.",
     "effect": "destructive",
     "capability": "threads.launch",
     "requires": "either",
@@ -613,6 +614,12 @@
           "type": "string"
         },
         "threadId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "host": {
+          "maxLength": 255,
           "minLength": 1,
           "pattern": "\\S",
           "type": "string"
@@ -660,16 +667,28 @@
           "snoozedUntil": "2030-01-01T00:00:00Z",
           "clientRequestId": "snooze-1"
         }
+      },
+      {
+        "title": "Archive a thread on another machine",
+        "args": {
+          "action": "archive",
+          "threadId": "<threadId>",
+          "host": "lidge",
+          "clientRequestId": "archive-1"
+        }
       }
     ],
     "idempotency": "key",
     "keyRequired": true,
     "reconcile": "thread.read",
-    "guide": "Omit threadId to use this thread. snooze requires snoozedUntil. Existing thread lifecycle rules still apply.\n\nSettling this thread during its active turn returns settlesWhenTurnEnds:true and takes effect when the turn completes successfully. A failure, interruption, or queued message leaves it active.\n\nIf the outcome was lost, read the thread with goat_thread_read: pinned, snoozedAt, settled, archived and unread show which action landed. To re-arm an end-of-turn settle, call settle with a new clientRequestId: it settles that run once however often it is armed.",
+    "guide": "Omit threadId to use this thread. snooze requires snoozedUntil. Existing thread lifecycle rules still apply.\n\nWith host, threadId names a thread on that machine (the id it returned). Any thread there whose runtime mode is not above yours can be organized (runtime_mode_escalation_denied otherwise); a worker member of the mesh reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated and is not touched. Archiving a failed thread stops its Retry or drop? notices; only a person drops a pending resend.\n\nSettling this thread during its active turn returns settlesWhenTurnEnds:true and takes effect when the turn completes successfully. A failure, interruption, or queued message leaves it active.\n\nIf the outcome was lost, read the thread with goat_thread_read: pinned, snoozedAt, settled, archived and unread show which action landed. To re-arm an end-of-turn settle, call settle with a new clientRequestId: it settles that run once however often it is armed.",
     "annotations": {
       "title": "Organize a thread",
       "idempotentHint": false,
       "openWorldHint": true
+    },
+    "parameters": {
+      "host": "The machine that owns the thread (device id, Pen node id or unique name, as for goat_thread_send); omit for this machine."
     }
   },
   {
