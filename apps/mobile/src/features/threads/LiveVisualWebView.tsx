@@ -74,6 +74,36 @@ export interface LiveVisualPatchPayload {
   readonly html: string;
   readonly isFinal: boolean;
   readonly seq: number;
+  readonly runtimeJs?: string | undefined;
+}
+
+type VizChartRuntimeModule = typeof import("@goat/shared/vizChartRuntime");
+
+// Matches `@goat/shared/vizChartRuntime`'s `needsChartRuntime` so non-chart
+// widgets never trigger a dynamic import or inject a single byte of runtime.
+const MOBILE_CHART_RUNTIME_PRECHECK_RE =
+  /\b(?:new\s+(?:window\.)?Chart\s*\(|Chart\.register\b|Chart\.defaults\b|GoatViz\b)|(?:cdn\.jsdelivr\.net\/npm\/chart\.js|cdnjs\.cloudflare\.com\/ajax\/libs\/Chart\.js|unpkg\.com\/chart\.js|chart(?:\.umd)?(?:\.min)?\.js)/i;
+
+let cachedVizChartRuntimeModule: VizChartRuntimeModule | null = null;
+let pendingVizChartRuntimePromise: Promise<VizChartRuntimeModule> | null = null;
+
+function loadVizChartRuntimeModule(): Promise<VizChartRuntimeModule> {
+  if (cachedVizChartRuntimeModule) {
+    return Promise.resolve(cachedVizChartRuntimeModule);
+  }
+  if (!pendingVizChartRuntimePromise) {
+    pendingVizChartRuntimePromise = import("@goat/shared/vizChartRuntime").then(
+      (mod) => {
+        cachedVizChartRuntimeModule = mod;
+        return mod;
+      },
+      (err: unknown) => {
+        pendingVizChartRuntimePromise = null;
+        throw err;
+      },
+    );
+  }
+  return pendingVizChartRuntimePromise;
 }
 
 const BRIDGE_SECRET_HEX_LENGTH = 32;
@@ -689,6 +719,18 @@ function applyPatch(payload){
   synchronizeChildren(root,tpl.content,isFinal);
   var emitFinal=isFinal&&!executedFinal;
   if(isFinal){
+    if(typeof payload.runtimeJs==="string"&&payload.runtimeJs.length>0&&!window.__goatChartRuntimeLoaded){
+      window.__goatChartRuntimeLoaded=true;
+      var rtEl=document.createElement("script");
+      apply(setAttrFn,rtEl,["id","goat-viz-chart-runtime"]);
+      apply(setAttrFn,rtEl,["data-goat-executed","1"]);
+      rtEl.textContent=payload.runtimeJs;
+      try{
+        apply(appendChildFn,document.head||root,[rtEl]);
+      }catch(rtErr){
+        reportError("script",rtErr&&rtErr.message?rtErr.message:String(rtErr));
+      }
+    }
     runPendingScripts(scripts);
     initAutoTabs();
     initTooltips();
@@ -755,11 +797,20 @@ export function buildLiveVisualPatchScript(payload: LiveVisualPatchPayload): str
     payload.html.length > WIDGET_STREAM_MAX_BYTES
       ? payload.html.slice(0, WIDGET_STREAM_MAX_BYTES)
       : payload.html;
-  const encoded = serializeScriptValue({
+  const patchBody: {
+    html: string;
+    isFinal: boolean;
+    seq: number;
+    runtimeJs?: string;
+  } = {
     html: cappedHtml,
     isFinal: payload.isFinal,
     seq: payload.seq,
-  });
+  };
+  if (typeof payload.runtimeJs === "string" && payload.runtimeJs.length > 0) {
+    patchBody.runtimeJs = payload.runtimeJs;
+  }
+  const encoded = serializeScriptValue(patchBody);
   return `(function(){if(typeof window.__goatVizPatch==="function"){window.__goatVizPatch(${encoded});}})();true;`;
 }
 
@@ -845,7 +896,17 @@ function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
   const latestThemeScriptRef = useRef("");
   const lastInjectedThemeScriptRef = useRef("");
   const crashCountRef = useRef(0);
+  const generationRef = useRef(0);
+  const runtimeInjectedGenRef = useRef(-1);
+  const mountedRef = useRef(true);
   const themeScript = useMemo(() => buildGoatVizThemeInjectScript(props.theme), [props.theme]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     latestContentRef.current = { html: props.html, isFinal: props.isFinal };
@@ -868,22 +929,77 @@ function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
     [bridgeSecret, initialTheme, props.fullscreen, generation],
   );
 
+  const injectPatch = useCallback(
+    (rawHtml: string, isFinal: boolean, runtimeMod?: VizChartRuntimeModule) => {
+      if (!shellLoadedRef.current || !webViewRef.current) return;
+      const html = runtimeMod ? runtimeMod.rewriteExternalChartScripts(rawHtml) : rawHtml;
+      let runtimeJs: string | undefined;
+      if (
+        isFinal &&
+        runtimeMod &&
+        runtimeMod.needsChartRuntime(rawHtml) &&
+        runtimeInjectedGenRef.current !== generationRef.current
+      ) {
+        runtimeJs = runtimeMod.GOAT_VIZ_CHART_RUNTIME_JS;
+        runtimeInjectedGenRef.current = generationRef.current;
+      }
+      seqRef.current += 1;
+      lastInjectedAtRef.current = Date.now();
+      webViewRef.current.injectJavaScript(
+        buildLiveVisualPatchScript({
+          html,
+          isFinal,
+          seq: seqRef.current,
+          ...(runtimeJs ? { runtimeJs } : {}),
+        }),
+      );
+    },
+    [],
+  );
+
   const flushPatchNow = useCallback(() => {
     if (throttleTimerRef.current !== null) {
       clearTimeout(throttleTimerRef.current);
       throttleTimerRef.current = null;
     }
     if (!shellLoadedRef.current || !webViewRef.current) return;
-    seqRef.current += 1;
-    lastInjectedAtRef.current = Date.now();
-    webViewRef.current.injectJavaScript(
-      buildLiveVisualPatchScript({
-        html: latestContentRef.current.html,
-        isFinal: latestContentRef.current.isFinal,
-        seq: seqRef.current,
-      }),
-    );
-  }, []);
+    const { html, isFinal } = latestContentRef.current;
+    if (isFinal && MOBILE_CHART_RUNTIME_PRECHECK_RE.test(html)) {
+      if (cachedVizChartRuntimeModule) {
+        injectPatch(html, isFinal, cachedVizChartRuntimeModule);
+        return;
+      }
+      const targetGen = generationRef.current;
+      void loadVizChartRuntimeModule().then(
+        (mod) => {
+          if (
+            !mountedRef.current ||
+            !shellLoadedRef.current ||
+            !webViewRef.current ||
+            generationRef.current !== targetGen
+          ) {
+            return;
+          }
+          const latest = latestContentRef.current;
+          injectPatch(latest.html, latest.isFinal, mod);
+        },
+        () => {
+          if (
+            !mountedRef.current ||
+            !shellLoadedRef.current ||
+            !webViewRef.current ||
+            generationRef.current !== targetGen
+          ) {
+            return;
+          }
+          const latest = latestContentRef.current;
+          injectPatch(latest.html, latest.isFinal);
+        },
+      );
+      return;
+    }
+    injectPatch(html, isFinal);
+  }, [injectPatch]);
 
   useEffect(() => {
     if (!shellLoadedRef.current) return;
@@ -941,7 +1057,8 @@ function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
     lastInjectedThemeScriptRef.current = "";
     setReady(false);
     setOverflow({ x: false, y: false });
-    setGeneration((value) => value + 1);
+    generationRef.current += 1;
+    setGeneration(generationRef.current);
   }, [onError]);
 
   const handleMessage = useCallback(

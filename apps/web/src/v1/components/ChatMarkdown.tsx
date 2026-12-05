@@ -176,6 +176,7 @@ import {
   type LiveVisualFixRequest,
   type LiveVisualFollowUpRequest,
 } from "./chat/LiveVisualFrame";
+import { ChartJsonCard } from "./chat/ChartJsonCard";
 import { parseLiveHtmlFenceMeta } from "@goat/shared/htmlRender";
 import { MarkdownTable } from "./chat/MarkdownTable";
 import { MarkdownDetails } from "./chat/MarkdownDetails";
@@ -1472,6 +1473,19 @@ const CHAT_MARKDOWN_COMPONENTS = {
         </Suspense>
       </RenderErrorBoundary>
     );
+    if (language === "chart-json" && !inline) {
+      const isFinal = !isStreaming || isClosedCodeFence(node, text, codeBlock.code);
+      return (
+        <RenderErrorBoundary resetKeys={[codeBlock.code, isFinal]} fallback={highlightedCode}>
+          <ChartJsonCard
+            code={codeBlock.code}
+            isFinal={isFinal}
+            title={fenceTitle ?? undefined}
+            fallback={highlightedCode}
+          />
+        </RenderErrorBoundary>
+      );
+    }
     if (language === "live-html" && !inline) {
       const { mode, title } = parseLiveHtmlFenceMeta(fenceMeta);
       const isFinal = !isStreaming || isClosedCodeFence(node, text, codeBlock.code);

@@ -46,9 +46,15 @@ pub const MAX_TITLE_LENGTH: usize = 200;
 /// Longest path argument (GOAT 2 cap; v1 had none).
 pub const MAX_PATH_LENGTH: usize = 4096;
 
+pub use scan::{needs_chart_runtime, strip_external_chart_scripts};
+
 /// Canonical GOAT 2 Visualize bootstrap markup (tokens, mobile-first UI kit, incremental DOM
 /// patcher, hardened MessageChannel/RN bridge, vh-loop clamp, and oscillation breaker).
 pub const BOOTSTRAP: &str = include_str!("../assets/html_bootstrap.html");
+
+/// Zero-dependency offline chart/icon runtime (`window.GoatViz` + `window.Chart` Canvas 2D subset),
+/// injected lazily in `<head>` ONLY when `needs_chart_runtime(html)` is true.
+pub const CHART_RUNTIME_JS: &str = include_str!("../assets/goat_viz_chart_runtime.min.js");
 
 /// Build a 1-time empty streaming shell document around [BOOTSTRAP] for Web `srcdoc` / Mobile WebView.
 pub fn bootstrap_shell() -> String {
@@ -161,11 +167,25 @@ pub fn page_title(title: &str) -> String {
     }
 }
 
-/// Normalize a raw HTML fragment or document, inject [BOOTSTRAP] v2, and inline local images
-/// (`internal` is the host's data folder and is never inlined). Viewport-height units are handled
-/// at runtime by `tracksViewportHeight` rather than hard-failing the turn.
+/// Normalize a raw HTML fragment or document, inject [BOOTSTRAP] v2 (plus [CHART_RUNTIME_JS]
+/// lazily ONLY when `needs_chart_runtime(html)` is true, stripping external CDN Chart.js script
+/// tags offline), and inline local images (`internal` is the host's data folder and is never
+/// inlined). Viewport-height units are handled at runtime by `tracksViewportHeight` rather than
+/// hard-failing the turn.
 pub fn prepare(html: &str, internal: Option<&Path>) -> Result<String, HtmlRenderError> {
-    let (page, missing) = inline_local_images(&scan::inject_bootstrap(html, BOOTSTRAP), internal)?;
+    let bootstrapped = if scan::needs_chart_runtime(html) {
+        let cleaned = scan::strip_external_chart_scripts(html);
+        let mut head_injection =
+            String::with_capacity(BOOTSTRAP.len() + CHART_RUNTIME_JS.len() + 48);
+        head_injection.push_str(BOOTSTRAP);
+        head_injection.push_str(r#"<script id="goat-viz-chart-runtime">"#);
+        head_injection.push_str(CHART_RUNTIME_JS);
+        head_injection.push_str("</script>");
+        scan::inject_bootstrap(&cleaned, &head_injection)
+    } else {
+        scan::inject_bootstrap(html, BOOTSTRAP)
+    };
+    let (page, missing) = inline_local_images(&bootstrapped, internal)?;
     if !missing.is_empty() {
         return Err(HtmlRenderError::ImagesNotFound { paths: missing });
     }

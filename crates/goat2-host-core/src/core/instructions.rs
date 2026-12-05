@@ -123,21 +123,23 @@ const RULE_VISUALS_NO_PREVIEW: &str = "- Visuals: pick the lightest format—Mar
 
 /// Canonical ~350-token inline visual specification (Part 12 Visualize, `design-and-prompt.md` §2.2).
 /// Combined with `RULE_VISUALS_WITH_PREVIEW`, stays well under 2,500 bytes (and Codex's 4,000-byte cap).
-pub const INLINE_VISUALS_SPEC_WITH_PREVIEW: &str = "## Inline Live Visuals (`live-html` / `html.render`)
+pub const INLINE_VISUALS_SPEC_WITH_PREVIEW: &str = "## Inline Live Visuals (`chart-json` / `live-html` / `html.render`)
 
-1. **Lightest format first**: Markdown table -> `mermaid` -> `chart-json` -> `live-html` (interactive/custom only). Never duplicate data already shown in the visual.
+1. **Lightest format first**: Markdown table -> `mermaid` -> `chart-json` -> `live-html` (interactive/custom only). Never duplicate data already shown.
+   - `chart-json` (native, zero-iframe): `{type:\"bar|grouped-bar|stacked-bar|line|area|pie|donut|scatter\", title?, labels?, values?, series?:[{name,values|points,color?}], unit?}`.
 2. **One-pass, zero-preview**: Verify math, IDs, and syntax offline before emitting. Do NOT call `html.preview` unless debugging a broken render or explicitly asked to verify.
-3. **Fragment only**: Omit `<!doctype>`, `<html>`, `<head>`, `<body>`. Emit semantic HTML + minimal scoped `<style>` and `<script>` (under 256 KiB). Never call `fetch`/XHR/WebSocket or external CDNs—blocked by strict CSP.
-4. **GOAT 2 tokens & UI kit**: Never hardcode light/dark hex backgrounds or text. Use host `:root` tokens (`--foreground`, `--card`, `--muted`, `--muted-foreground`, `--border`, `--primary`, `--accent`, `--destructive`, `--warning`, `--success`, `--chart-1`..`--chart-6`, `--radius`, `--font-mono`) and built-in classes (`.card`, `.viz-grid`, `.viz-stat`, `.viz-row`, `.viz-controls`, `.btn`, `.btn-primary`, `.nav.nav-pills`, `.viz-table-wrap`, `.table`, `[data-tooltip]`). No `backdrop-filter`, no drop shadows, no `will-change`. For `<canvas>`, read `getComputedStyle(document.documentElement)` and redraw on `window.addEventListener('themechange', draw)`.
-5. **Mobile-first compact sizing**: Keep root transparent (`padding: 0`, no redundant outer card or banner title). Target `<= 450px` height inline (max 1 compact control row, no nested vertical scroll). Design for `320px` width first (`>= 44px` tap targets on controls, wrap wide tables/charts in `.viz-table-wrap` or `.viz-scroll-x`). Use `live-html wide` (`mode: \"wide\"`, `1024px`) only for waterfalls, flamecharts, or side-by-side comparisons. Never use `100vh`/`h-screen`/`height: 100%` on root containers—give charts explicit pixel heights.";
+3. **Fragment only**: Omit `<!doctype>`, `<html>`, `<head>`, `<body>` (under 256 KiB). Never call `fetch`/XHR/WebSocket or external CDNs (strict CSP). Offline `window.GoatViz` (`chart`/`sparkline`/`gauge`/`icon`/`colors`) and `new Chart(ctx, cfg)` auto-load lazily when referenced.
+4. **GOAT 2 tokens & UI kit**: Never hardcode light/dark hex colors. Use `:root` tokens (`--foreground`, `--card`, `--muted`, `--muted-foreground`, `--border`, `--primary`, `--accent`, `--destructive`, `--warning`, `--success`, `--chart-1`..`--chart-6`, `--radius`, `--font-mono`) and classes (`.card`, `.viz-grid`, `.viz-stat`, `.viz-row`, `.viz-controls`, `.btn`, `.btn-primary`, `.nav.nav-pills`, `.viz-table-wrap`, `.table`, `[data-tooltip]`). No `backdrop-filter`, shadows, or `will-change`. For custom `<canvas>`, read `getComputedStyle(document.documentElement)` and redraw on `themechange`.
+5. **Mobile-first compact sizing**: Transparent root (`padding: 0`, no outer card/banner). Target `<= 450px` inline height (<= 1 control row, no nested vertical scroll), `320px`-first width (`>= 44px` tap targets, `.viz-table-wrap`/`.viz-scroll-x` for wide content). Use `live-html wide` (`mode: \"wide\"`, `1024px`) only for waterfalls/comparisons. Never use `100vh`/`h-screen`/`height: 100%` on root—give charts explicit px heights.";
 
-const INLINE_VISUALS_SPEC_NO_PREVIEW: &str = "## Inline Live Visuals (`live-html` / `html.render`)
+const INLINE_VISUALS_SPEC_NO_PREVIEW: &str = "## Inline Live Visuals (`chart-json` / `live-html` / `html.render`)
 
-1. **Lightest format first**: Markdown table -> `mermaid` -> `chart-json` -> `live-html` (interactive/custom only). Never duplicate data already shown in the visual.
+1. **Lightest format first**: Markdown table -> `mermaid` -> `chart-json` -> `live-html` (interactive/custom only). Never duplicate data already shown.
+   - `chart-json` (native, zero-iframe): `{type:\"bar|grouped-bar|stacked-bar|line|area|pie|donut|scatter\", title?, labels?, values?, series?:[{name,values|points,color?}], unit?}`.
 2. **One-pass, zero-preview**: Verify math, IDs, and syntax offline before emitting directly in one pass.
-3. **Fragment only**: Omit `<!doctype>`, `<html>`, `<head>`, `<body>`. Emit semantic HTML + minimal scoped `<style>` and `<script>` (under 256 KiB). Never call `fetch`/XHR/WebSocket or external CDNs—blocked by strict CSP.
-4. **GOAT 2 tokens & UI kit**: Never hardcode light/dark hex backgrounds or text. Use host `:root` tokens (`--foreground`, `--card`, `--muted`, `--muted-foreground`, `--border`, `--primary`, `--accent`, `--destructive`, `--warning`, `--success`, `--chart-1`..`--chart-6`, `--radius`, `--font-mono`) and built-in classes (`.card`, `.viz-grid`, `.viz-stat`, `.viz-row`, `.viz-controls`, `.btn`, `.btn-primary`, `.nav.nav-pills`, `.viz-table-wrap`, `.table`, `[data-tooltip]`). No `backdrop-filter`, no drop shadows, no `will-change`. For `<canvas>`, read `getComputedStyle(document.documentElement)` and redraw on `window.addEventListener('themechange', draw)`.
-5. **Mobile-first compact sizing**: Keep root transparent (`padding: 0`, no redundant outer card or banner title). Target `<= 450px` height inline (max 1 compact control row, no nested vertical scroll). Design for `320px` width first (`>= 44px` tap targets on controls, wrap wide tables/charts in `.viz-table-wrap` or `.viz-scroll-x`). Use `live-html wide` (`mode: \"wide\"`, `1024px`) only for waterfalls, flamecharts, or side-by-side comparisons. Never use `100vh`/`h-screen`/`height: 100%` on root containers—give charts explicit pixel heights.";
+3. **Fragment only**: Omit `<!doctype>`, `<html>`, `<head>`, `<body>` (under 256 KiB). Never call `fetch`/XHR/WebSocket or external CDNs (strict CSP). Offline `window.GoatViz` (`chart`/`sparkline`/`gauge`/`icon`/`colors`) and `new Chart(ctx, cfg)` auto-load lazily when referenced.
+4. **GOAT 2 tokens & UI kit**: Never hardcode light/dark hex colors. Use `:root` tokens (`--foreground`, `--card`, `--muted`, `--muted-foreground`, `--border`, `--primary`, `--accent`, `--destructive`, `--warning`, `--success`, `--chart-1`..`--chart-6`, `--radius`, `--font-mono`) and classes (`.card`, `.viz-grid`, `.viz-stat`, `.viz-row`, `.viz-controls`, `.btn`, `.btn-primary`, `.nav.nav-pills`, `.viz-table-wrap`, `.table`, `[data-tooltip]`). No `backdrop-filter`, shadows, or `will-change`. For custom `<canvas>`, read `getComputedStyle(document.documentElement)` and redraw on `themechange`.
+5. **Mobile-first compact sizing**: Transparent root (`padding: 0`, no outer card/banner). Target `<= 450px` inline height (<= 1 control row, no nested vertical scroll), `320px`-first width (`>= 44px` tap targets, `.viz-table-wrap`/`.viz-scroll-x` for wide content). Use `live-html wide` (`mode: \"wide\"`, `1024px`) only for waterfalls/comparisons. Never use `100vh`/`h-screen`/`height: 100%` on root—give charts explicit px heights.";
 
 /// Compact inline visuals guidance section gated on `html.render` being listed.
 pub fn inline_visuals(listed: impl Fn(&str) -> bool) -> Option<String> {
@@ -1448,6 +1450,11 @@ mod tests {
         let combined_bytes =
             RULE_VISUALS_WITH_PREVIEW.len() + INLINE_VISUALS_SPEC_WITH_PREVIEW.len();
         assert!(
+            INLINE_VISUALS_SPEC_WITH_PREVIEW.len() <= 1_920,
+            "INLINE_VISUALS_SPEC_WITH_PREVIEW must stay <= 1,920 bytes, got {} bytes",
+            INLINE_VISUALS_SPEC_WITH_PREVIEW.len()
+        );
+        assert!(
             combined_bytes < 2_500,
             "combined visual instructions must stay < 2,500 bytes (Codex 4,000 B cap), got {combined_bytes} bytes"
         );
@@ -1456,11 +1463,17 @@ mod tests {
         assert!(live_section.contains("One-pass, zero-preview"));
         assert!(live_section.contains("Fragment only"));
         assert!(live_section.contains("Do NOT call `html.preview`"));
+        assert!(live_section.contains("`chart-json`"));
+        assert!(live_section.contains("window.GoatViz"));
+        assert!(live_section.contains("new Chart(ctx, cfg)"));
         assert!(!live_section.contains("goat_html_preview"));
         assert!(!live_section.contains("RULE_VISUALS_PREVIEW"));
         assert!(inline_visuals(|_| false).is_none());
         let no_preview = inline_visuals(|p| p == "html.render").expect("render only");
         assert!(!no_preview.contains("html.preview"));
+        assert!(no_preview.contains("`chart-json`"));
+        assert!(no_preview.contains("window.GoatViz"));
+        assert!(no_preview.contains("new Chart(ctx, cfg)"));
         assert_backticked_paths_listed(&no_preview, |p| p == "html.render");
         assert_backticked_paths_listed(&live_section, crate::mcp::listed);
     }

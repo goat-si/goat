@@ -32,6 +32,7 @@ Lifted files: 1416. Bridges: 230. Externals: 53.
 | apps/web/src/components/chat/AssistantCitationChip.tsx | ChatMarkdown.tsx |
 | apps/web/src/components/chat/AssistantSelectionToolbar.tsx | MessagesTimeline.tsx |
 | apps/web/src/components/chat/ChangedFilesTree.tsx | TimelineAssistantRows.tsx |
+| apps/web/src/components/chat/ChartJsonCard.tsx | ChatMarkdown.tsx |
 | apps/web/src/components/chat/ChatComposer.tsx | CommandPalette.tsx, composerSideChatPresentation.test.ts, composerSideChatPresentation.ts |
 | apps/web/src/components/chat/ChatGptSharingControl.tsx | ProviderModelPicker.tsx |
 | apps/web/src/components/chat/ChatMarkdownMedia.tsx | ChatMarkdown.tsx, TimelineWorkEntryRow.tsx, TimelineWorkGroupRows.tsx, V2ItemInspector.tsx |
@@ -610,6 +611,7 @@ Lifted files: 1416. Bridges: 230. Externals: 53.
 | apps/web/src/components/ChatMarkdown.tsx | ./chat/markdownSourceProps | LIFT | apps/web/src/components/chat/markdownSourceProps.ts |
 | apps/web/src/components/ChatMarkdown.tsx | ./chat/MarkdownMermaidCodeBlock | LIFT | apps/web/src/components/chat/MarkdownMermaidCodeBlock.tsx |
 | apps/web/src/components/ChatMarkdown.tsx | ./chat/LiveVisualFrame | BRIDGE | apps/web/src/components/chat/LiveVisualFrame.tsx |
+| apps/web/src/components/ChatMarkdown.tsx | ./chat/ChartJsonCard | BRIDGE | apps/web/src/components/chat/ChartJsonCard.tsx |
 | apps/web/src/components/ChatMarkdown.tsx | @goat/shared/htmlRender | LIFT | packages/shared/src/htmlRender.ts |
 | apps/web/src/components/ChatMarkdown.tsx | ./chat/MarkdownTable | LIFT | apps/web/src/components/chat/MarkdownTable.tsx |
 | apps/web/src/components/ChatMarkdown.tsx | ./chat/MarkdownDetails | LIFT | apps/web/src/components/chat/MarkdownDetails.tsx |

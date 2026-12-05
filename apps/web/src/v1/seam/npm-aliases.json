@@ -5,6 +5,8 @@
   "@goat/shared/goatMcpToolPresentation": "apps/web/src/v1/seam/packages/shared/src/goatMcpToolPresentation.ts",
   "@goat/shared/markdownPipeline": "apps/web/src/v1/seam/packages/shared/src/markdownPipeline.ts",
   "@goat/shared/threadLinks": "apps/web/src/v1/seam/packages/shared/src/threadLinks.ts",
+  "@goat/shared/chartJson": "packages/v1/shared/src/chartJson.ts",
+  "@goat/shared/vizChartRuntime": "packages/v1/shared/src/vizChartRuntime.ts",
   "@goat/client-runtime/clock": "apps/web/src/v1/seam/packages/client-runtime/src/clock.ts",
   "@noble/hashes/sha2": "apps/web/src/v1/seam/npm/noble-hashes-sha2.ts"
 }

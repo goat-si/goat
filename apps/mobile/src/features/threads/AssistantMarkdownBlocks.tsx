@@ -32,6 +32,12 @@ const LazyLiveVisualWebView = lazy(() =>
   import("./LiveVisualWebView").then((module) => ({ default: module.LiveVisualWebView })),
 );
 
+const LazyNativeChartCard = lazy(() =>
+  import("./NativeChartCard").then((module) => ({ default: module.NativeChartCard })),
+);
+
+const CHART_CARD_SUSPENSE_HEIGHT = 240;
+
 export type LiveVisualBlockSegment =
   | {
       readonly kind: "markdown";
@@ -46,9 +52,17 @@ export type LiveVisualBlockSegment =
       readonly closed: boolean;
       readonly isFinal: boolean;
       readonly sourceOffset: number;
+    }
+  | {
+      readonly kind: "chart-json";
+      readonly rawJson: string;
+      readonly title?: string | undefined;
+      readonly closed: boolean;
+      readonly isFinal: boolean;
+      readonly sourceOffset: number;
     };
 
-const LIVE_HTML_QUICK_CHECK = /live-html/i;
+const LIVE_VISUAL_QUICK_CHECK = /live-html|chart-json/i;
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/;
 
 function parseLiveVisualMeta(meta: string): {
@@ -64,15 +78,15 @@ function parseLiveVisualMeta(meta: string): {
 }
 
 /**
- * Extracts fenced `live-html` blocks (both streaming/unclosed and closed) ahead of
- * `SelectableMarkdownText` while respecting outer code fences and preserving exact
+ * Extracts fenced `live-html` and `chart-json` blocks (both streaming/unclosed and closed)
+ * ahead of `SelectableMarkdownText` while respecting outer code fences and preserving exact
  * `sourceOffset`s so native text selection and streaming React keys remain stable.
  */
 export function splitLiveVisualBlocks(
   markdown: string,
   streaming = false,
 ): ReadonlyArray<LiveVisualBlockSegment> {
-  if (!LIVE_HTML_QUICK_CHECK.test(markdown)) {
+  if (!LIVE_VISUAL_QUICK_CHECK.test(markdown)) {
     return [{ kind: "markdown", markdown, sourceOffset: 0 }];
   }
 
@@ -121,7 +135,7 @@ export function splitLiveVisualBlocks(
 
     const firstSpace = info.search(/\s/);
     const lang = (firstSpace === -1 ? info : info.slice(0, firstSpace)).toLowerCase();
-    if (lang !== "live-html") {
+    if (lang !== "live-html" && lang !== "chart-json") {
       outerFenceChar = fenceChar;
       outerFenceLen = fence.length;
       cursor = nextCursor;
@@ -160,16 +174,27 @@ export function splitLiveVisualBlocks(
       });
     }
 
-    const html = markdown.slice(bodyStart, bodyEnd).replace(/\r?\n$/, "");
-    segments.push({
-      kind: "live-html",
-      html,
-      mode,
-      ...(title ? { title } : {}),
-      closed,
-      isFinal: closed || !streaming,
-      sourceOffset: lineStart,
-    });
+    const body = markdown.slice(bodyStart, bodyEnd).replace(/\r?\n$/, "");
+    if (lang === "chart-json") {
+      segments.push({
+        kind: "chart-json",
+        rawJson: body,
+        ...(title ? { title } : {}),
+        closed,
+        isFinal: closed || !streaming,
+        sourceOffset: lineStart,
+      });
+    } else {
+      segments.push({
+        kind: "live-html",
+        html: body,
+        mode,
+        ...(title ? { title } : {}),
+        closed,
+        isFinal: closed || !streaming,
+        sourceOffset: lineStart,
+      });
+    }
 
     markdownStart = scan;
     cursor = scan;
@@ -343,6 +368,35 @@ export function AssistantMarkdownBlocks(props: {
             template={segment.template}
             onUse={props.onUseArtifactTemplate}
           />
+        );
+      }
+      if (segment.kind === "chart-json") {
+        return (
+          <Suspense
+            key={`chart-json:${offset}`}
+            fallback={
+              <View
+                style={{ height: CHART_CARD_SUSPENSE_HEIGHT }}
+                className="my-2 w-full rounded-xl border border-border bg-card"
+              />
+            }
+          >
+            <LazyNativeChartCard
+              rawJson={segment.rawJson}
+              isFinal={segment.isFinal}
+              title={segment.title}
+              renderFallback={(code) => (
+                <SelectableMarkdownText
+                  markdown={`\`\`\`json\n${code}\n\`\`\``}
+                  skills={props.skills}
+                  textStyle={props.markdownStyles.nativeTextStyle}
+                  streaming={false}
+                  {...props.linkHandlers}
+                  renderImage={props.renderImage}
+                />
+              )}
+            />
+          </Suspense>
         );
       }
       if (segment.kind === "live-html") {

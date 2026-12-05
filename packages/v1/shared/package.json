@@ -315,6 +315,14 @@
       "types": "./src/htmlRender.ts",
       "import": "./src/htmlRender.ts"
     },
+    "./chartJson": {
+      "types": "./src/chartJson.ts",
+      "import": "./src/chartJson.ts"
+    },
+    "./vizChartRuntime": {
+      "types": "./src/vizChartRuntime.ts",
+      "import": "./src/vizChartRuntime.ts"
+    },
     "./favicon": {
       "types": "./src/favicon.ts",
       "import": "./src/favicon.ts"

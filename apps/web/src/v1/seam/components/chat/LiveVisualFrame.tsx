@@ -25,6 +25,21 @@ import {
   type GoatVizErrorKind,
   type WidgetDisplayMode,
 } from "@goat/shared/htmlRender";
+
+const FAST_CHART_SIGNAL_HINT_RE = /\bchart\b|chart(?:\.umd)?(?:\.min)?\.js|chart\.js|goatviz/i;
+const EXTERNAL_CHART_SCRIPT_STRIP_RE =
+  /<script\b[^>]*\bsrc\s*=\s*(?:"[^"]*(?:cdn\.jsdelivr\.net\/npm\/chart\.js|cdnjs\.cloudflare\.com\/ajax\/libs\/Chart\.js|unpkg\.com\/chart\.js|chart(?:\.umd)?(?:\.min)?\.js)[^"]*"|'[^']*(?:cdn\.jsdelivr\.net\/npm\/chart\.js|cdnjs\.cloudflare\.com\/ajax\/libs\/Chart\.js|unpkg\.com\/chart\.js|chart(?:\.umd)?(?:\.min)?\.js)[^']*')[^>]*>\s*<\/script>/gi;
+
+let vizChartRuntimeModulePromise: Promise<typeof import("./vizChartRuntimeLazy")> | null = null;
+function loadVizChartRuntimeModule(): Promise<typeof import("./vizChartRuntimeLazy")> {
+  if (vizChartRuntimeModulePromise === null) {
+    vizChartRuntimeModulePromise = import("./vizChartRuntimeLazy").catch((err: unknown) => {
+      vizChartRuntimeModulePromise = null;
+      throw err;
+    });
+  }
+  return vizChartRuntimeModulePromise;
+}
 import {
   MaximizeIcon as Maximize2Icon,
   TriangleAlertIcon,
@@ -152,6 +167,7 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
   const loadCountRef = useRef(0);
   const patchSeqRef = useRef(0);
   const lastPatchAtRef = useRef(0);
+  const chartRuntimeSentRef = useRef(false);
   const pendingPatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const heightDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestPropsRef = useRef({ html: props.html, isFinal: props.isFinal });
@@ -168,7 +184,10 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
   const [errorDismissed, setErrorDismissed] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
-  const bounded = truncateWidgetHtmlToBudget(props.html, WIDGET_STREAM_MAX_BYTES);
+  const bounded = truncateWidgetHtmlToBudget(
+    props.html.replace(EXTERNAL_CHART_SCRIPT_STRIP_RE, ""),
+    WIDGET_STREAM_MAX_BYTES,
+  );
 
   // Register with shared Viewport LRU (MAX_ACTIVE_WEB_WIDGETS = 4). Streaming widgets stay pinned.
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribes DOM node to shared IntersectionObserver LRU pool.
@@ -301,7 +320,44 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
     const port = portRef.current;
     if (port === null) return;
     const latest = latestPropsRef.current;
-    const clipped = truncateWidgetHtmlToBudget(latest.html, WIDGET_STREAM_MAX_BYTES);
+    const stripped = latest.html.replace(EXTERNAL_CHART_SCRIPT_STRIP_RE, "");
+    const clipped = truncateWidgetHtmlToBudget(stripped, WIDGET_STREAM_MAX_BYTES);
+    const maybeNeedsChartRuntime =
+      latest.isFinal && !chartRuntimeSentRef.current && FAST_CHART_SIGNAL_HINT_RE.test(latest.html);
+    if (maybeNeedsChartRuntime) {
+      void loadVizChartRuntimeModule().then(
+        (mod) => {
+          if (portRef.current !== port) return;
+          const current = latestPropsRef.current;
+          const rewritten = mod.rewriteExternalChartScripts(current.html);
+          const currentClipped = truncateWidgetHtmlToBudget(rewritten, WIDGET_STREAM_MAX_BYTES);
+          const runtimeJs =
+            current.isFinal && mod.needsChartRuntime(current.html)
+              ? mod.loadVizChartRuntime()
+              : undefined;
+          if (runtimeJs !== undefined) {
+            chartRuntimeSentRef.current = true;
+          }
+          patchSeqRef.current += 1;
+          lastPatchAtRef.current = Date.now();
+          port.postMessage(
+            goatVizPatchMessage(currentClipped.html, current.isFinal, patchSeqRef.current, runtimeJs),
+          );
+        },
+        () => {
+          if (portRef.current !== port) return;
+          const current = latestPropsRef.current;
+          const currentStripped = current.html.replace(EXTERNAL_CHART_SCRIPT_STRIP_RE, "");
+          const currentClipped = truncateWidgetHtmlToBudget(currentStripped, WIDGET_STREAM_MAX_BYTES);
+          patchSeqRef.current += 1;
+          lastPatchAtRef.current = Date.now();
+          port.postMessage(
+            goatVizPatchMessage(currentClipped.html, current.isFinal, patchSeqRef.current),
+          );
+        },
+      );
+      return;
+    }
     patchSeqRef.current += 1;
     lastPatchAtRef.current = Date.now();
     port.postMessage(goatVizPatchMessage(clipped.html, latest.isFinal, patchSeqRef.current));
@@ -359,6 +415,7 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
       portRef.current.close();
       portRef.current = null;
     }
+    chartRuntimeSentRef.current = false;
     loadCountRef.current = 0;
   }, [isActive]);
 
@@ -395,6 +452,7 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
       return;
     }
     loadCountRef.current = 1;
+    chartRuntimeSentRef.current = false;
     portRef.current?.close();
     const channel = new MessageChannel();
     const port1 = channel.port1;
