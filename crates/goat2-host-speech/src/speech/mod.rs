@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod fallback;
+pub mod helper;
 pub mod management;
 pub mod models;
 pub mod relay;
@@ -128,6 +129,9 @@ pub enum SpeechBackendError {
 /// Pluggable speech transcription backend consumed by [SpeechService].
 #[async_trait]
 pub trait SpeechBackend: Send + Sync {
+    fn requires_installed_model(&self) -> bool {
+        false
+    }
     async fn transcribe_chunk(
         &self,
         session_id: &str,
@@ -225,12 +229,28 @@ impl SpeechService {
             .ok()
             .filter(|v| v == "1")
             .map(|_| Arc::new(LocalRelaySpeechBackend) as Arc<dyn SpeechBackend>);
-        Self::with_optional_backend(
+        let service = Self::with_optional_backend(
             data_dir,
             ui_token,
             backend,
             AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
-        )
+        );
+        if let Some(entry) =
+            std::env::var_os("GOAT2_SPEECH_HELPER_ENTRY").filter(|value| !value.is_empty())
+        {
+            let node = std::env::var_os("GOAT2_SPEECH_HELPER_NODE")
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "node".into());
+            let run_as_node = std::env::var_os("GOAT2_SPEECH_HELPER_RUN_AS_NODE")
+                .is_some_and(|value| value == "1");
+            service.attach_backend(Arc::new(helper::HelperSpeechBackend::new(
+                &service,
+                node.into(),
+                entry.into(),
+                run_as_node,
+            )));
+        }
+        service
     }
 
     /// Creates a speech service with an injectable [SpeechBackend] and [AccelerationStateMachine].

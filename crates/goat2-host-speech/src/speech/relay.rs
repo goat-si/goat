@@ -737,6 +737,18 @@ async fn transcribe_http_inner(
         );
     };
 
+    if backend.requires_installed_model()
+        && !service
+            .model(&service.settings().model_id)
+            .is_some_and(|m| service.model_installed(&m))
+    {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "speech_unavailable",
+            "No voice model is downloaded yet.",
+        );
+    }
+
     let Some(_transcribe_permit) = service.try_acquire_http_transcribe_permit() else {
         return json_error(
             StatusCode::TOO_MANY_REQUESTS,
@@ -1070,6 +1082,18 @@ async fn upgrade(
             "speech transcription backend is not available",
         );
     };
+
+    if backend.requires_installed_model()
+        && !service
+            .model(&service.settings().model_id)
+            .is_some_and(|m| service.model_installed(&m))
+    {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "speech_unavailable",
+            "No voice model is downloaded yet.",
+        );
+    }
 
     if service.is_shutting_down() {
         return json_error(
