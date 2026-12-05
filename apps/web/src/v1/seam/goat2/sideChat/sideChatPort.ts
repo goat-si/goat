@@ -244,9 +244,11 @@ export function restoreSideChat(
 function retire(client: Client, parentId: string, entries: readonly SideChatArchiveEntry[]): void {
   const firstEntry = entries[0];
   if (!firstEntry) return;
+  const number = sideChatNumber(firstEntry.title);
+  const displayTitle = number === null ? firstEntry.title : webT("sideChat.numbered", { number });
   const toastTitle =
     entries.length === 1
-      ? webT("sideChat.toast.archivedOne", { title: firstEntry.title })
+      ? webT("sideChat.toast.archivedOne", { title: displayTitle })
       : webT("sideChat.toast.archivedMany", { count: entries.length });
   let undone = false;
   const toastId = toastManager.add({
