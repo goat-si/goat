@@ -62,6 +62,38 @@ test("OpenCode 2 writes its goat entry when a session starts or resumes, memory-
   }
 });
 
+// Coordinator (train 30): an OpenCode 2 server without the experimental instructions entry endpoint
+// answers the start-time write with "not found". A session with no instructions has nothing there
+// to withdraw, so it starts; a session that carries GOAT instructions still fails closed.
+const clientError = (reason: string, status?: number) => Object.assign(new Error(status ? reason + ": " + status : reason), { name: "ClientError", reason, cause: status ? { status } : undefined });
+const missingEndpoint: Array<[string, unknown]> = [
+  ["a 404 page that is not JSON", clientError("UnsupportedContentType")],
+  ["an undeclared 405", clientError("UnexpectedStatus", 405)],
+  ["an undeclared 501", clientError("UnexpectedStatus", 501)],
+  ["a JSON 404 without an OpenCode error tag", Object.assign(new Error("Not Found"), { message: "Not Found" })],
+];
+test("OpenCode 2 starts a session without instructions on a server without the instructions entry endpoint", async () => {
+  for (const [what, error] of missingEndpoint) {
+    for (const params of [{ ...v2Params, instructions: null }, { ...v2Params, resume: "native-1", instructions: null }]) {
+      const fake = scriptedRuntime(); fake.failInstructions(error);
+      const session = await OpenCode2Session.fromRuntime(fake.runtime, params, host()).catch((cause: unknown) => assert.fail(what + ": the start failed: " + String(cause)));
+      await session.shutdown();
+    }
+  }
+});
+test("OpenCode 2 still fails the start closed when it carries instructions or the write failed for another reason", async () => {
+  const cases: Array<[string, InitializeParams, unknown]> = [
+    ...missingEndpoint.map(([what, error]) => ["memory, " + what, v2Params, error] as [string, InitializeParams, unknown]),
+    ...missingEndpoint.map(([what, error]) => ["memory-free instructions, " + what, { ...v2Params, instructions: PLAIN }, error] as [string, InitializeParams, unknown]),
+    ["no instructions, a transport failure", { ...v2Params, instructions: null }, clientError("Transport")],
+    ["no instructions, a tagged OpenCode error", { ...v2Params, instructions: null }, Object.assign(new Error("session not found"), { _tag: "SessionNotFoundError" })],
+  ];
+  for (const [what, params, error] of cases) {
+    const fake = scriptedRuntime(); fake.failInstructions(error);
+    await assert.rejects(OpenCode2Session.fromRuntime(fake.runtime, params, host()), (cause: unknown) => (cause as { code?: string }).code === "start_failed", what);
+  }
+});
+
 test("OpenCode 2 writes the replacement after an entry write already in flight", async () => {
   const fake = scriptedRuntime(); const session = await OpenCode2Session.fromRuntime(fake.runtime, v2Params, host());
   try {
