@@ -147,3 +147,31 @@ Hidden CPU and first interaction vary that much between runs of the same code (t
   (8,600 renders of which 3,500 are closed lifted v1 tooltips).
 
 Lane closed 2026-12-05 (owner wind-down). The open items above are queued as Q21.
+
+## Q21 measurement roadmap
+
+Use the same production React build mode, fixtures, viewport and phase boundaries on both sides of each change. Run the owner-load, mesh-scale profile and real mesh-30 sequentially on lidge. Compare cold and warm owner mounts, tooltip component counts, and scroll frame p50/p95. On mesh, rank the costs of repeated card publications and epoch reset separately using the CPU profiles. Record the real return/focus interaction latencies, long-task counts by phase and reset time. Profile samples, render counts and elapsed times answer different questions and retain their own units.
+
+Take one measured cause per slice. Check a changed card against a fresh rebuild across inserts, replacements, removals, resets and missed generations. Check that any delta metadata permits older snapshots to be collected. For UI changes exercise the interaction in Chromium and compare the same workload before and after. Run a Terra xhigh light review and land verified slices individually. Re-sort the remaining work after each measurement.
+
+### Q21 baseline on lidge, d80f1702c14
+
+The production owner-load run passed all 14 cases. At 186 cards, the first mount painted the timeline in 333 ms, settled in 853 ms and rendered 7,729 components. The counter recorded 1,006 TooltipTrigger, 503 Tooltip, 503 TooltipRoot, 378 TooltipPopup and 378 TooltipPortal renders. Warm remount painted in 156 ms with 8,035 renders. Over 240 scroll frames, p50 was 17 ms, p95 was 19 ms and the longest was 43 ms, with zero long tasks. Q5's 58 ms scroll median was on cc-08.
+
+The production mesh-scale browser run passed all three cases. During 2,504 changes in five seconds it recorded 302 commits, 4,529 ms of main-thread work and two long tasks (118 ms total, 68 ms maximum). Reset caught up in 255 ms and settled in 556 ms. CPU sampling of churn attributed 213 ms to callers in the project picker's useSortedProjectGroups and 196 ms to sidebar project sorting. Other self-time samples included writeCard (181 ms), threadKey (179 ms), listCardsOf (157 ms), useThreadShells (144 ms), pendingRemoteReads (142 ms) and a computer-use session selector (128 ms). Caller and self-time samples overlap. The closed draft picker consumes thread activity even while its sorted menu is invisible, so it is the first slice. Sidebar group sorting follows subject to a fresh profile.
+
+### Q21 slice 1 — closed draft project picker
+
+The draft hero now requests thread shells for activity sorting when its project picker opens. The closed control still reads projects for its label and available actions. The palette keeps its existing subscription. On opening, the picker reads current activity before it captures its display order. The focused tests exercise opening, closing, reversed order on reopening, and card-map enumeration (one when enabled, zero when disabled). Terra xhigh approved ab1533eab0. The mesh spec now puts its temporary Chromium profile inside the run directory chosen by the caller.
+
+| Production measurement on lidge | d80f1702c14 | Slice 1 |
+|---|---:|---:|
+| Mesh-scale churn, card changes / commits | 2,504 / 302 | 2,500 / 323 |
+| Churn main-thread time | 4,529 ms | 4,703 ms |
+| Mesh-scale reset caught up / settled | 255 / 556 ms | 198 / 499 ms |
+| Real mesh long tasks, return / focus / drop / overflow / epoch | 3 / 4 / 13 / 9 / 27 | 2 / 1 / 4 / 2 / 18 |
+| Real mesh first interaction, return / focus | 57.1 / 21.6 ms | 4.8 / 1.2 ms |
+| Real mesh reset, delivery + apply/paint | 1,748.8 + 106.8 = 1,855.6 ms | 1,349.0 + 142.7 = 1,491.7 ms |
+| Hidden CPU | 7.49% | 9.22% |
+
+One run per side. Churn main-thread time rose as the browser processed more commits. Both real runs completed all phases and failed the aggregate budget. The initial mesh-30 attempt could not launch full Chromium on lidge. Both real results above use the same lane-local Playwright Chromium 1255 and system setuid sandbox helper. The real baseline was replayed after the slice measurement with both production files restored to d80f1702c14.

@@ -2,7 +2,7 @@ import { chromium, expect, test } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 // mesh-30 (PRD perf.md #14, lane D's gate; contract docs/parity/mesh-30.md "The spec's JSON" and "Phases and gates").
 // Run by scripts/mesh-30.sh against lane D's fake 30-machine host; skipped in any other run.
 //
@@ -127,7 +127,7 @@ interface Phase { name: string; at: number; extra: Record<string, unknown> }
 
 test("mesh-30: 30 machines, 10,000 cards, hide/return, focus burst, drop, overflow, epoch", async ({ baseURL }) => {
   await expect.poll(async () => (await fetch(CONTROL!.replace(/\/$/, "") + "/ready")).status, { timeout: 120_000 }).toBe(200);
-  const profile = join(homedir(), ".cache/goat2/scratch/goat2_ui/mesh30-chrome");
+  const profile = join(dirname(OUT!), "mesh30-chrome");
   rmSync(profile, { recursive: true, force: true });
   mkdirSync(profile, { recursive: true });
   const browser: ChildProcess = spawn(chromium.executablePath(), [
