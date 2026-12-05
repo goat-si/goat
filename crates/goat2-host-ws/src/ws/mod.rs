@@ -1440,9 +1440,9 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     _ => error(&tx,None,None,"not_authorized","this connection is not the attached screen relay"),
                                 }
                             }
-                            ClientFrame::ScreenTabEvent { thread_key, tab_ref, kind, reset, .. } => {
+                            ClientFrame::ScreenTabEvent { thread_key, tab_ref, kind, reset, controller, .. } => {
                                 match (app.host.screen_relay(), relay_seq) {
-                                    (Some(relay), Some(seq)) => { relay.event(seq, &thread_key, &tab_ref, &kind, reset.as_ref()); }
+                                    (Some(relay), Some(seq)) => { relay.event_with_controller(seq, &thread_key, &tab_ref, &kind, reset.as_ref(), controller.as_ref()); }
                                     _ => error(&tx,None,None,"not_authorized","this connection is not the attached screen relay"),
                                 }
                             }
@@ -6785,6 +6785,65 @@ mod tests {
         );
         assert!(!seen.fresh(&x, 50));
         assert!(!seen.fresh(&x, 45));
+    }
+
+    #[tokio::test]
+    async fn browser_owners_replay_and_stream_on_thread_subscription() {
+        use goat2_contracts::screen_relay::{
+            ScreenRelayEpoch, ScreenRelayThreadKey, ScreenTabController, ScreenTabEventKind,
+        };
+        let (_dir, host, url) = setup().await;
+        let relay = &host.screen_relay;
+        relay.set_environment("env".into());
+        let seq = relay.attach(
+            ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
+            Arc::new(|_, _| true),
+        );
+        let key = ScreenRelayThreadKey::new("env:t").unwrap();
+        let tab = goat2_contracts::screen_relay::ScreenTabRef {
+            thread_id: ThreadId::new("env:t"),
+            tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new("tab").unwrap(),
+            generation: 1,
+        };
+        assert!(relay.event_with_controller(
+            seq,
+            &key,
+            &tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Agent)
+        ));
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_thread", "subId":"s", "threadId":"t"}),
+        )
+        .await;
+        loop {
+            if read(&mut ws).await["type"] == "thread_caught_up" {
+                break;
+            }
+        }
+        assert_eq!(read(&mut ws).await["text"], "hello");
+        let replay = tokio::time::timeout(Duration::from_secs(1), read(&mut ws))
+            .await
+            .unwrap_or_default();
+        assert_eq!(replay["type"], "browser_tab_owner");
+        assert_eq!(replay["owner"], "agent");
+        assert_eq!(read(&mut ws).await["type"], "browser_tab_owners_caught_up");
+        assert!(relay.event_with_controller(
+            seq,
+            &key,
+            &tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Human)
+        ));
+        let live = read(&mut ws).await;
+        assert_eq!(live["owner"], "person");
+        assert!(live["sequence"].as_u64().unwrap() > replay["sequence"].as_u64().unwrap());
+        relay.detach(seq);
+        assert_eq!(read(&mut ws).await["owner"], "unknown");
     }
 
     #[tokio::test]
