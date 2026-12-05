@@ -116,6 +116,7 @@ export const createRecording = (deps: {
 }) => {
   const { port, store, screencast } = deps;
   let pendingRecording: PendingRecording | null = null;
+  let pendingTimer: unknown;
   const displayMediaHandlerSessions = new WeakSet<object>();
   const redactions = new Map<string, RecordingRedaction>();
   const inputListeners = new Set<InputListener>();
@@ -127,7 +128,11 @@ export const createRecording = (deps: {
   };
 
   const clearPendingRecording = (tabId: string) => {
-    if (pendingRecording?.tabId === tabId) pendingRecording = null;
+    if (pendingRecording?.tabId === tabId) {
+      pendingRecording = null;
+      if (pendingTimer !== undefined) port.clearTimeout(pendingTimer);
+      pendingTimer = undefined;
+    }
   };
 
   /** Display-media requests lack tab identity; only one tab may arm a recording to prevent stream redirection. */
@@ -142,11 +147,15 @@ export const createRecording = (deps: {
     ) {
       throw new PreviewRecordingArmConflictError({ tabId, webContentsId: wc.id, armedTabId: previous.tabId });
     }
+    if (previous) clearPendingRecording(previous.tabId);
     const armed: PendingRecording = { tabId, webContents: wc, requestingFrameTreeNodeId, armedAtMillis: now };
     pendingRecording = armed;
     // The synchronous callback cannot read a clock. Compare identity so expiry cannot clobber a re-arm.
-    port.setTimeout(() => {
-      if (pendingRecording === armed) pendingRecording = null;
+    pendingTimer = port.setTimeout(() => {
+      if (pendingRecording === armed) {
+        pendingRecording = null;
+        pendingTimer = undefined;
+      }
     }, RECORDING_ARM_GRACE_MS);
   };
 
@@ -161,7 +170,7 @@ export const createRecording = (deps: {
         return;
       }
       if (armed.webContents.isDestroyed()) {
-        pendingRecording = null;
+        clearPendingRecording(armed.tabId);
         callback({});
         return;
       }
@@ -169,7 +178,7 @@ export const createRecording = (deps: {
         callback({});
         return;
       }
-      pendingRecording = null;
+      clearPendingRecording(armed.tabId);
       callback({ video: armed.webContents.mainFrame });
     });
   };
@@ -271,7 +280,7 @@ export const createRecording = (deps: {
     });
 
   const stopAllRecordings = async (): Promise<void> => {
-    pendingRecording = null;
+    if (pendingRecording) clearPendingRecording(pendingRecording.tabId);
     await screencast.stopAllRecordings();
     await Promise.all([...redactions.keys()].map((tabId) => releaseRedaction(tabId).catch(() => undefined)));
   };

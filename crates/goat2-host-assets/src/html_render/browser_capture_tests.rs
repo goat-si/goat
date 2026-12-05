@@ -1,5 +1,85 @@
 use super::*;
 
+#[cfg(unix)]
+#[tokio::test]
+async fn stale_cleanup_respects_other_host_processes() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    std::fs::create_dir_all(&root).unwrap();
+    let dir = tempfile::tempdir_in(root).unwrap();
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let dead_pid = child.id();
+    assert!(child.wait().unwrap().success());
+    let live = dir.path().join(format!("pool-{}-test", std::process::id()));
+    let dead = dir.path().join(format!("pool-{dead_pid}-test"));
+    for path in [&live, &dead] {
+        std::fs::create_dir(path).unwrap();
+        std::fs::File::open(path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::SystemTime::now() - Duration::from_secs(1200)),
+            )
+            .unwrap();
+    }
+    super::super::browser_install::remove_stale_dirs(dir.path(), "pool-")
+        .await
+        .unwrap();
+    assert!(live.exists());
+    assert!(!dead.exists());
+}
+
+#[cfg(unix)]
+static POOL_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test]
+async fn stale_profile_cleanup_uses_fifteen_minutes() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    std::fs::create_dir_all(&root).unwrap();
+    let dir = tempfile::tempdir_in(root).unwrap();
+    let path = dir.path().join("old-profile");
+    std::fs::create_dir(&path).unwrap();
+    std::fs::File::open(&path)
+        .unwrap()
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(20 * 60)),
+        )
+        .unwrap();
+    super::super::browser_install::remove_stale_dirs(dir.path(), "")
+        .await
+        .unwrap();
+    assert!(!path.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stale_cleanup_keeps_live_pool_and_recent_install() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    std::fs::create_dir_all(&root).unwrap();
+    let dir = tempfile::tempdir_in(root).unwrap();
+    let profile = super::super::browser_install::PoolProfile::create(dir.path()).unwrap();
+    let staging = dir.path().join(".install-old");
+    std::fs::create_dir(&staging).unwrap();
+    let age = std::time::SystemTime::now() - Duration::from_secs(20 * 60);
+    for path in [&profile.0, &staging] {
+        std::fs::File::open(path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(age))
+            .unwrap();
+    }
+    super::super::browser_install::remove_stale_dirs(dir.path(), "pool-")
+        .await
+        .unwrap();
+    super::super::browser_install::remove_stale_dirs(dir.path(), ".install-")
+        .await
+        .unwrap();
+    assert!(profile.0.exists());
+    assert!(staging.exists());
+    let path = profile.0.clone();
+    drop(profile);
+    assert!(!path.exists());
+}
+
 #[test]
 fn recorded_chrome_sandbox_failures_are_actionable() {
     let root = b"[1123/040735.447156:ERROR:zygote_host_impl_linux.cc:103] Running as root without --no-sandbox is not supported. See https://crbug.com/638180.\n";
@@ -139,7 +219,7 @@ fn captures_and_clips_console_text_without_splitting_surrogates() {
 async fn refuses_nonempty_profile_before_launch() {
     let scratch = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
     std::fs::create_dir_all(&scratch).unwrap();
-    let profile = tempfile::tempdir_in(scratch).unwrap();
+    let profile = tempfile::tempdir_in(&scratch).unwrap();
     std::fs::write(
         profile.path().join("DevToolsActivePort"),
         "1234\n/devtools/browser/stale",
@@ -350,6 +430,17 @@ echo done >&4"#;
         }
     }
 
+    #[tokio::test]
+    async fn browser_starts_in_its_own_process_group() {
+        let mut child = spawn_sh("printf 'ready\\n' >&4; exec sleep 30", &[]);
+        assert_eq!(line(&mut child.output).await, "ready");
+        // SAFETY: getpgid only inspects the child, whose handle is still owned here.
+        assert_eq!(
+            unsafe { libc::getpgid(child.process.pid) },
+            child.process.pid
+        );
+    }
+
     thread_local! {
         static FORKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
@@ -500,6 +591,8 @@ async fn pipe_frames_handle_fragmentation_and_disconnect() {
 /// Set GOAT2_TEST_CHROME to run this against a real Chrome/Chromium executable.
 #[tokio::test]
 async fn real_browser_capture_when_configured() {
+    #[cfg(unix)]
+    let _guard = POOL_TEST_LOCK.lock().await;
     let chrome = std::env::var_os("GOAT2_TEST_CHROME")
         .map(std::path::PathBuf::from)
         .or_else(super::super::browser_install::system_browser);
@@ -513,7 +606,7 @@ async fn real_browser_capture_when_configured() {
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target")
         });
     std::fs::create_dir_all(&scratch).unwrap();
-    let profile = tempfile::tempdir_in(scratch).unwrap();
+    let profile = tempfile::tempdir_in(&scratch).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let proxy = super::super::public_proxy::PublicProxy::start()
@@ -556,4 +649,373 @@ async fn real_browser_capture_when_configured() {
         "private server received a request"
     );
     proxy.shutdown().await;
+    #[cfg(unix)]
+    if let Some(mut browser) = take_pooled(&PoolKey {
+        executable: chrome,
+        no_sandbox: std::env::var_os("GOAT_SERVER_BROWSER_SANDBOX").is_some_and(|v| v == "0"),
+        root: scratch,
+    }) {
+        browser.shutdown().await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pooled_browser_reuses_context_proxy_recovers_and_reaps() {
+    let _guard = POOL_TEST_LOCK.lock().await;
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    std::fs::create_dir_all(&root).unwrap();
+    let dir = tempfile::tempdir_in(root).unwrap();
+    let profile = dir.path().join("caller");
+    std::fs::create_dir(&profile).unwrap();
+    let browser = dir.path().join("browser");
+    let log = dir.path().join("log");
+    std::fs::write(&browser, r####"#!/usr/bin/python3
+import os, sys, json, time
+log = os.path.join(os.path.dirname(__file__), 'log')
+def record(v):
+    with open(log, 'a') as f:
+        f.write(json.dumps(v) + '\n')
+record({'launch':os.getpid(), 'args':sys.argv[1:]})
+r = os.fdopen(3, 'rb', buffering=0)
+w = os.fdopen(4, 'wb', buffering=0)
+def send(v): w.write(json.dumps(v).encode()+b'\0')
+buf = b''
+while True:
+    c = r.read(1)
+    if not c: break
+    if c != b'\0':
+        buf += c
+        continue
+    cmd = json.loads(buf); buf = b''
+    method = cmd['method']; record({'method':method, 'params':cmd['params']})
+    if method == 'Browser.close':
+        time.sleep(0.5)
+        continue
+    result = {}
+    if method == 'Target.createBrowserContext': result = {'browserContextId':'context'}
+    if method == 'Target.createTarget': result = {'targetId':'target'}
+    if method == 'Target.attachToTarget': result = {'sessionId':'session'}
+    if method == 'Runtime.evaluate': result = {'result':{'value': 100}}
+    if method == 'Page.captureScreenshot': result = {'data':'png'}
+    send({'id':cmd['id'],'result':result})
+    if method == 'Page.navigate': send({'sessionId':'session','method':'Page.loadEventFired','params':{}})
+record({'eof':os.getpid()})
+"####).unwrap();
+    std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o700)).unwrap();
+    async fn read_log(path: &Path) -> Vec<Value> {
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+    async fn wait_log(path: &Path, key: &str, count: usize) -> Vec<Value> {
+        timeout(Duration::from_secs(10), async {
+            loop {
+                let lines = read_log(path).await;
+                if lines.iter().filter(|v| v.get(key).is_some()).count() >= count {
+                    break lines;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("fake browser did not reach readiness")
+    }
+    let capture = |port, ttl| {
+        capture_with_pool_ttl(
+            &browser,
+            "<p>test</p>",
+            320,
+            Appearance::Light,
+            port,
+            &profile,
+            false,
+            ttl,
+        )
+    };
+    capture(1234, Duration::from_secs(10)).await.unwrap();
+    capture(5678, Duration::from_secs(10)).await.unwrap();
+    let lines = read_log(&log).await;
+    let launches: Vec<_> = lines.iter().filter(|v| v.get("launch").is_some()).collect();
+    assert_eq!(launches.len(), 1);
+    let first_pid = launches[0]["launch"].as_i64().unwrap() as libc::pid_t;
+    let args = launches[0]["args"].as_array().unwrap();
+    assert!(
+        args.iter()
+            .any(|a| a == "--proxy-server=socks5://127.0.0.1:1")
+    );
+    let contexts: Vec<_> = lines
+        .iter()
+        .filter(|v| v["method"] == "Target.createBrowserContext")
+        .collect();
+    assert_eq!(contexts.len(), 2);
+    for (entry, port) in contexts.iter().zip([1234, 5678]) {
+        assert_eq!(entry["params"]["disposeOnDetach"], true);
+        assert_eq!(
+            entry["params"]["proxyServer"],
+            format!("socks5://127.0.0.1:{port}")
+        );
+        assert_eq!(entry["params"]["proxyBypassList"], "<-loopback>");
+    }
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|v| v["method"] == "Target.disposeBrowserContext")
+            .count(),
+        2
+    );
+    // The pool still owns this unreaped PID; the next capture must detect its death.
+    assert_eq!(unsafe { libc::kill(first_pid, libc::SIGKILL) }, 0);
+    capture(9012, Duration::from_millis(100)).await.unwrap();
+    let lines = wait_log(&log, "launch", 2).await;
+    let second = lines
+        .iter()
+        .filter(|v| v.get("launch").is_some())
+        .nth(1)
+        .unwrap();
+    let second_pid = second["launch"].as_i64().unwrap() as libc::pid_t;
+    let profile_path = second["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .find_map(|s| s.strip_prefix("--user-data-dir="))
+        .unwrap()
+        .to_owned();
+    // Wait for the idle reaper to remove the slot and start closing the old browser.
+    timeout(Duration::from_secs(10), async {
+        loop {
+            if read_log(&log)
+                .await
+                .iter()
+                .any(|v| v["method"] == "Browser.close")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // The old browser deliberately delays exit, so this proves its shutdown does not hold the pool.
+    timeout(
+        Duration::from_millis(450),
+        capture(3456, Duration::from_millis(100)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    wait_log(&log, "eof", 1).await;
+    timeout(Duration::from_secs(10), async {
+        loop {
+            if !Path::new(&profile_path).exists()
+                && unsafe { libc::kill(second_pid, 0) } == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("idle browser was not reaped");
+    wait_log(&log, "eof", 2).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_closes_pipe_before_waiting_for_browser_exit() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    std::fs::create_dir_all(&root).unwrap();
+    let dir = tempfile::tempdir_in(root).unwrap();
+    let executable = dir.path().join("browser");
+    std::fs::write(&executable, "#!/bin/sh\nprintf 'ready\\n' >&4\ncat <&3 >/dev/null\nprintf eof > \"$(dirname \"$0\")/eof\"\n").unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let key = PoolKey {
+        executable,
+        no_sandbox: false,
+        root: dir.path().to_owned(),
+    };
+    let mut browser = spawn_pooled(&key).unwrap();
+    let mut ready = String::new();
+    timeout(
+        Duration::from_secs(10),
+        browser.cdp.as_mut().unwrap().reader.read_line(&mut ready),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(ready, "ready\n");
+    timeout(Duration::from_secs(1), browser.shutdown())
+        .await
+        .expect("browser waited for SIGKILL");
+    assert_eq!(std::fs::read(dir.path().join("eof")).unwrap(), b"eof");
+    assert!(browser.child.reaped);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pooled_error_disposes_and_cancelled_capture_reaps_profile() {
+    let _guard = POOL_TEST_LOCK.lock().await;
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    std::fs::create_dir_all(&root).unwrap();
+    let dir = tempfile::tempdir_in(root).unwrap();
+    let caller = dir.path().join("caller");
+    std::fs::create_dir(&caller).unwrap();
+    let executable = dir.path().join("browser");
+    std::fs::write(&executable, r####"#!/usr/bin/python3
+import os, sys, json
+root = os.path.dirname(__file__)
+def write(name, value):
+    with open(os.path.join(root, name), 'w') as f: f.write(str(value))
+write('pid', os.getpid())
+write('profile', next(x.split('=',1)[1] for x in sys.argv if x.startswith('--user-data-dir=')))
+r=os.fdopen(3,'rb',buffering=0); w=os.fdopen(4,'wb',buffering=0)
+def send(value): w.write(json.dumps(value).encode()+b'\0')
+buf=b''
+while True:
+    c=r.read(1)
+    if not c: break
+    if c != b'\0': buf+=c; continue
+    cmd=json.loads(buf); buf=b''; method=cmd['method']
+    mode=open(os.path.join(root,'mode')).read()
+    if method == 'Browser.close': continue
+    if method == 'Page.enable' and mode == 'error':
+        send({'id':cmd['id'],'error':{'code':-1,'message':'test'}}); continue
+    if method == 'Page.enable' and mode == 'block':
+        write('blocked', os.getpid())
+        while True: signal.pause()
+    if method == 'Target.disposeBrowserContext': write('disposed', os.getpid())
+    result={}
+    if method == 'Target.createBrowserContext': result={'browserContextId':'context'}
+    if method == 'Target.createTarget': result={'targetId':'target'}
+    if method == 'Target.attachToTarget': result={'sessionId':'session'}
+    if method == 'Runtime.evaluate': result={'result':{'value':100}}
+    if method == 'Page.captureScreenshot': result={'data':'png'}
+    send({'id':cmd['id'],'result':result})
+    if method == 'Page.navigate': send({'sessionId':'session','method':'Page.loadEventFired','params':{}})
+"####.replace("import os, sys, json", "import os, sys, json, signal")).unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(dir.path().join("mode"), "ok").unwrap();
+    let capture = || {
+        capture_with_pool_ttl(
+            &executable,
+            "",
+            320,
+            Appearance::Light,
+            1234,
+            &caller,
+            false,
+            Duration::from_secs(60),
+        )
+    };
+    capture().await.unwrap();
+    let first_pid = std::fs::read_to_string(dir.path().join("pid")).unwrap();
+    std::fs::remove_file(dir.path().join("disposed")).unwrap();
+    std::fs::write(dir.path().join("mode"), "error").unwrap();
+    assert!(capture().await.is_err());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("disposed")).unwrap(),
+        first_pid
+    );
+    std::fs::write(dir.path().join("mode"), "block").unwrap();
+    let mut future = Box::pin(capture());
+    let (pid, pool_profile) = timeout(Duration::from_secs(10), async {
+        loop {
+            tokio::select! {
+                result = &mut future => panic!("capture finished prematurely: {result:?}"),
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {
+                    if let (Ok(pid), Ok(profile)) = (std::fs::read_to_string(dir.path().join("blocked")), std::fs::read_to_string(dir.path().join("profile")))
+                        && let Ok(pid) = pid.parse::<libc::pid_t>() {
+                        break (pid, profile);
+                    }
+                }
+            }
+        }
+    }).await.expect("browser did not reach its blocking command");
+    assert!(Path::new(&pool_profile).exists());
+    drop(future);
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if !Path::new(&pool_profile).exists()
+                && unsafe { libc::kill(pid, 0) } == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("cancelled browser or profile survived");
+    let key = PoolKey {
+        executable,
+        no_sandbox: false,
+        root: dir.path().to_owned(),
+    };
+    assert!(take_pooled(&key).is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelled_capture_kills_browser_and_descendant() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    std::fs::create_dir_all(&root).unwrap();
+    let dir = tempfile::tempdir_in(root).unwrap();
+    let caller = dir.path().join("caller");
+    std::fs::create_dir(&caller).unwrap();
+    let executable = dir.path().join("browser");
+    std::fs::write(
+        &executable,
+        r####"#!/usr/bin/python3
+import os, signal
+root=os.path.dirname(__file__)
+pid=os.fork()
+if pid == 0:
+    with open(os.path.join(root,'grandchild'), 'w') as f: f.write(str(os.getpid()))
+    while True: signal.pause()
+with open(os.path.join(root,'browser-pid'), 'w') as f: f.write(str(os.getpid()))
+while True: signal.pause()
+"####,
+    )
+    .unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut future = Box::pin(capture_html_screenshot(
+        &executable,
+        "",
+        320,
+        Appearance::Light,
+        1234,
+        &caller,
+        false,
+    ));
+    let (pid, grandchild) = timeout(Duration::from_secs(10), async {
+        loop {
+            tokio::select! {
+                result = &mut future => panic!("browser exited before readiness: {result:?}"),
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {
+                    let a = std::fs::read_to_string(dir.path().join("browser-pid"));
+                    let b = std::fs::read_to_string(dir.path().join("grandchild"));
+                    if let (Ok(a), Ok(b)) = (a, b)
+                        && let (Ok(a), Ok(b)) = (a.parse::<libc::pid_t>(), b.parse::<libc::pid_t>()) {
+                        break (a,b);
+                    }
+                }
+            }
+        }
+    }).await.expect("browser and descendant did not become ready");
+    drop(future);
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let gone = |pid| unsafe { libc::kill(pid, 0) } == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+            if gone(pid) && gone(grandchild) { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("browser or descendant was not reaped");
 }

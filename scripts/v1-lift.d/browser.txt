@@ -10,7 +10,7 @@ apps/web/src/browser/browserSurfaceStore.ts
 adapted:apps/web/src/browser/HostedBrowserWebview.tsx 32b9873f9079e0be012985da7295691edd9ff9321b0e2d9dac5c5d0e1121d61e  # GOAT 2 browser2150 + perf1800 + verdict92 + F49: hibernation, recovery, scroll restore, slow-loading notice, and fixed agent viewport without device controls
 apps/web/src/browser/hostedBrowserWebviewStyle.ts
 apps/web/src/browser/webviewCrashRecovery.ts
-adapted:apps/web/src/browser/desktopTabLifetime.ts 279d8d8bc8dbf2b59397631c6e7116a5b8d15727260174bff144cfefc53f12c3  # GOAT 2 browser2150: reserved idle close, cancellation and restored defaults
+adapted:apps/web/src/browser/desktopTabLifetime.ts de399af499b626eb21099350b0a784b75379be819204cd497e882d2caa3368c6  # GOAT 2 browser2150: reserved idle close, cancellation and restored defaults
 apps/web/src/browser/previewRuntimeTabId.ts
 apps/web/src/browser/browserViewportLayout.ts
 apps/web/src/browser/BrowserDeviceToolbar.tsx
@@ -29,13 +29,13 @@ apps/web/src/components/preview/previewAddressError.ts
 apps/web/src/browser/browserRecording.ts
 apps/web/src/components/preview/fileExplorerLabel.ts
 # Adapted (header names every change): agent cursor via @goat2/agent-cursor/canvas, a plain human arrow, the private frame.
-adapted:apps/web/src/browser/recordingCompositor.ts e1667b652d66b735bc7435a70640a85a5359780293ca86f566aa202a4814ff8c
+adapted:apps/web/src/browser/recordingCompositor.ts 46fd47bc2421ae920d06c42d1edf9683a4ab27fd76bf8f84e814ca064edc11bb
 # v1 tests with a GOAT 2 runner (vitest unit).
 apps/web/src/browser/browserSurfaceStore.test.ts
 apps/web/src/browser/hostedBrowserWebviewStyle.test.ts
 apps/web/src/browser/browserViewportLayout.test.ts
 apps/web/src/browser/previewRuntimeTabId.test.ts
-adapted:apps/web/src/browser/desktopTabLifetime.test.ts f0558bab16d7423c9e5010e40574a6da8fd4faaabc3f4018bec9e431a2ffd6d9  # GOAT 2 browser2150: idle close race coverage and timer isolation
+adapted:apps/web/src/browser/desktopTabLifetime.test.ts a34e2d94a44a8aef74f43e077fc51ff8a6512d80c431660b38d07092ac15a7ce  # GOAT 2 browser2150: idle close race coverage and timer isolation
 apps/web/src/components/preview/browserAddressSuggestions.test.ts
 # v1 browser test (vitest browser project): the adapted compositor keeps v1's size, letterbox and idle-frame behaviour.
 apps/web/src/browser/recordingCompositor.browser.test.ts

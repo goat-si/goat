@@ -89,6 +89,15 @@ describe("decideFrame", () => {
 });
 
 describe("prepareCaptureRedaction", () => {
+  it("reuses the initial document snapshot during setup but rescans at the capture verification boundary", async () => {
+    const cdp = makeFakeCdp({ frames: [{ ...TOP_FRAME, shadowRoots: [55] }] });
+    const redaction = await prepare(cdp);
+    const scans = () => cdp.commands.filter((command) => command.method === "DOM.getDocument").length;
+    assert.equal(scans(), 1);
+    await redaction.verify();
+    assert.equal(scans(), 2);
+    await redaction.cleanup();
+  });
   it("installs, collects, applies the shared decision and verifies every frame, then undoes everything", async () => {
     const cdp = makeFakeCdp({
       frames: [{ ...TOP_FRAME, fields: [{ type: "password", value: "hunter2" }, { value: "visible-text" }], shadowRoots: [55] }],

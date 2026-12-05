@@ -36,6 +36,18 @@ const makeHost = () => {
 
 const makeKit = () => {
   const kit = makeTestPort();
+  const graceHandles: unknown[] = [];
+  const clearedHandles: unknown[] = [];
+  const setTimer = kit.port.setTimeout;
+  const clearTimer = kit.port.clearTimeout;
+  Object.assign(kit.port, {
+    setTimeout: (callback: () => void, delay: number) => {
+      const handle = setTimer(callback, delay);
+      if (delay === RECORDING_ARM_GRACE_MS) graceHandles.push(handle);
+      return handle;
+    },
+    clearTimeout: (handle: unknown) => { clearedHandles.push(handle); clearTimer(handle); },
+  });
   const artifacts = makeArtifactPort();
   const manager = createPreviewManager(kit.port, { artifacts });
   const guests = new Map<number, ReturnType<typeof makeCaptureGuest>>();
@@ -55,7 +67,7 @@ const makeKit = () => {
     await flush();
     return guest;
   };
-  return { ...kit, manager, artifacts, host, grant, register };
+  return { ...kit, manager, artifacts, host, grant, register, graceHandles, clearedHandles };
 };
 
 const cursorSends = (guest: ReturnType<typeof makeCaptureGuest>) =>
@@ -63,6 +75,17 @@ const cursorSends = (guest: ReturnType<typeof makeCaptureGuest>) =>
 const helperMethods = (guest: ReturnType<typeof makeCaptureGuest>) => guest.cdp.helperCalls.map((call) => call.method);
 
 describe("PreviewManager recordings", () => {
+  it("clears the grace timer when an arm is replaced or stopped", async () => {
+    const kit = makeKit();
+    const a = await kit.register("tab_a", 41);
+    await kit.register("tab_b", 42);
+    await kit.manager.startRecording("tab_a");
+    Object.assign(a.wc, { isDestroyed: () => true });
+    await kit.manager.startRecording("tab_b");
+    assert.ok(kit.clearedHandles.includes(kit.graceHandles[0]));
+    await kit.manager.stopRecording("tab_b");
+    assert.ok(kit.clearedHandles.includes(kit.graceHandles[1]));
+  });
   // v1 :1727 and :1799.
   it("grants each recording its own tab frame, and only to the host frame that armed it", async () => {
     const kit = makeKit();
@@ -147,6 +170,7 @@ describe("PreviewManager recordings", () => {
     await start;
     await stop;
     assert.equal(kit.manager.recording.pendingTabId(), null);
+    assert.ok(kit.clearedHandles.includes(kit.graceHandles[0]), "stop clears its grace timeout");
     assert.deepEqual(kit.grant(), {});
     assert.deepEqual(kit.manager.screencast.activeTabs(), []);
     assert.deepEqual(cleanupSawCapture, [false]);
@@ -182,6 +206,7 @@ describe("PreviewManager recordings", () => {
     });
     assert.equal(normalizeCaptureFailure(failure as Error, "recording-start").reason, "capture-unavailable");
     assert.equal(kit.manager.recording.pendingTabId(), null);
+    assert.ok(kit.clearedHandles.includes(kit.graceHandles[0]), "failed start clears its grace timeout");
     assert.deepEqual(kit.manager.screencast.activeTabs(), []);
     assert.deepEqual(kit.manager.recording.maskedTabs(), []);
     assert.equal(helperMethods(guest).at(-1), "cleanup");
@@ -234,6 +259,7 @@ describe("PreviewManager recordings", () => {
     await assert.rejects(kit.manager.startRecording("tab_b"), (error: unknown) => (error as { _tag?: string })._tag === "PreviewMainWindowClosedError");
     await flush(300);
     assert.equal(kit.manager.recording.pendingTabId(), null);
+    assert.ok(kit.clearedHandles.includes(kit.graceHandles[0]), "stopAll clears its grace timeout");
     assert.deepEqual(kit.manager.screencast.activeTabs(), []);
     assert.deepEqual(kit.manager.recording.maskedTabs(), []);
     assert.deepEqual(kit.grant(), {});

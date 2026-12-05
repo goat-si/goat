@@ -51,6 +51,7 @@ export async function createRecordingCompositor(
   let sized = false;
   let frameId: number | undefined;
   let timer: number | undefined;
+  let lastActivity = performance.now();
   const draw = () => {
     if (disposed || video.readyState < 2) return;
     // The encoded size stays at the first frame's: avc1 MP4 stores one set of decoder
@@ -83,11 +84,12 @@ export async function createRecordingCompositor(
     }
     window.clearTimeout(timer);
     // captureStream only emits on a draw; repainting an idle frame lets the encoder sharpen it.
-    const idle = 1000 / options.frameRate;
-    timer = window.setTimeout(draw, Math.min(decorations.nextRedraw(now) ?? idle, idle));
+    const idle = decorations.isPrivate || now - lastActivity >= 2000 ? 500 : 1000 / options.frameRate;
+    timer = window.setTimeout(draw, decorations.isPrivate ? idle : Math.min(decorations.nextRedraw(now) ?? idle, idle));
   };
   const frame = () => {
     if (disposed) return;
+    lastActivity = performance.now();
     draw();
     frameId = video.requestVideoFrameCallback(frame);
   };
@@ -102,9 +104,12 @@ export async function createRecordingCompositor(
     video.pause();
     video.srcObject = null;
     for (const track of output.getTracks()) track.stop();
+    canvas.width = 0;
+    canvas.height = 0;
   };
   try {
     unsubscribe = subscribe((input) => {
+      lastActivity = performance.now();
       decorations.apply(input, performance.now());
       draw();
     });

@@ -163,8 +163,14 @@ export const prepareCaptureRedaction = async (input: {
   const priorAutoAttach = (autoAttachHeld.get(debuggee) ?? false) || debuggeeHolds.has(debuggee);
   let autoAttachChanged = false;
   let cleaned = false;
+  const snapshots = new Map<string | undefined, DomNode>();
+  let domGeneration = 0;
 
   const onMessage: RedactionMessageListener = (_event, method, params, sessionId) => {
+    if (method.startsWith("DOM.") || method.startsWith("Page.frame") || method.startsWith("Target.")) {
+      domGeneration += 1;
+      snapshots.clear();
+    }
     const value = params as {
       sessionId?: string;
       targetInfo?: { type?: string; targetId?: string; parentFrameId?: string };
@@ -232,14 +238,20 @@ export const prepareCaptureRedaction = async (input: {
   };
 
   // Step 2: every shadow root of every installed frame adopts the mask (closed roots too).
-  const adoptShadowRoots = async (): Promise<void> => {
+  const adoptShadowRoots = async (reuseSnapshot = false): Promise<void> => {
     for (const sessionId of touchedSessions) {
       const sessionFrames = [...frames.values()].filter((frame) => frame.sessionId === sessionId);
       const top = sessionFrames.find((frame) => frame.parentId === undefined || !frames.has(frame.parentId) || frames.get(frame.parentId)?.sessionId !== sessionId);
       if (!top) continue;
       const roots: Array<{ readonly frameId: string; readonly backendNodeId: number }> = [];
       try {
-        const document = await send<{ root?: DomNode }>("DOM.getDocument", { depth: -1, pierce: true }, sessionId);
+        let root = reuseSnapshot ? snapshots.get(sessionId) : undefined;
+        if (!root) {
+          const generation = domGeneration;
+          const document = await send<{ root?: DomNode }>("DOM.getDocument", { depth: -1, pierce: true }, sessionId);
+          root = document?.root;
+          if (root && generation === domGeneration) snapshots.set(sessionId, root);
+        }
         const walk = (node: DomNode, frameId: string) => {
           for (const root of node.shadowRoots ?? []) {
             roots.push({ frameId, backendNodeId: root.backendNodeId });
@@ -248,7 +260,7 @@ export const prepareCaptureRedaction = async (input: {
           for (const child of node.children ?? []) walk(child, frameId);
           if (node.contentDocument) walk(node.contentDocument, node.frameId ?? frameId);
         };
-        if (document?.root) walk(document.root, top.frameId);
+        if (root) walk(root, top.frameId);
       } catch (cause) {
         for (const frame of sessionFrames) if (frame.state !== "failed") failFrame(frame, "DOM.getDocument", cause);
         continue;
@@ -265,8 +277,8 @@ export const prepareCaptureRedaction = async (input: {
     }
   };
 
-  const verifyFrames = async (): Promise<void> => {
-    await adoptShadowRoots();
+  const verifyFrames = async (reuseSnapshot = false): Promise<void> => {
+    await adoptShadowRoots(reuseSnapshot);
     for (const frame of frames.values()) {
       if (frame.state !== "installed" && frame.state !== "verified") continue;
       let result: FrameVerification;
@@ -404,7 +416,7 @@ export const prepareCaptureRedaction = async (input: {
     }
 
     // Step 5, then frame-hosting elements of verified frames are shown.
-    await verifyFrames();
+    await verifyFrames(true);
     for (const frame of frames.values()) {
       if (frame.isTop || frame.state !== "verified" || frame.parentId === undefined) continue;
       const parent = frames.get(frame.parentId);

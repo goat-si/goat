@@ -10,6 +10,30 @@ const MAX_UPLOAD_PATH_CHARS = 4096;
 const MAX_UPLOAD_FILE_BYTES = 100 * 1024 * 1024;
 const MAX_STAGED_DIRS_PER_TAB = 64;
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
+const STAGING_PREFIX = "goat2-bh-up-";
+const ORPHAN_MIN_AGE_MS = 20 * 60_000;
+
+/** Reap old staging directories only when their recorded owner is known to have exited. */
+export async function sweepOrphanUploadStaging(options?: { readonly baseDir?: string; readonly nowMs?: number }): Promise<void> {
+  const baseDir = options?.baseDir ?? NodeOs.tmpdir();
+  const now = options?.nowMs ?? Date.now();
+  const entries = await NodeFs.promises.readdir(baseDir, { withFileTypes: true });
+  for (const entry of entries) {
+    const match = /^goat2-bh-up-([1-9][0-9]*)-[a-zA-Z0-9]+$/.exec(entry.name);
+    if (!entry.isDirectory() || !match) continue;
+    const pid = Number(match[1]);
+    if (!Number.isSafeInteger(pid) || pid > 2_147_483_647) continue;
+    const path = NodePath.join(baseDir, entry.name);
+    try {
+      const stat = await NodeFs.promises.lstat(path);
+      if (!stat.isDirectory() || now - stat.mtimeMs < ORPHAN_MIN_AGE_MS) continue;
+      try { process.kill(pid, 0); continue; } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue;
+      }
+      await NodeFs.promises.rm(path, { recursive: true, force: true });
+    } catch { /* A concurrent cleanup or an unreadable directory can be ignored. */ }
+  }
+}
 
 interface NormalizedRoot {
   readonly rawResolved: string;
@@ -67,7 +91,7 @@ function copyFdToPrivateStage(fd: number, originalPath: string): { readonly dir:
     if (!st.isFile() || st.size > MAX_UPLOAD_FILE_BYTES) {
       return null;
     }
-    stagedDir = NodeFs.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "goat2-bh-up-"));
+    stagedDir = NodeFs.mkdtempSync(NodePath.join(NodeOs.tmpdir(), `${STAGING_PREFIX}${process.pid}-`));
     if (process.platform !== "win32") {
       NodeFs.chmodSync(stagedDir, 0o700);
     }

@@ -232,7 +232,44 @@ impl Drop for Staging {
     }
 }
 
-/// Remove only old directories; never follow symlinks or remove recent work.
+static ACTIVE_PROFILES: std::sync::Mutex<Option<std::collections::HashSet<PathBuf>>> =
+    std::sync::Mutex::new(None);
+
+/// A pool profile is registered under the same lock used by stale cleanup.
+#[cfg(unix)]
+pub(super) struct PoolProfile(pub PathBuf);
+
+#[cfg(unix)]
+impl PoolProfile {
+    pub(super) fn create(root: &Path) -> std::io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut active = ACTIVE_PROFILES.lock().unwrap_or_else(|e| e.into_inner());
+        let path = root.join(format!(
+            "pool-{}-{:032x}",
+            std::process::id(),
+            rand::random::<u128>()
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700).create(&path)?;
+        active
+            .get_or_insert_with(Default::default)
+            .insert(path.clone());
+        Ok(Self(path))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for PoolProfile {
+    fn drop(&mut self) {
+        let mut active = ACTIVE_PROFILES.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = std::fs::remove_dir_all(&self.0);
+        if let Some(active) = active.as_mut() {
+            active.remove(&self.0);
+        }
+    }
+}
+
+/// Remove only old directories; never follow symlinks or remove recent or active work.
 pub async fn remove_stale_dirs(root: &Path, prefix: &str) -> std::io::Result<()> {
     let mut entries = match tokio::fs::read_dir(root).await {
         Ok(entries) => entries,
@@ -247,8 +284,32 @@ pub async fn remove_stale_dirs(root: &Path, prefix: &str) -> std::io::Result<()>
         if !entry.file_type().await?.is_dir() {
             continue;
         }
-        if metadata.modified()?.elapsed().unwrap_or_default() > Duration::from_secs(3600) {
-            tokio::fs::remove_dir_all(entry.path()).await?;
+        let age = if prefix == ".install-" { 3600 } else { 900 };
+        if metadata.modified()?.elapsed().unwrap_or_default() > Duration::from_secs(age) {
+            let path = entry.path();
+            let active = ACTIVE_PROFILES.lock().unwrap_or_else(|e| e.into_inner());
+            #[cfg(unix)]
+            if entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_prefix("pool-"))
+                .and_then(|rest| rest.split_once('-'))
+                .and_then(|(pid, _)| pid.parse::<libc::pid_t>().ok())
+                .filter(|pid| *pid > 0)
+                .is_some_and(|pid| {
+                    // Unknown errors are treated as alive; only ESRCH proves the owner is gone.
+                    (unsafe { libc::kill(pid, 0) }) == 0
+                        || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+                })
+            {
+                continue;
+            }
+            if !active
+                .as_ref()
+                .is_some_and(|profiles| profiles.contains(&path))
+            {
+                std::fs::remove_dir_all(path)?;
+            }
         }
     }
     Ok(())

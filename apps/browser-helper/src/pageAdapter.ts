@@ -278,8 +278,10 @@ function wrapPlaywrightPage(
         const worldEpoch = nextWorldEpoch;
         nextWorldEpoch += 1;
         const seedId = worldEpoch * WORLD_ID_STRIDE + 1;
+        // domScripts uses numeric IDs and removes collected or disconnected entries on lookup.
+        // Require WeakRef so its compatibility fallback cannot retain strong DOM references.
         const seeded = await session.send("Runtime.evaluate", {
-          expression: `globalThis["__goat2_isolated_reg__"] = { elToId: new WeakMap(), idToEl: new Map(), nextId: ${seedId} };`,
+          expression: `if (typeof WeakRef !== "function") throw new Error("WeakRef unavailable"); globalThis["__goat2_isolated_reg__"] = { elToId: new WeakMap(), idToEl: new Map(), nextId: ${seedId} };`,
           contextId: executionContextId,
           returnByValue: true,
         });
@@ -367,6 +369,9 @@ function wrapPlaywrightPage(
       }
     },
     async close() {
+      const session = cdpSession ?? await cdpSessionPromise?.catch(() => null);
+      if (session) await session.detach().catch(() => undefined);
+      cdpSession = null;
       if (!page.isClosed()) await page.close();
     },
     isClosed: () => page.isClosed(),

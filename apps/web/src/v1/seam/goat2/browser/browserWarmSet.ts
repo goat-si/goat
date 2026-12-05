@@ -1,5 +1,5 @@
-export const DEFAULT_BROWSER_WARM_SOFT_CAP = 12;
-export const DEFAULT_BROWSER_IDLE_TTL_MS = 600_000;
+export const DEFAULT_BROWSER_WARM_SOFT_CAP = 8;
+export const DEFAULT_BROWSER_IDLE_TTL_MS = 240_000;
 export const BROWSER_REQUEST_GRACE_MS = 60_000;
 
 export interface BrowserWarmCandidate {

@@ -47,6 +47,7 @@ interface CapturableNativeImage {
   readonly resize?: (options: { readonly width?: number; readonly height?: number }) => CapturableNativeImage;
   readonly toDataURL: () => string;
   readonly toJPEG?: (quality: number) => Uint8Array;
+  readonly toBitmap?: (options?: { readonly scaleFactor?: number }) => Uint8Array;
 }
 
 interface CapturableWebviewElement extends HTMLElement {
@@ -81,6 +82,7 @@ async function renderBlurredThumbnailDataUrl(sourceDataUrl: string): Promise<str
   return new Promise<string | null>((resolve) => {
     const img = new Image();
     img.onload = () => {
+      let canvas: HTMLCanvasElement | undefined;
       try {
         const naturalWidth = img.naturalWidth || img.width;
         const naturalHeight = img.naturalHeight || img.height;
@@ -90,7 +92,7 @@ async function renderBlurredThumbnailDataUrl(sourceDataUrl: string): Promise<str
         }
         const targetWidth = Math.min(SPACE_THUMBNAIL_MAX_WIDTH, naturalWidth);
         const targetHeight = Math.max(1, Math.round((naturalHeight / naturalWidth) * targetWidth));
-        const canvas = document.createElement("canvas");
+        canvas = document.createElement("canvas");
         canvas.width = targetWidth;
         canvas.height = targetHeight;
         const ctx = canvas.getContext("2d");
@@ -106,6 +108,11 @@ async function renderBlurredThumbnailDataUrl(sourceDataUrl: string): Promise<str
         resolve(jpeg.startsWith("data:image/jpeg") ? jpeg : null);
       } catch {
         resolve(null);
+      } finally {
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
       }
     };
     img.onerror = () => resolve(null);
@@ -120,6 +127,56 @@ async function encodeNativeImageToThumbnail(image: CapturableNativeImage): Promi
     typeof image.resize === "function" && (!size || size.width > SPACE_THUMBNAIL_MAX_WIDTH)
       ? image.resize({ width: SPACE_THUMBNAIL_MAX_WIDTH })
       : image;
+
+  const bitmapSize = resized.getSize?.();
+  if (resized.toBitmap && bitmapSize && typeof document !== "undefined" && typeof ImageData !== "undefined") {
+    let source: HTMLCanvasElement | undefined;
+    let canvas: HTMLCanvasElement | undefined;
+    try {
+      const result = (() => {
+        const { width, height } = bitmapSize;
+        if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) return null;
+        const bitmap = resized.toBitmap({ scaleFactor: 1 });
+        if (bitmap.length !== width * height * 4) return null;
+        const pixels = new Uint8ClampedArray(bitmap.length);
+        for (let i = 0; i < bitmap.length; i += 4) {
+          const alpha = bitmap[i + 3] ?? 0;
+          const scale = alpha === 0 ? 0 : 255 / alpha;
+          pixels[i] = (bitmap[i + 2] ?? 0) * scale;
+          pixels[i + 1] = (bitmap[i + 1] ?? 0) * scale;
+          pixels[i + 2] = (bitmap[i] ?? 0) * scale;
+          pixels[i + 3] = alpha;
+        }
+        source = document.createElement("canvas");
+        source.width = width;
+        source.height = height;
+        const sourceContext = source.getContext("2d");
+        if (!sourceContext) return null;
+        sourceContext.putImageData(new ImageData(pixels, width, height), 0, 0);
+        canvas = document.createElement("canvas");
+        canvas.width = Math.min(SPACE_THUMBNAIL_MAX_WIDTH, width);
+        canvas.height = Math.max(1, Math.round((height / width) * canvas.width));
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return null;
+        if ("filter" in ctx) ctx.filter = `blur(${SPACE_THUMBNAIL_BLUR_PX}px)`;
+        ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+        const jpeg = canvas.toDataURL("image/jpeg", SPACE_THUMBNAIL_JPEG_QUALITY);
+        return jpeg.startsWith("data:image/jpeg") ? jpeg : null;
+      })();
+      if (result) return result;
+    } catch {
+      // Fall back to the legacy JPEG path.
+    } finally {
+      if (source) {
+        source.width = 0;
+        source.height = 0;
+      }
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    }
+  }
 
   const rawDataUrl =
     typeof resized.toJPEG === "function"

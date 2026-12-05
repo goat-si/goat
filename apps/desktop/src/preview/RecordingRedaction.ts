@@ -159,12 +159,19 @@ export const prepareRecordingRedaction = async (input: {
   const reasons = new Set<string>();
   const attaching = new Set<Promise<void>>();
   const scanRequested = new Set<string | undefined>();
+  const domEventsAvailable = new Set<string | undefined>();
+  const setupSnapshots = new Map<string | undefined, DomNode>();
+  let domGeneration = 0;
+  let collectingSetupSnapshots = true;
   const work = new AsyncLock();
   let reportedPrivate = false;
   let stopped = false;
   let holding = false;
   let tickTimer: unknown;
   let tickCount = 0;
+  let scanInterval = SCAN_EVERY_TICKS;
+  let ticksSinceScan = 0;
+  const resetScanCadence = () => { scanInterval = SCAN_EVERY_TICKS; ticksSinceScan = 0; };
   let mainSource: string | undefined;
   let resolveSources!: () => void;
   let rejectSources!: (cause: unknown) => void;
@@ -186,6 +193,7 @@ export const prepareRecordingRedaction = async (input: {
     }
   };
   const mark = (reason: string) => {
+    resetScanCadence();
     reasons.add(reason);
     report();
   };
@@ -256,8 +264,14 @@ export const prepareRecordingRedaction = async (input: {
       ? [...frames.values()].find((frame) => frame.isTop)?.frameId
       : sessions.get(sessionId)?.targetId;
   /** Every document of a session (its root frame and same-process child frames) with its frame id. */
-  const sessionDocuments = async (sessionId: string | undefined) => {
-    const document = await send<{ root?: DomNode }>("DOM.getDocument", { depth: -1, pierce: true }, sessionId);
+  const sessionDocuments = async (sessionId: string | undefined, reuse = false) => {
+    let root = reuse ? setupSnapshots.get(sessionId) : undefined;
+    if (!root) {
+      const generation = domGeneration;
+      const document = await send<{ root?: DomNode }>("DOM.getDocument", { depth: -1, pierce: true }, sessionId);
+      root = document?.root;
+      if (root && collectingSetupSnapshots && generation === domGeneration && domEventsAvailable.has(sessionId)) setupSnapshots.set(sessionId, root);
+    }
     const documents: Array<{ readonly frameId: string; readonly backendNodeId: number }> = [];
     const roots: Array<{ readonly frameId: string; readonly backendNodeId: number }> = [];
     const walk = (node: DomNode, frameId: string) => {
@@ -273,9 +287,9 @@ export const prepareRecordingRedaction = async (input: {
       }
     };
     const rootFrameId = sessionRootFrameId(sessionId);
-    if (document?.root && rootFrameId !== undefined) {
-      documents.push({ frameId: rootFrameId, backendNodeId: document.root.backendNodeId });
-      walk(document.root, rootFrameId);
+    if (root && rootFrameId !== undefined) {
+      documents.push({ frameId: rootFrameId, backendNodeId: root.backendNodeId });
+      walk(root, rootFrameId);
     }
     return { documents, roots };
   };
@@ -304,10 +318,10 @@ export const prepareRecordingRedaction = async (input: {
   };
 
   /** Adopts every shadow root of a session; "adopt" mode reports roots found without our sheets (bare). */
-  const scanSession = async (sessionId: string | undefined, mode: "addRoot" | "adopt"): Promise<void> => {
+  const scanSession = async (sessionId: string | undefined, mode: "addRoot" | "adopt", reuse = false): Promise<void> => {
     let roots: ReadonlyArray<{ readonly frameId: string; readonly backendNodeId: number }>;
     try {
-      ({ roots } = await sessionDocuments(sessionId));
+      ({ roots } = await sessionDocuments(sessionId, reuse));
     } catch (cause) {
       for (const frame of frames.values())
         if (frame.sessionId === sessionId && frame.state !== "failed") {
@@ -424,7 +438,7 @@ export const prepareRecordingRedaction = async (input: {
       if (typeof added?.identifier !== "string") throw new Error("new-document script not added");
       session.scripts.push(added.identifier);
     }
-    await send("DOM.enable", {}, sessionId).catch((cause: unknown) =>
+    await send("DOM.enable", {}, sessionId).then(() => domEventsAvailable.add(sessionId)).catch((cause: unknown) =>
       log(`recording redaction: DOM events unavailable: ${String(cause)}`),
     );
     await send("Target.setAutoAttach", AUTO_ATTACH, sessionId);
@@ -452,6 +466,11 @@ export const prepareRecordingRedaction = async (input: {
     if (stopped) return;
     // Electron reports the tab's own session as "" (flattened child sessions by their id).
     const sessionId = rawSessionId === "" ? undefined : rawSessionId;
+    if (method.startsWith("Page.frame") || method.startsWith("Target.") || method.startsWith("DOM.")) {
+      resetScanCadence();
+      domGeneration += 1;
+      setupSnapshots.clear();
+    }
     const value = (params ?? {}) as {
       sessionId?: string;
       targetInfo?: { type?: string; targetId?: string; parentFrameId?: string };
@@ -487,6 +506,7 @@ export const prepareRecordingRedaction = async (input: {
       case "Target.detachedFromTarget": {
         if (typeof value.sessionId !== "string") return;
         sessions.delete(value.sessionId);
+        domEventsAvailable.delete(value.sessionId);
         for (const frame of [...frames.values()]) if (frame.sessionId === value.sessionId) forgetFrame(frame.frameId);
         return;
       }
@@ -512,6 +532,8 @@ export const prepareRecordingRedaction = async (input: {
         return;
       }
       case "DOM.shadowRootPushed":
+      case "DOM.childNodeInserted":
+      case "DOM.documentUpdated":
         scanRequested.add(sessionId);
         queue(() => scanRequestedSessions());
         return;
@@ -540,7 +562,13 @@ export const prepareRecordingRedaction = async (input: {
       mark("control");
       return;
     }
-    if (tickCount % SCAN_EVERY_TICKS === 0) for (const sessionId of sessions.keys()) scanRequested.add(sessionId);
+    ticksSinceScan += 1;
+    if (ticksSinceScan >= scanInterval) {
+      for (const sessionId of sessions.keys()) scanRequested.add(sessionId);
+      ticksSinceScan = 0;
+      if (reasons.size === 0 && [...sessions.keys()].every((sessionId) => domEventsAvailable.has(sessionId)))
+        scanInterval = Math.min(scanInterval * 2, SCAN_EVERY_TICKS * 8);
+    }
     if (scanRequested.size > 0) {
       const requested = [...scanRequested];
       scanRequested.clear();
@@ -745,7 +773,9 @@ export const prepareRecordingRedaction = async (input: {
           failFrame(frame, "install", cause);
         }
       }
-      for (const [sessionId, session] of sessions) if (session.state === "ready") await scanSession(sessionId, "addRoot");
+      for (const [sessionId, session] of sessions) if (session.state === "ready") await scanSession(sessionId, "addRoot", true);
+      collectingSetupSnapshots = false;
+      setupSnapshots.clear();
       for (const frame of frames.values()) {
         if (frame.state === "failed") continue;
         try {

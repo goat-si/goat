@@ -68,7 +68,7 @@ interface CapturedImage {
   isEmpty?(): boolean;
   toJPEG?(quality: number): Uint8Array;
   crop?(rect: { x: number; y: number; width: number; height: number }): CapturedImage;
-  getSize?(): { width: number; height: number };
+  getSize?(scaleFactor?: number): { width: number; height: number };
   resize?(options: { width?: number; height?: number; quality?: "good" | "better" | "best" }): CapturedImage;
 }
 
@@ -450,7 +450,16 @@ export const createScreencast = (deps: {
         await redaction.verify();
         try {
           image = await capture();
-          if (image.toPNG().byteLength === 0) {
+          let empty: boolean;
+          if (image.isEmpty) {
+            empty = image.isEmpty();
+          } else {
+            const png = image.toPNG();
+            empty = png.byteLength === 0;
+            const original = image;
+            image = Object.assign(Object.create(original) as CapturedImage, { toPNG: () => png });
+          }
+          if (empty) {
             throw new PreviewOperationError({
               ...errorContext,
               cause: new Error("capturePage returned empty PNG bytes"),
@@ -563,23 +572,31 @@ export const createScreencast = (deps: {
       // Byte-budget downscaling below restarts from this (possibly cropped) frame each step.
       const croppedImage = workingImage;
       const dipSize = workingImage.getSize?.();
-      let png = workingImage.toPNG();
-      let size = readPngDimensions(png) ?? dipSize ?? { width: 0, height: 0 };
+      let fallbackPng: Uint8Array | undefined;
+      if (!dipSize) fallbackPng = workingImage.toPNG();
+      let size = workingImage.getSize?.(1) ?? (fallbackPng && readPngDimensions(fallbackPng)) ?? { width: 0, height: 0 };
       if (cssWidth <= 0) cssWidth = dipSize && dipSize.width > 0 ? dipSize.width : size.width;
       if (cssHeight <= 0) cssHeight = dipSize && dipSize.height > 0 ? dipSize.height : size.height;
       if (workingImage.resize && cssWidth > 0 && cssHeight > 0) {
         const targetWidth = Math.max(1, Math.min(Math.round(cssWidth), MAX_AUTOMATION_SCREENSHOT_WIDTH));
         const targetHeight = Math.max(1, Math.round(cssHeight * (targetWidth / cssWidth)));
-        if (size.width > targetWidth || size.height > targetHeight) {
+        // NativeImage.getSize reports DIP, while the backing pixels may be Retina scale.
+        if (size.width >= targetWidth || size.height >= targetHeight) {
           const resized = workingImage.resize({ width: targetWidth, height: targetHeight });
-          const resizedPng = resized.toPNG();
-          const resizedSize = readPngDimensions(resizedPng) ?? resized.getSize?.();
+          const resizedSize = resized.getSize?.(1) ?? { width: targetWidth, height: targetHeight };
           if (resizedSize && resizedSize.width > 0 && resizedSize.height > 0) {
             workingImage = resized;
-            png = resizedPng;
+            fallbackPng = undefined;
             size = resizedSize;
           }
         }
+      }
+      const jpeg = options?.format === "jpeg" && !!workingImage.toJPEG;
+      const quality = Math.min(100, Math.max(1, Math.round(options?.quality ?? 80)));
+      const encode = (source: CapturedImage): Uint8Array => jpeg && source.toJPEG ? source.toJPEG(quality) : source.toPNG();
+      let png = fallbackPng && !jpeg ? fallbackPng : encode(workingImage);
+      size = (jpeg ? readJpegDimensions(png) : readPngDimensions(png)) ?? size;
+      if (workingImage.resize && cssWidth > 0 && cssHeight > 0) {
         // Iteratively downscale high-entropy captures that still exceed the host image byte budget while
         // preserving cssWidth/cssHeight so screenshot-to-CSS coordinate mapping stays exact.
         let downscaleWidth = size.width;
@@ -589,8 +606,9 @@ export const createScreencast = (deps: {
           const nextHeight = Math.max(1, Math.round(cssHeight * (nextWidth / cssWidth)));
           const resized = croppedImage.resize?.({ width: nextWidth, height: nextHeight });
           if (!resized) break;
-          const resizedPng = resized.toPNG();
-          const resizedSize = readPngDimensions(resizedPng) ?? resized.getSize?.();
+          if (jpeg && !resized.toJPEG) break;
+          const resizedPng = encode(resized);
+          const resizedSize = (jpeg ? readJpegDimensions(resizedPng) : readPngDimensions(resizedPng)) ?? resized.getSize?.(1);
           if (!resizedSize || resizedSize.width <= 0 || resizedSize.height <= 0) break;
           workingImage = resized;
           png = resizedPng;
@@ -598,26 +616,13 @@ export const createScreencast = (deps: {
           downscaleWidth = resizedSize.width;
         }
       }
-      if (options?.format === "jpeg" && workingImage.toJPEG) {
-        const quality = Math.min(100, Math.max(1, Math.round(options.quality ?? 80)));
-        const jpeg = workingImage.toJPEG(quality);
-        const jpegSize = readJpegDimensions(jpeg) ?? workingImage.getSize?.() ?? size;
-        return {
-          png: jpeg,
-          width: jpegSize.width,
-          height: jpegSize.height,
-          ...(cssWidth > 0 ? { cssWidth } : {}),
-          ...(cssHeight > 0 ? { cssHeight } : {}),
-          mimeType: "image/jpeg",
-        };
-      }
       return {
         png,
         width: size.width,
         height: size.height,
         ...(cssWidth > 0 ? { cssWidth } : {}),
         ...(cssHeight > 0 ? { cssHeight } : {}),
-        mimeType: "image/png",
+        mimeType: jpeg ? "image/jpeg" : "image/png",
       };
     });
 

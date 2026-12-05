@@ -83,6 +83,31 @@ pub async fn capture_html_screenshot(
     profile_directory: &Path,
     no_sandbox: bool,
 ) -> Result<BrowserCapture, BrowserCaptureError> {
+    capture_with_pool_ttl(
+        executable,
+        html,
+        width,
+        appearance,
+        proxy_port,
+        profile_directory,
+        no_sandbox,
+        Duration::from_secs(90),
+    )
+    .await
+}
+
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+async fn capture_with_pool_ttl(
+    executable: &Path,
+    html: &str,
+    width: u32,
+    appearance: Appearance,
+    proxy_port: u16,
+    profile_directory: &Path,
+    no_sandbox: bool,
+    idle_ttl: Duration,
+) -> Result<BrowserCapture, BrowserCaptureError> {
     if width == 0 || proxy_port == 0 {
         return Err(BrowserCaptureError("invalid width or proxy port".into()));
     }
@@ -99,6 +124,87 @@ pub async fn capture_html_screenshot(
             "the browser profile must be empty".into(),
         ));
     }
+    let root = profile_directory
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("/tmp"));
+    let key = PoolKey {
+        executable: executable.to_owned(),
+        no_sandbox,
+        root: root.to_owned(),
+    };
+    let mut entry = take_pooled(&key);
+    let reused = entry.is_some();
+    if entry.is_none() {
+        entry = Some(spawn_pooled(&key)?);
+    }
+    let mut browser = entry.expect("browser was just acquired");
+    let mut context = browser.create_context(proxy_port).await;
+    if reused && context.is_err() {
+        browser.shutdown().await;
+        browser = spawn_pooled(&key)?;
+        context = browser.create_context(proxy_port).await;
+    }
+    let context = match context {
+        Ok(context) => context,
+        Err(error) => return Err(browser.shutdown_with_error(error).await),
+    };
+    browser.cdp.as_mut().expect("live CDP").reset(html);
+    let capture = timeout(
+        Duration::from_secs(20),
+        browser
+            .cdp
+            .as_mut()
+            .expect("live CDP")
+            .capture_in_context(width, appearance, &context),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        Err(BrowserCaptureError(
+            "the page did not finish loading within 20 seconds".into(),
+        ))
+    });
+    let disposed = timeout(
+        Duration::from_secs(2),
+        browser.cdp.as_mut().expect("live CDP").command(
+            "Target.disposeBrowserContext",
+            json!({"browserContextId":context}),
+            false,
+        ),
+    )
+    .await;
+    let reusable = capture.is_ok()
+        && matches!(disposed, Ok(Ok(_)))
+        && matches!(browser.child.try_reap(), Ok(false));
+    if reusable {
+        put_pooled(key, browser, idle_ttl);
+        capture
+    } else {
+        let result = match (capture, disposed) {
+            (Err(error), _) => Err(error),
+            (Ok(_), Err(_)) => Err(BrowserCaptureError(
+                "browser context disposal timed out".into(),
+            )),
+            (Ok(_), Ok(Err(error))) => Err(error),
+            (Ok(capture), Ok(Ok(_))) => Ok(capture),
+        };
+        match result {
+            Err(error) => Err(browser.shutdown_with_error(error).await),
+            Ok(capture) => {
+                browser.shutdown().await;
+                Ok(capture)
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn spawn_pooled(key: &PoolKey) -> Result<PooledBrowser, BrowserCaptureError> {
+    let profile = super::browser_install::PoolProfile::create(&key.root)
+        .map_err(|_| BrowserCaptureError("the browser profile could not be created".into()))?;
+    let executable = &key.executable;
+    let profile_directory = &profile.0;
+    let no_sandbox = key.no_sandbox;
     let mut args: Vec<std::ffi::OsString> = [
         "--headless=new",
         "--remote-debugging-pipe",
@@ -114,7 +220,7 @@ pub async fn capture_html_screenshot(
     .into_iter()
     .map(Into::into)
     .collect();
-    args.push(format!("--proxy-server=socks5://127.0.0.1:{proxy_port}").into());
+    args.push("--proxy-server=socks5://127.0.0.1:1".into());
     let mut user_data_dir = std::ffi::OsString::from("--user-data-dir=");
     user_data_dir.push(profile_directory.as_os_str());
     args.push(user_data_dir);
@@ -156,7 +262,7 @@ pub async fn capture_html_screenshot(
     drop(child_input_fd);
     drop(child_output_fd);
     drop(child_stderr_fd);
-    let mut child =
+    let child =
         spawned.map_err(|_| BrowserCaptureError("the browser could not be started".into()))?;
     let stderr_task = tokio::spawn(async move {
         let mut tail = Vec::new();
@@ -172,22 +278,135 @@ pub async fn capture_html_screenshot(
         }
         tail
     });
-    let mut cdp = Cdp::new(output, input, html);
-    let result = capture_with_deadline(&mut cdp, width, appearance, Duration::from_secs(20)).await;
-    if !child.wait_for_exit(Duration::from_secs(2)).await {
-        child.kill();
-        child.wait_for_exit(Duration::from_secs(2)).await;
-    }
-    let mut stderr_task = stderr_task;
-    let stderr = match timeout(Duration::from_millis(200), &mut stderr_task).await {
-        Ok(Ok(bytes)) => bytes,
-        _ => {
-            stderr_task.abort();
-            Vec::new()
+    Ok(PooledBrowser {
+        cdp: Some(Cdp::new(output, input, "")),
+        child,
+        stderr_task: Some(stderr_task),
+        profile,
+    })
+}
+
+#[cfg(unix)]
+#[derive(Clone, PartialEq, Eq)]
+struct PoolKey {
+    executable: std::path::PathBuf,
+    no_sandbox: bool,
+    root: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+struct PooledBrowser {
+    cdp: Option<Cdp>,
+    child: BrowserProcess,
+    stderr_task: Option<tokio::task::JoinHandle<Vec<u8>>>,
+    profile: super::browser_install::PoolProfile,
+}
+
+#[cfg(unix)]
+impl Drop for PooledBrowser {
+    fn drop(&mut self) {
+        if let Some(task) = self.stderr_task.take() {
+            task.abort();
         }
-    };
-    result
-        .map_err(|error| diagnose_stderr(&stderr, unsafe { libc::geteuid() == 0 }).unwrap_or(error))
+    }
+}
+
+#[cfg(unix)]
+impl PooledBrowser {
+    async fn create_context(&mut self, proxy_port: u16) -> Result<String, BrowserCaptureError> {
+        let result = timeout(Duration::from_secs(20), self.cdp.as_mut().expect("live CDP").command(
+            "Target.createBrowserContext", json!({"disposeOnDetach":true,"proxyServer":format!("socks5://127.0.0.1:{proxy_port}"),"proxyBypassList":"<-loopback>"}), false)).await
+            .map_err(|_| BrowserCaptureError("browser context creation timed out".into()))??;
+        Ok(required_str(&result, "browserContextId")?.to_owned())
+    }
+    async fn shutdown(&mut self) -> Vec<u8> {
+        if let Some(mut cdp) = self.cdp.take() {
+            let _ = timeout(
+                Duration::from_secs(2),
+                cdp.post("Browser.close", json!({}), false),
+            )
+            .await;
+            drop(cdp);
+        }
+        if !self.child.wait_for_exit(Duration::from_secs(2)).await {
+            self.child.kill();
+            self.child.wait_for_exit(Duration::from_secs(2)).await;
+        }
+        let stderr = if let Some(mut task) = self.stderr_task.take() {
+            match timeout(Duration::from_millis(200), &mut task).await {
+                Ok(Ok(bytes)) => bytes,
+                _ => {
+                    task.abort();
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let _ = super::browser_install::remove_stale_dirs(
+            self.profile.0.parent().unwrap_or(Path::new("/tmp")),
+            "pool-",
+        )
+        .await;
+        stderr
+    }
+    async fn shutdown_with_error(&mut self, error: BrowserCaptureError) -> BrowserCaptureError {
+        let stderr = self.shutdown().await;
+        diagnose_stderr(&stderr, unsafe { libc::geteuid() == 0 }).unwrap_or(error)
+    }
+}
+
+#[cfg(unix)]
+struct PoolSlot {
+    key: PoolKey,
+    browser: PooledBrowser,
+    generation: u64,
+}
+#[cfg(unix)]
+static POOL: std::sync::Mutex<Option<PoolSlot>> = std::sync::Mutex::new(None);
+#[cfg(unix)]
+static POOL_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(unix)]
+fn take_pooled(key: &PoolKey) -> Option<PooledBrowser> {
+    let mut slot = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_some_and(|entry| &entry.key == key) {
+        slot.take().map(|entry| entry.browser)
+    } else {
+        None
+    }
+}
+
+#[cfg(unix)]
+fn put_pooled(key: PoolKey, browser: PooledBrowser, idle_ttl: Duration) {
+    let generation = POOL_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut slot = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_some() {
+        return;
+    }
+    *slot = Some(PoolSlot {
+        key,
+        browser,
+        generation,
+    });
+    drop(slot);
+    tokio::spawn(async move {
+        tokio::time::sleep(idle_ttl).await;
+        let entry = {
+            let mut slot = POOL.lock().unwrap_or_else(|e| e.into_inner());
+            if slot
+                .as_ref()
+                .is_some_and(|entry| entry.generation == generation)
+            {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        if let Some(mut entry) = entry {
+            entry.browser.shutdown().await;
+        }
+    });
 }
 
 /// Lowest fd a spawn source may use: 0-4 are the child's targets.
@@ -351,7 +570,8 @@ fn spawn_browser(
             defaults.as_ptr(),
         ))?;
         #[allow(unused_mut)]
-        let mut flags = libc::POSIX_SPAWN_SETSIGDEF;
+        let mut flags = libc::POSIX_SPAWN_SETSIGDEF | libc::POSIX_SPAWN_SETPGROUP;
+        check(libc::posix_spawnattr_setpgroup(&mut attributes.0, 0))?;
         #[cfg(target_vendor = "apple")]
         {
             flags |= libc::POSIX_SPAWN_CLOEXEC_DEFAULT;
@@ -467,7 +687,7 @@ impl BrowserProcess {
     fn kill(&mut self) {
         if !self.reaped {
             // SAFETY: the child is unreaped (at worst a zombie), so its pid is still ours.
-            unsafe { libc::kill(self.pid, libc::SIGKILL) };
+            unsafe { libc::kill(-self.pid, libc::SIGKILL) };
         }
     }
 }
@@ -507,10 +727,10 @@ const MAX_CDP_MESSAGE: usize = 64 * 1024 * 1024;
 type Reader = BufReader<Box<dyn AsyncRead + Unpin + Send>>;
 type Writer = Box<dyn AsyncWrite + Unpin + Send>;
 
-struct Cdp<'a> {
+struct Cdp {
     reader: Reader,
     writer: Writer,
-    html: &'a str,
+    html: String,
     next_id: u64,
     session: String,
     main_frame: String,
@@ -520,8 +740,9 @@ struct Cdp<'a> {
     background: HashMap<u64, String>,
 }
 
+#[cfg(test)]
 async fn capture_with_deadline(
-    cdp: &mut Cdp<'_>,
+    cdp: &mut Cdp,
     width: u32,
     appearance: Appearance,
     deadline: Duration,
@@ -542,16 +763,16 @@ async fn capture_with_deadline(
     result
 }
 
-impl<'a> Cdp<'a> {
+impl Cdp {
     fn new(
         reader: impl AsyncRead + Unpin + Send + 'static,
         writer: impl AsyncWrite + Unpin + Send + 'static,
-        html: &'a str,
+        html: &str,
     ) -> Self {
         Self {
             reader: BufReader::new(Box::new(reader)),
             writer: Box::new(writer),
-            html,
+            html: html.to_owned(),
             next_id: 0,
             session: String::new(),
             main_frame: String::new(),
@@ -560,6 +781,16 @@ impl<'a> Cdp<'a> {
             omitted: 0,
             background: HashMap::new(),
         }
+    }
+
+    fn reset(&mut self, html: &str) {
+        self.html = html.to_owned();
+        self.session.clear();
+        self.main_frame.clear();
+        self.loaded = false;
+        self.console.clear();
+        self.omitted = 0;
+        self.background.clear();
     }
 
     async fn post(
@@ -659,7 +890,7 @@ impl<'a> Cdp<'a> {
                 let (command, args) = match action {
                     RequestAction::Fulfill => (
                         "Fetch.fulfillRequest",
-                        json!({"requestId":request_id,"responseCode":200,"responseHeaders":[{"name":"Content-Type","value":"text/html; charset=utf-8"}],"body":STANDARD.encode(self.html)}),
+                        json!({"requestId":request_id,"responseCode":200,"responseHeaders":[{"name":"Content-Type","value":"text/html; charset=utf-8"}],"body":STANDARD.encode(&self.html)}),
                     ),
                     RequestAction::Continue => {
                         ("Fetch.continueRequest", json!({"requestId":request_id}))
@@ -697,6 +928,7 @@ impl<'a> Cdp<'a> {
         Ok(None)
     }
 
+    #[cfg(test)]
     async fn capture(
         &mut self,
         width: u32,
@@ -706,6 +938,15 @@ impl<'a> Cdp<'a> {
             .command("Target.createBrowserContext", json!({}), false)
             .await?;
         let context_id = required_str(&context, "browserContextId")?;
+        self.capture_in_context(width, appearance, context_id).await
+    }
+
+    async fn capture_in_context(
+        &mut self,
+        width: u32,
+        appearance: Appearance,
+        context_id: &str,
+    ) -> Result<BrowserCapture, BrowserCaptureError> {
         let target = self
             .command(
                 "Target.createTarget",
