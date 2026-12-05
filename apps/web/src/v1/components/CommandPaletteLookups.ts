@@ -58,9 +58,9 @@ export const selectCommandPaletteClientSettings = (settings: ClientSettings) => 
   sidebarThreadSortOrder: settings.sidebarThreadSortOrder,
 });
 
-export function useSortedProjectGroups(environmentLabelById: ReadonlyMap<EnvironmentId, string>) {
+export function useSortedProjectGroups(environmentLabelById: ReadonlyMap<EnvironmentId, string>, activityEnabled = true) {
   const projects = useProjects();
-  const threads = useThreadShells();
+  const threads = useThreadShells(activityEnabled);
   const projectOrder = useUiStateStore((store) => store.projectOrder);
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
