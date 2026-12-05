@@ -6422,7 +6422,13 @@ mod keys_status_tests {
         assert_eq!(warns.len(), 1, "reported once: {warns:?}");
         let text = format!("{} {:?}", warns[0].message, warns[0].fields);
         assert!(text.contains("refused"), "{text}");
-        assert!(text.contains("owner-only"), "{text}");
-        assert!(text.contains("lost"), "{text}");
+        assert!(text.contains("not owner-only"), "{text}");
+        assert!(text.contains("quit GOAT"), "{text}");
+        assert!(text.contains("not carried over"), "{text}");
+        let lower = text.to_lowercase();
+        assert!(
+            !lower.contains("restore") && !lower.contains("retry"),
+            "{text}"
+        );
     }
 }

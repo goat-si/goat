@@ -719,8 +719,12 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 /// (-wal, -shm, -journal: a leftover one holds pages SQLite reads or replays on open) are
 /// owner-only. Anything else (permissions changed by a backup/restore or by hand, a junction, a
 /// folder without its database) is never renamed, reset or reused: the store is unavailable,
-/// keyed calls are refused (no clientRequestId runs twice), and the reason with what the person
-/// can do is reported (the host logs it once in its diagnostics). Only a missing store is made,
+/// keyed calls are refused (no clientRequestId runs twice), and the reason is reported (the
+/// host logs it once in its diagnostics) with the only way out: a person resets the store on
+/// purpose (quit GOAT, move mcp-keys and any mcp-keys.untrusted-* out of the data folder, start
+/// again; its saved outcomes are not carried over). Restoring permissions is never offered as a
+/// fix: handles another account opened while the store was permissive survive an ACL change
+/// (decision (b) after R2). Only a missing store is made,
 /// and it is made whole under a staging name (mcp-keys.creating-<uuid>, folder and database with
 /// the exact descriptor) and then renamed into place, so an interrupted creation never leaves a
 /// half-made store under the real name. A store that was set aside (mcp-keys.untrusted-*) with
@@ -751,17 +755,18 @@ mod windows {
         }
     }
 
-    /// Why the store is refused, with what the person can do.
+    /// Why the store is refused, with the one thing the person can do: reset it on purpose
+    /// (decision (b) after R2). Never "restore permissions and retry": another account may
+    /// still hold handles it opened while the store was permissive, and an ACL change does not
+    /// revoke them.
     fn refused(why: String) -> std::io::Error {
         std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             format!(
-                "{why}. Keyed MCP calls are refused so that no clientRequestId runs twice. To use \
-                 them again, restore owner-only permissions on the mcp-keys folder and its \
-                 mcp-keys.sqlite files (owner: this user; a single full-control entry for this \
-                 user, inherited by the files; no inheritance from the parent), or, with GOAT \
-                 stopped, move the folder away by hand: its pending keyed outcomes and merge-back \
-                 receipts are then lost"
+                "{why}. The key store's permissions are not owner-only, so GOAT will not open it \
+                 and keyed MCP calls are refused. To reset it, quit GOAT, move the mcp-keys \
+                 folder (and any mcp-keys.untrusted-* folder) out of the data folder, and start \
+                 GOAT again. The saved outcomes in it are not carried over"
             ),
         )
     }
@@ -1645,28 +1650,25 @@ mod windows_tests {
     }
 
     /// R2 P1: an existing store whose folder permissions changed (backup/restore, a permissions
-    /// change) fails closed: keyed calls are refused, nothing is set aside or reset, and once
-    /// owner-only permissions are restored every outcome is still there (no retry runs as new).
+    /// change) fails closed: keyed calls are refused and nothing is set aside, reset or
+    /// reused, so no completed or unsettled clientRequestId can run as new; the store stays on
+    /// disk until a person resets it on purpose (decision (b)).
     #[test]
-    fn a_changed_folder_acl_fails_closed_and_keeps_the_outcomes() {
+    fn a_changed_folder_acl_fails_closed() {
         let data = tempfile::tempdir().unwrap();
-        let (args, ok, t0) = write_outcomes(data.path());
+        write_outcomes(data.path());
         let dir = data.path().join(DIR);
         icacls(&dir, &["/grant", "*S-1-1-0:(OI)(CI)R"]);
         assert_fails_closed(data.path());
-        assert!(dir.join(FILE).exists());
-        // What the person does: restore owner-only permissions.
-        icacls(&dir, &["/remove:g", "*S-1-1-0"]);
-        assert!(is_owner_only(&dir).unwrap());
-        assert_outcomes_kept(data.path(), &args, &ok, t0);
+        assert!(dir.join(FILE).exists(), "the store was removed");
     }
 
     /// R2 P1 (and R1 P1-2): a leftover rollback journal with its own protected, permissive DACL
-    /// fails closed before SQLite opens (or replays) anything; the store is kept.
+    /// fails closed before SQLite opens (or replays) anything; the store is kept on disk.
     #[test]
-    fn a_permissive_leftover_journal_fails_closed_and_keeps_the_outcomes() {
+    fn a_permissive_leftover_journal_fails_closed() {
         let data = tempfile::tempdir().unwrap();
-        let (args, ok, t0) = write_outcomes(data.path());
+        write_outcomes(data.path());
         let journal = data.path().join(DIR).join(format!("{FILE}-journal"));
         std::fs::write(&journal, b"").unwrap();
         let me = format!("*{}:F", user_sid());
@@ -1677,9 +1679,50 @@ mod windows_tests {
         assert!(!is_owner_only(&journal).unwrap());
         assert_fails_closed(data.path());
         assert!(journal.exists(), "the journal was moved or replayed away");
-        // What the person does: restore owner-only permissions on the journal.
-        icacls(&journal, &["/remove:g", "*S-1-1-0"]);
-        assert_outcomes_kept(data.path(), &args, &ok, t0);
+        assert!(data.path().join(DIR).join(FILE).exists());
+    }
+
+    /// Coordinator decision (b) after R2: the refusal tells the person only how to reset (quit,
+    /// move the store folders out, start again; outcomes not carried over), never to restore
+    /// permissions and retry (a foreign handle opened while the store was permissive survives
+    /// an ACL change). Once both folders are moved away, the next open makes a fresh owner-only
+    /// store.
+    #[test]
+    fn a_refused_store_says_how_to_reset_and_a_reset_starts_fresh() {
+        let data = tempfile::tempdir().unwrap();
+        let (args, _, t0) = write_outcomes(data.path());
+        let dir = data.path().join(DIR);
+        icacls(&dir, &["/grant", "*S-1-1-0:(OI)(CI)R"]);
+        let untrusted = data.path().join(format!("{DIR}.untrusted-1-0"));
+        std::fs::create_dir(&untrusted).unwrap();
+        let (handle, reason) = open_handle_explained(Some(data.path().to_path_buf()));
+        assert!(matches!(handle.0, Keys::Unavailable));
+        let reason = reason.expect("a reason");
+        let lower = reason.to_lowercase();
+        for needed in [
+            "not owner-only",
+            "will not open it",
+            "quit goat",
+            "mcp-keys.untrusted-",
+            "out of the data folder",
+            "not carried over",
+        ] {
+            assert!(lower.contains(needed), "missing {needed:?}: {reason}");
+        }
+        for banned in ["restore", "retry", "try again"] {
+            assert!(!lower.contains(banned), "recommends {banned:?}: {reason}");
+        }
+        // The reset the text describes: both folders moved out of the data folder.
+        let away = tempfile::tempdir().unwrap();
+        std::fs::rename(&dir, away.path().join(DIR)).unwrap();
+        std::fs::rename(&untrusted, away.path().join("untrusted")).unwrap();
+        let handle = open_handle(Some(data.path().to_path_buf()));
+        let store = handle.durable().expect("a fresh store after the reset");
+        assert!(is_owner_only(&dir).unwrap() && is_owner_only(&dir.join(FILE)).unwrap());
+        assert!(matches!(
+            store.reserve(&key("done"), &args, t0 + 1).unwrap(),
+            Found::Reserved
+        ));
     }
 
     /// R2 P1: a junction where the database file should be fails closed; its target is never
