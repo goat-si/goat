@@ -390,3 +390,108 @@ fn unicode_remotes_never_panic() {
         let _ = strip_remote_credentials(url);
     }
 }
+
+/// P1 (review of goat2_remote_repo_key): a folder whose existence check never returns fails the read
+/// within PROBE_TIMEOUT, and the check never holds the async worker (one worker here: other tasks
+/// keep running while it is stuck).
+#[tokio::test(flavor = "current_thread")]
+async fn a_folder_that_does_not_answer_fails_the_read_without_holding_the_runtime() {
+    use super::repository_identity::{PROBE_TIMEOUT, resolve_repository_identity, stuck_probe};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    stuck_probe::STUCK
+        .lock()
+        .unwrap()
+        .push(dir.path().to_path_buf());
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let ticking = ticks.clone();
+    let ticker = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            ticking.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let started = Instant::now();
+    let read =
+        resolve_repository_identity(&goat2_host_worktree::git::Git::default(), dir.path()).await;
+    let took = started.elapsed();
+    stuck_probe::STUCK
+        .lock()
+        .unwrap()
+        .retain(|p| p != dir.path());
+    ticker.abort();
+    assert!(read.is_err(), "a stuck folder fails the read");
+    assert!(
+        took >= PROBE_TIMEOUT && took < PROBE_TIMEOUT + Duration::from_secs(3),
+        "took {took:?}"
+    );
+    assert!(
+        ticks.load(Ordering::SeqCst) >= 20,
+        "the worker kept running other tasks"
+    );
+}
+
+/// P1 (review round 2): a check that never returns keeps its thread and slot, so the same folder is not
+/// checked again and, with every slot taken, a read fails at once; stuck checks never take Tokio's blocking
+/// pool (one blocking thread here, still free); a released check frees its slot.
+#[test]
+fn stuck_checks_keep_their_slot_and_never_take_the_blocking_pool() {
+    use super::repository_identity::{ProbeSlots, probe_dir, stuck_probe};
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b, healthy) = (
+        tmp.path().join("a"),
+        tmp.path().join("b"),
+        tmp.path().join("ok"),
+    );
+    for dir in [&a, &b, &healthy] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    stuck_probe::STUCK
+        .lock()
+        .unwrap()
+        .extend([a.clone(), b.clone()]);
+    let slots = ProbeSlots::new(2);
+    rt.block_on(async {
+        let (ra, rb) = tokio::join!(probe_dir(&slots, &a), probe_dir(&slots, &b));
+        assert!(ra.is_err() && rb.is_err(), "stuck checks fail their reads");
+        assert_eq!(slots.outstanding(), 2, "stuck checks keep their slots");
+        let started = Instant::now();
+        assert!(
+            probe_dir(&slots, &a).await.is_err(),
+            "a folder still being checked is not checked again"
+        );
+        assert!(
+            probe_dir(&slots, &healthy).await.is_err(),
+            "no slot left: the read fails at once"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "took {:?}",
+            started.elapsed()
+        );
+        let blocking =
+            tokio::time::timeout(Duration::from_secs(5), tokio::task::spawn_blocking(|| 7)).await;
+        assert_eq!(
+            blocking.unwrap().unwrap(),
+            7,
+            "Tokio's blocking pool is still free"
+        );
+    });
+    stuck_probe::STUCK.lock().unwrap().retain(|p| p != &a);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while slots.outstanding() > 1 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        slots.outstanding(),
+        1,
+        "a check that returns frees its slot"
+    );
+    assert!(rt.block_on(probe_dir(&slots, &healthy)).unwrap());
+    stuck_probe::STUCK.lock().unwrap().retain(|p| p != &b);
+}

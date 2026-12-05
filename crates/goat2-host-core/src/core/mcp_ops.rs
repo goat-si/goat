@@ -12074,6 +12074,7 @@ mod paging_tests {
             provider_wait: None,
             start_hold: None,
             run_stop: None,
+            repository_key: None,
             handoff_pending: None,
             bot_work_kind: None,
         }
