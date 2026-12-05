@@ -90,6 +90,7 @@ pub struct FakeHubDevice {
     pub version: String,
     pub platform: DevicePlatform,
     pub booted: bool,
+    pub physical: bool,
 }
 
 impl FakeHubDevice {
@@ -101,6 +102,7 @@ impl FakeHubDevice {
             version: "iOS 26.0".to_owned(),
             platform: DevicePlatform::Ios,
             booted: false,
+            physical: false,
         }
     }
 
@@ -112,11 +114,17 @@ impl FakeHubDevice {
             version: "Android 15".to_owned(),
             platform: DevicePlatform::Android,
             booted: false,
+            physical: false,
         }
     }
 
     pub fn booted(mut self) -> Self {
         self.booted = true;
+        self
+    }
+
+    pub fn physical(mut self) -> Self {
+        self.physical = true;
         self
     }
 
@@ -127,7 +135,7 @@ impl FakeHubDevice {
             "version": self.version,
             "platform": self.platform.as_str(),
             "booted": self.booted,
-            "physical": false,
+            "physical": self.physical,
         })
     }
 }
@@ -238,6 +246,7 @@ fn fake_hub_router(state: Arc<FakeHubState>) -> Router {
         .route("/readyz", get(|| async { "ok" }))
         .route("/api/devices", get(hub_list))
         .route("/api/devices/boot", post(hub_boot))
+        .route("/api/devices/shutdown", post(hub_android_shutdown))
         .route("/api/devices/ws", get(hub_ws_echo))
         .route("/vendor/serve-sim/grid/api/start", post(hub_attach))
         .route("/vendor/serve-sim/grid/api/shutdown", post(hub_shutdown))
@@ -325,11 +334,28 @@ fn body_str(body: &Value, key: &str) -> String {
 async fn hub_boot(State(state): State<Arc<FakeHubState>>, Json(body): Json<Value>) -> Json<Value> {
     let id = body_str(&body, "id");
     state.record(|log| log.boots.push(id.clone()));
+    if id == "Pixel_8_API_35" {
+        let mut devices = state.devices.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(device) = devices.iter_mut().find(|d| d.id == id) {
+            device.id = "emulator-5556".into();
+            device.booted = true;
+            return Json(json!({ "ok": true, "serial": device.id }));
+        }
+    }
     if state.set_booted(&id, true) {
         Json(json!({ "ok": true, "id": id }))
     } else {
         Json(json!({ "ok": false, "error": format!("Unknown device {id}") }))
     }
+}
+
+async fn hub_android_shutdown(
+    State(state): State<Arc<FakeHubState>>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let id = body_str(&body, "id");
+    state.record(|log| log.shutdowns.push(id.clone()));
+    Json(json!({ "ok": state.set_booted(&id, false) }))
 }
 
 async fn hub_attach(
@@ -662,6 +688,7 @@ async fn agent_rpc(
 pub struct FakeDeviceHost {
     http: reqwest::Client,
     ios_available: bool,
+    android_available: bool,
     hub_state: Arc<FakeHubState>,
     agent_state: Arc<FakeAgentState>,
     hub: AsyncMutex<Option<FakeServer>>,
@@ -683,6 +710,12 @@ impl FakeDeviceHost {
         Arc::new(Self::build(Vec::new(), false))
     }
 
+    pub fn with_android(devices: Vec<FakeHubDevice>) -> Arc<Self> {
+        let mut host = Self::build(devices, true);
+        host.android_available = true;
+        Arc::new(host)
+    }
+
     fn build(devices: Vec<FakeHubDevice>, ios_available: bool) -> Self {
         Self {
             http: reqwest::Client::builder()
@@ -690,6 +723,7 @@ impl FakeDeviceHost {
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
             ios_available,
+            android_available: false,
             hub_state: FakeHubState::new(devices),
             agent_state: FakeAgentState::new(),
             hub: AsyncMutex::new(None),
@@ -790,7 +824,10 @@ impl DeviceHost for FakeDeviceHost {
     }
 
     fn platform_availability(&self, platform: DevicePlatform) -> DevicePlatformAvailability {
-        let available = platform == DevicePlatform::Ios && self.ios_available;
+        let available = match platform {
+            DevicePlatform::Ios => self.ios_available,
+            DevicePlatform::Android => self.android_available,
+        };
         DevicePlatformAvailability {
             platform,
             available,
