@@ -182,6 +182,10 @@ type Daemon struct {
 	// joiningOut is 1 while this node runs an outgoing code join: it admits nobody meanwhile (invite joins, account
 	// joins and approvals, incoming code joins), so the one-member mesh it is about to replace cannot grow.
 	joiningOut atomic.Int32
+	// admitMu serializes admitting a machine into this node's mesh (invite, code and account joins, approvals) with an
+	// outgoing code join's last solo check and adoption: an admission holds it while it runs and refuses once
+	// joiningOut is set; the joiner holds it from its last solo check until the joined set is adopted.
+	admitMu sync.Mutex
 
 	mdnsMu sync.Mutex
 	mdns   *mdnsState

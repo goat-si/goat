@@ -315,6 +315,12 @@ func (d *Daemon) controlJoinCode(ctx context.Context, c net.Conn, r *bufio.Reade
 		fail(errors.New("this node is already in a mesh with other members"))
 		return
 	}
+	if d.view().Account != nil {
+		// Code join is the path without an account; an account-bound node joins by signing in (and only such a node
+		// takes account joins, which an outgoing code join could not hold off).
+		fail(errors.New("this node's mesh is bound to an account; sign in on the other machine instead"))
+		return
+	}
 	if !d.joiningOut.CompareAndSwap(0, 1) {
 		fail(errors.New("another code join is running on this node"))
 		return
@@ -457,6 +463,10 @@ func (d *Daemon) controlJoinCode(ctx context.Context, c net.Conn, r *bufio.Reade
 					fail(errors.New("unexpected go"))
 					return
 				}
+				// From the last solo check to the adoption no admission into this node's mesh can commit: one that is
+				// running finishes first (and the check then fails), later ones see joiningOut and refuse.
+				d.admitMu.Lock()
+				defer d.admitMu.Unlock()
 				// Checked before the card goes out: the card is what lets the other machine sign the admit.
 				if !stillAlone() {
 					fail(errors.New("this node's mesh gained members while it was joining; nothing was joined"))

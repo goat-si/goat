@@ -199,6 +199,8 @@ func (d *Daemon) approve(ctx context.Context, arg string) (ApproveResult, error)
 	if d.isAccountDeleting() {
 		return ApproveResult{}, errors.New("account deletion is in progress")
 	}
+	// Account joins and approvals need an account-bound mesh, and a code join refuses to start on one, so neither can
+	// grow a mesh an outgoing code join is about to replace (no admitMu needed here).
 	p, err := d.pending.find(arg, d.now())
 	if err != nil {
 		return ApproveResult{}, err

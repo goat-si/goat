@@ -38,7 +38,7 @@ func (d *Daemon) acceptLoop(ctx context.Context) {
 
 // admit is the responder's decision after message 1 (contract "Admission").
 func (d *Daemon) admit(kind byte, remote []byte, p session.Payload) ([]byte, error) {
-	if d.joiningOut.Load() != 0 && (kind == session.KindJoin || kind == session.KindAccount) {
+	if d.joiningOut.Load() != 0 && kind == session.KindJoin {
 		// An outgoing code join is replacing this node's one-member mesh: nobody joins the old one meanwhile.
 		return nil, errNotAdmitted
 	}
@@ -269,6 +269,13 @@ var serveJoinLink = func(l mesh.Link) mesh.Link { return l }
 
 func (d *Daemon) serveJoin(ctx context.Context, sec *session.Secure) {
 	if d.isAccountDeleting() {
+		sec.Close(wire.CodeNotAdmitted)
+		return
+	}
+	d.admitMu.Lock()
+	defer d.admitMu.Unlock()
+	if d.joiningOut.Load() != 0 {
+		// This node is leaving its one-member mesh for another one (code join): nobody joins the old one.
 		sec.Close(wire.CodeNotAdmitted)
 		return
 	}

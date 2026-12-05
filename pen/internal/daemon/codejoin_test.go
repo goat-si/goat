@@ -333,3 +333,91 @@ func TestCodeJoinBlocksAdmissionsWhileWaiting(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+// Review R2 P1: a code join already reserved at a node before that node starts its own outgoing code join cannot be
+// admitted afterwards (it would be orphaned when the node adopts the other mesh): c waits at a, a starts joining b,
+// a's person accepts c and c confirms: c is refused and a's mesh stays alone; then a's own join completes.
+func TestCodeJoinRefusesAnEarlierRequestOnceTheNodeJoinsOut(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	solo := func(name string, direct bool) *node {
+		st := shortDir(t)
+		id := identity(t, st, rs.URL, name)
+		if _, err := mesh.Found(st, id, name, 1); err != nil {
+			t.Fatal(err)
+		}
+		if direct {
+			return startWith(t, ctx, rs, st, func(o *Options) {
+				o.DirectListen = "127.0.0.1:0"
+				o.InterfaceAddrs = noInterfaces
+			})
+		}
+		return start(t, ctx, rs, st, nil)
+	}
+	a, b, c := solo("a", true), solo("b", true), solo("c", false)
+	waitRequest := func(n *node) codeWatch {
+		t.Helper()
+		var w codeWatch
+		deadline := time.Now().Add(15 * time.Second)
+		for len(w.Requests) == 0 {
+			if err := Call(n.st, Request{Op: "join.code.watch"}, &w); err != nil {
+				t.Fatal(err)
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("no request showed")
+			}
+		}
+		return w
+	}
+	joinCode := func(from, to *node, name string) *Client {
+		t.Helper()
+		j, err := Dial(from.st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { j.Close() })
+		j.SetDeadline(time.Now().Add(30 * time.Second))
+		if err = j.Send(Request{Op: "join.code", Address: to.d.DirectAddr(), Name: name}); err != nil {
+			t.Fatal(err)
+		}
+		var code struct{ T, Code, Node string }
+		if err = j.Next(&code); err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	cj := joinCode(c, a, "c")
+	atA := waitRequest(a)
+	aj := joinCode(a, b, "a")
+	// a is joining b now; c's request was reserved before. Accepting and confirming it must not admit c.
+	var ans struct{ State string }
+	if err := Call(a.st, Request{Op: "join.code.answer", ID: atA.Requests[0].ID, Accept: true}, &ans); err != nil {
+		t.Fatal(err)
+	}
+	if err := cj.Send(Request{Op: "confirm"}); err != nil {
+		t.Fatal(err)
+	}
+	var cls LsReply
+	if err := cj.Next(&cls); err == nil {
+		t.Fatalf("c joined a node that was joining another mesh: %+v", cls.Members)
+	}
+	if n := len(a.ls(t).Members); n != 1 {
+		t.Fatalf("a's mesh has %d members while it joins b, want 1", n)
+	}
+	atB := waitRequest(b)
+	if err := Call(b.st, Request{Op: "join.code.answer", ID: atB.Requests[0].ID, Accept: true}, &ans); err != nil {
+		t.Fatal(err)
+	}
+	if err := aj.Send(Request{Op: "confirm"}); err != nil {
+		t.Fatal(err)
+	}
+	var als LsReply
+	if err := aj.Next(&als); err != nil {
+		t.Fatal(err)
+	}
+	if len(als.Members) != 2 || len(b.ls(t).Members) != 2 {
+		t.Fatalf("a's join to b: a sees %d, b sees %d members, want 2", len(als.Members), len(b.ls(t).Members))
+	}
+}

@@ -205,6 +205,12 @@ func (d *Daemon) join(ctx context.Context, token, name string) error {
 	if !ident.ValidName(name) {
 		return fmt.Errorf("invalid name %q", name)
 	}
+	// No admission into this node's one-member mesh commits between the solo check and the adoption (admitMu).
+	d.admitMu.Lock()
+	defer d.admitMu.Unlock()
+	if n := len(d.view().Members); n > 1 {
+		return fmt.Errorf("this node is already in a mesh with %d members; goat2-pen leave first", n)
+	}
 	store, err := Join(ctx, d.st, d.id, tok, name)
 	if err != nil {
 		return err

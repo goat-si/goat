@@ -143,3 +143,14 @@ confirm ends a waiting confirm); discovery reads the tailnet again every 30 s wh
 starts expire on their own timer. Left as fix forward: withdrawing an Allow on the Home before the joiner confirms
 (Pen keeps the first answer).
 
+
+**Review round 2** (REQUEST CHANGES @ `38733581d5`, the last round): P1 an admission that was already under way when the
+outgoing join started (an incoming code join reserved earlier, or an invite session) could still commit across the
+joiner's checks. Fixed red-first, not re-reviewed (max two rounds; the same path goat2_ssh_connect_host took): one
+`admitMu` serializes every invite/code admission (`serveJoin`) with the joiner, which holds it from its last solo
+check through adoption; an admission refuses once `joiningOut` is set; the invite `join` op takes the same lock. Account
+joins and approvals happen only into an account-bound mesh, so a code join now refuses to start on one ("sign in on the
+other machine instead") instead of holding the lock across long account sessions (that broke Pen's four-session account
+limit test). Red-first `TestCodeJoinRefusesAnEarlierRequestOnceTheNodeJoinsOut`: c waits at a, a starts joining b, a
+accepts c and c confirms: c was admitted before the fix; now c is refused and a's own join completes.
+
