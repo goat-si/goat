@@ -6175,5 +6175,14 @@
   "pullRequestPanel.revertChanges": "Reverter alterações",
   "pullRequestPanel.confirmClose": "Confirmar fechamento?",
   "pullRequestPanel.confirmRevert": "Confirmar reversão?",
-  "pullRequestPanel.methodRebaseShort": "Rebase"
+  "pullRequestPanel.methodRebaseShort": "Rebase",
+  "fleet.machineConnection.enabled": "Ativar {name}",
+  "fleet.machineConnection.on": "Ligado",
+  "fleet.machineConnection.off": "Desligado",
+  "fleet.machineConnection.unreachable": "Inacessível",
+  "fleet.machineConnection.timeout": "Tempo esgotado",
+  "fleet.machineConnection.refused": "Recusado",
+  "fleet.machineConnection.disconnected": "Desconectado",
+  "fleet.machineConnection.retryAt": "Tentar novamente às {time}",
+  "fleet.machineConnection.retryNow": "Tentar agora"
 }

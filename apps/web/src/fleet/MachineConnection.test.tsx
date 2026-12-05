@@ -21,3 +21,33 @@ it("sends exact controls while retaining authoritative state and clears recovery
   expect(el.querySelector('[data-machine-retry]')).toBeNull();
   act(() => root.unmount());
 });
+it("keeps host state after refusal and hides retry when disabled or stale", async () => {
+  const send = vi.fn().mockResolvedValue({ type: "command_result", reqId: "r", ok: false, error: { message: "Refused by host" } });
+  const el = document.createElement("div"); const root = createRoot(el);
+  await act(async () => root.render(<MachineConnection status={machine} live send={send} />));
+  await act(async () => (el.querySelector('[role="switch"]') as HTMLButtonElement).click());
+  expect(el.querySelector('[role="alert"]')?.textContent).toContain("Refused by host");
+  expect(el.querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("true");
+  expect((el.querySelector('[role="switch"]') as HTMLButtonElement).disabled).toBe(false);
+  await act(async () => root.render(<MachineConnection status={{ ...machine, enabled: false }} live send={send} />));
+  expect(el.querySelector('[data-machine-retry]')).toBeNull();
+  await act(async () => root.render(<MachineConnection status={machine} live={false} send={send} />));
+  expect(el.querySelector('[role="switch"]')).toBeNull();
+  act(() => root.unmount());
+});
+it("suppresses duplicate requests while pending and hides unsupported controls", async () => {
+  let resolve!: (value: { type: "command_result"; reqId: string; ok: boolean }) => void;
+  const send = vi.fn(() => new Promise<{ type: "command_result"; reqId: string; ok: boolean }>((done) => { resolve = done; }));
+  const el = document.createElement("div"); const root = createRoot(el);
+  await act(async () => root.render(<MachineConnection status={machine} live send={send} />));
+  const toggle = el.querySelector('[role="switch"]') as HTMLButtonElement;
+  act(() => { toggle.click(); toggle.click(); });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(toggle.disabled).toBe(true);
+  await act(async () => resolve({ type: "command_result", reqId: "r", ok: true }));
+  expect(toggle.disabled).toBe(false);
+  await act(async () => root.render(<MachineConnection status={{ machine: machine.machine, state: "offline" }} live send={send} />));
+  expect(el.querySelector('[role="switch"]')).toBeNull();
+  expect(el.querySelector('[data-machine-retry]')).toBeNull();
+  act(() => root.unmount());
+});

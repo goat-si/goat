@@ -6175,5 +6175,14 @@
   "pullRequestPanel.revertChanges": "还原更改",
   "pullRequestPanel.confirmClose": "确认关闭？",
   "pullRequestPanel.confirmRevert": "确认还原？",
-  "pullRequestPanel.methodRebaseShort": "变基"
+  "pullRequestPanel.methodRebaseShort": "变基",
+  "fleet.machineConnection.enabled": "启用{name}",
+  "fleet.machineConnection.on": "开启",
+  "fleet.machineConnection.off": "关闭",
+  "fleet.machineConnection.unreachable": "无法连接",
+  "fleet.machineConnection.timeout": "连接超时",
+  "fleet.machineConnection.refused": "已拒绝",
+  "fleet.machineConnection.disconnected": "已断开",
+  "fleet.machineConnection.retryAt": "在 {time} 重试",
+  "fleet.machineConnection.retryNow": "立即重试"
 }

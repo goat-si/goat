@@ -6175,5 +6175,14 @@
   "pullRequestPanel.revertChanges": "変更を取り消す",
   "pullRequestPanel.confirmClose": "クローズを確認しますか？",
   "pullRequestPanel.confirmRevert": "取り消しを確認しますか？",
-  "pullRequestPanel.methodRebaseShort": "リベース"
+  "pullRequestPanel.methodRebaseShort": "リベース",
+  "fleet.machineConnection.enabled": "{name}を有効にする",
+  "fleet.machineConnection.on": "オン",
+  "fleet.machineConnection.off": "オフ",
+  "fleet.machineConnection.unreachable": "到達不能",
+  "fleet.machineConnection.timeout": "タイムアウト",
+  "fleet.machineConnection.refused": "拒否",
+  "fleet.machineConnection.disconnected": "切断",
+  "fleet.machineConnection.retryAt": "{time}に再試行",
+  "fleet.machineConnection.retryNow": "今すぐ再試行"
 }

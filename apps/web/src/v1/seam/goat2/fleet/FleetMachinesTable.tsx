@@ -1,3 +1,4 @@
+import { HostMachineConnection, MachineConnectionStatus } from "../../../../fleet/MachineConnection.tsx";
 import { useState, type CSSProperties } from "react";
 import type { HostSample, MachineStatus } from "@goat2/contracts-rs";
 import type { FleetMachine } from "@goat/client-runtime/state/fleet";
@@ -87,12 +88,12 @@ function ConnectionCell({
   warningThreshold,
 }: {
   readonly machineId: string;
-  readonly status: Pick<MachineStatus, "path" | "directRoute"> | null;
+  readonly status: MachineStatus | null;
   readonly relayBytes: number | undefined;
   readonly warningThreshold: number | null;
 }) {
   const webT = useWebT();
-  const known = status === null ? null : knownMachinePath(status);
+  const known = status === null || status.state !== "online" ? null : knownMachinePath(status);
   const pathLabel =
     known === "relay"
       ? webT("fleet.table.pathRelay")
@@ -100,7 +101,7 @@ function ConnectionCell({
         ? webT("fleet.table.pathDirectLan")
         : known === "tailscale"
           ? webT("fleet.table.pathDirectTailscale")
-          : status?.path != null
+          : status?.state === "online" && status.path != null
             ? webT("fleet.table.pathConnected")
             : null;
   const bytes = relayBytes === undefined ? null : formatRelayBytes(relayBytes);
@@ -108,7 +109,7 @@ function ConnectionCell({
     <div
       role="cell"
       data-fleet-host-relay={machineId}
-      data-fleet-path={known ?? (status?.path != null ? "connected" : undefined)}
+      data-fleet-path={known ?? (status?.state === "online" && status.path != null ? "connected" : undefined)}
       style={{
         ...text(12, 17, MUTED),
         ...line,
@@ -116,6 +117,7 @@ function ConnectionCell({
         textAlign: "right",
       }}
     >
+      {status ? <div><MachineConnectionStatus status={status} /></div> : null}
       {pathLabel !== null && bytes !== null
         ? webT("fleet.table.pathWithBytes", { path: pathLabel, bytes })
         : (pathLabel ?? bytes ?? "—")}
@@ -208,6 +210,8 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
     const isHome = view.homeMachineId !== null && machine.id === view.homeMachineId;
     const relayBytes = view.relayBytesByMachine.get(machine.id);
     const controlMode = hostControls[machine.id] ?? "active";
+    const record = view.records.get(machine.id);
+    const identityBlocked = view.identityBlockedIds.has(machine.id);
 
     return (
       <div
@@ -294,12 +298,13 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
 
         <ConnectionCell
           machineId={machine.id}
-          status={answering ? (view.records.get(machine.id)?.status ?? null) : null}
+          status={live ? (view.records.get(machine.id)?.status ?? null) : null}
           relayBytes={relayBytes}
           warningThreshold={view.relay?.deviceWarningBytes ?? null}
         />
 
         <div role="cell" style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 6, justifyContent: "end" }}>
+          {live && machine.id !== view.currentMachineId && record && (record.status.enabled !== undefined || record.status.link !== undefined) && !identityBlocked ? <HostMachineConnection status={record.status} live={live} compact /> : null}
           <button
             type="button"
             onClick={(event) => {
@@ -337,7 +342,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
   return (
     <section
       aria-label={webT("fleet.table.sectionAria")}
-      style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 10, width: "100%" }}
+      style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 10, minWidth: 0, width: "100%" }}
     >
       <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", flexShrink: 0, flexWrap: "wrap", gap: 8, justifyContent: "space-between" }}>
         <div style={text(13, 18, INK, 600)}>{webT("fleet.table.heading")}</div>
@@ -384,7 +389,8 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
           display: "flex",
           flexDirection: "column",
           minHeight: 0,
-          overflow: "clip",
+          minWidth: 0,
+          overflowX: "auto",
           width: "100%",
         }}
       >

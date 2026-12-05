@@ -6175,5 +6175,14 @@
   "pullRequestPanel.revertChanges": "Отменить изменения",
   "pullRequestPanel.confirmClose": "Подтвердить закрытие?",
   "pullRequestPanel.confirmRevert": "Подтвердить отмену?",
-  "pullRequestPanel.methodRebaseShort": "Перебазирование"
+  "pullRequestPanel.methodRebaseShort": "Перебазирование",
+  "fleet.machineConnection.enabled": "Включить {name}",
+  "fleet.machineConnection.on": "Вкл.",
+  "fleet.machineConnection.off": "Выкл.",
+  "fleet.machineConnection.unreachable": "Недоступно",
+  "fleet.machineConnection.timeout": "Время ожидания истекло",
+  "fleet.machineConnection.refused": "Отклонено",
+  "fleet.machineConnection.disconnected": "Отключено",
+  "fleet.machineConnection.retryAt": "Повтор в {time}",
+  "fleet.machineConnection.retryNow": "Повторить сейчас"
 }
