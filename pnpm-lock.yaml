@@ -272,6 +272,9 @@ catalogs:
     remark-rehype:
       specifier: 11.1.2
       version: 11.1.2
+    resedit:
+      specifier: 3.1.1
+      version: 3.1.1
     typescript:
       specifier: 5.9.3
       version: 5.9.3
@@ -469,6 +472,9 @@ importers:
       electron:
         specifier: 'catalog:'
         version: 45.5.0(supports-color@8.1.1)
+      resedit:
+        specifier: 'catalog:'
+        version: 3.1.1
       typescript:
         specifier: 'catalog:'
         version: 5.9.3
@@ -7356,6 +7362,10 @@ packages:
     resolution: {integrity: sha512-AVl138zALtfaAPvADulE0PZThbYzCBS79nL4pOSL/6Sm/4AH5A21BD9VHt97OlCuzJuCpmeZtAtkinisF4Vb1g==}
     engines: {node: '>=22.13.0 || >=24'}
 
+  pe-library@2.0.3:
+    resolution: {integrity: sha512-+iR+uRyBpBfhnxgP2ia1hh1rQ2Gu+TzCV75E0nSql/pWGQw/BwY2QUaOWX8/qIsrQiqVdYaOIIYRfrBuRu4PXw==}
+    engines: {node: '>=20'}
+
   pele@1.8.0:
     resolution: {integrity: sha512-AYmHttE70cwNJVXdfPMCANGivFlmc3bGGpMG0GqH5S5vE3RgtEuLlkqbhRfe94Csv/ZEd1TUbv2dMUHpw4p1Bg==}
     engines: {node: '>=20'}
@@ -7734,6 +7744,10 @@ packages:
   require-from-string@2.0.2:
     resolution: {integrity: sha512-Xf0nWe6RseziFMu+Ap9biiUbmplq6S9/p+7w7YXP/JBHhrUDDUhwa+vANyubuqfZWTveU//DYVGsDG7RKL/vEw==}
     engines: {node: '>=0.10.0'}
+
+  resedit@3.1.1:
+    resolution: {integrity: sha512-YP6HNcXm2VIZN9Fl2iq8En3RpEfBFtKY2lKd1HLpnwjokr6nk39pnTO5Eby8OeQVjhRI4qZeUt4brWf43K/EGg==}
+    engines: {node: '>=20'}
 
   reselect@5.3.0:
     resolution: {integrity: sha512-XGoLeRAVzUTcJ1qkxPQhDJyIZ5d6zzZD9nT7AEZOaaU9UbWclhycElmhO+VD5bFeLuzhPBaOV2oXC8uG35ZSpg==}
@@ -14592,6 +14606,8 @@ snapshots:
     optionalDependencies:
       '@napi-rs/canvas': 1.2.1
 
+  pe-library@2.0.3: {}
+
   pele@1.8.0: {}
 
   picocolors@1.1.1: {}
@@ -15077,6 +15093,10 @@ snapshots:
   require-directory@2.1.1: {}
 
   require-from-string@2.0.2: {}
+
+  resedit@3.1.1:
+    dependencies:
+      pe-library: 2.0.3
 
   reselect@5.3.0: {}
 

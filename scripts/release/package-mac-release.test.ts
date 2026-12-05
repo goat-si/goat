@@ -51,6 +51,8 @@ import {
   buildMinimalPeBuffer,
   validateLinuxDesktopEntryExec,
 } from "./verify-binary-format.ts";
+import { verifyDesktopFuses, withElectronFuseWire } from "./desktop-fuses.ts";
+import { packDirectoryToAsar } from "../../apps/desktop/scripts/pack-app-asar.ts";
 
 const TEST_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 const TEST_SHORT_SHA = "a1b2c3d4e5f6";
@@ -558,7 +560,7 @@ async function seedCrossPlatformRepo(
   await writeFile(join(repoRoot, "assets", "goat2", "goat2-512.png"), "png");
   await writeFile(join(electronDist, "resources", "default_app.asar"), "default");
   const binBytes = platform === "windows" ? buildMinimalPeBuffer(arch) : buildMinimalElfBuffer(arch);
-  await writeFile(join(electronDist, platform === "windows" ? "electron.exe" : "electron"), binBytes);
+  await writeFile(join(electronDist, platform === "windows" ? "electron.exe" : "electron"), withElectronFuseWire(binBytes, platform));
   for (const bin of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY]) {
     const name = platform === "windows" ? `${bin}.exe` : bin;
     await writeFile(join(binDir, name), binBytes, { mode: 0o755 });
@@ -674,8 +676,7 @@ describe("packagePlatformRelease", () => {
 
       const runner: CommandRunner = async (program, args) => {
         if (program === process.execPath && args[0]?.endsWith("pack-app-asar.ts")) {
-          const outAsar = args[2] ?? "";
-          await writeFile(outAsar, "fake-asar");
+          packDirectoryToAsar(args[1] ?? "", args[2] ?? "");
           return { exitCode: 0, stdout: "packed", stderr: "" };
         }
         if (program === "tar" && args[0] === "-czf") {
@@ -693,6 +694,7 @@ describe("packagePlatformRelease", () => {
               desktopTxt.includes("TryExec=goat2-desktop-nightly.sh") &&
               validateLinuxDesktopEntryExec(desktopTxt, "nightly") === null;
             sawPubKey = (await readFile(join(root, "resources", "release-public-key.pem"), "utf8")).includes("BEGIN PUBLIC KEY");
+            assert.deepEqual((await verifyDesktopFuses("linux", root, join(root, "goat2-desktop-nightly"))).issues, [], "the archived Linux exe carries the release fuses");
             assert.ok((await lstat(join(root, "resources", "bin", "hc"))).isFile());
             const pen = await lstat(join(root, "resources", "bin", GOAT2_PEN_BINARY));
             assert.ok(pen.isFile() && (pen.mode & 0o111) !== 0, "resources/bin/goat2-pen is an executable file beside goat2-host");
@@ -755,11 +757,12 @@ describe("packagePlatformRelease", () => {
       await writeFile(join(helperNm, ".bin", "rg.cmd"), "@echo off\r\n");
       const outputDir = join(work, "out");
       let nsiScript = "";
+      let stagedFuseIssues: readonly string[] | undefined;
       let zipCalled = false;
 
       const runner: CommandRunner = async (program, args, options) => {
         if (program === process.execPath && args[0]?.endsWith("pack-app-asar.ts")) {
-          await writeFile(args[2] ?? "", "fake-asar");
+          packDirectoryToAsar(args[1] ?? "", args[2] ?? "");
           return { exitCode: 0, stdout: "", stderr: "" };
         }
         if (program === "pwsh") {
@@ -770,6 +773,8 @@ describe("packagePlatformRelease", () => {
         }
         if (program === "makensis") {
           nsiScript = await readFile(args[0] ?? "", "utf8");
+          const stageDir = /File \/r "([^"]+)\\\*\.\*"/u.exec(nsiScript)?.[1] ?? "";
+          stagedFuseIssues = (await verifyDesktopFuses("windows", stageDir, join(stageDir, "GOAT 2.exe"))).issues;
           const outMatch = /OutFile "([^"]+)"/u.exec(nsiScript);
           if (outMatch?.[1]) await writeFile(outMatch[1], buildMinimalNsisPeBuffer("x86"));
           return { exitCode: 0, stdout: "", stderr: "" };
@@ -798,6 +803,7 @@ describe("packagePlatformRelease", () => {
       assert.equal(res.hostArchivePath, join(outputDir, "goat2-host-windows-arm64.zip"));
       assert.equal(res.desktopPackagePath, join(outputDir, `GOAT-2-stable-1.0.0-${TEST_SHORT_SHA}-win-arm64-setup.exe`));
       assert.match(nsiScript, /RequestExecutionLevel user/u);
+      assert.deepEqual(stagedFuseIssues, [], "NSIS packs an exe with the release fuses and the app.asar integrity resource");
       assert.match(nsiScript, /\$LOCALAPPDATA\\Programs\\GOAT 2/u);
       assert.match(nsiScript, /WriteUninstaller/u);
       // makensis cannot open paths over MAX_PATH: stage under a short folder, not the 70-character setup name.
@@ -949,7 +955,7 @@ describe("packagePlatformRelease", () => {
         const penName = platform === "windows" ? `${GOAT2_PEN_BINARY}.exe` : GOAT2_PEN_BINARY;
         const ok: CommandResult = { exitCode: 0, stdout: "", stderr: "" };
         const runner: CommandRunner = async (program, args, options) => {
-          if (program === process.execPath && args[0]?.endsWith("pack-app-asar.ts")) await writeFile(args[2] ?? "", "fake-asar");
+          if (program === process.execPath && args[0]?.endsWith("pack-app-asar.ts")) packDirectoryToAsar(args[1] ?? "", args[2] ?? "");
           else if (program === "tar" && args[0] === "-czf") await writeFile(args[1] ?? "", "fake-tar");
           else if (program === "pwsh") await writeFile(options?.env?.["GOAT2_ZIP_DST"] ?? "", "PK-zip");
           else if (program === "makensis") {

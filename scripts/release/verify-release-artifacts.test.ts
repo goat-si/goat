@@ -19,6 +19,7 @@ import {
   buildMinimalElfBuffer, buildMinimalMachOBuffer, buildMinimalNsisPeBuffer, buildMinimalPeBuffer,
   inspectElfArch, inspectMachOArch, inspectNsisInstaller, inspectPeMachine, publicKeyPemSha256, readBundledPublicKeySha256,
 } from "./verify-binary-format.ts";
+import { stageDesktopAppFixture } from "./desktop-fuses.ts";
 
 const TEST_SHA = "0123456789abcdef0123456789abcdef01234567";
 const TEST_SHORT_SHA = "0123456789ab";
@@ -356,13 +357,12 @@ function createMockPlatformRunner(params: {
         const wrapperName = params.channel === "nightly" ? "goat2-desktop-nightly.sh" : "goat2-desktop.sh";
         const appRoot = join(dest, desktopStem);
         await mkdir(join(appRoot, "resources", "bin"), { recursive: true });
-        await writeFile(join(appRoot, linuxExe), elfBytes);
+        await stageDesktopAppFixture(appRoot, "linux", linuxExe, elfBytes);
         await writeFile(join(appRoot, wrapperName), `#!/usr/bin/env sh\nexec "./${linuxExe}" "$@"\n`);
         await writeFile(
           join(appRoot, `${linuxExe}.desktop`),
           `[Desktop Entry]\nType=Application\n${params.desktopExecLine ?? `Exec=${wrapperName} %U`}\n`,
         );
-        await writeFile(join(appRoot, "resources", "app.asar"), "asar-payload");
         for (const b of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, "hc", "libonnxruntime.so"]) await writeFile(join(appRoot, "resources", "bin", b), elfBytes, { mode: 0o755 });
         await mkdir(join(appRoot, "resources", "herdr-core"), { recursive: true });
         await writeFile(join(appRoot, "resources", "herdr-core", "LICENSE"), "Apache-2.0\n");
@@ -425,8 +425,7 @@ async function seedWindowsStagedApp(
   const appName = channel === "nightly" ? "GOAT 2 (Nightly)" : "GOAT 2";
   await mkdir(join(stagedDir, "resources", "bin"), { recursive: true });
   const peBytes = buildMinimalPeBuffer(arch);
-  await writeFile(join(stagedDir, `${appName}.exe`), peBytes);
-  await writeFile(join(stagedDir, "resources", "app.asar"), "asar-payload");
+  await stageDesktopAppFixture(stagedDir, "windows", `${appName}.exe`, peBytes);
   for (const bin of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY]) {
     await writeFile(join(stagedDir, "resources", "bin", `${bin}.exe`), peBytes);
   }

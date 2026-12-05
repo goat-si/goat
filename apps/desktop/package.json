@@ -18,6 +18,7 @@
     "@electron/osx-sign": "catalog:",
     "@types/node": "catalog:",
     "electron": "catalog:",
+    "resedit": "catalog:",
     "typescript": "catalog:"
   }
 }

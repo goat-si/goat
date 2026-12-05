@@ -12,6 +12,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as rt from "./release-types.ts";
 import type { CommandRunner, CrossArch, CrossPlatform, ReleaseChannel, RuntimeManifest } from "./release-types.ts";
+import { assertDesktopFuses, fuseDesktopExecutable } from "./desktop-fuses.ts";
 import { inspectElfArch, inspectPeMachine } from "./verify-binary-format.ts";
 
 export interface PackagePlatformReleaseOptions {
@@ -644,6 +645,9 @@ export async function packagePlatformRelease(
       await assertPlatformBinaryArch(electronBin, "linux", arch, "Electron Linux executable");
       await rename(electronBin, join(appDir, linuxExe));
       await chmod(join(appDir, linuxExe), 0o755);
+      // Same fuse policy as the macOS app (scripts/build-dev-app.sh), flipped and read back before archiving.
+      await fuseDesktopExecutable(platform, appDir, join(appDir, linuxExe));
+      await assertDesktopFuses(platform, appDir, join(appDir, linuxExe), desktopFileName);
       const wrapperName = linuxDesktopWrapperName(options.channel);
       const wrapperPath = join(appDir, wrapperName);
       await writeFile(wrapperPath, buildLinuxDesktopWrapper(linuxExe), "utf8");
@@ -663,6 +667,10 @@ export async function packagePlatformRelease(
       await assertRegularFile(electronExe, "Electron Windows executable");
       await assertPlatformBinaryArch(electronExe, "windows", arch, "Electron Windows executable");
       await rename(electronExe, join(appDir, winExe));
+      // Integrity resource + the macOS fuse policy, read back before NSIS packs the folder (its payload is compressed,
+      // so verify-release-artifacts checks the installed folder again).
+      await fuseDesktopExecutable(platform, appDir, join(appDir, winExe));
+      await assertDesktopFuses(platform, appDir, join(appDir, winExe), desktopFileName);
       const uninstallInventory = await collectWindowsUninstallInventory(appDir);
       const nsiPath = join(workDir, "installer.nsi");
       await writeFile(

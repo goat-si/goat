@@ -11,6 +11,7 @@ import { CursorProjection } from "./projection.ts";
 import { cursorFailure } from "./errors.ts";
 import { CursorCatalogError, fetchCursorCatalog } from "./catalog.ts";
 import { cursorBackendIdentity } from "./backend.ts";
+import { CURSOR_SDK_VERSION, cursorPlatformUnsupported } from "./platform.ts";
 import { FileCursorCredentialStore, readValidStoredCursorCredentials } from "./credentialStore.ts";
 import { createCursorKeychain, type CursorKeychain } from "./keychain.ts";
 import { CursorAuthController, defaultPendingStore } from "./auth.ts";
@@ -61,6 +62,11 @@ function guardDiagnostics(host: EngineHost) {
   });
 }
 async function sdk(): Promise<Sdk> {
+  // A fake SDK (tests) stands in for the native one, so only the real SDK is gated by platform.
+  if (fakeSdkPath("cursor") === undefined) {
+    const unsupported = cursorPlatformUnsupported();
+    if (unsupported !== undefined) throw new HelperError("unsupported", unsupported);
+  }
   const backend = cursorBackendIdentity(process.env.CURSOR_BACKEND_URL);
   if (loadedBackend !== undefined && loadedBackend !== backend) throw new HelperError("unavailable", "Cursor SDK was already loaded for another backend; use a new helper process.");
   loadedBackend ??= backend;
@@ -683,12 +689,16 @@ async function probeCursorStatus(params: ProbeParams, host: EngineHost): Promise
     guardDiagnostics(host);
     const checkedAt = host.now();
     let library: Sdk;
-    try { library = await sdk(); } catch (error) { if (error instanceof HelperError) throw error; return { installed: false, version: null, status: "error", auth: { status: "unknown" }, models: [], checkedAt, message: "Cursor SDK could not be loaded.", usageClear: true }; }
+    try { library = await sdk(); } catch (error) {
+      const unsupported = error instanceof HelperError && error.code === "unsupported";
+      if (error instanceof HelperError && !unsupported) throw error;
+      return { installed: false, version: null, status: "error", auth: { status: "unknown" }, models: [], checkedAt, message: unsupported ? error.message : "Cursor SDK could not be loaded.", usageClear: true };
+    }
     const resolved = await resolveCursorKey(params.credentialPath, scope, library, host);
     if (!resolved) {
       return {
         installed: true,
-        version: "1.2.0",
+        version: CURSOR_SDK_VERSION,
         status: "error",
         auth: { status: "unauthenticated", canLogout: false },
         models: [],
@@ -716,7 +726,7 @@ async function probeCursorStatus(params: ProbeParams, host: EngineHost): Promise
           : undefined;
       return {
         installed: true,
-        version: "1.2.0",
+        version: CURSOR_SDK_VERSION,
         status: discovered.length ? "ready" : "warning",
         auth: buildProbeAuth(resolved, user),
         models: discovered,
@@ -738,7 +748,7 @@ async function probeCursorStatus(params: ProbeParams, host: EngineHost): Promise
               : "Cursor SDK authentication failed. Check CURSOR_API_KEY.";
           return {
             installed: true,
-            version: "1.2.0",
+            version: CURSOR_SDK_VERSION,
             status: "error",
             auth: { status: "unauthenticated", canLogout: resolved.canLogout },
             models: [],
@@ -753,7 +763,7 @@ async function probeCursorStatus(params: ProbeParams, host: EngineHost): Promise
             : "Cursor needs a paid plan to run in GOAT. Upgrade the account that owns CURSOR_API_KEY or use a key from a paid account.";
           return {
             installed: true,
-            version: "1.2.0",
+            version: CURSOR_SDK_VERSION,
             status: "error",
             auth: { status: "unknown", canLogout: resolved.canLogout },
             models: [],
@@ -766,7 +776,7 @@ async function probeCursorStatus(params: ProbeParams, host: EngineHost): Promise
       const unauthenticated = cursorFailure(error).auth;
       return {
         installed: true,
-        version: "1.2.0",
+        version: CURSOR_SDK_VERSION,
         status: "error",
         auth: { status: unauthenticated ? "unauthenticated" : "unknown", canLogout: resolved.canLogout },
         models: [],
