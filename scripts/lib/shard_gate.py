@@ -442,7 +442,7 @@ class Worker:
             ok, failed, why = False, sorted(set(FAILED_RE.findall(text))), "timed out after %d s" % self.a.unit_timeout
         else:
             ok, failed, why = judge(rc, text)
-        return ok, failed, why, secs, cap_log(data)
+        return ok, failed, why, secs, cap_log(data), rc
 
     def handle(self, cmd):
         key = cmd["key"]
@@ -453,27 +453,36 @@ class Worker:
                     os._exit(1)
                 if "slow" in fault:
                     time.sleep(3)
-                ok, failed, why, secs, log = self.run_unit(key, [], "")
+                ok, failed, why, secs, log, rc = self.run_unit(key, [], "")
                 if "red" in fault:
                     ok, why = False, "test fault: reported red"
+                if "green" in fault:
+                    ok, failed, why = True, [], ""
                 text = log.decode("utf-8", "replace")
-                # complete: the binary ran to its end (result lines, not killed or timed out), so its failing tests
-                # are all of them; a later run may then count it green when exactly those tests are skipped.
-                complete = (bool(RESULT_RE.search(text)) and not why.startswith("timed out")
-                            and not why.startswith("exit code -"))
+                # complete: one test harness ran to its end and failed only in the tests it names (exit 0 or libtest's
+                # 101, exactly one result line whose failure count equals the named failures). Only then may a later
+                # run count it green when exactly those tests are skipped. The doc-test unit runs one harness per
+                # crate and can fail to compile a doc test, so it never qualifies: it reruns.
+                results = RESULT_RE.findall(text)
+                complete = (self.units[key]["kind"] != "doc" and rc in (0, 101) and len(results) == 1
+                            and int(results[0][2]) == len(failed) and not why.startswith("timed out"))
                 self.emit({"ev": "result", "key": key, "ok": ok, "failed": failed, "why": why, "secs": round(secs, 2),
                            "complete": complete, "log": base64.b64encode(log).decode()})
             elif cmd["cmd"] == "rerun":
                 tests = list(cmd.get("tests") or [])
-                extra = ["--exact"] + tests if tests else []
                 passes, logs = 0, []
                 for i in range(cmd.get("times", 3)):
-                    ok, failed, why, secs, log = self.run_unit(key, extra, ".rerun%d" % (i + 1))
-                    passed = sum(int(m[1]) for m in RESULT_RE.findall(log.decode("utf-8", "replace")))
-                    if ok and tests and passed < len(tests):
-                        ok = False  # the named tests must actually run and pass, not be filtered out to "0 passed"
-                    passes += 1 if ok else 0
-                    logs.append(base64.b64encode(log).decode())
+                    # libtest takes one name with --exact: each failing test runs on its own, and each must run
+                    # (at least one passed test) and pass; no names (a crash, a timeout) reruns the whole binary.
+                    green = True
+                    for j, t in enumerate(tests or [None]):
+                        extra = ["--exact", t] if t else []
+                        ok, failed, why, secs, log, _ = self.run_unit(key, extra, ".rerun%d.%d" % (i + 1, j + 1))
+                        passed = sum(int(m[1]) for m in RESULT_RE.findall(log.decode("utf-8", "replace")))
+                        if not ok or (t and passed < 1):
+                            green = False
+                        logs.append(base64.b64encode(log).decode())
+                    passes += 1 if green else 0
                 self.emit({"ev": "rerun", "key": key, "passes": passes, "times": cmd.get("times", 3), "logs": logs})
         except Exception as e:  # an internal error on one unit: the orchestrator treats it as infrastructure
             self.emit({"ev": "error", "key": key, "why": "%s: %s" % (type(e).__name__, e)})
@@ -522,7 +531,7 @@ class Worker:
                 self.prepare_local()
             prep = time.time() - t
             build = self.build_units()
-            listed = sorted(self.units) + (["zz:test:phantom"] if "extra-unit" in self.fault else [])
+            listed = sorted(self.units) + (["aa:test:phantom"] if "extra-unit" in self.fault else [])
             self.emit({"ev": "ready", "host": host, "os": platform.system(), "sha": a.sha, "slots": a.slots,
                        "units": listed, "prep_secs": round(prep, 1), "build_secs": round(build, 1),
                        "nofile": nofile})
@@ -736,6 +745,11 @@ def start_remote(host, a, run_id, events, out, startup):
     return None
 
 
+def weights_path():
+    """Measured seconds per test binary on this machine (heaviest first next time); fixtures point it elsewhere."""
+    return os.environ.get("GOAT2_MERGE_SHARD_WEIGHTS") or os.path.expanduser("~/.cache/goat2/shard-weights.json")
+
+
 def load_weights(paths):
     w = {}
     for p in paths:
@@ -754,23 +768,41 @@ class ResultCache:
     red one that ran to its end when every failing test is now skipped (it counts green, nothing reruns). Written
     after every result, so a round that is stopped (to add a skip, or because goat2 moved) resumes where it was."""
 
-    def __init__(self, directory, key, skips):
+    def __init__(self, directory, key, skips, selection):
+        # Results are kept per package selection too: the doc-test unit runs the selection's doc tests, and cargo's
+        # feature unification can build a binary differently for another selection.
         self.skips = set(skips)
         self.path = os.path.join(directory, "units-%s.json" % key) if directory and key else None
-        self.data = {"units": {}, "selections": {}}
+        self.selection = selection
+        self.data = {"by_selection": {}}
         if self.path:
-            os.makedirs(directory, exist_ok=True)
+            try:
+                os.makedirs(directory, exist_ok=True)
+            except OSError:
+                self.path = None   # no place to keep results: this run keeps nothing and reuses nothing
+        if self.path:
             try:
                 with open(self.path) as f:
-                    self.data.update(json.load(f))
-            except (OSError, ValueError):
+                    loaded = json.load(f)
+                if isinstance(loaded.get("by_selection"), dict):
+                    self.data = loaded
+            except (OSError, ValueError, AttributeError):
                 pass
+        self.mine = self.data["by_selection"].setdefault(selection, {"list": [], "results": {}})
+
+    def listing(self):
+        return self.mine["list"] if self.path else []
+
+    def set_listing(self, units):
+        if self.path:
+            self.mine["list"] = sorted(units)
+            self.save()
 
     def covered(self, name):
         return any(s in name for s in self.skips)   # libtest --skip is a substring match
 
     def valid(self, key):
-        e = self.data["units"].get(key) if self.path else None
+        e = self.mine["results"].get(key) if self.path else None
         if not e or not set(e.get("skips", [])) <= self.skips:
             return None
         if e["ok"]:
@@ -782,7 +814,7 @@ class ResultCache:
     def put(self, key, ok, failed, why, secs, complete, flake=False):
         if not self.path:
             return
-        self.data["units"][key] = {"ok": ok, "failed": failed, "why": why, "secs": secs, "complete": complete,
+        self.mine["results"][key] = {"ok": ok, "failed": failed, "why": why, "secs": secs, "complete": complete,
                                    "flake": flake, "skips": sorted(self.skips)}
         self.save()
 
@@ -790,9 +822,15 @@ class ResultCache:
         if not self.path:
             return
         tmp = self.path + ".%d.tmp" % os.getpid()
-        with open(tmp, "w") as f:
-            json.dump(self.data, f)
-        os.replace(tmp, self.path)
+        try:
+            with open(tmp, "w") as f:
+                json.dump(self.data, f)
+            os.replace(tmp, self.path)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def test_skips(test_args):
@@ -823,9 +861,9 @@ def cmd_run(a):
     if a.slots:
         local_slots = a.slots
     desk_os = platform.system()
-    cache = ResultCache(a.cache_dir, a.cache_key, test_skips(a.test_args))
-    selection = "workspace" if a.workspace else ",".join(sorted(a.crates))
-    known_units = cache.data["selections"].get(selection) if cache.path else None
+    selection = "workspace" if a.workspace else ",".join(sorted(set(a.crates)))
+    cache = ResultCache(a.cache_dir, a.cache_key, test_skips(a.test_args), selection)
+    known_units = cache.listing()
     if known_units and all(cache.valid(k) for k in known_units):
         # Every binary of this selection passed before on the same Rust inputs (or failed only in tests now
         # skipped): nothing to build or run.
@@ -834,7 +872,7 @@ def cmd_run(a):
                 e = cache.valid(k)
                 f.write("ok\t%.1f\tcache\t%s\t%s\n" % (e.get("secs", 0.0), k, e["why"]))
         for k in sorted(known_units):
-            if not cache.data["units"][k]["ok"]:
+            if not cache.mine["results"][k]["ok"]:
                 out("resume: %s counts green: %s" % (k, cache.valid(k)["why"]))
         out("resume: all %d test binaries passed before on the same Rust inputs (key %s); nothing reruns"
             % (len(known_units), a.cache_key))
@@ -885,7 +923,7 @@ def cmd_run(a):
         starters.append(th)
 
     weights = load_weights([os.path.join(os.path.dirname(os.path.abspath(__file__)), "shard-weights.json"),
-                            os.path.expanduser("~/.cache/goat2/shard-weights.json")])
+                            weights_path()])
     local = None
     units = None          # the authoritative unit list (the desk's)
     pending = []          # keys waiting for a slot, heaviest last (pop from the end)
@@ -895,6 +933,7 @@ def cmd_run(a):
     rerun_max = int(os.environ.get("GOAT2_MERGE_SHARD_RERUN_MAX", "6") or 6)
     reruns = {"started": False, "queue": [], "active": None, "results": {}}
     kept = []             # keys counted from earlier runs (ResultCache)
+    persisted = set()     # keys whose result this run wrote to the cache
     host_secs = {}
     build_red = None
 
@@ -1041,9 +1080,13 @@ def cmd_run(a):
                 pending[:] = [k for k in pending if k in units]
                 pending.sort(key=lambda k: (weights.get(k, 5.0), k))
                 apply_cache()
-                if cache.path:
-                    cache.data["selections"][selection] = sorted(units)
-                    cache.save()
+                cache.set_listing(units)
+                # Results that arrived before the desk's unit list was known are written only now, and only from
+                # hosts whose list matched it (the others were dropped above and their results removed).
+                for k, r in done.items():
+                    if r["host"] != "cache" and k not in persisted:
+                        cache.put(k, r["ok"], r["failed"], r["why"], r["secs"], r.get("complete", False))
+                        persisted.add(k)
                 if kept:
                     out("resume: %d of %d test binaries kept from earlier runs on the same Rust inputs (key %s)"
                         % (len(set(kept) & units), len(units), a.cache_key))
@@ -1072,7 +1115,9 @@ def cmd_run(a):
             else:
                 done[k] = {"ok": ev["ok"], "failed": ev["failed"], "why": ev["why"], "secs": ev["secs"],
                            "host": c.name, "log": p, "complete": ev.get("complete", False)}
-                cache.put(k, ev["ok"], ev["failed"], ev["why"], ev["secs"], ev.get("complete", False))
+                if units is not None:
+                    cache.put(k, ev["ok"], ev["failed"], ev["why"], ev["secs"], ev.get("complete", False))
+                    persisted.add(k)
                 if not ev["ok"]:
                     out("shard %s: RED %s (%s)%s" % (c.name, k, ev["why"],
                         ": " + ", ".join(ev["failed"][:5]) if ev["failed"] else ""))
@@ -1151,7 +1196,7 @@ def cmd_run(a):
             f.write("%s\t%.1f\t%s\t%s\t%s\n" % ("FLAKE" if k in flakes else "ok" if r["ok"] else "RED", r["secs"],
                                                 r["host"], k, ",".join(r["failed"])))
     try:
-        cache = os.path.expanduser("~/.cache/goat2/shard-weights.json")
+        cache = weights_path()
         os.makedirs(os.path.dirname(cache), exist_ok=True)
         w = load_weights([cache])
         w.update({k: done[k]["secs"] for k in units})

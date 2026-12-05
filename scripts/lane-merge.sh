@@ -36,8 +36,8 @@
 #   "test result:" lines per binary; a shard host's red is rerun here and only this machine's result counts; every
 #   red binary (up to 6) is rerun alone 3 times here (3 green = FLAKE, named, not blamed). A shard host that is busy,
 #   low on disk, unreachable or of another OS is skipped and its binaries run elsewhere. Logs: /tmp/goat2-shard-<sha12>/.
-#   Per-binary results are kept per Rust-input hash (see "Resumable desk rounds" below). Without --shard the long
-#   stage is the serial cargo test.
+#   Per-binary results are kept per Rust-input hash (see "Resumable desk rounds" below). Without --shard a --batch
+#   train runs the same per-binary stage with one slot on this machine (local:1).
 #
 # What it does:
 #  1. Squash candidate: detached origin/goat2 + `git merge --squash origin/goat2_<lane>` -> one commit
@@ -113,6 +113,10 @@ done
 [ -z "$PRECHECK" ] || [ -n "$BATCH" ] || { echo "usage: --precheck goes with --batch (scripts/train-precheck.sh wraps it)"; exit 2; }
 [ -z "$ON_CAND_SET$PUBLISH_SET" ] || [ -n "$BATCH" ] || { echo "usage: --on-candidate and --publish-candidate go with --batch"; exit 2; }
 [ -z "$SHARD" ] || [ -n "$BATCH" ] || { echo "usage: --shard goes with --batch"; exit 2; }
+# A desk train's long tests always run per test binary (resumable, isolated reruns of a red binary; owner
+# 2026-12-05): one binary at a time on this machine unless --shard says more. GOAT2_MERGE_SERIAL_TESTS=1 keeps the
+# plain serial cargo test (fixture tests of the gate order only).
+[ -n "$BATCH" ] && [ -z "$SHARD" ] && [ -z "${GOAT2_MERGE_SERIAL_TESTS:-}" ] && SHARD=local:1
 [ -z "$SHARD" ] || [[ "$SHARD" =~ ^[A-Za-z0-9@._:-]+(,[A-Za-z0-9@._:-]+)*$ ]] ||
   { echo "usage: --shard local[:<slots>][,<ssh host>...], e.g. --shard local:2,jun@macbookpro2"; exit 2; }
 [ -z "$PRECHECK" ] || [ -z "$PUBLISH_SET" ] || { echo "usage: --precheck never publishes a candidate (drop --publish-candidate)"; exit 2; }
@@ -215,9 +219,12 @@ stage_cached() {
   [ -z "$(comm -23 <(sort -u "$CACHE_DIR/stage-$1-$2") <(skips_now))" ]
 }
 # stage_pass <stage> <key> [any]: record a pass; "any" for a stage the skip list does not reach (compile, clippy).
+# Written to a temporary file in the same folder and renamed: a stop or a failed write never leaves a marker.
 stage_pass() {
-  [ -n "$CACHE_ON" ] && [ -n "$2" ] && mkdir -p "$CACHE_DIR" || return 0
-  if [ "${3:-}" = any ]; then : > "$CACHE_DIR/stage-$1-$2"; else skips_now > "$CACHE_DIR/stage-$1-$2"; fi
+  [ -n "$CACHE_ON" ] && [ -n "$2" ] && mkdir -p "$CACHE_DIR" 2>/dev/null || return 0
+  local f="$CACHE_DIR/stage-$1-$2" tmp="$CACHE_DIR/.stage-$1-$2.$$"
+  if [ "${3:-}" = any ]; then : > "$tmp"; else skips_now > "$tmp"; fi && mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp"
+  return 0
 }
 back() { git checkout -q "$ORIG_REF" 2>/dev/null || true; }
 markers() { git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design' && return 1; return 0; }
@@ -400,7 +407,10 @@ gates() {
   local rk="" ck="" lk="" cache_args=()
   if [ -n "$CACHE_ON" ]; then
     rk=$(rust_key) || rk=""
-    ck=$(printf '%s %s %s %s\n' "$(git rev-parse 'HEAD^{tree}')" "$(git rev-parse "${BASE:-HEAD~1}^{tree}")" "$mode" "$scope_mode" | git hash-object --stdin)
+    # the v1 lift check reads a GOAT 1 checkout outside this repository: its path and HEAD are part of the key
+    local v1src="${GOAT_V1_LIFT_SOURCE:-$HOME/Developer/goat}"
+    ck=$(printf '%s %s %s %s %s %s\n' "$(git rev-parse 'HEAD^{tree}')" "$(git rev-parse "${BASE:-HEAD~1}^{tree}")" "$mode" "$scope_mode" \
+      "$v1src" "$(git -C "$v1src" rev-parse HEAD 2>/dev/null || echo none)" | git hash-object --stdin)
     [ -n "$rk" ] && lk=$(printf '%s %s %s\n' "$rk" "$mode" "$crates" | git hash-object --stdin) && cache_args=(--cache-dir "$CACHE_DIR" --cache-key "$rk")
   fi
   # --shard: stage 3's tests run through scripts/lib/shard_gate.py. It starts now, so the shard hosts build and run

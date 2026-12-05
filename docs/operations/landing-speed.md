@@ -163,15 +163,17 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    With `--batch` every stage that passes is recorded on the desk machine (`~/.cache/goat2/gate-cache`,
    `GOAT2_MERGE_CACHE_DIR`; `GOAT2_MERGE_NO_CACHE=1` turns it off; entries older than 7 days are dropped), keyed by
    what it read: compile and clippy by the hash of every path outside `RUST_FREE` (the Rust inputs), the cheap stage by
-   the tree and its base, the long tests per test binary with `--shard` (as a whole without it). Rerunning the same
-   train therefore reruns only what changed:
+   the tree, its base and the GOAT 1 checkout the v1 lift check reads, the long tests per test binary and package
+   selection (a `--batch` train always runs its long tests per binary through `scripts/lib/shard_gate.py`, one at a
+   time on the desk unless `--shard` adds slots or hosts). Rerunning the same train therefore reruns only what changed:
    - adding a test to `GOAT2_MERGE_SKIP_TESTS` keeps every binary that passed, and a binary that ran to its end red only
      in tests now skipped counts green without running (`resume: <binary> counts green: ...`); a green recorded with a
      smaller skip list stays green, one recorded with a test that is no longer skipped runs again;
    - after goat2 moved only in `RUST_FREE` paths (the web, mobile and desktop apps, the TS packages crates do not read,
      `docs/`, root `*.md`, `.github/`, the v1 lift and Paper data), the new round reruns only the cheap stage: compile,
      clippy and every test binary are kept (`resume: all <n> test binaries passed before on the same Rust inputs`);
-   - stopping a `--shard` round keeps every binary that finished (results are written one by one).
+   - stopping a round keeps every binary that finished on the desk (results are written one by one; a shard host's
+     results are written only after the desk confirmed that host built the same binaries).
    A red binary is never a reason to restart: every red binary (up to 6; more means a real breakage) has its failing
    tests rerun alone three times on the desk with nothing else running, three greens make it a `FLAKE (not blamed)`
    and the round stays green.

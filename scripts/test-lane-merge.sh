@@ -26,6 +26,7 @@ export GOAT2_MERGE_SKIP_GATES=1
 unset GOAT2_MERGE_DRY GOAT2_MERGE_FULL GOAT2_MERGE_TEST_BASE GOAT2_MERGE_SKIP_TESTS
 # Gate results recorded by --batch runs stay inside this test (the fixtures repeat shas: dates are pinned).
 export GOAT2_MERGE_CACHE_DIR="$WORK/gate-cache"
+export GOAT2_MERGE_SHARD_WEIGHTS="$WORK/shard-weights.json"
 
 NEW_SCRIPT="$ROOT/scripts/lane-merge.sh"
 OLD_SCRIPT=""
@@ -358,6 +359,8 @@ printf '#!/bin/sh\necho "pnpm $*" >> "$CARGO_LOG"\nexit 0\n' > "$FAKE/pnpm"
 chmod +x "$FAKE/cargo" "$FAKE/pnpm"
 export CARGO_LOG="$D/cargo.log"
 CA=$(sha "$D" goat2_ca); CB=$(sha "$D" goat2_cb); CC=$(sha "$D" goat2_cc); RSM=$(sha "$D" goat2_rsm); G0=$(sha "$D" goat2)
+# This section checks the stage order with the plain serial cargo test (the fake cargo has no test binaries).
+export GOAT2_MERGE_SERIAL_TESTS=1
 # Green order: compile, then the cheap stage (contracts tests, typecheck, ratchets), then clippy and the long tests.
 : > "$CARGO_LOG"
 PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_MERGE_DRY=1 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_ca@$CA" "ca" "goat2_rsm@$RSM" "rsm"
@@ -416,6 +419,7 @@ expect "precheck: the summary is for the new goat2 only" 4 "^PRECHECK SUMMARY on
 unset CARGO_LOG
 
 # ---- speculative pre-gate: Desk A publishes its candidate, Desk B gates on it (owner 2026-12-05) -----------------
+unset GOAT2_MERGE_SERIAL_TESTS
 # Real gate path with a fake cargo (no crates) and a fake pnpm whose "install" (the first gate step) runs
 # $FAKE_ON_INSTALL: that is how a test makes Desk A land, withdraw or replace its candidate while Desk B gates.
 FAKE2="$WORK/fakebin2"; mkdir -p "$FAKE2"
@@ -657,9 +661,9 @@ EOF
 chmod +x "$FAKE/cargo" "$FAKE/rustc" "$FAKE/pnpm" "$D/fake_exe"
 mkdir -p "$D/red" "$D/flaky"
 export CARGO_LOG="$D/cargo.log" FAKE_EXE="$D/fake_exe" FAKE_RED_DIR="$D/red" FAKE_FLAKY_DIR="$D/flaky"
-resume_run() {  # resume_run <train...>: the desk's --batch --shard local:1 call, dry run, results in $D/cache
+resume_run() {  # resume_run <train...>: the desk's --batch call, dry run, results in $D/cache (RESUME_CACHE)
   PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_MERGE_DRY=1 GOAT2_MERGE_SHARD_ALLOW_THIS_HOST=1 \
-    GOAT2_SHARD_ALLOW_THIS_HOST=1 GOAT2_MERGE_CACHE_DIR="$D/cache" run "$D" "$NEW_SCRIPT" "$D/desk" --batch --shard local:1 "$@"
+    GOAT2_SHARD_ALLOW_THIS_HOST=1 GOAT2_MERGE_CACHE_DIR="${RESUME_CACHE:-$D/cache}" run "$D" "$NEW_SCRIPT" "$D/desk" --batch "$@"
 }
 log_has() { grep -Eq -- "$1" "$CARGO_LOG"; }
 RSM=$(sha "$D" goat2_rsm); RFLK=$(sha "$D" goat2_rflk)
@@ -690,12 +694,20 @@ log_has '^pnpm check:ratchets' && ok "resume: the cheap stage ran again on the n
 # (3) + (4) New Rust inputs: every binary runs; two fail once each and pass alone 3 times: flakes, the round stays
 # green, no bisect and no second round.
 rm -f "$D/red/kb"; touch "$D/flaky/ka" "$D/flaky/kb"; : > "$CARGO_LOG"
-resume_run "goat2_rflk@$RFLK" "rflk"
+resume_run "goat2_rflk@$RFLK" "rflk"   # no --shard: a --batch train runs per test binary on its own
 expect "resume: two binaries failing once each still land the train" 0 "^MERGED train of 1 squashes \(goat2_rflk@$RFLK\)"
 expect "resume: ka is a flake" 0 "FLAKE \(not blamed\): k:test:ka \(ka_red\)"
 expect "resume: kb is a flake" 0 "FLAKE \(not blamed\): k:test:kb \(kb_red\)"
 grep -Eq "^(bisect|round 2|BROKEN BY)" <<<"$OUT" && fail "resume: flakes restarted or bisected the round" || ok "resume: flakes neither restart nor bisect"
 log_has '^run ka $' && log_has '^run kb $' && ok "resume: new Rust inputs run every test binary" || fail "resume: binaries not rerun on new Rust inputs"
+# A record that cannot be written is no record: the next run on the same inputs runs the stage again.
+mkdir -p "$D/rocache"; chmod 500 "$D/rocache"; : > "$CARGO_LOG"
+RESUME_CACHE="$D/rocache/c" resume_run "goat2_rflk@$RFLK" "rflk"
+RESUME_CACHE="$D/rocache/c" resume_run "goat2_rflk@$RFLK" "rflk"
+expect "resume: an unwritable record folder still lands the train" 0 "^MERGED train of 1 squashes"
+grep -q "passed before" <<<"$OUT" && fail "resume: a stage counted as passed without a written record" ||
+  ok "resume: nothing counts as passed when its record could not be written"
+chmod 700 "$D/rocache"
 unset CARGO_LOG FAKE_EXE FAKE_RED_DIR FAKE_FLAKY_DIR
 
 echo

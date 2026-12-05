@@ -14,6 +14,7 @@ W="$HOME/.cache/goat2/scratch/shard-gate-test"
 rm -rf "$W"; mkdir -p "$W"
 trap '[ -n "${KEEP_W:-}" ] || rm -rf "$W"' EXIT   # KEEP_W=1 keeps the fixture and logs for a look
 export GOAT2_MERGE_SHARD_ALLOW_THIS_HOST=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GOAT2_MERGE_SHARD_WEIGHTS="$W/weights.json"   # measured seconds stay in the fixture
 FAILS=0
 fail() { echo "FAIL: $*"; FAILS=$((FAILS + 1)); }
 ok() { echo "ok: $*"; }
@@ -34,6 +35,7 @@ EOF
 cat > "$W/ws/fx/src/lib.rs" <<'EOF'
 /// ~~~
 /// assert_eq!(fx::two(), 2);
+/// assert!(std::env::var("FX_DOC_BROKEN").is_err());
 /// ~~~
 pub fn two() -> u32 { 2 }
 #[cfg(test)]
@@ -111,6 +113,38 @@ has cache_noskip "resume: 4 of 5 test binaries kept from earlier runs"
 has cache_noskip "RED fx:test:fail on local"
 run cache_newkey 1 FX_BROKEN=1 -- --crate fx --cache-dir "$W/cache" --cache-key k2
 grep -q "resume:" "$W/cache_newkey.log" && fail "cache_newkey: kept results across Rust inputs" || ok "cache_newkey: other Rust inputs keep nothing"
+# Results belong to one package selection: crate fx green says nothing about crate fy (its doc tests, its features).
+run sel_a 0 -- --crate fx --cache-dir "$W/cache" --cache-key k3
+run sel_b 1 FY_BROKEN=1 -- --crate fy --cache-dir "$W/cache" --cache-key k3
+grep -q "resume:" "$W/sel_b.log" && fail "sel_b: kept results of another selection" || ok "sel_b: another selection keeps nothing"
+has sel_b "RED fy:test:other on local"
+# A doc-test failure never turns green by a skip from the cache: the doc unit runs again.
+run doc_red 1 FX_DOC_BROKEN=1 -- --crate fx --cache-dir "$W/cache" --cache-key k5
+run doc_skip 0 FX_DOC_BROKEN=1 -- --crate fx --cache-dir "$W/cache" --cache-key k5 -- --skip two
+[ -f "$W/out-doc_skip/local/__doc_all.log" ] && ! grep -q "doc:all counts green" "$W/doc_skip.log" &&
+  ok "doc_skip: the doc-test unit ran again" || fail "doc_skip: the doc-test unit was taken from the cache"
+# A shard host's results are written only after the desk confirmed its unit list. Stopped before that: nothing kept.
+rm -rf "$W/out-stopped"; mkdir -p "$W/out-stopped"
+env FX_BROKEN=1 python3 "$TOOL" run --sha "$SHA" --root "$W/ws" --hosts local:1,test-remote-green --out "$W/out-stopped" \
+  --go-file "$W/out-stopped/go" --crate fx --cache-dir "$W/cache" --cache-key k6 > "$W/stopped.log" 2>&1 &
+pid=$!
+for _ in $(seq 1 120); do grep -q "test-remote-green: ready" "$W/stopped.log" && break; sleep 0.5; done
+sleep 4; kill -TERM "$pid"; wait "$pid" 2>/dev/null || true
+run after_stop 1 FX_BROKEN=1 -- --crate fx --cache-dir "$W/cache" --cache-key k6
+grep -q "resume:" "$W/after_stop.log" && fail "after_stop: kept a shard host's results from a stopped round" ||
+  ok "after_stop: a stopped round kept no shard-host result"
+has after_stop "RED fx:test:fail on local"
+# A host whose list differs is dropped and none of its (here: all green) results are written.
+rm -rf "$W/out-mis2"; mkdir -p "$W/out-mis2"
+# fresh weights: every binary weighs the same, so the slow host takes real binaries first and the phantom one last
+env FX_BROKEN=1 GOAT2_MERGE_SHARD_WEIGHTS="$W/none.json" python3 "$TOOL" run --sha "$SHA" --root "$W/ws" --hosts local:1,test-remote-extra-unit+green+slow --out "$W/out-mis2" \
+  --go-file "$W/out-mis2/go" --crate fx --cache-dir "$W/cache" --cache-key k7 > "$W/mis2.log" 2>&1 &
+pid=$!
+for _ in $(seq 1 120); do grep -q "test-remote-extra-unit+green+slow: ready" "$W/mis2.log" && break; sleep 0.5; done
+sleep 3; : > "$W/out-mis2/go"; wait "$pid" 2>/dev/null || true
+has mis2 "test-remote-extra-unit+green+slow: dropped ("
+run after_mis 1 FX_BROKEN=1 -- --crate fx --cache-dir "$W/cache" --cache-key k7
+has after_mis "RED fx:test:fail on local"
 
 run silent 1 FY_SILENT_FAIL=1 -- --crate fy
 has silent "no final 'test result:' line"
@@ -128,14 +162,14 @@ only_local() { awk -F'\t' '$3 != "local" { bad = 1 } END { exit bad }' "$W/out-$
   ok "$1: every counted result is the desk's" || fail "$1: a result from the shard host counted"; }
 # A host whose unit list differs from the desk's is dropped; its late results (it is slow) never count.
 rm -rf "$W/out-mismatch"; mkdir -p "$W/out-mismatch"
-python3 "$TOOL" run --sha "$SHA" --root "$W/ws" --hosts local:1,test-remote-extra-unit+slow --out "$W/out-mismatch" \
+GOAT2_MERGE_SHARD_WEIGHTS="$W/none.json" python3 "$TOOL" run --sha "$SHA" --root "$W/ws" --hosts local:1,test-remote-extra-unit+slow --out "$W/out-mismatch" \
   --go-file "$W/out-mismatch/go" --crate fx > "$W/mismatch.log" 2>&1 &
 pid=$!
 for _ in $(seq 1 120); do grep -q "test-remote-extra-unit+slow: ready" "$W/mismatch.log" && break; sleep 0.5; done
 sleep 1; : > "$W/out-mismatch/go"
 rc=0; wait "$pid" || rc=$?
 [ "$rc" = 0 ] && ok "mismatch: exit 0" || { fail "mismatch: exit $rc"; sed 's/^/    /' "$W/mismatch.log" | tail -30; }
-has mismatch "dropped (its unit list differs"
+has mismatch "test-remote-extra-unit+slow: dropped ("
 only_local mismatch
 run remote_red 0 -- --crate fx --hosts local:1,test-remote-red
 has remote_red "running it again on the desk"
