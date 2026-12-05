@@ -8,16 +8,19 @@ import { threadKey } from "./threadIdentity.ts";
 import { watchNeedsYouCount } from "../notifications/needsYouBadge.ts";
 import { demoWorld } from "./demoWorld.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "./wire.ts";
-import type { ConnectionState, Transport } from "./transport.ts";
+import type { AccessRefusal, ConnectionState, Transport } from "./transport.ts";
 
 class ScriptedTransport implements Transport {
   state: ConnectionState = "connecting";
   sent: ClientFrame[] = [];
   private frameCbs = new Set<(f: HostFrame) => void>();
   private stateCbs = new Set<(s: ConnectionState) => void>();
+  private refusalCbs = new Set<(reason: AccessRefusal) => void>();
   send(frame: ClientFrame) { this.sent.push(frame); }
   onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
   onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
+  onRefusal(cb: (reason: AccessRefusal) => void) { this.refusalCbs.add(cb); return () => { this.refusalCbs.delete(cb); }; }
+  refuse(reason: AccessRefusal) { for (const cb of this.refusalCbs) cb(reason); this.close(); }
   open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
   emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
   close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
@@ -72,6 +75,25 @@ describe("remote cards (R-D)", () => {
     t.close();
     t.open();
     expect(lastSubscribe(t).after).toEqual({ epoch: "e1", cardSeq: 1, remotes: [{ nodeId: "m3", epoch: "r3", cardSeq: 3 }] });
+  });
+
+  // P1-01.5: a refusal empties the cards; a remote thread watched through it subscribes again on its machine once the
+  // accepting host's card feed brings its card back (review P1 on 6899cd256).
+  it("a watched remote thread subscribes again on its machine after a refusal and re-acceptance", () => {
+    const { t, client } = caughtUp();
+    const key = remoteKey("on-m2", "m2");
+    const stop = client.watchThread(key);
+    t.refuse("authentication");
+    t.sent = [];
+    t.open();
+    const sub = lastSubscribe(t);
+    expect(sub.after).toBeNull();
+    t.emit({ type: "card_changed", subId: sub.subId, card: card("on-m2", 7, "m2") });
+    t.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e1", cardSeq: 1, remotes: [{ nodeId: "m2", epoch: "r2", cardSeq: 7 }] } });
+    const threadSubs = t.sent.filter((f) => f.type === "subscribe_thread");
+    expect(threadSubs.at(-1)).toMatchObject({ threadId: "on-m2", machine: { nodeId: "m2" } });
+    expect(client.getSnapshot().state.threads[key]?.subscriptionError ?? null).toBeNull();
+    stop();
   });
 
   it("a full cards_reset still clears every card, the bots and the cursor", () => {

@@ -25,6 +25,7 @@ import type { GitPullResult } from "./GitPullResult.ts";
 import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { InputId } from "./InputId.ts";
+import type { MachineIdentity } from "./MachineIdentity.ts";
 import type { MachineNewThreadOptions } from "./MachineNewThreadOptions.ts";
 import type { ManagedSecretEntry } from "./ManagedSecretEntry.ts";
 import type { McpAppCallToolResult } from "./McpAppCallToolResult.ts";
@@ -72,6 +73,7 @@ import type { SshForgetResult } from "./SshForgetResult.ts";
 import type { SshHostList } from "./SshHostList.ts";
 import type { SshHostPrepareResult } from "./SshHostPrepareResult.ts";
 import type { StopAgentResult } from "./StopAgentResult.ts";
+import type { StopHeldTurnOutcome } from "./StopHeldTurnOutcome.ts";
 import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
 import type { SubagentActivity } from "./SubagentActivity.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
@@ -271,6 +273,10 @@ projectOpened?: ProjectOpened,
  */
 stopAgents?: Array<StopAgentResult>,
 /**
+ * Result of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).
+ */
+stopHeldTurnOutcome?: StopHeldTurnOutcome,
+/**
  * Result of `memory_list_files`.
  */
 memoryFiles?: Array<MemoryFileEntry>,
@@ -398,6 +404,10 @@ sshConnect?: SshConnectResult,
  * Result of `ssh_forget`.
  */
 sshForget?: SshForgetResult,
+/**
+ * Result of `identity_read` and `identity_set`.
+ */
+identity?: MachineIdentity,
 /**
  * Result of `fleet_update_check`.
  */

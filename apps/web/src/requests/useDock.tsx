@@ -33,6 +33,8 @@ export interface ComposerDock {
 export function useComposerDock(input: {
   threadId: string | null;
   machine?: MachineRef;
+  /** Where typed answers are kept across a remount when the thread's machine is not passed for routing (P1-04.1). */
+  draftScope?: string | null;
   openRequests: ReadonlyArray<RequestOpened>;
   requestItems: Readonly<Record<string, TurnItem>>;
   /** The thread has lines before the loaded ones (a request's item may be there). */
@@ -56,6 +58,8 @@ export function useComposerDock(input: {
   const { threadId, hasOlder, onImplementPlanInNewThread } = input;
   const dock = useV1RequestDock({
     threadId,
+    // A remote thread's id can repeat on another machine: its typed answers are kept under both (node id, stable).
+    draftScope: input.draftScope ?? (threadId !== null && input.machine ? `${input.machine.nodeId}:${threadId}` : threadId),
     openRequests: input.openRequests,
     requestItems: input.requestItems,
     draft: input.draft,

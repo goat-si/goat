@@ -371,7 +371,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 30] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 31] = [
     // Agent-writable keys match control/settings.rs.
     SettingSchemaSpec {
         key: "computerUseEnabled",
@@ -503,6 +503,15 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 30] = [
         key: "autoResumeLimitedThreads",
         value_type: "boolean",
         description: "Automatically resume threads that hit a provider usage limit once the limit resets.",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "automaticGitFetchInterval",
+        value_type: "integer",
+        description: "Periodic isolated upstream git fetch interval in milliseconds (0 disables automatic upstream fetches; max 3600000).",
         writable_by: "agent",
         readable_by_agent: true,
         allowed_values: None,

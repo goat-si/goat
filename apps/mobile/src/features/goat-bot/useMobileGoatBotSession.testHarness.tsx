@@ -22,6 +22,8 @@ const harness = vi.hoisted(() => ({
   botRef: null as ChannelBotRef | null,
   loaded: true,
   supportsTaskThreads: false,
+  /** Whether the host takes input tied to a task (a GOAT 2 host does not). */
+  taskScopedIngest: true,
   listedTaskIds: [] as ReadonlyArray<string>,
   /** A computer's work list per bot ("env/main", "env/scout"); a missing key is not read yet. */
   lists: {} as Record<string, ReadonlyArray<string>>,
@@ -75,7 +77,9 @@ vi.mock("@effect/atom-react", () => ({
   useAtomValue: (atom: Atom.Atom<unknown>) =>
     atom === permissionAtom
       ? true
-      : atom === connectionAtom
+      : atom === taskIngestAtom
+        ? harness.taskScopedIngest
+        : atom === connectionAtom
         ? connection
         : atom === historyStatusAtom
           ? harness.historyStatus
@@ -108,7 +112,10 @@ vi.mock("../../state/threads", () => ({
 vi.mock("../../state/channels", () => ({
   channelEnvironment: {
     ensureBot: { permissionAtom: () => permissionAtom },
-    ingest: { permissionAtom: () => permissionAtom },
+    ingest: {
+      permissionAtom: (_environmentId: string, input?: { taskId?: string }) =>
+        input?.taskId === undefined ? permissionAtom : taskIngestAtom,
+    },
     listBotThreads: (target: { environmentId: string; input: { botId?: string } }) =>
       threadsAtomFor(`${target.environmentId}/${target.input.botId ?? "main"}`),
   },
@@ -155,6 +162,7 @@ vi.mock("./useMobileGoatBotHomeMode", () => ({
 import { useMobileGoatBotSession } from "./useMobileGoatBotSession";
 
 const permissionAtom = Atom.make(true);
+const taskIngestAtom = Atom.make(true);
 const connectionAtom = Atom.make(connection);
 const detailAtom = Atom.make<unknown>(null);
 const historyStatusAtom = Atom.make<unknown>("live");
@@ -234,6 +242,7 @@ export function setupSession() {
   harness.botRef = null;
   harness.loaded = true;
   harness.supportsTaskThreads = harness.openAsks = false;
+  harness.taskScopedIngest = true;
   harness.listedTaskIds = [];
   harness.lists = {};
   harness.items = [];

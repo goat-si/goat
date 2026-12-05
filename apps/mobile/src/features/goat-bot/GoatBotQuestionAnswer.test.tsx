@@ -21,6 +21,8 @@ const appearance = vi.hoisted(() => ({ mode: "light" as "light" | "dark", baseFo
 // Event lines resolve their routine or task against the home's reads, which this test does not load.
 // Chat file cards read the Library through the environment runtime; GoatBotTimelineRow.files.test covers them.
 // Editing a member from its chat reads secure storage and bot permissions; these tests do not.
+// S5c-C2: the bot model policy dock reads the session's goat2 methods; GoatBotScreen.modelDock.test covers it.
+vi.mock("./useGoatBotScreenModelPolicy", () => ({ useGoatBotScreenModelPolicy: () => ({ dock: null, holdsDraft: false, replacesBanner: false, captions: new Map(), locale: "en" }) }));
 vi.mock("./MobileNewBotNameRow", () => ({
   useMobileBotEditing: () => ({ nameRow: null, editSheet: null, openEdit: undefined }),
 }));
@@ -86,6 +88,8 @@ vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("./useMobileGoatBotModel", () => ({ useMobileGoatBotModelMenu: () => null }));
 vi.mock("./useMobileGoatBotMemberModel", () => ({ useMobileGoatBotMemberModelMenu: () => null }));
 vi.mock("./GoatBotModelPill", () => ({ GoatBotModelPill: () => null }));
+// The composer is GoatBotScreen.composer.test's; these rows need only its box and Send.
+vi.mock("./GoatBotComposer", () => import("./goatBotComposerTestStub"));
 const clipboard = vi.hoisted(() => ({ copy: vi.fn(async (_text: string) => true) }));
 vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: clipboard.copy }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({

@@ -73,6 +73,8 @@ export declare const RailAccountMenu: ComponentType<{
   readonly identity?: RailAccountIdentity | null | undefined;
   readonly platform?: string | undefined;
   readonly onOpen: (path: string) => void;
+  /** Opens the machine list (rail Machines / Fleet); the menu shows "Machines" only when set. */
+  readonly onOpenMachines?: (() => void) | undefined;
 }>;
 export declare const RailDestinationTooltip: ComponentType<{
   readonly label: ReactNode;
@@ -734,6 +736,8 @@ export declare const V1AgentsDetailsSection: ComponentType<{
 export declare function openThreadFindForId(threadId: string): void;
 export declare const V1ThreadTimeline: ComponentType<{
   readonly onShowTurnDiff?: (() => void) | undefined;
+  /** The provider list of the machine a remote thread runs on (useMachineProviders): drivers for its child rows. */
+  readonly threadMachineProviders?: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null | undefined;
   parentThreadLink?: { readonly threadId: string; readonly title: string } | null;
   forkedFromLink?: { readonly threadId: string; readonly title: string } | null;
   enableFind?: boolean;
@@ -750,6 +754,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   onOpenThread: (threadId: string) => void;
   /** Rows after the last entry (GOAT 2's outbox). */
   footer?: import("react").ReactNode;
+  /** S5c-C2: a caption under bot replies (what each ran on, confirmed facts only), by assistant message id. */
+  replyCaptions?: ReadonlyMap<string, import("react").ReactNode> | undefined;
   /** Older log pages (v1 TimelineHistoryControl). */
   history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void } | undefined;
   cwd?: string | undefined;
@@ -776,8 +782,6 @@ export declare const V1ThreadTimeline: ComponentType<{
   starting?: boolean;
   /** The host stopped writing this thread (card.fenced): no live run, no Working row. */
   stopped?: boolean;
-  /** Provider work the turn left running holds it open (v1 backgroundWorkHoldsCompletion): the Working row stays. */
-  backgroundWork?: boolean;
   isCompacting?: boolean;
   awaitingRequestId?: string | null;
   onUnsnooze?: (() => void) | undefined;
@@ -850,6 +854,8 @@ export type V1DockResolve = { readonly requestId: string } & (
  */
 export declare function useV1RequestDock(input: {
   readonly threadId: string | null;
+  /** Where typed answers are kept across a remount (P1-04.1); the thread id when absent. */
+  readonly draftScope?: string | null;
   readonly openRequests: ReadonlyArray<V1DockRequest>;
   readonly requestItems: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
   readonly resolve: (body: V1DockResolve) => Promise<string | null>;
@@ -979,6 +985,7 @@ export declare const V1ThreadComposerBannerStack: ComponentType<{
   readonly providers?: ReadonlyArray<Pick<import("@goat2/contracts-rs").ServerProviderEntry, "instanceId" | "driver">> | null | undefined;
   readonly forceStopping?: boolean;
   readonly onForceStop?: () => void;
+  readonly onStopHeldTurn?: () => void;
   readonly stoppingBackgroundWork: boolean;
   readonly currentCheckoutBranch: string | null;
   readonly restoringBranch: boolean;
@@ -1019,7 +1026,7 @@ export declare function deriveStopAgentsTargetsForChildren(
 ): ReadonlyArray<import("@goat2/contracts-rs").StopAgentTarget>;
 
 /** Whether provider work an idle turn left running holds the turn open (GOAT 1 backgroundWorkHoldsCompletion over the
- * background-work banner's tasks): the timeline keeps its working row. */
+ * background-work banner's tasks). The turn stays parked at idle: the banner shows the work, the timeline no live row. */
 export declare function pendingBackgroundWorkHoldsTurn(input: {
   readonly parentThreadId: string;
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
@@ -1652,6 +1659,13 @@ export declare function openThreadPullRequest(
   summary: import("@goat2/contracts-rs").PullRequestSummary,
 ): void;
 export declare function openThreadPullRequestsList(threadId: string | null): void;
+/** GOAT 1's work-row pull request chips for a bot home task row (lane goat2_pr_presentation_parity S3). */
+export declare const V1BotTaskPullRequestChips: ComponentType<{
+  readonly pullRequests: ReadonlyArray<{ readonly repository: string; readonly number: number; readonly state: string; readonly watching?: boolean | undefined }> | null | undefined;
+}>;
+export declare function botTaskPullRequestsSpokenLabel(
+  pullRequests: ReadonlyArray<{ readonly repository: string; readonly number: number; readonly state: string; readonly watching?: boolean | undefined }> | null | undefined,
+): string | null;
 
 // Computer Use thread status strip, status pills, Esc emergency stop notice/hook, and concise timeline receipts.
 export type CuaLocale = import("../../../i18n/index.ts").WebLocale;

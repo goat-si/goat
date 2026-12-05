@@ -7,9 +7,9 @@ export function createCanvasFrameSink(
   canvas: HTMLCanvasElement,
   onFrame?: (width: number, height: number) => void,
 ): DeviceFrameSink {
+  const context = canvas.getContext("2d", { alpha: false, desynchronized: true }) ?? canvas.getContext("2d");
   return {
     present(source, width, height) {
-      const context = canvas.getContext("2d");
       if (!context) return false;
       if (canvas.width !== width || canvas.height !== height) {
         canvas.width = width;

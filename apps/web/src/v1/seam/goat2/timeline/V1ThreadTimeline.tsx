@@ -51,9 +51,10 @@ import {
   type PendingOutboxMeta,
   type PendingTimelineMessage,
 } from "./outboxTimeline.tsx";
+import { replyCaptionFor, withReplyCaptionRows, type ReplyCaptionProps } from "./replyCaptionRows.tsx";
 import { composerDraftKeyForThread, setComposerDraftText } from "../composer/composerDraftStore.ts";
 import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
-import { useChildCardsForThread } from "./childSubagentRows.ts";
+import { useChildCardsForThread, type ThreadMachineProviders } from "./childSubagentRows.ts";
 import { installTimelineHost } from "./hostItems.ts";
 import {
   extractConversationSubagents,
@@ -102,7 +103,7 @@ import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable } from "./timelineHelpers.tsx";
 import { itemsMayNameSkills, useThreadMessageSkills } from "./messageSkills.ts";
 
-export interface V1ThreadTimelineProps extends Goat2ThreadInput {
+export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionProps {
   readonly onOpenThread: (threadId: string) => void;
   readonly parentThreadLink?: { readonly threadId: string; readonly title: string } | null;
   readonly forkedFromLink?: { readonly threadId: string; readonly title: string } | null;
@@ -125,8 +126,6 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly starting?: boolean;
   /** The host stopped writing this thread (card.fenced, lane C C5-3): no run is live, whatever the log says. */
   readonly stopped?: boolean;
-  /** Provider work the turn left running holds it open (v1 backgroundWorkHoldsCompletion): the working row stays. */
-  readonly backgroundWork?: boolean;
   readonly isCompacting?: boolean;
   readonly awaitingRequestId?: string | null;
   readonly runs?: ReadonlyArray<HandoffTimelineRun>;
@@ -173,6 +172,8 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onResumeComputerUse?: (() => void | Promise<unknown>) | undefined;
   /** The composer area below the timeline (for ScrollToEndButton clearance and centering parity with GOAT 1). */
   readonly composerArea?: HTMLElement | null | undefined;
+  /** The provider list of the machine a remote thread runs on (useMachineProviders): drivers for its child rows. */
+  readonly threadMachineProviders?: ThreadMachineProviders | undefined;
 }
 export { renderComputerUseHistoryEntry };
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
@@ -180,7 +181,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     threadId, lines, streaming, streamKinds, running, childCards: childCardsProp, onOpenThread,
     parentThreadLink, forkedFromLink, variant = "thread", footer, history, cwd, awaitingUser = null,
     awaitingRequestId = null, isCompacting = false, runs: runsProp, onUnsnooze, onUnsettle, pending,
-    starting = false, stopped = false, backgroundWork = false, onRetryWorkspacePreparation,
+    starting = false, stopped = false, onRetryWorkspacePreparation,
     onSkipSetup, onCancelSetup, setupWorkspace, onRunShellCommand, onOpenTurnDiff: onOpenTurnDiffProp,
     onShowTurnDiff, onForkFromRun: onForkFromRunProp, enableTurnFork, enableCheckpointRollback,
     isGitRepo: isGitRepoProp, onSetComposerDraft, conversationSubagents, onOpenAgentsPanel, rowsFilter,
@@ -188,7 +189,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     botName,
     locale,
     onResumeComputerUse,
-    composerArea = null,
+    composerArea = null, threadMachineProviders = null, replyCaptions,
   } = props;
   const webT = useWebT();
   const listRef = useRef<LegendListRef | null>(null);
@@ -269,7 +270,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   // Optional: a timeline rendered without a host (browser tests) has none, and its inspector says not connected.
   const client = useOptionalHostClient();
   const providers = useProviderEntries();
-  const hostChildCards = useChildCardsForThread(client, threadId, providers);
+  const hostChildCards = useChildCardsForThread(client, threadId, providers, threadMachineProviders);
   const childCards = childCardsProp ?? hostChildCards;
   useLayoutEffect(() => (client ? installTimelineHost(client) : undefined), [client]);
 
@@ -371,13 +372,14 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
       if (entry.outbox) outboxById.set(resolvePendingMessageId(entry), entry.outbox);
     }
   }
-  const effectiveRowsFilter =
+  const effectiveRowsFilter = withReplyCaptionRows(
     outboxById.size > 0
       ? (rows: MessagesTimelineRow[]) => insertOutboxStatusRows(rowsFilter ? rowsFilter(rows) : rows, outboxById)
-      : rowsFilter;
+      : rowsFilter, replyCaptions);
   const renderCuaOrHtmlRow =
-    projectedLines.computerUseHistoryByAttachmentId.size > 0 || outboxById.size > 0
+    projectedLines.computerUseHistoryByAttachmentId.size > 0 || outboxById.size > 0 || (replyCaptions?.size ?? 0) > 0
       ? (row: Extract<MessagesTimelineRow, { kind: "html-render" }>) => {
+          const caption = replyCaptionFor(row.htmlRender.attachmentId, replyCaptions); if (caption !== undefined) return caption;
           if (row.htmlRender.attachmentId.startsWith(OUTBOX_STATUS_PREFIX)) {
             const outboxId = row.htmlRender.attachmentId.slice(OUTBOX_STATUS_PREFIX.length);
             const meta = outboxById.get(outboxId);
@@ -448,7 +450,9 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   }, [projectedLines.visibleTurnItems]);
 
   const cardRun = stopped ? null : cardActiveRun(card, lines);
-  const isWorking = !stopped && (projected.activeRunId !== null || starting || cardRun !== null || backgroundWork);
+  // Background work an ended turn left running parks it at idle: banner only, no Working/Thinking row (GOAT 1
+  // shellRuntime parkAtIdle, models.ts:252-266; ChatView.tsx:1458-1464 isWorking from that phase @ 916b5ccc1b2).
+  const isWorking = !stopped && (projected.activeRunId !== null || starting || cardRun !== null);
   const completedRunCount = projectedLines.runs.filter((run) => run.finishedAt !== null).length;
   // Checkpoint rollback store & host turn discovery (local git repos only).
   const rollbackEpoch = useCheckpointRollbackStore((state) => state.diffEpochByThread[threadId] ?? 0);

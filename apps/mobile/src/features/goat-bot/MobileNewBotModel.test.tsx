@@ -87,6 +87,9 @@ const allProviders: ServerProvider[] = providerSpecs.map((spec) => ({
   skills: [],
 }));
 
+// What the providers' last check said; a test may sign one out.
+let providersNow: ServerProvider[] = allProviders;
+
 const enabledInstances = Object.fromEntries(
   providerSpecs.map((spec) => [
     spec.id,
@@ -136,7 +139,7 @@ vi.mock("../../state/entities", () => ({
       providerInstances: enabledInstances,
       defaultModelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.1-sol" },
     },
-    providers: allProviders,
+    providers: providersNow,
   }),
 }));
 
@@ -266,5 +269,35 @@ it("exposes radiogroup containers for both model and effort selectors", async ()
   expect(effortGroup).not.toBeNull();
   expect(modelGroup?.querySelectorAll('button[role="radio"]').length).toBeGreaterThan(0);
   expect(effortGroup?.querySelectorAll('button[role="radio"]').length).toBe(3);
+  await act(async () => root.unmount());
+});
+
+it("groups models by provider with a sign-in dot, and says why an enabled provider offers none", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  providersNow = allProviders.map((provider) =>
+    provider.instanceId === "grok"
+      ? { ...provider, status: "error" as const, auth: { status: "unauthenticated" as const } }
+      : provider.instanceId === "cursor"
+        ? { ...provider, status: "error" as const }
+        : provider,
+  );
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () =>
+    root.render(<MobileNewBotModel environmentId={envId} model={null} onChange={vi.fn()} />),
+  );
+  const groups = [...container.querySelectorAll("[aria-label]")]
+    .map((el) => el.getAttribute("aria-label") ?? "")
+    .filter((label) => /, (Signed in|Not signed in|Unavailable)$/.test(label));
+  expect(groups).toContain("Codex, Signed in");
+  expect(groups).toContain("Grok, Not signed in");
+  expect(groups).toContain("Cursor, Unavailable");
+  expect(container.textContent).toContain("Not signed in");
+  // A provider that is not ready shows its state and no models to pick.
+  const labels = [...container.querySelectorAll('button[role="radio"]')].map((b) => b.textContent ?? "");
+  expect(labels.some((text) => text.includes("Grok Code"))).toBe(false);
+  expect(labels.some((text) => text.includes("Composer 2"))).toBe(false);
+  expect(labels.some((text) => text.includes("Claude Opus 5.5"))).toBe(true);
+  providersNow = allProviders;
   await act(async () => root.unmount());
 });

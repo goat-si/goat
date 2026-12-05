@@ -30,6 +30,7 @@ import { isBrowserSurfaceFocused } from "../../../lib/previewFocus";
 import { randomUUID } from "../../../lib/utils";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import {
+  type DesktopPreviewOverlay,
   type Goat2ThreadBrowserState,
   applyPreviewDesktopState,
   openGoat2BrowserTab,
@@ -44,7 +45,8 @@ import { threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { watchEnvironmentDevices } from "../device/agentOpenedDevices";
 import { updateAgentCursorSettings } from "./agentCursorSettings";
 import { subscribeHostAgentCursorSettings } from "./agentCursorSettings";
-import { clearThreadAgentCursors, subscribeHostAgentCursors } from "./agentCursorStore";
+import { clearThreadAgentCursors, subscribeHostAgentCursors, useAgentCursorStore } from "./agentCursorStore";
+import { type HoldReason, noteAgentCursorFrame, notePersonInput, releasePersonHolds, useTabHold } from "./personHold";
 import { BROWSER_REQUEST_GRACE_MS, DEFAULT_BROWSER_IDLE_TTL_MS, selectWarmBrowserTabIds } from "./browserWarmSet";
 import { goat2RuntimeTabId } from "./browserRuntimeTabId";
 import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSessions";
@@ -85,6 +87,8 @@ function markShown(runtimeTabIds: ReadonlyArray<string>): void {
 }
 
 function forgetShown(runtimeTabIds: ReadonlyArray<string>): void {
+  // A closed tab's person hold ends whether or not this window showed it (a hold can come from another window, personHold.ts).
+  releasePersonHolds(runtimeTabIds);
   const { shown } = useShownBrowserTabs.getState();
   if (!runtimeTabIds.some((tabId) => shown.has(tabId))) return;
   const next = new Set(shown);
@@ -280,6 +284,8 @@ function useBrowserHostLifetime(): void {
       closeFinishedAgentBrowserTabs(before, after);
     });
     const unsubscribeCursors = client ? subscribeHostAgentCursors(client) : undefined;
+    // Every agent_cursor frame as received: the agent acting anew on a tab is what lets its card show it (personHold.ts).
+    const unsubscribeHoldCursors = client?.subscribeAgentCursor(({ threadId, snapshot }) => noteAgentCursorFrame(threadId, snapshot));
     const unsubscribeSettings = client?.watchSettings((settings) => {
       if (!settings) return;
       const resolved = resolveComputerUseCursorSettings(settings as HostSettingsWithCursor);
@@ -307,6 +313,7 @@ function useBrowserHostLifetime(): void {
         unsubscribeCards?.();
         unsubscribeSettings?.();
         unsubscribeCursors?.();
+        unsubscribeHoldCursors?.();
         unsubscribeCursorSettings?.();
       };
     }
@@ -319,7 +326,9 @@ function useBrowserHostLifetime(): void {
       const activity = activities.get(runtimeTabId) ?? createCaptureActivity(runtimeTabId);
       activities.set(runtimeTabId, activity);
       if (typeof state.capturing === "boolean") activity.update(state.capturing);
-      applyPreviewDesktopState(entry.threadRef, entry.tab.tabId, projectDesktopState(state));
+      const projected = projectDesktopState(state);
+      notePersonInput(entry.threadRef.threadId, runtimeTabId, projected.controller, useAgentCursorStore.getState().byThreadId[entry.threadRef.threadId]?.[runtimeTabId] ?? null);
+      applyPreviewDesktopState(entry.threadRef, entry.tab.tabId, projected);
     });
     void bridge.setForwardedShortcuts?.(DEFAULT_PREVIEW_FORWARDED_SHORTCUTS).catch(() => undefined);
     const recordShown = (byTabId: ReturnType<typeof useBrowserSurfaceStore.getState>["byTabId"], previous: ReturnType<typeof useBrowserSurfaceStore.getState>["byTabId"] = {}) =>
@@ -368,6 +377,7 @@ function useBrowserHostLifetime(): void {
       unsubscribeCards?.();
       unsubscribeSettings?.();
       unsubscribeCursors?.();
+      unsubscribeHoldCursors?.();
       unsubscribeCursorSettings?.();
       unsubscribeSurface();
       unsubscribePanel();
@@ -381,6 +391,44 @@ function useBrowserHostLifetime(): void {
 
 export function Goat2BrowserHost() {
   return <AppAtomRegistryProvider><Goat2BrowserHostContent /></AppAtomRegistryProvider>;
+}
+
+/** A browser tab this window draws, as a card can show it (GOAT 1 NativeBrowserPicture.tsx useHostedTab:47-72 @916b5ccc1b2). */
+export interface Goat2HostedBrowserTab {
+  readonly threadId: string;
+  readonly tabId: string;
+  readonly runtimeTabId: string;
+  readonly overlay: DesktopPreviewOverlay | null;
+  /** Why the tab's card is masked (a person holds it, or this window has not seen the agent drive it: personHold.ts), or null. */
+  readonly hold: HoldReason | null;
+}
+
+/**
+ * The hosted webview of a thread's browser tab, found by the tab's id or its runtime id: null without the desktop
+ * bridge, and null while the tab is not hosted here (not shown yet, closed, or hibernated), so a card never holds a
+ * tab this window does not draw.
+ */
+export function useGoat2HostedBrowserTab(threadId: string | undefined, tabId: string | undefined): Goat2HostedBrowserTab | null {
+  const byThreadKey = useGoat2BrowserTabsStore((state) => state.byThreadKey);
+  const { shown, hibernated } = useShownBrowserTabs();
+  // Re-render when surfaces open or close: a tab closed in its thread's right panel is no longer hosted.
+  useRightPanelStore((state) => state.byThreadKey);
+  const entry = !previewBridge || !threadId || !tabId ? undefined : hostedBrowserTabs(byThreadKey, shown, openBrowserTabIds).find(
+    (candidate) =>
+      candidate.threadRef.environmentId === GOAT2_ENVIRONMENT_ID &&
+      candidate.threadRef.threadId === threadId &&
+      (candidate.tab.tabId === tabId || candidate.runtimeTabId === tabId) &&
+      !hibernated.has(candidate.runtimeTabId),
+  );
+  const hold = useTabHold(entry?.runtimeTabId ?? null);
+  if (!entry || !threadId) return null;
+  return {
+    threadId,
+    tabId: entry.tab.tabId,
+    runtimeTabId: entry.runtimeTabId,
+    overlay: byThreadKey[scopedThreadKey(entry.threadRef)]?.desktopByTabId[entry.tab.tabId] ?? null,
+    hold,
+  };
 }
 
 /** The fields of hosted tabs' thread cards that the warmth decision reads, as one string ("" when no tab has a card). */

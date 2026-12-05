@@ -406,7 +406,7 @@ export function useThreadActionMenu(input: {
             );
           },
         },
-        { presets: snoozeSettings.snoozePresets, timestampFormat },
+        { presets: snoozeSettings.snoozePresets, timestampFormat, remoteThreadCommands: menuOptions.remoteThreadCommands },
       );
 
       await pending;

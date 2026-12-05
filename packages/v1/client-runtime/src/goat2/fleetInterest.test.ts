@@ -11,6 +11,7 @@ import {
   holdMobileMachineInterest,
   selectMobileFleetMachine,
   setMobileFleetHidden,
+  subscribeMobileFleetSnapshots,
   visibleFleetMachines,
 } from "./fleetInterest.ts";
 import type { FleetMachine } from "@goat2/contracts-rs";
@@ -218,6 +219,39 @@ it("holds every machine with work visible in a fleet of 100, then fills idle one
     expect(visibleIds()).toEqual(["m000", "m001", "m002", "m003", "m004", "m005", "m006", "m050"]);
     expect(levels.get("m099")).toBe("summary");
   } finally {
+    session.close();
+  }
+});
+
+
+// Light check P2 (docs/lanes/goat2_fleet_scale_100.md M1): a change of a machine's running or waiting count republishes
+// the fleet (the phone row shows it), a reading-only change (CPU, lastSeenAt) does not.
+it("republishes the fleet when a machine's counts change and not when only its readings do", () => {
+  const sink = { openMachine: () => {}, setMachineInterest: () => {} };
+  const fleet = (running: number, cpu: number) =>
+    [
+      { status: { machine: { nodeId: "local", name: "Local" }, state: "online" } },
+      {
+        status: { machine: { nodeId: "m1", name: "Worker 1" }, state: "online", lastSeenAt: "2026-12-05T00:00:0" + cpu + "Z" },
+        work: { running, attention: 0, agents: [] },
+        sample: { cpuPercent: cpu },
+      },
+    ] as unknown as ReadonlyArray<FleetMachine>;
+  const session = new FleetInterestSession("env-counts", "local", sink);
+  let published = 0;
+  const stop = subscribeMobileFleetSnapshots(() => {
+    published += 1;
+  });
+  try {
+    session.update(fleet(1, 1));
+    const first = published;
+    session.update(fleet(2, 1));
+    session.update(fleet(0, 1));
+    expect(published - first).toBe(2);
+    session.update(fleet(0, 7));
+    expect(published - first).toBe(2);
+  } finally {
+    stop();
     session.close();
   }
 });

@@ -41,6 +41,8 @@ impl Drop for BoundDrainRegistry {
 struct PeerPolicy {
     roles: BTreeMap<String, PeerRole>,
     revoked: BTreeSet<String>,
+    #[cfg(any(test, feature = "test-support"))]
+    denied_capabilities: Vec<(String, PeerCapability)>,
     drain_state: DrainState,
     drain_state_explicit: bool,
     bound_drain: Option<BoundDrainRegistry>,
@@ -161,6 +163,30 @@ impl PeerAccess {
         }
     }
 
+    /// Test-only hook: deny one specific [PeerCapability] for `node_id` without revoking other
+    /// capabilities (e.g. removing `ControlThreads` while keeping `ManageSettings` active on a
+    /// shared `/mesh/panel_stream`) and wake all open peer streams immediately.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn deny_capability_for_test(&self, node_id: impl Into<String>, capability: PeerCapability) {
+        let node_id = node_id.into();
+        let changed = {
+            let mut policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+            if policy
+                .denied_capabilities
+                .iter()
+                .any(|(n, c)| n == &node_id && *c == capability)
+            {
+                false
+            } else {
+                policy.denied_capabilities.push((node_id, capability));
+                true
+            }
+        };
+        if changed {
+            self.members.send_modify(|_| {});
+        }
+    }
+
     /// Clear an explicit revocation for `node_id` and wake subscribers.
     pub fn clear_revocation(&self, node_id: &str) {
         let changed = {
@@ -256,6 +282,14 @@ impl PeerAccess {
         let role = {
             let policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
             if policy.revoked.contains(node_id) {
+                return false;
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            if policy
+                .denied_capabilities
+                .iter()
+                .any(|(n, c)| n == node_id && *c == capability)
+            {
                 return false;
             }
             policy.roles.get(node_id).copied().unwrap_or(PeerRole::Peer)

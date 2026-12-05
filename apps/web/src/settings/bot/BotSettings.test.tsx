@@ -16,6 +16,7 @@ import { ProvidersProvider } from "../../providers/context.tsx";
 import type { HostProviderPort } from "../../providers/hostProviderPort.ts";
 import type { ServerProviderEntry } from "../../providers/wire.ts";
 import { readShowBotConversationsInThreads, SHOW_BOT_CONVERSATIONS_KEY } from "./botThreadsVisibility.ts";
+import { loadWebLocale, setWebLocaleForTest } from "../../i18n/index.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -159,6 +160,26 @@ describe("Settings > Bots picker", () => {
     expect(picker.querySelector('[data-bot-id="old"]')).not.toBeNull();
     act(() => picker.querySelector<HTMLButtonElement>('[data-bot-id="scout"]')!.click());
     expect(onSelectBot).toHaveBeenCalledWith("scout");
+  });
+
+  it("renders the page from the catalog in Korean and back in English (language switch)", async () => {
+    await loadWebLocale("ko");
+    try {
+      act(() => setWebLocaleForTest("ko"));
+      const { host } = await mountFake();
+      expect(host.querySelector("h1")?.textContent).toBe("봇");
+      expect(button(host, "새 봇")).not.toBeNull();
+      const picker = host.querySelector<HTMLElement>('nav[aria-label="봇"]')!;
+      expect(picker.querySelector('[data-bot-id="main"] [data-main-badge]')?.textContent).toBe("메인");
+      expect(button(picker, "보관됨 (1)")).not.toBeNull();
+      expect(cardOf(host, "지침")).not.toBeNull();
+      expect(cardOf(host, "수명 주기")?.textContent).toContain("메인 봇이라 보관하거나 삭제할 수 없어요.");
+      act(() => setWebLocaleForTest("en"));
+      expect(host.querySelector("h1")?.textContent).toBe("Bots");
+      expect(button(picker, "Archived (1)")).not.toBeNull();
+    } finally {
+      act(() => setWebLocaleForTest(null));
+    }
   });
 
   it("falls back to the main bot when the botId is unknown or gone", async () => {

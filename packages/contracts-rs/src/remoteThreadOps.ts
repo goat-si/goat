@@ -61,6 +61,7 @@ export const REMOTE_THREAD_OPS = {
   git_create_branch: OWNER, git_checkout_branch: OWNER, git_delete_branch: OWNER, git_init: OWNER, publish_repository: OWNER, forge_providers: OWNER,
   pull_request_list: OWNER, pull_request_get: OWNER,
   thread_pull_request: OWNER, link_thread_pull_request: OWNER, unlink_thread_pull_request: OWNER, subscribe_pull_request: OWNER,
+  subscribe_vcs_status: OWNER, subscribe_vcs_branch: OWNER, vcs_refresh_upstream: OWNER,
   // composer and run
   // A frame naming a remote thread stays unsupported (this host does not have the thread). The composer never sends one:
   // it mints a remote thread's files as drafts of this host (no threadId), and send_input (owner) carries their bytes to
@@ -69,6 +70,7 @@ export const REMOTE_THREAD_OPS = {
   edit_queued: cmd("Editing queued messages of"), cancel_queued: cmd("Deleting queued messages of"),
   reorder_queued: cmd("Reordering queued messages of"), promote_to_steer: cmd("Steering a queued message of"),
   resume_queue: cmd("Resuming the queue of"), retry_thread: cmd("Retrying"), stop_agents: cmd("Stopping agents of"),
+  stop_held_turn: no("Stopping a held Codex turn of"),
   // timeline
   create_asset_url: { remote: "owner", since: "remoteAssets", what: "Opening images and files of" }, get_turn_item: cmd("Loading item details of"),
   // Sent to the thread's machine only, over the direct peer link and before any cache (goat2-host-core commands.rs

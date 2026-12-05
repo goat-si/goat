@@ -1503,6 +1503,10 @@ export class FakeHost implements Transport {
       case "ssh_connect":
       case "ssh_forget":
         return this.fail("not_available", "Add a machine over SSH needs a real host.");
+      // The owner and machine name live in a real Pen node; the fake host does not advertise machineIdentity.
+      case "identity_read":
+      case "identity_set":
+        return this.fail("not_available", "Owner and machine names need a real host.");
       case "fork_thread": {
         const source = this.world.threads[frame.threadId];
         if (!source) return this.fail("thread_not_found", "No such thread.");
@@ -1674,6 +1678,7 @@ export class FakeHost implements Transport {
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       }
       case "git_status":
+      case "vcs_refresh_upstream":
       case "git_run_action":
       case "git_pull":
       case "git_create_branch":
@@ -1942,6 +1947,20 @@ export class FakeHost implements Transport {
         if (!t) return this.fail("thread_not_found", "No such thread.");
         this.stopRun(t);
         return this.ok({ threadId: t.card.id });
+      }
+      case "stop_held_turn": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        if (
+          t.card.startHold?.reason === "unowned_turn" &&
+          t.card.startHold.nativeTurnId === frame.nativeTurnId
+        ) {
+          const { startHold: _sh, ...rest } = t.card;
+          t.card = rest;
+          this.touch(t, {});
+          return this.ok({ threadId: t.card.id, stopHeldTurnOutcome: "stopping" });
+        }
+        return this.ok({ threadId: t.card.id, stopHeldTurnOutcome: "none" });
       }
       case "stop_agents": {
         // Like the contract's decoder: each agent once (a child by threadId, a native subagent by driver + subagentId).

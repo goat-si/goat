@@ -1679,6 +1679,10 @@
           ],
           "description": "Result of `rescan_global_skills` and `remove_global_skill` (W4-3)."
         },
+        "identity": {
+          "$ref": "#/$defs/MachineIdentity",
+          "description": "Result of `identity_read` and `identity_set`."
+        },
         "inputId": {
           "anyOf": [
             {
@@ -2143,6 +2147,10 @@
           },
           "maxItems": 256,
           "type": "array"
+        },
+        "stopHeldTurnOutcome": {
+          "$ref": "#/$defs/StopHeldTurnOutcome",
+          "description": "Result of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`)."
         },
         "storageCleanupReport": {
           "$ref": "#/$defs/StorageCleanupReport"
@@ -2779,16 +2787,25 @@
     },
     "ContentStreamKind": {
       "description": "Kind of content streamed for an unfinished item (v1 RuntimeContentStreamKind).",
-      "enum": [
-        "assistant_text",
-        "reasoning_text",
-        "reasoning_summary_text",
-        "plan_text",
-        "command_output",
-        "file_change_output",
-        "unknown"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "assistant_text",
+            "reasoning_text",
+            "reasoning_summary_text",
+            "plan_text",
+            "command_output",
+            "file_change_output",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "widget_html",
+          "description": "Path B: `html.render` tool argument `html` streaming fragment delta.",
+          "type": "string"
+        }
+      ]
     },
     "ContextCapabilities": {
       "description": "v1 `OrchestrationV2ContextCapabilities`.",
@@ -5107,6 +5124,145 @@
       ],
       "type": "object"
     },
+    "GitActionProgressEvent": {
+      "description": "Live progress event streamed while `git_run_action` is running\n(v1 `GitActionProgressEvent`, `packages/contracts/src/git.ts:460-490` @ 9a305e95e5b).",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "action_started",
+              "type": "string"
+            },
+            "phases": {
+              "items": {
+                "$ref": "#/$defs/GitActionProgressPhase"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "phases"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "phase_started",
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "phase": {
+              "$ref": "#/$defs/GitActionProgressPhase"
+            }
+          },
+          "required": [
+            "kind",
+            "phase",
+            "label"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "hookName": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "hook_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "hookName"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "hookName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "hook_output",
+              "type": "string"
+            },
+            "stream": {
+              "$ref": "#/$defs/GitActionProgressStream"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "hookName",
+            "stream",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "durationMs": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "exitCode": {
+              "format": "int32",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "hookName": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "hook_finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "hookName",
+            "exitCode",
+            "durationMs"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "GitActionProgressPhase": {
+      "description": "Phase of a stacked Git action (v1 `GitActionProgressPhase`, `packages/contracts/src/git.ts:27` @ 9a305e95e5b).",
+      "enum": [
+        "branch",
+        "commit",
+        "push",
+        "pr"
+      ],
+      "type": "string"
+    },
+    "GitActionProgressStream": {
+      "description": "Output stream for hook progress lines (v1 `GitActionProgressStream`, `packages/contracts/src/git.ts:28` @ 9a305e95e5b).",
+      "enum": [
+        "stdout",
+        "stderr"
+      ],
+      "type": "string"
+    },
     "GitActionResult": {
       "description": "Answer to `git_run_action` (v1 `GitRunStackedActionResult`, `git.ts:314-341` @ 916b5ccc1b2).",
       "properties": {
@@ -5132,6 +5288,35 @@
         "commit",
         "push",
         "pr"
+      ],
+      "type": "object"
+    },
+    "GitBranchChanges": {
+      "description": "Branch-vs-base diff totals in `GitStatusResult` (v1 `packages/contracts/src/git.ts:245-251`\n@ `9a305e95e5b`).",
+      "properties": {
+        "baseRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "insertions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "baseRef",
+        "insertions",
+        "deletions"
       ],
       "type": "object"
     },
@@ -5447,6 +5632,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "branchChanges": {
+          "$ref": "#/$defs/GitBranchChanges"
+        },
         "hasPrimaryRemote": {
           "type": "boolean"
         },
@@ -5480,6 +5668,9 @@
             "string",
             "null"
           ]
+        },
+        "sourceControlProvider": {
+          "$ref": "#/$defs/SourceControlProviderInfo"
         },
         "upstreamRef": {
           "type": "string"
@@ -6083,6 +6274,14 @@
           "description": "Resume a thread that hit a provider usage limit once the limit resets (C5-32; v1\n`autoResumeLimitedThreads`, settings.ts:1266). Default false.",
           "type": "boolean"
         },
+        "automaticGitFetchInterval": {
+          "default": 30000,
+          "description": "Interval in milliseconds for automatic background Git upstream fetch (v1\n`automaticGitFetchInterval`, `packages/contracts/src/settings.ts:1280-1284` @ `9a305e95e5b`).\nDefault 30_000 ms (30 s); 0 disables background upstream fetch; capped at 86_400_000 ms.",
+          "format": "uint32",
+          "maximum": 86400000,
+          "minimum": 0,
+          "type": "integer"
+        },
         "automaticRuntimeUpdates": {
           "default": true,
           "description": "Provider CLIs and OpenCodex update on their own while this machine is idle (S2; GOAT 1\nupdated runtimes for a person through `automaticServerUpdates`, settings.ts:1219, default\non). An OpenCodex Child follows its Home's switch. Default true, so a settings.json written\nbefore reads true; an older build that rewrites the file drops it and it reads back true.",
@@ -6283,7 +6482,7 @@
     },
     "HtmlRenderReference": {
       "additionalProperties": true,
-      "description": "v1 `HtmlRenderReference`: an html-render frame stored as a thread attachment.",
+      "description": "Clean-slate `HtmlRenderReference`: an html-render widget stored as a thread attachment.",
       "properties": {
         "attachmentId": {
           "description": "The id `create_asset_url` takes.",
@@ -6293,24 +6492,8 @@
           "format": "double",
           "type": "number"
         },
-        "heights": {
-          "description": "Measured heights as `[width, height]` pairs.",
-          "items": {
-            "maxItems": 2,
-            "minItems": 2,
-            "prefixItems": [
-              {
-                "format": "double",
-                "type": "number"
-              },
-              {
-                "format": "double",
-                "type": "number"
-              }
-            ],
-            "type": "array"
-          },
-          "type": "array"
+        "mode": {
+          "$ref": "#/$defs/WidgetDisplayMode"
         },
         "title": {
           "type": "string"
@@ -6318,10 +6501,24 @@
       },
       "required": [
         "attachmentId",
-        "title",
-        "height"
+        "title"
       ],
       "type": "object"
+    },
+    "IdentityAccountMode": {
+      "description": "How this machine reaches its other machines today. Signing in needs the GOAT cloud service, which is not\nrunning yet, so every host answers \"anonymous\" until a Pen account binding exists.",
+      "oneOf": [
+        {
+          "const": "anonymous",
+          "description": "No GOAT account: machines reach each other over Tailscale only (owner decision 2026-11-29).",
+          "type": "string"
+        },
+        {
+          "const": "account",
+          "description": "The mesh is bound to a GOAT account.",
+          "type": "string"
+        }
+      ]
     },
     "IdentityCapabilities": {
       "description": "v1 `OrchestrationV2IdentityCapabilities`.",
@@ -7348,6 +7545,83 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "MachineIdentity": {
+      "additionalProperties": false,
+      "description": "Result of \"identity_read\" and \"identity_set\".",
+      "properties": {
+        "account": {
+          "$ref": "#/$defs/IdentityAccountMode"
+        },
+        "machineName": {
+          "description": "This machine's Pen name; absent when Pen is not running here.",
+          "maxLength": 32,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "machines": {
+          "description": "Machines in this mesh, this one included (0 when Pen is not running).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needsConfirmation": {
+          "description": "True until a person confirmed the owner name and this machine's name on this machine.",
+          "type": "boolean"
+        },
+        "ownerName": {
+          "description": "The mesh owner's name from Pen's signed owner record; absent until someone sets one.",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sharedName": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SharedNameReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when \"machineName\" is likely the same on several machines: first run asks a person to confirm or change it."
+        },
+        "suggestedMachineName": {
+          "description": "A better machine name than \"machineName\" when that one is likely shared (from the computer's own label).",
+          "maxLength": 32,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "suggestedOwnerName": {
+          "description": "What to put in an empty owner-name field: the Tailscale user's display name, else the OS account's name.",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tailscale": {
+          "$ref": "#/$defs/TailscaleState"
+        }
+      },
+      "required": [
+        "account",
+        "tailscale",
+        "machines",
+        "needsConfirmation"
+      ],
       "type": "object"
     },
     "MachineNewThreadOptions": {
@@ -13380,6 +13654,39 @@
         }
       ]
     },
+    "RunStartHold": {
+      "description": "[ThreadCard::start_hold]: a queued start waits behind an active native turn in the engine\n(GOAT 1 `RunStartHold.ts`, `RunStartHoldReactor.ts`). In memory only: cleared when the held\nturn begins or finishes.",
+      "properties": {
+        "nativeTurnId": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/RunStartHoldReason"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        }
+      },
+      "required": [
+        "runId",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "RunStartHoldReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "unowned_turn",
+            "restart_survivor"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "RunStarted": {
       "description": "`run.started`: written to disk before anything is sent to the engine (send boundary).",
       "properties": {
@@ -13414,6 +13721,29 @@
         "runId",
         "inputIds",
         "generation"
+      ],
+      "type": "object"
+    },
+    "RunStopState": {
+      "description": "[ThreadCard::run_stop]: an interrupt/stop was requested for an active run and is waiting for\nthe engine turn to settle (GOAT 1 `Orchestrator.ts` `run_interrupt_request`). In memory only:\ncleared when the run finishes or the session exits.",
+      "properties": {
+        "background": {
+          "type": "boolean"
+        },
+        "requestedAt": {
+          "$ref": "#/$defs/IsoDateTime"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "unresponsiveAt": {
+          "$ref": "#/$defs/IsoDateTime"
+        }
+      },
+      "required": [
+        "runId",
+        "requestedAt",
+        "background"
       ],
       "type": "object"
     },
@@ -16051,6 +16381,21 @@
       ],
       "type": "object"
     },
+    "SharedNameReason": {
+      "description": "Why a machine name is likely the same on several machines.",
+      "oneOf": [
+        {
+          "const": "image_hostname",
+          "description": "A hostname images give every machine made from them (Cursor Cloud's \"cursor\", \"ubuntu\", a container id).",
+          "type": "string"
+        },
+        {
+          "const": "tailnet_duplicate",
+          "description": "Another device on this tailnet has the same name.",
+          "type": "string"
+        }
+      ]
+    },
     "SkillSource": {
       "description": "Origin root that provided a discovered skill, ordered by resolution precedence:\n`workspace` > `goat` > `antigravity` > `codex` > `claude` > `agents` > `builtin`.",
       "enum": [
@@ -16504,6 +16849,26 @@
           "type": "string"
         }
       ]
+    },
+    "SourceControlProviderInfo": {
+      "description": "Source-control provider derived from the repository's primary remote URL\n(v1 `packages/contracts/src/sourceControl.ts:12-16` @ `9a305e95e5b`).",
+      "properties": {
+        "baseUrl": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "baseUrl"
+      ],
+      "type": "object"
     },
     "SourceControlWritingStyle": {
       "description": "Source-control writing style (v1 settings.ts:887-902).",
@@ -17015,6 +17380,15 @@
         }
       ]
     },
+    "StopHeldTurnOutcome": {
+      "description": "Outcome of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).",
+      "enum": [
+        "stopped",
+        "stopping",
+        "none"
+      ],
+      "type": "string"
+    },
     "StoppedBy": {
       "anyOf": [
         {
@@ -17464,6 +17838,27 @@
         }
       ]
     },
+    "TailscaleState": {
+      "description": "Tailscale on this machine, as \"tailscale status --json\" says.",
+      "oneOf": [
+        {
+          "enum": [
+            "running"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "Installed but not connected (or it gave no readable answer).",
+          "type": "string"
+        },
+        {
+          "const": "missing",
+          "description": "Not installed here.",
+          "type": "string"
+        }
+      ]
+    },
     "TerminalCursor": {
       "description": "Where a reader is in a terminal's output. `position` counts bytes of the attach named by `epoch`;\na cursor from another attach makes the host replay from the start with `reset`.",
       "properties": {
@@ -17875,6 +18270,10 @@
           "$ref": "#/$defs/ProviderWait",
           "description": "The active run waits on its model ([ProviderWait]). In memory only, as `fenced`: never\nwritten to card.json or the index, served on every published card while it lasts, and\nthe card is republished at the same cardSeq when it changes (clients replace it). Cleared\nwhen the model answers or the run ends (`exhausted` stays until the next run starts) and by\na host restart. Absent when none; null is invalid."
         },
+        "runStop": {
+          "$ref": "#/$defs/RunStopState",
+          "description": "An interrupt/stop was requested for an active run ([RunStopState]). In memory only, as\n`fenced` and `providerWait`: never persisted to disk, overlaid when served, and cleared when\nthe run finishes or the session exits. Absent when none; null is invalid."
+        },
         "settledAt": {
           "type": [
             "string",
@@ -17913,6 +18312,10 @@
             "string",
             "null"
           ]
+        },
+        "startHold": {
+          "$ref": "#/$defs/RunStartHold",
+          "description": "A queued start waits behind an active native turn ([RunStartHold]). In memory only, as\n`fenced` and `providerWait`: never persisted to disk, overlaid when served, and cleared when\nthe run starts or finishes. Absent when none; null is invalid."
         },
         "status": {
           "$ref": "#/$defs/ThreadStatus"
@@ -20953,6 +21356,15 @@
       ],
       "type": "object"
     },
+    "VcsStatusUpdateKind": {
+      "description": "What triggered a `HostFrame::VcsStatusChanged` emission (v1 `VcsStatusStreamEvent.type`,\n`packages/contracts/src/git.ts:281-297` @ 9a305e95e5b).",
+      "enum": [
+        "snapshot",
+        "local",
+        "remote"
+      ],
+      "type": "string"
+    },
     "WebSearchResult": {
       "description": "v1 `OrchestrationV2WebSearchResult`.",
       "properties": {
@@ -20976,6 +21388,14 @@
         }
       },
       "type": "object"
+    },
+    "WidgetDisplayMode": {
+      "description": "Display width mode for an inline HTML widget (`inline` <= 728px desktop / mobile,\n`wide` 1024px desktop).",
+      "enum": [
+        "inline",
+        "wide"
+      ],
+      "type": "string"
     },
     "WorkspaceEntry": {
       "description": "v1 `ProjectEntry`: a child of the listed folder. A symbolic link is listed with the kind of\nits target, and only when that target is inside the workspace and outside `.git`.",
@@ -22366,6 +22786,10 @@
           "description": "True when this host can keep the machine awake while agents work (C5-35; v1 environment\ncapability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and\nWindows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when\nfalse, which is also what a host before this field sends.",
           "type": "boolean"
         },
+        "machineIdentity": {
+          "description": "True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).\nOmitted when false, as a host before this field sends.",
+          "type": "boolean"
+        },
         "phones": {
           "$ref": "#/$defs/PhoneCapacity",
           "description": "Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only."
@@ -22456,6 +22880,10 @@
         "type": {
           "const": "host_status",
           "type": "string"
+        },
+        "vcsLiveStatus": {
+          "description": "True when this host serves live VCS status/branch subscriptions (`subscribe_vcs_status`,\n`subscribe_vcs_branch`) and explicit isolated upstream refresh (`vcs_refresh_upstream`).\nOmitted when false.",
+          "type": "boolean"
         },
         "workspaceFilesThreadScope": {
           "description": "This host accepts thread and machine scope on workspace file frames.",
@@ -23397,6 +23825,39 @@
       "type": "object"
     },
     {
+      "description": "Live phase and hook progress emitted while [ClientFrame::GitRunAction] is executing.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/GitStackedAction"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "event": {
+          "$ref": "#/$defs/GitActionProgressEvent"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "git_action_progress",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "cwd",
+        "action",
+        "event"
+      ],
+      "type": "object"
+    },
+    {
       "description": "A refusal or failure tied to a subscription (`subId`) or a request (`reqId`). Codes include\n`payload_too_large` (C5-28): the frame for that subscription would have been over\n[crate::limits::HOST_FRAME_MAX_BYTES], so it was not sent; the subscription stays open.",
       "properties": {
         "code": {
@@ -23805,6 +24266,83 @@
         "type",
         "subId",
         "detail"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Live Git status snapshot emitted to `subscribe_vcs_status` subscribers on initial read,\nlocal `.git/` / worktree changes, and ref-moving upstream refreshes. `revision` is a\nmonotonic per-repo counter incremented on every real local FS / `.git/` change (including\nsame-line-count edits) and on ref-moving upstream refreshes.",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "revision": {
+          "description": "Monotonic revision counter (at most [crate::limits::MAX_SAFE_WIRE_INTEGER]).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/GitStatusResult"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "vcs_status_changed",
+          "type": "string"
+        },
+        "updateKind": {
+          "$ref": "#/$defs/VcsStatusUpdateKind",
+          "description": "What triggered this frame (`snapshot`, `local`, or `remote`). Absent-only for forward\ncompatibility."
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "cwd",
+        "revision",
+        "status"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Live current-branch snapshot emitted to `subscribe_vcs_branch` subscribers on initial read\nand whenever HEAD switches branches, detaches, or enters/leaves a Git repository.",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "isRepo": {
+          "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "refName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "vcs_branch_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "cwd",
+        "refName",
+        "isRepo"
       ],
       "type": "object"
     },

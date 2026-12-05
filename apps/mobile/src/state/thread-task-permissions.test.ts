@@ -361,6 +361,7 @@ describe("mobile task permissions", () => {
   });
 
   it("keeps a connected read-only task's draft instead of queueing it with another environment's grant", async () => {
+    state.serverConfig = { ...state.serverConfig, providers: [{ instanceId: "codex", showInteractionModeToggle: true }] } as unknown as ServerConfig;
     const composer = useThreadComposerState();
     expect(await composer.onSendMessage()).toBeNull();
     expect(state.enqueue).not.toHaveBeenCalled();
@@ -368,10 +369,11 @@ describe("mobile task permissions", () => {
     composer.onChangeDraftMessage("Edited locally");
     composer.onUpdateInteractionMode("plan");
     expect(state.draft.text).toBe("Edited locally");
-    // Plan mode is off (owner 2026-12-05): a plan request is saved to the draft as default.
-    expect(state.updateSettings).toHaveBeenCalledWith("secondary:thread", {
-      interactionMode: "default",
-    });
+    // Plan mode is off (owner 2026-12-05): a plan request saves nothing to the draft and asks nothing of the host.
+    expect(state.updateSettings).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ interactionMode: "plan" }),
+    );
   });
 
   it("rechecks a retained send callback before clearing or queueing the draft", async () => {

@@ -582,6 +582,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<DevImportReport>(&cfg)?;
         export::<GitPullRequest>(&cfg)?;
         export::<GitPullResult>(&cfg)?;
+        export::<WidgetDisplayMode>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -718,6 +719,8 @@ pub fn render_limits() -> String {
         PREVIEW_FRAME_MIN_INTERVAL_MS,
         PREVIEW_FRAME_MAX_BYTES,
         PREVIEW_FRAME_STALE_MS,
+        WIDGET_STREAM_MAX_BYTES,
+        WIDGET_STATE_MAX_BYTES,
     );
     let tags = LogEvent::TYPE_TAGS
         .iter()

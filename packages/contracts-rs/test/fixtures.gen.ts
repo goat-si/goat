@@ -1210,6 +1210,20 @@ export const client_frame__handoff_worktree = {
   "type": "handoff_worktree"
 } satisfies ClientFrame;
 
+export const client_frame__identity_read = {
+  "clientRequestId": "cli-identity-read-1",
+  "reqId": "req-identity-read-1",
+  "type": "identity_read"
+} satisfies ClientFrame;
+
+export const client_frame__identity_set = {
+  "clientRequestId": "cli-identity-set-1",
+  "machineName": "home-mac",
+  "ownerName": "Jun Kim",
+  "reqId": "req-identity-set-1",
+  "type": "identity_set"
+} satisfies ClientFrame;
+
 export const client_frame__import_from_dev = {
   "clientRequestId": "example",
   "reqId": "example",
@@ -2273,6 +2287,14 @@ export const client_frame__stop_computer_use = {
   "type": "stop_computer_use"
 } satisfies ClientFrame;
 
+export const client_frame__stop_held_turn = {
+  "clientRequestId": "example",
+  "nativeTurnId": "turn-1",
+  "reqId": "example",
+  "threadId": "example",
+  "type": "stop_held_turn"
+} satisfies ClientFrame;
+
 export const client_frame__stop_thread = {
   "clientRequestId": "example",
   "reqId": "example",
@@ -2454,6 +2476,22 @@ export const client_frame__subscribe_thread = {
 export const client_frame__subscribe_usage = {
   "subId": "sub-usage-1",
   "type": "subscribe_usage"
+} satisfies ClientFrame;
+
+export const client_frame__subscribe_vcs_branch = {
+  "cwd": "/work/repo",
+  "subId": "s1",
+  "threadId": "t1",
+  "type": "subscribe_vcs_branch"
+} satisfies ClientFrame;
+
+export const client_frame__subscribe_vcs_status = {
+  "cwd": "/work/repo",
+  "includeBranchChanges": true,
+  "includePr": false,
+  "subId": "s1",
+  "threadId": "t1",
+  "type": "subscribe_vcs_status"
 } satisfies ClientFrame;
 
 export const client_frame__subscribe_workspace = {
@@ -2718,6 +2756,16 @@ export const client_frame__vcs_patch = {
   "threadId": "example",
   "to": "2222222222222222222222222222222222222222",
   "type": "vcs_patch"
+} satisfies ClientFrame;
+
+export const client_frame__vcs_refresh_upstream = {
+  "clientRequestId": "c1",
+  "cwd": "/work/repo",
+  "includeBranchChanges": true,
+  "includePr": false,
+  "reqId": "r1",
+  "threadId": "t1",
+  "type": "vcs_refresh_upstream"
 } satisfies ClientFrame;
 
 export const client_frame__workspace_asset_url = {
@@ -4393,6 +4441,24 @@ export const host_frame__command_result_desktop_apps = {
   }
 } satisfies HostFrame;
 
+export const host_frame__command_result_identity = {
+  "ok": true,
+  "reqId": "req-identity-read-1",
+  "type": "command_result",
+  "value": {
+    "identity": {
+      "account": "anonymous",
+      "machineName": "cursor",
+      "machines": 3,
+      "needsConfirmation": true,
+      "ownerName": "Jun Kim",
+      "sharedName": "image_hostname",
+      "suggestedOwnerName": "Jun Kim",
+      "tailscale": "running"
+    }
+  }
+} satisfies HostFrame;
+
 export const host_frame__command_result_list_refs = {
   "ok": true,
   "reqId": "r",
@@ -5179,6 +5245,19 @@ export const host_frame__fleet_summary = {
   "seq": 1,
   "subId": "fleet-summary",
   "type": "fleet_summary"
+} satisfies HostFrame;
+
+export const host_frame__git_action_progress = {
+  "action": "commit",
+  "cwd": "/tmp/repo",
+  "event": {
+    "hookName": "pre-commit",
+    "kind": "hook_output",
+    "stream": "stderr",
+    "text": "Running eslint on src/app.ts"
+  },
+  "reqId": "req-git-action-1",
+  "type": "git_action_progress"
 } satisfies HostFrame;
 
 export const host_frame__host_status = {
@@ -6366,6 +6445,7 @@ export const host_frame__settings = {
   "settings": {
     "agentToolListing": "core",
     "autoResumeLimitedThreads": false,
+    "automaticGitFetchInterval": 30000,
     "automaticRuntimeUpdates": true,
     "automaticServerUpdates": true,
     "computerUseEnabled": true,
@@ -6720,6 +6800,14 @@ export const host_frame__usage = {
   "type": "usage"
 } satisfies HostFrame;
 
+export const host_frame__vcs_branch_changed = {
+  "cwd": "/work/repo",
+  "isRepo": true,
+  "refName": "feat/live-refresh",
+  "subId": "s1",
+  "type": "vcs_branch_changed"
+} satisfies HostFrame;
+
 export const host_frame__vcs_diff = {
   "diff": {
     "files": [
@@ -6810,6 +6898,49 @@ export const host_frame__vcs_patch = {
   "reqId": "example",
   "threadId": "example",
   "type": "vcs_patch"
+} satisfies HostFrame;
+
+export const host_frame__vcs_status_changed = {
+  "cwd": "/work/repo",
+  "revision": 1,
+  "status": {
+    "aheadCount": 1,
+    "aheadOfDefaultCount": 1,
+    "behindCount": 0,
+    "branchChanges": {
+      "baseRef": "origin/main",
+      "deletions": 3,
+      "insertions": 12
+    },
+    "hasPrimaryRemote": true,
+    "hasUpstream": true,
+    "hasWorkingTreeChanges": true,
+    "isDefaultRef": false,
+    "isRepo": true,
+    "pr": null,
+    "refName": "feat/live-refresh",
+    "sourceControlProvider": {
+      "baseUrl": "https://github.com",
+      "kind": "github",
+      "name": "GitHub"
+    },
+    "upstreamRef": "origin/feat/live-refresh",
+    "workingTree": {
+      "deletions": 1,
+      "files": [
+        {
+          "deletions": 1,
+          "insertions": 4,
+          "path": "src/main.rs"
+        }
+      ],
+      "insertions": 4,
+      "rootPath": "/work/repo"
+    }
+  },
+  "subId": "s1",
+  "type": "vcs_status_changed",
+  "updateKind": "snapshot"
 } satisfies HostFrame;
 
 export const host_frame__workspace_changed = {
@@ -6913,6 +7044,7 @@ export const host_settings_file__example = {
   "settings": {
     "agentToolListing": "core",
     "autoResumeLimitedThreads": false,
+    "automaticGitFetchInterval": 30000,
     "automaticRuntimeUpdates": true,
     "automaticServerUpdates": true,
     "computerUseEnabled": true,
@@ -6987,6 +7119,7 @@ export const host_settings_file__future_values = {
   "settings": {
     "agentToolListing": "full",
     "autoResumeLimitedThreads": false,
+    "automaticGitFetchInterval": 30000,
     "automaticRuntimeUpdates": true,
     "automaticServerUpdates": true,
     "computerUseEnabled": true,
@@ -7672,16 +7805,7 @@ export const log_event__item_dynamic_tool_output_meta = {
       "htmlRender": {
         "attachmentId": "att-html-1",
         "height": 480,
-        "heights": [
-          [
-            640,
-            520
-          ],
-          [
-            1024,
-            480
-          ]
-        ],
+        "mode": "wide",
         "title": "Report"
       },
       "isError": true,
@@ -9317,16 +9441,7 @@ export const log_line__item_dynamic_tool_output_meta = {
       "htmlRender": {
         "attachmentId": "att-html-1",
         "height": 480,
-        "heights": [
-          [
-            640,
-            520
-          ],
-          [
-            1024,
-            480
-          ]
-        ],
+        "mode": "wide",
         "title": "Report"
       },
       "isError": true,
@@ -14578,16 +14693,7 @@ export const turn_item__item_dynamic_tool_output_meta = {
     "htmlRender": {
       "attachmentId": "att-html-1",
       "height": 480,
-      "heights": [
-        [
-          640,
-          520
-        ],
-        [
-          1024,
-          480
-        ]
-      ],
+      "mode": "wide",
       "title": "Report"
     },
     "isError": true,
@@ -15149,16 +15255,7 @@ export const turn_item_body__item_dynamic_tool_output_meta = {
     "htmlRender": {
       "attachmentId": "att-html-1",
       "height": 480,
-      "heights": [
-        [
-          640,
-          520
-        ],
-        [
-          1024,
-          480
-        ]
-      ],
+      "mode": "wide",
       "title": "Report"
     },
     "isError": true,

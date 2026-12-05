@@ -36,6 +36,9 @@ const PEER_RPC_ENVELOPE_HEADROOM: usize = 256;
 /// Caps concurrent peer `vcs_diff` / `vcs_patch` reads on the owning host, matching local `VCS_READS_IN_FLIGHT`.
 static PEER_VCS_READS: Semaphore = Semaphore::const_new(4);
 
+#[cfg(test)]
+mod stuck_folder_tests;
+
 // The closed peer panel-frame deserializer and its allowlist live in goat2-host-peer (PART_HOT Wave 0b).
 pub(crate) use goat2_host_peer::remote_panel::{panel_machine, panel_thread_id};
 
@@ -94,6 +97,7 @@ pub(crate) async fn execute_peer_panel_frame(
             Box::pin(execute_vcs_panel(host, &thread_id, frame)).await
         }
         ClientFrame::GitStatus { .. }
+        | ClientFrame::VcsRefreshUpstream { .. }
         | ClientFrame::ForgeProviders { .. }
         | ClientFrame::PullRequestList { .. }
         | ClientFrame::PullRequestGet { .. }
@@ -741,12 +745,14 @@ async fn execute_forge_panel(
 ) -> Result<Value, CommandError> {
     match *frame {
         mut frame @ (ClientFrame::GitStatus { .. }
+        | ClientFrame::VcsRefreshUpstream { .. }
         | ClientFrame::ForgeProviders { .. }
         | ClientFrame::PullRequestList { .. }
         | ClientFrame::PullRequestGet { .. }
         | ClientFrame::ThreadPullRequest { .. }) => {
             let cwd_opt = match &frame {
                 ClientFrame::GitStatus { cwd, .. }
+                | ClientFrame::VcsRefreshUpstream { cwd, .. }
                 | ClientFrame::PullRequestList { cwd, .. }
                 | ClientFrame::PullRequestGet { cwd, .. } => Some(cwd.as_str()),
                 ClientFrame::ForgeProviders { cwd, .. } => cwd.as_ref().map(|c| c.as_str()),
@@ -760,6 +766,7 @@ async fn execute_forge_panel(
                 let canonical = canonical_project_text(&ws.canonical_cwd)?;
                 match &mut frame {
                     ClientFrame::GitStatus { cwd, .. }
+                    | ClientFrame::VcsRefreshUpstream { cwd, .. }
                     | ClientFrame::PullRequestList { cwd, .. }
                     | ClientFrame::PullRequestGet { cwd, .. } => *cwd = canonical,
                     ClientFrame::ForgeProviders { cwd, .. } => *cwd = Some(canonical),

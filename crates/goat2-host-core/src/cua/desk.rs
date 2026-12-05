@@ -3636,6 +3636,7 @@ mod tests {
         let desk = Arc::new(HostDesk::default());
         let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
         opts.cua_desk = Some(desk.clone());
+        opts.plan_mode_enabled = true;
         let codex = FakeEngine::new(FakeScript {
             auto_finish: false,
             ..FakeScript::default()

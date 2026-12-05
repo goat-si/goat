@@ -6,6 +6,7 @@ import {
   disabledStyle,
   MONO_TEXT,
   SECONDARY_BUTTON,
+  SELECT_STYLE,
   StatusPill,
   SUBTLE_BOX_STYLE,
   type PillTone,
@@ -14,9 +15,12 @@ import type { RoutinesCopy } from "./copy.ts";
 import {
   formatRoutineSchedule,
   formatRoutineTimestamp,
+  routineBotChoices,
+  type RoutineBotOption,
   type RoutineEntry,
   type RoutineLastRunStatus,
   type RoutinesMutationResult,
+  type UpdateRoutineInput,
 } from "./types.ts";
 
 const TABULAR_VALUE: CSSProperties = {
@@ -62,6 +66,10 @@ export interface RoutineRowCardProps {
   readonly onRunNow: (id: string) => Promise<RoutinesMutationResult<RoutineEntry>>;
   readonly onDelete: (id: string) => Promise<RoutinesMutationResult>;
   readonly onOpenThread?: (threadId: string) => void;
+  /** Bots the routine can belong to. */
+  readonly bots?: readonly RoutineBotOption[];
+  /** Moves the routine to another bot's chat, or to no bot (a new thread per run). */
+  readonly onChangeBot?: (id: string, input: UpdateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
 }
 
 export function RoutineRowCard({
@@ -72,15 +80,45 @@ export function RoutineRowCard({
   onRunNow,
   onDelete,
   onOpenThread,
+  bots = [],
+  onChangeBot,
 }: RoutineRowCardProps) {
   const [togglePending, setTogglePending] = useState(false);
   const [runPending, setRunPending] = useState(false);
+  const [botPending, setBotPending] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deletePending, setDeletePending] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const inFlightRef = useRef(false);
 
-  const busy = togglePending || runPending || deletePending;
+  const busy = togglePending || runPending || deletePending || botPending;
+
+  const handleChangeBot = async (value: string) => {
+    if (!onChangeBot || busy || inFlightRef.current) return;
+    const next = value.length > 0 ? value : null;
+    if (next === routine.boundThreadId) return;
+    inFlightRef.current = true;
+    setBotPending(true);
+    setActionError(null);
+    try {
+      // Important updates post into a chat: the host refuses to unbind such a routine unless the policy changes too.
+      const input: UpdateRoutineInput =
+        next === null && routine.notificationPolicy === "important_updates"
+          ? { boundThreadId: null, notificationPolicy: "all_runs" }
+          : { boundThreadId: next };
+      const result = await onChangeBot(routine.id, input);
+      if (!result.ok) {
+        setActionError(result.message || copy.genericBotUpdateError);
+      }
+    } catch {
+      setActionError(copy.genericBotUpdateError);
+    } finally {
+      inFlightRef.current = false;
+      setBotPending(false);
+    }
+  };
+  const botChoices = routineBotChoices(bots, routine.boundThreadId, { none: copy.botNone, otherThread: copy.botOtherThread });
+  const ownerLabel = botChoices.find((choice) => choice.value === (routine.boundThreadId ?? ""))?.label ?? copy.botNone;
 
   const handleToggle = async (nextEnabled: boolean) => {
     if (busy || inFlightRef.current) return;
@@ -291,6 +329,29 @@ export function RoutineRowCard({
           <span style={text(12, MUTED)}>
             {copy.notificationPolicies[routine.notificationPolicy]}
           </span>
+        </div>
+
+        <div data-routine-owner={routine.id} style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+          <span style={text(11, FAINT, 500)}>{copy.botFieldLabel}</span>
+          {onChangeBot ? (
+            <select
+              data-routine-bot-select=""
+              aria-label={copy.botSelectLabel(routine.title)}
+              aria-busy={botPending || undefined}
+              value={routine.boundThreadId ?? ""}
+              disabled={busy}
+              onChange={(event) => void handleChangeBot(event.target.value)}
+              style={{ ...SELECT_STYLE, height: 28, maxWidth: 220, padding: "3px 8px", ...disabledStyle(busy) }}
+            >
+              {botChoices.map((choice) => (
+                <option key={choice.value} value={choice.value}>
+                  {choice.label}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span style={text(12, INK)}>{ownerLabel}</span>
+          )}
         </div>
       </div>
 

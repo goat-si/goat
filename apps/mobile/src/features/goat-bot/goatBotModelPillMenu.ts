@@ -1,3 +1,4 @@
+import type { GoatBotNextModel } from "./deferredProviderSwitch";
 import type { useMobileGoatBotModelMenu } from "./useMobileGoatBotModel";
 import type { MobileGoatBotMemberModelMenu } from "./useMobileGoatBotMemberModel";
 
@@ -19,6 +20,8 @@ export interface GoatBotModelPillMenu {
   readonly opens: boolean;
   readonly canChange: boolean;
   readonly select: (id: string) => void;
+  /** The model the chat's next turn uses, when the bot has chosen one. */
+  readonly next?: GoatBotNextModel | null;
 }
 
 /**
@@ -30,7 +33,10 @@ export function goatBotModelPillMenu(
   main: MainMenu | null,
   memberChat: boolean,
 ): GoatBotModelPillMenu | null {
-  if (memberChat) return member === null ? null : { ...member, opens: true };
+  if (memberChat)
+    return member === null
+      ? null
+      : { ...member, opens: true, next: member.followsMain ? (main?.next ?? null) : member.next };
   if (main === null) return null;
   return {
     ...main,

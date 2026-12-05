@@ -8,6 +8,7 @@ import {
   type OrchestrationV2GetThreadProjectionInput,
   type OrchestrationV2GetTurnItemInput,
   type OrchestrationV2ShellStreamItem,
+  type OrchestrationV2StopHeldTurnInput,
   type OrchestrationV2SubscribeShellInput,
   type OrchestrationV2SubscribeThreadInput,
   type OrchestrationV2ThreadForkInput,
@@ -25,7 +26,13 @@ import {
   markGoat2BotsSnapshotReady,
   notifyGoat2BotTaskChange,
 } from "./botMethods.ts";
-import { dispatchGoat2Command, forkGoat2Thread, getGoat2TurnItem, launchGoat2Thread } from "./commandMethod.ts";
+import {
+  dispatchGoat2Command,
+  forkGoat2Thread,
+  getGoat2TurnItem,
+  launchGoat2Thread,
+  stopGoat2HeldTurn,
+} from "./commandMethod.ts";
 import { registerGoat2DecisionMethods } from "./decisionMethod.ts";
 import type { HostFrame } from "./frames.ts";
 import { encodeRemoteMachineThreadId, rememberRemoteMachine, REMOTE_MACHINE_ID_PREFIX } from "./remoteThreadIdentity.ts";
@@ -376,7 +383,7 @@ export function subscribeGoat2Shell(
             recordGoat2ThreadCard(wire, savedCard);
             if (!savedCard.machine) recordGoat2ThreadCardMeta(wire, {
               threadId: savedCard.id, appliedSeq: savedCard.appliedSeq, cwd: savedCard.engine.cwd,
-              projectId: savedCard.projectId, followUpMode: savedCard.followUpMode,
+              projectId: savedCard.projectId, providerInstanceId: savedCard.engine.providerInstanceId, followUpMode: savedCard.followUpMode,
             });
             rememberRemoteMachine(wire, savedCard.machine);
           }
@@ -395,6 +402,7 @@ export function subscribeGoat2Shell(
                 appliedSeq: restoredCard.appliedSeq,
                 cwd: restoredCard.engine.cwd,
                 projectId: restoredCard.projectId,
+                providerInstanceId: restoredCard.engine.providerInstanceId,
                 followUpMode: restoredCard.followUpMode,
                 ...(restoredCard.openAsks !== undefined ? { openAsks: restoredCard.openAsks } : {}),
               });
@@ -729,6 +737,7 @@ export function subscribeGoat2Shell(
               appliedSeq: card.appliedSeq,
               cwd: card.engine.cwd,
               projectId: card.projectId,
+              providerInstanceId: card.engine.providerInstanceId,
               followUpMode: card.followUpMode,
               ...(card.openAsks !== undefined ? { openAsks: card.openAsks } : {}),
             });
@@ -966,5 +975,7 @@ export const registerGoat2Methods = () => ({
     forkGoat2Thread(wire, input as OrchestrationV2ThreadForkInput),
   [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: (wire: Wire, input: unknown) =>
     getGoat2TurnItem(wire, input as OrchestrationV2GetTurnItemInput),
+  [ORCHESTRATION_V2_WS_METHODS.stopHeldTurn]: (wire: Wire, input: unknown) =>
+    stopGoat2HeldTurn(wire, input as OrchestrationV2StopHeldTurnInput),
   ...registerGoat2DecisionMethods(),
 });

@@ -551,6 +551,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       ? { installationNotice: environment.installationNotice }
       : {}),
     askInstall: options.askInstall,
+    ...(options.log !== undefined ? { log: options.log } : {}),
     ...(options.autoDownload !== undefined ? { autoDownload: options.autoDownload } : {}),
     ...(options.checkTimeoutMs !== undefined ? { checkTimeoutMs: options.checkTimeoutMs } : {}),
     ...(options.idleInstallDelayMs !== undefined

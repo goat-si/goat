@@ -49,6 +49,7 @@ import {
   useGoat2ThreadBrowser,
 } from "../../previewStateStore";
 import { BrowserAgentCursorOverlay } from "./BrowserAgentCursorOverlay";
+import { BrowserEnginePill } from "./BrowserEnginePill";
 import { BrowserFindBar } from "./BrowserFindBar";
 import { goat2RuntimeTabId } from "./browserRuntimeTabId";
 import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu";
@@ -58,6 +59,7 @@ import { handlePreviewCapture } from "./previewCapture";
 import { addThreadPreviewAnnotation } from "./threadPreviewAnnotations";
 import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSessions";
 import { useSpacePreviewThumbnailCapture } from "../preview/spaceThumbnailCapture";
+import { useLocalMachineName } from "./localMachineName";
 
 /** The page Ask hands to the thread's composer. */
 export interface Goat2BrowserAskPage {
@@ -455,12 +457,15 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
       {ask}
     </>
   ) : null;
+  // Which engine draws this tab and on which machine (PRD part3/engines.md:181): a Browser tab is this desktop's own
+  // <webview>, so the built-in engine on the machine this window's host runs on.
+  const localMachineName = useLocalMachineName();
 
   const surfaceVisible = visible && !isUnreachable;
 
   return (
     <div
-      className="flex min-h-0 flex-1 flex-col bg-background"
+      className="@container/browser-tab flex min-h-0 flex-1 flex-col bg-background"
       data-preview-view
       data-goat2-browser-tab={tabId ?? "new"}
       onKeyDown={handleContainerKeyDown}
@@ -492,6 +497,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
         onCapture={previewBridge && tabId ? handleCapture : undefined}
         captureDisabled={!desktopOverlay || isUnreachable}
         recording={recordingRuntimeTabId !== null}
+        leadingActions={<BrowserEnginePill engine="builtin" device={localMachineName} layout="responsive" />}
         trailingActions={trailingActions}
       />
       <div className="relative min-h-0 flex-1 overflow-hidden">

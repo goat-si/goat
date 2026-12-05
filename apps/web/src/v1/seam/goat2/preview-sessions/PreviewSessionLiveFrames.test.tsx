@@ -10,6 +10,7 @@ import { HostProvider, type HostContextValue } from "../../../../host/HostProvid
 import type { PreviewFrameNoPicture } from "@goat2/contracts-rs";
 import { PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
 import { PreviewSessionCards, type PreviewCard } from "./PreviewSessionStack.tsx";
+import { noteAgentCursorFrame } from "../browser/personHold.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -512,6 +513,10 @@ describe("PreviewSessionPicture live computer-use frames", () => {
   });
 
   it("never subscribes to desktop preview frames for a browser card (kind: 'browser')", async () => {
+    // The agent drives a tab of the thread: a browser card shows its picture only once the window has seen that (personHold.ts).
+    const targetId = JSON.stringify(["goat2-local", "t-browser", null, "tab-1"]);
+    for (const [sequence, phase] of [[1, "moving"], [2, "acting"]] as const)
+      noteAgentCursorFrame("t-browser", { identity: { environmentId: "goat2-local", runId: "r", turnId: "u", targetId, generation: 1, sequence }, phase, point: { fx: 0.5, fy: 0.5 } });
     const browserCard: PreviewCard = {
       id: "browser-card-1",
       threadId: "t-browser",
