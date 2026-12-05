@@ -54,11 +54,12 @@ export type HostCapabilityField =
   | "remoteThreadContext"
   | "sshConnect"
   | "botModelPolicy"
+  | "botTools"
   | "hostStatus";
 
 type HostCapabilityFrame = Pick<
   Extract<HostFrame, { type: "host_status" }>,
-  Exclude<HostCapabilityField, "hostStatus" | "botModelPolicy">
+  Exclude<HostCapabilityField, "hostStatus" | "botModelPolicy" | "botTools">
 >;
 
 const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
@@ -72,6 +73,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   remoteThreadContext: null,
   sshConnect: null,
   botModelPolicy: null,
+  botTools: null,
   hostStatus: null,
 };
 
@@ -176,6 +178,8 @@ export class HostCapabilityFeed {
       sshConnect: value === null ? null : value.sshConnect === true,
       // S5c-C1b: read without the generated field so this builds before and after it lands.
       botModelPolicy: value === null ? null : hostStatusBotModelPolicy(value),
+      // goat2_p7_host_events S1: BotProfile.tools and update_bot.tools; read without the generated field likewise.
+      botTools: value === null ? null : (value as { botTools?: unknown }).botTools === true,
       hostStatus: value === null ? null : true,
     };
     for (const [cb, field] of this.watchers) cb(this.enabled[field]);

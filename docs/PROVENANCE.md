@@ -4183,3 +4183,11 @@ GOAT 1 @ `916b5ccc1b2` has no sidebar warning or thread-details load panel (its 
 | `bot/brief.rs` `SessionRecord.tools` | `channelBotToolRevocation.ts:43-47` | adapted: v1 retires the bot's sessions; GOAT 2 records the tools in the session record so any tools change rotates the session like an identity change |
 | `mcp/remote_dispatch.rs` (`tools_changed` reads as `cancelled`) | `channelBotToolRevocation.ts:30` (`task.cancelled`) | adapted |
 
+
+## Settings > Bots > Tools and the tools-changed stop (goat2_p7_bot_screens, 2026-12-05)
+
+| GOAT 2 path | GOAT 1 source @ `916b5ccc1b2` | How |
+| --- | --- | --- |
+| `apps/web/src/settings/bot/ToolsCard.tsx` | `apps/web/src/components/goatBot/GoatBotToolsField.tsx:1-84` | adapted: same structure (an "Allow all" switch per kind, a one-name-per-line list otherwise, names trimmed, empty lines dropped, each name once) and the same note copy; GOAT 2 adds the narrowing warning, the limited-bot line and the name limits (v1 `botProfile.ts:27-29`) before sending, and keeps its draft in the card |
+| `ToolsCard.tsx` gate on `host_status.botTools` (`apps/web/src/host/botToolsCapability.ts`) | `apps/web/src/components/goatBot/GoatBotEditBotDialog.tsx:33` (`capabilities.goatBotTools`) | adapted: the editor shows only when the host says it keeps tools |
+| `apps/web/src/bot-home/WorkerPanel.tsx`, `BotOverviewTasks.tsx` (`tools_changed` outcome with `latestRunReason`) | `apps/server/src/channels/channelBotToolRevocation.ts:31` (the task's reason "Stopped: <name>'s tools changed") | new UI over the lifted reason: GOAT 1 showed the cancelled task's result summary; GOAT 2 names the stop on the task row and shows the host's reason in Work Peek |
