@@ -1158,7 +1158,7 @@ async fn worktree_remove_refusal_releases_and_unknown_retains_key() {
             &url,
             "good",
             "goat_call",
-            json!({"path":"worktree.remove", "args":{"clientRequestId":key, "path":"/a"}}),
+            json!({"path":"worktree.remove", "args":{"clientRequestId":key, "path":abs_path("/a")}}),
         )
     };
     host.remove_outcome.store(1, Ordering::SeqCst);
@@ -2566,6 +2566,36 @@ fn registry_schema_fields_match_structs() {
     }
 }
 
+/// An absolute path on this OS for a Unix-style test path: "/a" on Unix, "C:\\a" on Windows,
+/// where a path without a drive is not absolute and the router refuses it
+/// (worktree_paths_that_are_not_absolute_are_refused).
+fn abs_path(unix: &str) -> String {
+    if cfg!(windows) {
+        format!("C:{}", unix.replace('/', "\\"))
+    } else {
+        unix.to_owned()
+    }
+}
+
+/// The catalog's worktree and project.clone examples name Unix paths ("/example"). On Windows their
+/// absolute-path fields get a drive so the example is a valid call there too; every other example
+/// is sent as written.
+fn os_example_args(path: &str, args: &Value) -> Value {
+    let mut args = args.clone();
+    let fields: &[&str] = match path {
+        "worktree.inventory" | "worktree.cleanup" => &["repo"],
+        "worktree.remove" => &["path"],
+        "project.clone" => &["targetDir"],
+        _ => &[],
+    };
+    for field in fields {
+        if let Some(value) = args.get(*field).and_then(Value::as_str) {
+            args[*field] = json!(abs_path(value));
+        }
+    }
+    args
+}
+
 /// Exercise the real Service admission and dispatcher over HTTP, with effects confined to Fake.
 #[tokio::test]
 async fn every_canonical_example_reaches_a_handler() {
@@ -2596,7 +2626,7 @@ async fn every_canonical_example_reaches_a_handler() {
                     &url,
                     token,
                     "goat_call",
-                    json!({"path": path, "args": example["args"]}),
+                    json!({"path": path, "args": os_example_args(path, &example["args"])}),
                 )
                 .await
             };
@@ -4087,18 +4117,48 @@ async fn worktree_cleanup_validates_and_replays() {
     let result = invoke(removing.clone()).await;
     assert_eq!(result["status"], "ok");
     assert_eq!(invoke(removing).await, result);
-    let args = json!({"clientRequestId":"k", "repo":"/one"});
+    let args = json!({"clientRequestId":"k", "repo":abs_path("/one")});
     let first = invoke(args.clone()).await;
     assert_eq!(first["status"], "ok");
     assert_eq!(invoke(args).await, first);
     assert_eq!(
-        invoke(json!({"clientRequestId":"k", "repo":"/two"})).await["error"]["reason"],
+        invoke(json!({"clientRequestId":"k", "repo":abs_path("/two")})).await["error"]["reason"],
         "idempotency_mismatch"
     );
     assert_eq!(
         host.routes.lock().unwrap().as_slice(),
         &["worktree.cleanup", "worktree.cleanup"]
     );
+}
+
+/// On Windows a path without a drive ("/a") is not absolute: worktree and project.clone calls naming
+/// one are refused before they reach the host, as a relative path is on every OS.
+#[tokio::test]
+async fn worktree_paths_that_are_not_absolute_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
+    let mut not_absolute = vec!["a", "./a"];
+    if cfg!(windows) {
+        not_absolute.extend(["/a", "\\a", "C:a"]);
+    }
+    for p in not_absolute {
+        for (path, args) in [
+            ("worktree.remove", json!({"clientRequestId":"k", "path":p})),
+            ("worktree.cleanup", json!({"clientRequestId":"k", "repo":p})),
+            ("worktree.inventory", json!({"repo":p})),
+            (
+                "project.clone",
+                json!({"repository":"https://github.com/o/r.git", "targetDir":p, "clientRequestId":"k"}),
+            ),
+        ] {
+            let result = call(&url, "good", "goat_call", json!({"path":path, "args":args})).await;
+            assert_eq!(
+                result["error"]["reason"], "invalid_params",
+                "{path} {p:?}: {result}"
+            );
+        }
+    }
+    assert!(host.routes.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -4114,27 +4174,27 @@ async fn worktree_remove_validates_authorizes_and_replays() {
         )
     };
     for bad in [
-        json!({"path":"/a"}),
-        json!({"clientRequestId":"", "path":"/a"}),
+        json!({"path":abs_path("/a")}),
+        json!({"clientRequestId":"", "path":abs_path("/a")}),
         json!({"clientRequestId":"k"}),
-        json!({"clientRequestId":"k", "path":"/a", "threadId":"t"}),
-        json!({"clientRequestId":"k", "path":"/a", "host":"remote"}),
-        json!({"clientRequestId":"k", "path":"/a", "extra":true}),
+        json!({"clientRequestId":"k", "path":abs_path("/a"), "threadId":"t"}),
+        json!({"clientRequestId":"k", "path":abs_path("/a"), "host":"remote"}),
+        json!({"clientRequestId":"k", "path":abs_path("/a"), "extra":true}),
     ] {
         assert_eq!(invoke(bad).await["error"]["reason"], "invalid_params");
     }
     assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
-    let args = json!({"clientRequestId":"k", "path":"/a"});
+    let args = json!({"clientRequestId":"k", "path":abs_path("/a")});
     let first = invoke(args.clone()).await;
     assert_eq!(first["status"], "ok");
     assert_eq!(invoke(args.clone()).await, first);
     assert_eq!(
-        invoke(json!({"clientRequestId":"k", "path":"/b"})).await["error"]["reason"],
+        invoke(json!({"clientRequestId":"k", "path":abs_path("/b")})).await["error"]["reason"],
         "idempotency_mismatch"
     );
     host.deny_workspace_write.store(true, Ordering::SeqCst);
     let used = invoke(args).await;
-    let unused = invoke(json!({"clientRequestId":"new", "path":"/a"})).await;
+    let unused = invoke(json!({"clientRequestId":"new", "path":abs_path("/a")})).await;
     assert_eq!(used, unused);
     assert_eq!(used["error"]["reason"], "not_allowed");
     assert_eq!(host.routes.lock().unwrap().as_slice(), &["worktree.remove"]);
