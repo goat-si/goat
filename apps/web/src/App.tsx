@@ -1076,7 +1076,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const view = useThreadView(bot.threadId);
   const inputRef = useRef<V1ComposerEditorHandle | null>(null);
   // W3-Chat S2g: message Reply/Copy with a quote chip, table copy, the unread jump pill and the document viewer.
-  const polish = useBotChatPolish({ threadId: bot.threadId, lines: view?.lines, caughtUp: view?.caughtUp === true, focusComposer: () => inputRef.current?.focusAtEnd() });
+  const polish = useBotChatPolish({ threadId: bot.threadId, lines: view?.lines, resultSeed: view?.botResultSeed, caughtUp: view?.caughtUp === true, focusComposer: () => inputRef.current?.focusAtEnd() });
   const [editing, setEditing] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState("");
   const [queueOpen, setQueueOpen] = useState(true);
@@ -1252,7 +1252,8 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
   // The live run already sent its result: the footer stops saying Thinking under the answer (botDeliveredResultAt).
   const viewLines = view?.lines;
-  const deliveredResultAt = useMemo(() => botDeliveredResultAt(viewLines), [viewLines]);
+  const viewResultSeed = view?.botResultSeed;
+  const deliveredResultAt = useMemo(() => botDeliveredResultAt(viewLines, viewResultSeed), [viewLines, viewResultSeed]);
   const providerUsage = useProviderUsage(modelSelection);
   const contextUsage = view?.usage?.usage ?? bot.card?.contextUsage ?? null;
   const statusBanners = useMemo(
@@ -1435,6 +1436,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
           onShowTurnDiff={onShowTurnDiff}
           replyCaptions={modelDock.captions}
           lines={view.lines}
+          botResultSeed={view.botResultSeed}
           streaming={fenced ? BOT_NO_STREAMING : view.streaming}
           streamKinds={view.streamKinds}
           running={fenced ? BOT_NO_RUNNING : view.running}

@@ -2,7 +2,7 @@
 // Strictly follows D3 pure chat (zero raw tool names, commands, or file paths) and `$dev-design` neutral ink restraint.
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { ContentStreamKind, LogLine, TurnItem } from "../host/wire.ts";
-import { createBotResultWatermarks } from "../host/botNotifyDedup.ts";
+import { createBotResultWatermarks, type BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
 import { fillCopy, useBotHomeCopy } from "./copy.ts";
 
 export type BotLiveStatus =
@@ -46,10 +46,10 @@ export function hasActiveBotTool(runningItems: Readonly<Record<string, TurnItem>
  * "result", source "session"; botNotifyDedup.ts): the latest result's time, else null. A message steered in after it
  * is owed its own answer, and a tool started after it is new work, so the footer speaks again.
  */
-export function botDeliveredResultAt(lines: readonly LogLine[] | undefined): string | null {
+export function botDeliveredResultAt(lines: readonly LogLine[] | undefined, resultSeed?: BotResultWatermarkSeed): string | null {
   if (!lines) return null;
   let activeRunId: string | null = null;
-  const answers = createBotResultWatermarks();
+  const answers = createBotResultWatermarks(resultSeed);
   for (const line of lines) {
     answers.observe(line);
     if (line.type === "checkpoint") activeRunId = line.fold.activeRunId;

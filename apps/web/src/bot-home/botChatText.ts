@@ -3,7 +3,7 @@
 // Markdown, never text scraped back out of the rendered page.
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { LogLine } from "../host/wire.ts";
-import { createBotNotifyDeduper, createBotResultWatermarks, userMessageIdForRequest } from "../host/botNotifyDedup.ts";
+import { createBotNotifyDeduper, createBotResultWatermarks, userMessageIdForRequest, type BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
 
 export interface BotAnswer {
   /** The answer's message id; v1 rows carry it (or the item id) as data-message-id. */
@@ -19,11 +19,11 @@ export function isHostNotice(line: Extract<LogLine, { type: "user.notified" }>):
 }
 
 /** Completed bot answers in log order (first completion wins the place, the latest completion the text). */
-export function botAnswers(lines: readonly LogLine[] | undefined): BotAnswer[] {
+export function botAnswers(lines: readonly LogLine[] | undefined, resultSeed?: BotResultWatermarkSeed): BotAnswer[] {
   if (!lines) return [];
   const byKey = new Map<string, BotAnswer>();
   const deduper = createBotNotifyDeduper();
-  const resultWatermarks = createBotResultWatermarks();
+  const resultWatermarks = createBotResultWatermarks(resultSeed);
   for (const line of lines) {
     resultWatermarks.observe(line);
     if (line.type === "user.notified") {

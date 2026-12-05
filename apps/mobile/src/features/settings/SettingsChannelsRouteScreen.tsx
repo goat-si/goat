@@ -1,19 +1,15 @@
 // Settings › Channels (Slack) on the phone, for the computer GOAT Bot runs on. A host whose phone socket serves
-// slack_channel (phone capability slack_channel) gets the live controls: status, Test ping, Reconnect, Disconnect,
-// a link code with Copy "link CODE", Unlink, and token entry while setup is unfinished. Every current host keeps Slack
-// settings on its desktop app, so the screen says so plainly and offers the manifest tools, which need no computer.
+// slack_channel (phone capability slack_channel) gets the live controls that carry no token: status, Test ping,
+// Reconnect, a link code with Copy "link CODE" and Unlink. Tokens and Disconnect stay in the desktop app (phone.rs
+// slack_channel_policy refuses configure and disconnect on the phone socket), so before setup the screen says where
+// to paste the tokens and offers the manifest tools, which need no computer.
 import { Text, View } from "react-native";
 
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { pickMobileGoatBotHomeEnvironment } from "../goat-bot/goatBotHomeMode";
 import { useMobileGoatBotHomeMode } from "../goat-bot/useMobileGoatBotHomeMode";
 import { SettingsScreen } from "./components/SettingsScreen";
-import {
-  MobileSlackConnectionPanel,
-  MobileSlackManifestCard,
-  MobileSlackTokenEntry,
-  SlackButton,
-} from "./MobileSlackParts";
+import { MobileSlackConnectionPanel, MobileSlackManifestCard, SlackButton } from "./MobileSlackParts";
 import { mobileSlackNeedsSetup, mobileSlackStatusText, type MobileSlackState } from "./mobileSlackChannel";
 import { useMobileSlackChannel, type MobileSlackChannel } from "./useMobileSlackChannel";
 
@@ -57,15 +53,19 @@ function guidance(state: MobileSlackState): string | null {
     case "error":
       return state.message;
     case "ready":
-      return null;
+      return mobileSlackNeedsSetup(state.config)
+        ? "Slack tokens are entered in the GOAT desktop app on " + state.computer + ": Settings › Channels › Slack. " +
+            "Once Slack is connected, its status, Test ping, Reconnect and link codes work here on the phone."
+        : null;
   }
 }
 
 /** The screen's content for one computer's Slack state; split out so it renders without navigation. */
 export function MobileSlackChannelBody(props: { readonly slack: MobileSlackChannel }) {
   const { state, run, refresh } = props.slack;
-  const text = state === null ? null : guidance(state);
   const needsSetup = state?.kind === "ready" && mobileSlackNeedsSetup(state.config);
+  const text = state === null ? null : guidance(state);
+  const noticeId = needsSetup ? "setup" : (state?.kind ?? "none");
   return (
     <View className="gap-4">
       <View className="gap-1">
@@ -74,16 +74,15 @@ export function MobileSlackChannelBody(props: { readonly slack: MobileSlackChann
           {(state !== null && state.kind !== "no_computer" ? state.computer + ": " : "") + mobileSlackStatusText(state)}
         </Text>
       </View>
-      {text ? <Notice testID={"slack-notice-" + (state?.kind ?? "none")}>{text}</Notice> : null}
+      {text ? <Notice testID={"slack-notice-" + noticeId}>{text}</Notice> : null}
       {state?.kind === "error" ? (
         <View className="flex-row">
           <SlackButton label="Try again" testID="slack-retry" onPress={refresh} />
         </View>
       ) : null}
       {state?.kind === "desktop_only" || needsSetup ? <MobileSlackManifestCard /> : null}
-      {state?.kind === "ready" && needsSetup ? <MobileSlackTokenEntry config={state.config} run={run} /> : null}
       {state?.kind === "ready" && state.config !== null && !needsSetup ? (
-        <MobileSlackConnectionPanel config={state.config} linkedUsers={state.linkedUsers} run={run} />
+        <MobileSlackConnectionPanel computer={state.computer} config={state.config} linkedUsers={state.linkedUsers} run={run} />
       ) : null}
     </View>
   );

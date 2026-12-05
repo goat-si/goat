@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
-import type { SlackHostPort, SlackHostSnapshot, SlackHostState } from "./slackHostAdapter.ts";
+import type { SlackChannelList, SlackHostPort, SlackHostSnapshot, SlackHostState } from "./slackHostAdapter.ts";
 import type { SlackConnectionConfig, SlackSettingsSavePayload } from "./slackSettingsModel.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -49,8 +49,13 @@ function config(overrides: Partial<SlackConnectionConfig> = {}): SlackConnection
   };
 }
 
-function port(state: SlackHostState, after: SlackHostSnapshot = { config: config(), linkedUsers: [] }): SlackHostPort & {
+function port(
+  state: SlackHostState,
+  after: SlackHostSnapshot = { config: config(), linkedUsers: [] },
+  channels: SlackChannelList = { kind: "unavailable" },
+): SlackHostPort & {
   readonly save: ReturnType<typeof vi.fn>;
+  readonly listChannels: ReturnType<typeof vi.fn>;
 } {
   return {
     load: vi.fn(async () => state),
@@ -60,6 +65,7 @@ function port(state: SlackHostState, after: SlackHostSnapshot = { config: config
     disconnect: vi.fn(async () => after),
     generateLinkCode: vi.fn(async () => ({ code: { code: "ABCD-1234", expiresAt: "2026-12-04T18:00:00Z" }, snapshot: after })),
     unlinkUser: vi.fn(async () => after),
+    listChannels: vi.fn(async (_connectionId?: string) => channels),
   };
 }
 
@@ -104,6 +110,20 @@ describe("ChannelsSettingsMain", () => {
     await act(async () => back?.click());
     expect(host.querySelector('[data-settings-page="slack"]')).toBeNull();
     expect(host.querySelector<HTMLElement>('[data-channel-card="slack"]')?.textContent).toContain("Connected");
+  });
+
+  it("fills the Slack page's channel picker from the host's list_channels", async () => {
+    setWebLocaleForTest("en");
+    const slackPort = port({ kind: "ready", config: config(), linkedUsers: [] }, undefined, {
+      kind: "listed",
+      channels: [{ id: "C0ENGCORE01", name: "eng-core", isPrivate: false, isMember: true }],
+    });
+    const host = await mount(createElement(ChannelsSettingsMain, { slackPort }));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-open="slack"]')?.click());
+    await act(async () => { await Promise.resolve(); });
+    expect(slackPort.listChannels).toHaveBeenCalledWith("slack-default");
+    await act(async () => host.querySelector<HTMLButtonElement>('button[data-channel-scope="listed"]')?.click());
+    expect(host.querySelector('[data-slack-channel-picker="allowlist"] button[data-slack-channel-option="C0ENGCORE01"]')).not.toBeNull();
   });
 
   it("offers Set up before the first save and shows the Korean copy", async () => {

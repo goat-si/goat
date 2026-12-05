@@ -776,3 +776,77 @@ describe("SlackSettingsPage in Korean", () => {
     }
   });
 });
+
+describe("SlackSettingsPage channel list from the host (list_channels)", () => {
+  const listed = [
+    { id: "C0ENGCORE01", name: "eng-core", isPrivate: false, isMember: true },
+    { id: "C0RANDOM001", name: "random", isPrivate: false, isMember: true },
+  ];
+  const settle = async () => {
+    for (let i = 0; i < 3; i++) await act(async () => { await Promise.resolve(); });
+  };
+
+  it("lists the bot's channels once connected and fills the allowlist picker", async () => {
+    const onListChannels = vi.fn(async (_connectionId: string) => ({ kind: "listed" as const, channels: listed }));
+    const { container } = await mount(<SlackSettingsPage config={connectedConfig()} onListChannels={onListChannels} />);
+    await settle();
+    expect(onListChannels).toHaveBeenCalledTimes(1);
+    expect(onListChannels).toHaveBeenCalledWith("slack-main");
+    expect(container.querySelector("[data-slack-channel-list]")?.getAttribute("data-slack-channel-list")).toBe("listed");
+    await act(async () => container.querySelector<HTMLButtonElement>('button[data-channel-scope="listed"]')?.click());
+    const picker = container.querySelector<HTMLElement>('[data-slack-channel-picker="allowlist"]');
+    expect(picker?.querySelector('button[data-slack-channel-option="C0ENGCORE01"]')).not.toBeNull();
+    // Re-renders (a typed channel ID) never list again; Refresh does.
+    setInputValue(container.querySelector<HTMLInputElement>('input[aria-label="Add allowed Slack channel ID"]') as HTMLInputElement, "C0");
+    await settle();
+    expect(onListChannels).toHaveBeenCalledTimes(1);
+    const refresh = [...container.querySelectorAll<HTMLButtonElement>("[data-slack-channel-list] button")].find((b) => b.textContent === "Refresh channels");
+    await act(async () => refresh?.click());
+    await settle();
+    expect(onListChannels).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-slack-channel-picker="allowlist"]')).not.toBeNull();
+  });
+
+  it("forgets the list on disconnect: a reconnect shows Loading, never the list from before", async () => {
+    let answer: ((list: { readonly kind: "listed"; readonly channels: typeof listed }) => void) | null = null;
+    const onListChannels = vi.fn((_connectionId: string) =>
+      onListChannels.mock.calls.length === 1
+        ? Promise.resolve({ kind: "listed" as const, channels: listed })
+        : new Promise<{ readonly kind: "listed"; readonly channels: typeof listed }>((resolve) => { answer = resolve; }),
+    );
+    const harness = await mount(<SlackSettingsPage config={connectedConfig()} onListChannels={onListChannels} />);
+    await settle();
+    expect(harness.container.querySelector("[data-slack-channel-list]")?.getAttribute("data-slack-channel-list")).toBe("listed");
+    await act(async () => harness.root.render(<SlackSettingsPage config={connectedConfig({ status: "reconnecting" })} onListChannels={onListChannels} />));
+    await act(async () => harness.root.render(<SlackSettingsPage config={connectedConfig()} onListChannels={onListChannels} />));
+    await settle();
+    expect(onListChannels).toHaveBeenCalledTimes(2);
+    expect(harness.container.querySelector("[data-slack-channel-list]")?.getAttribute("data-slack-channel-list")).toBe("loading");
+    await act(async () => harness.container.querySelector<HTMLButtonElement>('button[data-channel-scope="listed"]')?.click());
+    expect(harness.container.querySelector("[data-slack-channel-picker]")).toBeNull();
+    await act(async () => answer?.({ kind: "listed", channels: listed }));
+    await settle();
+    expect(harness.container.querySelector('[data-slack-channel-picker="allowlist"]')).not.toBeNull();
+  });
+
+  it("does not list channels while Slack is not connected", async () => {
+    const onListChannels = vi.fn(async (_connectionId: string) => ({ kind: "listed" as const, channels: listed }));
+    const { container } = await mount(<SlackSettingsPage config={connectedConfig({ status: "reconnecting" })} onListChannels={onListChannels} />);
+    await settle();
+    expect(onListChannels).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-slack-channel-list]")).toBeNull();
+  });
+
+  it("falls back to manual channel IDs when the host cannot list channels", async () => {
+    const onListChannels = vi.fn(async (_connectionId: string) => ({ kind: "unavailable" as const, message: "missing_scope" }));
+    const { container } = await mount(<SlackSettingsPage config={connectedConfig()} onListChannels={onListChannels} />);
+    await settle();
+    const row = container.querySelector<HTMLElement>("[data-slack-channel-list]");
+    expect(row?.getAttribute("data-slack-channel-list")).toBe("failed");
+    expect(row?.textContent).toContain("Couldn't list Slack channels. Add channel IDs by hand.");
+    expect(row?.textContent).not.toContain("missing_scope");
+    await act(async () => container.querySelector<HTMLButtonElement>('button[data-channel-scope="listed"]')?.click());
+    expect(container.querySelector("[data-slack-channel-picker]")).toBeNull();
+    expect(container.querySelector('input[aria-label="Add allowed Slack channel ID"]')).not.toBeNull();
+  });
+});

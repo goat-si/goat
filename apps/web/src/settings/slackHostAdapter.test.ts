@@ -100,5 +100,51 @@ describe("createSlackHostPort", () => {
       }),
     ).rejects.toThrow("invalid slack token: invalid_auth");
   });
-});
 
+  it("lists channels with the list_channels op and maps them for the picker", async () => {
+    const { client, sent } = fakeClient({
+      slackChannel: true,
+      reply: () => ({
+        type: "command_result",
+        reqId: "r",
+        ok: true,
+        value: {
+          slackChannel: {
+            config: CONFIG,
+            linkedUsers: [],
+            channels: [{ id: "C0ENGCORE01", name: "eng-core", isPrivate: false, isMember: true }],
+          },
+        },
+      }),
+    });
+    const port = createSlackHostPort(client);
+    expect(await port.listChannels("slack-default")).toEqual({
+      kind: "listed",
+      channels: [{ id: "C0ENGCORE01", name: "eng-core", isPrivate: false, isMember: true }],
+    });
+    expect(sent[0]).toEqual({ type: "slack_channel", request: { op: "list_channels", connectionId: "slack-default" } });
+    await port.listChannels();
+    expect(sent[1]).toEqual({ type: "slack_channel", request: { op: "list_channels" } });
+  });
+
+  it("answers unavailable, never rejects, when the host cannot list channels", async () => {
+    const refused = fakeClient({
+      slackChannel: true,
+      reply: () => ({
+        type: "command_result",
+        reqId: "r",
+        ok: false,
+        error: { code: "failed", reason: "failed", message: "missing_scope: channels:read", retryable: false },
+      }),
+    });
+    expect(await createSlackHostPort(refused.client).listChannels("slack-default")).toEqual({
+      kind: "unavailable",
+      message: "missing_scope: channels:read",
+    });
+    const older = fakeClient({
+      slackChannel: true,
+      reply: () => ({ type: "command_result", reqId: "r", ok: true, value: { slackChannel: { config: CONFIG, linkedUsers: [] } } }),
+    });
+    expect(await createSlackHostPort(older.client).listChannels("slack-default")).toEqual({ kind: "unavailable" });
+  });
+});

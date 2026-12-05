@@ -24,7 +24,7 @@ import { askAnswer } from "../../../../host/askAnswer.ts";
 import { upgradeLegacyContextMessage } from "../../../packages/shared/src/composerContextLegacy.ts";
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
 import { userMessageIdForRequest } from "./outboxTimeline.tsx";
-import { createBotNotifyDeduper, createBotResultWatermarks } from "../../../../host/botNotifyDedup.ts";
+import { createBotNotifyDeduper, createBotResultWatermarks, type BotResultWatermarkSeed } from "../../../../host/botNotifyDedup.ts";
 import {
   createComputerUseHistoryTracker,
   cuaHistoryEntryAttachmentId,
@@ -56,6 +56,8 @@ export interface Goat2ThreadInput {
   readonly childCards?: ChildCardsById | undefined;
   /** When true (or auto-detected from bot thread metadata), projects `user.notified` lines as deduped assistant bubbles. */
   readonly isBotThread?: boolean | undefined;
+  /** Bot threads: what the lines dropped by a thread_reset showed about delivered results (host/botNotifyDedup.ts). */
+  readonly botResultSeed?: BotResultWatermarkSeed | undefined;
 }
 
 export interface Goat2RunSummary {
@@ -241,7 +243,7 @@ export interface ProjectedLines extends ProjectedThread {
 
 /** A whole thread: its lines, then the items still streaming. */
 export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
-  return withStreaming(projectGoat2Lines(input.threadId, input.lines, input.childCards, undefined, input.isBotThread), input);
+  return withStreaming(projectGoat2Lines(input.threadId, input.lines, input.childCards, undefined, input.isBotThread, input.botResultSeed), input);
 }
 
 export interface HistoryAddress {
@@ -310,6 +312,7 @@ export function projectGoat2Lines(
   childCards?: ChildCardsById,
   decodeCache?: DecodeCache,
   isBotThread?: boolean,
+  botResultSeed?: BotResultWatermarkSeed,
 ): ProjectedLines {
   const input = { lines };
   const order: Encoded[] = [];
@@ -350,7 +353,7 @@ export function projectGoat2Lines(
   const owners = new ItemIdOwners();
   let botThread = isBotThread ?? false;
   const notifyDeduper = createBotNotifyDeduper();
-  const resultWatermarks = createBotResultWatermarks();
+  const resultWatermarks = createBotResultWatermarks(botResultSeed);
   // One quiet line per ask (structure/70): "Asked: <summary> · waiting", then the answer; answering is the dock's.
   // Computer Use requests stay in the Composer Dock while open and emit single-line chronological receipts once resolved.
   const cuaHistory = createComputerUseHistoryTracker();

@@ -183,6 +183,7 @@ function SlackChannelPage({
         linkedUsers={state.linkedUsers}
         {...(availableBots !== undefined ? { availableBots } : {})}
         {...(availableChannels !== undefined ? { availableChannels } : {})}
+        onListChannels={(connectionId) => port.listChannels(connectionId)}
         onRetryLoad={retry}
         onSave={async (payload) => apply(await port.save(payload))}
         onTestPing={async (connectionId) => {

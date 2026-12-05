@@ -1,7 +1,7 @@
 // Settings › Channels (Slack) on the phone: what the screen shows for the GOAT Bot's computer, read from the
 // goat2.slackChannel.* session methods (client-runtime goat2/slackChannelMethods.ts). Hosts serve Slack settings to a
-// paired phone only with the slack_channel phone capability; before that the screen says Slack is set up from the
-// desktop app and offers the manifest tools, which work without the computer.
+// paired phone only with the slack_channel phone capability, and then only the ops that carry no token
+// (crates/goat2-host-ws/src/ws/phone.rs slack_channel_policy): tokens and Disconnect stay in the desktop app.
 import { redactSlackSecrets } from "@goat/client-runtime/goat2/slack-channel";
 import type {
   Goat2SlackAvailability,
@@ -25,6 +25,25 @@ export type MobileSlackState =
       readonly config: SlackConnectionConfig | null;
       readonly linkedUsers: ReadonlyArray<SlackLinkedUserView>;
     };
+
+/**
+ * The ops a paired phone may send. phone.rs keeps `configure` (it carries tokens) and `disconnect` on the desktop
+ * app (LocalUiOnly); the phone socket refuses them, so the phone never offers them.
+ */
+export type MobileSlackPhoneOp = Exclude<SlackChannelOp, { readonly op: "configure" } | { readonly op: "disconnect" }>;
+
+const PHONE_OPS: ReadonlySet<SlackChannelOp["op"]> = new Set<MobileSlackPhoneOp["op"]>([
+  "get_settings",
+  "list_channels",
+  "test_ping",
+  "reconnect",
+  "issue_link_code",
+  "unlink_user",
+]);
+
+export function isMobileSlackPhoneOp(op: SlackChannelOp): op is MobileSlackPhoneOp {
+  return PHONE_OPS.has(op.op);
+}
 
 /** What the session's availability answer means here; a session without the method is an older server. */
 export function mobileSlackAvailabilityState(
@@ -94,47 +113,5 @@ export function mobileSlackErrorText(lastError: string | null | undefined): stri
   if (!trimmed) return null;
   if (CONNECTION_ERRORS[trimmed]) return CONNECTION_ERRORS[trimmed];
   return RAW_TOKEN.test(trimmed) ? "Slack rejected the credentials." : redactSlackSecrets(trimmed);
-}
-
-/**
- * Step 2's Connect from the phone: both tokens, Slack on, and the connection's policy as it is (a new one starts
- * with linked accounts only and approval-required for everyone else, as on the desktop).
- */
-export function mobileSlackConfigureOp(
-  config: SlackConnectionConfig | null,
-  tokens: { readonly appToken: string; readonly botToken: string },
-): SlackChannelOp {
-  const appToken = tokens.appToken.trim();
-  const botToken = tokens.botToken.trim();
-  return {
-    op: "configure",
-    ...(config ? { connectionId: config.connectionId } : {}),
-    enabled: true,
-    authMode: config?.authMode ?? "linked",
-    unlinkedRuntimeModeCeiling: config?.unlinkedRuntimeModeCeiling ?? "approval-required",
-    channelScope: config?.channelScope ?? "all",
-    allowedChannelIds: [...(config?.allowedChannelIds ?? [])],
-    botBindings: (config?.botBindings ?? []).map((binding) => ({ ...binding })),
-    credentials: {
-      ...(appToken ? { appToken } : {}),
-      ...(botToken ? { botToken } : {}),
-      clearCredentials: false,
-    },
-  };
-}
-
-/** Why Connect cannot go yet, in words; null when it can. Names token kinds, never values. */
-export function mobileSlackTokensProblem(
-  config: SlackConnectionConfig | null,
-  tokens: { readonly appToken: string; readonly botToken: string },
-): string | null {
-  const app = tokens.appToken.trim();
-  const bot = tokens.botToken.trim();
-  if ((app.length === 0 && config?.hasAppToken !== true) || (bot.length === 0 && config?.hasBotToken !== true)) {
-    return "Add both the Bot Token (xoxb-) and the App-Level Token (xapp-).";
-  }
-  if (bot.length > 0 && !bot.startsWith("xoxb-")) return "The Bot Token starts with xoxb-.";
-  if (app.length > 0 && !app.startsWith("xapp-")) return "The App-Level Token starts with xapp-.";
-  return null;
 }
 

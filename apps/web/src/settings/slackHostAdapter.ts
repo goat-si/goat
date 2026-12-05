@@ -5,6 +5,8 @@ import type { HostClient } from "../host/client.ts";
 import type { CommandResult } from "../host/wire.ts";
 import { webT } from "../i18n/index.ts";
 import type {
+  SlackChannelOption,
+  SlackChannelList,
   SlackChannelOp,
   SlackChannelResult,
   SlackConnectionConfig,
@@ -24,6 +26,8 @@ export interface SlackHostSnapshot {
   readonly config: SlackConnectionConfig | null;
   readonly linkedUsers: readonly SlackLinkedUser[];
 }
+
+export type { SlackChannelList };
 
 const CAPABILITY_PROBE_TIMEOUT_MS = 1_500;
 /** Saving verifies the tokens with Slack and starts the bridge: allow more than a plain read. */
@@ -98,6 +102,8 @@ export interface SlackHostPort {
   disconnect(connectionId: string): Promise<SlackHostSnapshot>;
   generateLinkCode(connectionId: string): Promise<{ readonly code: SlackLinkCodeResult; readonly snapshot: SlackHostSnapshot }>;
   unlinkUser(connectionId: string, slackUserId: string): Promise<SlackHostSnapshot>;
+  /** The `list_channels` op. Never rejects: any failure answers `unavailable`, so the page keeps manual entry. */
+  listChannels(connectionId?: string): Promise<SlackChannelList>;
 }
 
 export function createSlackHostPort(client: HostClient): SlackHostPort {
@@ -176,6 +182,23 @@ export function createSlackHostPort(client: HostClient): SlackHostPort {
     },
     async unlinkUser(connectionId, slackUserId) {
       return snapshotOf(await send({ op: "unlink_user", connectionId, slackUserId }));
+    },
+    async listChannels(connectionId) {
+      try {
+        const result = await send({ op: "list_channels", ...(connectionId !== undefined ? { connectionId } : {}) });
+        if (result.channels === undefined) return { kind: "unavailable" };
+        return {
+          kind: "listed",
+          channels: result.channels.map((channel) => ({
+            id: channel.id,
+            name: channel.name,
+            isPrivate: channel.isPrivate,
+            isMember: channel.isMember,
+          })),
+        };
+      } catch (error: unknown) {
+        return { kind: "unavailable", message: error instanceof Error ? error.message : undefined };
+      }
     },
   };
 }

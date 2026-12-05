@@ -54,9 +54,15 @@ vi.mock("./GoatBotShimmerText", async () => {
   };
 });
 // The native Markdown renderer cannot load under Vitest; its source text stands in for it.
+const markdown = vi.hoisted(() => ({ onVisualFollowUp: undefined as ((prompt: string) => void) | undefined }));
 vi.mock("./GoatBotMarkdown", async () => {
   const { Text } = await import("react-native");
-  return { GoatBotMarkdown: (props: { text: string }) => <Text>{`md[${props.text}]`}</Text> };
+  return {
+    GoatBotMarkdown: (props: { text: string; onVisualFollowUp?: (prompt: string) => void }) => {
+      markdown.onVisualFollowUp = props.onVisualFollowUp;
+      return <Text>{`md[${props.text}]`}</Text>;
+    },
+  };
 });
 vi.mock("./GoatBotComposerAttachments", () => ({
   GoatBotAttachButton: () => null,
@@ -154,6 +160,20 @@ const user = (
   groupPosition: "single",
   delivery,
   showReceipt,
+});
+
+it("sends a live-html visual's follow-up prompt to the bot, only while the chat can send", async () => {
+  const onSend = vi.fn(() => true);
+  h = createNativeMemoryHarness();
+  view = renderNative(h, <GoatBotTimelineRow {...props} onSend={onSend} row={bot({ text: "Sales: **up**" })} />);
+  await view.render();
+  expect(markdown.onVisualFollowUp).toBeTypeOf("function");
+  await act(async () => markdown.onVisualFollowUp?.("  Show March in detail "));
+  expect(onSend).toHaveBeenCalledWith("Show March in detail");
+  await view.unmount();
+  view = renderNative(h, <GoatBotTimelineRow {...props} canSend={false} onSend={onSend} row={bot({ text: "Sales: **up**" })} />);
+  await view.render();
+  expect(markdown.onVisualFollowUp).toBeUndefined();
 });
 
 it("shows time in a same-day pause stamp", async () => {

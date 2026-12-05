@@ -2,6 +2,7 @@
 // and the layer around the v1 timeline that holds the message actions and unread pill.
 // BotChat (App.tsx) owns the composer; this hook only tells it what to send with a reply and when a send happened.
 import { useReducer, useState, type ReactNode } from "react";
+import type { BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
 import type { LogLine } from "../host/wire.ts";
 import { botAnswers, latestReadUserMessageId, replyExcerpt, withReplyQuote, type BotAnswer } from "./botChatText.ts";
 import { initialUnread, unreadReducer, type UnreadAction, type UnreadState } from "./botChatUnread.ts";
@@ -30,14 +31,16 @@ interface PolishView {
   readonly replyKey: string | null;
 }
 
-export function useBotChatPolish({ threadId, lines, caughtUp, focusComposer }: {
+export function useBotChatPolish({ threadId, lines, resultSeed, caughtUp, focusComposer }: {
   readonly threadId: string | null;
   readonly lines: readonly LogLine[] | undefined;
+  /** What the lines dropped by a thread_reset showed about delivered results (host/botNotifyDedup.ts). */
+  readonly resultSeed?: BotResultWatermarkSeed | undefined;
   /** The thread view finished replaying its log; answers before that are history, never new. */
   readonly caughtUp: boolean;
   readonly focusComposer: () => void;
 }): BotChatPolish {
-  const answers = botAnswers(lines);
+  const answers = botAnswers(lines, resultSeed);
   const readUserMessageId = latestReadUserMessageId(lines);
   const keys = answers.map((answer) => answer.key);
   const [unread, dispatchUnread] = useReducer(unreadReducer, null, () => initialUnread(threadId, keys));

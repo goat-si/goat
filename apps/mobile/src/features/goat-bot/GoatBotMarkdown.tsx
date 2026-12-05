@@ -42,6 +42,8 @@ interface GoatBotMarkdownProps {
   readonly streaming?: boolean | undefined;
   /** Names this reply's visuals, so each keeps its web view and measured height while the chat scrolls. */
   readonly visualScopeId?: string | undefined;
+  /** A live-html visual's follow-up button (goat-viz `followUp`): sends its prompt to the bot as a message. */
+  readonly onVisualFollowUp?: ((prompt: string) => void) | undefined;
 }
 
 /**
@@ -67,6 +69,7 @@ export function GoatBotMarkdown(props: GoatBotMarkdownProps) {
                 isFinal={segment.isFinal}
                 mode={segment.mode}
                 title={segment.title}
+                onFollowUp={props.onVisualFollowUp ? (prompt) => props.onVisualFollowUp?.(prompt) : undefined}
               />
             </Suspense>
           );

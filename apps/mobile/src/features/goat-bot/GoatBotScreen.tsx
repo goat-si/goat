@@ -326,6 +326,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
         onSelectThread={props.onSelectThread}
         streaming={props.streaming}
         visualScopeId={`goat-bot:${row.id}`}
+        onVisualFollowUp={props.canSend ? (prompt) => void (prompt.trim() && props.onSend(prompt.trim())) : undefined}
       />
     ) : (
       <Text
