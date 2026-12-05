@@ -61,7 +61,7 @@ async fn measure_supported(
                     .read(true)
                     .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
                     .open(dir)
-                    .map_err(|_| err("cannot open storage root"))?
+                    .map_err(|_| "cannot open storage root")?
             };
             let scan = scan(
                 &root,
@@ -75,26 +75,26 @@ async fn measure_supported(
         },
     )
     .await
+    .map_err(err)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn run_blocking<T: Send + 'static>(
     scans: &'static Semaphore,
     deadline: Instant,
-    work: impl FnOnce() -> Result<T, crate::api::CommandError> + Send + 'static,
-) -> Result<T, crate::api::CommandError> {
-    let err = |message| crate::api::command_error(crate::api::Reason::NotAvailable, message);
+    work: impl FnOnce() -> Result<T, &'static str> + Send + 'static,
+) -> Result<T, &'static str> {
     let permit = scans
         .try_acquire()
-        .map_err(|_| err("storage measurement is already running"))?;
+        .map_err(|_| "storage measurement is already running")?;
     let task = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         work()
     });
     tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), task)
         .await
-        .map_err(|_| err("storage measurement timed out; scan remains busy until its filesystem operation returns"))?
-        .map_err(|_| err("storage measurement failed"))?
+        .map_err(|_| "storage measurement timed out; scan remains busy until its filesystem operation returns")?
+        .map_err(|_| "storage measurement failed")?
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
