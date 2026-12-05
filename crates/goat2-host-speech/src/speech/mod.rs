@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod fallback;
 pub mod models;
 pub mod relay;
+pub mod settings;
 
 #[cfg(test)]
 mod tests;
@@ -28,6 +29,7 @@ pub use models::{
     ModelDownloadManager, SpeechModelEntry, SpeechModelManifest, sha256_hex, verify_file_sha256,
 };
 pub use relay::{EnqueueOutcome, PcmBackpressureQueue, SpeechServerEvent, is_valid_session_id};
+pub use settings::{SpeechAcceleration, SpeechSettings};
 
 /// Hard per-session PCM16 backpressure bound (128 KiB = 131,072 bytes).
 pub const SPEECH_PCM_BACKPRESSURE_MAX_BYTES: usize = 128 * 1024;
@@ -200,6 +202,7 @@ pub struct SpeechService {
     sessions_empty_notify: Notify,
     models: ModelDownloadManager,
     fallback: AccelerationStateMachine,
+    settings: RwLock<SpeechSettings>,
     backend: RwLock<Option<Arc<dyn SpeechBackend>>>,
     http_transcribe_semaphore: Arc<Semaphore>,
     shutdown_tx: watch::Sender<bool>,
@@ -241,6 +244,10 @@ impl SpeechService {
         fallback: AccelerationStateMachine,
     ) -> Arc<Self> {
         let models = ModelDownloadManager::new(&data_dir);
+        let settings = SpeechSettings::load(&data_dir).unwrap_or_else(|error| {
+            tracing::warn!(%error, "failed to read speech settings; using defaults");
+            SpeechSettings::default()
+        });
         let (shutdown_tx, _shutdown_rx) = watch::channel(false);
         Arc::new(Self {
             data_dir,
@@ -248,6 +255,7 @@ impl SpeechService {
             active_sessions: Mutex::new(HashSet::new()),
             sessions_empty_notify: Notify::new(),
             models,
+            settings: RwLock::new(settings),
             fallback,
             backend: RwLock::new(backend),
             http_transcribe_semaphore: Arc::new(Semaphore::new(
@@ -338,6 +346,20 @@ impl SpeechService {
 
     pub fn models(&self) -> &ModelDownloadManager {
         &self.models
+    }
+
+    pub fn settings(&self) -> SpeechSettings {
+        self.settings
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    pub fn save_settings(&self, settings: SpeechSettings) -> std::io::Result<()> {
+        let mut current = self.settings.write().unwrap_or_else(|p| p.into_inner());
+        settings.save(&self.data_dir)?;
+        *current = settings;
+        Ok(())
     }
 
     pub fn fallback(&self) -> &AccelerationStateMachine {
