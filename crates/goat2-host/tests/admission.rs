@@ -74,6 +74,15 @@ async fn setup_with_disk_reader(
     max_runs: Option<usize>,
     idle_stop: Duration,
 ) -> T {
+    setup_with_policy(disk_reader, max_runs, idle_stop, None).await
+}
+
+async fn setup_with_policy(
+    disk_reader: Option<goat2_host::core::DiskReader>,
+    max_runs: Option<usize>,
+    idle_stop: Duration,
+    hard_admission: Option<bool>,
+) -> T {
     let disk_test = disk_reader.is_some();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
@@ -99,6 +108,13 @@ async fn setup_with_disk_reader(
         pressure_interval: Duration::from_millis(20),
         ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
     };
+    if let Some(enabled) = hard_admission {
+        opts.pressure_settings.hard_admission_enabled = enabled;
+        if enabled {
+            // A hard reading must hold immediately, without waiting for soft sustain.
+            opts.pressure_settings.sustain = Duration::from_secs(60);
+        }
+    }
     if disk_test {
         opts.max_starts = 1;
     }
@@ -259,7 +275,13 @@ async fn overflow_requeues_run(warm: bool, hard: bool) {
             Some((100_000_000_000, 200_000_000_000))
         }
     });
-    let t = setup_with_disk_reader(Some(reader), Some(1), Duration::from_secs(30)).await;
+    let t = setup_with_policy(
+        Some(reader),
+        Some(1),
+        Duration::from_secs(30),
+        hard.then_some(true),
+    )
+    .await;
     let id = start_thread(&t, "overflow-pending").await;
     if warm {
         eventually("first run", || running(&t, &id)).await;
@@ -398,7 +420,13 @@ async fn pressure_requeues_after_start_slot(hard: bool) {
             Some((1_000_000_000, 200_000_000_000))
         }
     });
-    let t = setup_with_disk_reader(Some(reader), Some(2), Duration::from_secs(30)).await;
+    let t = setup_with_policy(
+        Some(reader),
+        Some(2),
+        Duration::from_secs(30),
+        hard.then_some(true),
+    )
+    .await;
     t.fake.hold_starts(true);
     let first = start_thread(&t, "overflow-slot-first").await;
     eventually("first engine holds slot", || t.fake.starts_in_flight() == 1).await;
@@ -782,6 +810,30 @@ async fn critical(t: &T) {
 }
 
 #[tokio::test]
+async fn default_critical_memory_uses_the_legacy_single_start_lane() {
+    let t = setup().await;
+    t.machine.set(Sample {
+        memory_free_ratio: Some(0.01),
+        ..calm()
+    });
+    eventually("critical memory", || {
+        t.host.pressure().level == Level::Critical
+    })
+    .await;
+    assert!(!t.host.pressure().hard_hold, "hard admission is opt-in");
+    let (first, hold) = starting_slot_holder(&t).await;
+    let second = start_thread(&t, "memory-waiter").await;
+    eventually("second waits behind the first start", || {
+        t.host.admission().held_by_pressure == vec![second.clone()]
+    })
+    .await;
+    assert!(!running(&t, &second));
+    hold.release();
+    eventually("first starts", || running(&t, &first)).await;
+    eventually("second starts", || running(&t, &second)).await;
+}
+
+#[tokio::test]
 async fn hard_resources_hold_the_first_run_until_a_healthy_reading() {
     let cases = [
         (
@@ -828,8 +880,12 @@ async fn hard_resources_hold_the_first_run_until_a_healthy_reading() {
             },
         ),
     ];
+    assert_eq!(
+        Settings::default().critical_recover,
+        Duration::from_secs(90)
+    );
     for (name, critical, healthy) in cases {
-        let t = setup().await;
+        let t = setup_with_policy(None, None, Duration::from_secs(30), Some(true)).await;
         t.machine.set(critical);
         eventually("hard pressure", || t.host.pressure().hard_hold).await;
         let held = start_thread(&t, name).await;
@@ -839,6 +895,22 @@ async fn hard_resources_hold_the_first_run_until_a_healthy_reading() {
         .await;
         assert_eq!(status(&t, &held), ThreadStatus::Queued, "{name}");
         assert!(!running(&t, &held), "{name}");
+        let status = t.host.host_status().expect("host status");
+        assert_eq!(
+            status.admission.waiting_thread_ids,
+            vec![held.clone()],
+            "{name}"
+        );
+        assert!(
+            status.pressure.reasons.iter().any(|reason| {
+                reason.message.contains(name)
+                    && reason
+                        .message
+                        .contains("observed healthy for 0.001 seconds")
+            }),
+            "{name}: {:?}",
+            status.pressure.reasons
+        );
         t.machine.set(healthy);
         eventually("run starts on recovery", || running(&t, &held)).await;
         assert!(t.host.admission().held_by_pressure.is_empty(), "{name}");
@@ -1035,7 +1107,7 @@ async fn elevated_pressure_still_admits_new_runs() {
 /// the kernel's critical level holds new runs like any critical reading.
 #[tokio::test]
 async fn a_mac_that_is_only_caching_admits_and_its_kernels_critical_level_holds() {
-    let t = setup().await;
+    let t = setup_with_policy(None, None, Duration::from_secs(30), Some(true)).await;
     t.machine.set(Sample {
         load_per_core: Some(0.21),
         memory_free_ratio: Some(0.01),
@@ -1067,9 +1139,11 @@ async fn a_mac_that_is_only_caching_admits_and_its_kernels_critical_level_holds(
         ..Sample::default()
     });
     eventually("critical", || t.host.pressure().level == Level::Critical).await;
-    assert_eq!(
-        t.host.pressure().busy_message(),
-        "This Mac is busy: macOS memory pressure critical"
+    assert!(
+        t.host
+            .pressure()
+            .busy_message()
+            .contains("macOS memory pressure critical")
     );
     let held = start_thread(&t, "held").await;
     eventually("first run held by pressure", || {
