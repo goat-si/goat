@@ -7,6 +7,7 @@ import { useId, useState } from "react";
 import type { LogLine } from "@goat2/contracts-rs";
 import { useHostContext, useHostSelector, useThreadView } from "../host/HostProvider.tsx";
 import { shortTime } from "../lib/format.ts";
+import { classifyLibraryFileType, LibraryFileIcon, MemoryBookIcon, SearchChromeIcon } from "./BotChromeChips.tsx";
 import { fillCopy } from "./copy.ts";
 import { filterLibrary, formatBytes, groupLibrary, libraryItems, LIBRARY_GROUP_LIMIT, type LibraryFilter, type LibraryGroup, type LibraryItem } from "./libraryItems.ts";
 import { useBotSidebarCopy, type BotSidebarCopy } from "./sidebarCopy.ts";
@@ -26,34 +27,18 @@ export interface BotLibraryViewProps {
 
 const GROUP_LABEL: Readonly<Record<LibraryGroup, keyof BotSidebarCopy>> = { today: "libraryToday", week: "libraryThisWeek", older: "libraryOlder" };
 
-function FileGlyph({ media }: { readonly media: boolean }) {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-      {media ? (
-        <>
-          <rect x="3" y="3" width="18" height="18" rx="3" fill="none" stroke="currentColor" strokeWidth="1.8" />
-          <circle cx="9" cy="9" r="2" fill="none" stroke="currentColor" strokeWidth="1.8" />
-          <path d="m21 15-4.5-4.5L5 21" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
-        </>
-      ) : (
-        <>
-          <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
-          <path d="M14 3v6h6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
-        </>
-      )}
-    </svg>
-  );
-}
-
 function ItemRow({ item, botName, now, copy }: { readonly item: LibraryItem; readonly botName: string; readonly now: Date; readonly copy: BotSidebarCopy }) {
   const from = item.from === "you" ? copy.libraryFromYou : item.from === "bot" ? botName : copy.libraryFromOther;
   const meta = [item.kind === "media" ? copy.libraryImage : copy.libraryFile, formatBytes(item.sizeBytes), from, shortTime(item.at, now)].filter(Boolean).join(" · ");
+  const fileType = classifyLibraryFileType(item);
   return (
-    <li data-library-item={item.id} data-library-kind={item.kind} style={{ alignItems: "center", display: "flex", gap: 10, minHeight: 44, padding: "4px 2px" }}>
-      <span className="bh-file-icon"><FileGlyph media={item.kind === "media"} /></span>
-      <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
-        <span data-library-name="" style={{ color: INK, fontSize: 13, lineHeight: "16px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.name}</span>
-        <span style={{ color: MUTED, fontSize: 12, lineHeight: "16px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{meta}</span>
+    <li data-library-item={item.id} data-library-kind={item.kind} className="bh-file-row">
+      <span className="bh-file-icon" data-library-file-type={fileType}>
+        <LibraryFileIcon fileType={fileType} size={15} />
+      </span>
+      <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 1, minWidth: 0 }}>
+        <span data-library-name="" style={{ color: INK, fontSize: 13, fontWeight: 500, lineHeight: "17px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.name}</span>
+        <span className="bh-tabular" style={{ color: MUTED, fontSize: 12, lineHeight: "16px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{meta}</span>
       </span>
     </li>
   );
@@ -116,16 +101,25 @@ export function BotLibraryView({ botName, view, online, now, onOpenMemory }: Bot
   ];
   return (
     <div data-bot-library="" className="bh-font" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 12, marginInline: -4, minHeight: 0, overflowY: "auto", paddingBottom: 4, paddingInline: 4 }}>
-      <section aria-labelledby={ids + "memory"} data-library-memory="" className="bh-card" style={{ alignItems: "center", display: "flex", gap: 10, padding: "10px 10px 10px 12px" }}>
-        <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
-          <h3 id={ids + "memory"} className="bh-section-title">{copy.memoryTitle}</h3>
-          <span className="bh-note">{fillCopy(copy.memoryBody, { name: botName })}</span>
-        </span>
-        <button type="button" className="bh-button" data-variant="outline" data-library-open-memory="" onClick={onOpenMemory}>{copy.memoryAction}</button>
+      <section aria-labelledby={ids + "memory"} data-library-memory="" className="bh-memory-card">
+        <div className="bh-memory-head">
+          <span className="bh-memory-icon" data-chrome-icon="memory"><MemoryBookIcon size={16} /></span>
+          <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
+            <h3 id={ids + "memory"} className="bh-section-title">{copy.memoryTitle}</h3>
+            <span className="bh-note">{fillCopy(copy.memoryBody, { name: botName })}</span>
+          </span>
+        </div>
+        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+          <button type="button" className="bh-button" data-variant="outline" data-library-open-memory="" onClick={onOpenMemory}>{copy.memoryAction}</button>
+        </div>
       </section>
+      <hr className="bh-library-divider" />
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        <input type="search" className="bh-input" aria-label={copy.librarySearchLabel} placeholder={copy.librarySearch} value={query} onChange={(e) => setQuery(e.target.value)} data-library-search="" />
-        <div role="group" aria-label={copy.libraryFilterLabel} style={{ display: "flex", gap: 6 }}>
+        <div className="bh-search-field">
+          <SearchChromeIcon size={14} />
+          <input type="search" className="bh-input" aria-label={copy.librarySearchLabel} placeholder={copy.librarySearch} value={query} onChange={(e) => setQuery(e.target.value)} data-library-search="" />
+        </div>
+        <div role="group" aria-label={copy.libraryFilterLabel} className="bh-segmented" data-library-segmented="true">
           {pills.map((pill) => (
             <button key={pill.id} type="button" className="bh-pill" aria-pressed={filter === pill.id} data-library-filter={pill.id} onClick={() => setFilter(pill.id)}>{pill.label}</button>
           ))}

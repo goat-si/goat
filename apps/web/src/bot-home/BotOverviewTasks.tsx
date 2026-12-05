@@ -9,9 +9,11 @@ import type { ThreadCard } from "../host/wire.ts";
 import { useWebT } from "../i18n/index.ts";
 import { duration, shortTime } from "../lib/format.ts";
 import * as P from "../paper/parts.tsx";
+import { ComputerChromeIcon } from "./BotChromeChips.tsx";
 import { useBotHomeCopy } from "./copy.ts";
 import type { TaskListState } from "./taskListState.ts";
 import { VisibleSpin } from "./VisibleSpin.tsx";
+import "./botHome.css";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 /** ThreadCard.pullRequests (wire only, goat2_pr_card_state); absent from hosts that do not send it yet. */
@@ -226,27 +228,12 @@ export function BotOverviewTasks({
               <button
                 key={key}
                 type="button"
+                className="bh-list-row"
                 data-task={key}
                 data-task-status={bucket}
                 aria-label={[card.title, label, peerName, botTaskPullRequestsSpokenLabel((card as TaskCardWithPullRequests).pullRequests)].filter(Boolean).join(", ")}
                 title={card.title}
                 onClick={() => onOpenTask(key)}
-                style={{
-                  alignItems: "center",
-                  appearance: "none",
-                  background: "transparent",
-                  border: "none",
-                  borderRadius: 6,
-                  boxSizing: "border-box",
-                  cursor: "pointer",
-                  display: "flex",
-                  flexShrink: 0,
-                  gap: 10,
-                  minHeight: 44,
-                  padding: "4px 8px",
-                  textAlign: "left",
-                  width: "100%",
-                }}
               >
                 <TaskStatusGlyph bucket={bucket} />
                 <span
@@ -255,7 +242,7 @@ export function BotOverviewTasks({
                     display: "flex",
                     flex: "1 1 0%",
                     flexDirection: "column",
-                    gap: 1,
+                    gap: 2,
                     minWidth: 0,
                   }}
                 >
@@ -273,7 +260,8 @@ export function BotOverviewTasks({
                         flex: "1 1 auto",
                         fontFamily: FONT,
                         fontSize: 13,
-                        lineHeight: "16px",
+                        fontWeight: 500,
+                        lineHeight: "17px",
                         minWidth: 0,
                         overflow: "hidden",
                         textOverflow: "ellipsis",
@@ -284,29 +272,20 @@ export function BotOverviewTasks({
                     </span>
                     {peerName ? (
                       <span
+                        className="bh-chip"
+                        data-tone="compact"
+                        data-chrome-chip="machine"
                         data-task-peer=""
                         title={peerName}
-                        style={{
-                          backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                          border: "1px solid var(--goat2-border, #ECECEC)",
-                          borderRadius: 999,
-                          color: "var(--goat2-muted, #5D5D5D)",
-                          flexShrink: 0,
-                          fontFamily: FONT,
-                          fontSize: 11,
-                          lineHeight: "14px",
-                          maxWidth: 108,
-                          overflow: "hidden",
-                          padding: "1px 6px",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
+                        style={{ maxWidth: 124 }}
                       >
-                        {peerName}
+                        <ComputerChromeIcon size={12} />
+                        <span className="bh-chip-text">{peerName}</span>
                       </span>
                     ) : null}
                   </span>
                   <span
+                    className="bh-tabular"
                     data-task-meta=""
                     style={{
                       color: metaColor,
@@ -330,28 +309,12 @@ export function BotOverviewTasks({
           {hiddenDoneCount > 0 ? (
             <button
               type="button"
+              className="bh-button"
+              data-variant="quiet"
               data-tasks-done-toggle=""
               aria-expanded={showAllDone}
               onClick={() => setShowAllDone((v) => !v)}
-              style={{
-                alignItems: "center",
-                appearance: "none",
-                background: "transparent",
-                border: "none",
-                borderRadius: 6,
-                boxSizing: "border-box",
-                color: "var(--goat2-muted, #5D5D5D)",
-                cursor: "pointer",
-                display: "flex",
-                fontFamily: FONT,
-                fontSize: 12,
-                fontWeight: 500,
-                height: 28,
-                justifyContent: "flex-start",
-                padding: "0 8px",
-                textAlign: "left",
-                width: "100%",
-              }}
+              style={{ justifyContent: "flex-start", padding: "4px 8px", width: "100%" }}
             >
               {showAllDone
                 ? webT("botHome.tasks.hideDone")
