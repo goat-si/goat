@@ -27,6 +27,7 @@ use super::{
     StopMediaOutcome, validate_udid,
 };
 use crate::{
+    device::DeviceService,
     device::proxy::{
         MediaTicketStore, TicketUse, attach_no_store, attach_origin_cors, preflight_response,
     },
@@ -42,11 +43,18 @@ pub enum PhysicalIosPrincipal {
 
 #[derive(Clone)]
 pub struct PhysicalIosProxyState {
-    service: Arc<PhysicalIosService>,
+    mode: ProxyMode,
     http_guard: HttpGuard,
     tickets: MediaTicketStore,
-    operator_token: String,
-    agent_token: Option<String>,
+}
+#[derive(Clone)]
+enum ProxyMode {
+    Standalone {
+        service: Arc<PhysicalIosService>,
+        operator_token: String,
+        agent_token: Option<String>,
+    },
+    DeviceService(Arc<DeviceService>),
 }
 impl PhysicalIosProxyState {
     pub fn new(
@@ -64,12 +72,26 @@ impl PhysicalIosProxyState {
             return Err("invalid proxy credentials");
         }
         Ok(Self {
-            service,
+            mode: ProxyMode::Standalone {
+                service,
+                operator_token,
+                agent_token,
+            },
             http_guard,
             tickets,
-            operator_token,
-            agent_token,
         })
+    }
+
+    pub fn from_device_service(
+        device_service: Arc<DeviceService>,
+        http_guard: HttpGuard,
+        tickets: MediaTicketStore,
+    ) -> Self {
+        Self {
+            mode: ProxyMode::DeviceService(device_service),
+            http_guard,
+            tickets,
+        }
     }
 }
 
@@ -85,20 +107,37 @@ fn authenticate(
             .and_then(|h| h.to_str().ok())
             .and_then(|s| s.strip_prefix("Bearer "))
             .ok_or(StatusCode::UNAUTHORIZED)?;
-        if constant_time_token_eq(token, &state.operator_token) {
-            return Ok((PhysicalIosPrincipal::Operator, None));
-        }
-        if state
-            .agent_token
-            .as_ref()
-            .is_some_and(|t| constant_time_token_eq(token, t))
-        {
-            return Ok((
-                PhysicalIosPrincipal::Agent {
-                    owner: "agent".into(),
-                },
-                None,
-            ));
+        match &state.mode {
+            ProxyMode::Standalone {
+                operator_token,
+                agent_token,
+                ..
+            } => {
+                if !operator_token.is_empty() && constant_time_token_eq(token, operator_token) {
+                    return Ok((PhysicalIosPrincipal::Operator, None));
+                }
+                if agent_token
+                    .as_ref()
+                    .is_some_and(|t| constant_time_token_eq(token, t))
+                {
+                    return Ok((
+                        PhysicalIosPrincipal::Agent {
+                            owner: "agent".into(),
+                        },
+                        None,
+                    ));
+                }
+            }
+            ProxyMode::DeviceService(service) => {
+                if !service.ui_token().is_empty()
+                    && constant_time_token_eq(token, service.ui_token())
+                {
+                    return Ok((PhysicalIosPrincipal::Operator, None));
+                }
+                if let Some(owner) = service.verify_physical_ios_agent_token(token) {
+                    return Ok((PhysicalIosPrincipal::Agent { owner }, None));
+                }
+            }
         }
         return Err(StatusCode::UNAUTHORIZED);
     }
@@ -289,10 +328,28 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
             Err(e) => return error_response(&state.http_guard, &headers, e),
         }
     };
+    let mut media_revocations = match &state.mode {
+        ProxyMode::DeviceService(device_service) if is_ws => {
+            Some(device_service.media_revocation_watch())
+        }
+        _ => None,
+    };
+    let service = match &state.mode {
+        ProxyMode::Standalone { service, .. } => service.clone(),
+        ProxyMode::DeviceService(device_service) => match device_service.resolve_physical_ios() {
+            Ok(service) => service,
+            Err(e) => return error_response(&state.http_guard, &headers, e),
+        },
+    };
     if is_ws {
-        let mut revocations = state.service.subscribe_revocations();
+        let mut revocations = service.subscribe_revocations();
+        if matches!(principal, PhysicalIosPrincipal::Agent { .. })
+            && !matches!(authenticate(&state, &headers, parts.uri.query(), true), Ok((ref current, _)) if current == &principal)
+        {
+            return error_response(&state.http_guard, &headers, PhysicalIosError::Unauthorized);
+        }
         if action == "input" {
-            let policy = state.service.device_policy(&id);
+            let policy = service.device_policy(&id);
             if policy.paused || !policy.allow_control {
                 return error_response(
                     &state.http_guard,
@@ -306,42 +363,58 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
             }
         }
         let stream = if action == "stream.hevc" {
-            match state.service.open_stream_viewer(&id).await {
+            match service.open_stream_viewer(&id).await {
                 Ok(v) => Some(v),
                 Err(e) => return error_response(&state.http_guard, &headers, e),
             }
         } else {
             None
         };
+        let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &state).await { Ok(v) => v, Err(_) => return (StatusCode::BAD_REQUEST, Json(json!({"ok":false,"code":"invalid_ws_upgrade","message":"Invalid WebSocket upgrade"}))).into_response() };
         if revocations.has_changed().unwrap_or(true)
+            || media_revocations
+                .as_ref()
+                .is_some_and(|rx| rx.has_changed().unwrap_or(true))
+            || matches!(&state.mode, ProxyMode::DeviceService(svc) if !svc.is_enabled_and_active())
             || ticket_stop.as_ref().is_some_and(|rx| *rx.borrow())
         {
             return error_response(&state.http_guard, &headers, PhysicalIosError::Forbidden);
         }
-        let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &state).await { Ok(v) => v, Err(_) => return (StatusCode::BAD_REQUEST, Json(json!({"ok":false,"code":"invalid_ws_upgrade","message":"Invalid WebSocket upgrade"}))).into_response() };
-        let service = state.service.clone();
         return upgrade.on_upgrade(move |socket| async move {
             if let Some((endpoint, viewer)) = stream {
                 let _viewer = viewer;
-                stream_socket(socket, endpoint, ticket_stop, &mut revocations).await;
+                stream_socket(
+                    socket,
+                    endpoint,
+                    ticket_stop,
+                    &mut revocations,
+                    &mut media_revocations,
+                )
+                .await;
             } else {
-                input_socket(socket, service, id, owner, &mut revocations).await;
+                input_socket(
+                    socket,
+                    service,
+                    id,
+                    owner,
+                    &mut revocations,
+                    &mut media_revocations,
+                )
+                .await;
             }
         });
     }
     if action == "devices" {
-        return json_result(
-            state
-                .service
-                .list_devices()
-                .await
-                .map(|v| json!({"ok":true,"devices":v})),
-            &state.http_guard,
-            &headers,
-        );
+        let result = service.list_devices().await.map(|devices| {
+            if let ProxyMode::DeviceService(device_service) = &state.mode {
+                device_service.record_physical_ios_devices(&devices);
+            }
+            json!({"ok":true,"devices":devices})
+        });
+        return json_result(result, &state.http_guard, &headers);
     }
     if action == "screenshot" {
-        return match state.service.screenshot_png(&id).await {
+        return match service.screenshot_png(&id).await {
             Ok(png) => ([(CONTENT_TYPE, "image/png")], png).into_response(),
             Err(e) => error_response(&state.http_guard, &headers, e),
         };
@@ -351,14 +424,14 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
         Err(_) => return error_response(&state.http_guard, &headers, invalid()),
     };
     let result: Result<Value, PhysicalIosError> = match action {
-        "observe" => match parse(&bytes) { Ok(v) => state.service.observe(&id, v).await.map(|x| json!(x)), Err(e) => Err(e) },
-        "act" => match parse(&bytes) { Ok(v) => state.service.execute_action(&id, &owner, v).await.map(|x| json!(x)), Err(e) => Err(e) },
-        "wait-stable" => match parse(&bytes) { Ok(v) => state.service.wait_stable(&id, v).await.map(|x| json!(x)), Err(e) => Err(e) },
-        "wait-auth" => match parse(&bytes) { Ok(v) => state.service.wait_auth(&id, v).await.map(|x| json!(x)), Err(e) => Err(e) },
-        "apps" => state.service.list_apps(&id).await.map(|x| json!({"ok":true,"apps":x})),
-        "icons" => state.service.springboard_icons(&id).await.map(|x| json!({"ok":true,"icons":x})),
-        "control-lock" if method == axum::http::Method::POST => parse::<LockInput>(&bytes).and_then(|v| state.service.acquire_control_lock(&id, &owner, v.ttl_secs)).map(|x| json!({"ok":true,"lease":x})),
-        "control-lock" => parse::<ReleaseInput>(&bytes).and_then(|v| state.service.release_control_lock(&id, &owner, &v.lease_id)).map(|_| json!({"ok":true})),
+        "observe" => match parse(&bytes) { Ok(v) => service.observe(&id, v).await.map(|x| json!(x)), Err(e) => Err(e) },
+        "act" => match parse(&bytes) { Ok(v) => service.execute_action(&id, &owner, v).await.map(|x| json!(x)), Err(e) => Err(e) },
+        "wait-stable" => match parse(&bytes) { Ok(v) => service.wait_stable(&id, v).await.map(|x| json!(x)), Err(e) => Err(e) },
+        "wait-auth" => match parse(&bytes) { Ok(v) => service.wait_auth(&id, v).await.map(|x| json!(x)), Err(e) => Err(e) },
+        "apps" => service.list_apps(&id).await.map(|x| json!({"ok":true,"apps":x})),
+        "icons" => service.springboard_icons(&id).await.map(|x| json!({"ok":true,"icons":x})),
+        "control-lock" if method == axum::http::Method::POST => parse::<LockInput>(&bytes).and_then(|v| service.acquire_control_lock(&id, &owner, v.ttl_secs)).map(|x| json!({"ok":true,"lease":x})),
+        "control-lock" => parse::<ReleaseInput>(&bytes).and_then(|v| service.release_control_lock(&id, &owner, &v.lease_id)).map(|_| json!({"ok":true})),
         "pair-wifi" => {
             let input: PairWifiInput = if bytes.is_empty() {
                 PairWifiInput::default()
@@ -368,16 +441,15 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
                     Err(e) => return error_response(&state.http_guard, &headers, e),
                 }
             };
-            state
-                .service
+            service
                 .pair_wifi_with_host(&id, input.wifi_host.as_deref())
                 .await
                 .map(|x| json!({"udid":x.udid,"paired":x.paired,"address":x.address}))
         }
-        "pause" => state.service.pause(&id).await.map(|x| json!({"ok":true,"outcome":match x { StopMediaOutcome::Stopped => "stopped", StopMediaOutcome::TimedOut => "timed_out", StopMediaOutcome::Failed(_) => "failed" }})),
-        "resume" => state.service.resume(&id).await.map(|_| json!({"ok":true})),
-        "control-mode" => match parse::<ModeInput>(&bytes) { Ok(v) => state.service.set_control_mode(&id, v.allow_control).await.map(|_| json!({"ok":true,"allowControl":v.allow_control})), Err(e) => Err(e) },
-        "stop-all-streams" => state.service.stop_all_streams(&id).await.map(|_| json!({"ok":true})),
+        "pause" => service.pause(&id).await.map(|x| json!({"ok":true,"outcome":match x { StopMediaOutcome::Stopped => "stopped", StopMediaOutcome::TimedOut => "timed_out", StopMediaOutcome::Failed(_) => "failed" }})),
+        "resume" => service.resume(&id).await.map(|_| json!({"ok":true})),
+        "control-mode" => match parse::<ModeInput>(&bytes) { Ok(v) => service.set_control_mode(&id, v.allow_control).await.map(|_| json!({"ok":true,"allowControl":v.allow_control})), Err(e) => Err(e) },
+        "stop-all-streams" => service.stop_all_streams(&id).await.map(|_| json!({"ok":true})),
         _ => Err(PhysicalIosError::NotFound),
     };
     json_result(result, &state.http_guard, &headers)
@@ -393,11 +465,20 @@ async fn ticket_revoked(rx: &mut Option<watch::Receiver<bool>>) {
         None => std::future::pending::<()>().await,
     }
 }
+async fn media_revoked(rx: &mut Option<watch::Receiver<u64>>) {
+    match rx {
+        Some(rx) => {
+            let _ = rx.changed().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
 async fn stream_socket(
     mut socket: WebSocket,
     endpoint: super::SidecarWsEndpoint,
     mut ticket: Option<watch::Receiver<bool>>,
     revocations: &mut watch::Receiver<u64>,
+    media_revocations: &mut Option<watch::Receiver<u64>>,
 ) {
     let Ok(mut req) = endpoint.url.into_client_request() else {
         return;
@@ -413,6 +494,7 @@ async fn stream_socket(
     }
     let upstream = tokio::select! {
         _ = revocations.changed() => return,
+        _ = media_revoked(media_revocations) => return,
         _ = ticket_revoked(&mut ticket) => return,
         result = tokio_tungstenite::connect_async_with_config(req, None, true) => match result { Ok((ws,_)) => ws, Err(_) => return },
     };
@@ -420,6 +502,7 @@ async fn stream_socket(
     loop {
         tokio::select! {
             _ = revocations.changed() => break,
+            _ = media_revoked(media_revocations) => break,
             _ = ticket_revoked(&mut ticket) => break,
             msg = socket.recv() => match msg { Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break, _ => {} },
             msg = rx.next() => {
@@ -431,7 +514,7 @@ async fn stream_socket(
                     Some(Ok(UpMessage::Frame(_))) => continue,
                     _ => break,
                 };
-                tokio::select! { _ = revocations.changed() => break, _ = ticket_revoked(&mut ticket) => break, result = socket.send(outgoing) => if result.is_err() { break; } }
+                tokio::select! { _ = revocations.changed() => break, _ = media_revoked(media_revocations) => break, _ = ticket_revoked(&mut ticket) => break, result = socket.send(outgoing) => if result.is_err() { break; } }
             }
         }
     }
@@ -442,18 +525,20 @@ async fn input_socket(
     id: String,
     owner: String,
     revocations: &mut watch::Receiver<u64>,
+    media_revocations: &mut Option<watch::Receiver<u64>>,
 ) {
     loop {
         tokio::select! {
             _ = revocations.changed() => break,
+            _ = media_revoked(media_revocations) => break,
             msg = socket.recv() => {
                 let text = match msg { Some(Ok(Message::Text(t))) => t, Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break, _ => continue };
                 let policy = service.device_policy(&id);
                 if policy.paused || !policy.allow_control { break; }
                 let req = serde_json::from_str::<PhysicalActionRequest>(&text).or_else(|_| serde_json::from_str::<PhysicalInputCommand>(&text).map(|command| PhysicalActionRequest { command, expected_observation_id: None, control_lease_id: None, call_guard: true, banner_guard: true, observe_after: false, settle_before_observe: true, observe_options: None }));
-                let result = match req { Ok(req) => tokio::select! { _ = revocations.changed() => break, r = service.execute_action(&id, &owner, req) => r }, Err(_) => Err(invalid()) };
+                let result = match req { Ok(req) => tokio::select! { _ = revocations.changed() => break, _ = media_revoked(media_revocations) => break, r = service.execute_action(&id, &owner, req) => r }, Err(_) => Err(invalid()) };
                 let response = match result { Ok(value) => json!({"ok":true,"result":value}), Err(e) => json!({"ok":false,"code":e.code(),"message":e.public_message()}) };
-                tokio::select! { _ = revocations.changed() => break, result = socket.send(Message::Text(response.to_string().into())) => if result.is_err() { break; } }
+                tokio::select! { _ = revocations.changed() => break, _ = media_revoked(media_revocations) => break, result = socket.send(Message::Text(response.to_string().into())) => if result.is_err() { break; } }
             }
         }
     }

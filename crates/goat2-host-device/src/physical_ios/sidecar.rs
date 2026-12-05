@@ -217,6 +217,26 @@ fn venv_python(dir: &Path) -> PathBuf {
     }
 }
 
+/// Dependency-only manifest; bridge script updates do not invalidate the venv.
+fn deps_manifest(install_mjpeg_fallback: bool) -> serde_json::Value {
+    serde_json::json!({
+        "pymobiledevice3": PYMOBILEDEVICE3_PIN,
+        "pmd-pytcp": PMD_PYTCP_PIN,
+        "pillow": PILLOW_PIN,
+        "av": if install_mjpeg_fallback { Some(PYAV_PIN) } else { None },
+    })
+}
+
+pub fn is_sidecar_venv_installed(data_dir: &Path, install_mjpeg_fallback: bool) -> bool {
+    let venv = data_dir.join("tools/physical-ios/venv");
+    venv_python(&venv).is_file()
+        && fs::read(venv.join("manifest.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .as_ref()
+            == Some(&deps_manifest(install_mjpeg_fallback))
+}
+
 struct InstallLock(PathBuf);
 impl Drop for InstallLock {
     fn drop(&mut self) {
@@ -224,6 +244,7 @@ impl Drop for InstallLock {
     }
 }
 async fn execute(cmd: &mut Command) -> Result<(), PhysicalIosError> {
+    goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -255,15 +276,8 @@ impl SidecarBackend {
     fn tools_dir(&self) -> PathBuf {
         self.config.data_dir.join("tools/physical-ios")
     }
-    /// Dependency-only venv manifest (intentionally omits bridge_script.py SHA-256 so script-only
-    /// upgrades atomically refresh `bridge_script.py` without invalidating or breaking an existing venv).
-    fn deps_manifest(&self) -> serde_json::Value {
-        serde_json::json!({
-            "pymobiledevice3": PYMOBILEDEVICE3_PIN,
-            "pmd-pytcp": PMD_PYTCP_PIN,
-            "pillow": PILLOW_PIN,
-            "av": if self.config.install_mjpeg_fallback { Some(PYAV_PIN) } else { None },
-        })
+    pub fn is_venv_installed(&self) -> bool {
+        is_sidecar_venv_installed(&self.config.data_dir, self.config.install_mjpeg_fallback)
     }
     pub fn ensure_bridge_script(&self) -> Result<PathBuf, PhysicalIosError> {
         let dir = self.tools_dir();
@@ -309,13 +323,8 @@ impl SidecarBackend {
         writeln!(lock, "{}", std::process::id())
             .map_err(|_| unavailable("Cannot write installer lock"))?;
         let venv = dir.join("venv");
-        let manifest = self.deps_manifest();
-        let valid = venv_python(&venv).is_file()
-            && fs::read(venv.join("manifest.json"))
-                .ok()
-                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-                .as_ref()
-                == Some(&manifest);
+        let manifest = deps_manifest(self.config.install_mjpeg_fallback);
+        let valid = self.is_venv_installed();
         if !valid {
             let stage = dir.join(format!(".venv-staging-{}", Uuid::new_v4()));
             let result = self.install_venv(&stage, &manifest).await;
@@ -358,6 +367,7 @@ impl SidecarBackend {
             vec!["python3", "python"]
         } {
             let mut check = Command::new(name);
+            goat2_engine_api::process::scrub_host_runtime_env(check.as_std_mut());
             check
                 .args([
                     "-c",
@@ -381,6 +391,7 @@ impl SidecarBackend {
             false
         } else {
             let mut probe = Command::new("uv");
+            goat2_engine_api::process::scrub_host_runtime_env(probe.as_std_mut());
             probe
                 .arg("--version")
                 .stdin(Stdio::null())
@@ -454,6 +465,7 @@ impl SidecarBackend {
         let token = SidecarTokenFile::new(&self.tools_dir())?;
         let nonce = random_secret();
         let mut cmd = Command::new(python);
+        goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
         cmd.arg("-u")
             .arg(script)
             .stdin(Stdio::null())

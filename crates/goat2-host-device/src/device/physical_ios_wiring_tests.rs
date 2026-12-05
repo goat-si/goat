@@ -1,0 +1,1110 @@
+use std::sync::{
+    Arc, Mutex as StdMutex,
+    atomic::{AtomicUsize, Ordering},
+};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::http::StatusCode;
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+
+use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+use super::{DeviceIdleConfig, DeviceService, PhysicalIosFactory, proxy, proxy_tests};
+use crate::physical_ios::*;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BackendCall {
+    ListDevices,
+    ForegroundState(String),
+    Screenshot(String),
+    Observe(String),
+    WaitStable(String),
+    WaitAuth(String),
+    PairWifi {
+        udid: String,
+        wifi_host: Option<String>,
+    },
+    ListApps(String),
+    SpringboardIcons(String),
+    SendInput {
+        udid: String,
+        kind: String,
+    },
+    LaunchApp {
+        udid: String,
+        bundle_id: String,
+    },
+    RevokeControl {
+        udid: String,
+        epoch: u64,
+    },
+    ReleaseHid(String),
+    StopMediaStream {
+        udid: String,
+        stop_all: bool,
+    },
+    CloseTunnel(String),
+    StopSidecar,
+}
+
+struct FakeState {
+    devices: Vec<PhysicalDeviceInfo>,
+    foreground: ForegroundState,
+    calls: Vec<BackendCall>,
+    stop_media_delay: Duration,
+    stop_media_error: Option<PhysicalIosError>,
+    next_obs_counter: u32,
+    apps: Vec<InstalledAppInfo>,
+    stream_ws_url: String,
+    fg_entered: Option<Arc<tokio::sync::Notify>>,
+    fg_release: Option<Arc<tokio::sync::Notify>>,
+}
+
+impl Default for FakeState {
+    fn default() -> Self {
+        Self {
+            devices: vec![
+                PhysicalDeviceInfo {
+                    udid: "00008140-001A2B3C4D5E6F7A".into(),
+                    name: "Test iPhone 17".into(),
+                    product_type: "iPhone17,3".into(),
+                    device_class: DeviceClass::Iphone,
+                    ios_version: "27.2.1".into(),
+                    transport: TransportKind::Usb,
+                    paired_wifi: true,
+                    locked: false,
+                    paused: false,
+                    allow_control: false,
+                    orientation: Orientation::Portrait,
+                    scale_factor: 3.0,
+                    scale_factor_estimated: true,
+                    host_id: Some("local".into()),
+                    wifi_host: None,
+                },
+                PhysicalDeviceInfo {
+                    udid: "00008140-IPAD166000000001".into(),
+                    name: "Test iPad Pro".into(),
+                    product_type: "iPad16,6".into(),
+                    device_class: DeviceClass::Ipad,
+                    ios_version: "27.2.1".into(),
+                    transport: TransportKind::Wifi,
+                    paired_wifi: true,
+                    locked: false,
+                    paused: false,
+                    allow_control: false,
+                    orientation: Orientation::LandscapeLeft,
+                    scale_factor: 2.0,
+                    scale_factor_estimated: false,
+                    host_id: Some("lan-mac-mini".into()),
+                    wifi_host: Some("10.0.0.55".into()),
+                },
+            ],
+            foreground: ForegroundState {
+                bundle_id: Some("com.apple.mobilesafari".into()),
+                locked: false,
+                incoming_call_detected: false,
+                top_banner_detected: false,
+            },
+            calls: Vec::new(),
+            stop_media_delay: Duration::ZERO,
+            stop_media_error: None,
+            next_obs_counter: 0,
+            apps: vec![
+                InstalledAppInfo {
+                    bundle_id: "com.apple.mobilesafari".into(),
+                    name: "Safari".into(),
+                    version: Some("27.0".into()),
+                    blocked: false,
+                },
+                InstalledAppInfo {
+                    bundle_id: "com.apple.Passbook".into(),
+                    name: "Wallet".into(),
+                    version: Some("27.0".into()),
+                    blocked: false,
+                },
+                InstalledAppInfo {
+                    bundle_id: "com.viva.republica.toss".into(),
+                    name: "Toss".into(),
+                    version: Some("5.1".into()),
+                    blocked: false,
+                },
+            ],
+            stream_ws_url: "ws://127.0.0.1:1/devices/00008140-001A2B3C4D5E6F7A/stream.hevc".into(),
+            fg_entered: None,
+            fg_release: None,
+        }
+    }
+}
+
+struct FakePhysicalIosBackend {
+    state: StdMutex<FakeState>,
+}
+
+impl FakePhysicalIosBackend {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: StdMutex::new(FakeState::default()),
+        })
+    }
+
+    fn calls(&self) -> Vec<BackendCall> {
+        self.state.lock().unwrap().calls.clone()
+    }
+}
+
+#[async_trait]
+impl PhysicalIosBackend for FakePhysicalIosBackend {
+    async fn list_devices(&self) -> Result<Vec<PhysicalDeviceInfo>, PhysicalIosError> {
+        let mut s = self.state.lock().unwrap();
+        s.calls.push(BackendCall::ListDevices);
+        Ok(s.devices.clone())
+    }
+
+    async fn foreground_state(&self, udid: &str) -> Result<ForegroundState, PhysicalIosError> {
+        let (entered, release) = {
+            let mut s = self.state.lock().unwrap();
+            s.calls.push(BackendCall::ForegroundState(udid.into()));
+            (s.fg_entered.clone(), s.fg_release.clone())
+        };
+        if let Some(n) = entered {
+            n.notify_one();
+        }
+        if let Some(n) = release {
+            n.notified().await;
+        }
+        Ok(self.state.lock().unwrap().foreground.clone())
+    }
+
+    async fn screenshot_png(&self, udid: &str) -> Result<Vec<u8>, PhysicalIosError> {
+        let mut s = self.state.lock().unwrap();
+        s.calls.push(BackendCall::Screenshot(udid.into()));
+        Ok(vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a])
+    }
+
+    async fn observe(
+        &self,
+        udid: &str,
+        opts: ObserveOptions,
+    ) -> Result<ObserveResult, PhysicalIosError> {
+        let mut s = self.state.lock().unwrap();
+        s.calls.push(BackendCall::Observe(udid.into()));
+        s.next_obs_counter += 1;
+        let obs_id = format!("obs-{}", s.next_obs_counter);
+        let prev = (s.next_obs_counter > 1).then(|| format!("obs-{}", s.next_obs_counter - 1));
+        let fg = s.foreground.clone();
+        Ok(ObserveResult {
+            observation_id: obs_id,
+            geometry: ScreenGeometry {
+                width: 1179,
+                height: 2556,
+                point_width: 393.0,
+                point_height: 852.0,
+                scale: 3.0,
+                scale_estimated: false,
+                orientation: Orientation::Portrait,
+                device_class: DeviceClass::Iphone,
+            },
+            screen_diff: ScreenDiff {
+                changed: true,
+                diff_ratio: 0.12,
+                previous_observation_id: prev,
+            },
+            elements: vec![
+                ObservedElement {
+                    ref_id: "@e1".into(),
+                    label: "Search".into(),
+                    text: Some("Search".into()),
+                    role: Some("button".into()),
+                    bbox: NormalizedBox {
+                        x: 0.1,
+                        y: 0.05,
+                        width: 0.2,
+                        height: 0.06,
+                    },
+                    center: [0.2, 0.08],
+                    source: ElementSource::Matched,
+                    confidence: Some(0.98),
+                },
+                ObservedElement {
+                    ref_id: "@e2".into(),
+                    label: "Submit".into(),
+                    text: Some("Submit".into()),
+                    role: Some("button".into()),
+                    bbox: NormalizedBox {
+                        x: 0.3,
+                        y: 0.5,
+                        width: 0.4,
+                        height: 0.08,
+                    },
+                    center: [0.5, 0.54],
+                    source: ElementSource::Ax,
+                    confidence: None,
+                },
+            ],
+            ocr_available: false,
+            incoming_call_detected: fg.incoming_call_detected,
+            top_banner_detected: fg.top_banner_detected,
+            foreground_bundle_id: fg.bundle_id,
+            locked: fg.locked,
+            image_png_base64: opts.include_image.then(|| "iVBORw0KGgo=".into()),
+        })
+    }
+
+    async fn wait_stable(
+        &self,
+        udid: &str,
+        _opts: WaitStableOptions,
+    ) -> Result<WaitStableResult, PhysicalIosError> {
+        let mut s = self.state.lock().unwrap();
+        s.calls.push(BackendCall::WaitStable(udid.into()));
+        Ok(WaitStableResult {
+            settled: true,
+            elapsed_ms: 120,
+            frames_checked: 3,
+            final_diff_ratio: 0.002,
+        })
+    }
+
+    async fn wait_auth(
+        &self,
+        udid: &str,
+        _opts: WaitAuthOptions,
+    ) -> Result<WaitAuthResult, PhysicalIosError> {
+        let mut s = self.state.lock().unwrap();
+        s.calls.push(BackendCall::WaitAuth(udid.into()));
+        Ok(WaitAuthResult {
+            settled: true,
+            elapsed_ms: 450,
+            locked: false,
+            non_status_bar_diff_ratio: 0.24,
+        })
+    }
+
+    async fn pair_wifi(
+        &self,
+        udid: &str,
+        wifi_host: Option<&str>,
+    ) -> Result<PairWifiResult, PhysicalIosError> {
+        let mut s = self.state.lock().unwrap();
+        s.calls.push(BackendCall::PairWifi {
+            udid: udid.into(),
+            wifi_host: wifi_host.map(str::to_owned),
+        });
+        Ok(PairWifiResult {
+            udid: udid.into(),
+            paired: true,
+            address: wifi_host
+                .map(str::to_owned)
+                .or_else(|| Some("192.168.1.42".into())),
+        })
+    }
+
+    async fn list_apps(&self, udid: &str) -> Result<Vec<InstalledAppInfo>, PhysicalIosError> {
+        let mut s = self.state.lock().unwrap();
+        s.calls.push(BackendCall::ListApps(udid.into()));
+        Ok(s.apps.clone())
+    }
+
+    async fn springboard_icons(
+        &self,
+        udid: &str,
+    ) -> Result<SpringBoardIconState, PhysicalIosError> {
+        let mut s = self.state.lock().unwrap();
+        s.calls.push(BackendCall::SpringboardIcons(udid.into()));
+        Ok(SpringBoardIconState {
+            pages: json!([["com.apple.mobilesafari"]]),
+            dock: json!(["com.apple.mobilephone"]),
+        })
+    }
+
+    async fn send_input(
+        &self,
+        udid: &str,
+        command: PhysicalInputCommand,
+        _control_epoch: u64,
+    ) -> Result<(), PhysicalIosError> {
+        let kind = match command {
+            PhysicalInputCommand::Tap { .. } => "tap",
+            PhysicalInputCommand::TapRef { .. } => "tap_ref",
+            PhysicalInputCommand::Swipe { .. } => "swipe",
+            PhysicalInputCommand::TypeText {
+                strategy: Some(TextInputStrategy::PasteboardCmdV),
+                ..
+            } => "type_pasteboard",
+            PhysicalInputCommand::TypeText { .. } => "type_ascii",
+            PhysicalInputCommand::KeyPress { .. } => "key_press",
+            PhysicalInputCommand::Button { .. } => "button",
+            PhysicalInputCommand::LaunchApp { .. } => "launch_app",
+        };
+        self.state
+            .lock()
+            .unwrap()
+            .calls
+            .push(BackendCall::SendInput {
+                udid: udid.into(),
+                kind: kind.into(),
+            });
+        Ok(())
+    }
+
+    async fn launch_app(
+        &self,
+        udid: &str,
+        bundle_id: &str,
+        _control_epoch: u64,
+    ) -> Result<(), PhysicalIosError> {
+        self.state
+            .lock()
+            .unwrap()
+            .calls
+            .push(BackendCall::LaunchApp {
+                udid: udid.into(),
+                bundle_id: bundle_id.into(),
+            });
+        Ok(())
+    }
+
+    async fn revoke_control(&self, udid: &str, epoch: u64) -> Result<(), PhysicalIosError> {
+        self.state
+            .lock()
+            .unwrap()
+            .calls
+            .push(BackendCall::RevokeControl {
+                udid: udid.into(),
+                epoch,
+            });
+        Ok(())
+    }
+
+    async fn ax_elements(&self, _udid: &str) -> Result<Value, PhysicalIosError> {
+        Ok(json!({ "elements": [] }))
+    }
+
+    async fn release_hid(&self, udid: &str) -> Result<(), PhysicalIosError> {
+        self.state
+            .lock()
+            .unwrap()
+            .calls
+            .push(BackendCall::ReleaseHid(udid.into()));
+        Ok(())
+    }
+
+    async fn stop_media_stream(&self, udid: &str, stop_all: bool) -> Result<(), PhysicalIosError> {
+        let (delay, err) = {
+            let mut s = self.state.lock().unwrap();
+            s.calls.push(BackendCall::StopMediaStream {
+                udid: udid.into(),
+                stop_all,
+            });
+            (s.stop_media_delay, s.stop_media_error.clone())
+        };
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        match err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    async fn close_tunnel(&self, udid: &str) -> Result<(), PhysicalIosError> {
+        self.state
+            .lock()
+            .unwrap()
+            .calls
+            .push(BackendCall::CloseTunnel(udid.into()));
+        Ok(())
+    }
+
+    async fn stop_sidecar(&self) -> Result<(), PhysicalIosError> {
+        self.state
+            .lock()
+            .unwrap()
+            .calls
+            .push(BackendCall::StopSidecar);
+        Ok(())
+    }
+
+    async fn stream_ws_endpoint(&self, _udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError> {
+        Ok(SidecarWsEndpoint {
+            url: self.state.lock().unwrap().stream_ws_url.clone(),
+            bearer_token: "sidecar-secret".into(),
+            wifi_host: Some("192.168.1.42".into()),
+        })
+    }
+
+    async fn input_ws_endpoint(&self, udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError> {
+        Ok(SidecarWsEndpoint {
+            url: format!("ws://127.0.0.1:1/devices/{udid}/input"),
+            bearer_token: "sidecar-secret".into(),
+            wifi_host: Some("192.168.1.42".into()),
+        })
+    }
+}
+
+const UDID: &str = "00008140-001A2B3C4D5E6F7A";
+const IPAD: &str = "00008140-IPAD166000000001";
+const SIM: &str = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
+const UI: &str = "ui-secret";
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    service: Arc<DeviceService>,
+    backend: Arc<FakePhysicalIosBackend>,
+    factory_calls: Arc<AtomicUsize>,
+    base: String,
+    server: tokio::task::JoinHandle<()>,
+    client: reqwest::Client,
+}
+
+impl Fixture {
+    async fn new(ui_token: &str) -> Self {
+        Self::with_host(
+            ui_token,
+            FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "Simulator").booted()]),
+        )
+        .await
+    }
+    async fn with_host(ui_token: &str, host: Arc<FakeDeviceHost>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = FakePhysicalIosBackend::new();
+        let factory_calls = Arc::new(AtomicUsize::new(0));
+        let factory: PhysicalIosFactory = {
+            let backend = backend.clone();
+            let calls = factory_calls.clone();
+            Arc::new(move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Arc::new(PhysicalIosService::new(backend.clone())))
+            })
+        };
+        let service = DeviceService::with_host_and_physical_ios(
+            dir.path().to_path_buf(),
+            ui_token.into(),
+            host,
+            DeviceIdleConfig::default(),
+            factory,
+        );
+        let (addr, server) =
+            proxy_tests::spawn_router(proxy::router(service.clone(), proxy_tests::test_guard()))
+                .await;
+        Self {
+            _dir: dir,
+            service,
+            backend,
+            factory_calls,
+            base: format!("http://{addr}"),
+            server,
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        }
+    }
+    fn physical(&self, action: &str) -> String {
+        format!("{}/api/device/physical-ios/{UDID}/{action}", self.base)
+    }
+    async fn post(&self, url: &str, token: &str, body: Value) -> reqwest::Response {
+        self.client
+            .post(url)
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+    }
+    async fn finish(self) {
+        self.service.shutdown_all().await;
+        self.server.abort();
+    }
+}
+
+async fn expect_code(response: reqwest::Response, status: StatusCode, code: &str) {
+    assert_eq!(response.status(), status);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["code"], code);
+}
+
+#[tokio::test]
+async fn physical_ios_wiring_authentication_and_zero_eager_initialization() {
+    let f = Fixture::new(UI).await;
+    let devices = format!("{}/api/device/physical-ios/devices", f.base);
+    let response = f.client.get(&devices).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        response.headers()["cache-control"]
+            .to_str()
+            .unwrap()
+            .contains("no-store")
+    );
+    assert!(
+        response.headers()["pragma"]
+            .to_str()
+            .unwrap()
+            .contains("no-cache")
+    );
+    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(
+        f.client
+            .get(format!("{}/api/device/state", f.base))
+            .bearer_auth(UI)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        f.post(
+            &format!("{}/api/device/list", f.base),
+            UI,
+            json!({"inspectOnly":true})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    expect_code(
+        f.client.get(&devices).bearer_auth(UI).send().await.unwrap(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "sidecar_unavailable",
+    )
+    .await;
+    for (origin, status) in [
+        ("goat2://app", StatusCode::NO_CONTENT),
+        ("https://evil.example", StatusCode::FORBIDDEN),
+    ] {
+        let response = f
+            .client
+            .request(reqwest::Method::OPTIONS, f.physical("resume"))
+            .header("Origin", origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
+    f.service.shutdown_all().await;
+    assert_eq!(f.factory_calls.load(Ordering::SeqCst), 0);
+    assert!(f.backend.calls().is_empty());
+    f.server.abort();
+
+    let empty = Fixture::new("").await;
+    let response = empty
+        .client
+        .get(format!("{}/api/device/physical-ios/devices", empty.base))
+        .header("Authorization", "Bearer ")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    empty.finish().await;
+}
+
+#[tokio::test]
+async fn physical_ios_wiring_agent_access_control_and_project_revocation() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    let agent = f
+        .service
+        .issue_physical_ios_agent_token(Some("proj-a"))
+        .unwrap();
+    assert_eq!(agent.len(), 64);
+    assert_ne!(agent, UI);
+    assert_eq!(
+        agent,
+        f.service
+            .issue_physical_ios_agent_token(Some("proj-a"))
+            .unwrap()
+    );
+    let devices = format!("{}/api/device/physical-ios/devices", f.base);
+    assert_eq!(
+        f.client
+            .get(&devices)
+            .bearer_auth(&agent)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let observe = json!({"includeImage":false,"includeGrid":false,"includeOcr":false,"includeAx":false,"axIncludeFrames":false});
+    assert_eq!(
+        f.post(&f.physical("observe"), &agent, observe)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let action = json!({"command":{"type":"tap","x":0.5,"y":0.5}});
+    expect_code(
+        f.post(&f.physical("act"), &agent, action.clone()).await,
+        StatusCode::FORBIDDEN,
+        "control_disabled",
+    )
+    .await;
+    for (path, body) in [
+        ("resume", json!({})),
+        ("control-mode", json!({"allowControl":true})),
+    ] {
+        expect_code(
+            f.post(&f.physical(path), &agent, body).await,
+            StatusCode::FORBIDDEN,
+            "operator_only",
+        )
+        .await;
+    }
+    assert_eq!(
+        f.post(
+            &f.physical("control-mode"),
+            UI,
+            json!({"allowControl":true})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        f.post(&f.physical("act"), &agent, action).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        f.post(&f.physical("pause"), &agent, json!({}))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    expect_code(
+        f.post(&f.physical("resume"), &agent, json!({})).await,
+        StatusCode::FORBIDDEN,
+        "operator_only",
+    )
+    .await;
+    assert_eq!(
+        f.post(&f.physical("resume"), UI, json!({})).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        f.post(
+            &format!("{}/api/device/configure", f.base),
+            UI,
+            json!({"projectAgentAccess":{"proj-a":false}})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        f.client
+            .get(&devices)
+            .bearer_auth(&agent)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn physical_ios_wiring_shared_ticket_permissions_and_stream_revocation() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    let ticket: Value = f
+        .client
+        .post(format!("{}/api/device-hub/ticket", f.base))
+        .bearer_auth(UI)
+        .header("Origin", "goat2://app")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ticket = ticket["ticket"].as_str().unwrap();
+    let screenshot = format!("{}?wsTicket={ticket}", f.physical("screenshot"));
+    let response = f.client.get(&screenshot).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "image/png");
+    assert_eq!(&response.bytes().await.unwrap()[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(
+        f.client
+            .get(&screenshot)
+            .bearer_auth("invalid")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    for action in ["resume", "control-mode", "act"] {
+        let response = f
+            .client
+            .post(format!("{}?wsTicket={ticket}", f.physical(action)))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{action}");
+    }
+    assert_eq!(
+        f.client
+            .get(format!(
+                "{}/api/device/physical-ios/devices?wsTicket={ticket}",
+                f.base
+            ))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = upstream.local_addr().unwrap();
+    let (connected_tx, connected_rx) = tokio::sync::oneshot::channel();
+    let upstream_task = tokio::spawn(async move {
+        let (stream, _) = upstream.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        connected_tx.send(()).unwrap();
+        while ws.next().await.is_some() {}
+    });
+    f.backend.state.lock().unwrap().stream_ws_url = format!("ws://{upstream_addr}/stream");
+    let url =
+        format!("{}?wsTicket={ticket}", f.physical("stream.hevc")).replacen("http://", "ws://", 1);
+    let missing_origin = tokio_tungstenite::connect_async(url.as_str())
+        .await
+        .unwrap_err();
+    assert!(missing_origin.to_string().contains("401"));
+    let mut request = url.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("Origin", "goat2://app".parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), connected_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        f.post(
+            &format!("{}/api/device/configure", f.base),
+            UI,
+            json!({"enabled":false})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let closed = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
+    assert!(matches!(
+        closed,
+        Ok(None) | Ok(Some(Ok(Message::Close(_)))) | Ok(Some(Err(_)))
+    ));
+    assert_eq!(
+        f.client.get(&screenshot).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    upstream_task.abort();
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn physical_ios_wiring_lifecycle_generations_and_shutdown() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, false).await;
+    let devices = format!("{}/api/device/physical-ios/devices", f.base);
+    assert_eq!(
+        f.client
+            .get(&devices)
+            .bearer_auth(UI)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(f.factory_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        f.post(
+            &format!("{}/api/device/configure", f.base),
+            UI,
+            json!({"enabled":false})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        f.backend
+            .calls()
+            .iter()
+            .filter(|c| **c == BackendCall::StopSidecar)
+            .count(),
+        1
+    );
+    expect_code(
+        f.client.get(&devices).bearer_auth(UI).send().await.unwrap(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "sidecar_unavailable",
+    )
+    .await;
+    assert_eq!(
+        f.post(
+            &format!("{}/api/device/configure", f.base),
+            UI,
+            json!({"enabled":true})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        f.client
+            .get(&devices)
+            .bearer_auth(UI)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(f.factory_calls.load(Ordering::SeqCst), 2);
+    f.service.shutdown_all().await;
+    assert_eq!(
+        f.backend
+            .calls()
+            .iter()
+            .filter(|c| **c == BackendCall::StopSidecar)
+            .count(),
+        2
+    );
+    expect_code(
+        f.client.get(&devices).bearer_auth(UI).send().await.unwrap(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "sidecar_unavailable",
+    )
+    .await;
+    assert_eq!(f.factory_calls.load(Ordering::SeqCst), 2);
+    f.server.abort();
+}
+
+#[tokio::test]
+async fn physical_ios_wiring_lists_devices_and_rejects_simulator_operations() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, false).await;
+    let response = f
+        .client
+        .get(format!("{}/api/device/physical-ios/devices", f.base))
+        .bearer_auth(UI)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    for response in [
+        f.client
+            .get(format!("{}/api/device/state", f.base))
+            .bearer_auth(UI)
+            .send()
+            .await
+            .unwrap(),
+        f.post(&format!("{}/api/device/list", f.base), UI, json!({}))
+            .await,
+    ] {
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = response.json().await.unwrap();
+        let devices = body["devices"].as_array().unwrap();
+        assert!(
+            devices
+                .iter()
+                .any(|d| d["id"] == SIM && d["physical"] == false)
+        );
+        for id in [UDID, IPAD] {
+            let matching: Vec<_> = devices.iter().filter(|d| d["id"] == id).collect();
+            assert_eq!(matching.len(), 1);
+            let d = matching[0];
+            assert_eq!(d["hostId"], "local");
+            assert_eq!(d["platform"], "ios");
+            assert_eq!(d["physical"], true);
+            assert_eq!(d["booted"], true);
+        }
+    }
+    for operation in ["shutdown", "erase"] {
+        let response = f
+            .post(
+                &format!("{}/api/device/{operation}", f.base),
+                UI,
+                json!({"deviceId":UDID}),
+            )
+            .await;
+        assert!(
+            !response.status().is_success(),
+            "{operation} must reject a physical device"
+        );
+    }
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn physical_ios_wiring_wifi_pairing_validates_lan_and_persists_host() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    let agent = f
+        .service
+        .issue_physical_ios_agent_token(Some("proj-a"))
+        .unwrap();
+    assert_eq!(
+        f.post(
+            &f.physical("pair-wifi"),
+            &agent,
+            json!({"wifiHost":"192.168.1.42"})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert!(f.backend.calls().contains(&BackendCall::PairWifi {
+        udid: UDID.into(),
+        wifi_host: Some("192.168.1.42".into())
+    }));
+    let response: Value = f
+        .client
+        .get(format!("{}/api/device/physical-ios/devices", f.base))
+        .bearer_auth(&agent)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let device = response["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["udid"] == UDID)
+        .unwrap();
+    assert_eq!(device["wifiHost"], "192.168.1.42");
+    let response = f
+        .post(
+            &f.physical("pair-wifi"),
+            &agent,
+            json!({"wifiHost":"100.64.1.10"}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["code"], "remote_vpn_blocked");
+    assert!(body["message"].as_str().unwrap().contains("Pen 2"));
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn physical_ios_wiring_lists_without_simulator_availability() {
+    use super::host::DeviceHost;
+    let host = FakeDeviceHost::without_ios();
+    assert!(
+        !host
+            .platform_availability(super::DevicePlatform::Ios)
+            .available
+    );
+    let f = Fixture::with_host(UI, host).await;
+    let configured = f
+        .post(
+            &format!("{}/api/device/configure", f.base),
+            UI,
+            json!({"enabled": true}),
+        )
+        .await;
+    assert_eq!(configured.status(), StatusCode::OK);
+    assert!(f.service.is_enabled_and_active());
+    let response = f
+        .post(&format!("{}/api/device/list", f.base), UI, json!({}))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    let devices = body["devices"].as_array().unwrap();
+    assert!(
+        devices
+            .iter()
+            .any(|d| d["id"] == UDID && d["physical"] == true && d["hostId"] == "local")
+    );
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn physical_ios_wiring_sidecar_scrubs_inherited_host_environment() {
+    const CHILD_MARKER: &str = "PHYSICAL_IOS_SCRUB_TEST_CHILD";
+    const SENTINEL: &str = "physical-ios-test-sentinel";
+    if std::env::var_os(CHILD_MARKER).is_none() {
+        // Re-exec just this test with artificial host credentials, without mutating the
+        // environment shared by other tests or inheriting the live host identity.
+        let proof_dir = tempfile::tempdir().unwrap();
+        let proof = proof_dir.path().join("completed");
+        let test_module = module_path!().split_once("::").unwrap().1;
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+        goat2_engine_api::process::scrub_host_runtime_env(child.as_std_mut());
+        child
+            .arg("--exact")
+            .arg(format!(
+                "{}::physical_ios_wiring_sidecar_scrubs_inherited_host_environment",
+                test_module
+            ))
+            .env(CHILD_MARKER, &proof)
+            .env("GOAT2_HOST_TOKEN", SENTINEL)
+            .env("ELECTRON_RUN_AS_NODE", SENTINEL)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let status = goat2_engine_api::spawn_guard::tokio_status(&mut child)
+            .await
+            .unwrap();
+        assert!(
+            status.success(),
+            "isolated environment-scrubbing probe failed"
+        );
+        assert_eq!(std::fs::read(&proof).unwrap(), b"completed");
+        return;
+    }
+
+    // Verify the controlled parent has both variables so absence in the sidecar is meaningful.
+    assert!(
+        std::env::var_os("GOAT2_HOST_TOKEN").as_deref() == Some(std::ffi::OsStr::new(SENTINEL)),
+        "host-token sentinel missing"
+    );
+    assert!(
+        std::env::var_os("ELECTRON_RUN_AS_NODE").as_deref() == Some(std::ffi::OsStr::new(SENTINEL)),
+        "Electron sentinel missing"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("probe.py");
+    let result = dir.path().join("result.json");
+    std::fs::write(
+        &script,
+        r#"
+import json, os
+with open(os.environ['PHYSICAL_IOS_SCRUB_RESULT'], 'w', encoding='utf-8') as f:
+    json.dump([key in os.environ for key in ('GOAT2_HOST_TOKEN', 'ELECTRON_RUN_AS_NODE')], f)
+print('{}', flush=True)
+"#,
+    )
+    .unwrap();
+    let backend = SidecarBackend::new(SidecarConfig {
+        data_dir: dir.path().join("sidecar"),
+        install_mjpeg_fallback: false,
+        python_override: Some("python3".into()),
+        script_override: Some(script),
+        extra_env: vec![(
+            "PHYSICAL_IOS_SCRUB_RESULT".into(),
+            result.to_string_lossy().into_owned(),
+        )],
+    })
+    .unwrap();
+    // The intentionally invalid readiness line ends the child immediately after it writes the probe.
+    assert!(matches!(
+        backend.list_devices().await,
+        Err(PhysicalIosError::SidecarUnavailable(_))
+    ));
+    let observed: Vec<bool> = serde_json::from_slice(&std::fs::read(result).unwrap()).unwrap();
+    assert_eq!(observed, vec![false, false]);
+    std::fs::write(
+        std::path::PathBuf::from(std::env::var_os(CHILD_MARKER).unwrap()),
+        b"completed",
+    )
+    .unwrap();
+}

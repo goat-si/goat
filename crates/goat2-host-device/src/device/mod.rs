@@ -20,6 +20,8 @@ mod hub_proxy;
 mod local_host_proc;
 mod mjpeg;
 #[cfg(test)]
+mod physical_ios_wiring_tests;
+#[cfg(test)]
 mod proxy_tests;
 #[cfg(test)]
 mod seam_tests;
@@ -210,10 +212,24 @@ struct DeviceServiceInner {
     config: PersistedDeviceConfig,
     state: DeviceServiceState,
     discovery_details: HashMap<String, String>,
+    physical_ios: Option<Arc<crate::physical_ios::PhysicalIosService>>,
+    physical_ios_devices: Vec<DeviceSummary>,
+    physical_ios_agent_tokens: HashMap<String, Option<String>>,
+    shutting_down: bool,
 }
+
+pub type PhysicalIosFactory = Arc<
+    dyn Fn() -> Result<
+            Arc<crate::physical_ios::PhysicalIosService>,
+            crate::physical_ios::PhysicalIosError,
+        > + Send
+        + Sync,
+>;
 
 /// Central Stage 1 local iOS Simulator device service.
 pub struct DeviceService {
+    physical_ios_factory: PhysicalIosFactory,
+    physical_ios_injected: bool,
     data_dir: PathBuf,
     ui_token: String,
     host: Arc<dyn DeviceHost>,
@@ -264,6 +280,48 @@ impl DeviceService {
         host: Arc<dyn DeviceHost>,
         idle_config: DeviceIdleConfig,
     ) -> Arc<Self> {
+        let dir = data_dir.join("device/physical-ios");
+        let factory: PhysicalIosFactory = Arc::new(move || {
+            let backend =
+                crate::physical_ios::SidecarBackend::new(crate::physical_ios::SidecarConfig {
+                    data_dir: dir.clone(),
+                    install_mjpeg_fallback: false,
+                    python_override: None,
+                    script_override: None,
+                    extra_env: Vec::new(),
+                })?;
+            Ok(Arc::new(crate::physical_ios::PhysicalIosService::new(
+                Arc::new(backend),
+            )))
+        });
+        Self::build_with_physical_ios(data_dir, ui_token, host, idle_config, factory, false)
+    }
+
+    pub fn with_host_and_physical_ios(
+        data_dir: PathBuf,
+        ui_token: String,
+        host: Arc<dyn DeviceHost>,
+        idle_config: DeviceIdleConfig,
+        physical_ios_factory: PhysicalIosFactory,
+    ) -> Arc<Self> {
+        Self::build_with_physical_ios(
+            data_dir,
+            ui_token,
+            host,
+            idle_config,
+            physical_ios_factory,
+            true,
+        )
+    }
+
+    fn build_with_physical_ios(
+        data_dir: PathBuf,
+        ui_token: String,
+        host: Arc<dyn DeviceHost>,
+        idle_config: DeviceIdleConfig,
+        physical_ios_factory: PhysicalIosFactory,
+        physical_ios_injected: bool,
+    ) -> Arc<Self> {
         let config = load_persisted_config(&data_dir);
         let initial_host = DeviceHostSummary {
             id: LOCAL_DEVICE_HOST_ID.to_owned(),
@@ -309,6 +367,10 @@ impl DeviceService {
             config,
             state,
             discovery_details: HashMap::new(),
+            physical_ios: None,
+            physical_ios_devices: Vec::new(),
+            physical_ios_agent_tokens: HashMap::new(),
+            shutting_down: false,
         }));
         let auth_inner = inner.clone();
         let agent_proxy = agent_proxy::AgentDaemonProxy::new(move |project_id| {
@@ -316,6 +378,8 @@ impl DeviceService {
             cfg.enable_device_support && config_allows_project(cfg, project_id)
         });
         let service = Arc::new(Self {
+            physical_ios_factory,
+            physical_ios_injected,
             host,
             agent_proxy,
             data_dir,
@@ -400,6 +464,15 @@ impl DeviceService {
     /// Serializes stop claims with lease admission so an active operation can never lose its
     /// hub or daemon mid-flight, and never shuts down any running simulator/emulator.
     pub async fn reclaim_idle_if_due(&self) {
+        let phys = self
+            .inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .physical_ios
+            .clone();
+        if let Some(phys) = phys {
+            phys.reclaim_idle_at(Instant::now()).await;
+        }
         let agent_due = self.idle.is_agent_due(self.idle_config.agent_idle_timeout);
         let hub_due = self.idle.is_hub_due(self.idle_config.hub_idle_timeout);
         if !agent_due && !hub_due {
@@ -609,6 +682,143 @@ impl DeviceService {
             .enable_device_support
     }
 
+    pub(crate) fn is_enabled_and_active(&self) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard.config.enable_device_support && !guard.shutting_down
+    }
+
+    pub(crate) fn resolve_physical_ios(
+        &self,
+    ) -> Result<Arc<crate::physical_ios::PhysicalIosService>, crate::physical_ios::PhysicalIosError>
+    {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.shutting_down || !guard.config.enable_device_support {
+            return Err(crate::physical_ios::PhysicalIosError::SidecarUnavailable(
+                "Device support is off".into(),
+            ));
+        }
+        if let Some(svc) = &guard.physical_ios {
+            return Ok(svc.clone());
+        }
+        let svc = (self.physical_ios_factory)()?;
+        guard.physical_ios = Some(svc.clone());
+        Ok(svc)
+    }
+
+    pub fn issue_physical_ios_agent_token(
+        &self,
+        project_id: Option<&str>,
+    ) -> Result<String, DeviceError> {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.shutting_down
+            || !guard.config.enable_device_support
+            || !config_allows_project(&guard.config, project_id)
+        {
+            return Err(DeviceError::permission_denied(
+                "device_access_disabled",
+                "Agent device access is turned off.",
+            ));
+        }
+        if let Some((token, _)) = guard
+            .physical_ios_agent_tokens
+            .iter()
+            .find(|(_, pid)| pid.as_deref() == project_id)
+        {
+            return Ok(token.clone());
+        }
+        loop {
+            let token = format!(
+                "{}{}",
+                uuid::Uuid::new_v4().simple(),
+                uuid::Uuid::new_v4().simple()
+            );
+            if token != self.ui_token && !guard.physical_ios_agent_tokens.contains_key(&token) {
+                guard
+                    .physical_ios_agent_tokens
+                    .insert(token.clone(), project_id.map(str::to_owned));
+                return Ok(token);
+            }
+        }
+    }
+
+    pub(crate) fn verify_physical_ios_agent_token(&self, presented: &str) -> Option<String> {
+        if presented.is_empty()
+            || crate::http_guard::constant_time_token_eq(presented, &self.ui_token)
+        {
+            return None;
+        }
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.shutting_down || !guard.config.enable_device_support {
+            return None;
+        }
+        let mut result = None;
+        for (token, pid) in &guard.physical_ios_agent_tokens {
+            if crate::http_guard::constant_time_token_eq(presented, token)
+                && config_allows_project(&guard.config, pid.as_deref())
+            {
+                result = Some(
+                    pid.as_ref()
+                        .map_or_else(|| "agent:default".to_owned(), |p| format!("agent:{p}")),
+                );
+            }
+        }
+        result
+    }
+
+    pub(crate) fn record_physical_ios_devices(
+        &self,
+        devices: &[crate::physical_ios::PhysicalDeviceInfo],
+    ) {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.shutting_down || !guard.config.enable_device_support {
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        guard.physical_ios_devices = devices
+            .iter()
+            .filter(|d| seen.insert(d.udid.clone()))
+            .map(|d| DeviceSummary {
+                host_id: LOCAL_DEVICE_HOST_ID.to_owned(),
+                id: d.udid.clone(),
+                platform: DevicePlatform::Ios,
+                name: d.name.clone(),
+                version: d.ios_version.clone(),
+                booted: true,
+                physical: true,
+            })
+            .collect();
+        let prev = guard.state.clone();
+        let mut next = prev.clone();
+        next.devices.retain(|d| {
+            !(d.host_id == LOCAL_DEVICE_HOST_ID && d.platform == DevicePlatform::Ios && d.physical)
+        });
+        next.devices.extend(guard.physical_ios_devices.clone());
+        let mut keys = std::collections::HashSet::new();
+        next.devices
+            .retain(|d| keys.insert((d.host_id.clone(), d.id.clone())));
+        next.revision += 1;
+        let next = with_boot_records(&prev, next, true);
+        self.agent_releaser.track(&prev.sessions, &next.sessions);
+        self.agent_proxy
+            .revoke_dropped_sessions(&prev.sessions, &next.sessions);
+        guard.state = next.clone();
+        let _ = self.events_tx.send(next);
+    }
+
+    fn should_poll_physical_ios_on_list(&self) -> bool {
+        self.physical_ios_injected
+            || self
+                .inner
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .physical_ios
+                .is_some()
+            || (crate::physical_ios::is_sidecar_venv_installed(
+                &self.data_dir.join("device/physical-ios"),
+                false,
+            ) && crate::physical_ios::detect_usbmuxd().available)
+    }
+
     async fn readiness(&self, host_id: Option<&str>) -> Result<LocalHostReady, DeviceError> {
         let _lifecycle = self.lifecycle_lock.lock().await;
         let host = Self::ensure_local_host_id(host_id)?;
@@ -778,6 +988,7 @@ impl DeviceService {
                 .iter()
                 .filter(|d| {
                     d.host_id != LOCAL_DEVICE_HOST_ID
+                        || (d.platform == DevicePlatform::Ios && d.physical)
                         || listed.incomplete_platforms.contains(&d.platform)
                 })
                 .cloned()
@@ -789,6 +1000,8 @@ impl DeviceService {
                     .filter(|d| !listed.incomplete_platforms.contains(&d.platform))
                     .cloned(),
             );
+            let mut seen = std::collections::HashSet::new();
+            merged.retain(|d| seen.insert((d.host_id.clone(), d.id.clone())));
             let mut next = state.clone();
             next.hosts = vec![refreshed_summary];
             next.host_status = DeviceHostStatus::Ready;
@@ -827,7 +1040,7 @@ impl DeviceService {
                 next
             }));
         }
-        if !self.is_enabled() {
+        if !self.is_enabled_and_active() {
             return Ok(self.state().await);
         }
         let agent_enabled = self
@@ -861,6 +1074,12 @@ impl DeviceService {
                 LOCAL_DEVICE_HOST_ID,
                 DeviceHostStatusEntry::simple(DeviceHostStatus::Failed, Some(err.message)),
             );
+        }
+        if self.should_poll_physical_ios_on_list()
+            && let Ok(phys) = self.resolve_physical_ios()
+            && let Ok(devices) = phys.list_devices().await
+        {
+            self.record_physical_ios_devices(&devices);
         }
         Ok(self.state().await)
     }
@@ -915,13 +1134,35 @@ impl DeviceService {
             save_persisted_config(&self.data_dir, &next_cfg).await?;
 
             // Publish config first while holding lifecycle_lock so any waiting agent_target sees revocation immediately.
-            {
+            let (old_phys, revoke_phys) = {
                 let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
                 guard.config = next_cfg.clone();
                 guard.discovery_details.clear();
+                if !next_cfg.enable_device_support {
+                    guard.physical_ios_devices.clear();
+                    guard.physical_ios_agent_tokens.clear();
+                    (guard.physical_ios.take(), None)
+                } else {
+                    let before = guard.physical_ios_agent_tokens.len();
+                    guard
+                        .physical_ios_agent_tokens
+                        .retain(|_, pid| config_allows_project(&next_cfg, pid.as_deref()));
+                    let any = next_cfg.enable_agent_device_access
+                        || next_cfg.project_agent_access.values().any(|&v| v);
+                    let revoke = (before != guard.physical_ios_agent_tokens.len() || !any)
+                        .then(|| guard.physical_ios.clone())
+                        .flatten();
+                    (None, revoke)
+                }
+            };
+            if let Some(phys) = revoke_phys {
+                phys.revoke_sessions();
             }
             if !next_cfg.enable_device_support {
                 self.stop_media();
+                if let Some(phys) = old_phys {
+                    phys.shutdown().await;
+                }
                 self.agent_proxy.clear_all();
                 self.host.shutdown().await;
                 remove_all_agent_device_configs(&self.data_dir).await;
@@ -1427,6 +1668,17 @@ impl DeviceService {
     }
 
     pub async fn shutdown_all(&self) {
+        let early_phys = {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            guard.shutting_down = true;
+            guard.physical_ios_devices.clear();
+            guard.physical_ios_agent_tokens.clear();
+            guard.physical_ios.take()
+        };
+        self.stop_media();
+        if let Some(phys) = &early_phys {
+            phys.revoke_sessions();
+        }
         if let Some(handle) = self
             .idle_sweeper
             .lock()
@@ -1436,7 +1688,18 @@ impl DeviceService {
             handle.abort();
         }
         let _lifecycle = self.lifecycle_lock.lock().await;
-        self.stop_media();
+        let late_phys = self
+            .inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .physical_ios
+            .take();
+        if let Some(phys) = early_phys {
+            phys.shutdown().await;
+        }
+        if let Some(phys) = late_phys {
+            phys.shutdown().await;
+        }
         self.agent_proxy.shutdown().await;
         self.host.shutdown().await;
     }
