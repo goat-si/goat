@@ -97,6 +97,8 @@ export const REMOTE_THREAD_OPS = {
   get_thread_workspace_status: no("Reading the workspace status of"), restore_thread_workspace: no("Restoring the workspace of"),
   change_thread_workspace: OWNER, handoff_worktree: no("Handing off the worktree of"),
   remove_worktree: no("Removing the worktree of"), handoff_take_over: no("Taking over"),
+  // Cleanup is authenticated and local to the connected host; never forward a request or approval token.
+  storage_cleanup_request: no("Requesting storage cleanup for"), storage_cleanup_execute: no("Executing storage cleanup for"),
   // thread organization
   // Created on the thread's machine (goat2-host-peer thread_commands.rs SideChatFork, ui_thread_control.side_chat_fork/1);
   // a side chat start is start_thread {sideChatOf, machine}, which names no threadId.

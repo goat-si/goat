@@ -1315,8 +1315,8 @@ export class FakeHost implements Transport {
       this.openTerminal(frame);
       return;
     }
-    if (frame.type === "measure_storage") {
-      this.emit({ ...this.fail("not_available", "Storage measurement is not available in the demo host."), reqId: frame.reqId });
+    if (frame.type === "measure_storage" || frame.type === "storage_cleanup_candidates" || frame.type === "storage_cleanup_request" || frame.type === "storage_cleanup_execute") {
+      this.emit({ ...this.fail("not_available", "Storage measurement and cleanup are not available in the demo host."), reqId: frame.reqId });
       return;
     }
     // list_refs is a read like the real host's: answered afresh, never kept in the dedupe cache.
@@ -1595,7 +1595,7 @@ export class FakeHost implements Transport {
     return { type: "command_result", ok: false, error: { code, reason, message, retryable: false } };
   }
 
-  private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "measure_storage" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" }>): Omit<CommandResult, "reqId"> {
+  private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "measure_storage" | "storage_cleanup_candidates" | "storage_cleanup_request" | "storage_cleanup_execute" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     if ((frame.type === "start_thread" || frame.type === "change_thread") && frame.interactionMode === "plan" && !this.opts.planModeEnabled) {
       return this.fail("not_allowed", "Plan mode is not enabled");

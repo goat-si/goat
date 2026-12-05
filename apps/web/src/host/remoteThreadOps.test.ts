@@ -31,6 +31,9 @@ describe("REMOTE_THREAD_OPS", () => {
   it("knows nothing about frames that name no thread", () => {
     expect(remoteThreadOp("start_thread")).toBeNull();
     expect(remoteThreadOp("subscribe_fleet")).toBeNull();
+    expect(remoteThreadOp("storage_cleanup_candidates")).toBeNull();
+    expect(remoteThreadOp("storage_cleanup_request")?.remote).toBe("unsupported");
+    expect(remoteThreadOp("storage_cleanup_execute")?.remote).toBe("unsupported");
   });
 });
 
@@ -69,6 +72,18 @@ describe("HostClient remote thread guard", () => {
     const result = await client.command({ type: "rename_thread", threadId: "t-remote", title: "New name" });
     expect(result).toMatchObject({ ok: false, error: { code: "failed_precondition", reason: "remote_unsupported", message: "Renaming a thread on jun's MacBook Pro isn't available from here yet." } });
     expect(transport.sent.some((f) => f.type === "rename_thread")).toBe(false);
+    client.close();
+  });
+
+  it("refuses cleanup mutations naming a remote thread without sending them", async () => {
+    const { transport, client } = connected();
+    for (const body of [
+      { type: "storage_cleanup_request" as const, threadId: "t-remote", itemIds: ["item"] },
+      { type: "storage_cleanup_execute" as const, threadId: "t-remote", approvalToken: "token" },
+    ]) {
+      expect(await client.command(body)).toMatchObject({ ok: false, error: { reason: "remote_unsupported" } });
+    }
+    expect(transport.sent.some((f) => f.type === "storage_cleanup_request" || f.type === "storage_cleanup_execute")).toBe(false);
     client.close();
   });
 
