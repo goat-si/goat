@@ -210,7 +210,17 @@ fn open_host_with_id(device_id: &str, name: &str) -> (tempfile::TempDir, Host) {
     (dir, host)
 }
 
+/// The two-host fixture with work-driven links off (\`max_work_links: 0\`): its remote host seeds a running thread,
+/// and these tests drive links by UI interest alone. [setup_two_hosts_with] takes any config.
 async fn setup_two_hosts() -> TwoHostFixture {
+    setup_two_hosts_with(PenLinksConfig {
+        max_work_links: 0,
+        ..PenLinksConfig::default()
+    })
+    .await
+}
+
+async fn setup_two_hosts_with(config: PenLinksConfig) -> TwoHostFixture {
     let (_local_dir, local) = open_host_with_id(LOCAL_DEVICE_ID, "Local Mac");
     let (_remote_dir, remote) = open_host_with_id(REMOTE_DEVICE_ID, "Remote Box");
 
@@ -292,13 +302,14 @@ async fn setup_two_hosts() -> TwoHostFixture {
     let _ = local.inner.remote_links.set(remote_links.clone());
     let bindings = Arc::new(Bindings::in_memory());
     let sched = local.inner.sched.clone();
-    let pen_links = PenLinks::with_transport(
+    let pen_links = PenLinks::with_transport_and_config(
         transport,
         LOCAL_PEN_NODE.to_owned(),
         remote_links.clone(),
         bindings.clone(),
         local.inner.identity_alerts.clone(),
         Some(Arc::new(move || sched.touch())),
+        config,
     );
     *local.inner.pen_links.lock().unwrap() = Some(pen_links.clone());
 
@@ -1654,6 +1665,7 @@ async fn r5_lru_capacity_eviction_on_30_machine_mesh_pins_focus_and_keeps_evicte
         PenLinksConfig {
             max_active_links: CAP,
             max_child_links: 0,
+            max_work_links: 0,
             idle_evict_after: Duration::from_secs(300),
         },
     );
@@ -1802,6 +1814,7 @@ async fn r5_evict_idle_links_reaps_idle_visible_and_mux_streams_but_preserves_fo
         PenLinksConfig {
             max_active_links: 8,
             max_child_links: 0,
+            max_work_links: 0,
             idle_evict_after: Duration::from_millis(400),
         },
     );
@@ -2031,6 +2044,7 @@ async fn reconcile_links_clears_connection_path_on_both_uninterest_and_capacity_
         PenLinksConfig {
             max_active_links: 1,
             max_child_links: 0,
+            max_work_links: 0,
             idle_evict_after: Duration::from_secs(300),
         },
     );
@@ -2245,6 +2259,7 @@ async fn detach_vs_attach_concurrency_never_drops_wanted_link_or_leaks_unwanted_
         PenLinksConfig {
             max_active_links: 8,
             max_child_links: 0,
+            max_work_links: 0,
             idle_evict_after: Duration::ZERO,
         },
     );
@@ -2598,4 +2613,43 @@ fn decide_identity_refusal_logs_device_and_node_ids() {
         changed_alert.detail,
         "Refused: this Pen node named a different device id before"
     );
+}
+
+/// Fleet scale F1 over the real Pen 2 transport (owner 2026-12-05, docs/lanes/goat2_fleet_scale_100.md): the remote
+/// host runs a thread and no UI, thread or host hold wants it; once its status (here one host.status answer, as the
+/// 15 s unlinked probe would give) shows the running thread, its card link comes up and its cards reach this host.
+#[tokio::test]
+async fn a_working_remote_machine_is_linked_without_any_ui_interest() {
+    let fx = setup_two_hosts_with(PenLinksConfig::default()).await;
+    assert!(!fx.remote_links.has_link(REMOTE_DEVICE_ID));
+    assert_eq!(
+        fx.pen_links.interest_level(REMOTE_DEVICE_ID),
+        MachineInterest::Summary
+    );
+    let (_, status) = fx
+        .pen_links
+        .fetch_host_status(REMOTE_DEVICE_ID)
+        .await
+        .unwrap();
+    assert_eq!(
+        status.threads.running, 1,
+        "the remote's seeded run counts as running"
+    );
+    fx.pen_links.reconcile_working();
+    assert!(
+        fx.remote_links.has_link(REMOTE_DEVICE_ID),
+        "a working machine is linked with no UI interest"
+    );
+    assert_eq!(
+        fx.pen_links.interest_level(REMOTE_DEVICE_ID),
+        MachineInterest::Visible
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !fx.remote_links.is_connected(REMOTE_DEVICE_ID) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the working machine's card link never connected"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
