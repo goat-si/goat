@@ -6,7 +6,7 @@ import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import type { StorageCleanupReport, StorageCleanupSettingsPatch } from "./wire.ts";
 import type { ProjectCloneSnapshot, SourceControlCloneProtocol, SshConnectResult, SshForgetResult, SshHostList } from "@goat2/contracts-rs";
-import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
+import { hostStatusBotModelPolicy, remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
 import { Outbox, type OutboxEntry, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
@@ -432,6 +432,8 @@ export class HostClient {
   private remoteSettings = false;
   private remoteSettingsSupported: boolean | null = null;
   private remoteThreadContextSupported: boolean | null = null;
+  /** S5c-C1b host_status.botModelPolicy: one-reply overrides, approved fallbacks, actualExecution; null before a status. */
+  private botModelPolicySupported: boolean | null = null;
   /** The host forwards mark_read for another machine's thread (host_status remoteMarkRead); null until a status. */
   private remoteMarkReadSupported: boolean | null = null;
   /** The host forwards the other thread commands naming another machine (host_status remoteThreadCommands). */
@@ -613,7 +615,8 @@ export class HostClient {
           : event === "error"
             ? false
             : null;
-      if (this.remoteThreadContextSupported !== null) {
+      this.botModelPolicySupported = event === "status" ? hostStatusBotModelPolicy(status) : event === "error" ? false : null;
+      if (this.remoteThreadContextSupported !== null || this.botModelPolicySupported !== null) {
         this.flushOutbox();
       }
     });
@@ -1587,6 +1590,12 @@ export class HostClient {
   };
 
   private checkOutboxEntryCapability = (entry: OutboxEntry): "defer" | string | null => {
+    // S5c-C2: a one-reply model override goes only to a host that runs the bot model policy; an older host would
+    // ignore the field and answer on the thread's own model, the silent switch B1 forbids.
+    if (entry.modelOverride) {
+      if (this.botModelPolicySupported === null) return "defer";
+      if (!this.botModelPolicySupported) return "This host can't switch the model for one reply. Update GOAT on it to use this.";
+    }
     if (!hasRemoteThreadContextRecord(entry.contextRecords)) return null;
     if (this.remoteThreadContextSupported === null) return "defer";
     return remoteThreadContextUnsupportedError(
@@ -1613,8 +1622,9 @@ export class HostClient {
     mode: InputModeKnown,
     attachments?: ReadonlyArray<import("@goat2/contracts-rs").ChatAttachmentInput>,
     contextRecords?: ReadonlyArray<ComposerContextRecord>,
+    modelOverride?: import("@goat2/contracts-rs").PolicyReplyOverride,
   ) {
-    const entry = this.outbox.add(target, text, mode, attachments, contextRecords);
+    const entry = this.outbox.add(target, text, mode, attachments, contextRecords, modelOverride);
     this.flushOutbox();
     return entry;
   }
@@ -2933,6 +2943,8 @@ export class HostClient {
   /** host_status.sshConnect: this host answers ssh_hosts_list / ssh_connect / ssh_forget (Add a machine). */
   watchSshConnectCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "sshConnect"); }
   getRemoteThreadContextSupported(): boolean | null { return this.remoteThreadContextSupported; }
+  /** S5c-C1b host_status.botModelPolicy: send modelOverride / approvedFallbacks only while this is true. */
+  watchBotModelPolicyCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "botModelPolicy"); }
   /** Live `subscribe_pull_request` / `pull_request_changed` subscription (P3-G / S12). */
   subscribePullRequest(
     input: {

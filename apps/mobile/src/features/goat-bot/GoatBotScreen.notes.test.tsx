@@ -20,6 +20,8 @@ import {
 import * as Schema from "effect/Schema";
 import { expect, it, vi } from "vite-plus/test";
 // Home lists the phone's saved and fleet computers; these tests do not look at them.
+// S5c-C2: the bot model policy dock reads the session's goat2 methods; GoatBotScreen.modelDock.test covers it.
+vi.mock("./useGoatBotScreenModelPolicy", () => ({ useGoatBotScreenModelPolicy: () => ({ dock: null, holdsDraft: false, replacesBanner: false, captions: new Map(), locale: "en" }) }));
 vi.mock("./useMobileBotComputers", () => ({ useMobileBotComputers: () => [] }));
 vi.mock("../../state/session", () => ({ useEnvironmentScope: () => false }));
 vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));

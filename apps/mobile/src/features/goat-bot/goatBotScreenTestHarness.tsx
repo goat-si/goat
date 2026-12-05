@@ -58,9 +58,11 @@ const screenSession = vi.hoisted(() => ({
   // The work list the session keeps for its computer and bot, and what Home was handed of it.
   keptWork: null as unknown,
   homeWork: undefined as unknown,
+  // The connection retry the chat's availability offers (a member's Reconnect machine).
+  retryAvailability: vi.fn(),
 }));
 // Where the screen navigates, and which remote computers a card's work thread can reach.
-const navigation = vi.hoisted(() => ({ dispatch: vi.fn() }));
+const navigation = vi.hoisted(() => ({ dispatch: vi.fn(), navigate: vi.fn() }));
 const remote = vi.hoisted(() => ({ connected: [] as string[] }));
 // Event lines resolve their routine or task against the home's reads, which these tests do not load.
 // Chat file cards read the Library through the environment runtime; GoatBotTimelineRow.files.test covers them.
@@ -541,7 +543,7 @@ vi.mock("@react-navigation/elements", async () => ({
 }));
 vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => device.focused,
-  useNavigation: () => ({ dispatch: navigation.dispatch }),
+  useNavigation: () => ({ dispatch: navigation.dispatch, navigate: navigation.navigate }),
   StackActions: { push: (name: string, params: object) => ({ name, params }) },
 }));
 vi.mock("react-native-reanimated", () => ({
@@ -568,6 +570,13 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
     })),
   }),
 }));
+// S5c-C2: the bot model policy dock reads the session's goat2 methods, stubbed here; GoatBotScreen.modelDock.test
+// sets globalThis.__goatBotRealModelPolicy (in vi.hoisted) to drive the real hook with its own reads mocked.
+vi.mock("./useGoatBotScreenModelPolicy", async (importOriginal) =>
+  (globalThis as { __goatBotRealModelPolicy?: boolean }).__goatBotRealModelPolicy
+    ? await importOriginal()
+    : { useGoatBotScreenModelPolicy: () => ({ dock: null, holdsDraft: false, replacesBanner: false, captions: new Map(), locale: "en" }) },
+);
 vi.mock("./useMobileGoatBotHomeSettings", () => ({
   useMobileGoatBotHomeSettings: () => ({
     moveTarget: screenSession.moveTarget,
@@ -589,6 +598,7 @@ vi.mock("./useMobileGoatBotSession", () => ({
       onSend: screenSession.send,
       onAnswer: screenSession.answer,
       onRetryInput: () => {},
+      onRetryAvailability: screenSession.retryAvailability,
       replyingSince: null,
       activity: screenSession.activity,
       supportsTaskThreads: screenSession.supportsTaskThreads,

@@ -5,3 +5,6 @@ export * from "./handoffTarget.ts";
 
 export * from "./directRoute.ts";
 export * from "./remoteThreadOps.ts";
+
+export * from "./botModelPolicy.ts";
+export * from "./botModelPolicyCopy.ts";

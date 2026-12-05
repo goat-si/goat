@@ -1,6 +1,6 @@
 // Send-first outbox (docs/structure/30_wire.md "UI outbox", owner 2026-11-28; plan 020 Revision 1 + 5).
 // Entries are keyed by clientRequestId and persisted before anything is sent. Never resent automatically.
-import type { ChatAttachmentInput, ComposerContextRecord, MachineRef } from "@goat2/contracts-rs";
+import { parseModelUnavailable, type ChatAttachmentInput, type ComposerContextRecord, type MachineRef, type PolicyModelUnavailable, type PolicyReplyOverride } from "@goat2/contracts-rs";
 import type { ClientFrame, CommandResult, InputModeKnown } from "./wire.ts";
 import { recordSendTrace } from "./sendTrace.ts";
 
@@ -13,6 +13,11 @@ export interface OutboxEntry {
   mode: InputModeKnown;
   attachments?: ChatAttachmentInput[];
   contextRecords?: ComposerContextRecord[];
+  /** S5c-C2: this one reply runs on another model (send_input.modelOverride); sent only to a host with the bot model
+   * policy (HostClient refuses the entry otherwise), with the same override on every attempt of this clientRequestId. */
+  modelOverride?: PolicyReplyOverride;
+  /** S5c-C2: the host refused the message because its model cannot run (CommandError.details ModelUnavailable). */
+  modelUnavailable?: PolicyModelUnavailable;
   /** Every reqId used for this entry; a result carrying any of them settles it. */
   reqIds: string[];
   status: OutboxStatus;
@@ -80,6 +85,7 @@ export class Outbox {
     mode: InputModeKnown,
     attachments?: ReadonlyArray<ChatAttachmentInput>,
     contextRecords?: ReadonlyArray<ComposerContextRecord>,
+    modelOverride?: PolicyReplyOverride,
   ): OutboxEntry {
     const entry: OutboxEntry = {
       clientRequestId: this.newId(),
@@ -88,6 +94,7 @@ export class Outbox {
       mode,
       ...(attachments?.length ? { attachments: [...attachments] } : {}),
       ...(contextRecords?.length ? { contextRecords: [...contextRecords] } : {}),
+      ...(modelOverride ? { modelOverride } : {}),
       reqIds: [],
       status: "queued",
       error: null,
@@ -133,6 +140,7 @@ export class Outbox {
       mode: e.mode,
       ...(e.attachments?.length ? { attachments: e.attachments } : {}),
       ...(e.contextRecords?.length ? { contextRecords: e.contextRecords } : {}),
+      ...(e.modelOverride ? { modelOverride: e.modelOverride } : {}),
     });
   }
 
@@ -141,7 +149,13 @@ export class Outbox {
     const e = this.entries.find((x) => x.reqIds.includes(result.reqId));
     if (!e || e.status === "confirmed") return;
     if (result.ok) this.update(e.clientRequestId, (x) => ({ ...x, status: "confirmed", error: null }));
-    else this.update(e.clientRequestId, (x) => ({ ...x, status: "failed", error: result.error?.message ?? "The host refused this message." }));
+    else {
+      const unavailable = parseModelUnavailable(result.error?.details);
+      this.update(e.clientRequestId, (x) => {
+        const { modelUnavailable: _previous, ...rest } = x;
+        return { ...rest, status: "failed", error: result.error?.message ?? "The host refused this message.", ...(unavailable ? { modelUnavailable: unavailable } : {}) };
+      });
+    }
   }
 
   /** input.accepted lines seen in a thread: those entries are in the log now and render from it. */
