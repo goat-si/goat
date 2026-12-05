@@ -16,8 +16,6 @@ pub mod environment;
 pub mod extra_dispatch;
 pub mod failure_classes;
 pub mod key_domains;
-// Unused on Windows, where keyed outcomes stay memory-only (lane E decision).
-#[cfg_attr(windows, allow(dead_code))]
 pub mod keys;
 pub mod outbound;
 pub mod part5_ops;
