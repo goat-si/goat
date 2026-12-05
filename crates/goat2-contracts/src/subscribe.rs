@@ -4895,6 +4895,14 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
         workspace_strategy: crate::WorkspaceStrategy,
         #[serde(
             default,
@@ -9991,11 +9999,11 @@ closed_frame!(closed_stop_agents, (String, String, ThreadId, Option<crate::Machi
 closed_frame!(closed_regenerate_thread_title, (String, String, ThreadId, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine));
-closed_frame!(closed_change_thread_workspace, (String, String, ThreadId, crate::WorkspaceStrategy, Option<Option<crate::AbsoluteWorktreePath>>, Option<Option<crate::GitRefName>>), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, workspace_strategy: crate::WorkspaceStrategy,
+closed_frame!(closed_change_thread_workspace, (String, String, ThreadId, Option<crate::MachineRef>, crate::WorkspaceStrategy, Option<Option<crate::AbsoluteWorktreePath>>, Option<Option<crate::GitRefName>>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>, workspace_strategy: crate::WorkspaceStrategy,
     #[serde(default, deserialize_with = "crate::serde_util::present_nullable")] expected_worktree_path: Option<Option<crate::AbsoluteWorktreePath>>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nullable")] expected_branch: Option<Option<crate::GitRefName>>
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.workspace_strategy, r.expected_worktree_path, r.expected_branch));
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.workspace_strategy, r.expected_worktree_path, r.expected_branch));
 closed_frame!(closed_handoff_worktree, (String, String, ThreadId, crate::GitRefName, Option<crate::GitRefName>, Option<bool>, Option<bool>, Option<crate::ContinuationPrompt>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, branch: crate::GitRefName,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] base_ref: Option<crate::GitRefName>,

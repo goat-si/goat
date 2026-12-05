@@ -892,7 +892,6 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::RenameThread { .. }
         | ClientFrame::RegenerateThreadTitle { .. }
         | ClientFrame::ChangeThread { .. }
-        | ClientFrame::ChangeThreadWorkspace { .. }
         | ClientFrame::HandoffWorktree { .. }
         | ClientFrame::HandoffTakeOver { .. }
         | ClientFrame::SettleThread { .. }
@@ -999,6 +998,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::GitPull { .. }
         | ClientFrame::GitInit { .. }
         | ClientFrame::PublishRepository { .. }
+        | ClientFrame::GitCreateBranch { .. }
+        | ClientFrame::GitCheckoutBranch { .. }
+        | ClientFrame::ChangeThreadWorkspace { .. }
         | ClientFrame::PullRequestRunAction { .. }
         | ClientFrame::PullRequestUpdate { .. }
         | ClientFrame::PullRequestComment { .. }
@@ -1099,9 +1101,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::MemoryRejectPendingL1 { .. }
         | ClientFrame::MemoryRevertRun { .. }
         | ClientFrame::MemorySemanticAction { .. }
-        // - Git branch create/checkout/delete & checkpoint file revert
-        | ClientFrame::GitCreateBranch { .. }
-        | ClientFrame::GitCheckoutBranch { .. }
+        // - Git branch delete & checkpoint file revert
         | ClientFrame::GitDeleteBranch { .. }
         | ClientFrame::RevertCheckpoint { .. }
         // - Verdict 49: scheduled task creation and permanent deletion stay desktop-only
@@ -1417,6 +1417,15 @@ mod tests {
         .unwrap();
         let pong: ClientFrame =
             serde_json::from_value(json!({"type": "pong", "at": "2026-12-03T00:00:00Z"})).unwrap();
+        let rebind: ClientFrame = serde_json::from_value(json!({"type":"change_thread_workspace", "reqId":"r3", "clientRequestId":"c3", "threadId":"t", "workspaceStrategy":{"type":"existing_worktree", "worktreePath":"/sibling", "branch":"feature"}})).unwrap();
+        assert!(!phone_frame_allowed_for_scopes(
+            &rebind,
+            &["orchestration:operate"]
+        ));
+        assert!(phone_frame_allowed_for_scopes(
+            &rebind,
+            &["source-control:write"]
+        ));
         let stop_held: ClientFrame = serde_json::from_value(json!({
             "type": "stop_held_turn",
             "reqId": "r3",
@@ -1608,6 +1617,8 @@ mod tests {
             json!({"type": "list_desktop_apps", "reqId": "r28", "clientRequestId": "c28"}),
             json!({"type": "list_computer_use_apps", "reqId": "r29", "clientRequestId": "c29", "threadId": "th-1"}),
             json!({"type": "pull_request_list", "reqId": "r30", "clientRequestId": "c30", "cwd": "/repo", "state": "all", "involvement": "all", "limit": 20}),
+            json!({"type":"git_create_branch", "reqId":"create", "clientRequestId":"create", "cwd":"/tmp", "branch":"feature"}),
+            json!({"type":"git_checkout_branch", "reqId":"checkout", "clientRequestId":"checkout", "cwd":"/tmp", "branch":"main"}),
         ];
         for sample in allowed_samples {
             let frame: ClientFrame = serde_json::from_value(sample.clone())
@@ -1666,8 +1677,6 @@ mod tests {
             json!({"type": "update_settings", "reqId": "r12", "clientRequestId": "c12"}),
             json!({"type": "delete_provider_instance", "reqId": "r5", "clientRequestId": "c5", "instanceId": "codex"}),
             json!({"type": "resume_computer_use", "reqId": "r9", "clientRequestId": "c9"}),
-            json!({"type": "git_create_branch", "reqId": "r10", "clientRequestId": "c10", "cwd": "/tmp", "branch": "feat/x"}),
-            json!({"type": "git_checkout_branch", "reqId": "r11", "clientRequestId": "c11", "cwd": "/tmp", "branch": "main"}),
             json!({"type": "git_delete_branch", "reqId": "r12", "clientRequestId": "c12", "cwd": "/tmp", "branch": "feat/x"}),
             json!({"type": "revert_checkpoint", "reqId": "r13", "clientRequestId": "c13", "threadId": "th-1", "restoreFiles": true}),
             json!({"type": "delete_bot", "reqId": "r11", "clientRequestId": "c11", "botId": "bot-1"}),

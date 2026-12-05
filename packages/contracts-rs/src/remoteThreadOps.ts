@@ -95,7 +95,7 @@ export const REMOTE_THREAD_OPS = {
   subscribe_preview_frames: { remote: "owner", since: "remotePreview", what: "Watching the live preview of" },
   // workspace and worktree
   get_thread_workspace_status: no("Reading the workspace status of"), restore_thread_workspace: no("Restoring the workspace of"),
-  change_thread_workspace: no("Changing the workspace of"), handoff_worktree: no("Handing off the worktree of"),
+  change_thread_workspace: OWNER, handoff_worktree: no("Handing off the worktree of"),
   remove_worktree: no("Removing the worktree of"), handoff_take_over: no("Taking over"),
   // thread organization
   fork_thread: no("Forking"), merge_back: no("Merging back"), rename_thread: cmd("Renaming"),

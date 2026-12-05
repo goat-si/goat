@@ -1566,14 +1566,17 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 };
                             let conn_alive = conn_alive.clone();
                             let authority = phone.as_ref().map(phone::PhoneSession::authority);
+                            let from_phone = phone.is_some();
                             tokio::spawn(async move {
                                 let run_cmd = async {
+                                    let execute = async {
+                                        if from_phone { Box::pin(host.command_from_phone_connection(conn_id, conn_alive, frame)).await }
+                                        else { Box::pin(host.command_from_connection(conn_id, conn_alive, frame)).await }
+                                    };
                                     if let Some(trace) = send_trace {
-                                        crate::send_trace::ACTIVE
-                                            .scope(trace, Box::pin(host.command_from_connection(conn_id, conn_alive, frame)))
-                                            .await
+                                        crate::send_trace::ACTIVE.scope(trace, Box::pin(execute)).await
                                     } else {
-                                        Box::pin(host.command_from_connection(conn_id, conn_alive, frame)).await
+                                        Box::pin(execute).await
                                     }
                                 };
                                 // A phone's command carries the phone's live authority (GOAT 1 #3148): a message to

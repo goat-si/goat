@@ -925,6 +925,53 @@ async fn remote_terminal_open_stream_input_resize_clear_restart_close_and_owners
 }
 
 #[tokio::test]
+async fn remote_workspace_rebind_cannot_escape_thread_workspace() {
+    let mesh = Mesh::new(false).await;
+    let repo = tempfile::tempdir().unwrap();
+    let sibling_parent = tempfile::tempdir().unwrap();
+    let sibling = sibling_parent.path().join("checkout");
+    git(repo.path(), &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.path().join("README"), "base\n").unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-q", "-m", "initial"]);
+    let restricted = repo.path().join("restricted");
+    std::fs::create_dir(&restricted).unwrap();
+    git(
+        repo.path(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature",
+            sibling.to_str().unwrap(),
+        ],
+    );
+    let tid = start_thread_in(&mesh.b.host, &restricted).await;
+    let _known_sibling = start_thread_in(&mesh.b.host, &sibling).await;
+    let before = mesh.b.host.store().card(&tid).unwrap();
+    let mut ws = mesh.connect().await;
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"remote-move", "clientRequestId":"remote-move", "threadId":tid.as_str(), "machine":remote_machine(), "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"feature"}})).await;
+    let reply = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "remote-move"
+    })
+    .await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"]["code"], "unavailable", "{reply}");
+    assert_eq!(reply["error"]["reason"], "remote_unsupported", "{reply}");
+    let after = mesh.b.host.store().card(&tid).unwrap();
+    assert_eq!(after.workspace, before.workspace);
+    assert_eq!(after.resolved_cwd(), before.resolved_cwd());
+    send_json(&mut ws, json!({"type":"workspace_read_file", "reqId":"escape-after", "clientRequestId":"escape-after", "threadId":tid.as_str(), "machine":remote_machine(), "cwd":sibling, "relativePath":"README"})).await;
+    let escaped = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "escape-after"
+    })
+    .await;
+    assert_eq!(escaped["ok"], false, "{escaped}");
+    assert_eq!(escaped["error"]["reason"], "not_allowed", "{escaped}");
+    mesh.close().await;
+}
+
+#[tokio::test]
 async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
     let mesh = Mesh::new(false).await;
     let remote_repo = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
@@ -1058,6 +1105,23 @@ async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
         git(remote_repo.as_path(), &["rev-parse", "HEAD"]),
         base_head
     );
+
+    // Checkout also reaches the owner and changes its real checkout.
+    for (req, branch) in [
+        ("g-switch-main", "main"),
+        ("g-switch-feature", "feature/remote-test"),
+    ] {
+        send_json(&mut ws, json!({"type":"git_checkout_branch", "reqId":req, "clientRequestId":req, "cwd":remote_cwd, "branch":branch, "threadId":remote_tid.as_str(), "machine":remote_machine()})).await;
+        let reply = read_until(&mut ws, |v| {
+            v["type"] == "command_result" && v["reqId"] == req
+        })
+        .await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(
+            git(remote_repo.path(), &["branch", "--show-current"]),
+            branch
+        );
+    }
 
     // 4. vcs_diff on Host B (branch vs main)
     send_json(

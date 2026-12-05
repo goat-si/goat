@@ -134,8 +134,6 @@ export const GOAT2_PHONE_LOCAL_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
   WS_METHODS.memorySuggestionsAccept,
   WS_METHODS.memorySuggestionsDismiss,
   WS_METHODS.memoryImportProvider,
-  WS_METHODS.vcsCreateRef,
-  WS_METHODS.vcsSwitchRef,
   WS_METHODS.vcsCreateWorktree,
   WS_METHODS.sourceControlCloneRepository,
   WS_METHODS.projectCloneStart,

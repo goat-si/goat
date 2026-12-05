@@ -10190,6 +10190,9 @@
             }
           ]
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,

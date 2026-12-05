@@ -111,6 +111,17 @@ export const threadEnvironment: {
               (metadata.worktreePath === undefined || metadata.worktreePath === card.workspace.worktreePath)) {
             return AsyncResult.success(undefined);
           }
+          if (card && (typeof metadata.worktreePath === "string" || metadata.worktreePath === null) &&
+              metadata.worktreePath !== (card.workspace?.worktreePath ?? null)) {
+            const workspaceStrategy = metadata.worktreePath === null
+              ? { type: "root" as const, branch: metadata.branch }
+              : { type: "existing_worktree" as const, worktreePath: metadata.worktreePath, branch: metadata.branch };
+            const result = await client.command({ type: "change_thread_workspace", threadId: metadata.threadId,
+              workspaceStrategy, expectedWorktreePath: card.workspace?.worktreePath ?? null, expectedBranch: card.workspace?.branch ?? null,
+              ...(card.machine ? { machine: card.machine } : {}) });
+            return result.ok ? AsyncResult.success(undefined)
+              : AsyncResult.failure(Cause.fail(new Error(result.error?.message ?? "Failed to change worktree.")));
+          }
         }
       }
       return AsyncResult.failure(Cause.fail(new Error(GOAT2_REFS_UNAVAILABLE)));
