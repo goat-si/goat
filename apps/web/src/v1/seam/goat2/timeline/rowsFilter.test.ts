@@ -22,6 +22,19 @@ function withoutAdaptation(source: string): string {
     return s.replace(from, to);
   };
   let s = cut(source, "  useLayoutEffect,\n  useMemo,\n", "  useLayoutEffect,\n");
+  s = cut(s, `  // Row actions are invoked after commit; keep their identity while forwarding to
+  // the current render's implementation. Optional actions still control visibility.
+  const stableOpenPullRequest = useStableCallback(openPullRequest);
+  const stableRevertToTurnCount = useStableCallback(onRevertToTurnCount);
+  const stableForkFromRun = useStableCallback((...args: Parameters<NonNullable<typeof onForkFromRun>>) => onForkFromRun!(...args));
+  const stableRollbackCheckpoint = useStableCallback(onRollbackCheckpoint);
+  const stableRetryWorkspacePreparation = useStableCallback((...args: Parameters<NonNullable<typeof onRetryWorkspacePreparation>>) => onRetryWorkspacePreparation!(...args));
+`, "");
+  s = cut(s, "    onRevertToTurnCount: stableRevertToTurnCount,", "    onRevertToTurnCount,");
+  s = cut(s, "    openPullRequest: stableOpenPullRequest,", "    openPullRequest,");
+  s = cut(s, "    onForkFromRun: onForkFromRun ? stableForkFromRun : undefined,", "    onForkFromRun,");
+  s = cut(s, "    onRollbackCheckpoint: stableRollbackCheckpoint,", "    onRollbackCheckpoint,");
+  s = cut(s, "    onRetryWorkspacePreparation: onRetryWorkspacePreparation ? stableRetryWorkspacePreparation : null,", "    onRetryWorkspacePreparation: onRetryWorkspacePreparation ?? null,");
   s = cut(s, "  footer?: ReactNode;\n  /**\n   * GOAT 2 adaptation (P3-R for P3-A, recorded in scripts/v1-lift.d/timeline_render.txt): hides rows another GOAT 2\n   * surface already shows, after deriveMessagesTimelineRows and before row stabilization. Keep it a stable reference.\n   */\n  rowsFilter?: (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];\n", "  footer?: ReactNode;\n");
   s = cut(s, "  footer = null,\n  rowsFilter,\n", "  footer = null,\n");
   s = cut(s, "  const filteredRows = useMemo(() => (rowsFilter ? rowsFilter(rawRows) : rawRows), [rawRows, rowsFilter]);\n  const rows = useStableRows(filteredRows, listIdentityKey);\n", "  const rows = useStableRows(rawRows, listIdentityKey);\n");

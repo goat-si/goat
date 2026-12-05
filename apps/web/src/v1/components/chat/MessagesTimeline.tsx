@@ -1050,6 +1050,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
       setTimelineViewportElement(null);
     };
   };
+  // Row actions are invoked after commit; keep their identity while forwarding to
+  // the current render's implementation. Optional actions still control visibility.
+  const stableOpenPullRequest = useStableCallback(openPullRequest);
+  const stableRevertToTurnCount = useStableCallback(onRevertToTurnCount);
+  const stableForkFromRun = useStableCallback((...args: Parameters<NonNullable<typeof onForkFromRun>>) => onForkFromRun!(...args));
+  const stableRollbackCheckpoint = useStableCallback(onRollbackCheckpoint);
+  const stableRetryWorkspacePreparation = useStableCallback((...args: Parameters<NonNullable<typeof onRetryWorkspacePreparation>>) => onRetryWorkspacePreparation!(...args));
   const sharedState: TimelineRowSharedState = {
     citationRequest: readyCitationRequest,
     listRef,
@@ -1062,7 +1069,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     skills,
     runs,
     activeThreadEnvironmentId,
-    onRevertToTurnCount,
+    onRevertToTurnCount: stableRevertToTurnCount,
     onRunShellCommand,
     findActive,
     onImageExpand,
@@ -1071,14 +1078,14 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onSendAppMessage,
     onAppFullscreenChange,
     onFileDownload,
-    openPullRequest,
+    openPullRequest: stableOpenPullRequest,
     onOpenTurnDiff,
     onOpenThread,
     renderHtmlRender,
     turnItemSource,
     workflowOpening,
-    onForkFromRun,
-    onRollbackCheckpoint,
+    onForkFromRun: onForkFromRun ? stableForkFromRun : undefined,
+    onRollbackCheckpoint: stableRollbackCheckpoint,
     onToggleTurnFold,
     onToggleAttemptFold,
     onToggleWorkGroup,
@@ -1088,7 +1095,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onCancelWorktreeSetup: onCancelWorktreeSetup ?? null,
     onRetryCloudRun: onRetryCloudRun ?? null,
     retryableWorkspacePreparationRunIds,
-    onRetryWorkspacePreparation: onRetryWorkspacePreparation ?? null,
+    onRetryWorkspacePreparation: onRetryWorkspacePreparation ? stableRetryWorkspacePreparation : null,
     onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocally ?? null,
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
