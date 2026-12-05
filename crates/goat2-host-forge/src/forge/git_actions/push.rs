@@ -357,20 +357,23 @@ fn classify_git_failure(stderr: &str) -> GitActionError {
 }
 
 async fn run_push(git: &Git, cwd: &Path, args: &[&str]) -> Result<(), GitActionError> {
-    let out = git
-        .run(
-            "git_actions.push",
-            cwd,
-            args,
-            GitOptions {
-                allow_non_zero_exit: true,
-                env: non_interactive_env(),
-                timeout: Some(PUSH_TIMEOUT),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(map_git_error)?;
+    // Emit trace2 hook lifecycle (`pre-push`) only; never stream push stderr (which can carry
+    // remote server text or URLs; see `classify_git_failure`).
+    let out = super::trace2::run_git_with_hook_progress(
+        git,
+        "git_actions.push",
+        cwd,
+        args,
+        GitOptions {
+            allow_non_zero_exit: true,
+            env: non_interactive_env(),
+            timeout: Some(PUSH_TIMEOUT),
+            ..Default::default()
+        },
+        false,
+    )
+    .await
+    .map_err(map_git_error)?;
     if out.success() {
         Ok(())
     } else {

@@ -155,7 +155,10 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     });
     await act(async () => { submit!.click(); });
     await flush();
-    expect(action).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo", action: "commit", ...(draft ? { cwdOnlyIntent: "local_draft" } : { threadId: "real-thread" }) }));
+    expect(action).toHaveBeenCalledWith(
+      expect.objectContaining({ cwd: "/repo", action: "commit", ...(draft ? { cwdOnlyIntent: "local_draft" } : { threadId: "real-thread" }) }),
+      expect.objectContaining({ onProgress: expect.any(Function) }),
+    );
     if (draft) expect(action.mock.calls[0]?.[0].threadId).toBeUndefined();
   });
 

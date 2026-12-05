@@ -1,0 +1,42 @@
+{
+  "type": "vcs_status_changed",
+  "subId": "s1",
+  "cwd": "/work/repo",
+  "revision": 1,
+  "updateKind": "snapshot",
+  "status": {
+    "isRepo": true,
+    "sourceControlProvider": {
+      "kind": "github",
+      "name": "GitHub",
+      "baseUrl": "https://github.com"
+    },
+    "hasPrimaryRemote": true,
+    "isDefaultRef": false,
+    "refName": "feat/live-refresh",
+    "upstreamRef": "origin/feat/live-refresh",
+    "hasUpstream": true,
+    "aheadCount": 1,
+    "behindCount": 0,
+    "aheadOfDefaultCount": 1,
+    "hasWorkingTreeChanges": true,
+    "workingTree": {
+      "rootPath": "/work/repo",
+      "files": [
+        {
+          "path": "src/main.rs",
+          "insertions": 4,
+          "deletions": 1
+        }
+      ],
+      "insertions": 4,
+      "deletions": 1
+    },
+    "branchChanges": {
+      "baseRef": "origin/main",
+      "insertions": 12,
+      "deletions": 3
+    },
+    "pr": null
+  }
+}

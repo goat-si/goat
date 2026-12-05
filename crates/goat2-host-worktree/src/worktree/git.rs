@@ -69,8 +69,12 @@ pub const NON_INTERACTIVE_ENV: [(&str, &str); 5] = [
     ("SSH_ASKPASS_REQUIRE", "never"),
 ];
 
-/// Receives each output line (stdout and stderr, split on `\n` and `\r`).
+/// Receives each stderr output line (split on `\n` and `\r`), after redaction.
 pub type LineSink<'a> = &'a (dyn Fn(&str) + Send + Sync);
+
+/// Receives each stdout (`is_stderr = false`) and stderr (`is_stderr = true`) output line
+/// (split on `\n` and `\r`), after shared fail-closed redaction.
+pub type StreamLineSink<'a> = &'a (dyn Fn(bool, &str) + Send + Sync);
 
 #[derive(Default)]
 pub struct GitOptions<'a> {
@@ -86,6 +90,7 @@ pub struct GitOptions<'a> {
     /// No time limit at all (v1 `timeoutMs: null`, as for submodule updates).
     pub unbounded: bool,
     pub on_line: Option<LineSink<'a>>,
+    pub on_stream_line: Option<StreamLineSink<'a>>,
     pub stdin: Option<String>,
     /// Failure text when git exits non-zero, before the end of its stderr.
     pub fallback_detail: Option<&'static str>,
@@ -350,10 +355,25 @@ impl Git {
         let mut out = Stream::new(stdout_cap, false);
         let mut err = Stream::new(opts.max_stderr.unwrap_or(STDERR_CAP), true);
         err.watch = opts.stderr_watch.map(str::to_string);
-        // Git's stdout is machine output (porcelain, rev-parse; hooks print to stderr): it stays
-        // in the buffer for the caller and never reaches the log, so the log reads one stream in
-        // the order git wrote it. Both streams still share one redaction state: a credential seen
-        // on stdout hides the rest of stderr (fail closed).
+        let out_stream_fn = opts
+            .on_stream_line
+            .map(|s| move |line: &str| s(false, line));
+        let err_stream_fn = (opts.on_line.is_some() || opts.on_stream_line.is_some()).then(|| {
+            let on_line = opts.on_line;
+            let on_stream = opts.on_stream_line;
+            move |line: &str| {
+                if let Some(f) = on_line {
+                    f(line);
+                }
+                if let Some(f) = on_stream {
+                    f(true, line);
+                }
+            }
+        });
+        let out_sink = out_stream_fn.as_ref().map(|f| f as LineSink<'_>);
+        let err_sink = err_stream_fn.as_ref().map(|f| f as LineSink<'_>);
+        // Both streams share one redaction state: a credential seen on stdout hides the rest
+        // of stderr (fail closed). `on_line` stays stderr-only; `on_stream_line` receives both.
         let mut state = super::redact::LineState::default();
         let mut exited = None;
         let mut pipes_open = true;
@@ -386,7 +406,7 @@ impl Git {
                     }
                     Some((is_err, chunk)) => {
                         last = Instant::now();
-                        if is_err { err.push(&chunk, opts.on_line, &mut state) } else { out.push(&chunk, None, &mut state) }
+                        if is_err { err.push(&chunk, err_sink, &mut state) } else { out.push(&chunk, out_sink, &mut state) }
                     }
                     None => pipes_open = false,
                 },
@@ -436,8 +456,8 @@ impl Git {
         gate.exited = true;
         drop(pumps);
         drop(rx);
-        out.finish(None, &mut state);
-        err.finish(opts.on_line, &mut state);
+        out.finish(out_sink, &mut state);
+        err.finish(err_sink, &mut state);
         let status = exited.expect("loop ends after exit");
         let (stdout, stdout_bytes) = if opts.raw_stdout {
             (String::new(), out.buf)

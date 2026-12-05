@@ -5120,6 +5120,145 @@
       ],
       "type": "object"
     },
+    "GitActionProgressEvent": {
+      "description": "Live progress event streamed while `git_run_action` is running\n(v1 `GitActionProgressEvent`, `packages/contracts/src/git.ts:460-490` @ 9a305e95e5b).",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "action_started",
+              "type": "string"
+            },
+            "phases": {
+              "items": {
+                "$ref": "#/$defs/GitActionProgressPhase"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "phases"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "phase_started",
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "phase": {
+              "$ref": "#/$defs/GitActionProgressPhase"
+            }
+          },
+          "required": [
+            "kind",
+            "phase",
+            "label"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "hookName": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "hook_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "hookName"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "hookName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "hook_output",
+              "type": "string"
+            },
+            "stream": {
+              "$ref": "#/$defs/GitActionProgressStream"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "hookName",
+            "stream",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "durationMs": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "exitCode": {
+              "format": "int32",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "hookName": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "hook_finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "hookName",
+            "exitCode",
+            "durationMs"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "GitActionProgressPhase": {
+      "description": "Phase of a stacked Git action (v1 `GitActionProgressPhase`, `packages/contracts/src/git.ts:27` @ 9a305e95e5b).",
+      "enum": [
+        "branch",
+        "commit",
+        "push",
+        "pr"
+      ],
+      "type": "string"
+    },
+    "GitActionProgressStream": {
+      "description": "Output stream for hook progress lines (v1 `GitActionProgressStream`, `packages/contracts/src/git.ts:28` @ 9a305e95e5b).",
+      "enum": [
+        "stdout",
+        "stderr"
+      ],
+      "type": "string"
+    },
     "GitActionResult": {
       "description": "Answer to `git_run_action` (v1 `GitRunStackedActionResult`, `git.ts:314-341` @ 916b5ccc1b2).",
       "properties": {
@@ -5145,6 +5284,35 @@
         "commit",
         "push",
         "pr"
+      ],
+      "type": "object"
+    },
+    "GitBranchChanges": {
+      "description": "Branch-vs-base diff totals in `GitStatusResult` (v1 `packages/contracts/src/git.ts:245-251`\n@ `9a305e95e5b`).",
+      "properties": {
+        "baseRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "insertions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "baseRef",
+        "insertions",
+        "deletions"
       ],
       "type": "object"
     },
@@ -5460,6 +5628,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "branchChanges": {
+          "$ref": "#/$defs/GitBranchChanges"
+        },
         "hasPrimaryRemote": {
           "type": "boolean"
         },
@@ -5493,6 +5664,9 @@
             "string",
             "null"
           ]
+        },
+        "sourceControlProvider": {
+          "$ref": "#/$defs/SourceControlProviderInfo"
         },
         "upstreamRef": {
           "type": "string"
@@ -6095,6 +6269,14 @@
           "default": false,
           "description": "Resume a thread that hit a provider usage limit once the limit resets (C5-32; v1\n`autoResumeLimitedThreads`, settings.ts:1266). Default false.",
           "type": "boolean"
+        },
+        "automaticGitFetchInterval": {
+          "default": 30000,
+          "description": "Interval in milliseconds for automatic background Git upstream fetch (v1\n`automaticGitFetchInterval`, `packages/contracts/src/settings.ts:1280-1284` @ `9a305e95e5b`).\nDefault 30_000 ms (30 s); 0 disables background upstream fetch; capped at 86_400_000 ms.",
+          "format": "uint32",
+          "maximum": 86400000,
+          "minimum": 0,
+          "type": "integer"
         },
         "automaticRuntimeUpdates": {
           "default": true,
@@ -16557,6 +16739,26 @@
         }
       ]
     },
+    "SourceControlProviderInfo": {
+      "description": "Source-control provider derived from the repository's primary remote URL\n(v1 `packages/contracts/src/sourceControl.ts:12-16` @ `9a305e95e5b`).",
+      "properties": {
+        "baseUrl": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "baseUrl"
+      ],
+      "type": "object"
+    },
     "SourceControlWritingStyle": {
       "description": "Source-control writing style (v1 settings.ts:887-902).",
       "enum": [
@@ -21022,6 +21224,15 @@
       ],
       "type": "object"
     },
+    "VcsStatusUpdateKind": {
+      "description": "What triggered a `HostFrame::VcsStatusChanged` emission (v1 `VcsStatusStreamEvent.type`,\n`packages/contracts/src/git.ts:281-297` @ 9a305e95e5b).",
+      "enum": [
+        "snapshot",
+        "local",
+        "remote"
+      ],
+      "type": "string"
+    },
     "WebSearchResult": {
       "description": "v1 `OrchestrationV2WebSearchResult`.",
       "properties": {
@@ -22534,6 +22745,10 @@
           "const": "host_status",
           "type": "string"
         },
+        "vcsLiveStatus": {
+          "description": "True when this host serves live VCS status/branch subscriptions (`subscribe_vcs_status`,\n`subscribe_vcs_branch`) and explicit isolated upstream refresh (`vcs_refresh_upstream`).\nOmitted when false.",
+          "type": "boolean"
+        },
         "workspaceFilesThreadScope": {
           "description": "This host accepts thread and machine scope on workspace file frames.",
           "type": "boolean"
@@ -23474,6 +23689,39 @@
       "type": "object"
     },
     {
+      "description": "Live phase and hook progress emitted while [ClientFrame::GitRunAction] is executing.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/GitStackedAction"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "event": {
+          "$ref": "#/$defs/GitActionProgressEvent"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "git_action_progress",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "cwd",
+        "action",
+        "event"
+      ],
+      "type": "object"
+    },
+    {
       "description": "A refusal or failure tied to a subscription (`subId`) or a request (`reqId`). Codes include\n`payload_too_large` (C5-28): the frame for that subscription would have been over\n[crate::limits::HOST_FRAME_MAX_BYTES], so it was not sent; the subscription stays open.",
       "properties": {
         "code": {
@@ -23882,6 +24130,83 @@
         "type",
         "subId",
         "detail"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Live Git status snapshot emitted to `subscribe_vcs_status` subscribers on initial read,\nlocal `.git/` / worktree changes, and ref-moving upstream refreshes. `revision` is a\nmonotonic per-repo counter incremented on every real local FS / `.git/` change (including\nsame-line-count edits) and on ref-moving upstream refreshes.",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "revision": {
+          "description": "Monotonic revision counter (at most [crate::limits::MAX_SAFE_WIRE_INTEGER]).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/GitStatusResult"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "vcs_status_changed",
+          "type": "string"
+        },
+        "updateKind": {
+          "$ref": "#/$defs/VcsStatusUpdateKind",
+          "description": "What triggered this frame (`snapshot`, `local`, or `remote`). Absent-only for forward\ncompatibility."
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "cwd",
+        "revision",
+        "status"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Live current-branch snapshot emitted to `subscribe_vcs_branch` subscribers on initial read\nand whenever HEAD switches branches, detaches, or enters/leaves a Git repository.",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "isRepo": {
+          "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "refName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "vcs_branch_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "cwd",
+        "refName",
+        "isRepo"
       ],
       "type": "object"
     },

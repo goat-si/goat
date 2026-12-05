@@ -1652,6 +1652,7 @@ dependencies = [
  "goat2-host-worktree",
  "hmac",
  "libc",
+ "notify",
  "rand 0.9.5",
  "serde",
  "serde_json",

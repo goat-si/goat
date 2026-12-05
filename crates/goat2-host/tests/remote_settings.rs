@@ -1382,6 +1382,7 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
             memory_dream_enabled: None,
             memory_dream_require_l1_approval: None,
             memory_semantic_enabled: None,
+            automatic_git_fetch_interval: None,
         })
         .await
         .unwrap();

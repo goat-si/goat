@@ -97,6 +97,7 @@ pub(crate) async fn execute_peer_panel_frame(
             Box::pin(execute_vcs_panel(host, &thread_id, frame)).await
         }
         ClientFrame::GitStatus { .. }
+        | ClientFrame::VcsRefreshUpstream { .. }
         | ClientFrame::ForgeProviders { .. }
         | ClientFrame::PullRequestList { .. }
         | ClientFrame::PullRequestGet { .. }
@@ -744,12 +745,14 @@ async fn execute_forge_panel(
 ) -> Result<Value, CommandError> {
     match *frame {
         mut frame @ (ClientFrame::GitStatus { .. }
+        | ClientFrame::VcsRefreshUpstream { .. }
         | ClientFrame::ForgeProviders { .. }
         | ClientFrame::PullRequestList { .. }
         | ClientFrame::PullRequestGet { .. }
         | ClientFrame::ThreadPullRequest { .. }) => {
             let cwd_opt = match &frame {
                 ClientFrame::GitStatus { cwd, .. }
+                | ClientFrame::VcsRefreshUpstream { cwd, .. }
                 | ClientFrame::PullRequestList { cwd, .. }
                 | ClientFrame::PullRequestGet { cwd, .. } => Some(cwd.as_str()),
                 ClientFrame::ForgeProviders { cwd, .. } => cwd.as_ref().map(|c| c.as_str()),
@@ -763,6 +766,7 @@ async fn execute_forge_panel(
                 let canonical = canonical_project_text(&ws.canonical_cwd)?;
                 match &mut frame {
                     ClientFrame::GitStatus { cwd, .. }
+                    | ClientFrame::VcsRefreshUpstream { cwd, .. }
                     | ClientFrame::PullRequestList { cwd, .. }
                     | ClientFrame::PullRequestGet { cwd, .. } => *cwd = canonical,
                     ClientFrame::ForgeProviders { cwd, .. } => *cwd = Some(canonical),

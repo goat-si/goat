@@ -15,7 +15,8 @@ use serde_json::Value;
 
 use super::PullRequestRef;
 use super::host::{
-    ForgeHost, ForgeHostError, ForgePollCadence, GitRunActionError, PullRequestListInput,
+    ForgeHost, ForgeHostError, ForgePollCadence, GitRunActionError, GitStatusReadOptions,
+    PullRequestListInput,
 };
 use crate::api::{Reason, WsHost, command_error};
 use crate::worktree::fs_gate::{self, FsGateError};
@@ -40,6 +41,7 @@ pub fn map_forge_error(err: ForgeHostError) -> CommandError {
             retryable: false,
             details: None,
         },
+        ForgeHostError::NotAllowed(msg) => command_error(Reason::NotAllowed, msg),
         ForgeHostError::Unavailable(msg) => command_error(Reason::NotAvailable, msg),
         ForgeHostError::RateLimited { retry_at } => CommandError {
             code: AgentSurfaceErrorCode::ResourceExhausted,
@@ -402,6 +404,14 @@ pub enum ForgeReadRequest {
         cwd: PathBuf,
         thread_id: Option<ThreadId>,
         include_pr: bool,
+        include_branch_changes: bool,
+        refresh_upstream: bool,
+    },
+    VcsRefreshUpstream {
+        cwd: PathBuf,
+        thread_id: Option<ThreadId>,
+        include_pr: bool,
+        include_branch_changes: bool,
     },
     ForgeProviders {
         cwd: Option<PathBuf>,
@@ -442,6 +452,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
     if !matches!(
         frame,
         ClientFrame::GitStatus { .. }
+            | ClientFrame::VcsRefreshUpstream { .. }
             | ClientFrame::ForgeProviders { .. }
             | ClientFrame::PullRequestList { .. }
             | ClientFrame::PullRequestGet { .. }
@@ -460,6 +471,8 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             cwd,
             thread_id,
             include_pr,
+            include_branch_changes,
+            refresh_upstream,
             ..
         } => Ok(TakenRead {
             req_id,
@@ -469,6 +482,27 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
                 cwd: PathBuf::from(cwd.as_str()),
                 thread_id,
                 include_pr: include_pr == Some(true),
+                include_branch_changes: include_branch_changes == Some(true),
+                refresh_upstream: refresh_upstream == Some(true),
+            },
+        }),
+        ClientFrame::VcsRefreshUpstream {
+            req_id,
+            client_request_id,
+            cwd,
+            thread_id,
+            include_pr,
+            include_branch_changes,
+            ..
+        } => Ok(TakenRead {
+            req_id,
+            key: client_request_id,
+            args,
+            request: ForgeReadRequest::VcsRefreshUpstream {
+                cwd: PathBuf::from(cwd.as_str()),
+                thread_id,
+                include_pr: include_pr == Some(true),
+                include_branch_changes: include_branch_changes == Some(true),
             },
         }),
         ClientFrame::ForgeProviders {
@@ -605,10 +639,36 @@ pub async fn execute_read(
             cwd,
             thread_id,
             include_pr,
+            include_branch_changes,
+            refresh_upstream,
         } => {
             validate_cwd_and_thread(host, cwd.clone(), thread_id.as_ref()).await?;
             let status = forge
-                .git_status(&cwd, thread_id.as_ref(), include_pr)
+                .git_status_with_options(
+                    &cwd,
+                    thread_id.as_ref(),
+                    GitStatusReadOptions {
+                        include_pr,
+                        include_branch_changes,
+                        refresh_upstream,
+                    },
+                )
+                .await
+                .map_err(map_forge_error)?;
+            Ok(CommandValue {
+                git_status: Some(status),
+                ..Default::default()
+            })
+        }
+        ForgeReadRequest::VcsRefreshUpstream {
+            cwd,
+            thread_id,
+            include_pr,
+            include_branch_changes,
+        } => {
+            validate_cwd_and_thread(host, cwd.clone(), thread_id.as_ref()).await?;
+            let status = forge
+                .vcs_refresh_upstream(&cwd, thread_id.as_ref(), include_pr, include_branch_changes)
                 .await
                 .map_err(map_forge_error)?;
             Ok(CommandValue {
@@ -769,5 +829,163 @@ pub async fn serve_pull_request_subscription(
                 _ = &mut sleep => break,
             }
         }
+    }
+}
+
+/// Serve one `subscribe_vcs_status` live subscription until aborted (`unsubscribe` or disconnect).
+///
+/// Holds a [`super::vcs_broadcaster::VcsStatusSubscription`] for the entire lifetime of the task
+/// so dropping/aborting immediately tears down OS watchers and periodic upstream polling when no
+/// other subscriber watches `cwd`.
+#[allow(clippy::too_many_arguments)]
+pub async fn serve_vcs_status_subscription(
+    host: Arc<dyn WsHost>,
+    forge: Arc<ForgeHost>,
+    sub_id: String,
+    cwd: PathBuf,
+    cwd_wire: String,
+    thread_id: Option<ThreadId>,
+    include_pr: bool,
+    include_branch_changes: bool,
+    send_frame: impl Fn(HostFrame) + Send + Sync,
+) {
+    if let Err(err) = validate_cwd_and_thread(host.as_ref(), cwd.clone(), thread_id.as_ref()).await
+    {
+        send_frame(HostFrame::Error {
+            sub_id: Some(sub_id),
+            req_id: None,
+            code: err.reason,
+            message: err.message,
+        });
+        return;
+    }
+    let mut sub = match forge
+        .subscribe_vcs_status(&cwd, include_branch_changes)
+        .await
+    {
+        Ok(sub) => sub,
+        Err(err) => {
+            let mapped = map_forge_error(err);
+            send_frame(HostFrame::Error {
+                sub_id: Some(sub_id),
+                req_id: None,
+                code: mapped.reason,
+                message: mapped.message,
+            });
+            return;
+        }
+    };
+
+    let mut last_sent_revision: u64 = 0;
+    if let Some(initial) = sub.take_initial() {
+        let mut status = initial.status;
+        if !include_branch_changes {
+            status.branch_changes = None;
+        }
+        if status.is_repo {
+            forge.attach_publish_pending(&cwd, &mut status).await;
+        }
+        if include_pr && status.is_repo {
+            forge
+                .enrich_status_pr(&cwd, thread_id.as_ref(), &mut status)
+                .await;
+        }
+        last_sent_revision = initial.revision;
+        send_frame(HostFrame::VcsStatusChanged {
+            machine: None,
+            sub_id: sub_id.clone(),
+            cwd: cwd_wire.clone(),
+            revision: initial.revision,
+            update_kind: Some(initial.kind),
+            status: Box::new(status),
+        });
+    }
+
+    while let Some(update) = sub.recv().await {
+        if update.revision <= last_sent_revision {
+            continue;
+        }
+        last_sent_revision = update.revision;
+        let mut status = update.status;
+        if !include_branch_changes {
+            status.branch_changes = None;
+        }
+        if status.is_repo {
+            forge.attach_publish_pending(&cwd, &mut status).await;
+        }
+        if include_pr && status.is_repo {
+            forge
+                .enrich_status_pr(&cwd, thread_id.as_ref(), &mut status)
+                .await;
+        }
+        send_frame(HostFrame::VcsStatusChanged {
+            machine: None,
+            sub_id: sub_id.clone(),
+            cwd: cwd_wire.clone(),
+            revision: update.revision,
+            update_kind: Some(update.kind),
+            status: Box::new(status),
+        });
+    }
+}
+
+/// Serve one lightweight `subscribe_vcs_branch` live subscription until aborted.
+pub async fn serve_vcs_branch_subscription(
+    host: Arc<dyn WsHost>,
+    forge: Arc<ForgeHost>,
+    sub_id: String,
+    cwd: PathBuf,
+    cwd_wire: String,
+    thread_id: Option<ThreadId>,
+    send_frame: impl Fn(HostFrame) + Send + Sync,
+) {
+    if let Err(err) = validate_cwd_and_thread(host.as_ref(), cwd.clone(), thread_id.as_ref()).await
+    {
+        send_frame(HostFrame::Error {
+            sub_id: Some(sub_id),
+            req_id: None,
+            code: err.reason,
+            message: err.message,
+        });
+        return;
+    }
+    let mut sub = match forge.subscribe_vcs_branch(&cwd).await {
+        Ok(sub) => sub,
+        Err(err) => {
+            let mapped = map_forge_error(err);
+            send_frame(HostFrame::Error {
+                sub_id: Some(sub_id),
+                req_id: None,
+                code: mapped.reason,
+                message: mapped.message,
+            });
+            return;
+        }
+    };
+
+    let mut last_sent = None;
+    if let Some(initial) = sub.take_initial() {
+        last_sent = Some(initial.clone());
+        send_frame(HostFrame::VcsBranchChanged {
+            machine: None,
+            sub_id: sub_id.clone(),
+            cwd: cwd_wire.clone(),
+            ref_name: initial.ref_name,
+            is_repo: initial.is_repo,
+        });
+    }
+
+    while let Some(update) = sub.recv().await {
+        if last_sent.as_ref() == Some(&update) {
+            continue;
+        }
+        last_sent = Some(update.clone());
+        send_frame(HostFrame::VcsBranchChanged {
+            machine: None,
+            sub_id: sub_id.clone(),
+            cwd: cwd_wire.clone(),
+            ref_name: update.ref_name,
+            is_repo: update.is_repo,
+        });
     }
 }

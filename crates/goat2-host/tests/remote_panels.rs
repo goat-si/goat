@@ -27,7 +27,9 @@ use goat2_host::mcp::remote_dispatch::{
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
 use goat2_host::terminal::{TerminalConfig, TerminalService};
-use goat2_host::ws::peer::{Peer, PeerAccess, PeerIo, PeerRole, peer_io, peer_router, serve_peers};
+use goat2_host::ws::peer::{
+    Peer, PeerAccess, PeerCapability, PeerIo, PeerRole, peer_io, peer_router, serve_peers,
+};
 use goat2_host::ws::{WsOptions, router};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
@@ -2334,6 +2336,373 @@ async fn revoking_peer_discards_queued_terminal_input_before_pty() {
     mesh.close().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_git_run_action_streams_live_hook_progress_before_command_result() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mesh = Mesh::new(false).await;
+    let remote_repo = tempfile::tempdir().unwrap();
+    git(remote_repo.path(), &["init", "-q", "-b", "main"]);
+    git(remote_repo.path(), &["config", "user.name", "Test User"]);
+    git(
+        remote_repo.path(),
+        &["config", "user.email", "test@example.com"],
+    );
+    std::fs::write(remote_repo.path().join("README.md"), "base\n").unwrap();
+    git(remote_repo.path(), &["add", "."]);
+    git(remote_repo.path(), &["commit", "-q", "-m", "initial"]);
+
+    let remote_cwd = remote_repo.path().to_string_lossy().into_owned();
+    let remote_tid = start_thread_in(&mesh.b.host, remote_repo.path()).await;
+
+    // Install a gate-synchronized pre-commit hook on Host B (AGENTS.md fake-child rule).
+    let gate_dir = tempfile::tempdir().unwrap();
+    let release_file = gate_dir.path().join("release");
+    let hook_path = remote_repo
+        .path()
+        .join(".git")
+        .join("hooks")
+        .join("pre-commit");
+    let hook_script = format!(
+        "#!/bin/sh\nprintf 'remote-hook-line-1\\n' >&2\nwhile [ ! -f '{}' ]; do sleep 0.02; done\nprintf 'remote-hook-done\\n' >&2\nexit 0\n",
+        release_file.display()
+    );
+    std::fs::write(&hook_path, hook_script).unwrap();
+    let mut perms = std::fs::metadata(&hook_path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&hook_path, perms).unwrap();
+    std::fs::write(
+        remote_repo.path().join("remote_hooked.txt"),
+        "hello remote hook\n",
+    )
+    .unwrap();
+
+    let mut ws = mesh.connect().await;
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_run_action",
+            "reqId": "g-remote-hook",
+            "clientRequestId": "gc-remote-hook",
+            "cwd": remote_cwd,
+            "action": "commit",
+            "commitMessage": "Remote hooked commit",
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+
+    // Live progress frames with machine = device-b must arrive BEFORE the hook is released.
+    let mut saw_phase = false;
+    let mut saw_hook_started = false;
+    let mut saw_line1 = false;
+    while !(saw_phase && saw_hook_started && saw_line1) {
+        let frame = read_until(&mut ws, |v| v["reqId"] == "g-remote-hook").await;
+        assert_eq!(
+            frame["type"], "git_action_progress",
+            "expected live remote git_action_progress while hook is blocked, got {frame}"
+        );
+        assert_eq!(frame["machine"]["nodeId"], "device-b", "{frame}");
+        match frame["event"]["kind"].as_str() {
+            Some("phase_started") if frame["event"]["label"] == "Committing..." => saw_phase = true,
+            Some("hook_started") if frame["event"]["hookName"] == "pre-commit" => {
+                saw_hook_started = true
+            }
+            Some("hook_output") if frame["event"]["text"] == "remote-hook-line-1" => {
+                saw_line1 = true
+            }
+            _ => {}
+        }
+    }
+
+    // Release Host B's hook -> verify hook_finished precedes command_result.
+    std::fs::write(&release_file, "go").unwrap();
+    let mut saw_done = false;
+    let mut saw_hook_finished = false;
+    let result = loop {
+        let frame = read_until(&mut ws, |v| v["reqId"] == "g-remote-hook").await;
+        if frame["type"] == "command_result" {
+            break frame;
+        }
+        assert_eq!(frame["type"], "git_action_progress", "{frame}");
+        assert_eq!(frame["machine"]["nodeId"], "device-b", "{frame}");
+        match frame["event"]["kind"].as_str() {
+            Some("hook_output") if frame["event"]["text"] == "remote-hook-done" => saw_done = true,
+            Some("hook_finished")
+                if frame["event"]["hookName"] == "pre-commit"
+                    && frame["event"]["exitCode"] == 0 =>
+            {
+                saw_hook_finished = true
+            }
+            _ => {}
+        }
+    };
+    assert!(saw_done, "missed remote-hook-done before command_result");
+    assert!(
+        saw_hook_finished,
+        "missed remote hook_finished before command_result"
+    );
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["value"]["gitAction"]["commit"]["status"], "created");
+
+    mesh.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_git_run_action_peer_drop_after_mutation_starts_returns_unknown_outcome() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mesh = Mesh::new(false).await;
+    let remote_repo = tempfile::tempdir().unwrap();
+    git(remote_repo.path(), &["init", "-q", "-b", "main"]);
+    git(remote_repo.path(), &["config", "user.name", "Test User"]);
+    git(
+        remote_repo.path(),
+        &["config", "user.email", "test@example.com"],
+    );
+    std::fs::write(remote_repo.path().join("README.md"), "base\n").unwrap();
+    git(remote_repo.path(), &["add", "."]);
+    git(remote_repo.path(), &["commit", "-q", "-m", "initial"]);
+
+    let remote_cwd = remote_repo.path().to_string_lossy().into_owned();
+    let remote_tid = start_thread_in(&mesh.b.host, remote_repo.path()).await;
+
+    let gate_dir = tempfile::tempdir().unwrap();
+    let release_file = gate_dir.path().join("release");
+    let hook_path = remote_repo
+        .path()
+        .join(".git")
+        .join("hooks")
+        .join("pre-commit");
+    std::fs::write(
+        &hook_path,
+        format!(
+            "#!/bin/sh\nwhile [ ! -f '{}' ]; do sleep 0.02; done\nexit 0\n",
+            release_file.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&hook_path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&hook_path, perms).unwrap();
+    std::fs::write(remote_repo.path().join("mid_drop.txt"), "data\n").unwrap();
+
+    let mut ws = mesh.connect().await;
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_run_action",
+            "reqId": "g-mid-drop",
+            "clientRequestId": "gc-mid-drop",
+            "cwd": remote_cwd,
+            "action": "commit",
+            "commitMessage": "Remote mid-action drop commit",
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+
+    // Wait until Host B's hook has actually started (mutation admitted!).
+    loop {
+        let frame = read_until(&mut ws, |v| v["reqId"] == "g-mid-drop").await;
+        assert_eq!(frame["type"], "git_action_progress", "{frame}");
+        if frame["event"]["kind"] == "hook_started" && frame["event"]["hookName"] == "pre-commit" {
+            break;
+        }
+    }
+
+    // Revoke peer mid-action -> stream drops, caller MUST see non-retryable unknown_outcome.
+    mesh.access.revoke_member("node-a");
+    let err_frame = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "g-mid-drop"
+    })
+    .await;
+    assert_eq!(err_frame["ok"], false, "{err_frame}");
+    assert_eq!(
+        err_frame["error"]["reason"], "unknown_outcome",
+        "{err_frame}"
+    );
+    assert_eq!(err_frame["error"]["retryable"], false, "{err_frame}");
+
+    // Release Host B's already-admitted hook and verify the commit finishes cleanly.
+    std::fs::write(&release_file, "go").unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if git(remote_repo.path(), &["log", "-1", "--pretty=%s"]).trim()
+                == "Remote mid-action drop commit"
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("already-admitted commit should finish cleanly on Host B");
+
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn remote_subscribe_vcs_status_branch_and_refresh_upstream_stream_live() {
+    let mesh = Mesh::new(false).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("origin.git");
+    let remote_repo = tmp.path().join("work");
+    let peer_clone = tmp.path().join("peer");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    git(
+        tmp.path(),
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            remote_repo.to_str().unwrap(),
+        ],
+    );
+    git(&remote_repo, &["config", "user.name", "Test User"]);
+    git(&remote_repo, &["config", "user.email", "test@example.com"]);
+    std::fs::create_dir_all(remote_repo.join("src/sub")).unwrap();
+    std::fs::write(remote_repo.join("src/sub/app.txt"), "v1\n").unwrap();
+    git(&remote_repo, &["add", "."]);
+    git(&remote_repo, &["commit", "-q", "-m", "initial"]);
+    git(&remote_repo, &["push", "-q", "-u", "origin", "main"]);
+
+    git(
+        tmp.path(),
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            peer_clone.to_str().unwrap(),
+        ],
+    );
+    git(&peer_clone, &["config", "user.name", "Peer"]);
+    git(&peer_clone, &["config", "user.email", "peer@example.com"]);
+
+    let remote_cwd = remote_repo.to_string_lossy().into_owned();
+    let remote_tid = start_thread_in(&mesh.b.host, &remote_repo).await;
+    let mut ws = mesh.connect().await;
+
+    // 1. Remote subscribe_vcs_status without threadId fails closed.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_status",
+            "subId": "remote-vcs-notid",
+            "cwd": remote_cwd,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let err = read_until(&mut ws, |v| {
+        v["type"] == "error" && v["subId"] == "remote-vcs-notid"
+    })
+    .await;
+    assert_eq!(err["code"], "bad_frame", "{err}");
+
+    // 2. Remote subscribe_vcs_status & subscribe_vcs_branch with threadId stream initial snapshots stamped with device-b.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_status",
+            "subId": "remote-vcs-status",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "includeBranchChanges": true,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let init_status = read_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed" && v["subId"] == "remote-vcs-status"
+    })
+    .await;
+    assert_eq!(
+        init_status["machine"]["nodeId"], "device-b",
+        "{init_status}"
+    );
+    let rev1 = init_status["revision"].as_u64().unwrap();
+    assert_eq!(init_status["status"]["hasWorkingTreeChanges"], false);
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_branch",
+            "subId": "remote-vcs-branch",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let init_branch = read_until(&mut ws, |v| {
+        v["type"] == "vcs_branch_changed" && v["subId"] == "remote-vcs-branch"
+    })
+    .await;
+    assert_eq!(
+        init_branch["machine"]["nodeId"], "device-b",
+        "{init_branch}"
+    );
+    assert_eq!(init_branch["refName"], "main", "{init_branch}");
+
+    // 3. Edit nested subdir file on Host B -> Host A receives live vcs_status_changed!
+    std::fs::write(remote_repo.join("src/sub/app.txt"), "v2\n").unwrap();
+    let edited = read_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed"
+            && v["subId"] == "remote-vcs-status"
+            && v["revision"].as_u64().unwrap_or(0) > rev1
+            && v["status"]["hasWorkingTreeChanges"] == true
+    })
+    .await;
+    assert_eq!(edited["machine"]["nodeId"], "device-b", "{edited}");
+
+    // 4. Push commit from peer to bare origin -> Host A calls remote vcs_refresh_upstream -> behindCount == 1!
+    std::fs::write(peer_clone.join("pushed.txt"), "remote push\n").unwrap();
+    git(&peer_clone, &["add", "."]);
+    git(&peer_clone, &["commit", "-q", "-m", "upstream push"]);
+    git(&peer_clone, &["push", "-q", "origin", "main"]);
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "vcs_refresh_upstream",
+            "reqId": "remote-refresh-up",
+            "clientRequestId": "cid-remote-refresh-up",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "includeBranchChanges": true,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let refreshed = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "remote-refresh-up"
+    })
+    .await;
+    assert_eq!(refreshed["ok"], true, "{refreshed}");
+    assert_eq!(
+        refreshed["value"]["gitStatus"]["behindCount"], 1,
+        "{refreshed}"
+    );
+
+    // 5. CLI branch switch on Host B -> Host A receives live vcs_branch_changed!
+    git(&remote_repo, &["checkout", "-q", "-b", "feat/remote-live"]);
+    let branch_upd = read_until(&mut ws, |v| {
+        v["type"] == "vcs_branch_changed"
+            && v["subId"] == "remote-vcs-branch"
+            && v["refName"] == "feat/remote-live"
+    })
+    .await;
+    assert_eq!(branch_upd["machine"]["nodeId"], "device-b", "{branch_upd}");
+
+    mesh.close().await;
+}
+
 #[tokio::test]
 async fn remote_publish_repository_reaches_owner() {
     let mesh = Mesh::new(false).await;
@@ -2369,5 +2738,251 @@ async fn remote_git_init_initializes_owner_workspace() {
     .await;
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(work.path().join(".git").exists());
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn panel_stream_refuses_vcs_subscriptions_and_git_run_action_without_control_threads_grant() {
+    let mesh = Mesh::new(false).await;
+    let remote_repo = tempfile::tempdir().unwrap();
+    git(remote_repo.path(), &["init", "-q", "-b", "main"]);
+    git(remote_repo.path(), &["config", "user.name", "Test User"]);
+    git(
+        remote_repo.path(),
+        &["config", "user.email", "test@example.com"],
+    );
+    std::fs::write(remote_repo.path().join("README.md"), "base\n").unwrap();
+    git(remote_repo.path(), &["add", "."]);
+    git(remote_repo.path(), &["commit", "-q", "-m", "initial"]);
+    std::fs::write(remote_repo.path().join("dirty.txt"), "uncommitted\n").unwrap();
+
+    let remote_cwd = remote_repo.path().to_string_lossy().into_owned();
+    let remote_tid = start_thread_in(&mesh.b.host, remote_repo.path()).await;
+
+    // Deny only ControlThreads while keeping ManageSettings active so `/mesh/panel_stream`
+    // upgrades succeed and every VCS/Git panel arm must enforce `panel_peer_allowed` fail-closed.
+    mesh.access
+        .deny_capability_for_test("node-a", PeerCapability::ControlThreads);
+
+    let mut ws = mesh.connect().await;
+
+    // 1. subscribe_vcs_status fails closed with not_allowed.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_status",
+            "subId": "denied-vcs-status",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "includeBranchChanges": true,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let status_err = read_until(&mut ws, |v| {
+        assert!(
+            !(v["type"] == "vcs_status_changed" && v["subId"] == "denied-vcs-status"),
+            "peer without ControlThreads must never receive vcs_status_changed: {v}"
+        );
+        v["type"] == "error" && v["subId"] == "denied-vcs-status"
+    })
+    .await;
+    assert_eq!(status_err["code"], "not_allowed", "{status_err}");
+
+    // 2. subscribe_vcs_branch fails closed with not_allowed.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_branch",
+            "subId": "denied-vcs-branch",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let branch_err = read_until(&mut ws, |v| {
+        assert!(
+            !(v["type"] == "vcs_branch_changed" && v["subId"] == "denied-vcs-branch"),
+            "peer without ControlThreads must never receive vcs_branch_changed: {v}"
+        );
+        v["type"] == "error" && v["subId"] == "denied-vcs-branch"
+    })
+    .await;
+    assert_eq!(branch_err["code"], "not_allowed", "{branch_err}");
+
+    // 3. git_run_action fails closed with not_allowed BEFORE thread/cwd validation or git mutation.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_run_action",
+            "reqId": "denied-git-action",
+            "clientRequestId": "cid-denied-git-action",
+            "cwd": remote_cwd,
+            "action": "commit",
+            "commitMessage": "must not commit",
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let action_err = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "denied-git-action"
+    })
+    .await;
+    assert_eq!(action_err["ok"], false, "{action_err}");
+    assert_eq!(action_err["error"]["reason"], "not_allowed", "{action_err}");
+
+    // 4. git_run_action for an unknown threadId also returns not_allowed (no thread existence leak).
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_run_action",
+            "reqId": "denied-git-action-missing-tid",
+            "clientRequestId": "cid-denied-git-action-missing-tid",
+            "cwd": remote_cwd,
+            "action": "commit",
+            "commitMessage": "must not leak",
+            "threadId": "thr_does_not_exist",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let missing_err = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "denied-git-action-missing-tid"
+    })
+    .await;
+    assert_eq!(missing_err["ok"], false, "{missing_err}");
+    assert_eq!(
+        missing_err["error"]["reason"], "not_allowed",
+        "{missing_err}"
+    );
+
+    // Verify Host B's repository was never mutated (still only 1 commit).
+    assert_eq!(
+        git(remote_repo.path(), &["rev-list", "--count", "HEAD"]).trim(),
+        "1"
+    );
+
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn revoking_control_threads_tears_down_active_vcs_subscriptions_while_keeping_panel_stream() {
+    let mesh = Mesh::new(false).await;
+    let remote_repo = tempfile::tempdir().unwrap();
+    git(remote_repo.path(), &["init", "-q", "-b", "main"]);
+    git(remote_repo.path(), &["config", "user.name", "Test User"]);
+    git(
+        remote_repo.path(),
+        &["config", "user.email", "test@example.com"],
+    );
+    std::fs::write(remote_repo.path().join("README.md"), "base\n").unwrap();
+    git(remote_repo.path(), &["add", "."]);
+    git(remote_repo.path(), &["commit", "-q", "-m", "initial"]);
+
+    let remote_cwd = remote_repo.path().to_string_lossy().into_owned();
+    let remote_tid = start_thread_in(&mesh.b.host, remote_repo.path()).await;
+    let mut ws = mesh.connect().await;
+
+    // 1. Subscribe to both live VCS feeds as an authorized peer and wait for initial snapshots.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_status",
+            "subId": "revoke-vcs-status",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "includeBranchChanges": false,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let init_status = read_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed" && v["subId"] == "revoke-vcs-status"
+    })
+    .await;
+    assert_eq!(
+        init_status["machine"]["nodeId"], "device-b",
+        "{init_status}"
+    );
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_branch",
+            "subId": "revoke-vcs-branch",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let init_branch = read_until(&mut ws, |v| {
+        v["type"] == "vcs_branch_changed" && v["subId"] == "revoke-vcs-branch"
+    })
+    .await;
+    assert_eq!(init_branch["refName"], "main", "{init_branch}");
+
+    // 2. Revoke only ControlThreads (ManageSettings stays granted so `/mesh/panel_stream` remains
+    //    open and the per-subscription PeerCapability::ControlThreads sweep must tear down both
+    //    active VCS subscriptions with `not_allowed`).
+    mesh.access
+        .deny_capability_for_test("node-a", PeerCapability::ControlThreads);
+
+    let mut status_revoked = false;
+    let mut branch_revoked = false;
+    while !(status_revoked && branch_revoked) {
+        let frame = read_until(&mut ws, |v| {
+            v["type"] == "error"
+                && matches!(
+                    v["subId"].as_str(),
+                    Some("revoke-vcs-status" | "revoke-vcs-branch")
+                )
+        })
+        .await;
+        assert_eq!(frame["code"], "not_allowed", "{frame}");
+        match frame["subId"].as_str() {
+            Some("revoke-vcs-status") => status_revoked = true,
+            Some("revoke-vcs-branch") => branch_revoked = true,
+            _ => unreachable!(),
+        }
+    }
+
+    // 3. Mutate files and switch branches on Host B; verify no post-revocation VCS frames arrive
+    //    and that re-subscribing fails closed with `not_allowed`.
+    std::fs::write(remote_repo.path().join("README.md"), "after-revoke\n").unwrap();
+    git(
+        remote_repo.path(),
+        &["checkout", "-q", "-b", "after-revoke"],
+    );
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_status",
+            "subId": "revoke-vcs-status-retry",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let retry_err = read_until(&mut ws, |v| {
+        assert!(
+            !(matches!(
+                v["type"].as_str(),
+                Some("vcs_status_changed" | "vcs_branch_changed")
+            ) && matches!(
+                v["subId"].as_str(),
+                Some("revoke-vcs-status" | "revoke-vcs-branch")
+            )),
+            "revoked VCS subscriptions must never deliver post-revocation updates: {v}"
+        );
+        v["type"] == "error" && v["subId"] == "revoke-vcs-status-retry"
+    })
+    .await;
+    assert_eq!(retry_err["code"], "not_allowed", "{retry_err}");
+
     mesh.close().await;
 }

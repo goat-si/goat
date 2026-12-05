@@ -1850,6 +1850,160 @@ async fn narrowed_pairing_scopes_are_advertised_in_phone_hello_and_enforced_by_h
 }
 
 #[tokio::test]
+async fn phone_orchestration_read_allows_live_vcs_subscriptions_and_refresh_upstream() {
+    let repo = tempfile::tempdir().unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "Phone Test"][..],
+        &["config", "user.email", "phone@example.com"][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(repo.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    std::fs::write(repo.path().join("README.md"), "hello\n").unwrap();
+    for args in [&["add", "."][..], &["commit", "-q", "-m", "init"][..]] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(repo.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    let h = setup_harness_with_phones(
+        &[StoredPhone {
+            id: PHONE_ID.into(),
+            noise_pub: PHONE_KEY.into(),
+            name: "Read-only Phone".into(),
+            platform: "ios".into(),
+            paired_at: "2026-12-01T00:00:00Z".into(),
+            last_seen_at: None,
+            trust_level: goat2_contracts::PhoneTrustLevel::Owner,
+            scopes: vec!["orchestration:read".into()],
+        }],
+        FakeScript::default(),
+    )
+    .await;
+
+    // Register the repo as a known project on the host.
+    let cwd = repo.path().to_string_lossy().into_owned();
+    let _ = goat2_host::api::WsHost::command(
+        &*h.host,
+        goat2_contracts::ClientFrame::CreateProject {
+            req_id: "proj-1".into(),
+            client_request_id: "cid-proj-1".into(),
+            title: goat2_contracts::ProjectText::parse("Phone Repo").unwrap(),
+            workspace_root: Some(goat2_contracts::ProjectText::parse(&cwd).unwrap()),
+            create_workspace_root_if_missing: None,
+            default_model_selection: None,
+            scripts: None,
+        },
+    )
+    .await
+    .expect("create project");
+
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
+    assert_eq!(
+        next_json(&mut ws).await.unwrap()["type"],
+        "computer_use_state"
+    );
+
+    // 1. host_status advertises vcsLiveStatus: true on paired phone socket.
+    ws.send(Message::text(
+        json!({"type": "subscribe_host_status", "subId": "sub-hs-phone"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let (hs, _) = until(&mut ws, |f| {
+        f["type"] == "host_status" && f["subId"] == "sub-hs-phone"
+    })
+    .await;
+    assert_eq!(hs["vcsLiveStatus"], true, "{hs}");
+
+    // 2. subscribe_vcs_status allowed under orchestration:read and streams live edits.
+    ws.send(Message::text(
+        json!({
+            "type": "subscribe_vcs_status",
+            "subId": "sub-vcs-phone",
+            "cwd": cwd,
+            "includeBranchChanges": true
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (init_status, _) = until(&mut ws, |f| {
+        f["type"] == "vcs_status_changed" && f["subId"] == "sub-vcs-phone"
+    })
+    .await;
+    let rev1 = init_status["revision"].as_u64().unwrap();
+    assert_eq!(init_status["status"]["refName"], "main", "{init_status}");
+
+    std::fs::write(repo.path().join("README.md"), "updated\n").unwrap();
+    let (live_status, _) = until(&mut ws, |f| {
+        f["type"] == "vcs_status_changed"
+            && f["subId"] == "sub-vcs-phone"
+            && f["revision"].as_u64().unwrap_or(0) > rev1
+    })
+    .await;
+    assert_eq!(
+        live_status["status"]["hasWorkingTreeChanges"], true,
+        "{live_status}"
+    );
+
+    // 3. subscribe_vcs_branch allowed under orchestration:read.
+    ws.send(Message::text(
+        json!({
+            "type": "subscribe_vcs_branch",
+            "subId": "sub-branch-phone",
+            "cwd": cwd
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (branch_frame, _) = until(&mut ws, |f| {
+        f["type"] == "vcs_branch_changed" && f["subId"] == "sub-branch-phone"
+    })
+    .await;
+    assert_eq!(branch_frame["refName"], "main", "{branch_frame}");
+    assert_eq!(branch_frame["isRepo"], true, "{branch_frame}");
+
+    // 4. vcs_refresh_upstream allowed under orchestration:read.
+    ws.send(Message::text(
+        json!({
+            "type": "vcs_refresh_upstream",
+            "reqId": "req-up-phone",
+            "clientRequestId": "cid-up-phone",
+            "cwd": cwd
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (refresh_res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-up-phone"
+    })
+    .await;
+    assert_eq!(refresh_res["ok"], true, "{refresh_res}");
+    assert_eq!(
+        refresh_res["value"]["gitStatus"]["refName"], "main",
+        "{refresh_res}"
+    );
+}
+
+#[tokio::test]
 async fn owner_phone_can_initialize_git_with_source_control_write_scope() {
     let h = setup_harness().await;
     let work = tempfile::tempdir().unwrap();

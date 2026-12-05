@@ -4,6 +4,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationGetFullThreadDiffError,
   OrchestrationGetTurnDiffError,
+  SourceControlProviderKind,
   WS_METHODS,
   type GitActionProgressEvent,
   type GitActionProgressPhase,
@@ -58,15 +59,9 @@ const gitStatusListeners = new WeakMap<Wire, Map<string, Set<GitStatusListener>>
 
 function addGitStatusListener(wire: Wire, cwd: string, listener: GitStatusListener): () => void {
   let byCwd = gitStatusListeners.get(wire);
-  if (!byCwd) {
-    byCwd = new Map();
-    gitStatusListeners.set(wire, byCwd);
-  }
+  if (!byCwd) { byCwd = new Map(); gitStatusListeners.set(wire, byCwd); }
   let listeners = byCwd.get(cwd);
-  if (!listeners) {
-    listeners = new Set();
-    byCwd.set(cwd, listeners);
-  }
+  if (!listeners) { listeners = new Set(); byCwd.set(cwd, listeners); }
   listeners.add(listener);
   return () => {
     const currentByCwd = gitStatusListeners.get(wire);
@@ -80,40 +75,24 @@ function addGitStatusListener(wire: Wire, cwd: string, listener: GitStatusListen
 function publishGitStatus(wire: Wire, cwd: string, status: GitStatusResult): void {
   const listeners = gitStatusListeners.get(wire)?.get(cwd);
   if (!listeners || listeners.size === 0) return;
-  for (const listener of [...listeners]) {
-    listener(status);
-  }
+  for (const listener of [...listeners]) listener(status);
 }
 
 function toStatusSnapshot(status: GitStatusResult, includeRemote: boolean): VcsStatusStreamEvent {
   const { local, remote } = splitGitStatus(status);
-  return {
-    _tag: "snapshot",
-    local,
-    remote: includeRemote ? remote : null,
-  };
+  return { _tag: "snapshot", local, remote: includeRemote ? remote : null };
 }
 
 function wireDetail(error: unknown, fallback: string): string {
   if (error instanceof Goat2CommandError) {
-    if (
-      error.code === "not_allowed" ||
-      error.code === "unsupported" ||
-      error.reason === "not_allowed" ||
-      error.reason === "not_available"
-    ) {
+    if (error.code === "not_allowed" || error.code === "unsupported" || error.reason === "not_allowed" || error.reason === "not_available") {
       return error.message || "This operation is not supported on this connection";
     }
     return error.message || fallback;
   }
-  if (error instanceof Goat2ReadError || error instanceof Goat2WireError) {
-    return error.message || fallback;
-  }
-  if (error instanceof Goat2WireClosedError || error instanceof Goat2ResultUnknownError) {
-    return error.reason || fallback;
-  }
-  if (error instanceof Error && error.message.trim().length > 0) return error.message;
-  return fallback;
+  if (error instanceof Goat2ReadError || error instanceof Goat2WireError) return error.message || fallback;
+  if (error instanceof Goat2WireClosedError || error instanceof Goat2ResultUnknownError) return error.reason || fallback;
+  return error instanceof Error && error.message.trim().length > 0 ? error.message : fallback;
 }
 
 function mapPullRequestState(state: PullRequestSummary["state"]): "open" | "closed" | "merged" {
@@ -158,6 +137,15 @@ function splitGitStatus(status: GitStatusResult): {
 } {
   const local: VcsStatusLocalResult = {
     isRepo: status.isRepo,
+    ...(status.sourceControlProvider !== undefined
+      ? {
+          sourceControlProvider: {
+            kind: SourceControlProviderKind.make(status.sourceControlProvider.kind),
+            name: status.sourceControlProvider.name,
+            baseUrl: status.sourceControlProvider.baseUrl,
+          },
+        }
+      : {}),
     hasPrimaryRemote: status.hasPrimaryRemote,
     isDefaultRef: status.isDefaultRef,
     refName: status.refName,
@@ -172,6 +160,7 @@ function splitGitStatus(status: GitStatusResult): {
       insertions: status.workingTree.insertions,
       deletions: status.workingTree.deletions,
     },
+    ...(status.branchChanges !== undefined ? { branchChanges: status.branchChanges } : {}),
   };
   const remote: VcsStatusRemoteResult = {
     hasUpstream: status.hasUpstream,
@@ -322,30 +311,27 @@ function readGitStatus(
   cwd: string,
   includePr: boolean,
   threadId?: string,
+  options?: { readonly includeBranchChanges?: boolean; readonly refreshUpstream?: boolean },
 ): Effect.Effect<GitStatusResult, GitManagerError> {
   const read = wire
-    .command({ type: "git_status", cwd, includePr, ...(threadId ? { threadId } : {}) })
+    .command({
+      type: "git_status",
+      cwd,
+      includePr,
+      ...(threadId ? { threadId } : {}),
+      ...(options?.includeBranchChanges ? { includeBranchChanges: true } : {}),
+      ...(options?.refreshUpstream ? { refreshUpstream: true } : {}),
+    })
     .pipe(
       Effect.flatMap((value) =>
         value?.gitStatus
           ? Effect.succeed(value.gitStatus)
-          : Effect.fail(
-              new GitManagerError({
-                operation: "git_status",
-                cwd,
-                detail: "Host did not return git status",
-              }),
-            ),
+          : Effect.fail(new GitManagerError({ operation: "git_status", cwd, detail: "Host did not return git status" })),
       ),
       Effect.mapError((error) =>
         error instanceof GitManagerError
           ? error
-          : new GitManagerError({
-              operation: "git_status",
-              cwd,
-              detail: wireDetail(error, "Failed to read git status"),
-              cause: error,
-            }),
+          : new GitManagerError({ operation: "git_status", cwd, detail: wireDetail(error, "Failed to read git status"), cause: error }),
       ),
     );
   const remote = threadId === undefined ? null : decodeRemoteMachineThreadId(threadId);
@@ -358,13 +344,7 @@ function readGitStatus(
     Effect.flatMap((answer) =>
       Option.isSome(answer)
         ? Effect.succeed(answer.value)
-        : Effect.fail(
-            new GitManagerError({
-              operation: "git_status",
-              cwd,
-              detail: `The machine running this thread did not answer in ${seconds} s.`,
-            }),
-          ),
+        : Effect.fail(new GitManagerError({ operation: "git_status", cwd, detail: `The machine running this thread did not answer in ${seconds} s.` })),
     ),
   );
 }
@@ -377,8 +357,48 @@ export function refreshGoat2VcsStatus(
   wire: Wire,
   input: VcsStatusInput & { readonly localOnly?: boolean; readonly threadId?: string },
 ): Effect.Effect<VcsRefreshStatusResult, GitManagerError> {
-  return readGitStatus(wire, input.cwd, input.localOnly !== true, input.threadId).pipe(
-    Effect.tap((status) => Effect.sync(() => publishGitStatus(wire, JSON.stringify([input.cwd, input.threadId ?? null]), status))),
+  const fetchRemote = input.localOnly !== true;
+  const readEffect =
+    fetchRemote && wire.vcsLiveStatus?.() === true
+      ? wire
+          .command({
+            type: "vcs_refresh_upstream",
+            cwd: input.cwd,
+            includePr: true,
+            includeBranchChanges: true,
+            ...(input.threadId ? { threadId: input.threadId } : {}),
+          })
+          .pipe(
+            Effect.flatMap((value) =>
+              value?.gitStatus
+                ? Effect.succeed(value.gitStatus)
+                : Effect.fail(
+                    new GitManagerError({
+                      operation: "vcs_refresh_upstream",
+                      cwd: input.cwd,
+                      detail: "Host did not return git status",
+                    }),
+                  ),
+            ),
+            Effect.mapError((error) =>
+              error instanceof GitManagerError
+                ? error
+                : new GitManagerError({
+                    operation: "vcs_refresh_upstream",
+                    cwd: input.cwd,
+                    detail: wireDetail(error, "Failed to refresh upstream git status"),
+                    cause: error,
+                  }),
+            ),
+          )
+      : readGitStatus(wire, input.cwd, fetchRemote, input.threadId, {
+          includeBranchChanges: true,
+          refreshUpstream: fetchRemote,
+        });
+  return readEffect.pipe(
+    Effect.tap((status) =>
+      Effect.sync(() => publishGitStatus(wire, JSON.stringify([input.cwd, input.threadId ?? null]), status)),
+    ),
     Effect.map((status) => {
       const { local, remote } = splitGitStatus(status);
       return { ...local, ...remote };
@@ -391,10 +411,61 @@ export function subscribeGoat2VcsStatus(
   input: VcsStatusSubscriptionInput & { readonly threadId?: string },
 ): Stream.Stream<VcsStatusStreamEvent, GitManagerError> {
   const includeRemote = input.includeRemote !== false;
+  if (wire.vcsLiveStatus?.() === true) {
+    let sawInitial = false;
+    return wire
+      .subscribe({
+        type: "subscribe_vcs_status",
+        cwd: input.cwd,
+        includePr: includeRemote,
+        includeBranchChanges: true,
+        ...(input.threadId ? { threadId: input.threadId } : {}),
+      })
+      .pipe(
+        Stream.filter(
+          (frame): frame is Extract<typeof frame, { readonly type: "vcs_status_changed" }> =>
+            frame.type === "vcs_status_changed",
+        ),
+        Stream.flatMap((frame) => {
+          publishGitStatus(wire, JSON.stringify([input.cwd, input.threadId ?? null]), frame.status);
+          if (!sawInitial || frame.updateKind === "snapshot") {
+            sawInitial = true;
+            return Stream.fromIterable<VcsStatusStreamEvent>([toStatusSnapshot(frame.status, includeRemote)]);
+          }
+          const { local, remote } = splitGitStatus(frame.status);
+          if (frame.updateKind === "remote") {
+            return Stream.fromIterable<VcsStatusStreamEvent>(
+              includeRemote
+                ? [
+                    { _tag: "remoteUpdated", remote },
+                    { _tag: "localUpdated", local },
+                  ]
+                : [{ _tag: "localUpdated", local }],
+            );
+          }
+          const events: Array<VcsStatusStreamEvent> = [{ _tag: "localUpdated", local }];
+          if (includeRemote) {
+            events.push({ _tag: "remoteUpdated", remote });
+          }
+          return Stream.fromIterable<VcsStatusStreamEvent>(events);
+        }),
+        Stream.mapError(
+          (error) =>
+            new GitManagerError({
+              operation: "subscribe_vcs_status",
+              cwd: input.cwd,
+              detail: wireDetail(error, "Live VCS status subscription failed"),
+              cause: error,
+            }),
+        ),
+      );
+  }
   return Stream.callback<VcsStatusStreamEvent, GitManagerError>(
     (queue) =>
       Effect.gen(function* () {
-        const initial = yield* readGitStatus(wire, input.cwd, includeRemote, input.threadId);
+        const initial = yield* readGitStatus(wire, input.cwd, includeRemote, input.threadId, {
+          includeBranchChanges: true,
+        });
         Queue.offerUnsafe(queue, toStatusSnapshot(initial, includeRemote));
         const unregister = yield* Effect.acquireRelease(
           Effect.sync(() =>
@@ -433,6 +504,36 @@ export function subscribeGoat2VcsBranch(
   wire: Wire,
   input: VcsStatusInput & { readonly threadId?: string },
 ): Stream.Stream<VcsBranchStatus, GitManagerError> {
+  if (wire.vcsLiveStatus?.() === true) {
+    let lastKey: string | null = null;
+    return wire
+      .subscribe({
+        type: "subscribe_vcs_branch",
+        cwd: input.cwd,
+        ...(input.threadId ? { threadId: input.threadId } : {}),
+      })
+      .pipe(
+        Stream.filter(
+          (frame): frame is Extract<typeof frame, { readonly type: "vcs_branch_changed" }> =>
+            frame.type === "vcs_branch_changed",
+        ),
+        Stream.flatMap((frame) => {
+          const key = `${frame.isRepo ? "1" : "0"}\u0000${frame.refName ?? ""}`;
+          if (key === lastKey) return Stream.fromIterable<VcsBranchStatus>([]);
+          lastKey = key;
+          return Stream.fromIterable<VcsBranchStatus>([{ refName: frame.refName, isRepo: frame.isRepo }]);
+        }),
+        Stream.mapError(
+          (error) =>
+            new GitManagerError({
+              operation: "subscribe_vcs_branch",
+              cwd: input.cwd,
+              detail: wireDetail(error, "Live VCS branch subscription failed"),
+              cause: error,
+            }),
+        ),
+      );
+  }
   return Stream.callback<VcsBranchStatus, GitManagerError>(
     (queue) =>
       Effect.gen(function* () {
@@ -499,68 +600,103 @@ export function runGoat2GitStackedAction(
     prDraft?: boolean;
   },
 ): Stream.Stream<GitActionProgressEvent, GitManagerError> {
-  const started: GitActionProgressEvent = {
-    actionId: input.actionId,
-    cwd: input.cwd,
-    action: input.action,
-    kind: "action_started",
-    phases: phasesForAction(input),
-  };
-  const execute = wire
-    .command(
-      {
-        type: "git_run_action",
-        cwd: input.cwd,
-        action: input.action,
-        ...(input.commitMessage !== undefined ? { commitMessage: input.commitMessage } : {}),
-        ...(input.featureBranch !== undefined ? { featureBranch: input.featureBranch } : {}),
-        ...(input.branchName !== undefined ? { branchName: input.branchName } : {}),
-        ...(input.prTitle !== undefined ? { prTitle: input.prTitle } : {}),
-        ...(input.prBody !== undefined ? { prBody: input.prBody } : {}),
-        ...(input.prBaseBranch !== undefined ? { prBaseBranch: input.prBaseBranch } : {}),
-        ...(input.prDraft !== undefined ? { prDraft: input.prDraft } : {}),
-        ...(input.filePaths !== undefined ? { filePaths: [...input.filePaths] } : {}),
-        ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
-        ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
-      },
-      { clientRequestId: input.actionId },
-    )
-    .pipe(
-      Effect.flatMap((value) => {
-        const result = value?.gitAction;
-        if (!result) {
-          return Effect.fail(
-            new GitManagerError({
-              operation: input.action,
-              cwd: input.cwd,
-              detail: "Host did not return a git action result",
-            }),
-          );
-        }
-        return readGitStatus(wire, input.cwd, true, input.threadId).pipe(
-          Effect.tap((status) => Effect.sync(() => publishGitStatus(wire, JSON.stringify([input.cwd, input.threadId ?? null]), status))),
-          Effect.ignore,
-          Effect.as<GitActionProgressEvent>({
-            actionId: input.actionId,
-            cwd: input.cwd,
-            action: input.action,
-            kind: "action_finished",
-            result: toStackedActionResult(result),
-          }),
+  return Stream.callback<GitActionProgressEvent, GitManagerError>(
+    (queue) =>
+      Effect.gen(function* () {
+        Queue.offerUnsafe(queue, {
+          actionId: input.actionId,
+          cwd: input.cwd,
+          action: input.action,
+          kind: "action_started",
+          phases: phasesForAction(input),
+        });
+        yield* Effect.forkScoped(
+          wire
+            .command(
+              {
+                type: "git_run_action",
+                cwd: input.cwd,
+                action: input.action,
+                ...(input.commitMessage !== undefined ? { commitMessage: input.commitMessage } : {}),
+                ...(input.featureBranch !== undefined ? { featureBranch: input.featureBranch } : {}),
+                ...(input.branchName !== undefined ? { branchName: input.branchName } : {}),
+                ...(input.prTitle !== undefined ? { prTitle: input.prTitle } : {}),
+                ...(input.prBody !== undefined ? { prBody: input.prBody } : {}),
+                ...(input.prBaseBranch !== undefined ? { prBaseBranch: input.prBaseBranch } : {}),
+                ...(input.prDraft !== undefined ? { prDraft: input.prDraft } : {}),
+                ...(input.filePaths !== undefined ? { filePaths: [...input.filePaths] } : {}),
+                ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+                ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
+              },
+              {
+                clientRequestId: input.actionId,
+                onProgress: (frame) => {
+                  const ev = frame.event;
+                  if (ev.kind === "action_started") return;
+                  Queue.offerUnsafe(queue, {
+                    actionId: input.actionId,
+                    cwd: input.cwd,
+                    action: input.action,
+                    ...ev,
+                  });
+                },
+              },
+            )
+            .pipe(
+              Effect.flatMap((value) => {
+                const result = value?.gitAction;
+                if (!result) {
+                  return Effect.fail(
+                    new GitManagerError({
+                      operation: input.action,
+                      cwd: input.cwd,
+                      detail: "Host did not return a git action result",
+                    }),
+                  );
+                }
+                return readGitStatus(wire, input.cwd, true, input.threadId).pipe(
+                  Effect.tap((status) =>
+                    Effect.sync(() =>
+                      publishGitStatus(wire, JSON.stringify([input.cwd, input.threadId ?? null]), status),
+                    ),
+                  ),
+                  Effect.ignore,
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      Queue.offerUnsafe(queue, {
+                        actionId: input.actionId,
+                        cwd: input.cwd,
+                        action: input.action,
+                        kind: "action_finished",
+                        result: toStackedActionResult(result),
+                      });
+                      Queue.endUnsafe(queue);
+                    }),
+                  ),
+                );
+              }),
+              Effect.catch((error) =>
+                Effect.sync(() => {
+                  Queue.failCauseUnsafe(
+                    queue,
+                    Cause.fail(
+                      error instanceof GitManagerError
+                        ? error
+                        : new GitManagerError({
+                            operation: input.action,
+                            cwd: input.cwd,
+                            detail: wireDetail(error, "Git action failed"),
+                            cause: error,
+                          }),
+                    ),
+                  );
+                }),
+              ),
+            ),
         );
       }),
-      Effect.mapError((error) =>
-        error instanceof GitManagerError
-          ? error
-          : new GitManagerError({
-              operation: input.action,
-              cwd: input.cwd,
-              detail: wireDetail(error, "Git action failed"),
-              cause: error,
-            }),
-      ),
-    );
-  return Stream.concat(Stream.succeed(started), Stream.fromEffect(execute));
+    { bufferSize: Infinity },
+  );
 }
 
 function readThreadPatch(

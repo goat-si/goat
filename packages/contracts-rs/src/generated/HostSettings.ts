@@ -161,4 +161,10 @@ memoryDreamRequireL1Approval?: boolean,
 /**
  * Whether local semantic memory embeddings are enabled on this host (default true).
  */
-memorySemanticEnabled?: boolean, };
+memorySemanticEnabled?: boolean,
+/**
+ * Interval in milliseconds for automatic background Git upstream fetch (v1
+ * `automaticGitFetchInterval`, `packages/contracts/src/settings.ts:1280-1284` @ `9a305e95e5b`).
+ * Default 30_000 ms (30 s); 0 disables background upstream fetch; capped at 86_400_000 ms.
+ */
+automaticGitFetchInterval?: number, };

@@ -18,7 +18,7 @@ import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffFileContents, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 import { sanitizeProviderEntries } from "../providers/sanitize.ts";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, EnvironmentThemeRecord, FleetSnapshot, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
 import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
@@ -126,6 +126,8 @@ export interface CommandOptions {
   readonly readOnly?: boolean;
   /** Retain the pending waiter while connected (same mechanism as `fork_thread`, c443bf9c673) so slow host answers are never discarded. */
   readonly retainWhileConnected?: boolean;
+  /** Optional listener receiving live `git_action_progress` frames for this command's `reqId`. */
+  readonly onGitActionProgress?: (event: GitActionProgressEvent) => void;
 }
 
 /** list_refs's answer: v1 VcsListRefsResult, or the host's command error. */
@@ -336,6 +338,37 @@ type PullRequestWatch = {
   readonly cb: (detail: import("@goat2/contracts-rs").PullRequestDetail) => void;
   readonly onError?: (error: { readonly code: string; readonly message: string }) => void;
 };
+export interface VcsStatusUpdateEvent {
+  readonly cwd: string;
+  readonly revision: number;
+  readonly updateKind?: import("@goat2/contracts-rs").VcsStatusUpdateKind;
+  readonly status: import("@goat2/contracts-rs").GitStatusResult;
+  readonly machine?: MachineRef;
+}
+export interface VcsBranchUpdateEvent {
+  readonly cwd: string;
+  readonly refName: string | null;
+  readonly isRepo: boolean;
+  readonly machine?: MachineRef;
+}
+type VcsStatusWatch = {
+  readonly cwd: string;
+  readonly includePr?: boolean;
+  readonly includeBranchChanges?: boolean;
+  readonly threadId?: import("@goat2/contracts-rs").ThreadId;
+  readonly machine?: MachineRef;
+  subId: string | null;
+  readonly cb: (event: VcsStatusUpdateEvent) => void;
+  readonly onError?: (error: { readonly code: string; readonly message: string }) => void;
+};
+type VcsBranchWatch = {
+  readonly cwd: string;
+  readonly threadId?: import("@goat2/contracts-rs").ThreadId;
+  readonly machine?: MachineRef;
+  subId: string | null;
+  readonly cb: (event: VcsBranchUpdateEvent) => void;
+  readonly onError?: (error: { readonly code: string; readonly message: string }) => void;
+};
 export type PreviewFrameSubscribeInput = {
   readonly threadId: ThreadId;
   /** The thread's machine when the caller knows it (a remote card); otherwise resolved from the thread. */
@@ -449,6 +482,7 @@ export class HostClient {
   ]);
   private remotePanels = false;
   private remotePanelsSupported: boolean | null = null;
+  private vcsLiveStatusSupported: boolean | null = null;
   private remoteSettings = false;
   private remoteSettingsSupported: boolean | null = null;
   private remoteThreadContextSupported: boolean | null = null;
@@ -481,6 +515,10 @@ export class HostClient {
   private readonly fleetUpdateReqIds = new Map<string, FleetUpdateCommandType>();
   private readonly pullRequestWatches = new Set<PullRequestWatch>();
   private readonly pullRequestSubs = new Map<string, PullRequestWatch>();
+  private readonly vcsStatusWatches = new Set<VcsStatusWatch>();
+  private readonly vcsStatusSubs = new Map<string, VcsStatusWatch>();
+  private readonly vcsBranchWatches = new Set<VcsBranchWatch>();
+  private readonly vcsBranchSubs = new Map<string, VcsBranchWatch>();
   private readonly previewFrameWatches = new Set<PreviewFrameWatch>();
   private readonly previewFrameSubs = new Map<string, PreviewFrameWatch>();
   private previewDisconnectEpoch = 0;
@@ -548,6 +586,7 @@ export class HostClient {
    * the host's own answer (an offline machine) normally arrives first; this one covers a host that never answers. */
   remoteGitStatusTimeoutMs = 40000;
   private pendingReadOnly = new Set<string>();
+  private gitActionProgressListeners = new Map<string, (event: GitActionProgressEvent) => void>();
   /** The current subscribe_cards was sent without a cursor (a cold start from the cache): the host answers "from the
    * start" with every current card and no cards_reset. Its cards replace the cached ones whatever their cardSeq (after
    * a host crash the index starts a new epoch whose cardSeqs begin low again), and cached cards and bots it does not
@@ -593,8 +632,14 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remotePreview?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remotePreview?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean; vcsLiveStatus?: boolean }) | null;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
+      this.vcsLiveStatusSupported =
+        event === "status"
+          ? typed?.vcsLiveStatus === true
+          : event === "error"
+            ? false
+            : null;
       const prevRemotePanelsSupported = this.remotePanelsSupported;
       this.remotePanelsSupported =
         event === "status"
@@ -919,6 +964,8 @@ export class HostClient {
       for (const watch of this.terminalWatches) this.subscribeTerminal(watch);
       for (const watch of this.workspaceWatches) this.subscribeWorkspace(watch);
       for (const watch of this.pullRequestWatches) this.subscribePullRequestWatch(watch);
+      for (const watch of this.vcsStatusWatches) this.subscribeVcsStatusWatch(watch);
+      for (const watch of this.vcsBranchWatches) this.subscribeVcsBranchWatch(watch);
       for (const watch of this.previewFrameWatches) this.subscribePreviewFrameWatch(watch);
     } else if (s === "closed") {
       this.cleanupSubId = null;
@@ -946,6 +993,10 @@ export class HostClient {
       for (const watch of this.workspaceWatches) watch.subId = null;
       this.pullRequestSubs.clear();
       for (const watch of this.pullRequestWatches) watch.subId = null;
+      this.vcsStatusSubs.clear();
+      for (const watch of this.vcsStatusWatches) watch.subId = null;
+      this.vcsBranchSubs.clear();
+      for (const watch of this.vcsBranchWatches) watch.subId = null;
       this.previewDisconnectEpoch += 1;
       this.previewFrameSubs.clear();
       for (const watch of this.previewFrameWatches) {
@@ -967,6 +1018,7 @@ export class HostClient {
       }
       this.pending.clear();
       this.pendingReadOnly.clear();
+      this.gitActionProgressListeners.clear();
       this.forwardReadReqIds.clear();
       this.appearanceReqIds.clear();
       this.fleetUpdateReqIds.clear();
@@ -1367,6 +1419,43 @@ export class HostClient {
       this.pullRequestSubs.get(frame.subId)?.cb(frame.detail);
       return;
     }
+    if (frame.type === "error" && frame.subId !== undefined && this.vcsStatusSubs.has(frame.subId)) {
+      const watch = this.vcsStatusSubs.get(frame.subId);
+      this.vcsStatusSubs.delete(frame.subId);
+      if (watch) {
+        if (watch.subId === frame.subId) watch.subId = null;
+        watch.onError?.({ code: frame.code, message: frame.message || frame.code });
+      }
+      return;
+    }
+    if (frame.type === "vcs_status_changed") {
+      this.vcsStatusSubs.get(frame.subId)?.cb({
+        cwd: frame.cwd,
+        revision: frame.revision,
+        ...(frame.updateKind !== undefined ? { updateKind: frame.updateKind } : {}),
+        status: frame.status,
+        ...(frame.machine !== undefined ? { machine: frame.machine } : {}),
+      });
+      return;
+    }
+    if (frame.type === "error" && frame.subId !== undefined && this.vcsBranchSubs.has(frame.subId)) {
+      const watch = this.vcsBranchSubs.get(frame.subId);
+      this.vcsBranchSubs.delete(frame.subId);
+      if (watch) {
+        if (watch.subId === frame.subId) watch.subId = null;
+        watch.onError?.({ code: frame.code, message: frame.message || frame.code });
+      }
+      return;
+    }
+    if (frame.type === "vcs_branch_changed") {
+      this.vcsBranchSubs.get(frame.subId)?.cb({
+        cwd: frame.cwd,
+        refName: frame.refName,
+        isRepo: frame.isRepo,
+        ...(frame.machine !== undefined ? { machine: frame.machine } : {}),
+      });
+      return;
+    }
     if (frame.type === "error" && frame.subId !== undefined && this.previewFrameSubs.has(frame.subId)) {
       const watch = this.previewFrameSubs.get(frame.subId);
       this.previewFrameSubs.delete(frame.subId);
@@ -1398,7 +1487,12 @@ export class HostClient {
       this.previewFrameSubs.get(frame.subId)?.cb(frame.event);
       return;
     }
+    if (frame.type === "git_action_progress") {
+      this.gitActionProgressListeners.get(frame.reqId)?.(frame.event);
+      return;
+    }
     if (frame.type === "command_result") {
+      this.gitActionProgressListeners.delete(frame.reqId);
       const usageWaiter = this.usagePending.get(frame.reqId);
       if (usageWaiter) {
         this.usagePending.delete(frame.reqId);
@@ -1793,6 +1887,28 @@ export class HostClient {
         watch.onError?.({ code: err.reason, message: err.message });
       }
     }
+    for (const watch of this.vcsStatusWatches) {
+      if (watch.subId !== null) continue;
+      const scope = this.panelThreadFields(watch.threadId, watch.machine);
+      if (!scope.machine) continue;
+      if (this.remotePanels) {
+        this.subscribeVcsStatusWatch(watch);
+      } else if (this.remotePanelsSupported === false) {
+        const err = this.remotePanelsOutdatedError(scope.machine);
+        watch.onError?.({ code: err.reason, message: err.message });
+      }
+    }
+    for (const watch of this.vcsBranchWatches) {
+      if (watch.subId !== null) continue;
+      const scope = this.panelThreadFields(watch.threadId, watch.machine);
+      if (!scope.machine) continue;
+      if (this.remotePanels) {
+        this.subscribeVcsBranchWatch(watch);
+      } else if (this.remotePanelsSupported === false) {
+        const err = this.remotePanelsOutdatedError(scope.machine);
+        watch.onError?.({ code: err.reason, message: err.message });
+      }
+    }
   }
 
   /** Any other command; resolves with its command_result (or a local failure when not connected). */
@@ -1833,6 +1949,7 @@ export class HostClient {
       const timer = retain ? null : setTimeout(() => {
         if (!this.pending.delete(reqId)) return;
         this.pendingReadOnly.delete(reqId);
+        this.gitActionProgressListeners.delete(reqId);
         resolve({
           type: "command_result",
           reqId,
@@ -1843,9 +1960,13 @@ export class HostClient {
         });
       }, effectiveTimeoutMs);
       if (readOnly) this.pendingReadOnly.add(reqId);
+      if (options?.onGitActionProgress) {
+        this.gitActionProgressListeners.set(reqId, options.onGitActionProgress);
+      }
       this.pending.set(reqId, (r) => {
         if (timer !== null) clearTimeout(timer);
         this.pendingReadOnly.delete(reqId);
+        this.gitActionProgressListeners.delete(reqId);
         resolve(r);
       });
       this.send({ ...body, reqId, clientRequestId } as unknown as ClientFrame);
@@ -2642,7 +2763,7 @@ export class HostClient {
    * reconnected host cannot prove whether the first request applied. */
   private mutationAttempts = new Map<string, { id: string; pending: Promise<CommandResult> | null; uncertain: boolean }>();
 
-  private trackedMutation(body: CommandBody, requestedId?: string): Promise<CommandResult> {
+  private trackedMutation(body: CommandBody, requestedId?: string, options?: CommandOptions): Promise<CommandResult> {
     const fingerprint = JSON.stringify(body);
     const attempt = this.mutationAttempts.get(fingerprint) ?? { id: requestedId ?? newId(), pending: null, uncertain: false };
     if (attempt.pending) return attempt.pending;
@@ -2650,7 +2771,7 @@ export class HostClient {
       return Promise.resolve({ type: "command_result", reqId: newId(), ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: `The previous action may have completed. Check its state before trying again. Request key: ${attempt.id}`, retryable: false } });
     }
     this.mutationAttempts.set(fingerprint, attempt);
-    const pending = this.command(body, attempt.id).then((result) => {
+    const pending = this.command(body, attempt.id, options).then((result) => {
       attempt.pending = null;
       if (!result.ok && (result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome")) attempt.uncertain = true;
       else this.mutationAttempts.delete(fingerprint);
@@ -2990,6 +3111,10 @@ export class HostClient {
   watchKeepAwakeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "keepAwakeWhileAgentsWork"); }
   /** True when the host advertises forge + git-actions support on `host_status.forge` (S12 / P3-G). */
   watchForgeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "forge"); }
+  /** True when the host advertises live VCS status/branch subscriptions and isolated upstream refresh. */
+  watchVcsLiveStatusCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "vcsLiveStatus"); }
+  /** Returns whether the current host status advertised `vcsLiveStatus: true`. */
+  hasVcsLiveStatusCapability(): boolean { return this.vcsLiveStatusSupported === true; }
   /** True when the host advertises remote-thread Files, terminal, and Git/Version Control routing (`host_status.remotePanels`). */
   watchRemotePanelsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remotePanels"); }
   /** Returns whether the current host status advertised `remotePanels: true`. */
@@ -3054,6 +3179,112 @@ export class HostClient {
       subId,
       cwd: watch.cwd,
       pullRequest: watch.pullRequest,
+      ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
+      ...(scope.machine !== undefined ? { machine: scope.machine } : {}),
+    });
+  }
+  /** Live `subscribe_vcs_status` / `vcs_status_changed` subscription (OS watchers + automatic upstream fetch). */
+  subscribeVcsStatus(
+    input: {
+      readonly cwd: string;
+      readonly includePr?: boolean;
+      readonly includeBranchChanges?: boolean;
+      readonly threadId?: import("@goat2/contracts-rs").ThreadId;
+      readonly machine?: MachineRef;
+    },
+    cb: (event: VcsStatusUpdateEvent) => void,
+    onError?: (error: { readonly code: string; readonly message: string }) => void,
+  ): () => void {
+    const scope = this.panelThreadFields(input.threadId, input.machine);
+    const watch: VcsStatusWatch = {
+      cwd: input.cwd,
+      ...(input.includePr !== undefined ? { includePr: input.includePr } : {}),
+      ...(input.includeBranchChanges !== undefined ? { includeBranchChanges: input.includeBranchChanges } : {}),
+      ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
+      ...(scope.machine !== undefined ? { machine: scope.machine } : {}),
+      subId: null,
+      cb,
+      ...(onError !== undefined ? { onError } : {}),
+    };
+    this.vcsStatusWatches.add(watch);
+    if (this.snapshot.connection === "open") this.subscribeVcsStatusWatch(watch);
+    return () => {
+      this.vcsStatusWatches.delete(watch);
+      if (watch.subId !== null) {
+        this.vcsStatusSubs.delete(watch.subId);
+        if (this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: watch.subId });
+        watch.subId = null;
+      }
+    };
+  }
+  private subscribeVcsStatusWatch(watch: VcsStatusWatch) {
+    const scope = this.panelThreadFields(watch.threadId, watch.machine);
+    if (scope.machine && !this.remotePanels) {
+      if (this.remotePanelsSupported === false) {
+        const err = this.remotePanelsOutdatedError(scope.machine);
+        watch.onError?.({ code: err.reason, message: err.message });
+      }
+      return;
+    }
+    const subId = `vcs-${++this.subCounter}`;
+    watch.subId = subId;
+    this.vcsStatusSubs.set(subId, watch);
+    this.send({
+      type: "subscribe_vcs_status",
+      subId,
+      cwd: watch.cwd,
+      ...(watch.includePr !== undefined ? { includePr: watch.includePr } : {}),
+      ...(watch.includeBranchChanges !== undefined ? { includeBranchChanges: watch.includeBranchChanges } : {}),
+      ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
+      ...(scope.machine !== undefined ? { machine: scope.machine } : {}),
+    });
+  }
+  /** Live `subscribe_vcs_branch` / `vcs_branch_changed` subscription (lightweight `.git/HEAD` watch). */
+  subscribeVcsBranch(
+    input: {
+      readonly cwd: string;
+      readonly threadId?: import("@goat2/contracts-rs").ThreadId;
+      readonly machine?: MachineRef;
+    },
+    cb: (event: VcsBranchUpdateEvent) => void,
+    onError?: (error: { readonly code: string; readonly message: string }) => void,
+  ): () => void {
+    const scope = this.panelThreadFields(input.threadId, input.machine);
+    const watch: VcsBranchWatch = {
+      cwd: input.cwd,
+      ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
+      ...(scope.machine !== undefined ? { machine: scope.machine } : {}),
+      subId: null,
+      cb,
+      ...(onError !== undefined ? { onError } : {}),
+    };
+    this.vcsBranchWatches.add(watch);
+    if (this.snapshot.connection === "open") this.subscribeVcsBranchWatch(watch);
+    return () => {
+      this.vcsBranchWatches.delete(watch);
+      if (watch.subId !== null) {
+        this.vcsBranchSubs.delete(watch.subId);
+        if (this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: watch.subId });
+        watch.subId = null;
+      }
+    };
+  }
+  private subscribeVcsBranchWatch(watch: VcsBranchWatch) {
+    const scope = this.panelThreadFields(watch.threadId, watch.machine);
+    if (scope.machine && !this.remotePanels) {
+      if (this.remotePanelsSupported === false) {
+        const err = this.remotePanelsOutdatedError(scope.machine);
+        watch.onError?.({ code: err.reason, message: err.message });
+      }
+      return;
+    }
+    const subId = `vcsb-${++this.subCounter}`;
+    watch.subId = subId;
+    this.vcsBranchSubs.set(subId, watch);
+    this.send({
+      type: "subscribe_vcs_branch",
+      subId,
+      cwd: watch.cwd,
       ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
       ...(scope.machine !== undefined ? { machine: scope.machine } : {}),
     });
@@ -3653,13 +3884,32 @@ export class HostClient {
     });
   }
 
-  /** Run a stacked git commit / push / create-PR action (P3-G / S12). */
+  /** Run an explicit non-interactive isolated upstream fetch and return fresh `gitStatus`. */
+  vcsRefreshUpstream(
+    input: Omit<CommandBody<"vcs_refresh_upstream">, "type">,
+    clientRequestId = newId(),
+    options?: Pick<CommandOptions, "timeoutMs" | "retainWhileConnected">,
+  ): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "vcs_refresh_upstream", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, {
+      readOnly: true,
+      retainWhileConnected: options?.retainWhileConnected ?? true,
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    });
+  }
+
+  /** Run a stacked git commit / push / create-PR action (P3-G / S12), streaming live hook progress. */
   gitRunAction(
     input: Omit<CommandBody<"git_run_action">, "type">,
     clientRequestId?: string,
+    options?: { readonly onProgress?: (event: GitActionProgressEvent) => void },
   ): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
-    return this.trackedMutation({ type: "git_run_action", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+    return this.trackedMutation(
+      { type: "git_run_action", ...rest, ...this.panelThreadFields(threadId, machine) },
+      clientRequestId,
+      options?.onProgress ? { onGitActionProgress: options.onProgress } : undefined,
+    );
   }
 
   gitPull(input: Omit<CommandBody<"git_pull">, "type">, clientRequestId = newId()): Promise<CommandResult> {

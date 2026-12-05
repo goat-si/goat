@@ -479,4 +479,117 @@ describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wir
     stopSub();
     unsub();
   });
+
+  it("uses subscribe_vcs_status when host_status.vcsLiveStatus is true, bumps mutations on same-line-count revisions, serves live cache, and routes refreshUpstream through vcs_refresh_upstream", async () => {
+    const h = makeHarness();
+    h.open();
+    const port = createHostForgePort(h.client);
+    const unsubPort = port.subscribe(() => {});
+    const hostStatusSub = h.sent.find((f) => f.type === "subscribe_host_status");
+    expect(hostStatusSub).toBeDefined();
+    if (hostStatusSub?.type === "subscribe_host_status") {
+      h.emit({
+        type: "host_status",
+        subId: hostStatusSub.subId,
+        pressure: { level: "ok", since: "2026-12-04T00:00:00Z", reasons: [], loadPerCore: null, eventLoopDelayMs: null },
+        disk: { level: "ok", since: "2026-12-04T00:00:00Z", availableBytes: 100, totalBytes: 200 },
+        admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
+        forge: true,
+        vcsLiveStatus: true,
+      });
+    }
+
+    const { subscribeWorkspaceMutation, getWorkspaceMutationRevision } = await import("./forgePort.ts");
+    let notifications = 0;
+    const stopWatch = subscribeWorkspaceMutation("/repo-live", () => {
+      notifications += 1;
+    }, h.client);
+
+    const vcsSub = h.sent.find((f) => f.type === "subscribe_vcs_status");
+    expect(vcsSub).toBeDefined();
+    expect(h.sent.some((f) => f.type === "subscribe_workspace")).toBe(false);
+
+    const statusBase = {
+      isRepo: true,
+      hasPrimaryRemote: true,
+      isDefaultRef: true,
+      refName: "main",
+      hasUpstream: true,
+      aheadCount: 0,
+      behindCount: 0,
+      aheadOfDefaultCount: 0,
+      hasWorkingTreeChanges: true,
+      workingTree: {
+        files: [{ path: "src/nested/file.txt", insertions: 1, deletions: 1 }],
+        insertions: 1,
+        deletions: 1,
+      },
+      branchChanges: { baseRef: null, insertions: 1, deletions: 1 },
+      pr: null,
+    };
+
+    if (vcsSub?.type === "subscribe_vcs_status") {
+      // Initial snapshot caches live status without firing a spurious mutation notification.
+      h.emit({
+        type: "vcs_status_changed",
+        subId: vcsSub.subId,
+        cwd: "/repo-live",
+        revision: 1,
+        updateKind: "snapshot",
+        status: statusBase,
+      });
+      expect(notifications).toBe(0);
+
+      // Same-line-count edit advances revision (1 -> 2) and immediately bumps workspace mutation revision.
+      const revBefore = getWorkspaceMutationRevision("/repo-live");
+      h.emit({
+        type: "vcs_status_changed",
+        subId: vcsSub.subId,
+        cwd: "/repo-live",
+        revision: 2,
+        updateKind: "local",
+        status: statusBase,
+      });
+      expect(notifications).toBe(1);
+      expect(getWorkspaceMutationRevision("/repo-live")).toBe(revBefore + 1);
+
+      // Remote push advances revision (2 -> 3) with behindCount: 1; getGitStatus hits live cache with 0 git_status RPCs!
+      h.emit({
+        type: "vcs_status_changed",
+        subId: vcsSub.subId,
+        cwd: "/repo-live",
+        revision: 3,
+        updateKind: "remote",
+        status: { ...statusBase, behindCount: 1 },
+      });
+      expect(notifications).toBe(2);
+      const cached = await port.getGitStatus({ cwd: "/repo-live", includePr: false, includeBranchChanges: true });
+      expect(cached.behindCount).toBe(1);
+      expect(h.sent.filter((f) => f.type === "git_status")).toHaveLength(0);
+    }
+
+    // Explicit refreshUpstream routes through vcs_refresh_upstream RPC.
+    const refreshPromise = port.getGitStatus({
+      cwd: "/repo-live",
+      includePr: false,
+      includeBranchChanges: true,
+      refreshUpstream: true,
+    });
+    const refreshReq = h.sent.find((f) => f.type === "vcs_refresh_upstream");
+    expect(refreshReq).toBeDefined();
+    if (refreshReq?.type === "vcs_refresh_upstream") {
+      h.emit({
+        type: "command_result",
+        reqId: refreshReq.reqId,
+        ok: true,
+        value: { gitStatus: { ...statusBase, behindCount: 2 } },
+      });
+    }
+    const refreshed = await refreshPromise;
+    expect(refreshed.behindCount).toBe(2);
+
+    stopWatch();
+    expect(h.sent.some((f) => f.type === "unsubscribe" && vcsSub?.type === "subscribe_vcs_status" && f.subId === vcsSub.subId)).toBe(true);
+    unsubPort();
+  });
 });

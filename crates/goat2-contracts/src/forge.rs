@@ -449,11 +449,41 @@ pub struct GitWorkingTreeStatus {
     pub deletions: u32,
 }
 
+/// Branch-vs-base diff totals in `GitStatusResult` (v1 `packages/contracts/src/git.ts:245-251`
+/// @ `9a305e95e5b`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GitBranchChanges {
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub base_ref: Option<String>,
+    pub insertions: u32,
+    pub deletions: u32,
+}
+
+/// Source-control provider derived from the repository's primary remote URL
+/// (v1 `packages/contracts/src/sourceControl.ts:12-16` @ `9a305e95e5b`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceControlProviderInfo {
+    pub kind: String,
+    pub name: String,
+    pub base_url: String,
+}
+
 /// Answer to `git_status` (v1 `VcsStatusResult`, `packages/contracts/src/git.ts:216-265` @ 916b5ccc1b2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GitStatusResult {
     pub is_repo: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "SourceControlProviderInfo")]
+    #[ts(optional)]
+    pub source_control_provider: Option<SourceControlProviderInfo>,
     pub has_primary_remote: bool,
     #[serde(
         default,
@@ -481,6 +511,14 @@ pub struct GitStatusResult {
     pub ahead_of_default_count: u32,
     pub has_working_tree_changes: bool,
     pub working_tree: GitWorkingTreeStatus,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "GitBranchChanges")]
+    #[ts(optional)]
+    pub branch_changes: Option<GitBranchChanges>,
     #[serde(deserialize_with = "crate::serde_util::required_nullable")]
     #[schemars(with = "crate::serde_util::Nullable<PullRequestSummary>")]
     pub pr: Option<PullRequestSummary>,
@@ -640,6 +678,71 @@ pub struct GitActionResult {
     pub commit: GitCommitStep,
     pub push: GitPushStep,
     pub pr: GitPrStep,
+}
+
+/// Phase of a stacked Git action (v1 `GitActionProgressPhase`, `packages/contracts/src/git.ts:27` @ 9a305e95e5b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitActionProgressPhase {
+    Branch,
+    Commit,
+    Push,
+    Pr,
+}
+
+/// Output stream for hook progress lines (v1 `GitActionProgressStream`, `packages/contracts/src/git.ts:28` @ 9a305e95e5b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitActionProgressStream {
+    Stdout,
+    Stderr,
+}
+
+/// Live progress event streamed while `git_run_action` is running
+/// (v1 `GitActionProgressEvent`, `packages/contracts/src/git.ts:460-490` @ 9a305e95e5b).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum GitActionProgressEvent {
+    ActionStarted {
+        phases: Vec<GitActionProgressPhase>,
+    },
+    PhaseStarted {
+        phase: GitActionProgressPhase,
+        label: String,
+    },
+    HookStarted {
+        hook_name: String,
+    },
+    HookOutput {
+        #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+        #[schemars(with = "crate::serde_util::Nullable<String>")]
+        hook_name: Option<String>,
+        stream: GitActionProgressStream,
+        text: String,
+    },
+    HookFinished {
+        hook_name: String,
+        #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+        #[schemars(with = "crate::serde_util::Nullable<i32>")]
+        exit_code: Option<i32>,
+        #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+        #[schemars(with = "crate::serde_util::Nullable<u32>")]
+        duration_ms: Option<u32>,
+    },
+}
+
+/// What triggered a `HostFrame::VcsStatusChanged` emission (v1 `VcsStatusStreamEvent.type`,
+/// `packages/contracts/src/git.ts:281-297` @ 9a305e95e5b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VcsStatusUpdateKind {
+    Snapshot,
+    Local,
+    Remote,
 }
 
 /// Answer to `git_create_branch` (v1 `VcsCreateRefResult`, `packages/contracts/src/git.ts:196-199`).

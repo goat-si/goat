@@ -2398,6 +2398,14 @@ async fn handle_merge_back_inner(
         return reply;
     }
     // External work runs outside the lock so other commands can proceed.
+    if matches!(frame, Command::GitRunAction { .. })
+        && !crate::forge::git_actions::progress::admission_allowed()
+    {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "peer authorization revoked before command admission",
+        ));
+    }
     let remote_control = is_remote_control(host, &frame);
     let unlocked = remote_control
         || matches!(
@@ -3850,6 +3858,9 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::LinkThreadPullRequest { .. }
         | Command::UnlinkThreadPullRequest { .. }
         | Command::SubscribePullRequest { .. }
+        | Command::SubscribeVcsStatus { .. }
+        | Command::SubscribeVcsBranch { .. }
+        | Command::VcsRefreshUpstream { .. }
         | Command::SearchThreads { .. }
         | Command::SubscribeTerminal { .. }
         | Command::TerminalInput { .. }
@@ -6725,6 +6736,7 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             memory_dream_enabled,
             memory_dream_require_l1_approval,
             memory_semantic_enabled,
+            automatic_git_fetch_interval,
             ..
         } => {
             let mut next_memory_settings = None;
@@ -6867,6 +6879,9 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     if let Some(on) = memory_semantic_enabled {
                         s.memory_semantic_enabled = on;
                     }
+                    if let Some(ms) = automatic_git_fetch_interval {
+                        s.automatic_git_fetch_interval = ms;
+                    }
                     next_memory_settings = Some((
                         s.memory_enabled,
                         s.memory_sync_enabled,
@@ -6888,6 +6903,9 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     l1_approval,
                     sem_on,
                 );
+            }
+            if let Some(ms) = automatic_git_fetch_interval {
+                host.inner.forge.set_automatic_git_fetch_interval(ms);
             }
             Ok(CommandValue::default())
         }
@@ -7039,6 +7057,12 @@ async fn execute_14(host: &Host, frame: Command) -> Executed {
             .await
             {
                 return Err(Refused::passing_error(err));
+            }
+            if !crate::forge::git_actions::progress::admission_allowed() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::NotAllowed,
+                    "peer authorization revoked before command admission",
+                )));
             }
             let input = crate::forge::git_actions::StackedActionInput {
                 cwd: cwd_path.clone(),

@@ -4421,6 +4421,13 @@
           "description": "Sets [crate::HostSettings::auto_resume_limited_threads]. Absent leaves it; null is invalid.",
           "type": "boolean"
         },
+        "automaticGitFetchInterval": {
+          "description": "Sets [crate::HostSettings::automatic_git_fetch_interval] (milliseconds; 0 = off).\nAbsent leaves it; null is invalid.",
+          "format": "uint32",
+          "maximum": 86400000,
+          "minimum": 0,
+          "type": "integer"
+        },
         "automaticRuntimeUpdates": {
           "description": "Sets [crate::HostSettings::automatic_runtime_updates]. Absent leaves it; null is invalid.\nA person's setting: this frame is the only way to change it.",
           "type": "boolean"
@@ -6515,12 +6522,20 @@
           "pattern": "\\S",
           "type": "string"
         },
+        "includeBranchChanges": {
+          "description": "When true, compute branch-vs-base diff totals (`branchChanges`) in addition to\nworking-tree totals (default false).",
+          "type": "boolean"
+        },
         "includePr": {
           "description": "When true, also consult the linked/open PR for the current branch (default false: zero\nforge I/O on passive status reads).",
           "type": "boolean"
         },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "refreshUpstream": {
+          "description": "When true, run an isolated non-interactive upstream fetch before reading local status\nso `behindCount` reflects recent remote pushes (default false).",
+          "type": "boolean"
         },
         "reqId": {
           "maxLength": 256,
@@ -7235,6 +7250,124 @@
         "subId",
         "cwd",
         "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Open a live VCS status subscription for a folder (v1 `vcs.status` / `VcsStatusBroadcaster`,\n`apps/server/src/vcs/VcsStatusBroadcaster.ts` @ 9a305e95e5b). Emits `vcs_status_changed` on\ninitial read, on local `.git/` or worktree edits, and on periodic isolated upstream fetches\nwhen `automaticGitFetchInterval > 0`. Stops watching and fetching once unsubscribed.",
+      "properties": {
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "includeBranchChanges": {
+          "description": "When true, compute branch-vs-base diff totals (`branchChanges`) on each update\n(default false).",
+          "type": "boolean"
+        },
+        "includePr": {
+          "description": "When true, also consult the linked/open PR for the current branch (default false: zero\nforge I/O on passive status reads).",
+          "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "subscribe_vcs_status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Open a lightweight live current-branch subscription for a folder (v1 `vcs.watchBranch` /\n`headWatchers.ts` @ 9a305e95e5b). Emits `vcs_branch_changed` on initial read and whenever\nHEAD switches branches, detaches, or enters/leaves a Git repository.",
+      "properties": {
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "subscribe_vcs_branch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Run an explicit non-interactive isolated upstream fetch for a folder, broadcast any fresh\nsnapshot to active `subscribe_vcs_status` subscribers, and answer `command_result` with\n`gitStatus`. A read outside the command lock: key reserved with its arguments, every\nidentical repeat refreshes afresh.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "includeBranchChanges": {
+          "description": "When true, compute branch-vs-base diff totals (`branchChanges`, default false).",
+          "type": "boolean"
+        },
+        "includePr": {
+          "description": "When true, also consult the linked/open PR for the current branch (default false).",
+          "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "vcs_refresh_upstream",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd"
       ],
       "type": "object"
     },

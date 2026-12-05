@@ -91,6 +91,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         screen_relay_ready: false,
         git_text_generation: false,
         forge: false,
+        vcs_live_status: false,
         git_pull: false,
         secrets: false,
         slack_channel: false,

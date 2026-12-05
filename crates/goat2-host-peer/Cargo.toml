@@ -15,6 +15,9 @@ workspace = true
 layer = 1
 same_layer_deps = ["goat2-host-api", "goat2-host-kit"]
 
+[features]
+test-support = []
+
 [dependencies]
 goat2-contracts.workspace = true
 goat2-fleet.workspace = true
