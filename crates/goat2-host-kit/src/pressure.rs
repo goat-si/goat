@@ -772,14 +772,11 @@ impl Monitor {
         if stale(st.last_disk, interval, now) {
             st.disk.restart_evidence();
         }
-        if let (Some(available), Some(total)) =
-            (sample.disk_available_bytes, sample.disk_total_bytes)
-            && total > 0
-        {
+        if let Some(available) = sample.disk_available_bytes {
             st.last_disk = Some(now);
             st.disk.step(&sample.disk_only(), &self.settings, now);
             st.disk_available = Some(available);
-            st.disk_total = Some(total);
+            st.disk_total = sample.disk_total_bytes.filter(|total| *total > 0);
         } else {
             st.disk.restart_evidence();
             st.last_disk = None;
@@ -966,6 +963,28 @@ mod tests {
         assert_eq!(snap.disk_level, Level::Critical);
         assert_eq!(snap.load_per_core, Some(3.5));
         assert_eq!(m.inner.lock().unwrap().non_disk.level, Level::Ok);
+    }
+
+    #[test]
+    fn disk_free_without_total_is_judged_by_absolute_thresholds() {
+        for combined in [false, true] {
+            let m = Monitor::new(Settings::default(), at(0));
+            let low = Sample {
+                disk_available_bytes: Some(10 << 30),
+                ..Sample::default()
+            };
+            for t in (0..=180).step_by(30) {
+                if combined {
+                    m.feed(&low, SAMPLE_INTERVAL, at(t));
+                } else {
+                    m.feed_disk_at(&low, Path::new("/a"), SAMPLE_INTERVAL, at(t));
+                }
+            }
+            let snap = m.snapshot();
+            assert_eq!(snap.disk_level, Level::Critical);
+            assert_eq!(snap.disk_total_bytes, None);
+            assert_eq!(snap.disk_available_bytes, low.disk_available_bytes);
+        }
     }
 
     #[test]
