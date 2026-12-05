@@ -1879,6 +1879,12 @@ enum Internal {
         generation: u64,
         read: Option<crate::usage::RateLimitsRead>,
     },
+    TerminalUsageRead {
+        generation: u64,
+        read: Option<crate::usage::RateLimitsRead>,
+        turn_id: String,
+        failure: goat2_contracts::ProviderFailure,
+    },
 }
 
 struct Owned {
@@ -3635,22 +3641,26 @@ impl Actor {
                             }
                         }
                         Some(TurnStatusWire::Failed)
-                            if n.turn.error.as_ref().is_some_and(|e| {
-                                matches!(
-                                    crate::retry::error_code(e.codex_error_info.as_ref())
-                                        .as_deref(),
-                                    Some("usageLimitExceeded" | "rateLimitExceeded")
-                                )
-                            }) =>
+                            if n.turn
+                                .error
+                                .as_ref()
+                                .is_some_and(crate::retry::terminal_usage_limit) =>
                         {
                             let error = n.turn.error.as_ref().expect("matched error");
+                            let sharing_code = crate::retry::sharing_limit_code(error);
                             TurnOutcome::ProviderFailed {
                                 failure: goat2_contracts::ProviderFailure {
                                     class: goat2_contracts::ProviderFailureClass::UsageLimit,
                                     message: error.message.clone(),
-                                    code: crate::retry::error_code(error.codex_error_info.as_ref()),
+                                    code: sharing_code.map(str::to_owned).or_else(|| {
+                                        crate::retry::error_code(error.codex_error_info.as_ref())
+                                    }),
                                     retryable: None,
-                                    reset_at: self.usage.exhausted_reset().map(Some),
+                                    reset_at: if sharing_code.is_some() {
+                                        None
+                                    } else {
+                                        self.usage.exhausted_reset().map(Some)
+                                    },
                                     log: None,
                                 },
                             }
@@ -3694,10 +3704,44 @@ impl Actor {
                         self.owned = Some(owned);
                     } else {
                         self.decline_waiting_steers(&host_turn);
-                        self.emit(EngineEvent::TurnFinished {
-                            turn_id: host_turn,
-                            outcome,
-                        });
+                        if let TurnOutcome::ProviderFailed { failure } = &outcome
+                            && failure.reset_at.is_none()
+                            && !matches!(
+                                failure.code.as_deref(),
+                                Some(
+                                    "subscription_sharing_usage_limit_exceeded"
+                                        | "subscription_sharing_workplace_individual_usage_limit_exceeded"
+                                )
+                            )
+                        {
+                            let conn = self.conn.clone();
+                            let internal = self.internal.clone();
+                            let generation = self.usage.generation();
+                            let failure = failure.clone();
+                            tokio::spawn(async move {
+                                let read = tokio::time::timeout(
+                                    Duration::from_secs(10),
+                                    conn.request::<_, crate::usage::RateLimitsRead>(
+                                        methods::ACCOUNT_RATE_LIMITS_READ,
+                                        &Value::Null,
+                                    ),
+                                )
+                                .await
+                                .ok()
+                                .and_then(Result::ok);
+                                let _ = internal.send(Internal::TerminalUsageRead {
+                                    generation,
+                                    read,
+                                    turn_id: host_turn,
+                                    failure,
+                                });
+                            });
+                        } else {
+                            self.emit(EngineEvent::TurnFinished {
+                                turn_id: host_turn,
+                                outcome,
+                            });
+                        }
                     }
                 } else {
                     if self.native_running.as_deref() == Some(turn.as_str()) {
@@ -5245,6 +5289,32 @@ impl Actor {
                         self.emit(EngineEvent::ProviderUsage { usage });
                     }
                 }
+            }
+            Internal::TerminalUsageRead {
+                generation,
+                read,
+                turn_id,
+                mut failure,
+            } => {
+                // Notifications already received by the transport are newer than the read.
+                while let Ok(inbound) = self.inbound.try_recv() {
+                    Box::pin(self.on_inbound_event(Some(inbound))).await;
+                    if self.exited {
+                        return;
+                    }
+                }
+                if let Some(read) = read {
+                    self.usage.on_read(generation, read);
+                    let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
+                    if let Some(usage) = self.usage.changed(&instance, now_ms()) {
+                        self.emit(EngineEvent::ProviderUsage { usage });
+                    }
+                }
+                failure.reset_at = self.usage.exhausted_reset().map(Some);
+                self.emit(EngineEvent::TurnFinished {
+                    turn_id,
+                    outcome: TurnOutcome::ProviderFailed { failure },
+                });
             }
             Internal::AdoptAnswered {
                 attempt,

@@ -55,6 +55,42 @@ fn http_status(info: Option<&Value>) -> Option<u64> {
         .find_map(|inner| inner.get("httpStatusCode").and_then(Value::as_u64))
 }
 
+/// GOAT 1 treats an exhausted retry with HTTP 429 as a terminal usage limit.
+pub(crate) fn terminal_usage_limit(error: &TurnError) -> bool {
+    let code = error_code(error.codex_error_info.as_ref());
+    sharing_limit_code(error).is_some()
+        || matches!(
+            code.as_deref(),
+            Some("usageLimitExceeded" | "rateLimitExceeded")
+        )
+        || (code.as_deref() == Some("responseTooManyFailedAttempts")
+            && http_status(error.codex_error_info.as_ref()) == Some(429))
+}
+
+/// Sharing caps are not described by the ordinary account allowance (GOAT 1
+/// CodexManagedErrors.ts and CodexManagedFailure.ts at 916b5ccc1b2).
+pub(crate) fn sharing_limit_code(error: &TurnError) -> Option<&'static str> {
+    const CODES: [&str; 2] = [
+        "subscription_sharing_usage_limit_exceeded",
+        "subscription_sharing_workplace_individual_usage_limit_exceeded",
+    ];
+    for text in std::iter::once(error.message.as_str()).chain(error.additional_details.as_deref()) {
+        if text.contains("has reached their Subscription Sharing usage limit") {
+            return Some(CODES[0]);
+        }
+        let value = serde_json::from_str::<Value>(text).unwrap_or(Value::String(text.to_owned()));
+        let value = value.get("error").unwrap_or(&value);
+        let code = value
+            .get("code")
+            .and_then(Value::as_str)
+            .or_else(|| value.as_str());
+        if let Some(code) = CODES.into_iter().find(|candidate| Some(*candidate) == code) {
+            return Some(code);
+        }
+    }
+    None
+}
+
 /// "attempt/max" anywhere in Codex's message ("Reconnecting... 2/5").
 pub(crate) fn progress(message: &str) -> Option<(u32, u32)> {
     let bytes = message.as_bytes();

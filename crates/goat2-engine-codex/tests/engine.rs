@@ -3250,6 +3250,148 @@ async fn an_instance_session_redacts_its_home_from_every_event() {
 }
 
 #[tokio::test]
+async fn sharing_limit_never_uses_the_account_reset() {
+    let t = load("codex-0.167.0/basic.json");
+    let mut entries: Vec<Entry> = t.entries[..12].to_vec();
+    entries.push(emit(json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 100, "resetsAt": 1795960000}}}})));
+    let Entry::EmitInbound {
+        frame: mut done, ..
+    } = t.entries[22].clone()
+    else {
+        panic!("entry 22 is turn/completed")
+    };
+    done["params"]["turn"]["status"] = json!("failed");
+    done["params"]["turn"]["error"] = json!({"message": "usage limit reached", "codexErrorInfo": "usageLimitExceeded", "additionalDetails": "{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\"}}"});
+    entries.push(emit(done));
+    let t = synthetic("sharing-limit", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let events = until(&mut h, is_finished).await;
+    let Some(EngineEvent::TurnFinished {
+        outcome: TurnOutcome::ProviderFailed { failure },
+        ..
+    }) = events.last()
+    else {
+        panic!("{events:#?}")
+    };
+    assert_eq!(failure.class, ProviderFailureClass::UsageLimit);
+    assert_eq!(
+        failure.code.as_deref(),
+        Some("subscription_sharing_usage_limit_exceeded")
+    );
+    assert_eq!(failure.reset_at, None);
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn first_turn_429_reads_account_reset_before_terminal() {
+    let t = load("codex-0.167.0/basic.json");
+    let mut entries: Vec<Entry> = t.entries[..12].to_vec();
+    let Entry::EmitInbound {
+        frame: mut done, ..
+    } = t.entries[22].clone()
+    else {
+        panic!("entry 22 is turn/completed")
+    };
+    done["params"]["turn"]["status"] = json!("failed");
+    done["params"]["turn"]["error"] = json!({"message": "usage limit reached", "codexErrorInfo": {"responseTooManyFailedAttempts": {"httpStatusCode": 429}}});
+    entries.push(emit(done));
+    entries.push(expect(
+        json!({"id": 99, "method": "account/rateLimits/read"}),
+    ));
+    entries.push(emit(json!({"id": 99, "result": {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 100, "resetsAt": 1795960000}}}})));
+    let t = synthetic("first-429-reset", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let events = until(&mut h, is_finished).await;
+    let Some(EngineEvent::TurnFinished {
+        outcome: TurnOutcome::ProviderFailed { failure },
+        ..
+    }) = events.last()
+    else {
+        panic!("{events:#?}")
+    };
+    assert_eq!(failure.class, ProviderFailureClass::UsageLimit);
+    assert_eq!(
+        failure.code.as_deref(),
+        Some("responseTooManyFailedAttempts")
+    );
+    assert_eq!(
+        failure.reset_at.as_ref().and_then(|v| v.as_deref()),
+        Some("2026-11-29T13:46:40.000Z")
+    );
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn first_turn_limit_read_failure_and_newer_notification() {
+    for newer in [false, true] {
+        let t = load("codex-0.167.0/basic.json");
+        let mut entries: Vec<Entry> = t.entries[..12].to_vec();
+        let Entry::EmitInbound {
+            frame: mut done, ..
+        } = t.entries[22].clone()
+        else {
+            panic!("entry 22 is turn/completed")
+        };
+        done["params"]["turn"]["status"] = json!("failed");
+        done["params"]["turn"]["error"] =
+            json!({"message": "usage limit reached", "codexErrorInfo": "usageLimitExceeded"});
+        entries.push(emit(done));
+        entries.push(expect(
+            json!({"id": 99, "method": "account/rateLimits/read"}),
+        ));
+        if newer {
+            entries.push(emit(json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 100, "resetsAt": 1795963600}}}})));
+            entries.push(emit(json!({"id": 99, "result": {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 100, "resetsAt": 1795960000}}}})));
+        } else {
+            entries.push(emit(
+                json!({"id": 99, "error": {"code": -32603, "message": "read failed"}}),
+            ));
+        }
+        let t = synthetic("first-limit-read", entries);
+        let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+        accepted(
+            h.session
+                .start_turn(
+                    input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                    &settings(RuntimeMode::ApprovalRequired),
+                )
+                .await,
+        );
+        let events = until(&mut h, is_finished).await;
+        let Some(EngineEvent::TurnFinished {
+            outcome: TurnOutcome::ProviderFailed { failure },
+            ..
+        }) = events.last()
+        else {
+            panic!("{events:#?}")
+        };
+        assert_eq!(failure.class, ProviderFailureClass::UsageLimit);
+        assert_eq!(
+            failure.reset_at.as_ref().and_then(|v| v.as_deref()),
+            newer.then_some("2026-11-29T14:46:40.000Z")
+        );
+        assert_eq!(events.iter().filter(|event| is_finished(event)).count(), 1);
+        finish(h).await;
+    }
+}
+
+#[tokio::test]
 async fn failed_usage_limit_turn_retains_classification_and_reset() {
     let t = load("codex-0.167.0/basic.json");
     let mut entries: Vec<Entry> = t.entries[..12].to_vec();
