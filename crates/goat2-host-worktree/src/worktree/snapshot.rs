@@ -843,6 +843,62 @@ impl SnapshotStore {
         })
     }
 
+    /// Remove a single ledger-owned snapshot after the caller has authorized it. An error after
+    /// Git commits can leave a stale ledger row; callers must report the failure and rescan.
+    pub async fn remove_exact(
+        &self,
+        git: &Git,
+        thread_id: &str,
+        snapshot_ref: &str,
+        snapshot_sha: &str,
+    ) -> Result<bool, String> {
+        if !snapshot_ref.starts_with("refs/goat/snapshots/")
+            || snapshot_ref
+                .bytes()
+                .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+            || !(snapshot_sha.len() == 40 || snapshot_sha.len() == 64)
+            || !snapshot_sha.bytes().all(|b| b.is_ascii_hexdigit())
+            || snapshot_sha.bytes().all(|b| b == b'0')
+        {
+            return Ok(false);
+        }
+        let matches: Vec<_> = self
+            .rows()?
+            .into_iter()
+            .filter(|row| {
+                row.thread_id == thread_id
+                    && row.snapshot_ref == snapshot_ref
+                    && row.snapshot_sha == snapshot_sha
+            })
+            .collect();
+        if matches.len() != 1 {
+            return Ok(false);
+        }
+        let row = &matches[0];
+        git.run(
+            "worktree.snapshot",
+            &row.workspace_root,
+            &["check-ref-format", snapshot_ref],
+            GitOptions::default(),
+        )
+        .await
+        .map_err(|_| "invalid snapshot ref")?;
+        git.delete_direct_ref(&row.workspace_root, snapshot_ref, snapshot_sha)
+            .await?;
+        let removed = self.update(|rows| {
+            if let Some(index) = rows.iter().position(|r| r == row) {
+                rows.remove(index);
+                true
+            } else {
+                false
+            }
+        })?;
+        if !removed {
+            return Err("snapshot ledger changed during ref deletion".into());
+        }
+        Ok(true)
+    }
+
     /// Deletes each picked row's ref (compare-and-swap on its commit), then the row; a ref git
     /// would not delete keeps its row, as v1 `remove`.
     async fn remove(&self, git: &Git, pick: impl Fn(&SnapshotRow) -> bool) -> usize {
@@ -992,5 +1048,85 @@ mod storage_tests {
                 .restored_at
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    async fn exact_removal_rejects_replaced_refs_and_preserves_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        git(&root, &["init", "-q"]);
+        git(&root, &["config", "user.name", "Test"]);
+        git(&root, &["config", "user.email", "test@example.invalid"]);
+        std::fs::write(root.join("file"), "base").unwrap();
+        git(&root, &["add", "file"]);
+        git(&root, &["commit", "-qm", "base"]);
+        std::fs::write(root.join("file"), "change").unwrap();
+        let store = SnapshotStore::new(&dir.path().join("data"));
+        let runner = Git::default();
+        let input = CaptureInput {
+            thread_id: "thread".into(),
+            project_id: None,
+            workspace_root: root.clone(),
+            worktree_path: root.clone(),
+            branch: None,
+            base_ref: None,
+            reason: "test".into(),
+        };
+        let row = store.capture(&runner, &input).await.unwrap();
+        let other = store.capture(&runner, &input).await.unwrap();
+        assert!(
+            !store
+                .remove_exact(&runner, "wrong", &row.snapshot_ref, &row.snapshot_sha)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .remove_exact(&runner, "thread", &row.snapshot_ref, &other.head_sha)
+                .await
+                .unwrap()
+        );
+        let symbolic_target = "refs/goat/snapshots/keep/ref";
+        git(&root, &["update-ref", symbolic_target, &row.snapshot_sha]);
+        git(&root, &["symbolic-ref", &row.snapshot_ref, symbolic_target]);
+        assert!(
+            store
+                .remove_exact(&runner, "thread", &row.snapshot_ref, &row.snapshot_sha)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            git(&root, &["symbolic-ref", &row.snapshot_ref]),
+            symbolic_target
+        );
+        git(&root, &["symbolic-ref", "--delete", &row.snapshot_ref]);
+        git(&root, &["update-ref", &row.snapshot_ref, &row.head_sha]);
+        assert!(
+            store
+                .remove_exact(&runner, "thread", &row.snapshot_ref, &row.snapshot_sha)
+                .await
+                .is_err()
+        );
+        assert_eq!(store.rows().unwrap().len(), 2);
+        git(&root, &["update-ref", &row.snapshot_ref, &row.snapshot_sha]);
+        assert!(
+            store
+                .remove_exact(&runner, "thread", &row.snapshot_ref, &row.snapshot_sha)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            git(&root, &["rev-parse", &other.snapshot_ref]),
+            other.snapshot_sha
+        );
+        git(&root, &["pack-refs", "--all"]);
+        assert!(
+            store
+                .remove_exact(&runner, "thread", &other.snapshot_ref, &other.snapshot_sha)
+                .await
+                .unwrap()
+        );
+        assert!(store.rows().unwrap().is_empty());
     }
 }

@@ -204,6 +204,35 @@ impl Default for Git {
 /// behind.
 pub use goat2_engine_api::GroupGuard;
 
+// On cancellation, closing stdin lets update-ref abort its prepared transaction and remove its
+// ref locks. Only kill the process group if it fails to exit after that bounded grace period.
+struct RefTransaction {
+    child: Option<tokio::process::Child>,
+    input: Option<tokio::process::ChildStdin>,
+    guard: Option<GroupGuard>,
+}
+
+impl Drop for RefTransaction {
+    fn drop(&mut self) {
+        drop(self.input.take());
+        let (Some(mut child), Some(mut guard)) = (self.child.take(), self.guard.take()) else {
+            return;
+        };
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                if !matches!(
+                    tokio::time::timeout(Duration::from_secs(5), child.wait()).await,
+                    Ok(Ok(_))
+                ) {
+                    guard.kill();
+                    let _ = child.wait().await;
+                }
+                guard.disarm();
+            });
+        }
+    }
+}
+
 /// Owns the git child; dropped before git exited (a cancelled run), it kills git and keeps
 /// [`GitOptions::hold_until_exit`] until git is gone.
 struct ExitGate {
@@ -257,6 +286,158 @@ impl Git {
         }
     }
 
+    /// Delete a direct ref while holding Git's prepared transaction lock during the type check.
+    /// Restricted to the files ref backend: other backends are not covered by this proof.
+    pub(crate) async fn delete_direct_ref(
+        &self,
+        cwd: &Path,
+        reference: &str,
+        oid: &str,
+    ) -> Result<(), String> {
+        use tokio::io::AsyncBufReadExt;
+        let backend = self
+            .run(
+                "worktree.snapshot",
+                cwd,
+                &["config", "--get", "extensions.refStorage"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|_| "cannot inspect Git ref backend")?;
+        if !((backend.exit_code == Some(1) && backend.stdout.is_empty())
+            || (backend.exit_code == Some(0) && backend.stdout.trim() == "files"))
+        {
+            return Err("unsupported Git ref backend".into());
+        }
+        let operation = async {
+            let mut cmd = Command::new(&self.program);
+            cmd.args(["update-ref", "--stdin"]).current_dir(cwd);
+            for name in REPOSITORY_SELECTORS {
+                cmd.env_remove(name);
+            }
+            cmd.env("GIT_OPTIONAL_LOCKS", "0");
+            for (key, value) in server_git_config_env(std::env::var("GIT_CONFIG_COUNT").ok()) {
+                cmd.env(key, value);
+            }
+            goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
+            goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            #[cfg(unix)]
+            cmd.process_group(0);
+            let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+                .map_err(|_| "cannot start Git ref transaction")?;
+            let guard = GroupGuard::new(child.id());
+            let input = child.stdin.take().ok_or("missing Git transaction input")?;
+            let mut output = tokio::io::BufReader::new(
+                child
+                    .stdout
+                    .take()
+                    .ok_or("missing Git transaction output")?,
+            );
+            let mut transaction = RefTransaction {
+                child: Some(child),
+                input: Some(input),
+                guard: Some(guard),
+            };
+            let input = transaction
+                .input
+                .as_mut()
+                .ok_or("missing Git transaction input")?;
+            async fn reply(
+                output: &mut tokio::io::BufReader<tokio::process::ChildStdout>,
+                expected: &str,
+            ) -> Result<(), &'static str> {
+                let mut line = String::new();
+                (&mut *output)
+                    .take(256)
+                    .read_line(&mut line)
+                    .await
+                    .map_err(|_| "cannot read Git transaction reply")?;
+                if line != expected {
+                    return Err("Git ref transaction refused");
+                }
+                Ok(())
+            }
+            input
+                .write_all(b"start\n")
+                .await
+                .map_err(|_| "cannot start Git ref transaction")?;
+            reply(&mut output, "start: ok\n").await?;
+            input
+                .write_all(
+                    format!("option no-deref\ndelete {reference} {oid}\nprepare\n").as_bytes(),
+                )
+                .await
+                .map_err(|_| "cannot prepare Git ref transaction")?;
+            reply(&mut output, "prepare: ok\n").await?;
+            let kind = self
+                .run(
+                    "worktree.snapshot",
+                    cwd,
+                    &["symbolic-ref", "--quiet", "--no-recurse", reference],
+                    GitOptions {
+                        allow_non_zero_exit: true,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|_| "cannot inspect snapshot ref")?;
+            if kind.exit_code != Some(1) || !kind.stdout.is_empty() {
+                input
+                    .write_all(b"abort\n")
+                    .await
+                    .map_err(|_| "cannot abort Git ref transaction")?;
+                reply(&mut output, "abort: ok\n").await?;
+                drop(transaction.input.take());
+                transaction
+                    .child
+                    .as_mut()
+                    .ok_or("missing Git transaction child")?
+                    .wait()
+                    .await
+                    .map_err(|_| "cannot wait for aborted Git ref transaction")?;
+                transaction
+                    .guard
+                    .as_mut()
+                    .ok_or("missing Git transaction guard")?
+                    .disarm();
+                return Err("snapshot ref is symbolic or inaccessible");
+            }
+            input
+                .write_all(b"commit\n")
+                .await
+                .map_err(|_| "cannot commit Git ref transaction")?;
+            reply(&mut output, "commit: ok\n").await?;
+            drop(transaction.input.take());
+            let status = transaction
+                .child
+                .as_mut()
+                .ok_or("missing Git transaction child")?
+                .wait()
+                .await
+                .map_err(|_| "cannot wait for Git ref transaction")?;
+            if !status.success() {
+                return Err("Git ref transaction failed");
+            }
+            transaction
+                .guard
+                .as_mut()
+                .ok_or("missing Git transaction guard")?
+                .disarm();
+            Ok(())
+        };
+        tokio::time::timeout(Duration::from_secs(10), operation)
+            .await
+            .map_err(|_| "Git ref transaction timed out".to_string())?
+            .map_err(str::to_string)
+    }
+
     /// Runs git and returns its output. Non-zero exit is an error unless
     /// `allow_non_zero_exit`; a stall, timeout or cancellation kills git's whole process group.
     pub async fn run<S: AsRef<str>>(
@@ -296,6 +477,7 @@ impl Git {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+        goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
         #[cfg(unix)]
         cmd.process_group(0);
         goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
@@ -303,7 +485,7 @@ impl Git {
         // process forks and briefly holds the writer's descriptor: retry a few times.
         let mut attempts = 0u64;
         let spawned = loop {
-            match cmd.spawn() {
+            match goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()) {
                 Ok(child) => break child,
                 Err(e) if e.raw_os_error() == Some(ETXTBSY) && attempts < 10 => {
                     attempts += 1;
@@ -859,6 +1041,72 @@ pub fn stderr_summary(stderr: &str) -> Option<String> {
 mod tests {
     use super::{Git, GitOptions, complete};
     use std::path::Path;
+
+    #[tokio::test]
+    async fn dropped_prepared_ref_transaction_releases_its_lock() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| {
+            let output = goat2_host_testkit::git()
+                .current_dir(dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.name", "Test"]);
+        run(&["config", "user.email", "test@example.invalid"]);
+        run(&["commit", "--allow-empty", "-qm", "base"]);
+        let oid = run(&["rev-parse", "HEAD"]);
+        let reference = "refs/goat/snapshots/thread/cancel";
+        run(&["update-ref", reference, &oid]);
+        let mut command = tokio::process::Command::new("git");
+        command
+            .current_dir(dir.path())
+            .args(["update-ref", "--stdin"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        goat2_engine_api::process::scrub_host_runtime_env(command.as_std_mut());
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).unwrap();
+        let guard = super::GroupGuard::new(child.id());
+        let mut input = child.stdin.take().unwrap();
+        let mut output = tokio::io::BufReader::new(child.stdout.take().unwrap());
+        input
+            .write_all(
+                format!("start\noption no-deref\ndelete {reference} {oid}\nprepare\n").as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).await.unwrap();
+        assert_eq!(line, "start: ok\n");
+        line.clear();
+        output.read_line(&mut line).await.unwrap();
+        assert_eq!(line, "prepare: ok\n");
+        let lock = dir
+            .path()
+            .join(".git/refs/goat/snapshots/thread/cancel.lock");
+        assert!(lock.exists());
+        drop(super::RefTransaction {
+            child: Some(child),
+            input: Some(input),
+            guard: Some(guard),
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while lock.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(run(&["rev-parse", "--verify", reference]), oid);
+    }
 
     #[tokio::test]
     async fn stdout_bytes_preserve_invalid_utf8() {
