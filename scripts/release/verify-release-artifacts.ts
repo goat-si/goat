@@ -4,7 +4,6 @@
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import * as rt from "./release-types.ts";
 import type {
   AssetDigest, CommandRunner, CrossArch, CrossPlatform, HostReleaseFeed, HostReleaseFeedArchive,
@@ -22,17 +21,12 @@ import {
 import { MACOS_SERVER_NODE_MAX_MINOS_VERSION, auditLinuxTreeElfFloors, auditMacTreeMachOFloors } from "./verify-abi-floor.ts";
 import { checkServerPieces } from "./verify-server-archive.ts";
 import { removeTempTree } from "./temp-cleanup.ts";
+import { CROSS_TARGETS } from "./cross-targets.ts";
 
 export { parseXmlPlist } from "./release-types.ts";
 export { checkEntitlementsProblems, checkInfoPlistProblems } from "./verify-binary-format.ts";
 
 const REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/u;
-const CROSS_TARGETS: ReadonlyArray<{ readonly platform: CrossPlatform; readonly arch: CrossArch }> = [
-  { platform: "linux", arch: "x64" },
-  { platform: "linux", arch: "arm64" },
-  { platform: "windows", arch: "x64" },
-  { platform: "windows", arch: "arm64" },
-];
 const WIN_ZIP_LIST_PS =
   "Add-Type -AssemblyName System.IO.Compression.FileSystem; $z=[IO.Compression.ZipFile]::OpenRead($env:GOAT2_ZIP_PATH); try { foreach ($e in $z.Entries) { $m=(($e.ExternalAttributes -shr 16) -band 61440); $k=if ($m -eq 40960) {'L'} elseif ($e.FullName.EndsWith('/') -or $e.FullName.EndsWith('\\')) {'D'} else {'F'}; Write-Output \"$k`t$($e.FullName)\" } } finally { $z.Dispose() }";
 const WIN_ZIP_EXPAND_PS =
@@ -573,26 +567,8 @@ export async function verifyPlatformArtifacts(
   }
 
   if (debName && present.has(debName)) {
-    const debPath = join(dir, debName);
-    const packageName = rt.linuxDebPackageName(options.channel);
-    const audit = await runner("python3", [fileURLToPath(new URL("./verify-deb.py", import.meta.url)), debPath, packageName, rt.linuxDebVersion(version), arch === "x64" ? "amd64" : "arm64"]);
-    if (audit.exitCode !== 0) problems.push(`${debName}: Debian archive audit failed: ${(audit.stderr || audit.stdout).trim()}`);
-    else {
-      checks.push(`${debName}: Debian control, paths, ownership and modes`);
-      const tempDeb = await mkdtemp(join(tmpdir(), "goat2-verify-deb-"));
-      try {
-        const extracted = await runner("dpkg-deb", ["--extract", debPath, tempDeb]);
-        if (extracted.exitCode !== 0) problems.push(`${debName}: extraction failed: ${(extracted.stderr || extracted.stdout).trim()}`);
-        else {
-          const appRoot = join(tempDeb, "opt", packageName);
-          const tree = await inspectLinuxDesktopTree({ extractRoot: tempDeb, appRoot, label: debName, channel: options.channel, arch, problems, checks });
-          if (tree.bundledPublicKeySha256 !== bundledPublicKeySha256) problems.push(`${debName}: bundled public key differs from portable tar`);
-          else checks.push(`${debName}: bundled public key matches portable tar`);
-          const { checkDesktopFuses } = await import("./desktop-fuses.ts");
-          await checkDesktopFuses({ platform: "linux", appDir: appRoot, exeName: packageName, label: debName, problems, checks });
-        }
-      } finally { await removeTempTree(tempDeb); }
-    }
+    const { verifyDebArtifact } = await import("./verify-deb.ts");
+    await verifyDebArtifact({ dir, debName, channel: options.channel, version, arch, runner, problems, checks, bundledPublicKeySha256 });
   }
 
   checkExpectedBundledKey(bundledPublicKeySha256, expectedPubSha256, problems, checks);

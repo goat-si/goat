@@ -4,6 +4,7 @@ import posixpath
 import subprocess
 import sys
 import tarfile
+import tempfile
 
 
 def fail(message):
@@ -11,19 +12,22 @@ def fail(message):
 
 
 def members(package, option):
-    proc = subprocess.Popen(["dpkg-deb", option, package], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    try:
-        with tarfile.open(fileobj=proc.stdout, mode="r|*") as archive:
-            yield archive
-        stderr = proc.stderr.read().decode("utf-8", "replace")
-        if proc.wait() != 0:
-            fail(f"dpkg-deb {option}: {stderr}")
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-        proc.stdout.close()
-        proc.stderr.close()
+    with tempfile.TemporaryFile() as errors:
+        proc = subprocess.Popen(["dpkg-deb", option, package], stdout=subprocess.PIPE, stderr=errors)
+        try:
+            with tarfile.open(fileobj=proc.stdout, mode="r|*") as archive:
+                yield archive
+            while proc.stdout.read(65536):
+                pass
+            if proc.wait() != 0:
+                errors.seek(0)
+                stderr = errors.read().decode("utf-8", "replace")
+                fail(f"dpkg-deb {option}: {stderr}")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
 
 
 def audit(package, name, version, arch):

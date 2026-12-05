@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 
-it("audits real Debian archive metadata and rejects privileged additions and maintainer scripts", async () => {
+it("audits real Debian archive metadata and rejects privileged additions and maintainer scripts", { skip: process.platform !== "linux" }, async () => {
   const root = await mkdtemp(join(tmpdir(), "goat2-deb-test-"));
   try {
     const pkg = join(root, "pkg");
@@ -46,5 +46,35 @@ it("audits real Debian archive metadata and rejects privileged additions and mai
     await writeFile(join(pkg, "DEBIAN/postinst"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     build();
     assert.notEqual(audit().status, 0);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("drains tar padding and verbose stderr before waiting for dpkg-deb", { skip: process.platform !== "linux" }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "goat2-deb-pipe-"));
+  try {
+    const fake = join(root, "dpkg-deb");
+    await writeFile(fake, `#!/usr/bin/python3
+import io, sys, tarfile
+out = io.BytesIO()
+with tarfile.open(fileobj=out, mode="w") as archive:
+    info = tarfile.TarInfo("control")
+    info.size = 0
+    archive.addfile(info)
+sys.stderr.buffer.write(b"e" * 200000)
+sys.stderr.buffer.flush()
+sys.stdout.buffer.write(out.getvalue() + b"\\0" * 2000000)
+`);
+    await chmod(fake, 0o755);
+    const code = `import importlib.util
+spec = importlib.util.spec_from_file_location('verify_deb', 'scripts/release/verify-deb.py')
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+for archive in module.members('unused', '--ctrl-tarfile'):
+    list(archive)
+`;
+    const result = spawnSync("python3", ["-c", code], {
+      env: { ...process.env, PATH: `${root}:${process.env.PATH ?? ""}` }, encoding: "utf8", timeout: 5000,
+    });
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
