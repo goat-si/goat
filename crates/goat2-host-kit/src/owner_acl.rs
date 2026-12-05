@@ -531,18 +531,6 @@ mod tests {
             .to_string()
     }
 
-    fn folder(root: &Path, name: &str, grants: &[&str]) -> std::path::PathBuf {
-        let dir = root.join(name);
-        std::fs::create_dir(&dir).unwrap();
-        let mut args = vec!["/inheritance:r"];
-        for g in grants {
-            args.push("/grant:r");
-            args.push(g);
-        }
-        icacls(&dir, &args);
-        dir
-    }
-
     fn verdict_of(text: &str, kind: Kind) -> Verdict {
         let sd = sddl(text).unwrap();
         let user = TokenUser::current().unwrap();
@@ -646,28 +634,58 @@ mod tests {
         );
     }
 
-    /// R1 P2: the same rule on real folders (set with icacls, independent of this module).
+    /// icacls' own view of a path, for failure messages.
+    fn shown(path: &Path) -> String {
+        let out = std::process::Command::new("icacls")
+            .arg(path)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// R1 P2: the same rule on real folders. Each starts exact (created by [Pinned::create],
+    /// checked) and gets one change made with icacls, independent of this module.
     #[test]
     fn each_departure_from_the_exact_entry_is_refused() {
         let root = tempfile::tempdir().unwrap();
         let sid = user_sid();
-        let exact = folder(root.path(), "exact", &[&format!("*{sid}:(OI)(CI)F")]);
-        assert!(is_owner_only(&exact).unwrap(), "control: the exact entry");
-        let no_inherit = folder(root.path(), "no-inherit", &[&format!("*{sid}:F")]);
-        assert!(!is_owner_only(&no_inherit).unwrap(), "entry without OI|CI");
-        let partial = folder(root.path(), "partial", &[&format!("*{sid}:(OI)(CI)R")]);
-        assert!(!is_owner_only(&partial).unwrap(), "less than full control");
-        let two = folder(root.path(), "two", &[&format!("*{sid}:(OI)(CI)F")]);
+        let exact = |name: &str| {
+            let dir = root.path().join(name);
+            drop(Pinned::create(&dir, Kind::Dir).unwrap());
+            assert!(is_owner_only(&dir).unwrap(), "control: {}", shown(&dir));
+            dir
+        };
+        let refused = |dir: &Path, why: &str| {
+            assert!(!is_owner_only(dir).unwrap(), "{why}: {}", shown(dir));
+        };
+        let no_inherit = exact("no-inherit");
+        icacls(&no_inherit, &["/grant:r", &format!("*{sid}:F")]);
+        refused(&no_inherit, "entry without OI|CI");
+        let partial = exact("partial");
+        icacls(&partial, &["/grant:r", &format!("*{sid}:(OI)(CI)R")]);
+        refused(&partial, "less than full control");
+        let two = exact("two");
         icacls(&two, &["/grant", &format!("*{sid}:(RD)")]);
-        assert!(!is_owner_only(&two).unwrap(), "two entries");
-        // Inherited from an exact parent: one entry for this user, but not protected.
-        let inherited = exact.join("child");
-        std::fs::create_dir(&inherited).unwrap();
-        assert!(!is_owner_only(&inherited).unwrap(), "unprotected folder");
-        // A file made inside inherits the one entry: owner-only as a file.
-        let child = exact.join("file");
-        std::fs::write(&child, b"x").unwrap();
-        assert!(is_owner_only(&child).unwrap());
+        refused(&two, "two entries");
+        let everyone = exact("everyone");
+        icacls(&everyone, &["/grant", "*S-1-1-0:(OI)(CI)R"]);
+        refused(&everyone, "an entry for Everyone");
+        let unprotected = exact("unprotected");
+        icacls(&unprotected, &["/inheritance:e"]);
+        refused(&unprotected, "inheritance enabled");
+        // Inside an exact folder: a child folder inherits one entry but is not protected; a
+        // file inherits the one entry and is owner-only as a file.
+        let parent = exact("parent");
+        let child = parent.join("child");
+        std::fs::create_dir(&child).unwrap();
+        refused(&child, "unprotected child folder");
+        let file = parent.join("file");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(
+            is_owner_only(&file).unwrap(),
+            "inherited file: {}",
+            shown(&file)
+        );
     }
 
     /// Created objects carry the exact descriptor from the start; an existing one with an
