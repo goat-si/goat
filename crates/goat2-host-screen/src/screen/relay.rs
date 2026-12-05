@@ -302,6 +302,8 @@ pub struct TabOwner {
     pub owner: BrowserTabOwner,
     pub sequence: u64,
     pub closed: bool,
+    pub title: Option<String>,
+    pub url: Option<String>,
     controller: Option<ScreenTabController>,
 }
 
@@ -667,6 +669,7 @@ impl TabRelay {
         owner: BrowserTabOwner,
         closed: bool,
         controller: Option<&ScreenTabController>,
+        _metadata: Option<(&str, &str)>,
     ) {
         let key = tab_key(&tab_ref);
         if !closed && !state.owners.contains_key(&key) && state.owners.len() >= TABS_KEPT {
@@ -688,6 +691,8 @@ impl TabRelay {
         let controller = controller
             .filter(|value| !matches!(value, ScreenTabController::Unknown(_)))
             .cloned();
+        // Never retain page metadata: the desktop cannot yet prove all frame secrets were read.
+        let (title, url) = (None, None);
         if let Some(old) = state.owners.get(&key) {
             if tab_ref.generation < old.tab_ref.generation
                 || (old.closed && tab_ref.generation == old.tab_ref.generation)
@@ -698,6 +703,8 @@ impl TabRelay {
                 && old.owner == owner
                 && old.closed == closed
                 && old.controller == controller
+                && old.title == title
+                && old.url == url
                 && !future
                 && !human_report
             {
@@ -711,6 +718,8 @@ impl TabRelay {
             sequence: state.owner_sequence,
             closed,
             controller,
+            title,
+            url,
         };
         if closed {
             let _ = self.owners_tx.send(record);
@@ -729,7 +738,14 @@ impl TabRelay {
             .map(|entry| entry.tab_ref.clone())
             .collect();
         for tab in live {
-            self.publish_owner(state, tab, BrowserTabOwner::Indeterminate, false, None);
+            self.publish_owner(
+                state,
+                tab,
+                BrowserTabOwner::Indeterminate,
+                false,
+                None,
+                None,
+            );
         }
     }
 
@@ -1035,6 +1051,20 @@ impl TabRelay {
         reset: Option<&ScreenTabReset>,
         controller: Option<&ScreenTabController>,
     ) -> bool {
+        self.event_with_metadata(seq, thread_key, tab_ref, kind, reset, controller, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn event_with_metadata(
+        &self,
+        seq: u64,
+        thread_key: &ScreenRelayThreadKey,
+        tab_ref: &ScreenTabRef,
+        kind: &ScreenTabEventKind,
+        reset: Option<&ScreenTabReset>,
+        controller: Option<&ScreenTabController>,
+        metadata: Option<(&str, &str)>,
+    ) -> bool {
         let mut state = self.state.lock().unwrap();
         if state.current.as_ref().is_none_or(|a| a.seq != seq)
             || tab_ref.thread_id.as_str() != thread_key.as_str()
@@ -1054,7 +1084,14 @@ impl TabRelay {
                 Some(ScreenTabController::Human) if !closed => BrowserTabOwner::Person,
                 _ => BrowserTabOwner::Indeterminate,
             };
-            self.publish_owner(&mut state, tab_ref.clone(), owner, closed, controller);
+            self.publish_owner(
+                &mut state,
+                tab_ref.clone(),
+                owner,
+                closed,
+                controller,
+                metadata,
+            );
         }
         true
     }

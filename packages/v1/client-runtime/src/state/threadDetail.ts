@@ -170,8 +170,11 @@ const THREAD_STRUCTURE_IGNORED_KEYS: ReadonlySet<string> = new Set(["updatedAt",
 
 function sameTurnItemStructure(previous: TurnItem, next: TurnItem): boolean {
   if (previous === next) return true;
-  const structure = toThreadStructureTurnItem(previous);
-  if (previous.id !== next.id || previous.type !== next.type || structure === previous) {
+  if (
+    previous.id !== next.id ||
+    previous.type !== next.type ||
+    (previous.type !== "assistant_message" && previous.type !== "reasoning")
+  ) {
     return false;
   }
   return sameObjectIgnoringKeys(previous, next, STREAMED_TEXT_IGNORED_KEYS);

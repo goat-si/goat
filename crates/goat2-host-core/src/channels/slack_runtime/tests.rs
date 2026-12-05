@@ -22,6 +22,8 @@ use crate::api::{CommandValue, Reason, WsHost};
 use crate::core::{Host, HostOptions};
 use crate::stall::StallRecorder;
 
+mod agent;
+
 const APP_TOKEN: &str = concat!("xap", "p-1-A0TEST-1234567890-abcdefabcdef0123456789");
 const BOT_TOKEN: &str = concat!("xox", "b-1234567890-1234567890123-SecretBotTokenValue");
 
@@ -73,6 +75,7 @@ struct Harness {
     host: Host,
     helper: Arc<FakeHelper>,
     events: Arc<Mutex<Option<mpsc::UnboundedSender<SlackBridgeEvent>>>>,
+    engine: Arc<crate::engine::fake::FakeEngine>,
 }
 
 impl Harness {
@@ -94,22 +97,36 @@ impl Harness {
 }
 
 async fn open_host(dir: &std::path::Path) -> Host {
+    open_host_with(dir, crate::engine::fake::FakeScript::default())
+        .await
+        .0
+}
+
+async fn open_host_with(
+    dir: &std::path::Path,
+    script: crate::engine::fake::FakeScript,
+) -> (Host, Arc<crate::engine::fake::FakeEngine>) {
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
+    let engine = Arc::new(crate::engine::fake::FakeEngine::new(script));
     let host = Host::open(
         HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
         Arc::new(store),
-        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        engine.clone(),
         StallRecorder::open(dir).unwrap(),
     )
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
-    host
+    (host, engine)
 }
 
 async fn harness() -> Harness {
+    harness_with(crate::engine::fake::FakeScript::default()).await
+}
+
+async fn harness_with(script: crate::engine::fake::FakeScript) -> Harness {
     let dir = tempfile::tempdir().unwrap();
-    let host = open_host(dir.path()).await;
+    let (host, engine) = open_host_with(dir.path(), script).await;
     let helper = Arc::new(FakeHelper {
         calls: Mutex::default(),
         answer: Mutex::new(Box::new(default_answer)),
@@ -131,6 +148,7 @@ async fn harness() -> Harness {
         host,
         helper,
         events,
+        engine,
     }
 }
 
@@ -175,14 +193,19 @@ fn mention(event_id: &str, ts: &str, user: &str, lease_seq: u64) -> Value {
     })
 }
 
-async fn wait_for<T>(mut probe: impl FnMut() -> Option<T>) -> T {
-    for _ in 0..500 {
-        if let Some(found) = probe() {
-            return found;
+/// Polls `probe` every 10 ms for up to 5 s; a timeout names the caller's line.
+#[track_caller]
+fn wait_for<T>(mut probe: impl FnMut() -> Option<T>) -> impl std::future::Future<Output = T> {
+    let at = std::panic::Location::caller();
+    async move {
+        for _ in 0..500 {
+            if let Some(found) = probe() {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        panic!("condition at {at} not reached within 5 s");
     }
-    panic!("condition not reached within 5 s");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

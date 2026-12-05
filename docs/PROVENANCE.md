@@ -2970,6 +2970,7 @@ Sources read from GOAT v1 (`goat-si/goat`, MIT) @ `25cd07b7ba5` and goat-cu (`go
 | `crates/goat2-host/src/cua/driver.rs` | goat-cu `rust/crates/cua-driver-sdk/src/embedded.rs` (`allowed_environment_name`), `lib.rs` (`typed_success`, `refusal_message`, `normalize_result`); v1 `apps/desktop/native/computer-use-helper/McpRelay.swift` (manifest file + approved + standard mode) | adapted: the environment allow list and the refusal/typed-result rules re-written in the host over rmcp; v1's settings (manifest file, `APPROVED=1`, `standard`) kept, plus `DISABLE_UNRESTRICTED=1`, telemetry and update check off. |
 | `crates/goat2-host/Cargo.toml` -> `cua-driver-contract` | goat-cu `rust/crates/cua-driver-contract` | used as a git dependency at the pinned rev (not copied). |
 | `scripts/fetch-cua-driver.sh` | v1 `packages/shared/src/cuaDriverRelease.ts` (archive pins) | adapted: release assets checked against the release SHA256SUMS, the pinned sha256 and `gh attestation verify` (goat-ci workflow, pinned commit). |
+| `scripts/release/ensure-gh.sh`, `scripts/release/gh-checksums.txt`, `scripts/test-fetch-cua-driver.sh` | none (v1 release jobs ran only where gh was installed) | new: when gh is not on PATH (self-hosted lidge runner, Nightly 47569877200) fetch-cua-driver.sh uses the pinned gh 2.106.1 release archive for this OS/arch, sha256-checked against lines copied from the official `gh_2.106.1_checksums.txt` before extraction, for both `release download` and `attestation verify`; the offline harness covers mismatch, missing line, match and gh on PATH. |
 
 ## Computer use engine (lane P3-U `goat2_computer_use`, slice 5a, 2026-12-01)
 
@@ -4459,6 +4460,12 @@ GOAT 1 source pin: `916b5ccc1b2`.
 | `apps/web/src/v1/seam/goat2/newThreadDraft.ts` (carried project) | `apps/web/src/components/ChatView.tsx:1148-1158`, `hooks/useLogicalProjectEnvironments.ts:57-64`, `lib/retargetDraftWorkspace.ts:80-89`, `packages/contracts/src/environment.ts:428-430` | Adapted: switching machine keeps the same project there (repository grouping key; GOAT 2 adds a folder-name match for projects without an identity, as `remoteProject.ts`), and an explicit workspace choice carries. |
 | `apps/web/src/v1/seam/goat2/browser/forwardedShortcuts.ts`, `Goat2BrowserHost.tsx` (forwarded list), `ui-state/v1ShortcutsDispatch.ts` `dispatchForwardedCommand`, `App.tsx` (menu-action route) | `apps/web/src/components/ReopenClosedViewShortcut.tsx:50-63,233-261` | ported: v1's layout chords (sidebar.toggle, sidebar.toggleActivity, rightPanel.toggle/new/close, view.reopenClosed while a closed view exists) forwarded out of a focused guest page from the person's keybindings; rightPanel.toggleMaximized and workspace.focus* now routed through the same guarded dispatcher. |
 
+## Phone browser ownership metadata (2026-12-05)
+
+| GOAT 2 | GOAT 1 (`916b5ccc1b2`) | Treatment |
+|---|---|---|
+| `apps/desktop/src/preview/automation/AutomationPorts.ts`, `apps/desktop/src/screen/ScreenRelay.ts`, `crates/goat2-host-screen/src/screen/relay.rs`, `crates/goat2-host-ws/src/ws/mod.rs`, `crates/goat2-contracts/src/subscribe.rs` | `apps/mobile/src/features/browser/ThreadBrowserFloat.tsx:21-141` | New: local phone subscriptions receive host-owned tab state and redacted agent-only navigation metadata. No phone pixel stream; remote-machine tabs stay masked. |
+
 ## Composer screenshots fitted and compressed before upload (goat2_ts_p6_voice_offline S5, 2026-12-05)
 
 | GOAT 2 | GOAT 1 (`916b5ccc1b2`) | Treatment |
@@ -4566,3 +4573,9 @@ Written new: GOAT 1 has no MCP resources and no server-pushed reply notification
 |---|---|---|
 | `apps/mobile/src/lib/markdownDocument.ts` | `pingdotgg/t3code` `main` @ `de88e313c2` (#49247, MIT) | adapted: shares parsed read-only `mdast` `Root` AST and normalized markdown across unchanged transform passes via a bounded 4-entry LRU cache (`parse`, `normalizedMarkdown`). |
 | `apps/mobile/src/lib/markdownDocument.ts` | `stablyai/orca` `main` (`mobile/src/components/markdown/parsing/mobile-markdown-growing-tree.ts`, MIT) | adapted: incremental settled-prefix streaming cache (`findSafeSettledPrefixEnd` + 4-entry ring cache) for `markdownForNativeRendering`, `markdownForNativeRenderingWithFileEmbeds`, and `markdownDocumentImageSources`, falling back cleanly on `\r`, reference definitions (`]:`), multiline HTML blocks / `<details>`, unclosed top-level fences, and continuation lines. |
+
+## Lane `goat2_mobile_perf_long_threads` S4 — Scroll Viewability Narrowing, Idle/Background Timer Gating, Background Worklet GC & MCP App WebView LRU (2026-12-06)
+
+| GOAT 2 path | Source (MIT) | Treatment |
+|---|---|---|
+| `apps/mobile/src/lib/useUiRuntimeMemoryWarningGc.ts` | `pingdotgg/t3code` `main` @ `de88e313c2` (#49247, MIT) | adapted: schedules Reanimated UI-runtime worklet garbage collection (`scheduleOnUI(collectUiRuntimeGarbage)`) on `AppState` `"background"` transitions in addition to iOS `memoryWarning`, releasing retained worklet shadow nodes when backgrounded on both iOS and Android. |

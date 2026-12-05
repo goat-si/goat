@@ -29,8 +29,8 @@ use super::git::{Git, GitFailureReason};
 use super::preflight::{PreflightError, WorktreeLaunch, check_worktree_base};
 use super::prep_log::PreparationLog;
 use super::setup_script::{
-    ApprovedScriptDigests, SetupScriptApproval, SetupScriptEnvOptions,
-    resolve_setup_script_for_project, run_setup_script_cancellable,
+    ApprovedScriptDigests, SetupScriptApproval, SetupScriptEnvOptions, SetupScriptGuardOptions,
+    run_setup_script_guarded, run_setup_script_guarded_with_started, select_project_setup,
     setup_script_digest_enforcement_env_enabled, verify_setup_script_digest_for_project,
 };
 
@@ -972,6 +972,7 @@ async fn run_setup(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SetupOutcome {
     NoScript,
+    Skipped,
     StartedInBackground {
         script_name: String,
     },
@@ -1017,9 +1018,20 @@ async fn run_setup_outcome(
         return Ok(SetupOutcome::NoScript);
     }
     let data_dir = req.default_dir.parent().unwrap_or(&req.default_dir);
-    let Some(script) = resolve_setup_script_for_project(data_dir, &req.project_root, worktree)
-    else {
-        return Ok(SetupOutcome::NoScript);
+    let (script, file_origin) = match select_project_setup(data_dir, &req.project_root, worktree) {
+        Ok(Some(selected)) => selected,
+        Ok(None) => return Ok(SetupOutcome::NoScript),
+        Err(e) if super::setup_script::repository_action_is_disabled(&e) => {
+            return Ok(SetupOutcome::Skipped);
+        }
+        Err(e) => {
+            return Err(fail(
+                log,
+                PreparationFailureReason::SetupScript,
+                true,
+                format!("Could not read repository action policy: {e}"),
+            ));
+        }
     };
     if report_exit && goat2_contracts::ProjectText::parse(&script.name).is_err() {
         return Err(fail(
@@ -1136,13 +1148,20 @@ async fn run_setup_outcome(
         lines.lock().unwrap().append(l);
         output_lines.lock().unwrap().append(l);
     });
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(contents) = test_hooks::REPLACE_SETUP_BEFORE_SPAWN
+        .lock()
+        .unwrap()
+        .remove(&req.project_root)
+    {
+        std::fs::write(worktree.join("goat.json"), contents).unwrap();
+    }
     if script.is_async() {
         // Last point a stop prevents it: once handed off, an async script runs on its own.
         if stop_requested(&cancel) {
             return Err(stopped(log, PreparationFailureReason::SetupScript));
         }
         let script_name = script.name.clone();
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (shell, script, root, wt, home, scratch_dir) = (
             req.shell.clone(),
             script.clone(),
@@ -1151,34 +1170,30 @@ async fn run_setup_outcome(
             req.home.clone(),
             resolved_scratch,
         );
-        tokio::spawn(async move {
+        let policy_dir = file_origin.then(|| data_dir.to_path_buf());
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
             // Held for as long as the script runs.
             let _hold = hold;
             let env_opts = SetupScriptEnvOptions {
                 scratch_dir: scratch_dir.as_deref(),
                 home: home.as_deref(),
             };
-            #[cfg(unix)]
-            let result = super::setup_script::run_setup_script_notifying(
+            match run_setup_script_guarded_with_started(
                 &shell,
                 &script,
                 &root,
                 &wt,
                 &env_opts,
                 on_line,
-                None,
-                Some(started_tx),
+                SetupScriptGuardOptions {
+                    cancel: None,
+                    file_policy_data_dir: policy_dir.as_deref(),
+                    started_tx: Some(started_tx),
+                },
             )
-            .await;
-            #[cfg(not(unix))]
-            let result = {
-                drop(started_tx);
-                super::setup_script::run_setup_script_with_options(
-                    &shell, &script, &root, &wt, &env_opts, on_line,
-                )
-                .await
-            };
-            match result {
+            .await
+            {
                 Ok(done) if done.exit_code == Some(0) => {}
                 Ok(done) => {
                     tracing::warn!(worktree = %wt.display(), exit = ?done.exit_code, "async setup script failed")
@@ -1188,16 +1203,39 @@ async fn run_setup_outcome(
                 }
             }
         });
-        return if started_rx.await.is_ok() {
-            Ok(SetupOutcome::StartedInBackground { script_name })
-        } else {
-            Err(fail(
-                log,
-                PreparationFailureReason::SetupScript,
-                true,
-                "Setup script did not start.".into(),
-            ))
-        };
+        match tokio::time::timeout(std::time::Duration::from_secs(30), started_rx).await {
+            Ok(Ok(Ok(()))) => return Ok(SetupOutcome::StartedInBackground { script_name }),
+            Ok(Ok(Err(e)))
+                if file_origin && super::setup_script::repository_action_is_disabled(&e) =>
+            {
+                return Ok(SetupOutcome::Skipped);
+            }
+            Ok(Ok(Err(e))) => {
+                return Err(fail(
+                    log,
+                    PreparationFailureReason::SetupScript,
+                    true,
+                    format!("Setup script did not start: {e}"),
+                ));
+            }
+            Ok(Err(_)) => {
+                return Err(fail(
+                    log,
+                    PreparationFailureReason::SetupScript,
+                    true,
+                    "Setup script did not start".to_owned(),
+                ));
+            }
+            Err(_) => {
+                task.abort();
+                return Err(fail(
+                    log,
+                    PreparationFailureReason::SetupScript,
+                    true,
+                    "Setup script start timed out".to_owned(),
+                ));
+            }
+        }
     }
     let _hold = hold;
     let env_opts = SetupScriptEnvOptions {
@@ -1205,14 +1243,18 @@ async fn run_setup_outcome(
         home: req.home.as_deref(),
     };
     let stop = cancel.clone();
-    match run_setup_script_cancellable(
+    match run_setup_script_guarded(
         &req.shell,
         &script,
         &req.project_root,
         worktree,
         &env_opts,
         on_line,
-        cancel,
+        SetupScriptGuardOptions {
+            cancel,
+            file_policy_data_dir: file_origin.then_some(data_dir),
+            started_tx: None,
+        },
     )
     .await
     {
@@ -1247,6 +1289,9 @@ async fn run_setup_outcome(
                 format!("Setup script exited with {code}."),
             ))
         }
+        Err(e) if file_origin && super::setup_script::repository_action_is_disabled(&e) => {
+            Ok(SetupOutcome::Skipped)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::Interrupted && stop_requested(&stop) => {
             Err(stopped(log, PreparationFailureReason::SetupScript))
         }
@@ -1261,6 +1306,9 @@ async fn run_setup_outcome(
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_hooks {
+    pub static REPLACE_SETUP_BEFORE_SPAWN: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, String>>,
+    > = std::sync::LazyLock::new(Default::default);
     pub static FAIL_CLEANUP: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashSet<String>>,
     > = std::sync::LazyLock::new(Default::default);

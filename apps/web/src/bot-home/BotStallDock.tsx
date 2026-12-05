@@ -10,15 +10,19 @@
 // either), until the host offers a run-fenced stop for a stall (goat2_p7_host_events S2b work_stall_stop).
 import { useState, type ReactNode } from "react";
 import type { BotWorkRow, LogLine, WorkStall } from "@goat2/contracts-rs";
-import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { useWebT } from "../i18n/index.ts";
+import { shortTime } from "../lib/format.ts";
 import { Button, INK, MUTED, text } from "../providers/ui.tsx";
 
 export interface CurrentStall {
   readonly key: string;
+  /** The host's notice (the conversation shows it; the dock names the work instead of repeating it). */
   readonly text: string;
+  /** The ledger's title for the work. */
+  readonly title: string;
   readonly stall: WorkStall;
 }
 
@@ -38,14 +42,18 @@ export function currentStalls(
   for (const line of lines ?? []) {
     if (line.type !== "user.notified" || line.source !== "watchdog" || !line.stall) continue;
     const s = line.stall;
-    latest.set(s.threadId, { key: s.threadId + ":" + s.runId + ":" + s.lastActivityAt, text: line.text, stall: s });
+    latest.set(s.threadId, { key: s.threadId + ":" + s.runId + ":" + s.lastActivityAt, text: line.text, title: "", stall: s });
   }
-  return [...latest.values()].filter(({ stall }) => {
+  const out: CurrentStall[] = [];
+  for (const current of latest.values()) {
+    const { stall } = current;
     const row = rows?.find((r) => r.threadId === stall.threadId);
-    if (!row || row.state !== "no_progress" || !sameInstant(row.since, stall.lastActivityAt)) return false;
+    if (!row || row.state !== "no_progress" || !sameInstant(row.since, stall.lastActivityAt)) continue;
     const card = cards[stall.threadId];
-    return !card?.activeRunId || card.activeRunId === stall.runId;
-  });
+    if (card?.activeRunId && card.activeRunId !== stall.runId) continue;
+    out.push({ ...current, title: row.title });
+  }
+  return out;
 }
 
 export function BotStallDock({ botId, lines, onOpenTask }: {
@@ -56,6 +64,7 @@ export function BotStallDock({ botId, lines, onOpenTask }: {
 }): ReactNode {
   const tr = useWebT();
   const client = useClient();
+  const { now } = useHostContext();
   const supported = useHostCapability(client, "botStallAlerts") === true;
   const rows = useHostSelector((s) => s.state.botWork?.[botId], Object.is);
   const cards = useHostSelector((s) => s.state.cards, Object.is);
@@ -88,7 +97,7 @@ export function BotStallDock({ botId, lines, onOpenTask }: {
         <div key={s.key} data-bot-stall={s.stall.threadId} aria-busy={busy === s.key ? "true" : undefined}
           style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", border: "1px solid var(--goat2-border, #ECECEE)", borderRadius: 12, boxSizing: "border-box", display: "flex", flexWrap: "wrap", gap: 10, justifyContent: "space-between", padding: "10px 12px" }}>
           <div style={{ display: "flex", flex: "1 1 220px", flexDirection: "column", gap: 2, minWidth: 0 }}>
-            <div style={text(13, INK)}>{s.text}</div>
+            <div style={text(13, INK)}>{tr("botHome.stall.line", { title: s.title, time: shortTime(s.stall.lastActivityAt, now()).toLowerCase() })}</div>
             {error?.key === s.key ? <div role="alert" style={text(12, MUTED)}>{error.message}</div> : null}
           </div>
           <div style={{ alignItems: "center", display: "flex", gap: 6 }}>

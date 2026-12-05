@@ -3476,6 +3476,26 @@
             "slackUserId"
           ],
           "type": "object"
+        },
+        {
+          "description": "The channels the bot can see (public and private, archived left out), for the channel\nscope and bot binding pickers. Needs the connection's bridge running; never carries a token.",
+          "properties": {
+            "connectionId": {
+              "description": "Absent: this host's one Slack connection.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "list_channels",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -5159,6 +5179,9 @@
         },
         "projectId": {
           "$ref": "#/$defs/ProjectId"
+        },
+        "repositoryActionsEnabled": {
+          "type": "boolean"
         },
         "reqId": {
           "maxLength": 256,
@@ -11066,8 +11089,16 @@
         "threadKey": {
           "$ref": "#/$defs/ScreenRelayThreadKey"
         },
+        "title": {
+          "maxLength": 4096,
+          "type": "string"
+        },
         "type": {
           "const": "screen_tab_event",
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 4096,
           "type": "string"
         }
       },

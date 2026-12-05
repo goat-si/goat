@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::handoff_receipt::{Phase, Receipt};
 use super::prepare::{PrepareExtras, PrepareRequest, SetupOutcome, run_deferred_setup};
-use super::setup_script::{default_shell, resolve_setup_script_for_project};
+use super::setup_script::default_shell;
 use crate::api::{CommandError, Reason, WsHost, command_error};
 use crate::core::Host;
 use goat2_contracts::{
@@ -149,15 +149,8 @@ pub(crate) async fn finish(
                 })
                 .map_err(save)?;
             let root = PathBuf::from(&workspace.root);
-            let script = resolve_setup_script_for_project(data_dir, &root, Path::new(path));
             let setup = if run_setup_script == Some(false) {
                 Setup::Skipped {
-                    script_name: None,
-                    terminal_id: None,
-                    detail: None,
-                }
-            } else if script.is_none() {
-                Setup::NoScript {
                     script_name: None,
                     terminal_id: None,
                     detail: None,
@@ -176,6 +169,11 @@ pub(crate) async fn finish(
                     planned_branch: None,
                 };
                 match run_deferred_setup(Path::new(path), &req).await {
+                    Ok(SetupOutcome::Skipped) => Setup::Skipped {
+                        script_name: None,
+                        terminal_id: None,
+                        detail: None,
+                    },
                     Ok(SetupOutcome::NoScript) => Setup::NoScript {
                         script_name: None,
                         terminal_id: None,
@@ -196,9 +194,10 @@ pub(crate) async fn finish(
                         output_tail,
                     },
                     Err(error) => Setup::Failed {
-                        script_name: script
+                        script_name: error
+                            .setup_script_approval
                             .as_ref()
-                            .and_then(|s| ProjectText::parse(&s.name).ok()),
+                            .and_then(|approval| ProjectText::parse(&approval.name).ok()),
                         terminal_id: None,
                         detail: error.error,
                     },

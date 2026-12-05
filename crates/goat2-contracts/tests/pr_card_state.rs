@@ -291,6 +291,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         sub_id: "hs".into(),
         pressure: HostPressure {
             level: HostPressureLevel::Ok,
+            hard_hold: None,
             since: "2026-12-04T09:00:00Z".into(),
             reasons: vec![],
             load_per_core: None,
@@ -338,6 +339,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         computer_use_permission_guide: false,
         screen_relay: false,
         screen_relay_ready: false,
+        screen_relay_owner_metadata: false,
         git_text_generation: false,
         forge: false,
         vcs_live_status: false,

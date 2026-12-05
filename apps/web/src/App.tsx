@@ -31,7 +31,7 @@ import { clock, duration } from "./lib/format.ts";
 import { botChatRows } from "./bot-home/botChatRows.ts";
 import { BotChatTranscriptLayer, BotReplyChip, useBotChatPolish } from "./bot-home/BotChatPolish.tsx";
 import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "./bot-home/BotEmptyState.tsx";
-import { BotLiveStatusFooter, hasActiveBotTool, hasStreamedBotAssistantText } from "./bot-home/BotLiveStatusFooter.tsx";
+import { BotLiveStatusFooter, botDeliveredResultAt, hasActiveBotTool, hasStreamedBotAssistantText } from "./bot-home/BotLiveStatusFooter.tsx";
 import { hasVisibleBotChatActivity } from "./bot-home/botChatText.ts";
 import { addComposerFolders, notifyFileAttachmentsUnavailable, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "./bot-home/Face.tsx";
@@ -48,6 +48,7 @@ import { mergeProps } from "@base-ui/react/merge-props";
 import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
 import { QueuedMessages } from "./threads/QueuedMessages.tsx";
+import { PressureHoldBanner } from "./threads/PressureHoldBanner.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
 import { SplitThreadDialog } from "./bot-home/SplitThreadDialog.tsx";
 import { SplitThreadPane } from "./bot-home/SplitThreadPane.tsx";
@@ -1076,7 +1077,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const view = useThreadView(bot.threadId);
   const inputRef = useRef<V1ComposerEditorHandle | null>(null);
   // W3-Chat S2g: message Reply/Copy with a quote chip, table copy, the unread jump pill and the document viewer.
-  const polish = useBotChatPolish({ threadId: bot.threadId, lines: view?.lines, caughtUp: view?.caughtUp === true, focusComposer: () => inputRef.current?.focusAtEnd() });
+  const polish = useBotChatPolish({ threadId: bot.threadId, lines: view?.lines, resultSeed: view?.botResultSeed, caughtUp: view?.caughtUp === true, focusComposer: () => inputRef.current?.focusAtEnd() });
   const [editing, setEditing] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState("");
   const [queueOpen, setQueueOpen] = useState(true);
@@ -1250,6 +1251,10 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     [outbox, thread.starting, handoff.steering, running, fenced, snap.connection, client, welcomeBlocked, welcome.kind, bot.threadId, bot.botId],
   );
   const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
+  // The live run already sent its result: the footer stops saying Thinking under the answer (botDeliveredResultAt).
+  const viewLines = view?.lines;
+  const viewResultSeed = view?.botResultSeed;
+  const deliveredResultAt = useMemo(() => botDeliveredResultAt(viewLines, viewResultSeed), [viewLines, viewResultSeed]);
   const providerUsage = useProviderUsage(modelSelection);
   const contextUsage = view?.usage?.usage ?? bot.card?.contextUsage ?? null;
   const statusBanners = useMemo(
@@ -1432,6 +1437,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
           onShowTurnDiff={onShowTurnDiff}
           replyCaptions={modelDock.captions}
           lines={view.lines}
+          botResultSeed={view.botResultSeed}
           streaming={fenced ? BOT_NO_STREAMING : view.streaming}
           streamKinds={view.streamKinds}
           running={fenced ? BOT_NO_RUNNING : view.running}
@@ -1451,8 +1457,9 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
               fenced={fenced}
               awaitingUser={dock.active !== null || thread.openRequests.length > 0}
               running={running || startingTurn}
-              hasActiveTool={hasActiveBotTool(fenced ? BOT_NO_RUNNING : view.running)}
+              hasActiveTool={hasActiveBotTool(fenced ? BOT_NO_RUNNING : view.running, startingTurn ? null : deliveredResultAt)}
               hasStreamedAssistantText={hasStreamedBotAssistantText(fenced ? BOT_NO_STREAMING : view.streaming, view.streamKinds)}
+              resultDelivered={!startingTurn && deliveredResultAt !== null}
               backgroundActiveCount={agents.counts.running}
               onOpenWork={onOpenWork}
             />
@@ -1623,6 +1630,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
       transcript={transcript}
       composer={<div style={{ alignItems: "center", backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", minWidth: 0, width: "100%" }}>
         <StatusBanners items={statusBanners} maxWidth={700} paddingInline={24} workspace={bot.card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={bot.card.id} threadId={bot.card.id} worktreePath={bot.card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${bot.card.status}`} /> : null} />
+        {bot.threadId && <PressureHoldBanner threadId={bot.threadId} machine={bot.card?.machine} />}
         {modelDock.element}
         <BotStallDock botId={bot.botId} lines={view?.lines} onOpenTask={onOpenTask} />
         {confirmModel && welcome.kind === "preference" && welcome.selected ? <div role="alert" style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 24px" }}>

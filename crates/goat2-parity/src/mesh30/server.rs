@@ -133,6 +133,8 @@ enum Control {
 pub struct Shared {
     cfg: HostConfig,
     token: String,
+    tickets: goat2_host_kit::auth::ws_ticket::WsTicketStore,
+    guard: goat2_host_kit::http_guard::HttpGuard,
     core: Mutex<Core>,
     metrics: Mutex<Metrics>,
     batches: broadcast::Sender<Arc<Batch>>,
@@ -228,7 +230,20 @@ pub async fn start(cfg: HostConfig) -> std::io::Result<Running> {
         .sum();
     let epoch = world.epoch().to_string();
     let (batches, _) = broadcast::channel(4096);
+    let mut guard_config =
+        goat2_host_kit::http_guard::HttpGuardConfig::base(Some(ws_addr.port()), true);
+    let web_port = std::env::var("GOAT2_WEB_PORT")
+        .ok()
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(5743);
+    guard_config
+        .allow_origin(&format!("http://localhost:{web_port}"))
+        .expect("valid web origin");
+    let guard = goat2_host_kit::http_guard::HttpGuard::new(guard_config);
+    let tickets = goat2_host_kit::auth::ws_ticket::WsTicketStore::default();
     let shared = Arc::new(Shared {
+        tickets: tickets.clone(),
+        guard: guard.clone(),
         token: token.clone(),
         core: Mutex::new(Core {
             world,
@@ -262,7 +277,12 @@ pub async fn start(cfg: HostConfig) -> std::io::Result<Running> {
     let _ = started_rx.await;
     let ws_app = Router::new()
         .route("/ws", get(ws_upgrade))
-        .with_state(shared.clone());
+        .with_state(shared.clone())
+        .merge(
+            goat2_host_kit::auth::ws_ticket::router(token.clone(), tickets).layer(
+                axum::middleware::from_fn_with_state(guard, goat2_host_kit::http_guard::middleware),
+            ),
+        );
     let control_app = control_router(shared.clone());
     tokio::spawn(async move {
         let _ = axum::serve(ws_listener, ws_app).await;
@@ -379,6 +399,7 @@ async fn churn_loop(shared: Arc<Shared>, started: tokio::sync::oneshot::Sender<(
 #[derive(Deserialize)]
 struct Auth {
     token: Option<String>,
+    ticket: Option<String>,
 }
 
 async fn ws_upgrade(
@@ -387,6 +408,29 @@ async fn ws_upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
+    if let Some(ticket) = auth.ticket.as_deref() {
+        if shared
+            .guard
+            .check_request(&Method::GET, &"/ws".parse().unwrap(), &headers)
+            .is_err()
+        {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        let origin = headers
+            .get(axum::http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok());
+        if !shared
+            .tickets
+            .consume_for_origin(ticket, origin)
+            .is_ok_and(|p| p.scope == "ws")
+        {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        return ws
+            .max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+            .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+            .on_upgrade(move |socket| connection(socket, shared));
+    }
     let header = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())

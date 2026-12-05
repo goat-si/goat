@@ -97,7 +97,7 @@ import {
   failedFeedRunIds,
   threadFeedCompactionLabels,
 } from "../../lib/threadActivity";
-import { collectFeedTurnThreadTargets } from "./turnThreadCards.logic";
+import { createTurnThreadTargetsCache } from "./turnThreadCards.logic";
 import { splitMarkdownDetails } from "../../lib/markdownDetails";
 import { markdownWithAssistantInsights } from "../../lib/markdownAssistantInsights";
 import {
@@ -259,6 +259,7 @@ async function runSingleLongThreadMeasure(options: {
 
   // Feed derivation tracking on loud threadAtom (matches current mobile ThreadRouteScreen wiring)
   const feedCache = createThreadFeedCache();
+  const resolveTurnThreadTargets = createTurnThreadTargetsCache();
   let feedDerivationMs = 0;
   let lastTargets: ReadonlyMap<unknown, unknown> | null = null;
   let turnThreadTargetsMapChanges = 0;
@@ -289,7 +290,7 @@ async function runSingleLongThreadMeasure(options: {
       feedCache,
     );
     failedFeedRunIds(feed, latestRun);
-    const targets = collectFeedTurnThreadTargets(feed);
+    const targets = resolveTurnThreadTargets(feed);
     if (lastTargets !== null && targets !== lastTargets) {
       turnThreadTargetsMapChanges += 1;
     }

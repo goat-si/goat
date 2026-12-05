@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 247] = [
+pub const ROOTS: [&str; 248] = [
     "PullRequestPermissionsResult",
     "PullRequestActionInput",
     "PullRequestUpdateInput",
@@ -90,6 +90,7 @@ pub const ROOTS: [&str; 247] = [
     "FleetAgentWork",
     "FleetMachine",
     "FleetSnapshot",
+    "FleetRelayUsage",
     "FleetAlert",
     "FleetSummary",
     "FleetMachineSummary",
@@ -385,6 +386,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<FleetAgentWork>(&cfg)?;
         export::<FleetMachine>(&cfg)?;
         export::<FleetSnapshot>(&cfg)?;
+        export::<FleetRelayUsage>(&cfg)?;
         export::<FleetAlert>(&cfg)?;
         export::<FleetSummary>(&cfg)?;
         export::<FleetMachineSummary>(&cfg)?;
@@ -919,6 +921,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<FleetAgentWork>(&mut files, "FleetAgentWork");
     schema_file::<FleetMachine>(&mut files, "FleetMachine");
     schema_file::<FleetSnapshot>(&mut files, "FleetSnapshot");
+    schema_file::<FleetRelayUsage>(&mut files, "FleetRelayUsage");
     schema_file::<FleetAlert>(&mut files, "FleetAlert");
     schema_file::<FleetSummary>(&mut files, "FleetSummary");
     schema_file::<FleetMachineSummary>(&mut files, "FleetMachineSummary");
@@ -1170,6 +1173,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "fleet_agent_work",
         "fleet_machine",
         "fleet_snapshot",
+        "fleet_relay_usage",
         "fleet_alert",
         "fleet_summary",
         "fleet_machine_summary",

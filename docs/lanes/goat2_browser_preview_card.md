@@ -94,3 +94,24 @@ ws test: thread subscription replays and streams owners; contracts round-trip/fi
 masked until the host says agent, a second window's card follows the host, reload shows at once when the host says
 agent), `cargo test -p goat2-contracts -p goat2-host-screen -p goat2-host-ws`, clippy, `pnpm -r typecheck`,
 `pnpm check:ratchets`, v1-lift. Full independent review (computer-use/screen class), max two rounds, READY to Desk A.
+
+## Next slice: phone browser metadata (`goat2_browser_preview_phone_host` + `goat2_browser_preview_phone`)
+
+Coordinator decision (b), R2/R3 privacy findings: title and URL owner metadata are disabled at the desktop and the
+host advertises no metadata capability. R2 found cookie-read failure could silently omit secrets; R3 found cross-origin
+and out-of-process child frames were omitted and cookies covered only the top URL. A later lane must collect secrets
+from all frames, including cross-origin/OOPIF, and cookies for every origin, and fail closed on any incomplete source
+before title or URL metadata can be re-enabled. Owner records, replay, pill and cursor remain available.
+
+The host also discards any owner title/URL supplied by a desktop and omits both from live and replay frames.
+The additive wire fields remain for compatibility and are not populated by the host.
+
+On the phone, show the browser placeholder, cursor and engine/machine pill for an agent-owned tab once its owner
+replay has completed. Title and address remain unavailable under decision (b) above. Person, unknown, missing records,
+older hosts and disconnection stay masked; no pixels are sent. Remote-machine tabs stay masked.
+
+The host slice wires local phone thread subscriptions; optional bounded metadata fields remain in the wire contract
+but the desktop does not populate them. Verify desktop reporting, relay and phone WebSocket
+boundaries, contract/schema/fixtures, denial paths and disconnect/replay. The mobile slice connects the existing
+GOAT 2 session to a thread-scoped owner projection and renders the phone card with fail-closed state and translated
+copy; test replay barrier, stale sequences, person/unknown, lost connection and the pill. No simulator.

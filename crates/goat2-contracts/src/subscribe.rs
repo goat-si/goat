@@ -1173,6 +1173,10 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         auto_pull: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        repository_actions_enabled: Option<bool>,
         /// Only the known icon kinds (v1 `ProjectIconOverride`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -5378,6 +5382,16 @@ pub enum ClientFrame {
         controller: Option<crate::screen_relay::ScreenTabController>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
+        #[schemars(with = "String")]
+        #[schemars(length(max = 4096))]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String")]
+        #[schemars(length(max = 4096))]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
         #[schemars(with = "crate::screen_relay::ScreenTabReset")]
         reset: Option<crate::screen_relay::ScreenTabReset>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -8568,6 +8582,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         screen_relay: bool,
+        /// The relay accepts redacted browser-owner metadata on tab events.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        screen_relay_owner_metadata: bool,
         /// True while a desktop adapter is attached to this host's screen relay, so screen cells
         /// can drive its tabs (P3-S). Meaningful only together with `screenRelay`: the host sends
         /// it only when both hold, and a client ignores it without `screenRelay`. Omitted when
@@ -9254,6 +9272,25 @@ pub enum HostFrame {
         #[ts(type = "number")]
         #[schemars(with = "u64")]
         sequence: u64,
+        /// Redacted navigation metadata, present only for an agent-owned tab.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_owner_metadata"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String")]
+        #[schemars(length(max = 4096))]
+        title: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_owner_metadata"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String")]
+        #[schemars(length(max = 4096))]
+        url: Option<String>,
         /// True on a closing transition; the tab is absent from later replays.
         #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
         #[ts(as = "Option<bool>", optional)]
@@ -9912,6 +9949,15 @@ closed_frame!(closed_close_permission_guide, crate::screen_relay::ScreenRelayReq
 closed_frame!(closed_screen_tab_cancel, crate::screen_relay::ScreenRelayRequestId, {
     id: crate::screen_relay::ScreenRelayRequestId
 }, |r: Raw| r.id);
+fn present_owner_metadata<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    let value = String::deserialize(d)?;
+    if value.chars().count() > 4096 {
+        return Err(serde::de::Error::custom("invalid browser owner metadata"));
+    }
+    Ok(Some(value))
+}
 #[allow(clippy::type_complexity)]
 fn closed_screen_tab_event<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -9921,6 +9967,8 @@ fn closed_screen_tab_event<'de, D: serde::Deserializer<'de>>(
         crate::screen_relay::ScreenTabRef,
         crate::screen_relay::ScreenTabEventKind,
         Option<crate::screen_relay::ScreenTabController>,
+        Option<String>,
+        Option<String>,
         Option<crate::screen_relay::ScreenTabReset>,
         Option<crate::screen_relay::ScreenTabNavPhase>,
         Option<bool>,
@@ -9937,6 +9985,10 @@ fn closed_screen_tab_event<'de, D: serde::Deserializer<'de>>(
         kind: crate::screen_relay::ScreenTabEventKind,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         controller: Option<crate::screen_relay::ScreenTabController>,
+        #[serde(default, deserialize_with = "present_owner_metadata")]
+        title: Option<String>,
+        #[serde(default, deserialize_with = "present_owner_metadata")]
+        url: Option<String>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         reset: Option<crate::screen_relay::ScreenTabReset>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
@@ -9954,6 +10006,8 @@ fn closed_screen_tab_event<'de, D: serde::Deserializer<'de>>(
         r.tab_ref,
         r.kind,
         r.controller,
+        r.title,
+        r.url,
         r.reset,
         r.nav_phase,
         r.can_go_back,
@@ -10559,6 +10613,7 @@ type UpdateProjectFields = (
     Option<crate::ProjectText>,
     Option<Option<ModelSelection>>,
     Option<bool>,
+    Option<bool>,
     Option<Option<crate::KnownProjectIcon>>,
     Option<Option<crate::ProjectText>>,
     Option<Option<crate::card::ThreadEnvModeKnown>>,
@@ -10579,6 +10634,7 @@ fn closed_update_project<'de, D: serde::Deserializer<'de>>(
         input.workspace_root,
         input.default_model_selection,
         input.auto_pull,
+        input.repository_actions_enabled,
         input.project_icon,
         input.favicon_path,
         input.default_thread_env_mode,

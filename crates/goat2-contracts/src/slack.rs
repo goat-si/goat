@@ -292,6 +292,25 @@ pub enum SlackChannelOp {
         connection_id: String,
         slack_user_id: String,
     },
+    /// The channels the bot can see (public and private, archived left out), for the channel
+    /// scope and bot binding pickers. Needs the connection's bridge running; never carries a token.
+    ListChannels {
+        /// Absent: this host's one Slack connection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        connection_id: Option<String>,
+    },
+}
+
+/// One Slack channel the bot can see (`list_channels` op).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SlackChannelSummary {
+    pub id: String,
+    pub name: String,
+    pub is_private: bool,
+    /// The bot is in the channel (it only hears channels it is a member of).
+    pub is_member: bool,
 }
 
 /// A Slack user linked to this GOAT account.
@@ -364,6 +383,10 @@ pub struct SlackChannelResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub link_code: Option<SlackLinkCodeView>,
+    /// `list_channels` op only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub channels: Option<Vec<SlackChannelSummary>>,
 }
 
 #[cfg(test)]
