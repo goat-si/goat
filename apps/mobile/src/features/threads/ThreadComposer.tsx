@@ -4,7 +4,7 @@ import { COMPOSER_ATTACHMENT_ENTERING } from "./composerVisualConstants";
 export { COMPOSER_COLLAPSED_CHROME } from "./composerVisualConstants";
 import { composerAttachmentUploadKey } from "../../lib/composerAttachmentUploadQueue";
 import { setActiveComposerDraftText } from "../../state/queued-run-edit";
-import { PLAN_MODE_ENABLED } from "../../state/legacy-plan-mode";
+import { providerOffersPlan } from "../../state/legacy-plan-mode";
 import { useSidebarWorkspaceTabs } from "../workspace/useSystemWorkspaceTabBar";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
@@ -294,6 +294,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       }),
     );
   };
+  const onUpdateInteractionMode = isRemoteMachineThread(props.selectedThread)
+    ? undefined
+    : props.onUpdateInteractionMode;
   const composerMenu = useComposerCommandMenu({
     draftMessage: draftMessage,
     ownerKey: composerDraftKey,
@@ -318,9 +321,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     onOpenModelPicker: openSettings,
     onShowStatus: openStatusSheet,
     onUpdateInteractionMode:
-      !PLAN_MODE_ENABLED || selectedProviderStatus?.showInteractionModeToggle === false
-        ? undefined
-        : props.onUpdateInteractionMode,
+      providerOffersPlan(selectedProviderStatus) ? onUpdateInteractionMode : undefined,
     offersUsageLimits: usageLimitsOffered,
     ...modelMentions,
     onUsageLimits:
@@ -352,12 +353,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
   const [compactRowWidth, setCompactRowWidth] = useState(0);
   const compactAttachmentLimit = compactRowWidth >= 500 ? 3 : 1;
-  const compactEditor = useCompactComposerEditor(bodyText, draftMessage);
-  const showsCompactDictation = isVoiceInputPresented;
-  const isToolbarVisible = isVoiceInputPresented;
   const hasEditingAttachments =
     (queuedEdit !== null && queuedEdit.existingAttachments.length > 0) ||
     stripAttachments.length > 0;
+  const compactEditor = useCompactComposerEditor(bodyText, draftMessage, {
+    forceExpanded: isExpanded && hasEditingAttachments,
+  });
+  const showsCompactDictation = isVoiceInputPresented;
+  const isToolbarVisible = isVoiceInputPresented;
   const attachmentBlockReason = composerAttachmentUploadBlockReason({
     environmentId: props.environmentId,
     attachments: draftAttachments,
@@ -545,6 +548,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     },
     runtimeMode: currentRuntimeMode,
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
+    interactionMode: props.selectedThread.interactionMode,
+    onUpdateInteractionMode,
   } satisfies ExistingThreadSettingsRouteSession;
   function openSettings() {
     settingsRoutePresentation.present(settingsRouteSession);
@@ -698,6 +703,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           onOpenModelSettings={openSettings}
           sendBlockedReason={hasContent ? sendBlockedReason : null}
           providerWait={props.isDraft ? undefined : props.selectedThread.source?.providerWait}
+          threadActivity={{ lastActivityAt: props.selectedThread.latestUserMessageAt }}
           onRetryProviderWait={
             isRemoteMachineThread(props.selectedThread) || !props.canOperateThread
               ? undefined

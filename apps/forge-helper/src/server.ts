@@ -6,7 +6,9 @@ import {
 import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest, parsePullRequestListRequest } from "./validation.ts";
 import { listCursorAt } from "./list-cursor.ts";
 import type { PullRequestListResult } from "@goat2/contracts-rs";
+import { isMutationMethod, isWriteMethod, isWriteResult, parseWriteRequest, WritePreconditionError } from "./pr-writes.ts";
 import { isContents, isDiff, isTimeline, parseRead, type DiffKey, type ContentsKey } from "./pr-reads.ts";
+import { isCheckoutInfo } from "./checkout-info.ts";
 import { frameDiff, resumeCursor } from "./diff-frame.ts";
 
 export interface ServerOptions {
@@ -41,7 +43,7 @@ interface WriteItem {
 }
 
 function safeCode(cause: unknown): ErrorCode {
-  if (cause instanceof ForgeError && ["bad_request", "unavailable", "unauthenticated", "forbidden", "not_found", "transport", "cancelled", "busy", "rate_limited", "payload_too_large", "origin_viewer_unavailable"].includes(cause.code)) return cause.code;
+  if (cause instanceof ForgeError && ["bad_request", "unavailable", "unauthenticated", "forbidden", "not_found", "transport", "cancelled", "busy", "rate_limited", "payload_too_large", "origin_viewer_unavailable", "checkout_unsupported", "result_unknown", "write_precondition"].includes(cause.code)) return cause.code;
   return "transport";
 }
 
@@ -151,7 +153,7 @@ export function createServer(options: ServerOptions) {
       line = JSON.stringify(frame);
       if (typeof line !== "string" || Buffer.byteLength(line, "utf8") > MAX_FRAME_LENGTH) throw new Error();
     } catch {
-      line = JSON.stringify({ id, error: errorFrame("transport") });
+      line = JSON.stringify({ id, error: errorFrame(isMutationMethod(pending.get(id)?.method ?? "") ? "result_unknown" : "transport") });
     }
     if (state === "ended") { afterFlush?.(); return Promise.resolve(); }
     const bytes = Buffer.byteLength(line, "utf8") + 1;
@@ -200,7 +202,7 @@ export function createServer(options: ServerOptions) {
       operations.delete(entry);
       entry.releaseOperation();
       late.delete(id);
-      entry.finish(entry.abort.signal.aborted ? { id, error: errorFrame("cancelled") } : frame);
+      entry.finish(entry.abort.signal.aborted ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "cancelled") } : frame);
     };
     const respond = async (result: unknown, cause?: unknown) => {
       let pauses: unknown[] = [];
@@ -237,12 +239,12 @@ export function createServer(options: ServerOptions) {
           const resume = resumeCursor(params);
           if (credentialFence.contains(resume ? resume.source : params.cursor)) throw new ForgeError("transport");
           complete({ id, result: frameDiff(params, result, id, extra), ...extra });
-        } else if (cause === undefined && ["pr.timeline", "pr.diff", "pr.diff_file_contents"].includes(method) && result !== undefined && Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) {
+        } else if (cause === undefined && ["pr.timeline", "pr.diff", "pr.diff_file_contents", "pr.checkout_info"].includes(method) && result !== undefined && Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) {
           complete({ id, error: errorFrame("payload_too_large"), ...extra });
         } else complete(cause !== undefined ? { id, error: errorFrame(code, retry), ...extra }
-          : result === undefined || credentialFence.contains(result) ? { id, error: errorFrame("transport"), ...extra }
+          : result === undefined || credentialFence.contains(result) ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "transport"), ...extra }
           : { id, result, ...extra });
-      } catch (error) { complete({ id, error: errorFrame(safeCode(error)), ...(pauses.length ? { pauses } : {}) }); }
+      } catch (error) { complete({ id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : safeCode(error)), ...(pauses.length ? { pauses } : {}) }); }
     };
     try {
       Promise.resolve(credentialFence.run(() => operation(entry.abort.signal, hold), releaseCredentials)).then(
@@ -260,6 +262,30 @@ export function createServer(options: ServerOptions) {
   };
 
   const dispatch = (method: string, params: unknown, signal: AbortSignal, hold: (credential: CredentialSnapshot | undefined) => void): unknown => {
+    if (isWriteMethod(method)) {
+      if (!driver) throw new ForgeError("bad_request");
+      const { key, context, input } = parseWriteRequest(method, params);
+      hold(context.credential);
+      const selected = driver;
+      const run = () => {
+        const operation = selected.writePullRequest?.(method, key, input, signal, context);
+        if (!operation) throw new ForgeError("unavailable");
+        return operation;
+      };
+      return (isObject(params) && Object.hasOwn(params, "pauses") ? restore(params, context.credential, signal).then(run) : run()).then((value) => {
+        const result: unknown = structuredClone(value);
+        if (!isWriteResult(method, result) || containsCredential(result, context.credential) ||
+            (method === "pr.run_action" && isObject(result) && isObject(result.summary) &&
+              (!isSummary(result.summary) || !sameIdentity(result.summary, key)))) throw new ForgeError(isMutationMethod(method) ? "result_unknown" : "transport");
+        return result;
+      }).catch((cause: unknown) => {
+        // Provider operations may consist of several requests; any failure after invocation can
+        // follow an already-applied first step. Keep the outcome conservative and never retry.
+        if (cause instanceof WritePreconditionError) throw new ForgeError("write_precondition");
+        if (isMutationMethod(method)) throw new ForgeError("result_unknown");
+        throw cause;
+      });
+    }
     switch (method) {
       case "initialize": {
         if (driver !== undefined || !isObject(params) || !hasOnlyKeys(params, ["protocol", "driver", "fake", "settings"]) ||
@@ -295,6 +321,22 @@ export function createServer(options: ServerOptions) {
             try { parsePullRequestListRequest({ ...key, cursor: result.nextCursor }); }
             catch { throw new ForgeError("transport"); }
           }
+          return result;
+        });
+      }
+      case "pr.checkout_info": {
+        if (driver === undefined) throw new ForgeError("bad_request");
+        const checkoutDriver = driver;
+        const { key, context } = parsePullRequestRequest(params);
+        hold(context.credential);
+        const run = () => {
+          const operation = checkoutDriver.getCheckoutInfo?.(key, signal, context);
+          if (!operation) throw new ForgeError("unavailable");
+          return operation;
+        };
+        return (isObject(params) && Object.hasOwn(params, "pauses") ? restore(params, context.credential, signal).then(run) : run()).then((value) => {
+          const result: unknown = structuredClone(value);
+          if (!isCheckoutInfo(result) || result.number !== key.number || containsCredential(result, context.credential)) throw new ForgeError("transport");
           return result;
         });
       }
@@ -397,7 +439,7 @@ export function createServer(options: ServerOptions) {
           for (const entry of pending.values()) {
             const alreadyCancelled = entry.abort.signal.aborted;
             entry.abort.abort();
-            if (!alreadyCancelled) entry.finish({ id: entry.id, error: errorFrame("transport") });
+            if (!alreadyCancelled) entry.finish({ id: entry.id, error: errorFrame(isMutationMethod(entry.method) ? "result_unknown" : "transport") });
           }
           if (shutdownId !== undefined) void sendDirect(shutdownId, { id: shutdownId, result: {} });
           void dispose();
@@ -447,7 +489,7 @@ export function createServer(options: ServerOptions) {
         return;
       }
       const target = pending.get(frame.params.targetId);
-      if (target !== undefined && ["pr.get", "pr.detail", "pr.activity", "pr.list", "pr.timeline", "pr.diff", "pr.diff_file_contents", "forge.providers", "credential.gitlab_cli"].includes(target.method) && !target.settled) {
+if (target !== undefined && (["pr.get", "pr.detail", "pr.activity", "pr.list", "pr.timeline", "pr.diff", "pr.diff_file_contents", "forge.providers", "credential.gitlab_cli", "pr.checkout_info"].includes(target.method) || isWriteMethod(target.method)) && !target.settled) {
         // One waiting acknowledgement per target keeps reservations bounded by the
         // admission limit; a repeated cancel is refused instead of queued.
         if (target.cancelAcked) { void sendDirect(id, { id, error: errorFrame("busy") }); return; }

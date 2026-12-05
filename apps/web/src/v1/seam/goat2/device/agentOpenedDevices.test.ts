@@ -13,7 +13,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useRightPanelStore } from "../../../rightPanelStore";
-import { deviceOpen, resetDeviceStateStoreForTests } from "../../state/device";
+import { deviceOpen, resetDeviceStateStoreForTests, subscribeDeviceState } from "../../state/device";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import {
   applyDeviceSnapshot,
@@ -171,15 +171,25 @@ class FakeEventSource {
 const json = (payload: unknown) =>
   new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
 
-async function settle(): Promise<void> {
-  for (let i = 0; i < 6; i += 1) await Promise.resolve();
-}
-
 describe("watchEnvironmentDevices (live device SSE)", () => {
   const originalFetch = globalThis.fetch;
   const originalEventSource = globalThis.EventSource;
   let openResponse: ((response: Response) => void) | null = null;
   let hostState = deviceState({ revision: 1 });
+
+  async function startWatching() {
+    const stop = watchEnvironmentDevices(GOAT2_ENVIRONMENT_ID);
+    let initialStateLoaded = false;
+    const unsubscribe = subscribeDeviceState(GOAT2_ENVIRONMENT_ID, () => {
+      initialStateLoaded = true;
+    });
+    await vi.waitFor(() => {
+      expect(initialStateLoaded).toBe(true);
+      expect(FakeEventSource.instances[0]).toBeDefined();
+    });
+    unsubscribe();
+    return { stop, source: FakeEventSource.instances[0]! };
+  }
 
   beforeEach(() => {
     FakeEventSource.instances = [];
@@ -211,9 +221,7 @@ describe("watchEnvironmentDevices (live device SSE)", () => {
   });
 
   it("opens the device tab when an agent opens a device for a thread", async () => {
-    const stop = watchEnvironmentDevices(GOAT2_ENVIRONMENT_ID);
-    await settle();
-    const source = FakeEventSource.instances[0];
+    const { stop, source } = await startWatching();
     expect(source).toBeDefined();
     expect(deviceTabs(ref)).toBeUndefined();
 
@@ -225,19 +233,16 @@ describe("watchEnvironmentDevices (live device SSE)", () => {
   });
 
   it("leaves a device the person opened from the panel to the panel", async () => {
-    const stop = watchEnvironmentDevices(GOAT2_ENVIRONMENT_ID);
-    await settle();
-    const source = FakeEventSource.instances[0];
+    const { stop, source } = await startWatching();
     const opening = deviceOpen(
       { threadId: ref.threadId, hostId: HOST_ID, deviceId: DEVICE_ID, platform: "ios" },
       GOAT2_ENVIRONMENT_ID,
     );
-    await settle();
+    await vi.waitFor(() => expect(openResponse).not.toBeNull());
     // The host's state event can arrive before the open request answers.
     source?.emit("state", deviceState({ sessions: [session], revision: 2 }));
     openResponse?.(json(session));
     await opening;
-    await settle();
     source?.emit("state", deviceState({ sessions: [session], revision: 3 }));
     expect(deviceTabs(ref)).toBeUndefined();
 
@@ -252,22 +257,19 @@ describe("watchEnvironmentDevices (live device SSE)", () => {
   });
 
   it("still opens an agent's session that started while the person's open request failed", async () => {
-    const stop = watchEnvironmentDevices(GOAT2_ENVIRONMENT_ID);
-    await settle();
-    const source = FakeEventSource.instances[0];
+    const { stop, source } = await startWatching();
     const opening = deviceOpen(
       { threadId: ref.threadId, hostId: HOST_ID, deviceId: DEVICE_ID, platform: "ios" },
       GOAT2_ENVIRONMENT_ID,
     );
-    await settle();
+    await vi.waitFor(() => expect(openResponse).not.toBeNull());
     hostState = deviceState({ sessions: [session], revision: 2 });
     source?.emit("state", hostState);
     expect(deviceTabs(ref)).toBeUndefined();
 
     openResponse?.(new Response(JSON.stringify({ error: "boot failed" }), { status: 500 }));
     await expect(opening).rejects.toThrow("boot failed");
-    await settle();
-    expect(deviceTabs(ref)?.map((surface) => surface.id)).toEqual([TAB_ID]);
+    await vi.waitFor(() => expect(deviceTabs(ref)?.map((surface) => surface.id)).toEqual([TAB_ID]));
     stop();
   });
 });

@@ -84,7 +84,14 @@ import {
 import type { ToolCallVisibility } from "@goat/contracts/settings";
 import { renderAssistantCitationsAsText } from "@goat/shared/assistantCitations";
 import { encodeComposerContextFragment } from "@goat/shared/composerContextClipboard";
-import { parseThreadLinkHref, resolveThreadLinkRef } from "@goat/shared/threadLinks";
+import { parseThreadLinkHref } from "@goat/shared/threadLinks";
+import { getMobileFleetSnapshots } from "@goat/client-runtime/goat2/fleet-interest";
+import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
+import {
+  resolveMobileThreadLink,
+  THREAD_LINK_AMBIGUOUS,
+  THREAD_LINK_UNPLACED,
+} from "../../lib/mobileThreadLinks";
 import {
   parseComposerContextHref,
   collectComposerContextReferences,
@@ -200,7 +207,12 @@ import {
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { PierreEntryIcon } from "../../components/PierreEntryIcon";
 import { TurnThreadCards } from "./TurnThreadCards";
-import { collectFeedTurnThreadTargets, TurnThreadTargetsContext } from "./turnThreadCards.logic";
+import {
+  collectFeedTurnThreadTargets,
+  knownMachinesOf,
+  placeFeedTurnThread,
+  TurnThreadTargetsContext,
+} from "./turnThreadCards.logic";
 import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
 import {
   createThreadFeedCache,
@@ -2151,14 +2163,24 @@ export const ThreadFeed = memo(function ThreadFeed({
       path: fileRoutePathSegments(path),
     });
   };
+  // A link names a thread by its own id; a thread another machine relays is held under a machine-scoped one.
   const resolveLinkedThread = (href: string) => {
     const linkedThreadId = parseThreadLinkHref(href);
     if (!linkedThreadId) return null;
-    const source = scopeThreadRef(props.environmentId, linkedThreadId);
-    return (
-      resolveThreadLinkRef(source, appAtomRegistry.get(environmentThreadShells.threadRefsAtom)) ??
-      source
-    );
+    const contextNodeId = decodeRemoteMachineThreadId(props.threadId)?.nodeId ?? null;
+    return resolveMobileThreadLink({
+      environmentId: props.environmentId,
+      threadId: linkedThreadId,
+      contextThreadId: props.threadId,
+      refs: appAtomRegistry.get(environmentThreadShells.threadRefsAtom),
+      placeTurnThread: (threadId) =>
+        placeFeedTurnThread(
+          collectFeedTurnThreadTargets(props.feed),
+          threadId,
+          knownMachinesOf(getMobileFleetSnapshots(), String(props.environmentId)),
+          contextNodeId,
+        ),
+    });
   };
   const onMarkdownLinkPress = (href: string, imageEmbed = false) => {
     markdownLinkRequest.current?.abort();
@@ -2171,10 +2193,17 @@ export const ThreadFeed = memo(function ThreadFeed({
       return;
     }
     const target = resolveLinkedThread(href);
+    if (target?.kind === "ambiguous" || target?.kind === "unplaced") {
+      Dialog.alert(
+        "Thread unavailable",
+        target.kind === "ambiguous" ? THREAD_LINK_AMBIGUOUS : THREAD_LINK_UNPLACED,
+      );
+      return;
+    }
     if (target) {
       openLinkedThread({
-        environmentId: String(target.environmentId),
-        threadId: String(target.threadId),
+        environmentId: String(target.ref.environmentId),
+        threadId: String(target.ref.threadId),
       });
       return;
     }
@@ -2301,7 +2330,9 @@ export const ThreadFeed = memo(function ThreadFeed({
       if (thread) {
         return {
           title:
-            appAtomRegistry.get(environmentThreadShells.threadShellAtom(thread))?.title ?? "Thread",
+            (thread.kind === "thread"
+              ? appAtomRegistry.get(environmentThreadShells.threadShellAtom(thread.ref))?.title
+              : undefined) ?? "Thread",
           actions: [
             { id: "open-thread", title: "Open thread" },
             { id: "copy-thread-link", title: "Copy link" },

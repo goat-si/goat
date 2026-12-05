@@ -260,3 +260,17 @@ it("deduplicates repeated steady grant-read polls while logging state transition
   await f.tick();
   assert.equal(f.defaultLogLines.length, 4);
 });
+it("escapes localized guide text before embedding it in HTML", async () => {
+  const { setDesktopUiStrings } = await import("../i18n/desktopText.ts");
+  assert.equal(setDesktopUiStrings({ locale: "ko", strings: { permissionDrag: "<b>{name}</b>" } }), true);
+  const f = fixture();
+  try {
+    await open(f);
+    const html = decodeURIComponent(f.windows[0]!.url);
+    assert.match(html, /&lt;b&gt;Helper/);
+    assert.doesNotMatch(html, /<b>Helper/);
+  } finally {
+    f.helper.close();
+    setDesktopUiStrings({ locale: "en", strings: {} });
+  }
+});

@@ -24,7 +24,9 @@ import type { SidebarProjectSnapshot } from "../../../sidebarProjectGrouping.ts"
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import { targetNewThread } from "../newThreadDraft.ts";
 import { currentPalettePort } from "../palette/palettePort.ts";
-import { projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
+import { folderPlacementOf, projectHoldingCard } from "@goat2/contracts-rs";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import type { Goat2SidebarCard } from "./cardShell.ts";
 import { remoteCardGroupOf, sortSettledSidebarThreads } from "./sidebarProjects.ts";
 import { setThreadSidebarScopeKeys } from "./ThreadSidebarHeader.tsx";
 import { copySidebarText } from "./threadMenu.ts";
@@ -84,6 +86,8 @@ type ProjectOverflowActionId = "new-thread" | "toggle-filter" | "project-setting
 interface ProjectFolderBucket {
   readonly key: string;
   readonly displayName: string;
+  /** The machine a folder bucket of another machine's threads is on (GOAT 1 ProjectEnvironmentBadge "On <machine>"). */
+  readonly machineName?: string | undefined;
   readonly groupedProjectCount: number;
   readonly primaryProjectRef: ScopedProjectRef | null;
   readonly primaryProjectId: string | null;
@@ -261,6 +265,15 @@ export function ThreadSidebarProjectsView({
   }
 
   const fallbackBuckets = new Map<string, ProjectFolderBucket>();
+  // This machine's project roots, by group: a project-less card here shows under the project holding its checkout,
+  // as the host's Projects::containing files a new thread and the phone shell places it (folderPlacement.ts).
+  const localGroupRoots = [...bucketsByKey.keys()].flatMap((groupKey) => {
+    const group = projectGroups.find((candidate) => candidate.projectKey === groupKey);
+    if (!group) return [];
+    return [group, ...group.memberProjects]
+      .filter((project) => project.environmentId === GOAT2_ENVIRONMENT_ID && project.workspaceRoot.trim().length > 0)
+      .map((project) => ({ id: groupKey, workspaceRoot: project.workspaceRoot }));
+  });
 
   for (const thread of roots) {
     const key = keyOf(thread);
@@ -283,21 +296,32 @@ export function ThreadSidebarProjectsView({
       ? remoteCardGroupOf(card, projectGroups)?.projectKey
       : card?.projectId != null
         ? groupKeyByMemberRef.get(`${thread.environmentId}:${card.projectId}`)
-        : undefined;
+        : card
+          ? projectHoldingCard(card, localGroupRoots)?.id
+          : undefined;
     const matchedBucket = matchedGroupKey === undefined ? undefined : bucketsByKey.get(matchedGroupKey);
     if (matchedBucket !== undefined) {
       matchedBucket.threads.push(thread);
       continue;
     }
-    const folder = card ? projectFolderOf(card) : "";
-    const fallbackKey = folder ? `folder:${folder}` : "folder:ungrouped";
+    // A thread without a project here: under the checkout it works in, per machine (a linked worktree counts as its
+    // main checkout), or in "No project" outside every repository (@goat2/contracts-rs folderPlacement.ts).
+    const placement = card ? folderPlacementOf(card) : ({ kind: "none" } as const);
+    const machine = card?.machine?.nodeId.trim() ? card.machine : null;
+    const fallbackKey =
+      placement.kind === "none"
+        ? "folder:none"
+        : machine
+          ? `folder:@${machine.nodeId}:${placement.root}`
+          : `folder:${placement.root}`;
     const existing = fallbackBuckets.get(fallbackKey);
     if (existing) {
       existing.threads.push(thread);
     } else {
       fallbackBuckets.set(fallbackKey, {
         key: fallbackKey,
-        displayName: folder || webT("sidebar.projects.otherThreads"),
+        displayName: placement.kind === "none" ? webT("sidebar.projects.noProject") : placement.title,
+        machineName: placement.kind === "none" ? undefined : (machine?.name.trim() || machine?.nodeId),
         groupedProjectCount: 1,
         primaryProjectRef: null,
         primaryProjectId: null,
@@ -317,7 +341,13 @@ export function ThreadSidebarProjectsView({
 
   const orderedBuckets: ProjectFolderBucket[] = [
     ...bucketsByKey.values(),
-    ...[...fallbackBuckets.values()].sort((a, b) => a.displayName.localeCompare(b.displayName)),
+    // Folder buckets by name, a machine's own before other machines'; "No project" last, as GOAT 1 lists Scratch.
+    ...[...fallbackBuckets.values()].sort(
+      (a, b) =>
+        Number(a.key === "folder:none") - Number(b.key === "folder:none") ||
+        a.displayName.localeCompare(b.displayName) ||
+        (a.machineName ?? "").localeCompare(b.machineName ?? ""),
+    ),
   ];
 
   for (const bucket of orderedBuckets) {
@@ -423,6 +453,11 @@ export function ThreadSidebarProjectsView({
                 />
                 <ProjectMonogram text={identity.monogram} color={identity.color} className="size-4 shrink-0" />
                 <span className="min-w-0 flex-1 truncate">{bucket.displayName}</span>
+                {bucket.machineName ? (
+                  <span data-project-machine={bucket.key} className="min-w-0 shrink-[100] truncate text-3xs text-secondary-label">
+                    {bucket.machineName}
+                  </span>
+                ) : null}
                 {bucket.groupedProjectCount > 1 ? (
                   <span className="min-w-0 shrink-[100] truncate text-3xs text-secondary-label">
                     {webT("sidebar.projects.groupedCount", { count: bucket.groupedProjectCount })}

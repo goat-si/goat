@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../i18n/HostErrorText";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import type {
   MemoryHistoryRun,
@@ -327,7 +328,7 @@ export function MemoryHistoryTab({
 
       {error ? (
         <div role="alert" data-memory-history-error="" style={{ backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-danger, #D83A3A)", borderRadius: 10, padding: "10px 14px", ...text(12, "var(--goat2-danger, #D83A3A)", 500) }}>
-          {error}
+          <HostErrorText message={error} />
         </div>
       ) : null}
 

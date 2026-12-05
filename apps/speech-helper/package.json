@@ -1,0 +1,30 @@
+{
+  "name": "@goat2/speech-helper",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local speech-to-text for goat2-host-speech behind a stdio JSONL protocol (transcribe-cpp, as GOAT 1).",
+  "files": [
+    "dist",
+    "PROTOCOL.md"
+  ],
+  "exports": {
+    ".": "./src/main.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "transcribe-cpp": "0.4.1"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  }
+}

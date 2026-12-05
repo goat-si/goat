@@ -13,8 +13,11 @@ use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
 use super::{panel_machine, panel_thread_id};
 use crate::api::{Reason, command_error};
+use crate::mcp::remote_dispatch::PeerDialer;
+use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::ws::peer::{
-    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_PREVIEW, PEER_PANEL_STREAM_PATH, PeerIo,
+    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_PREVIEW, MESH_CAP_UI_REMOTE_VCS_STATUS,
+    PEER_PANEL_STREAM_PATH, PeerIo,
 };
 use crate::ws::peer_open::{OpenRefusal, open_capable};
 use crate::ws::{Sub, Tx, WsHost, error, send};
@@ -45,7 +48,7 @@ impl RemotePanelConn {
     }
 }
 
-fn machine_label(machine: &MachineRef) -> &str {
+pub(super) fn machine_label(machine: &MachineRef) -> &str {
     let name = machine.name.trim();
     if name.is_empty() {
         &machine.node_id
@@ -122,7 +125,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 // Standalone input before `subscribe_terminal` (or when no stream is open) falls
                 // back to `/mesh/rpc`, matching GOAT 1 `state/terminal.ts:103-112` and local host.
                 let (host, tx) = (host.clone(), tx.clone());
-                tokio::spawn(async move {
+                goat2_host_mesh::caller_authority::spawn(async move {
                     if let Err(err) = Box::pin(host.remote_panel_rpc(&machine, peer_frame)).await {
                         error(
                             &tx,
@@ -169,7 +172,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 .is_some_and(|(_, sender)| sender.send(peer_frame.clone()).is_ok());
             if !sent {
                 let (host, tx) = (host.clone(), tx.clone());
-                tokio::spawn(async move {
+                goat2_host_mesh::caller_authority::spawn(async move {
                     if let Err(err) = Box::pin(host.remote_panel_rpc(&machine, peer_frame)).await {
                         error(
                             &tx,
@@ -225,7 +228,7 @@ pub(in crate::ws) fn handle_ui_frame(
             let cleanup_map = conn.terminal_inputs.clone();
             let cleanup_sub_id = sub_id.clone();
             let host = host.clone();
-            let handle: JoinHandle<()> = tokio::spawn(async move {
+            let handle: JoinHandle<()> = goat2_host_mesh::caller_authority::spawn(async move {
                 forward_panel_stream(
                     host,
                     sub_tx,
@@ -283,7 +286,7 @@ pub(in crate::ws) fn handle_ui_frame(
             let live = sub_tx.live.clone();
             let host = host.clone();
             let id = sub_id.clone();
-            let handle = tokio::spawn(async move {
+            let handle = goat2_host_mesh::caller_authority::spawn(async move {
                 forward_panel_stream(
                     host,
                     sub_tx,
@@ -323,7 +326,7 @@ pub(in crate::ws) fn handle_ui_frame(
             let live = sub_tx.live.clone();
             let host = host.clone();
             let id = sub_id.clone();
-            let handle = tokio::spawn(async move {
+            let handle = goat2_host_mesh::caller_authority::spawn(async move {
                 forward_panel_stream(
                     host,
                     sub_tx,
@@ -368,7 +371,7 @@ pub(in crate::ws) fn handle_ui_frame(
             let live = sub_tx.live.clone();
             let host = host.clone();
             let id = sub_id.clone();
-            let handle = tokio::spawn(async move {
+            let handle = goat2_host_mesh::caller_authority::spawn(async move {
                 forward_panel_stream(
                     host,
                     sub_tx,
@@ -383,11 +386,101 @@ pub(in crate::ws) fn handle_ui_frame(
             subs.insert(sub_id, Sub::new(handle, None, live));
             None
         }
+        ClientFrame::SubscribeVcsStatus {
+            sub_id,
+            cwd,
+            thread_id,
+            include_pr,
+            include_branch_changes,
+            ..
+        } => {
+            let Some(thread_id) = thread_id else {
+                error(
+                    tx,
+                    Some(sub_id),
+                    None,
+                    "bad_frame",
+                    "remote subscribe_vcs_status requires threadId",
+                );
+                return None;
+            };
+            conn.unsubscribe(&sub_id);
+            subs.remove(&sub_id);
+            let peer_frame = ClientFrame::SubscribeVcsStatus {
+                sub_id: sub_id.clone(),
+                cwd,
+                thread_id: Some(thread_id),
+                include_pr,
+                include_branch_changes,
+                machine: None,
+            };
+            let sub_tx = tx.for_subscription();
+            let live = sub_tx.live.clone();
+            let host = host.clone();
+            let id = sub_id.clone();
+            let handle = goat2_host_mesh::caller_authority::spawn(async move {
+                forward_panel_stream(
+                    host,
+                    sub_tx,
+                    machine,
+                    id,
+                    peer_frame,
+                    None,
+                    StreamKind::VcsStatus,
+                )
+                .await;
+            });
+            subs.insert(sub_id, Sub::new(handle, None, live));
+            None
+        }
+        ClientFrame::SubscribeVcsBranch {
+            sub_id,
+            cwd,
+            thread_id,
+            ..
+        } => {
+            let Some(thread_id) = thread_id else {
+                error(
+                    tx,
+                    Some(sub_id),
+                    None,
+                    "bad_frame",
+                    "remote subscribe_vcs_branch requires threadId",
+                );
+                return None;
+            };
+            conn.unsubscribe(&sub_id);
+            subs.remove(&sub_id);
+            let peer_frame = ClientFrame::SubscribeVcsBranch {
+                sub_id: sub_id.clone(),
+                cwd,
+                thread_id: Some(thread_id),
+                machine: None,
+            };
+            let sub_tx = tx.for_subscription();
+            let live = sub_tx.live.clone();
+            let host = host.clone();
+            let id = sub_id.clone();
+            let handle = goat2_host_mesh::caller_authority::spawn(async move {
+                forward_panel_stream(
+                    host,
+                    sub_tx,
+                    machine,
+                    id,
+                    peer_frame,
+                    None,
+                    StreamKind::VcsBranch,
+                )
+                .await;
+            });
+            subs.insert(sub_id, Sub::new(handle, None, live));
+            None
+        }
         ClientFrame::WorkspaceAssetUrl { ref req_id, .. } => {
             // H3: that machine mints the URL, this host serves its bytes over the peer link.
             let (host, tx, req_id) = (host.clone(), tx.clone(), req_id.clone());
             let frame = frame.clone();
-            tokio::spawn(async move {
+            goat2_host_mesh::caller_authority::spawn(async move {
                 let reply = Box::pin(host.remote_asset_url(&machine, frame)).await;
                 send(
                     &tx,
@@ -399,10 +492,19 @@ pub(in crate::ws) fn handle_ui_frame(
             });
             None
         }
+        frame @ ClientFrame::GitRunAction { .. } => {
+            let (host, tx) = (host.clone(), tx.clone());
+            let boxed = Box::new(frame);
+            goat2_host_mesh::caller_authority::spawn(async move {
+                super::git_action_stream::forward_git_run_action_stream(host, tx, machine, boxed)
+                    .await;
+            });
+            None
+        }
         other => {
             let (host, tx) = (host.clone(), tx.clone());
             let boxed = Box::new(other);
-            tokio::spawn(async move {
+            goat2_host_mesh::caller_authority::spawn(async move {
                 forward_unary(host, tx, machine, boxed).await;
             });
             None
@@ -415,12 +517,14 @@ fn clear_reused_local_sub(conn: &mut RemotePanelConn, frame: &ClientFrame) {
         ClientFrame::SubscribeTerminal { sub_id, .. }
         | ClientFrame::SubscribeWorkspace { sub_id, .. }
         | ClientFrame::SubscribePullRequest { sub_id, .. }
+        | ClientFrame::SubscribeVcsStatus { sub_id, .. }
+        | ClientFrame::SubscribeVcsBranch { sub_id, .. }
         | ClientFrame::SubscribePreviewFrames { sub_id, .. } => conn.unsubscribe(sub_id),
         _ => {}
     }
 }
 
-async fn forward_unary(
+pub(super) async fn forward_unary(
     host: Arc<dyn WsHost>,
     tx: Tx,
     machine: MachineRef,
@@ -566,11 +670,54 @@ pub(super) enum StreamKind {
     Terminal,
     Workspace,
     PullRequest,
+    VcsStatus,
+    VcsBranch,
     /// Live preview frames (ui_remote_panels.preview/1).
     Preview,
 }
 
-async fn write_message(socket: &mut WebSocketStream<PeerIo>, msg: Message) -> bool {
+pub(super) enum OpenPanelError {
+    Forbidden,
+    Transport,
+}
+
+pub(super) async fn open_panel_stream_detailed(
+    dialer: &dyn PeerDialer,
+    machine: &MachineRef,
+    path: &str,
+) -> Result<(WebSocketStream<PeerIo>, crate::remote_links::PeerHello), OpenPanelError> {
+    let opened = dialer
+        .open_rpc_stream(&machine.node_id)
+        .await
+        .map_err(|_| OpenPanelError::Transport)?;
+    if opened.expect_device.as_deref() != Some(machine.node_id.as_str()) {
+        return Err(OpenPanelError::Transport);
+    }
+    let (mut socket, _) = match tokio_tungstenite::client_async_with_config(
+        format!("ws://goat2{path}"),
+        opened.stream,
+        Some(ws_config()),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(tokio_tungstenite::tungstenite::Error::Http(resp)) if resp.status().as_u16() == 403 => {
+            return Err(OpenPanelError::Forbidden);
+        }
+        Err(_) => return Err(OpenPanelError::Transport),
+    };
+    let hello = read_hello(
+        &mut socket,
+        &HelloCheck {
+            expect_device: opened.expect_device,
+        },
+    )
+    .await
+    .map_err(|_| OpenPanelError::Transport)?;
+    Ok((socket, hello))
+}
+
+pub(super) async fn write_message(socket: &mut WebSocketStream<PeerIo>, msg: Message) -> bool {
     matches!(
         tokio::time::timeout(Duration::from_secs(10), socket.send(msg)).await,
         Ok(Ok(()))
@@ -590,7 +737,12 @@ async fn within(
     }
 }
 
-async fn write_text(socket: &mut WebSocketStream<PeerIo>, text: String) -> bool {
+pub(super) async fn write_text(socket: &mut WebSocketStream<PeerIo>, text: String) -> bool {
+    // A phone's stream reads its authority again before every write to the other machine (GOAT 1 #3148, review r2
+    // P2): a phone removed after the dial writes nothing more, and the stream ends.
+    if !goat2_host_mesh::caller_authority::still_allowed() {
+        return false;
+    }
     write_message(socket, Message::Text(text.into())).await
 }
 
@@ -603,6 +755,20 @@ pub(super) fn is_terminal_stream_error(kind: StreamKind, code: Option<&str>) -> 
         // errors (`rate_limited`, `timeout`, `busy`, `not_available`, `internal`, etc.); only
         // stop forwarding on permanent setup/validation rejections.
         return matches!(code, Some("thread_not_found" | "not_allowed" | "bad_frame"));
+    }
+    if matches!(kind, StreamKind::VcsStatus | StreamKind::VcsBranch) {
+        // Keep VCS subscriptions open across transient refresh errors; stop on permanent
+        // setup/validation rejections, including a folder that has no repository to watch.
+        return matches!(
+            code,
+            Some(
+                "thread_not_found"
+                    | "not_allowed"
+                    | "bad_frame"
+                    | "not_available"
+                    | "invalid_request"
+            )
+        );
     }
     true
 }
@@ -644,16 +810,27 @@ async fn forward_panel_stream(
         return;
     };
     // One dial: the panel stream's own hello says whether the owner serves remote panels (and,
-    // for a live preview, its preview cap).
-    let capability = if matches!(kind, StreamKind::Preview) {
-        MESH_CAP_UI_REMOTE_PREVIEW
-    } else {
-        MESH_CAP_UI_REMOTE_PANELS
+    // for live preview or live VCS status/branch streaming, its specific cap).
+    let capability = match kind {
+        StreamKind::Preview => MESH_CAP_UI_REMOTE_PREVIEW,
+        StreamKind::VcsStatus | StreamKind::VcsBranch => MESH_CAP_UI_REMOTE_VCS_STATUS,
+        _ => MESH_CAP_UI_REMOTE_PANELS,
     };
     let setup = open_capable(&*dialer, &machine, PEER_PANEL_STREAM_PATH, capability);
-    let (mut socket, _hello) = match tokio::time::timeout(Duration::from_secs(10), setup).await {
-        Ok(Ok(opened)) => (opened.socket, opened.hello),
-        Ok(Err(OpenRefusal::Outdated)) => {
+    let (mut socket, panel_hello) = match tokio::time::timeout(Duration::from_secs(10), setup).await
+    {
+        Ok(Ok(opened))
+            if matches!(kind, StreamKind::Preview)
+                || opened
+                    .hello
+                    .hello
+                    .capabilities
+                    .iter()
+                    .any(|c| c == MESH_CAP_UI_REMOTE_PANELS) =>
+        {
+            (opened.socket, opened.hello)
+        }
+        Ok(Ok(_)) | Ok(Err(OpenRefusal::Outdated)) => {
             let what = if matches!(kind, StreamKind::Preview) {
                 "its live preview"
             } else {
@@ -725,7 +902,7 @@ async fn forward_panel_stream(
                         break;
                     }
                 };
-                let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                let Ok(mut value) = serde_json::from_str::<Value>(&text) else {
                     fail("remote_unreachable", offline());
                     break;
                 };
@@ -744,6 +921,8 @@ async fn forward_panel_stream(
                     StreamKind::Terminal => matches!(frame_type, "terminal_output" | "terminal_exited" | "error"),
                     StreamKind::Workspace => matches!(frame_type, "workspace_watching" | "workspace_changed" | "error"),
                     StreamKind::PullRequest => matches!(frame_type, "pull_request_changed" | "error"),
+                    StreamKind::VcsStatus => matches!(frame_type, "vcs_status_changed" | "error"),
+                    StreamKind::VcsBranch => matches!(frame_type, "vcs_branch_changed" | "error"),
                     StreamKind::Preview => matches!(frame_type, "preview_frame" | "error"),
                 };
                 if !allowed {
@@ -761,9 +940,17 @@ async fn forward_panel_stream(
                 let terminal_error = frame_type == "error"
                     && frame_sub == Some(sub_id.as_str())
                     && is_terminal_stream_error(kind, value.get("code").and_then(Value::as_str));
+                let is_vcs_frame = matches!(frame_type, "vcs_status_changed" | "vcs_branch_changed");
+                let is_preview_frame = frame_type == "preview_frame";
+                if is_vcs_frame
+                    && let Some(obj) = value.as_object_mut()
+                    && let Ok(machine_val) = serde_json::to_value(&panel_hello.machine)
+                {
+                    obj.insert("machine".to_owned(), machine_val);
+                }
                 deadline.as_mut().reset(tokio::time::Instant::now() + silence);
                 if let Some(relay) = preview.as_ref()
-                    && frame_type == "preview_frame"
+                    && is_preview_frame
                 {
                     // Never queue pictures: the slot keeps the newest event only, and any refusal
                     // from the owner (Paused, Private, Stopped, ...) closes the gate first, so a

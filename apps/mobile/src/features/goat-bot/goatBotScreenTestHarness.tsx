@@ -5,6 +5,7 @@ import { vi } from "vite-plus/test";
 
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { GoatBotAttachmentPickTarget } from "./GoatBotComposerAttachments";
+import type { MobileBotLiveStatus } from "./mobileBotLiveStatus";
 
 // The GoatBotScreen DOM harness: native modules, the session, the list and the composer, mocked
 // once for the screen's appearance and unread suites.
@@ -14,6 +15,7 @@ const appearance = vi.hoisted(() => ({
 }));
 const screenSession = vi.hoisted(() => ({
   activity: null as GoatBotActivity | null,
+  liveStatus: null as MobileBotLiveStatus | null,
   faceShell: null as unknown,
   rows: [] as GoatBotRow[],
   supportsTaskThreads: false,
@@ -260,6 +262,18 @@ vi.mock("./GoatBotFace", () => ({
     />
   ),
 }));
+vi.mock("react-native-svg", () => ({
+  default: (props: { testID?: string; width?: number; height?: number; viewBox?: string; children?: ReactNode }) => (
+    <svg data-testid={props.testID} width={props.width} height={props.height} viewBox={props.viewBox}>
+      {props.children}
+    </svg>
+  ),
+  Path: (props: { d?: string }) => <path d={props.d} />,
+}));
+vi.mock("uniwind", () => ({
+  withUniwind: <T,>(component: T) => component,
+  useResolveClassNames: () => ({}),
+}));
 vi.mock("./GoatBotShimmerText", () => ({
   GoatBotShimmerText: (props: { label: string; animate: boolean; style?: unknown }) => (
     <span data-sweep={String(props.animate)} data-style={JSON.stringify(props.style)}>
@@ -425,6 +439,8 @@ vi.mock("react-native", () => ({
     props.visible ? <div role="dialog">{props.children}</div> : null,
   Image: (props: { accessibilityLabel?: string }) => <img alt={props.accessibilityLabel} />,
   ScrollView: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+  ActivityIndicator: () => null,
+  Linking: { openSettings: async () => {} },
   Platform: { OS: "ios" },
   Alert: { alert: composer.alert },
   AccessibilityInfo: {
@@ -446,6 +462,22 @@ vi.mock("react-native", () => ({
   useWindowDimensions: () => ({ width: 393, height: 852, fontScale: 1 }),
 }));
 vi.mock("../../components/GoatWordmark", () => ({ GoatWordmark: () => null }));
+vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null }));
+// The app-wide voice input (VoiceInputProvider) stands in, idle and available, as a mic to press.
+vi.mock("../voice-input/useVoiceInputController", () => ({
+  useVoiceInputController: () => ({
+    isAvailable: true,
+    state: { phase: "idle", error: null, errorAction: null },
+    audioLevels: { value: [] },
+    elapsedSeconds: 0,
+    isBusy: false,
+    freezesEditor: false,
+    blocksSubmission: false,
+    start: () => {},
+    stop: () => {},
+    cancel: () => {},
+  }),
+}));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 const models = vi.hoisted(() => ({
   main: null as null | Record<string, unknown>,
@@ -563,8 +595,10 @@ vi.mock("react-native-reanimated", () => {
   // Entering and leaving animations chain their settings; the tests draw their end state.
   const chain: Record<string, unknown> = {};
   for (const key of ["delay", "duration", "reduceMotion"]) chain[key] = () => chain;
+  const easing = (value: unknown) => value;
   return {
     default: { View: (props: { children?: unknown }) => props.children },
+    Easing: { out: easing, inOut: easing, cubic: easing, quad: easing },
     useAnimatedStyle: (style: () => object) => style(),
     useSharedValue: <T,>(initial: T) => {
       const shared = { value: initial, set: (next: T) => void (shared.value = next) };
@@ -632,6 +666,7 @@ vi.mock("./useMobileGoatBotSession", () => ({
       onRetryAvailability: screenSession.retryAvailability,
       replyingSince: null,
       activity: screenSession.activity,
+      liveStatus: screenSession.liveStatus,
       supportsTaskThreads: screenSession.supportsTaskThreads,
       homeConnected: screenSession.homeConnected,
       homeListsWork: screenSession.homeListsWork,

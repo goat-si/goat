@@ -534,6 +534,18 @@ pub struct HandoffPending {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadCard {
+    /// Whether a non-compaction user input is known to have reached the engine. `false` means
+    /// the known history has none; absent means the card predates this projection (it is not
+    /// backfilled), the thread was imported or forked, or it cannot be reconstructed. Absence is
+    /// not an empty conversation.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub has_delivered_conversation: Option<bool>,
     /// The latest provider goal, absent after it is cleared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -630,6 +642,25 @@ pub struct ThreadCard {
     #[ts(optional)]
     #[schemars(with = "RunStopState")]
     pub run_stop: Option<RunStopState>,
+    /// The repository the thread's workspace belongs to, as the sidebar groups projects across
+    /// machines: GOAT 1's repository grouping key (`origin.canonicalKey ?? canonicalKey` of the
+    /// folder's [crate::RepositoryIdentity], v1 `repositoryGroupingKeyOf`, environment.ts:428-430;
+    /// projectGrouping.ts:120-167 @ 916b5ccc1b2), a normalized remote such as
+    /// `github.com/owner/repo`, never a remote URL or its credentials. The owning host derives it
+    /// from the workspace root (else the engine cwd) and serves it in memory on every published
+    /// card, as `providerWait`: never written to card.json, a checkpoint, goat.jsonl or the card
+    /// index; the card is republished at the same cardSeq when it is first known. A client on
+    /// another machine matches it against its own projects' repository identities, since a
+    /// relayed card's `projectId` names a project on the owning machine. Absent when the folder
+    /// has no git remote, is not known yet, or the card comes from an older host; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub repository_key: Option<String>,
     /// A provider move whose handoff has not settled (G16): derived from `Fold.pendingHandoff`,
     /// persisted with the card so the host finds every pending handoff at start without reading
     /// folds. Absent when none; null is invalid.
@@ -912,6 +943,24 @@ pub struct ThreadCard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub open_resends: Option<u32>,
+    /// Wire-only compact linked pull requests and watch state projected by the host (`serve_card`).
+    /// Absent when empty; null is invalid. Never written to `card.json`, checkpoints, `goat.jsonl`
+    /// or `cards.sqlite` (the store strips it).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::forge::card_pull_requests_serde"
+    )]
+    #[ts(optional, as = "Option<Vec<crate::ThreadCardPullRequest>>")]
+    #[schemars(with = "Vec<crate::ThreadCardPullRequest>", length(max = 32))]
+    pub pull_requests: Option<Vec<crate::ThreadCardPullRequest>>,
+    /// Wire-only. True when the latest finished run answered a non-terminal background progress
+    /// wake (such as a PR watch update while the watch remains active) with no human steer (v1
+    /// `latestRunBackgroundWake`, `threadShellProjection.ts:528-543` @ `064e2b2814d`). Feeds
+    /// desktop notifications' 5 s completion grace window. Omitted when false; stripped by store.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub background_wake: bool,
 }
 
 /// `threads/<threadId>/card.json`: `{"v":1,"card":ThreadCard,"fold":Fold}`, replaced atomically. `v` is

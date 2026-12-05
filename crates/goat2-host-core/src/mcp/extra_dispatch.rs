@@ -51,6 +51,80 @@ pub use goat2_host_ports::mcp::extra_dispatch::*;
 // The router half (`validate`, `dispatch`) lives in goat2-host-mcp (PART_HOT Wave 2 W2-mcp).
 // goat2-host re-exports it beside this half at `goat2_host::mcp::extra_dispatch` (PART_HOT Wave 2 W2-core).
 
+/// Box one async extra-dispatch handler on the heap so `handle_host` does not accumulate all
+/// ~30 handler state machines on the caller's stack in debug builds.
+#[inline(never)]
+fn handle_host_boxed<'a>(
+    host: &'a Host,
+    caller: &'a Caller,
+    path: &str,
+    args: Value,
+) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = SurfaceResult> + Send + 'a>>> {
+    match path {
+        "html.preview" => Some(Box::pin(handle_html_preview(host, caller, args))),
+        "pull_request.link" => Some(Box::pin(handle_pr_link(host, caller, args))),
+        "pull_request.list" => Some(Box::pin(handle_pr_list(host, caller, args))),
+        "pull_request.watch" => Some(Box::pin(handle_pr_watch(host, caller, args))),
+        "pull_request.unwatch" => Some(Box::pin(handle_pr_unwatch(host, caller, args))),
+        "pull_request.read" => Some(Box::pin(handle_pr_detail(
+            host,
+            caller,
+            args,
+            PrDetailMode::Read,
+        ))),
+        "pull_request.checks" => Some(Box::pin(handle_pr_detail(
+            host,
+            caller,
+            args,
+            PrDetailMode::Checks,
+        ))),
+        "pull_request.activity" => Some(Box::pin(handle_pr_detail(
+            host,
+            caller,
+            args,
+            PrDetailMode::Activity,
+        ))),
+        "review_findings.record" => {
+            Some(Box::pin(handle_review_findings_record(host, caller, args)))
+        }
+        "review_findings.export" => {
+            Some(Box::pin(handle_review_findings_export(host, caller, args)))
+        }
+        "computer_use.request" => Some(Box::pin(handle_computer_use_request(host, caller, args))),
+        "computer_use.update" => Some(Box::pin(handle_computer_use_update(host, caller, args))),
+        "queue.edit" => Some(Box::pin(handle_queue_edit(host, caller, args))),
+        "queue.cancel" => Some(Box::pin(handle_queue_cancel(host, caller, args))),
+        "queue.reorder" => Some(Box::pin(handle_queue_reorder(host, caller, args))),
+        "queue.resume" => Some(Box::pin(handle_queue_resume(host, caller, args))),
+        "ssh.thread_launch" => Some(Box::pin(handle_ssh_thread_launch(host, caller, args))),
+        "ssh.host_list" => Some(Box::pin(handle_ssh_host_list(host, caller, args))),
+        "ssh.host_status" => Some(Box::pin(handle_ssh_host_status(host, caller, args))),
+        "ssh.host_prepare" => Some(Box::pin(handle_ssh_host_prepare(host, caller, args))),
+        "ssh.host_add" => Some(Box::pin(super::ssh_connect::handle_host_add(
+            host, caller, args,
+        ))),
+        "ssh.host_forget" => Some(Box::pin(super::ssh_connect::handle_host_forget(
+            host, caller, args,
+        ))),
+        "docs.search" => Some(Box::pin(super::docs::handle_search(host, caller, args))),
+        "docs.read" => Some(Box::pin(super::docs::handle_read(host, caller, args))),
+        "environment.read" => Some(Box::pin(super::environment::handle_read(
+            host, caller, args,
+        ))),
+        "remote_update.status" => Some(Box::pin(handle_remote_update_status(host, caller, args))),
+        "remote_update.pre_stage" => {
+            Some(Box::pin(handle_remote_update_pre_stage(host, caller, args)))
+        }
+        "remote_update.apply_staged_restart" => Some(Box::pin(
+            handle_remote_update_apply_staged_restart(host, caller, args),
+        )),
+        "remote_update.rollback" => {
+            Some(Box::pin(handle_remote_update_rollback(host, caller, args)))
+        }
+        _ => None,
+    }
+}
+
 /// Real host-backed execution for all `pull_request.*`, `review_findings.*`,
 /// `computer_use.*`, `queue.*`, and `ssh.*` MCP paths.
 pub(crate) async fn handle_host(
@@ -60,44 +134,12 @@ pub(crate) async fn handle_host(
     args: Value,
 ) -> Option<SurfaceResult> {
     match path {
-        "html.preview" => Some(handle_html_preview(host, caller, args).await),
-        "pull_request.link" => Some(handle_pr_link(host, caller, args).await),
-        "pull_request.list" => Some(handle_pr_list(host, caller, args).await),
-        "pull_request.watch" => Some(handle_pr_watch(host, caller, args).await),
-        "pull_request.unwatch" => Some(handle_pr_unwatch(host, caller, args).await),
-        "pull_request.read" => Some(handle_pr_detail(host, caller, args, PrDetailMode::Read).await),
-        "pull_request.checks" => {
-            Some(handle_pr_detail(host, caller, args, PrDetailMode::Checks).await)
-        }
-        "pull_request.activity" => {
-            Some(handle_pr_detail(host, caller, args, PrDetailMode::Activity).await)
-        }
-        "review_findings.record" => Some(handle_review_findings_record(host, caller, args).await),
-        "review_findings.export" => Some(handle_review_findings_export(host, caller, args).await),
-        "computer_use.request" => Some(handle_computer_use_request(host, caller, args).await),
-        "computer_use.update" => Some(handle_computer_use_update(host, caller, args).await),
         "queue.list" => Some(handle_queue_list(host, caller, args)),
         "queue.read" => Some(handle_queue_read(host, caller, args)),
-        "queue.edit" => Some(handle_queue_edit(host, caller, args).await),
-        "queue.cancel" => Some(handle_queue_cancel(host, caller, args).await),
-        "queue.reorder" => Some(handle_queue_reorder(host, caller, args).await),
-        "queue.resume" => Some(handle_queue_resume(host, caller, args).await),
-        "ssh.thread_launch" => Some(handle_ssh_thread_launch(host, caller, args).await),
-        "ssh.host_list" => Some(handle_ssh_host_list(host, caller, args).await),
-        "ssh.host_status" => Some(handle_ssh_host_status(host, caller, args).await),
-        "ssh.host_prepare" => Some(handle_ssh_host_prepare(host, caller, args).await),
-        "ssh.host_add" => Some(super::ssh_connect::handle_host_add(host, caller, args).await),
-        "ssh.host_forget" => Some(super::ssh_connect::handle_host_forget(host, caller, args).await),
-        "docs.search" => Some(super::docs::handle_search(host, caller, args).await),
-        "docs.read" => Some(super::docs::handle_read(host, caller, args).await),
-        "environment.read" => Some(super::environment::handle_read(host, caller, args).await),
-        "remote_update.status" => Some(handle_remote_update_status(host, caller, args).await),
-        "remote_update.pre_stage" => Some(handle_remote_update_pre_stage(host, caller, args).await),
-        "remote_update.apply_staged_restart" => {
-            Some(handle_remote_update_apply_staged_restart(host, caller, args).await)
-        }
-        "remote_update.rollback" => Some(handle_remote_update_rollback(host, caller, args).await),
-        _ => None,
+        _ => match handle_host_boxed(host, caller, path, args) {
+            Some(fut) => Some(fut.await),
+            None => None,
+        },
     }
 }
 
@@ -835,10 +877,19 @@ fn forge_error_to_surface(err: ForgeHostError) -> SurfaceResult {
             msg,
             false,
         ),
+        ForgeHostError::RetryablePrecondition(msg) => SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "precondition_failed",
+            msg,
+            true,
+        ),
         ForgeHostError::NotFound(msg) => {
             SurfaceResult::err(ErrorCode::NotFound, "pull_request_not_found", msg, false)
         }
-        ForgeHostError::Unavailable(msg) => {
+        ForgeHostError::NotAllowed(msg) => {
+            SurfaceResult::err(ErrorCode::PermissionDenied, "not_allowed", msg, false)
+        }
+        ForgeHostError::Unavailable(msg) | ForgeHostError::Disabled(msg) => {
             SurfaceResult::err(ErrorCode::Unavailable, "forge_unavailable", msg, true)
         }
         ForgeHostError::RateLimited { .. } => SurfaceResult::err(
@@ -853,6 +904,12 @@ fn forge_error_to_surface(err: ForgeHostError) -> SurfaceResult {
         ForgeHostError::Timeout(msg) => {
             SurfaceResult::err(ErrorCode::Timeout, "forge_timeout", msg, true)
         }
+        ForgeHostError::Partial { message, .. } => SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "partial_checkout",
+            message,
+            false,
+        ),
         ForgeHostError::Failed(msg) => {
             SurfaceResult::err(ErrorCode::Internal, "forge_failed", msg, false)
         }
@@ -1058,6 +1115,9 @@ fn fallback_pr_summary(parsed: &ParsedPrUrl) -> PullRequestSummary {
         checks_state: None,
         mergeability: None,
         rebase_required: None,
+        viewer_review_requested: None,
+        merged_at: None,
+        closed_at: None,
     }
 }
 
@@ -1077,13 +1137,25 @@ async fn lookup_linked_pr(
     }
     let data_dir = host.options().data_dir.clone();
     let tid = thread_id.clone();
+    let forge = host.forge().clone();
     tokio::task::spawn_blocking(move || {
         let _guard = file_lock().lock().unwrap_or_else(|e| e.into_inner());
         let links = load_pr_links(&data_dir)?;
-        Ok(links
+        let visible: Vec<PersistedPrLink> = links
             .get(tid.as_str())
-            .and_then(|list| primary_persisted_pr(list))
-            .map(|entry| (entry.cwd.clone(), entry.summary.clone())))
+            .into_iter()
+            .flatten()
+            .filter(|entry| {
+                !forge.is_pr_dismissed(
+                    &tid,
+                    &entry.summary.host,
+                    &entry.summary.repository,
+                    entry.summary.number,
+                )
+            })
+            .cloned()
+            .collect();
+        Ok(primary_persisted_pr(&visible).map(|entry| (entry.cwd.clone(), entry.summary.clone())))
     })
     .await
     .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
@@ -1169,8 +1241,20 @@ async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
         Ok(guard) => guard,
         Err(e) => return *e,
     };
-    host.forge()
-        .link_thread_pr(card.id.clone(), cwd.clone(), summary.clone());
+    {
+        let _watch_lock = host.inner.pr_watch_lock.lock().await;
+        if let Err(err) =
+            host.forge()
+                .try_link_thread_pr(card.id.clone(), cwd.clone(), summary.clone())
+        {
+            return SurfaceResult::err(
+                ErrorCode::Internal,
+                "storage_failed",
+                format!("Failed to persist pull request link: {err}"),
+                true,
+            );
+        }
+    }
 
     let persisted = PersistedPrLink {
         thread_id: card.id.clone(),
@@ -1188,6 +1272,7 @@ async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
         );
     }
 
+    host.refresh_pr_card(&card.id);
     let url = summary.url.clone();
     SurfaceResult::ok(json!({
         "linked": true,
@@ -1257,6 +1342,14 @@ async fn handle_pr_list(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
         }
         if let Some(persisted) = persisted_links.get(tid.as_str()) {
             for entry in persisted {
+                if host.forge().is_pr_dismissed(
+                    &tid,
+                    &entry.summary.host,
+                    &entry.summary.repository,
+                    entry.summary.number,
+                ) {
+                    continue;
+                }
                 if seen_keys.insert(pr_identity_key(&entry.summary)) {
                     summaries.push(entry.summary.clone());
                 }
@@ -1436,29 +1529,36 @@ async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -> SurfaceRe
         .linked_thread_prs(&card.id)
         .iter()
         .any(|entry| pr_identity_key(&entry.summary) == identity);
-    let data_dir = host.options().data_dir.clone();
-    let tid = card.id.clone();
-    let known_persisted = match tokio::task::spawn_blocking(move || {
-        let _guard = file_lock().lock().unwrap_or_else(|e| e.into_inner());
-        Ok::<_, std::io::Error>(load_pr_links(&data_dir)?.get(tid.as_str()).is_some_and(
-            |entries| {
-                entries
-                    .iter()
-                    .any(|entry| pr_identity_key(&entry.summary) == identity)
-            },
-        ))
-    })
-    .await
-    .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
-    {
-        Ok(known) => known,
-        Err(err) => {
-            return SurfaceResult::err(
-                ErrorCode::Internal,
-                "storage_failed",
-                err.to_string(),
-                true,
-            );
+    let dismissed =
+        host.forge()
+            .is_pr_dismissed(&card.id, &summary.host, &summary.repository, summary.number);
+    let known_persisted = if dismissed {
+        false
+    } else {
+        let data_dir = host.options().data_dir.clone();
+        let tid = card.id.clone();
+        match tokio::task::spawn_blocking(move || {
+            let _guard = file_lock().lock().unwrap_or_else(|e| e.into_inner());
+            Ok::<_, std::io::Error>(load_pr_links(&data_dir)?.get(tid.as_str()).is_some_and(
+                |entries| {
+                    entries
+                        .iter()
+                        .any(|entry| pr_identity_key(&entry.summary) == identity)
+                },
+            ))
+        })
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
+        {
+            Ok(known) => known,
+            Err(err) => {
+                return SurfaceResult::err(
+                    ErrorCode::Internal,
+                    "storage_failed",
+                    err.to_string(),
+                    true,
+                );
+            }
         }
     };
     if !known_in_memory
@@ -1472,6 +1572,20 @@ async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -> SurfaceRe
         Err(e) => return *e,
     };
     if !known_in_memory && !known_persisted {
+        {
+            let _watch_lock = host.inner.pr_watch_lock.lock().await;
+            if let Err(err) =
+                host.forge()
+                    .try_link_thread_pr(card.id.clone(), cwd.clone(), summary.clone())
+            {
+                return SurfaceResult::err(
+                    ErrorCode::Internal,
+                    "storage_failed",
+                    err.to_string(),
+                    true,
+                );
+            }
+        }
         let persisted = PersistedPrLink {
             thread_id: card.id.clone(),
             cwd: cwd.clone(),
@@ -1490,8 +1604,6 @@ async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -> SurfaceRe
                 true,
             );
         }
-        host.forge()
-            .link_thread_pr(card.id.clone(), cwd.clone(), summary.clone());
     }
     drop(fenced);
     let was_watching = match crate::core::pr_watch::register(
@@ -5464,6 +5576,77 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn pull_request_unlink_tombstone_hides_pr_from_mcp_list_and_watch() {
+        let (host, codex, dir) = make_host().await;
+        let cwd = dir.path().display().to_string();
+        let (tid, caller) = start_thread(&host, &codex, "pr-unlink-mcp", &cwd).await;
+
+        // 1. Agent links PR #7 via MCP (writes both ForgeHost thread-prs.json and pr-links.json).
+        let linked = handle_host(
+            &host,
+            &caller,
+            "pull_request.link",
+            json!({ "url": "https://github.com/acme/repo/pull/7" }),
+        )
+        .await
+        .unwrap();
+        assert!(linked.is_ok(), "{linked:?}");
+
+        // 2. UI unlinks PR #7 via ForgeHost tombstone.
+        let pr7_ref = goat2_contracts::PullRequestRef {
+            host: "github.com".into(),
+            repository: "acme/repo".into(),
+            number: std::num::NonZeroU32::new(7).unwrap(),
+        };
+        assert!(host.forge().unlink_thread_pr(&tid, &pr7_ref).unwrap());
+
+        // 3. MCP pull_request.list MUST hide the tombstoned PR even though pr-links.json still holds it.
+        let listed = handle_host(&host, &caller, "pull_request.list", json!({}))
+            .await
+            .unwrap();
+        let SurfaceResult::Ok { value: list_v, .. } = listed else {
+            panic!("expected ok list: {listed:?}");
+        };
+        assert_eq!(
+            list_v["total"],
+            json!(0),
+            "unlinked PR must not remain visible in MCP pull_request.list: {list_v}"
+        );
+
+        // 4. MCP pull_request.watch without explicit url MUST return pull_request_not_found
+        //    rather than falling back to the unlinked entry in pr-links.json.
+        let watch_res = handle_host(&host, &caller, "pull_request.watch", json!({}))
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                watch_res,
+                SurfaceResult::Error { ref error }
+                    if error.code == ErrorCode::NotFound && error.reason == "pull_request_not_found"
+            ),
+            "unlinked PR must not be watchable via implicit lookup: {watch_res:?}"
+        );
+
+        // 5. Explicit pull_request.link clears the tombstone and makes PR #7 visible again.
+        let relinked = handle_host(
+            &host,
+            &caller,
+            "pull_request.link",
+            json!({ "url": "https://github.com/acme/repo/pull/7" }),
+        )
+        .await
+        .unwrap();
+        assert!(relinked.is_ok(), "{relinked:?}");
+        let listed_after = handle_host(&host, &caller, "pull_request.list", json!({}))
+            .await
+            .unwrap();
+        let SurfaceResult::Ok { value: list_v2, .. } = listed_after else {
+            panic!("expected ok list after relink: {listed_after:?}");
+        };
+        assert_eq!(list_v2["total"], json!(1));
+    }
+
     #[derive(Clone)]
     struct WatchBackend {
         detail: Arc<Mutex<crate::forge::protocol::PullRequestDetail>>,
@@ -7649,6 +7832,19 @@ mod tests {
             )
             .unwrap();
         }
+        // Windows: a symlink needs the create-symlink privilege (elevated, or Developer Mode). Without it
+        // there is no symlink to refuse, so the two symlink cases are left out below; reading a file that
+        // does not exist is a plain NotFound.
+        #[cfg(windows)]
+        let symlinks_made = std::os::windows::fs::symlink_file(&outside, docs_dir.join("leak.md"))
+            .is_ok()
+            && std::os::windows::fs::symlink_file(
+                docs_dir.join("architecture.md"),
+                docs_dir.join("internal-link.md"),
+            )
+            .is_ok();
+        #[cfg(not(windows))]
+        let symlinks_made = cfg!(unix);
 
         let cwd = workspace.display().to_string();
         let (_, caller) = start_thread(&host, &codex, "docs-thread", &cwd).await;
@@ -7762,25 +7958,34 @@ mod tests {
                 .contains("Line four details.")
         );
 
-        // Path traversal, disallowed extensions, and symlink opens are rejected without leaking paths.
+        // Path traversal (both separators, on every OS), disallowed extensions, and symlink opens are
+        // rejected without leaking paths.
         for bad in [
             "../outside.txt",
+            "..\\outside.txt",
+            "docs\\..\\..\\outside.txt",
             "/etc/passwd",
             "docs/leak.md",
             "docs/internal-link.md",
             "docs/script.sh",
             "docs/config.json",
         ] {
+            if !symlinks_made && matches!(bad, "docs/leak.md" | "docs/internal-link.md") {
+                continue;
+            }
             let res = handle_host(&host, &caller, "docs.read", json!({ "path": bad }))
                 .await
                 .unwrap();
             let SurfaceResult::Error { error } = res else {
                 panic!("expected rejection for {bad}, got {res:?}");
             };
-            assert!(matches!(
-                error.code,
-                ErrorCode::InvalidRequest | ErrorCode::PermissionDenied
-            ));
+            assert!(
+                matches!(
+                    error.code,
+                    ErrorCode::InvalidRequest | ErrorCode::PermissionDenied
+                ),
+                "unexpected error code for {bad:?}: {error:?}"
+            );
             assert!(!error.message.contains("SECRET_OUTSIDE_CONTENT"));
             assert!(
                 !error
@@ -8297,6 +8502,7 @@ mod tests {
                 task_id: dec_review_tid.clone(),
                 reason: Some("stop".to_owned()),
                 client_request_id: Some("tc-dec-1".to_owned()),
+                host: None,
             },
         )
         .await;
@@ -8323,6 +8529,7 @@ mod tests {
                 task_id: dec_review_tid.clone(),
                 reason: Some("stop".to_owned()),
                 client_request_id: Some("tc-dec-1".to_owned()),
+                host: None,
             },
         )
         .await;
@@ -8494,6 +8701,7 @@ mod tests {
                 task_id: acc_review_tid.clone(),
                 reason: Some("done".to_owned()),
                 client_request_id: Some("tc-acc-1".to_owned()),
+                host: None,
             },
         )
         .await
@@ -8555,6 +8763,7 @@ mod tests {
                 task_id: acc_review_tid,
                 reason: Some("done".to_owned()),
                 client_request_id: Some("tc-acc-1".to_owned()),
+                host: None,
             },
         )
         .await;

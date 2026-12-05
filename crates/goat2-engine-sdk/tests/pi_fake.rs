@@ -34,6 +34,7 @@ fn settings() -> TurnSettings {
 }
 fn spec(id: &str) -> SessionSpec {
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::from(id),
         engine: EngineConfig {
             interaction_mode: None,
@@ -77,6 +78,11 @@ fn launch_mut(spec: &mut SessionSpec) -> &mut LaunchSpec {
 
 fn input(text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
+        kind: goat2_engine_api::classify_input(&EngineDriver::Pi, text, false),
         input_id: InputId::from("input"),
         text: text.into(),
         attachments: vec![],
@@ -464,6 +470,87 @@ fn attachment(id: &str, kind: ChatAttachmentType, mime: &str) -> ChatAttachment 
         size_bytes: 4,
         blob: None,
     }
+}
+
+#[tokio::test]
+async fn structured_compact_is_a_prompt_with_context_and_image() {
+    let path = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/pc_1535/pi-structured.png");
+    tokio::fs::create_dir_all(path.parent().unwrap())
+        .await
+        .unwrap();
+    tokio::fs::write(&path, [0, 1, 2, 255]).await.unwrap();
+    let resolved = path.clone();
+    let mut h = factory(PiProfile::Pi)
+        .with_attachment_resolver(Arc::new(move |_, _| Some(resolved.clone())))
+        .start(spec("pi-structured-compact"))
+        .await
+        .unwrap();
+    let mut inputs = input("/compact\n\n<context>chosen tab</context>");
+    inputs[0].kind = goat2_engine_api::classify_input(&EngineDriver::Pi, "/compact", true);
+    inputs[0]
+        .attachments
+        .push(attachment("image", ChatAttachmentType::Image, "image/png"));
+    accepted(h.session.start_turn(inputs, &settings()).await);
+    let payload: serde_json::Value = serde_json::from_str(&text(&finished(&mut h).await)).unwrap();
+    assert!(
+        payload["message"]
+            .as_str()
+            .unwrap()
+            .contains("/compact\n\n<context>chosen tab</context>")
+    );
+    assert_eq!(
+        payload["images"],
+        serde_json::json!([{"type":"image","data":"AAEC/w==","mimeType":"image/png"}])
+    );
+    let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
+    let mut steer = input("/compact\n\n<context>chosen tab</context>");
+    steer[0].kind = goat2_engine_api::classify_input(&EngineDriver::Pi, "/compact", true);
+    steer[0]
+        .attachments
+        .push(attachment("image", ChatAttachmentType::Image, "image/png"));
+    assert_eq!(h.session.steer(&turn, steer).await, SteerResult::Accepted);
+    h.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn omo_compact_classification_preserves_native_and_structured_inputs() {
+    let path = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/pc_1535/omo-structured.png");
+    tokio::fs::create_dir_all(path.parent().unwrap())
+        .await
+        .unwrap();
+    tokio::fs::write(&path, [0, 1, 2, 255]).await.unwrap();
+    let resolved = path.clone();
+    let mut h = factory(PiProfile::Omo)
+        .with_attachment_resolver(Arc::new(move |_, _| Some(resolved.clone())))
+        .start(spec("omo-structured-compact"))
+        .await
+        .unwrap();
+    let mut compact = input(" /compact keep decisions ");
+    compact[0].kind =
+        goat2_engine_api::classify_input(&EngineDriver::Omo, " /compact keep decisions ", false);
+    accepted(h.session.start_turn(compact, &settings()).await);
+    let events = finished(&mut h).await;
+    assert!(events.iter().any(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if matches!(&item.body, TurnItemBody::Compaction { summary: Some(value), .. } if value == "keep decisions"))));
+    let mut structured = input("/compact\n\n<context>chosen tab</context>");
+    structured[0].kind = goat2_engine_api::classify_input(&EngineDriver::Omo, "/compact", true);
+    structured[0]
+        .attachments
+        .push(attachment("image", ChatAttachmentType::Image, "image/png"));
+    accepted(h.session.start_turn(structured, &settings()).await);
+    let payload: serde_json::Value = serde_json::from_str(&text(&finished(&mut h).await)).unwrap();
+    assert!(
+        payload["message"]
+            .as_str()
+            .unwrap()
+            .contains("/compact\n\n<context>chosen tab</context>")
+    );
+    assert_eq!(
+        payload["images"],
+        serde_json::json!([{"type":"image","data":"AAEC/w==","mimeType":"image/png"}])
+    );
+    h.session.shutdown().await;
 }
 
 #[tokio::test]

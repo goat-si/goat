@@ -587,7 +587,7 @@ it("shows a task chip in the task header only when one exists, without the statu
   screenSession.supportsTaskThreads = false;
 });
 
-it("keeps Send in the composer row beside the real model pill with a long name, at its full size", async () => {
+it("keeps the mic and Send in the toolbar row beside the real model pill with a long name, at full size", async () => {
   models.main = {
     label: "a-very-long-provider/model-name-that-does-not-fit-a-narrow-phone",
     accessibilityLabel: "GOAT Bot model",
@@ -595,11 +595,15 @@ it("keeps Send in the composer row beside the real model pill with a long name, 
     disabled: false,
     select: vi.fn(),
   };
+  // A chat with somewhere to send has a mic.
+  screenSession.sending = { environmentId: "env", threadId: "bot" };
   const view = await render(<GoatBotScreen visible />);
   try {
     await typeInto(view.container, "Check the disks");
     const send = view.container.querySelector('[aria-label="Send message"]');
-    const row = send?.parentElement;
+    // The second row: + and the model on the left, then the mic and Send as one fixed group.
+    const trailing = send?.parentElement;
+    const row = trailing?.parentElement;
     const menu = row?.querySelector('[data-box="model-menu"]');
     const pill = menu?.querySelector('[aria-label="GOAT Bot model"]');
     expect(pill?.textContent).toContain("a-very-long-provider");
@@ -608,13 +612,19 @@ it("keeps Send in the composer row beside the real model pill with a long name, 
       flexShrink: 1,
       minWidth: 0,
     });
-    // The model comes before Send in the same row, and Send keeps its 44-point target.
-    expect(row?.lastElementChild).toBe(send);
+    // The model comes before the mic and Send in the same row; they end it and never shrink, and
+    // Send keeps its 44-point target.
+    expect(trailing?.contains(menu ?? null)).toBe(false);
+    expect(row?.lastElementChild).toBe(trailing);
+    expect(trailing?.getAttribute("data-class")).toContain("shrink-0");
+    expect(trailing?.querySelector('[aria-label="Start dictation"]')).not.toBeNull();
+    expect(trailing?.lastElementChild).toBe(send);
     expect(send?.getAttribute("data-class")).toContain("size-[44px]");
     expect(send?.getAttribute("data-class")).toContain("shrink-0");
   } finally {
     await view.unmount();
     models.main = null;
+    screenSession.sending = undefined;
   }
 });
 

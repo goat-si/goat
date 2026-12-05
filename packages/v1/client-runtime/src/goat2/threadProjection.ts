@@ -1,5 +1,6 @@
 import {
   ChatAttachment,
+  isGoatBotSessionThreadId,
   ModelSelection,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
@@ -30,6 +31,7 @@ import * as Schema from "effect/Schema";
 import type { FrameOf, HostFrame } from "./frames.ts";
 import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId, scopeRemoteTurnItem } from "./remoteThreadIdentity.ts";
 import { deriveThreadAttribution, projectLaunchLineage } from "./shellProjection.ts";
+import { GOAT2_PLAN_MODE_ENABLED } from "./planModeSwitch.ts";
 import { recordGoat2ProjectionClientRequestIds, recordGoat2ProjectionFollowUpMode } from "./threadConfirmation.ts";
 import {
   buildSpecialRequestCard,
@@ -59,6 +61,10 @@ import {
   projectGoat2Subagents,
   type ChildSubagentDraft,
 } from "./threadProjectionSubagents.ts";
+import {
+  selectProjectedUserNotified,
+  type Goat2UserNotifiedDraft,
+} from "./threadProjectionUserNotified.ts";
 
 export { projectTurnItem, type ProjectGoat2ThreadOptions };
 
@@ -78,6 +84,7 @@ export interface Goat2ToolOutput {
 }
 export interface Goat2RetainedMeta {
   title: string; projectId: string | null; cwd: string; providerInstanceId: string; runtimeMode: string;
+  interactionMode?: "default" | "plan";
   modelSelection: { readonly instanceId: string; readonly model: string; readonly options?: unknown };
   branch: string | null; worktreePath: string | null; parentThreadId: string | null;
   relationshipToParent: "fork" | "subagent" | null; sideChatOf: string | null;
@@ -305,6 +312,7 @@ const applyCardMeta = (meta: Goat2RetainedMeta, c: ThreadCard, threadId: string)
   meta.providerInstanceId = slug(c.engine.providerInstanceId, meta.providerInstanceId);
   meta.modelSelection = sanitizeModel(c.engine.modelSelection, meta.providerInstanceId);
   if (RUNTIME_MODES.has(c.engine.runtimeMode)) meta.runtimeMode = c.engine.runtimeMode;
+  meta.interactionMode = (c.interactionMode ?? c.engine.interactionMode) === "plan" ? "plan" : "default";
   meta.branch = optNull(c.workspace?.branch); meta.worktreePath = optNull(c.workspace?.worktreePath);
   applyLineageMeta(meta, threadId, c.parent, c.forkedFrom); meta.sideChatOf = optNull(c.sideChatOf);
   meta.latestAnswerExcerpt = c.latestAnswerExcerpt.slice(0, 160);
@@ -332,6 +340,7 @@ const applyMetaLine = (meta: Goat2RetainedMeta, line: LogLine, threadId: string)
       meta.providerInstanceId = slug(line.engine.providerInstanceId, "codex");
       meta.modelSelection = sanitizeModel(line.engine.modelSelection, meta.providerInstanceId);
       meta.runtimeMode = RUNTIME_MODES.has(line.engine.runtimeMode) ? line.engine.runtimeMode : "full-access";
+      meta.interactionMode = line.engine.interactionMode === "plan" ? "plan" : "default";
       meta.branch = optNull(line.workspace?.branch); meta.worktreePath = optNull(line.workspace?.worktreePath);
       applyLineageMeta(meta, threadId, line.parent, line.forkedFrom); meta.sideChatOf = optNull(line.sideChatOf); meta.createdAt = at;
       meta.botId = line.botId; if (line.launchedBy !== undefined) meta.launchedBy = line.launchedBy; if (line.engineRef !== undefined) meta.engineRef = line.engineRef;
@@ -345,6 +354,7 @@ const applyMetaLine = (meta: Goat2RetainedMeta, line: LogLine, threadId: string)
       if (line.providerInstanceId !== undefined) meta.providerInstanceId = slug(line.providerInstanceId, meta.providerInstanceId);
       if (line.modelSelection !== undefined) meta.modelSelection = sanitizeModel(line.modelSelection, meta.providerInstanceId);
       if (line.runtimeMode !== undefined && RUNTIME_MODES.has(line.runtimeMode)) meta.runtimeMode = line.runtimeMode;
+      if (line.interactionMode !== undefined) meta.interactionMode = line.interactionMode === "plan" ? "plan" : "default";
       if (line.workspace !== undefined) { meta.branch = optNull(line.workspace?.branch); meta.worktreePath = optNull(line.workspace?.worktreePath); }
       if (line.archivedAt !== undefined) meta.archivedAt = parseDate(line.archivedAt);
       if (line.pinnedAt !== undefined) meta.pinnedAt = parseDate(line.pinnedAt);
@@ -443,6 +453,7 @@ export function hasVisibleTimelineContent(state: Goat2ThreadState): boolean {
     (l) =>
       l.type === "item.completed" ||
       l.type === "input.accepted" ||
+      l.type === "user.notified" ||
       l.type === "request.opened" ||
       l.type === "child.started" ||
       l.type === "child.reported",
@@ -802,6 +813,7 @@ export function projectGoat2Thread(
     return localCard !== undefined && !localCard.machine ? localCard : undefined;
   };
   const interruptedRuns: Array<{ readonly seq: number; readonly runId: string; readonly at: DateTime.Utc }> = [];
+  const userNotifiedLines: Array<Goat2UserNotifiedDraft> = [];
   const childDrafts = new Map<string, ChildSubagentDraft>();
   const childReportStatusById = new Map<string, string>();
   const completedSubagentItems: Array<{ readonly seq: number; readonly runId: string; readonly item: TurnItem }> = [];
@@ -857,6 +869,7 @@ export function projectGoat2Thread(
       cancelled: false,
       held: false,
       runId: null,
+      readAt: null,
     };
   };
   const queueInputFactory: Goat2QueueInputFactory = {
@@ -1075,8 +1088,20 @@ export function projectGoat2Thread(
       case "run.accepted":
         acceptedRuns.add(line.runId);
         break;
-      case "user.notified":
+      case "user.notified": {
+        const text = line.text.trim();
+        if (text.length > 0) {
+          userNotifiedLines.push({
+            seq: line.seq,
+            runId: line.runId,
+            kind: line.kind,
+            ...(line.source !== undefined ? { source: line.source } : {}),
+            text,
+            at,
+          });
+        }
         break;
+      }
     }
     applyQueueTrackerLine(
       queueTracker,
@@ -1180,9 +1205,58 @@ export function projectGoat2Thread(
   const pendingQueueSet = new Set(pendingQueueIds);
   const droppedQueueSet = fenced ? new Set(rawPendingQueueIds) : null;
 
+  const liveCard = options?.liveCard ?? threadCard;
+  const snapCard = state.checkpointCard ?? null;
+  const effectiveCard =
+    liveCard === null
+      ? snapCard
+      : snapCard === null
+        ? liveCard
+        : snapCard.cardSeq > liveCard.cardSeq
+          ? snapCard
+          : liveCard;
+  const cardFenced = effectiveCard?.fenced !== undefined && effectiveCard?.fenced !== null;
+  const isBotThread =
+    (typeof meta.botId === "string" && meta.botId.trim().length > 0) ||
+    (typeof effectiveCard?.botId === "string" && effectiveCard.botId.trim().length > 0) ||
+    effectiveCard?.kind === "bot" ||
+    isGoatBotSessionThreadId(threadId);
+  const completedAssistantTextsByRun = new Map<string, Array<string>>();
+  const activeStreamingTexts: Array<string> = [];
+  if (isBotThread && userNotifiedLines.length > 0) {
+    for (const entry of completedByKey.values()) {
+      if (!isKnownTurnItem(entry.item) || entry.item.type !== "assistant_message") continue;
+      const trimmed = entry.item.text.trim();
+      if (trimmed.length === 0) continue;
+      const bucket = completedAssistantTextsByRun.get(entry.runId);
+      if (bucket !== undefined) bucket.push(trimmed);
+      else completedAssistantTextsByRun.set(entry.runId, [trimmed]);
+    }
+    if (!fenced) {
+      for (const [rawId, text] of Object.entries(state.streaming)) {
+        const kind = state.streamKinds[rawId] ?? "assistant_text";
+        if (kind === "assistant_text" && text.trim().length > 0) activeStreamingTexts.push(text.trim());
+      }
+      for (const item of Object.values(state.running)) {
+        if (isKnownTurnItem(item) && item.type === "assistant_message" && item.text.trim().length > 0) {
+          activeStreamingTexts.push(item.text.trim());
+        }
+      }
+    }
+  }
+  const projectedUserNotified = isBotThread
+    ? selectProjectedUserNotified({
+        lines: userNotifiedLines,
+        completedAssistantTextsByRun,
+        activeRunId,
+        activeStreamingTexts,
+      })
+    : [];
+
   type SeqEntry =
     | { readonly kind: "completed"; readonly seq: number; readonly runId: string; readonly item: TurnItem }
     | { readonly kind: "input"; readonly seq: number; readonly input: Goat2InputDraft }
+    | { readonly kind: "user_notified"; readonly seq: number; readonly notified: Goat2UserNotifiedDraft }
     | { readonly kind: "child"; readonly seq: number; readonly draft: ChildSubagentDraft }
     | { readonly kind: "interrupt_result"; readonly seq: number; readonly runId: string; readonly at: DateTime.Utc };
   const timeline: Array<SeqEntry> = [
@@ -1196,22 +1270,11 @@ export function projectGoat2Thread(
           !(droppedQueueSet?.has(i.inputId) ?? false),
       )
       .map((input) => ({ kind: "input" as const, seq: input.seq, input })),
+    ...projectedUserNotified.map((notified) => ({ kind: "user_notified" as const, seq: notified.seq, notified })),
     ...[...childDrafts.values()].map((draft) => ({ kind: "child" as const, seq: draft.seq, draft })),
     ...interruptedRuns
       .map((entry) => ({ kind: "interrupt_result" as const, ...entry })),
   ].sort((a, b) => a.seq - b.seq);
-
-  const liveCard = options?.liveCard ?? threadCard;
-  const snapCard = state.checkpointCard ?? null;
-  const effectiveCard =
-    liveCard === null
-      ? snapCard
-      : snapCard === null
-        ? liveCard
-        : snapCard.cardSeq > liveCard.cardSeq
-          ? snapCard
-          : liveCard;
-  const cardFenced = effectiveCard?.fenced !== undefined && effectiveCard?.fenced !== null;
 
   for (const entry of timeline) {
     if (entry.kind === "interrupt_result") {
@@ -1249,6 +1312,26 @@ export function projectGoat2Thread(
       }
       if (item.ordinal > maxOrdinal) maxOrdinal = item.ordinal;
       projectedItems.push({ item, synthetic: false });
+    } else if (entry.kind === "user_notified") {
+      const itemId = allocId(`user-notified:${entry.seq}`, entry.notified.runId);
+      maxOrdinal += 1;
+      const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)({
+        ...makeBaseItem(
+          itemId,
+          threadId,
+          entry.notified.runId,
+          maxOrdinal,
+          "completed",
+          entry.notified.at,
+          entry.notified.at,
+          entry.notified.at,
+        ),
+        type: "assistant_message",
+        messageId: itemId,
+        text: entry.notified.text,
+        streaming: false,
+      });
+      if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: true });
     } else if (entry.kind === "child") {
       const itemId = allocId(`child:${entry.draft.childThreadId}`, entry.draft.runId);
       maxOrdinal += 1;
@@ -1291,6 +1374,7 @@ export function projectGoat2Thread(
         : input.deliveredAs === "steer"
           ? "steer"
           : "turn_start";
+      const readAt = isPendingQueued ? null : input.readAt;
       const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)(compact({
         ...makeBaseItem(
           itemId,
@@ -1299,8 +1383,8 @@ export function projectGoat2Thread(
           maxOrdinal,
           isPendingQueued ? "pending" : "completed",
           input.at,
-          isPendingQueued ? null : input.at,
-          input.at,
+          readAt,
+          readAt ?? input.at,
         ),
         type: "user_message", createdBy: input.createdBy, creationSource: input.creationSource, messageId: input.inputId,
         senderThreadId: input.senderThreadId, inputIntent, text: input.text, attachments: input.attachments,
@@ -1556,7 +1640,7 @@ export function projectGoat2Thread(
     thread: compact({
       createdBy: attribution.createdBy, creationSource: attribution.creationSource, id: threadId, projectId,
       title: meta.title, providerInstanceId: meta.providerInstanceId, modelSelection: meta.modelSelection,
-      runtimeMode: meta.runtimeMode, interactionMode: "default", branch: meta.branch, worktreePath: meta.worktreePath,
+      runtimeMode: meta.runtimeMode, interactionMode: GOAT2_PLAN_MODE_ENABLED ? (meta.interactionMode ?? "default") : "default", branch: meta.branch, worktreePath: meta.worktreePath,
       activeProviderThreadId, launchedBy,
       lineage: { parentThreadId, relationshipToParent: meta.relationshipToParent, rootThreadId: parentThreadId ?? threadId },
       latestAnswerExcerpt: meta.latestAnswerExcerpt, sideChatOf: scopeRelated(meta.sideChatOf), forkedFrom: meta.forkedFrom && { ...meta.forkedFrom, threadId: scopeRelated(meta.forkedFrom.threadId) },

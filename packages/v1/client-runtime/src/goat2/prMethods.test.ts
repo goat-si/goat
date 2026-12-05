@@ -55,12 +55,14 @@ describe("GOAT 2 pull request lookup error classification", () => {
   });
 
   it("skips non-repository projects without reporting lookup errors alongside valid repositories", async () => {
+    const refreshes: Array<boolean | undefined> = [];
     const result = await run(
       Effect.scoped(
         Effect.gen(function* () {
           const host = makeHostDouble({
             command: (frame) => {
               if (frame.type === "pull_request_list") {
+                refreshes.push(frame.refresh);
                 if (frame.cwd === "/work/notes") {
                   return {
                     type: "command_result",
@@ -93,6 +95,7 @@ describe("GOAT 2 pull request lookup error classification", () => {
           });
           const wire = yield* makeGoat2Wire(host.socket);
           yield* wire.hello;
+          host.push({ type: "host_status", subId: "status", pullRequestMethods: ["pull_request_list"] });
           recordGoat2ProjectRoot(wire, "proj-repo", "/work/app");
           recordGoat2ProjectRoot(wire, "proj-notes", "/work/notes");
 
@@ -105,15 +108,18 @@ describe("GOAT 2 pull request lookup error classification", () => {
     expect(result.entries[0]?.number).toBe(42);
     expect(result.providers).toHaveLength(1);
     expect(result.errors).toEqual([]);
+    expect(refreshes).toEqual([true, true]);
   });
 
   it("returns an empty non-error listing with no providers when every project is not a repository", async () => {
+    const refreshes: Array<boolean | undefined> = [];
     const result = await run(
       Effect.scoped(
         Effect.gen(function* () {
           const host = makeHostDouble({
             command: (frame) => {
               if (frame.type === "pull_request_list") {
+                refreshes.push(frame.refresh);
                 return {
                   type: "command_result",
                   ok: false,
@@ -149,6 +155,7 @@ describe("GOAT 2 pull request lookup error classification", () => {
     expect(result.list.providers).toEqual([]);
     expect(result.list.errors).toEqual([]);
     expect(result.filters.references).toEqual([]);
+    expect(refreshes.every((refresh) => refresh === undefined)).toBe(true);
   });
 
   it("fails with the host reason when all repository lookups fail instead of returning an empty state", async () => {
@@ -707,4 +714,22 @@ describe("GOAT 2 review diff file contents", () => {
       "vcs_diff_file_contents",
     ]);
   });
+});
+
+it("loads advertised permissions into the PR detail", async () => {
+  const permissions = { capabilities: { diff: true, comment: true, actions: ["close"], mergeMethods: [], search: false,
+    review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } },
+    viewerPermissions: { actions: ["close"], comment: true, resolve: false, verdicts: [], requestReviewers: false } };
+  const host = makeHostDouble({ command: (frame) => frame.type === "pull_request_get"
+    ? { type: "command_result", ok: true, value: { pullRequest: SAMPLE_PR_SUMMARY } }
+    : frame.type === "pull_request_capabilities" ? { type: "command_result", ok: true, value: { pullRequestCapabilities: permissions } } : undefined });
+  const detail = await run(Effect.scoped(Effect.gen(function* () {
+    const wire = yield* makeGoat2Wire(host.socket);
+    yield* wire.hello;
+    recordGoat2ProjectRoot(wire, "proj-1", "/work/app");
+    host.push({ type: "host_status", subId: "status", pullRequestMethods: ["pull_request_capabilities"] });
+    return yield* getGoat2PullRequestDetail(wire, { projectId: ProjectId.make("proj-1"), repository: "acme/app", number: 42 });
+  })));
+  expect(detail.capabilities.comment).toBe(true);
+  expect(detail.viewerPermissions.actions).toEqual(["close"]);
 });

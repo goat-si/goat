@@ -53,6 +53,9 @@
       "@goat/client-runtime/device/duo-control": [
         "./src/v1/packages/client-runtime/src/device/duoControl.ts"
       ],
+      "@goat/client-runtime/device/duo-viewer": [
+        "./src/v1/packages/client-runtime/src/device/duoViewer.ts"
+      ],
       "@goat/client-runtime/device/frame": [
         "./src/v1/packages/client-runtime/src/device/frame.ts"
       ],
@@ -101,6 +104,9 @@
       "@goat/client-runtime/hub-devices": [
         "./src/v1/packages/client-runtime/src/hubDevices.ts"
       ],
+      "@goat/client-runtime/image-attachment-size": [
+        "./src/v1/packages/client-runtime/src/imageAttachmentSize.ts"
+      ],
       "@goat/client-runtime/locales": [
         "./src/v1/packages/client-runtime/src/locales.ts"
       ],
@@ -136,6 +142,15 @@
       ],
       "@goat/client-runtime/pull-request-link-input": [
         "./src/v1/packages/client-runtime/src/pullRequestLinkInput.ts"
+      ],
+      "@goat/client-runtime/pull-request-markdown": [
+        "./src/v1/packages/client-runtime/src/pullRequestMarkdown.ts"
+      ],
+      "@goat/client-runtime/pull-request-reactions": [
+        "./src/v1/packages/client-runtime/src/pullRequestReactions.ts"
+      ],
+      "@goat/client-runtime/pull-request-reviewers": [
+        "./src/v1/packages/client-runtime/src/pullRequestReviewers.ts"
       ],
       "@goat/client-runtime/source-control-clients": [
         "./src/v1/packages/client-runtime/src/sourceControlClients.ts"
@@ -404,6 +419,9 @@
       "@goat/shared/changedFileKind": [
         "./src/v1/packages/shared/src/changedFileKind.ts"
       ],
+      "@goat/shared/chartJson": [
+        "./../../packages/v1/shared/src/chartJson.ts"
+      ],
       "@goat/shared/chatList": [
         "./src/v1/packages/shared/src/chatList.ts"
       ],
@@ -437,6 +455,9 @@
       "@goat/shared/delimitedPreview": [
         "./src/v1/packages/shared/src/delimitedPreview.ts"
       ],
+      "@goat/shared/diffCutLines": [
+        "./src/v1/packages/shared/src/diffCutLines.ts"
+      ],
       "@goat/shared/favicon": [
         "./src/v1/packages/shared/src/favicon.ts"
       ],
@@ -469,6 +490,9 @@
       ],
       "@goat/shared/image": [
         "./src/v1/packages/shared/src/image.ts"
+      ],
+      "@goat/shared/imageDimensions": [
+        "./src/v1/packages/shared/src/imageDimensions.ts"
       ],
       "@goat/shared/inlineSkills": [
         "./src/v1/packages/shared/src/inlineSkills.ts"
@@ -548,6 +572,9 @@
       "@goat/shared/proposedPlanText": [
         "./src/v1/packages/shared/src/proposedPlanText.ts"
       ],
+      "@goat/shared/pullRequestAnchor": [
+        "./src/v1/packages/shared/src/pullRequestAnchor.ts"
+      ],
       "@goat/shared/qrCode": [
         "./src/v1/packages/shared/src/qrCode.ts"
       ],
@@ -623,6 +650,9 @@
       "@goat/shared/video": [
         "./src/v1/packages/shared/src/video.ts"
       ],
+      "@goat/shared/vizChartRuntime": [
+        "./../../packages/v1/shared/src/vizChartRuntime.ts"
+      ],
       "@goat/source-control-azure-devops/shared/definition": [
         "./src/v1/packages/source-control-azure-devops/src/shared/definition.ts"
       ],
@@ -652,6 +682,9 @@
       ],
       "@goat/source-control-gitlab/shared/definition": [
         "./src/v1/packages/source-control-gitlab/src/shared/definition.ts"
+      ],
+      "@noble/hashes/sha2": [
+        "./src/v1/seam/npm/noble-hashes-sha2.ts"
       ],
       "@tanstack/react-router": [
         "./src/v1/seam/npm/tanstack-react-router.tsx"

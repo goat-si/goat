@@ -1,3 +1,4 @@
+import { useWebT } from "../../../i18n/index.ts";
 import { ThreadId, type ResolvedKeybindingsConfig } from "@goat/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
@@ -137,6 +138,7 @@ export function V1ThreadTerminal({ threadId, cwd, composerArea = null }: {
   /** The thread's composer area (banners and composer below the timeline); its height caps the drawer. */
   composerArea?: HTMLElement | null;
 }) {
+  const t = useWebT();
   const client = useClient();
   const threadRef = threadId === null ? null : refOf(threadId);
   const open = useTerminalUiStateStore((state) =>
@@ -200,7 +202,7 @@ export function V1ThreadTerminal({ threadId, cwd, composerArea = null }: {
         {runError.error !== null && (
           <div role="alert" data-project-script-error="" className="flex items-center gap-2 px-3 py-1 text-xs text-destructive">
             <span className="min-w-0 flex-1 truncate">{runError.error}</span>
-            <button type="button" className="text-muted-foreground hover:text-foreground" onClick={runError.dismiss}>Dismiss</button>
+            <button type="button" className="text-muted-foreground hover:text-foreground" onClick={runError.dismiss}>{t("dock.approval.dismiss")}</button>
           </div>
         )}
         <AppAtomRegistryProvider>

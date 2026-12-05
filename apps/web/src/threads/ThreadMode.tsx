@@ -1,3 +1,4 @@
+import { localizeHostError } from "../i18n/hostErrors";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../host/threadCwd.ts";
 // Thread mode (T0 1N65-1, T1 1NEM-1, T4 1OXX-1). The boards were redrawn from GOAT v1 code
 // (origin/dev 916b5ccc: Sidebar Activity view, ChatHeader, MessagesTimeline, TimelineWorkGroupRows, WorkLog,
@@ -11,14 +12,14 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
-import { hasCompactableConversation, isCompactCommand, trimComposerMessage } from "./compactAvailability.ts";
+import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage } from "./compactAvailability.ts";
 import { setupSkipCommand } from "./setupRetry.ts";
 import { TimelineReplaySkeleton, useSettledLines } from "./settledLines.tsx";
 import { QueuedMessages } from "./QueuedMessages.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useMachineInterest, useMachineOpenState, useThread, useThreadView } from "../host/HostProvider.tsx";
 import { keyMachine, resolveLauncherOwnerKey, resolveThreadOpenKey, THREAD_LINK_AMBIGUOUS, threadKey, threadKeyNodeId, threadKeyParts } from "../host/threadIdentity.ts";
-import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, cardActiveRun, deriveStopAgentsTargetsForChildren, pendingBackgroundWorkHoldsTurn, stopParentBackgroundWork, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, prepareThreadShells, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadDetailsPopover, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
+import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, cardActiveRun, deriveStopAgentsTargetsForChildren, stopParentBackgroundWork, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, prepareThreadShells, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadDetailsPopover, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
 import { composerStopButtonProps, usePersistentComposerStop } from "./usePersistentComposerStop.ts";
 import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.ts";
 import type { AgentCursorPhase, ChatAttachmentInput, ComposerContextRecord, MachineRef, RuntimeModeKnown } from "@goat2/contracts-rs";
@@ -27,6 +28,7 @@ import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
 import type { ThreadCard, TurnItem } from "../host/wire.ts";
 import { threadScopedCardsEqual } from "./threadScopedCards.ts";
+import { quietCardsEqual } from "./quietCards.ts";
 import { cardsSettled, FENCED_TEXT, preparationFailed, type TranscriptEntry, type WorkStep } from "../host/store.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../host/pendingTimeline.ts";
 import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "../host/steerHandoff.ts";
@@ -59,7 +61,7 @@ import { useRemoteThreadCommands } from "../host/remoteThreadCommands.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "../host/followUpMode.ts";
 import { runWithThreadConfirmation } from "./threadConfirmations.ts";
 import { askText, draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "./mainComposer.ts";
-import { useAgents } from "../agents/useAgents.ts";
+import { useAgents, useAgentsSelect } from "../agents/useAgents.ts";
 import { AgentsSurface } from "../agents/AgentsSurface.tsx";
 import { useProviderUsage } from "../agents/useProviderUsage.ts";
 import { ContextUsageRing } from "./ContextUsageRing.tsx";
@@ -142,7 +144,7 @@ function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, on
     const target = card ? { threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) } : { threadId: child };
     client.sendMessage(target, text, followUpModeOf(card));
   }, [client]);
-  return <AgentsSurface onOpenAgent={onOpenAgent} sendMessage={sendAgentMessage} projection={projection} providers={providers ?? []} visible stopAgents={stopAgents} selectedAgentKey={selectedAgentKey ?? null} {...(selectionRevision === undefined ? {} : { selectionRevision })} onOpenThread={onOpenThread} loadDetail={loadDetail} error={error} onRetryHistory={() => { setError(null); recoveryRef.current?.retry(); }} />;
+  return <AgentsSurface onOpenAgent={onOpenAgent} sendMessage={sendAgentMessage} projection={projection} providers={providers ?? []} visible stopAgents={stopAgents} selectedAgentKey={selectedAgentKey ?? null} {...(selectionRevision === undefined ? {} : { selectionRevision })} onOpenThread={onOpenThread} loadDetail={loadDetail} error={error ? localizeHostError(error) : error} onRetryHistory={() => { setError(null); recoveryRef.current?.retry(); }} />;
 }
 
 const REMOTE_CARD_WAIT_MS = 10_000;
@@ -161,6 +163,7 @@ export function RemoteThreadPending({ machine, threadId, settled }: { machine: M
   // the hot cards this host keeps per machine (goat2-mesh MAX_HOT_CARDS). Asking the host where it is (locate_thread)
   // pins that card on this host, so the machine's cards are replayed with it (review round 2 P1, cold cards).
   const linked = open.status === "open" && settled;
+  const locale = useWebLocale();
   const [answer, setAnswer] = useState<"asking" | "there" | "missing" | "failed" | null>(null);
   const [waited, setWaited] = useState(false);
   // oxlint-disable-next-line goat/react-effect-budget -- one host lookup and one bounded timer per linked machine while the card is missing
@@ -181,13 +184,13 @@ export function RemoteThreadPending({ machine, threadId, settled }: { machine: M
     const timer = setTimeout(() => setWaited(true), REMOTE_CARD_WAIT_MS);
     return () => { live = false; clearTimeout(timer); };
   }, [linked, client, threadId, machine.nodeId]);
-  const text = open.status === "error"
-    ? `On ${name} · can't reach it`
+  const text = webT(open.status === "error"
+    ? "thread.remotePending.unreachable"
     : answer === "missing"
-      ? `On ${name} · this thread isn't there`
+      ? "thread.remotePending.missing"
       : linked && waited && answer !== "asking"
-        ? `On ${name} · this app hasn't received this thread from ${name}`
-        : `On ${name} · opening…`;
+        ? "thread.remotePending.notReceived"
+        : "thread.remotePending.opening", { name }, locale);
   return <div data-remote-thread-pending={machine.nodeId} role="status" style={{ alignItems: "center", color: "var(--goat2-faint, #8F8F8F)", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>{text}</div>;
 }
 
@@ -235,17 +238,22 @@ const marksOf = (ui: ListReadState) => ({ positions: ui.readPositions ?? {}, fir
  * "Show bot conversations in Threads" (Settings > Bots, settings/bot/botThreadsVisibility.ts) is on: a bot's own thread,
  * the threads under it that are not coding work, and its coding work while it runs (the "Bots · N running" line at the
  * top shows that, BotCodingFold.tsx; botCodingFold.ts walks the lineage). */
-function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>, manualUnread: ReadonlySet<string>, showBotConversations: boolean, cards: Readonly<Record<string, ThreadCard>>): ThreadCard | null {
+function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>, manualUnread: ReadonlySet<string>, showBotConversations: boolean, cards: Readonly<Record<string, ThreadCard>>, live: ThreadCard = c): ThreadCard | null {
   if (c.archivedAt) return null;
   if (!showBotConversations && (c.kind === "bot" || hiddenAsBotConversation(c, cards))) return null;
-  const unread = unreadOf(c, ui.threadId, marks, manualUnread);
+  const unread = unreadOf(live, ui.threadId, marks, manualUnread);
   return unread === (c.unread ?? false) ? c : withUnread(c, unread);
 }
-export function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: ListReadState, manualUnread: ReadonlySet<string>, showBotConversations = false): Record<string, ThreadCard> {
+/** live: the store's current cards, when cards is the sidebar's quiet copy (quietCards.ts): a running row keeps its
+ * quiet card for what it draws, but read state is decided on the current card, so reading a running thread clears its
+ * unread mark at once (GOAT 1 decides unread on the visit, not on the quiet shell). */
+export function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: ListReadState, manualUnread: ReadonlySet<string>, showBotConversations = false, live: Readonly<Record<string, ThreadCard>> = cards): Record<string, ThreadCard> {
   const out: Record<string, ThreadCard> = {};
   const marks = marksOf(ui);
-  for (const c of Object.values(cards)) {
-    const shown = listCardOf(c, ui, marks, manualUnread, showBotConversations, cards);
+  for (const key in cards) {
+    const c = cards[key];
+    if (c === undefined) continue;
+    const shown = listCardOf(c, ui, marks, manualUnread, showBotConversations, cards, live[key] ?? c);
     if (shown !== null) out[threadKey(c.id, c.machine)] = shown;
   }
   return out;
@@ -299,6 +307,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // they change only with a card related to the open thread) and the sidebar's own subscription (ThreadSidebarCards)
   // keep another thread's card frame from re-rendering the open timeline.
   const snap = useHostSelector((s) => ({ cardsCaughtUp: cardsSettled(s.state), fromCache: s.fromCache, connection: s.connection }));
+  const modeLocale = useWebLocale();
   const selected = useHostSelector((s) => ui.threadId ? s.state.cards[ui.threadId] ?? null : null, Object.is);
   const threadCards = useHostSelector((s) => s.state.cards, threadScopedCardsEqual(selected));
   // The machine of an open remote thread whose card has not arrived (RemoteThreadPending), by value.
@@ -481,9 +490,16 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const hostProjects = useHostProjects();
   // P3-W: v1's right panel for the open thread (tab list per thread, kept on this device by v1's rightPanelStore).
   const rightPanel = useThreadRightPanel(ui.threadId);
-  const panelAgents = useAgents(client, ui.threadId);
   const nativePlace = ui.nativeAgent?.parentThreadId === ui.threadId ? ui.nativeAgent : null;
-  const nativeAgent = nativePlace ? panelAgents.entries.find(entry => entry.key === nativePlace.key && entry.origin === "provider_native") : undefined;
+  // Part 3 #4: only what this screen draws from the agents projection (the count, the open native agent), so a thread
+  // with 30 running children does not re-render here with each agents publish (ThreadColumn reads the full list).
+  const nativeKey = nativePlace?.key ?? null;
+  const panelAgents = useAgentsSelect(client, ui.threadId, (projection) => ({
+    total: projection.counts.total,
+    complete: projection.complete,
+    nativeAgent: nativeKey === null ? undefined : projection.entries.find(entry => entry.key === nativeKey && entry.origin === "provider_native"),
+  }), (a, b) => a.total === b.total && a.complete === b.complete && a.nativeAgent === b.nativeAgent);
+  const nativeAgent = panelAgents.nativeAgent;
   const [nativeHistoryError, setNativeHistoryError] = useState<string | null>(null);
   useEffect(() => {
     if (!nativePlace) return;
@@ -546,7 +562,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // Pin, unpin and rename answer with command_result; a refusal shows under the sidebar's top.
   const command = (body: Parameters<typeof client.command>[0], what: string) => {
     setSidebarError(null);
-    void client.command(body).then((r) => { if (!r.ok) setSidebarError(what + ": " + (r.error?.message ?? "the host did not take this.")); });
+    void client.command(body).then((r) => { if (!r.ok) setSidebarError(what + ": " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this.")); });
   };
   // Regenerate title (v1 Sidebar.tsx:2620-2629, threadTitleRegenerationToast.ts): the host answers once the request
   // is recorded and writes the outcome on the card later, so each request remembers the card's last outcome and
@@ -558,7 +574,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     void client.command({ type: "regenerate_thread_title", threadId }).then((r) => {
       if (r.ok) return;
       titleWatch.current.delete(threadId);
-      setSidebarError("Failed to regenerate thread title: " + (r.error?.message ?? "the host did not take this."));
+      setSidebarError("Failed to regenerate thread title: " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this."));
     });
   };
   // A store listener (no render): any thread's card may carry the outcome, and most card frames carry none.
@@ -609,7 +625,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         setSidebarError(null);
         void client.command({ type: "archive_thread", threadId, archived: true, ...scope }).then((r) => {
           if (!r.ok) {
-            setSidebarError("Could not archive: " + (r.error?.message ?? "the host did not take this."));
+            setSidebarError("Could not archive: " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this."));
             return;
           }
           pushSidebarUndo({
@@ -618,7 +634,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             onUndo: async () => {
               const restored = await client.command({ type: "archive_thread", threadId, archived: false, ...scope });
               if (!restored.ok) {
-                setSidebarError("Could not restore: " + (restored.error?.message ?? "the host did not take this."));
+                setSidebarError("Could not restore: " + ((restored.error?.message ? localizeHostError(restored.error.message) : null) ?? "the host did not take this."));
               }
             },
           });
@@ -642,7 +658,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       onConfirmed: () => {
         setSidebarError(null);
         void client.deleteThread(threadId, machine).then((r) => {
-          if (!r.ok) { setSidebarError("Failed to delete thread: " + (r.error?.message ?? "the host did not take this.")); return; }
+          if (!r.ok) { setSidebarError("Failed to delete thread: " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this.")); return; }
           // Decided on the view as it is when the host answers: a thread opened meanwhile stays open.
           setUi((s) => (s.threadId === threadId ? { threadId: null } : {}));
           notifyDeleteReceiptsChanged();
@@ -664,7 +680,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     <P.ThreadSidebarCol
       top={<>
         <div style={{ height: 40, flexShrink: 0 }} aria-hidden="true" />
-        {(!snap.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"} />}
+        {(!snap.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={webT(snap.connection === "closed" ? "thread.opening.notConnected" : "thread.opening.updating", undefined, modeLocale)} />}
         {sidebarError && <div role="alert" data-sidebar-error="" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", padding: "0 12px 6px" }}>{sidebarError}</div>}
       </>}
       search={<><V1Boundary data-thread-sidebar-header="" style={{ padding: 8 }}>
@@ -686,7 +702,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             setSidebarError(null);
             // v1's toast title for a refused pinned reorder (Sidebar.tsx:1935).
             return client.command({ type: "reorder_pinned_thread", threadId, orderKey }).then((r) => {
-              if (!r.ok) setSidebarError("Failed to reorder pinned threads: " + (r.error?.message ?? "the host did not take this."));
+              if (!r.ok) setSidebarError("Failed to reorder pinned threads: " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this."));
               return r.ok;
             });
           }}
@@ -742,7 +758,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       rightPanel={<V1Boundary data-right-panel-column="" style={{ display: "flex", flex: panelInline && rightPanel.maximized ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
         <div data-sidebar-state={inlineSidebarOpen ? "expanded" : "collapsed"} style={{ display: "contents" }}>
         <V1ThreadRightPanel threadId={ui.threadId} cwd={effectiveThreadCwd(selected)} container={workspaceRow} onOpenThread={openFromThread}
-          agentsCount={panelAgents.counts.total}
+          agentsCount={panelAgents.total}
           agentsSurface={ui.threadId === null ? undefined : (key, revision) => <AgentsPanel key={ui.threadId!} threadId={ui.threadId!} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openFromThread} onOpenAgent={openAgent} />}
           onAsk={threadComposer ? (page) => threadComposer.insert(askText(page)) : undefined}
           // A side chat tab's page (P3-T; v1 ChatView.tsx:3236-3242): nothing when the thread offers no side chat.
@@ -781,20 +797,20 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         const breadcrumbParent = nativePlace
           ? { threadId: threadKey(selected.id, selected.machine), title: selected.title }
           : selected.parent
-            ? { threadId: threadKey(selected.parent.threadId, selected.machine), title: threadCards[threadKey(selected.parent.threadId, selected.machine)]?.title ?? "Parent thread" }
+            ? { threadId: threadKey(selected.parent.threadId, selected.machine), title: threadCards[threadKey(selected.parent.threadId, selected.machine)]?.title ?? webT("thread.parentFallbackTitle", undefined, modeLocale) }
             : selected.launchedBy?.threadId
               ? (() => {
                   const launcherKey = resolveLauncherOwnerKey(selected, selected.launchedBy, threadCards);
                   return {
                     threadId: launcherKey,
-                    title: threadCards[launcherKey]?.title ?? selected.launchedBy.threadTitle ?? "Parent thread",
+                    title: threadCards[launcherKey]?.title ?? selected.launchedBy.threadTitle ?? webT("thread.parentFallbackTitle", undefined, modeLocale),
                   };
                 })()
               : null;
         return (
           <ThreadHeaderBreadcrumb
             project={threadProjectLabel(selected, hostProjects.projects)}
-            title={nativePlace ? (nativeAgent ? agentName(nativeAgent) : "Agent") : selected.title}
+            title={nativePlace ? (nativeAgent ? agentName(nativeAgent) : webT("agents.fallbackName", undefined, modeLocale)) : selected.title}
             parent={breadcrumbParent}
             onOpenThread={openFromThread}
           />
@@ -815,7 +831,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         }} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, visibility: nativePlace ? "hidden" : "visible" }}>
         {opening
           ? <div data-thread-opening="" role="status" style={{ alignItems: "center", color: "var(--goat2-faint, #8F8F8F)", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>
-              {snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"}
+              {webT(snap.connection === "closed" ? "thread.opening.notConnected" : "thread.opening.updating", undefined, modeLocale)}
             </div>
           : selected === null && pendingRemote !== null
           ? <RemoteThreadPending key={ui.threadId} machine={pendingRemote.machine} threadId={pendingRemote.threadId} settled={snap.cardsCaughtUp} />
@@ -834,7 +850,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             }, notice: sideChats.notice === null ? null : { text: sideChats.notice, dismiss: sideChats.dismissNotice } } : {})} />
           </V1StartedThreadCanvas>}
         </div>
-        {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <NativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /> : <div role="status">{nativeHistoryError ?? (panelAgents.complete ? "Agent activity is unavailable" : "Loading agent activity…")}</div>}</div>}
+        {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <NativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /> : <div role="status">{nativeHistoryError ? localizeHostError(nativeHistoryError, modeLocale) : webT(panelAgents.complete ? "thread.agentActivityUnavailable" : "thread.agentActivityLoading", undefined, modeLocale)}</div>}</div>}
         <V1ThreadTerminal threadId={selectedKey} cwd={effectiveWritableThreadCwd(selected).cwd} composerArea={composerArea} />
       </div>} />
     </V1StartedThreadDetailsProvider>
@@ -976,7 +992,7 @@ export async function executeReturnToBotAction(args: {
     if (result.ok && args.cardId) {
       args.clearThreadAgentCursor(args.cardId);
     } else if (!result.ok) {
-      args.setError(result.error?.message ?? args.translate("cua.returnToBot.failed"));
+      args.setError((result.error?.message ? localizeHostError(result.error.message) : null) ?? args.translate("cua.returnToBot.failed"));
     }
     return;
   }
@@ -995,8 +1011,11 @@ const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = Object.freeze({});
 
 /** The sidebar list with its own cards subscription (PERF-P0-05): a card change re-renders the list, not ThreadMode. */
 function ThreadSidebarCards({ ui, manualUnread, showBotConversations, ...props }: Omit<ComponentProps<typeof ThreadSidebarList>, "cards"> & { ui: UiState; manualUnread: ReadonlySet<string>; showBotConversations: boolean }) {
-  const cards = useHostSelector((s) => s.state.cards, Object.is);
-  const listCards = useMemo(() => listCardsOf(cards, ui, manualUnread, showBotConversations), [cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
+  // GOAT 1 quiet shells (quietCards.ts): a running thread's routine frame keeps the cards the sidebar has.
+  const cards = useHostSelector((s) => s.state.cards, quietCardsEqual);
+  const client = useClient();
+  // Read state is decided on the live cards whenever the list is derived (a read mark, a non-quiet frame).
+  const listCards = useMemo(() => listCardsOf(cards, ui, manualUnread, showBotConversations, client.getSnapshot().state.cards), [cards, client, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
   return <ThreadSidebarList cards={listCards} {...props} />;
 }
 
@@ -1094,7 +1113,6 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const cardRun = fenced || prepFailed ? null : cardActiveRun(card, view?.lines ?? []);
   const activeRunId = thread.activeRunId ?? cardRun?.runId ?? null;
   const running = !fenced && !prepFailed && (thread.activeRunId !== null || cardRun !== null);
-  const backgroundWork = card ? pendingBackgroundWorkHoldsTurn({ parentThreadId: threadKey(card.id, card.machine), parentCard: card, cards: effectiveCards, agents: agents.entries, runningItems: fenced ? NO_RUNNING : (view?.running ?? null), isParentRunning: running, fenced }) : false;
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const snap = useHostSelector((s) => ({
@@ -1195,9 +1213,10 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     void run({ type: "retry_thread", threadId: card.id, ...threadMachine }).finally(() => retryingPreparation.current.delete(runId));
   };
   const skipSetup = async (expectedRunId: string) => {
-    if (!card || card.machine) throw new Error(webT("worktree.setupRefusal.unavailable"));
-    const retry = await run(setupSkipCommand(card.id, expectedRunId));
-    if (!retry.ok) throw new Error(retry.error?.message ?? webT("worktree.setupRefusal.failed"));
+    if (!card || remoteLocked) throw new Error(webT("worktree.setupRefusal.unavailable"));
+    // The thread's machine travels with the skip, so a local thread with the same id never takes it (light check P2).
+    const retry = await run({ ...setupSkipCommand(card.id, expectedRunId), ...threadMachine });
+    if (!retry.ok) throw new Error((retry.error?.message ? localizeHostError(retry.error.message) : null) ?? webT("worktree.setupRefusal.failed"));
   };
   const modelChange = useThreadModelChange(card?.id ?? null, card?.engine.modelSelection, card?.machine);
   // Gap G9 / G16: once the thread has started, its provider is locked unless the host advertises `providerHandoff: true`
@@ -1407,8 +1426,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     if (!editing && (uploads.pending || uploads.hasFailed)) return;
     const expanded = editing !== null ? expandV1CapabilityChipsForSend(trimComposerMessage(inputRef.current?.getValue() ?? editingDraft)) : trimComposerMessage(composer.buildSubmitPayload(snapshot.text));
     const sentAttachments = editing !== null ? [] : uploads.attachments;
-    if (!editing && isCompactCommand(expanded) && !hasCompactableConversation(view, card)) {
-      setError(webT("context.startFirst", undefined, locale));
+    if (!editing && isPlainCompactCommand(expanded, sentAttachments, snapshot.contextRecords, activeProviderDriver) && reviewComments.length === 0 && browserAnnotations.length === 0 && !hasCompactableConversation(view, card)) {
+      setError(webT(card && card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startFirst", undefined, locale));
       return;
     }
     if (!expanded && (editing !== null || (reviewComments.length === 0 && browserAnnotations.length === 0 && sentAttachments.length === 0))) return;
@@ -1559,7 +1578,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(engineSelection, providerEntries);
   const contextModelName = resolveContextWindowModelDisplayName(engineSelection, providerEntries);
   const modelPending = useModelChangePending(card?.id ?? null);
-  const compactDisabledReason = !hasCompactableConversation(view, card) ? webT("context.startFirst", undefined, locale)
+  const compactDisabledReason = !hasCompactableConversation(view, card) ? webT(card && card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startFirst", undefined, locale)
     : snap.connection !== "open" ? webT("context.offline", undefined, locale)
     : modelPending ? webT("context.waitModel", undefined, locale)
     : editing !== null ? webT("context.finishEditing", undefined, locale)
@@ -1574,6 +1593,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     providers: providerEntries,
     providerDriver: activeProviderDriver,
     providerSlashCommands: workspaceCommands.commands,
+    providerSkills: workspaceCommands.skills,
     compactSlashCommandAvailable: Boolean(compaction.onCompact && !compaction.compactDisabled && thread.openRequests.length === 0 && uploads.items.length === 0 && composer.contextRecords.length === 0 && reviewComments.length === 0 && browserAnnotations.length === 0 && /^\/\S*$/.test(draft)),
     sideChatAvailable,
     canFork,
@@ -1675,7 +1695,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     <button
       type="button"
       data-send-to-main=""
-      aria-label={toMainBlocked ? `Send to main thread (${toMainBlocked})` : "Send to main thread"}
+      aria-label={toMainBlocked ? webT("thread.sendToMainBlocked", { reason: toMainBlocked }, locale) : webT("thread.sendToMain", undefined, locale)}
       aria-disabled={!canSendToMain}
       onClick={() => void sendToMain()}
       className="cursor-pointer transition-colors hover:bg-black/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-white/[0.08]"
@@ -1839,17 +1859,17 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     : toMain ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{send}</div> : send;
   return (
     <div data-thread-main="" style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
-      {!card && startPending && <div role="status" style={{ padding: "8px 16px" }}>Starting thread…</div>}
+      {!card && startPending && <div role="status" style={{ padding: "8px 16px" }}>{webT("thread.starting", undefined, locale)}</div>}
       {/* v1 ChatView's conversation area (ChatView.tsx:3458-3461) holds v1's MessagesTimeline, which scrolls, pins
           to the end and pages older history itself. */}
-      {card && view?.subscriptionError ? <div role="alert" style={{ padding: 16 }}>{view.subscriptionError} <button type="button" onClick={() => client.retryThreadView(viewId!)}>Retry</button></div> : card && view && empty !== undefined && agents.counts.total === 0 && agents.nativeAgentsDropped === 0 && outbox.length === 0 && !view.lines.some((line) => line.type === "input.accepted")
+      {card && view?.subscriptionError ? <div role="alert" style={{ padding: 16 }}>{view.subscriptionError} <button type="button" onClick={() => client.retryThreadView(viewId!)}>{webT("status.action.retry", undefined, locale)}</button></div> : card && view && empty !== undefined && agents.counts.total === 0 && agents.nativeAgentsDropped === 0 && outbox.length === 0 && !view.lines.some((line) => line.type === "input.accepted")
         && (view.caughtUp || card.latestAnswerExcerpt === "") ? empty
         : card && view && settled.replaying && settled.lines.length === 0 && outbox.length === 0 && thread.starting.length === 0 ? <TimelineReplaySkeleton />
         : card && view ? (
         // v1 CSS is scoped to [data-v1] descendants, so the boundary itself is laid out inline.
         <V1Boundary data-timeline={card.id} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0 }}>
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-          <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: threadKey(card.parent.threadId, card.machine), title: parentCard?.title ?? "Parent thread" } : null} forkedFromLink={!card.parent && card.forkedFrom ? { threadId: threadKey(card.forkedFrom.threadId, card.machine), title: forkedFromCard?.title ?? "Parent thread" } : null} enableFind threadId={threadKey(card.id, card.machine)} threadMachineProviders={card.machine ? threadMachineProviders.entries : null} lines={settled.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
+          <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: threadKey(card.parent.threadId, card.machine), title: parentCard?.title ?? webT("thread.parentFallbackTitle", undefined, locale) } : null} forkedFromLink={!card.parent && card.forkedFrom ? { threadId: threadKey(card.forkedFrom.threadId, card.machine), title: forkedFromCard?.title ?? webT("thread.parentFallbackTitle", undefined, locale) } : null} enableFind threadId={threadKey(card.id, card.machine)} threadMachineProviders={card.machine ? threadMachineProviders.entries : null} lines={settled.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
             enableTurnFork={!card.sideChatOf && card.kind !== "bot" && !fenced}
             enableCheckpointRollback={!card.sideChatOf && card.kind !== "bot" && !fenced && Boolean(effectiveThreadCwd(card))}
             onSetComposerDraft={(text) => {
@@ -1862,11 +1882,14 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
             conversationSubagents={agents.entries}
             {...(sideChatOf === undefined ? { onOpenAgentsPanel: (selectedAgentKey?: string) => agentPanel.openAgents(selectedAgentKey) } : {})}
             cwd={effectiveThreadCwd(card) ?? undefined} isCompacting={compaction.compacting} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null} awaitingRequestId={dock.activeRequestId}
-            history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(viewId!) }}
+            history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ? localizeHostError(view.pageError, locale) : null, onLoadOlder: () => client.readOlder(viewId!) }}
             pending={pending}
-            starting={!fenced && !prepFailed && (thread.starting.length > 0 || hasActiveOutbox)} backgroundWork={backgroundWork}
+            starting={!fenced && !prepFailed && (thread.starting.length > 0 || hasActiveOutbox)}
             // P5-W: a failed workspace preparation's Retry re-prepares the run without a new message (retry_thread).
-            onRetryWorkspacePreparation={card.machine ? undefined : retryPreparation} onSkipSetup={card.machine ? null : skipSetup} onCancelSetup={!card.machine && onDeleteThread ? async () => onDeleteThread() : null} setupWorkspace={card.workspace ?? undefined}
+            // A thread on another machine retries there when this host forwards its commands (remoteThreadCommands;
+            // goat2-host-peer thread_commands.rs forwards retry_thread with skipSetup/expectedRunId), as GOAT 1 offers
+            // Retry on every environment it is connected to (TimelineWorkEntryRow.tsx:329-340 @ 916b5ccc1b2).
+            onRetryWorkspacePreparation={remoteLocked ? undefined : retryPreparation} onSkipSetup={remoteLocked ? null : skipSetup} onCancelSetup={!card.machine && onDeleteThread ? async () => onDeleteThread() : null} setupWorkspace={card.workspace ?? undefined}
             composerArea={composerAreaNode} />
           </div>
         </V1Boundary>
@@ -1882,11 +1905,11 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
       <div ref={attachComposerArea} data-chat-composer-area="" style={{ display: "flex", flexDirection: "column", flexShrink: 0, paddingInlineStart: card ? "var(--chat-lane-inset-start, 0px)" : 0, paddingInlineEnd: card ? "var(--chat-lane-inset-end, 0px)" : 0 }}>
         <StatusBanners items={statusBanners} maxWidth={672} paddingInline="clamp(16px, 4.5cqi, 48px)" workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={card.id} threadId={card.id} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
         {notice && <div role="alert" data-side-chat-notice="" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
-          {notice.text} · <button type="button" aria-label="Dismiss" onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>Dismiss</button>
+          {notice.text} · <button type="button" aria-label={webT("thread.dismiss", undefined, locale)} onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.dismiss", undefined, locale)}</button>
         </div>}
-        {dock.error && <div role="alert" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{dock.error}</div>}
+        {dock.error && <div role="alert" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{localizeHostError(dock.error, locale)}</div>}
         {(error || editing) && <div role={error ? "alert" : undefined} style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
-          {error ?? <>Editing a queued message · <button type="button" aria-label="Cancel editing" onClick={() => { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>Cancel</button></>}
+          {error ? localizeHostError(error, locale) : <>{webT("thread.editingQueued", undefined, locale)} · <button type="button" aria-label={webT("thread.cancelEditing", undefined, locale)} onClick={() => { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.cancel", undefined, locale)}</button></>}
         </div>}
         <V1ThreadComposer
           variant="thread"
@@ -1942,14 +1965,14 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
                 onSendGoalCommand={handleSendGoalCommand}
                 onRestoreBranch={handleRestoreBranch}
                 attachedAbove={queuedBanner}
-                {...(card.machine ? {} : { onRetryProviderWait: retryPreparation, onChangeModel: () => setModelPickerNonce((n) => n + 1) })}
+                {...(remoteLocked ? {} : { onRetryProviderWait: retryPreparation, onChangeModel: () => setModelPickerNonce((n) => n + 1) })}
               />
             ) : queuedBanner
           } drawer={dock.drawer}
           triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onRetrySearch={triggers.onRetrySearch} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
-          input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} ariaLabel="Message" disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
+          input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? webT("thread.composerPlaceholder", undefined, locale)} ariaLabel={webT("thread.composerAria", undefined, locale)} disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
             {...(editing === null ? { contextRecords: composer.contextRecords, onContextRecordsChange: composer.setContextRecords } : {})}
             onChange={editing !== null ? setEditingDraft : (text) => { dock.onInput(text); workspaceCommands.refresh(); }} onSubmit={(opts) => void submit(opts)}
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}
@@ -1957,7 +1980,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
             {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: card?.machine !== undefined }) } : {})}
             {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})} /></>}
-          picker={<><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /><ModelChip selection={displayedSelection} onChange={card ? (remoteLocked ? null : modelChange.change) : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
+          picker={<><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /><ModelChip selection={displayedSelection} onChange={card ? (remoteLocked ? null : modelChange.change) : setNewSelection} label={card?.title ?? webT("thread.newThreadLabel", undefined, locale)} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
             {...(card?.machine ? { entriesOverride: threadMachineProviders.entries, ...(remoteLocked ? { lockedReason: [webT("modelChip.remoteLocked", { machine: card.machine.name || card.machine.nodeId }, locale), threadMachineProviders.error].filter(Boolean).join(" ") } : {}) } : !card && newTarget.machine ? { entriesOverride: newTarget.providers } : {})} /></>}
           voice={{ scopeKey: card?.id ?? sideChatOf?.id ?? "thread:new", disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}
           runtimeMode={runtimeMode} onRuntimeModeChange={remoteLocked ? null : changeRuntimeMode}

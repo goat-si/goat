@@ -10,6 +10,7 @@ import { shortTime } from "../lib/format.ts";
 import * as P from "../paper/parts.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { pin, unpin, type UiState } from "../ui-state/uiState.ts";
+import { PinChromeIcon, PlusChromeIcon, SearchChromeIcon, WorkingPulseIcon } from "./BotChromeChips.tsx";
 import { fillCopy } from "./copy.ts";
 import { Face } from "./Face.tsx";
 import { PINNED_COLUMNS, pinnedTiles, rosterRows } from "./pinnedBots.ts";
@@ -59,12 +60,7 @@ function onActivate(handler: () => void) {
 }
 
 function PinGlyph({ off }: { readonly off: boolean }) {
-  return (
-    <svg width="11" height="11" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M12 17v5M9 3h6l-1 6 4 4H6l4-4-1-6Z" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
-      {off ? <path d="m3 3 18 18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /> : null}
-    </svg>
-  );
+  return <PinChromeIcon off={off} size={12} />;
 }
 
 export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalette, onSelectBot, connectHub }: BotSidebarProps) {
@@ -173,11 +169,17 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
     const selected = isSelected(r.botId);
     const state = stateText(r, copy);
     const meta = r.state === "needs-you" ? (
-      <span className="bh-row-meta" data-tone="strong"><span role="img" aria-label={copy.needsYouDot} className="bh-dot" data-bot-needs-you-dot="" />{state}</span>
+      <span className="bh-chip bh-row-meta" data-tone="ink" data-chrome-chip="bot-needs-you">
+        <span role="img" aria-label={copy.needsYouDot} className="bh-dot" data-bot-needs-you-dot="" />
+        {state}
+      </span>
     ) : r.state === "working" ? (
-      <span className="bh-row-meta" data-tone="strong" data-bot-status="">{state}</span>
+      <span className="bh-chip bh-row-meta" data-tone="ink" data-chrome-chip="bot-working" data-bot-status="">
+        <WorkingPulseIcon size={12} />
+        {state}
+      </span>
     ) : (
-      <span className="bh-row-meta">{shortTime(r.updatedAt, now())}</span>
+      <span className="bh-row-meta bh-tabular">{shortTime(r.updatedAt, now())}</span>
     );
     return (
       <div key={r.botId} role="listitem" className="bh-row" data-selected={selected}>
@@ -214,21 +216,18 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
       <div data-bot-sidebar="" className="bh-font" style={{ display: "contents" }}>
       <div style={{ alignItems: "center", display: "flex", gap: 6, paddingBottom: 8 }}>
         <button type="button" className="bh-search bh-focus" aria-label={copy.searchLabel} aria-keyshortcuts={isMac() ? "Meta+K" : "Control+K"} data-command-palette-trigger="" onClick={onOpenPalette}>
-          <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
-            <circle cx="11.5" cy="11.5" r="8.5" fill="none" stroke={MUTED} strokeWidth="1.9" />
-            <path d="m18 18 4 4" fill="none" stroke={MUTED} strokeWidth="1.9" strokeLinecap="round" />
-          </svg>
+          <span style={{ color: MUTED, display: "inline-flex", flexShrink: 0 }}><SearchChromeIcon size={14} /></span>
           <span>{copy.search}</span>
           <kbd className="bh-kbd bh-font" aria-hidden="true">{isMac() ? "⌘K" : "Ctrl K"}</kbd>
         </button>
         <button type="button" className="bh-button" data-variant="outline" data-new-bot-button="" aria-label={copy.newBotLabel} onClick={onNewBot} style={{ height: 30, padding: "0 10px" }}>
-          <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" /></svg>
+          <PlusChromeIcon size={13} />
           {copy.newBot}
         </button>
       </div>
       {pinOffer}
       {pinnedCount > 0 ? (
-        <div style={{ flexShrink: 0, paddingBottom: 6 }}>
+        <div className="bh-pinned-frame">
           <div role="list" aria-label={copy.pinnedLabel} data-pinned-grid="" data-pinned-count={pinnedCount} {...dropOnTiles()}
             style={{ display: "grid", gap: 4, gridTemplateColumns: "repeat(" + PINNED_COLUMNS + ", minmax(0, 1fr))", paddingTop: 2,
               // Expanded, the tiles scroll inside about three rows, so Show less, the roster and the Connect Hub stay reachable.

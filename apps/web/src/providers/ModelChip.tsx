@@ -1,3 +1,5 @@
+import { localizeHostError } from "../i18n/hostErrors";
+import { HostErrorText } from "../i18n/HostErrorText";
 // The composer's model picker v2 (Jun 2026-11-30, docs/DECISIONS.md;
 // boards 1QM8-2, 2O3S-0, 1QYE-2): one control ("<model> · <effort>", a bolt when the speed is not Standard) opens one
 // panel - v1's provider rail (favourites, the providers you added with red status dots, + to add one), search and the
@@ -462,7 +464,7 @@ export function ModelChip({ selection, onChange, onSwitchNow = null, label, disa
           {t("providers.modelChip.handoffReady")}
         </span>
       ) : null}
-      {error ? <span role="alert" title={error} style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), maxWidth: 224, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{error}</span> : null}
+      {error ? <span role="alert" title={localizeHostError(error)} style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), maxWidth: 224, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><HostErrorText message={error} /></span> : null}
       {open && onChange ? (
         <AnchoredPopup anchor={ref} popupRef={popupRef} placement={placement} zIndex={30} data-model-chip-popup="">
           <ModelPicker

@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../../i18n/HostErrorText";
 // Settings › Skills & MCP page (/settings/integrations):
 // - AgentToolsSection (agentToolListing, enableAgentThemeWrites, disabledBuiltInSkills via HostSettings / update_settings)
 // - McpServersSection (external MCP server validation, supported SDK badges, and secret-store-backed CRUD)
@@ -268,7 +269,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
       {host.isRemoteScope ? (
         <SettingsRow
           title={t("settings.skillsMcp.mcpTitle")}
-          description={`External MCP servers and their secrets are configured directly on ${host.targetLabel}.`}
+          description={t("settings.skillsMcp.remoteServers", { host: host.targetLabel })}
           data-mcp-remote-only=""
         />
       ) : (
@@ -386,7 +387,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
           })}
           {error && editing === null && removing === null ? (
             <p role="alert" className="px-4 py-1 text-sm text-destructive">
-              {error}
+              <HostErrorText message={error} />
             </p>
           ) : null}
 
@@ -431,7 +432,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
               </AlertDialogHeader>
               {error ? (
                 <p role="alert" className="px-6 pb-2 text-sm text-destructive">
-                  {error}
+                  <HostErrorText message={error} />
                 </p>
               ) : null}
               <AlertDialogFooter>
@@ -658,7 +659,7 @@ function McpServerDialog({
 
             {error || serverError ? (
               <p role="alert" className="text-sm text-destructive">
-                {error || serverError}
+                {error ? <HostErrorText message={error} /> : serverError ? <HostErrorText message={serverError} /> : null}
               </p>
             ) : null}
           </form>
@@ -727,7 +728,7 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
       {host.isRemoteScope ? (
         <SettingsRow
           title={t("settings.skillsMcp.globalSkillsTitle")}
-          description={`Global skills folder management runs directly on ${host.targetLabel}.`}
+          description={t("settings.skillsMcp.remoteSkills", { host: host.targetLabel })}
           data-global-skills-remote-only=""
         />
       ) : !isLive ? (

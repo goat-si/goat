@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/components/chat/UserMessageContextChips.tsx @916b5cc. GOAT 2 user messages carry no composer context references yet,
 // except P3-D's line comments: a message the composer sent with Changes tab comments carries them as v1's legacy
 // <review_comment> blocks, which the lifted TimelineUserMessageRow upgrades to review-comment references; those show
@@ -17,15 +18,17 @@ export function UserMessageContextReferenceChip(props: {
   readonly onExpandVideo: (file: never) => void;
   readonly onOpenFile: (file: never) => void;
 } & Record<string, unknown>) {
+  const t = useWebT();
   const record = props.record;
   if (record?.kind === "capability") {
     const isBrowser = record.capability === "browser";
+    const label = record.label === "Browser" ? t("settings.skillsMcp.builtin.browser.label") : record.label === "Computer" ? t("composer.computer") : record.label;
     return (
       <ContextChip
         kind="capability"
         dir="ltr"
         data-capability-reference={record.contextId}
-        aria-label={`Capability, ${record.label}`}
+        aria-label={t("chat.capabilityLabel", { label })}
       >
         {isBrowser ? (
           <GlobeIcon aria-hidden="true" />
@@ -33,7 +36,7 @@ export function UserMessageContextReferenceChip(props: {
           <MonitorIcon aria-hidden="true" />
         )}
         {/* Icon + label without '@', as v1's CapabilityContextChip draws it in sent messages (CapabilityContextChip.tsx:27-57). */}
-        <ContextChipLabel>{record.label}</ContextChipLabel>
+        <ContextChipLabel>{label}</ContextChipLabel>
       </ContextChip>
     );
   }
@@ -45,7 +48,7 @@ export function UserMessageContextReferenceChip(props: {
         render={
           <span
             data-review-comment-reference={record.contextId}
-            aria-label={`Review comment, ${label}`}
+            aria-label={t("chat.reviewComment", { label })}
             className="inline-flex max-w-64 items-center gap-1 rounded-md border border-border bg-muted/40 px-1.5 py-0.5 align-middle text-xs text-foreground"
           />
         }

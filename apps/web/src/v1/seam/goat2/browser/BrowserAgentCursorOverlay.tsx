@@ -3,7 +3,7 @@
 // (supporting BrowserDeviceToolbar responsive emulation and scrolling), shares one host
 // agent_cursor subscription per HostClient, applies local cursor settings (visibility, name
 // label, window border, reduced motion), and dims smoothly while desktop reports human control.
-import { cursorSpec, type TargetSize } from "@goat2/agent-cursor";
+import { type TargetSize, windowBorderLook } from "@goat2/agent-cursor";
 import { AgentCursor } from "@goat2/agent-cursor/dom";
 import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -118,14 +118,9 @@ export function BrowserAgentCursorOverlay(props: BrowserAgentCursorOverlayProps)
   const reducedMotionOverride =
     settings.reduceMotion === "on" ? true : settings.reduceMotion === "off" ? false : undefined;
   const showWindowBorder = settings.windowBorder && snapshot !== null;
-  const borderColor = snapshot?.needsYou
-    ? cursorSpec.windowBorder.needsYouColor
-    : cursorSpec.windowBorder.color;
-  const borderOpacity = snapshot?.needsYou
-    ? 0.55
-    : snapshot?.phase === "resting"
-      ? cursorSpec.windowBorder.restingOpacity
-      : cursorSpec.windowBorder.activeOpacity;
+  // The helper's window glow (GOAT 1 Overlay.swift:28-31, GOAT 2 native OverlayBorderStyle): 4 px at 0.9 while the
+  // agent moves or clicks, 2 px at 0.45 otherwise, the waiting blue while it needs you.
+  const border = snapshot ? windowBorderLook(snapshot.phase, snapshot.needsYou === true) : null;
 
   return (
     <div
@@ -144,13 +139,13 @@ export function BrowserAgentCursorOverlay(props: BrowserAgentCursorOverlayProps)
           height: viewportBox.height,
         }}
       >
-        {showWindowBorder ? (
+        {showWindowBorder && border !== null ? (
           <div
             data-agent-window-border=""
             className="pointer-events-none absolute inset-0"
             style={{
-              boxShadow: `inset 0 0 0 ${cursorSpec.windowBorder.widthPx}px ${borderColor}`,
-              opacity: borderOpacity,
+              boxShadow: `inset 0 0 0 ${border.widthPx}px ${border.color}`,
+              opacity: border.opacity,
             }}
           />
         ) : null}

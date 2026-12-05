@@ -749,6 +749,10 @@ export const ENGINE_CWD_ALLOWLIST: Readonly<
     maxMatches: 1,
     reason: "a remote thread's repository folder name: its project root (engine cwd) when the card has no workspace root",
   },
+  "crates/goat2-host-core/src/core/repository_keys.rs": {
+    maxMatches: 1,
+    reason: "the repository key's folder: the project root (engine cwd) when the card has no workspace root; read-only git identity",
+  },
   "apps/web/src/v1/seam/goat2/details/V1ThreadDetailsPopover.tsx": {
     maxMatches: 1,
     reason: "project lookup by workspaceRoot when card.projectId is null",

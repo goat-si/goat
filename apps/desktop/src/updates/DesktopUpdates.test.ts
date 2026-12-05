@@ -52,6 +52,49 @@ test("automatic retry retries transient failures and confirms matching download"
   await updates.check(); assert.equal(tries, 3); assert.equal(updates.getState().status, "downloaded"); updates.dispose();
 });
 
+// GOAT 1 parity: automatic downloads are refused while installs are paused (v1 DesktopUpdates.ts:552-557 @ 916b5ccc1b2)
+// and resume when the policy is turned back on (v1 :1366-1371). The Update dialog's automatic switch maps on/off to
+// restart-when-idle/paused, so "off" means the app neither downloads nor installs on its own.
+test("automatic download waits while installs are paused and starts when they are turned back on", async () => {
+  const feed = new FakeUpdateFeed(); const work = new Work();
+  const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: feed, runningWork: work, storage: new FakeUpdateStorage(), askInstall: async () => "now", installPolicy: "paused", autoDownload: true, idleInstallDelayMs: 60_000, sleep: async () => {} });
+  updates.configure();
+  feed.check = async () => { feed.emit("update-available", { version: "1.1.0" }); };
+  feed.download = async () => { feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" }); };
+  await updates.check();
+  assert.equal(updates.getState().status, "available");
+  assert.equal(feed.calls.includes("download"), false);
+  const downloaded = new Promise<void>((resolve) => { updates.subscribe((state) => { if (state.status === "downloaded") resolve(); }); });
+  updates.setInstallPolicy("restart-when-idle");
+  await downloaded;
+  assert.equal(updates.getState().downloadedVersion, "1.1.0");
+  assert.equal(feed.calls.filter((call) => call === "download").length, 1);
+  updates.dispose();
+});
+
+test("pausing again right after resuming keeps the automatic download from starting", async () => {
+  const feed = new FakeUpdateFeed(); const work = new Work();
+  const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: feed, runningWork: work, storage: new FakeUpdateStorage(), askInstall: async () => "now", installPolicy: "paused", autoDownload: true, sleep: async () => {} });
+  updates.configure();
+  feed.check = async () => { feed.emit("update-available", { version: "1.1.0" }); };
+  feed.download = async () => { feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" }); };
+  await updates.check();
+  updates.setInstallPolicy("restart-when-idle");
+  updates.setInstallPolicy("paused");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(updates.getState().status, "available");
+  assert.equal(feed.calls.includes("download"), false);
+  updates.dispose();
+});
+
+test("automatic download starts on its own when installs are on (GOAT 1 autoDownload)", async () => {
+  const { feed, updates } = setup("now", true);
+  await updates.check();
+  assert.equal(updates.getState().status, "downloaded");
+  assert.equal(feed.calls.filter((call) => call === "download").length, 1);
+  updates.dispose();
+});
+
 test("download rejects missing or mismatched downloaded event", async () => {
   const { feed, updates } = setup(); await updates.check();
   feed.download = async () => { feed.emit("update-downloaded", { version: "1.2.0", downloadedFile: "/update.zip" }); };
@@ -870,4 +913,68 @@ test("an installer failure without a filesystem code keeps its redacted cause", 
   const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: feed, storage, runningWork: work, askInstall: async () => "now", autoDownload: false });
   updates.configure(); await updates.check(); await updates.download(); const result = await updates.install();
   assert.match(result.state.message ?? "", /installer failed/); updates.dispose();
+});
+
+test("installation guidance follows the active native catalog and unsubscribes on dispose", async () => {
+  const { DESKTOP_TEXT_EN, setDesktopUiStrings } = await import("../i18n/desktopText.ts");
+  const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: new FakeUpdateFeed(), runningWork: new Work(), storage: new FakeUpdateStorage(), askInstall: async () => "now", installationNotice: DESKTOP_TEXT_EN.updateInstallReadOnly });
+  const seen: string[] = [];
+  updates.subscribe((state) => { if (state.installationNotice) seen.push(state.installationNotice); });
+  try {
+    assert.equal(setDesktopUiStrings({ locale: "ko", strings: { updateInstallReadOnly: "읽기 전용 디스크예요" } }), true);
+    assert.equal(updates.getState().installationNotice, "읽기 전용 디스크예요");
+    updates.dispose();
+    setDesktopUiStrings({ locale: "en", strings: {} });
+    assert.deepEqual(seen, ["읽기 전용 디스크예요"]);
+  } finally { updates.dispose(); setDesktopUiStrings({ locale: "en", strings: {} }); }
+});
+
+test("a retained update failure follows a later native language change", async () => {
+  const { setDesktopUiStrings } = await import("../i18n/desktopText.ts");
+  const feed = new FakeUpdateFeed();
+  const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: feed, runningWork: new Work(), storage: new FakeUpdateStorage(), askInstall: async () => "now", autoDownload: false, detectBundleSwap: async () => true });
+  try {
+    updates.configure();
+    feed.check = async () => feed.emit("update-available", { version: "1.1.0" });
+    feed.download = async () => feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
+    await updates.check();
+    await updates.download();
+    await updates.install();
+    assert.match(updates.getState().message ?? "", /unexpected bundle or artifact swap/i);
+    assert.equal(setDesktopUiStrings({ locale: "ko", strings: { updateArtifactSwap: "업데이트 파일이 바뀌어 중단했어요." } }), true);
+    assert.equal(updates.getState().message, "업데이트 파일이 바뀌어 중단했어요.");
+  } finally { updates.dispose(); setDesktopUiStrings({ locale: "en", strings: {} }); }
+});
+
+test("an authored updater diagnostic and its outer message both follow a later locale", async () => {
+  const { setDesktopUiStrings } = await import("../i18n/desktopText.ts");
+  const { UpdateDiagnostic } = await import("./UpdateDiagnostic.ts");
+  const feed = new FakeUpdateFeed();
+  const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: feed, runningWork: new Work(), storage: new FakeUpdateStorage(), askInstall: async () => "now", autoDownload: false });
+  try {
+    updates.configure();
+    feed.check = async () => { throw new UpdateDiagnostic("updateUrlMalformed"); };
+    await updates.check();
+    assert.match(updates.getState().message ?? "", /Update URL is malformed/);
+    assert.equal(setDesktopUiStrings({ locale: "ko", strings: { updateUrlMalformed: "업데이트 URL이 잘못됐어요.", updateCheckReason: "업데이트를 확인하지 못했어요: {reason}" } }), true);
+    assert.equal(updates.getState().message, "업데이트를 확인하지 못했어요: Error: 업데이트 URL이 잘못됐어요.");
+  } finally { updates.dispose(); setDesktopUiStrings({ locale: "en", strings: {} }); }
+});
+
+test("retained authored diagnostics retranslate variables but preserve external errors", async () => {
+  const { setDesktopUiStrings } = await import("../i18n/desktopText.ts");
+  const { UpdateDiagnostic } = await import("./UpdateDiagnostic.ts");
+  const feed = new FakeUpdateFeed();
+  const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: feed, runningWork: new Work(), storage: new FakeUpdateStorage(), askInstall: async () => "now", autoDownload: false });
+  try {
+    updates.configure();
+    feed.check = async () => { throw new UpdateDiagnostic("updateDiagnostic08", { v1: "linux", v2: "arm64" }); };
+    await updates.check();
+    assert.equal(setDesktopUiStrings({ locale: "ko", strings: { updateDiagnostic08: "{v1}-{v2}용 파일이 없어요.", updateCheckReason: "업데이트 실패: {reason}" } }), true);
+    assert.equal(updates.getState().message, "업데이트 실패: Error: linux-arm64용 파일이 없어요.");
+    feed.check = async () => { throw new Error("third-party diagnostic"); };
+    await updates.check();
+    assert.equal(setDesktopUiStrings({ locale: "ja", strings: { updateCheckReason: "更新失敗: {reason}" } }), true);
+    assert.equal(updates.getState().message, "更新失敗: Error: third-party diagnostic");
+  } finally { updates.dispose(); setDesktopUiStrings({ locale: "en", strings: {} }); }
 });

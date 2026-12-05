@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../i18n/HostErrorText";
 import { useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import type { WebLocale } from "../../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
@@ -15,11 +16,14 @@ import {
 import type { RoutinesCopy } from "./copy.ts";
 import { CREATABLE_SCHEDULE_TYPES, loadRoutinesGlobalSettings } from "./globalSettings.ts";
 import {
+  allowedNotificationPolicies,
   getWeekdayLabels,
   MIN_ROUTINE_INTERVAL_MS,
   normalizeWeekdays,
+  routineBotChoices,
   validateTimeOfDay,
   type CreateRoutineInput,
+  type RoutineBotOption,
   type RoutineEntry,
   type RoutineNotificationPolicy,
   type RoutineSchedule,
@@ -45,20 +49,24 @@ const ERROR_TEXT: CSSProperties = {
 };
 
 const SCHEDULE_TYPES: readonly RoutineScheduleType[] = CREATABLE_SCHEDULE_TYPES;
-const NOTIFICATION_POLICIES: readonly RoutineNotificationPolicy[] = [
-  "important_updates",
-  "all_runs",
-  "failed_runs_only",
-];
+
+/** A policy the chosen owner can use: with no bot, Important updates (which posts into a chat) becomes every run. */
+function policyFor(policy: RoutineNotificationPolicy, boundThreadId: string | null): RoutineNotificationPolicy {
+  return allowedNotificationPolicies(boundThreadId).includes(policy) ? policy : "all_runs";
+}
 
 export interface RoutineCreatePanelProps {
   readonly locale: WebLocale;
   readonly copy: RoutinesCopy;
+  /** Bots the new routine can belong to. */
+  readonly bots?: readonly RoutineBotOption[];
+  /** The bot chat the form starts bound to (opened from that bot's Home); no bot when omitted. */
+  readonly initialBotThreadId?: string | null;
   readonly onSubmit: (input: CreateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
   readonly onCancel: () => void;
 }
 
-export function RoutineCreatePanel({ locale, copy, onSubmit, onCancel }: RoutineCreatePanelProps) {
+export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId = null, onSubmit, onCancel }: RoutineCreatePanelProps) {
   const idPrefix = useId();
   const titleId = `${idPrefix}-title`;
   const promptId = `${idPrefix}-prompt`;
@@ -66,8 +74,10 @@ export function RoutineCreatePanel({ locale, copy, onSubmit, onCancel }: Routine
   const timeId = `${idPrefix}-time`;
   const webhookHeaderId = `${idPrefix}-webhook-header`;
   const policyId = `${idPrefix}-policy`;
+  const botId = `${idPrefix}-bot`;
 
   const [initialDefaults] = useState(() => loadRoutinesGlobalSettings());
+  const [botThreadId, setBotThreadId] = useState<string | null>(initialBotThreadId);
   const [title, setTitle] = useState("");
   const [prompt, setPrompt] = useState("");
   const [scheduleType, setScheduleType] = useState<RoutineScheduleType>(
@@ -80,8 +90,14 @@ export function RoutineCreatePanel({ locale, copy, onSubmit, onCancel }: Routine
   const [weekdays, setWeekdays] = useState<readonly number[]>([]);
   const [webhookHeader, setWebhookHeader] = useState("");
   const [notificationPolicy, setNotificationPolicy] = useState<RoutineNotificationPolicy>(
-    initialDefaults.defaultNotificationPolicy,
+    () => policyFor(initialDefaults.defaultNotificationPolicy, initialBotThreadId),
   );
+  const botChoices = routineBotChoices(bots, botThreadId, { none: copy.botNone, otherThread: copy.botOtherThread });
+  const chooseBot = (value: string) => {
+    const next = value.length > 0 ? value : null;
+    setBotThreadId(next);
+    setNotificationPolicy((policy) => policyFor(policy, next));
+  };
 
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
@@ -158,7 +174,8 @@ export function RoutineCreatePanel({ locale, copy, onSubmit, onCancel }: Routine
         prompt: trimmedPrompt,
         enabled: true,
         schedule,
-        notificationPolicy,
+        notificationPolicy: policyFor(notificationPolicy, botThreadId),
+        boundThreadId: botThreadId,
       });
       if (result.ok) {
         setTitle("");
@@ -215,6 +232,31 @@ export function RoutineCreatePanel({ locale, copy, onSubmit, onCancel }: Routine
           </div>
 
           <div style={FIELD_STYLE}>
+            <label htmlFor={botId} style={text(12, INK, 500)}>
+              {copy.botFieldLabel}
+            </label>
+            <select
+              id={botId}
+              name="routineBot"
+              data-routine-bot-select=""
+              value={botThreadId ?? ""}
+              disabled={submitting}
+              aria-describedby={`${botId}-hint`}
+              onChange={(event) => chooseBot(event.target.value)}
+              style={{ ...SELECT_STYLE, height: 32, padding: "5px 9px" }}
+            >
+              {botChoices.map((choice) => (
+                <option key={choice.value} value={choice.value}>
+                  {choice.label}
+                </option>
+              ))}
+            </select>
+            <div id={`${botId}-hint`} style={text(11, FAINT)}>
+              {copy.botFieldHint}
+            </div>
+          </div>
+
+          <div style={FIELD_STYLE}>
             <label htmlFor={policyId} style={text(12, INK, 500)}>
               {copy.notificationPolicyFieldLabel}
             </label>
@@ -228,7 +270,7 @@ export function RoutineCreatePanel({ locale, copy, onSubmit, onCancel }: Routine
               }
               style={{ ...SELECT_STYLE, height: 32, padding: "5px 9px" }}
             >
-              {NOTIFICATION_POLICIES.map((policy) => (
+              {allowedNotificationPolicies(botThreadId).map((policy) => (
                 <option key={policy} value={policy}>
                   {copy.notificationPolicies[policy]}
                 </option>
@@ -419,7 +461,7 @@ export function RoutineCreatePanel({ locale, copy, onSubmit, onCancel }: Routine
               ...ERROR_TEXT,
             }}
           >
-            {formError}
+            <HostErrorText message={formError} />
           </div>
         ) : null}
 

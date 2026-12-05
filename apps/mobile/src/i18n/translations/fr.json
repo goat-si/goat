@@ -123,6 +123,7 @@
   "7e41870980aee44f": "Try a different search term or health filter.",
   "54f2774b81174152": "Pair machine",
   "e54720cac68f2adb": "All projects",
+  "29d8f46d9cf75b32": "Sans projet",
   "1ef65b647231ff0b": "Filter threads by project",
   "32a8bfef83ff2d97": "Reset thread filters",
   "8d190cce4442185e": "Account menu",
@@ -623,6 +624,8 @@
   "2799d07a911c9711": "Boîte des décisions",
   "cd5452cc9e13c818": "Regroupement des projets",
   "adc89efee1b73a95": "Comportement des conversations",
+  "5d4a5fb9d6fd8672": "Le mode Plan n’est pas disponible pour ce moteur sur {Machine}. Passez à Build, puis renvoyez.",
+  "39588341bc2d7a99": "Build et Plan sont disponibles dans les réglages de la conversation lorsque le moteur sélectionné prend en charge le mode Plan.",
   "55534387a88d7a44": "Messages de suivi",
   "b9b1dccabd2ed00d": "Conversations archivées",
   "0ad20b140afe67ce": "À propos de GOAT 2",
@@ -678,5 +681,8 @@
   "2dd4e7a2d23ef17d": "Certaines décisions ne sont pas affichées.",
   "969dfcd5895e718d": "Passage à {provider} au prochain tour",
   "45e34f3dd9d1d96a": "Interrompre le tour en cours et passer à {provider} maintenant",
-  "cd4f72ac92156a60": "Changer maintenant"
+  "cd4f72ac92156a60": "Changer maintenant",
+  "874d3705b30da727": "Non connecté",
+  "42a02a4b27828027": "Indisponible",
+  "8bd4debf3479adec": "{provider}, {status}"
 }

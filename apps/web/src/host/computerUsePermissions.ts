@@ -49,10 +49,13 @@ export type HostCapabilityField =
   | "desktopApps"
   | "keepAwakeWhileAgentsWork"
   | "forge"
+  | "vcsLiveStatus"
   | "remotePanels"
   | "remoteSettings"
   | "remoteThreadContext"
   | "sshConnect"
+  | "machineIdentity"
+  | "keybindings"
   | "botModelPolicy"
   | "hostStatus";
 
@@ -67,10 +70,13 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   desktopApps: null,
   keepAwakeWhileAgentsWork: null,
   forge: null,
+  vcsLiveStatus: null,
   remotePanels: null,
   remoteSettings: null,
   remoteThreadContext: null,
   sshConnect: null,
+  machineIdentity: null,
+  keybindings: null,
   botModelPolicy: null,
   hostStatus: null,
 };
@@ -170,10 +176,13 @@ export class HostCapabilityFeed {
       desktopApps: value === null ? null : value.desktopApps === true,
       keepAwakeWhileAgentsWork: value === null ? null : value.keepAwakeWhileAgentsWork === true,
       forge: value === null ? null : value.forge === true,
+      vcsLiveStatus: value === null ? null : value.vcsLiveStatus === true,
       remotePanels: value === null ? null : value.remotePanels === true,
       remoteSettings: value === null ? (errored ? false : null) : value.remoteSettings === true,
       remoteThreadContext: value === null ? (errored ? false : null) : value.remoteThreadContext === true,
       sshConnect: value === null ? null : value.sshConnect === true,
+      machineIdentity: value === null ? null : value.machineIdentity === true,
+      keybindings: value === null ? (errored ? false : null) : value.keybindings === true,
       // S5c-C1b: read without the generated field so this builds before and after it lands.
       botModelPolicy: value === null ? null : hostStatusBotModelPolicy(value),
       hostStatus: value === null ? null : true,

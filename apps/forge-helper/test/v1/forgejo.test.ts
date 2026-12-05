@@ -5,6 +5,23 @@ import { once } from "node:events";
 import { makeProviderRuntime, requestCredential } from "../../src/drivers/runtime.ts";
 import { driver } from "../../v1/packages/source-control-forgejo/src/server/driver.ts";
 
+test("Forgejo comment writes do not replay a redirected request", async () => {
+  const { createForgejoAdapter } = await import("../../src/drivers/forgejo.ts");
+  let calls = 0;
+  const server = createServer((_req, res) => { calls++; res.writeHead(307, { location: "/replayed" }); res.end(); });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  const address = server.address(); assert.ok(address && typeof address !== "string");
+  const origin = `http://127.0.0.1:${address.port}`;
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} }) as never });
+  try {
+    const adapter = await createForgejoAdapter(runtime);
+    const key = { cwd: "/", host: new URL(origin).host, repository: "acme/web", number: 7 };
+    const credential = { provider: "forgejo", origin, account: "test", sourceFingerprint: "fixture", value: "synthetic" };
+    await assert.rejects(adapter.writePullRequest!("pr.comment", key, { body: "hello" }, credential, new AbortController().signal));
+    assert.equal(calls, 1);
+  } finally { await runtime.dispose(); server.closeAllConnections(); server.close(); }
+});
+
 // The pinned driver's old fj/tea account lookup cannot use this snapshot. This test exercises
 // the real pull-request provider, not a mock implementation of the provider interface.
 test("real Forgejo summary sends only the admitted credential to the admitted host", async () => {

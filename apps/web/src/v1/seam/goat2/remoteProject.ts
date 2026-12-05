@@ -3,14 +3,23 @@
 // launches with thread.launch carry none), so it never matches a project here. GOAT 1 keeps each machine's projects and
 // groups them across machines by repository identity (packages/client-runtime/src/state/projectGrouping.ts:120-167
 // deriveRepositoryScopedKey/deriveLogicalProjectKey @ 916b5ccc1b2), and the remote thread shows under the merged
-// project. A relayed GOAT 2 card carries no repository identity, so the remote thread's repository folder (the last
-// segment of its workspace root, else of its engine cwd) names the local project group whose folder has the same name.
-// Limit: when two groups here share that folder name the thread matches none and keeps its own folder bucket.
+// project. The owning host serves its folder's repository grouping key on the card (ThreadCard.repositoryKey, the
+// key v1 groups by): a card with one joins the project here with that key. A card without one (an older host, a
+// folder without a git remote, a key not read yet) and a project here without an identity are matched by their
+// repository folder name (the last segment of the workspace root, else of the engine cwd) as a fallback.
+// Limit: when two projects here match equally the thread matches none and keeps its own folder bucket.
 import type { Goat2SidebarCard } from "./sidebar/cardShell.ts";
 
 type RemoteCardFields = Pick<Goat2SidebarCard, "machine" | "engine"> & {
   readonly workspace?: { readonly root?: string | null | undefined } | null | undefined;
+  readonly repositoryKey?: string | null | undefined;
 };
+
+/** A project folder a remote card may belong to, with that project's repository grouping key when it has one. */
+export interface RemoteMatchMember {
+  readonly root: string;
+  readonly repositoryKey: string | null;
+}
 
 /** The last segment of a path (either separator, trailing separators ignored); "" for a root or an empty path. */
 export function folderNameOf(path: string): string {
@@ -32,30 +41,44 @@ function isRemote(card: RemoteCardFields): boolean {
   return typeof card.machine?.nodeId === "string" && card.machine.nodeId.trim().length > 0;
 }
 
+function only<C>(matches: ReadonlyArray<C>): C | null {
+  return matches.length === 1 ? (matches[0] ?? null) : null;
+}
+
 /**
- * The one candidate (a project group, or a project) a remote card belongs to: the candidate one of whose folders has the
- * card's repository folder name. Null for a card on this machine, a card without a folder, no match or several matches.
+ * The one candidate (a project group, or a project) a remote card belongs to. A card with a repository key matches the
+ * candidates with a member of that key (several: the one whose folder also has the card's folder name); with no such
+ * candidate, or without a key, it matches by folder name among members whose project has no repository identity (any
+ * member when the card has no key). Null for a card on this machine, no match or an ambiguous match.
  */
 export function remoteCardMatch<C>(
   card: RemoteCardFields,
   candidates: Iterable<C>,
-  foldersOf: (candidate: C) => Iterable<string>,
+  membersOf: (candidate: C) => Iterable<RemoteMatchMember>,
 ): C | null {
   if (!isRemote(card)) return null;
+  const key = card.repositoryKey?.trim() || null;
   const folder = remoteRepositoryFolderOf(card);
-  if (folder === "") return null;
-  let match: C | null = null;
+  const byKey: C[] = [];
+  const byKeyAndFolder: C[] = [];
+  const byFolder: C[] = [];
   for (const candidate of candidates) {
-    let hit = false;
-    for (const root of foldersOf(candidate)) {
-      if (folderNameOf(root) === folder) {
-        hit = true;
-        break;
+    let keyHit = false;
+    let folderHit = false;
+    let fallbackHit = false;
+    for (const member of membersOf(candidate)) {
+      const sameFolder = folder !== "" && folderNameOf(member.root) === folder;
+      if (key !== null && member.repositoryKey === key) {
+        keyHit = true;
+        if (sameFolder) folderHit = true;
       }
+      // A project here with its own identity is another repository unless the keys agree.
+      if (sameFolder && (key === null || member.repositoryKey === null)) fallbackHit = true;
     }
-    if (!hit) continue;
-    if (match !== null) return null;
-    match = candidate;
+    if (keyHit) byKey.push(candidate);
+    if (folderHit) byKeyAndFolder.push(candidate);
+    if (fallbackHit) byFolder.push(candidate);
   }
-  return match;
+  if (byKey.length > 0) return only(byKey) ?? only(byKeyAndFolder);
+  return only(byFolder);
 }

@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index";
 import { Textarea } from "../../../components/ui/textarea";
 import { useEffect, useState } from "react";
 import type { HostClient } from "../../../../host/client";
@@ -21,12 +22,13 @@ export function GitCommitTextFields({ enabled, message, onMessage, title, onTitl
   readonly onTitle: (value: string) => void;
   readonly needsTitle: boolean;
 }) {
+  const t = useWebT();
   return <div className="mt-3 space-y-1">
-    <p className="text-sm font-medium">{enabled ? "Commit message (optional)" : "Commit message"}</p>
-    <Textarea aria-label="Commit message" value={message} onChange={(event) => onMessage(event.target.value)} placeholder={enabled ? "Leave empty to auto-generate" : "Describe your changes"} size="sm" />
+    <p className="text-sm font-medium">{enabled ? t("forge.commitMessageOptional") : t("forge.commitMessage")}</p>
+    <Textarea aria-label={t("forge.commitMessage")} value={message} onChange={(event) => onMessage(event.target.value)} placeholder={enabled ? t("forge.autoGenerate") : t("forge.describeChanges")} size="sm" />
     {needsTitle ? <>
-      <p className="text-sm font-medium">Pull request title</p>
-      <Textarea aria-label="Pull request title" value={title} onChange={(event) => onTitle(event.target.value)} placeholder="Describe your changes" size="sm" />
+      <p className="text-sm font-medium">{t("forge.pullRequestTitle")}</p>
+      <Textarea aria-label={t("forge.pullRequestTitle")} value={title} onChange={(event) => onTitle(event.target.value)} placeholder={t("forge.describeChanges")} size="sm" />
     </> : null}
   </div>;
 }

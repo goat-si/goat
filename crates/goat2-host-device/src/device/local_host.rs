@@ -87,10 +87,7 @@ pub struct LocalDeviceHost {
 
 impl LocalDeviceHost {
     pub fn new(data_dir: PathBuf) -> Self {
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let http = super::proxy::build_hub_http_client();
         Self {
             data_dir,
             start_lock: Arc::new(Mutex::new(())),
@@ -278,6 +275,16 @@ impl LocalDeviceHost {
         Ok(LocalHostAgentReady { host, agent })
     }
 
+    pub async fn stop_hub(&self) {
+        let _lock = self.start_lock.lock().await;
+        let hub = self.runtime.lock().await.hub.take();
+        if let Some(mut running) = hub {
+            terminate_child_gracefully(&mut running.child, running.pid, HUB_SHUTDOWN_GRACE).await;
+            let _ = tokio::fs::remove_file(self.hub_state_path()).await;
+            tracing::info!(pid = running.pid, "Stopped idle device hub");
+        }
+    }
+
     pub async fn stop_agent(&self) {
         let _lock = self.start_lock.lock().await;
         let current = self.runtime.lock().await.agent.take();
@@ -325,8 +332,70 @@ impl LocalDeviceHost {
 
         let mut cmd = Command::new(node_path);
         cmd.args(&args)
-            .envs(device_host_env_overrides())
-            .stdout(Stdio::piped())
+            .envs(super::android_env::device_host_env_overrides_os());
+        if let Some(sdk) = super::android_env::find_android_sdk()
+            && let Some(emulator) = sdk.emulator
+        {
+            let mut cameras = Vec::new();
+            let emulated = regex::Regex::new(r"\bemulated\b").expect("valid regex");
+            let imagefile = regex::Regex::new(r"\bimagefile\b").expect("valid regex");
+            for (facing, value) in [
+                ("front", "-camera-front emulated"),
+                ("back", "-camera-back emulated"),
+            ] {
+                if let Some(output) =
+                    emulator_probe(&emulator, &format!("-help-camera-{facing}")).await
+                {
+                    let help = format!(
+                        "{} {}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    if output.status.success()
+                        && emulated.is_match(&help)
+                        && !imagefile.is_match(&help)
+                    {
+                        cameras.push(value);
+                    }
+                }
+            }
+            let headless = cfg!(target_os = "linux")
+                && std::env::var_os("DISPLAY").is_none()
+                && std::env::var_os("WAYLAND_DISPLAY").is_none()
+                && !Path::new("/dev/dri").exists();
+            let version = if headless {
+                emulator_probe(&emulator, "-version").await.and_then(|o| {
+                    super::android_env::parse_emulator_version(&format!(
+                        "{} {}",
+                        String::from_utf8_lossy(&o.stdout),
+                        String::from_utf8_lossy(&o.stderr)
+                    ))
+                })
+            } else {
+                None
+            };
+            let existing = std::env::var("EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS").ok();
+            cmd.env(
+                "EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS",
+                super::android_env::build_emulator_extra_args(
+                    existing.as_deref(),
+                    cfg!(any(target_os = "macos", windows)),
+                    headless,
+                    version,
+                    &cameras,
+                ),
+            );
+        }
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+            use std::os::unix::fs::MetadataExt;
+            let uid = unsafe { libc::geteuid() };
+            let dir = format!("/run/user/{uid}");
+            if std::fs::metadata(&dir).is_ok_and(|m| m.is_dir() && m.uid() == uid) {
+                cmd.env("XDG_RUNTIME_DIR", dir);
+            }
+        }
+        cmd.stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .stdin(Stdio::null())
             .kill_on_drop(true);
@@ -390,16 +459,31 @@ impl LocalDeviceHost {
         if let Some(existing) = read_daemon_file(&daemon_path).await {
             let base_url = format!("http://127.0.0.1:{}", existing.http_port);
             let alive = self.daemon_answers_health(&base_url).await;
-            let same_pin = existing
-                .version
-                .as_deref()
-                .is_none_or(|v| v == agent_device_version());
-            if alive && same_pin {
-                return Ok(to_endpoint(existing, agent_tool, node_path));
+            if alive {
+                // Retire inherited or version-mismatched daemons cleanly (including retained XCTest
+                // runners) rather than adopting orphaned state from a previous host run.
+                let mut stop_versions: Vec<&str> = Vec::new();
+                if let Some(ref v) = existing.version {
+                    stop_versions.push(v.as_str());
+                }
+                stop_versions.push(agent_device_version());
+                let stop_entry = installed_agent_device_entry(&self.data_dir, &stop_versions)
+                    .unwrap_or_else(|| agent_tool.entry_path.clone());
+                tracing::info!(
+                    pid = ?existing.pid,
+                    version = ?existing.version,
+                    "Retiring inherited agent-device daemon before starting a fresh instance"
+                );
+                let stopped =
+                    stop_daemon_with_clean_fallback(node_path, &stop_entry, &state_dir).await;
+                if !stopped && self.daemon_answers_health(&base_url).await {
+                    return Err(DeviceError::host_unavailable(
+                        LOCAL_DEVICE_HOST_ID,
+                        "Could not retire the previous agent-device daemon cleanly; leaving its record intact to avoid orphaning runners.",
+                    ));
+                }
             }
-            if !alive {
-                let _ = tokio::fs::remove_file(&daemon_path).await;
-            }
+            let _ = tokio::fs::remove_file(&daemon_path).await;
         }
 
         let mut cmd = Command::new(node_path);
@@ -526,12 +610,26 @@ impl LocalDeviceHost {
             (entry, node)
         };
 
-        if run_daemon_stop(&node_path, &entry_path, &state_dir, true).await {
-            return;
-        }
-        if !run_daemon_stop(&node_path, &entry_path, &state_dir, false).await {
-            tracing::warn!("agent-device did not stop cleanly; its daemon may still be running");
-        }
+        let _ = stop_daemon_with_clean_fallback(&node_path, &entry_path, &state_dir).await;
+    }
+}
+
+async fn stop_daemon_with_clean_fallback(
+    node_path: &Path,
+    entry_path: &Path,
+    state_dir: &Path,
+) -> bool {
+    if run_daemon_stop(node_path, entry_path, state_dir, true).await {
+        return true;
+    }
+    if run_daemon_stop(node_path, entry_path, state_dir, false).await {
+        tracing::warn!("agent-device runner cleanup did not finish; its daemon stopped without it");
+        true
+    } else {
+        tracing::warn!(
+            "agent-device did not stop cleanly; its daemon and runners may still be running"
+        );
+        false
     }
 }
 
@@ -574,6 +672,20 @@ async fn run_daemon_stop(
         tokio::time::timeout(DAEMON_STOP_TIMEOUT, status).await,
         Ok(Ok(status)) if status.success()
     )
+}
+
+async fn emulator_probe(emulator: &Path, arg: &str) -> Option<std::process::Output> {
+    let mut cmd = Command::new(emulator);
+    cmd.arg(arg)
+        .envs(super::android_env::device_host_env_overrides_os())
+        .kill_on_drop(true);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+    )
+    .await
+    .ok()?
+    .ok()
 }
 
 #[cfg(test)]

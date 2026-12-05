@@ -7,8 +7,10 @@ import { useHostSelector } from "../host/HostProvider.tsx";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { readHostHomeMetadata } from "../fleet/fleetControlMeta.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
+import { ChevronRightIcon, ComputerChromeIcon, ServerChromeIcon } from "./BotChromeChips.tsx";
 import { fillCopy, useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import { overviewConnection, type OverviewConnection } from "./taskListState.ts";
+import "./botHome.css";
 
 /** Settings > Machines (settings/MachinesSettingsPage.tsx SETTINGS_MACHINES_PATH), kept here so App does not load that page. */
 export const BOT_HOME_MACHINES_SETTINGS_PATH = "/settings/machines";
@@ -112,20 +114,7 @@ function ComputersSkeleton({ label }: { readonly label: string }) {
 
 function Tag({ label }: { readonly label: string }) {
   return (
-    <span
-      data-computer-tag=""
-      style={{
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 999,
-        color: MUTED,
-        flexShrink: 0,
-        fontFamily: FONT,
-        fontSize: 11,
-        lineHeight: "14px",
-        padding: "0 6px",
-        whiteSpace: "nowrap",
-      }}
-    >
+    <span className="bh-chip" data-tone="compact" data-chrome-chip="role" data-computer-tag="">
       {label}
     </span>
   );
@@ -195,17 +184,20 @@ export function BotOverviewComputers({ snapshot, unavailable, connection, onMana
                   aria-hidden="true"
                   style={{ backgroundColor: dotColor(row.kind, live), borderRadius: 999, flexShrink: 0, height: 8, width: 8 }}
                 />
+                <span data-chrome-icon="computer" style={{ color: MUTED, display: "inline-flex", flexShrink: 0 }}>
+                  {row.local ? <ComputerChromeIcon size={14} /> : <ServerChromeIcon size={14} />}
+                </span>
                 <span style={{ alignItems: "center", display: "flex", flex: "1 1 0%", gap: 6, minWidth: 0 }}>
                   <span
                     data-computer-name=""
-                    style={{ color: INK, fontFamily: FONT, fontSize: 13, lineHeight: "16px", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                    style={{ color: INK, fontFamily: FONT, fontSize: 13, fontWeight: 500, lineHeight: "16px", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
                   >
                     {ref.name}
                   </span>
                   {row.local ? <Tag label={copy.computerThis} /> : null}
                   {row.home ? <Tag label={copy.computerHome} /> : null}
                 </span>
-                <span data-computer-status="" style={{ color: MUTED, flexShrink: 0, fontFamily: FONT, fontSize: 12, lineHeight: "16px", whiteSpace: "nowrap" }}>
+                <span className="bh-tabular" data-computer-status="" style={{ color: MUTED, flexShrink: 0, fontFamily: FONT, fontSize: 12, lineHeight: "16px", whiteSpace: "nowrap" }}>
                   {status}
                 </span>
               </li>
@@ -219,12 +211,16 @@ export function BotOverviewComputers({ snapshot, unavailable, connection, onMana
   return (
     <section aria-labelledby={titleId} data-bot-computers="" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
       <div style={{ alignItems: "center", display: "flex", height: 24, justifyContent: "space-between" }}>
-        <h3 id={titleId} style={{ color: INK, fontFamily: FONT, fontSize: 12, fontWeight: 500, lineHeight: "16px", margin: 0 }}>
+        <h3 id={titleId} className="bh-section-title">
           {copy.computersTitle}
         </h3>
-        <span data-computers-count="" style={{ color: MUTED, fontFamily: FONT, fontSize: 12, lineHeight: "16px" }}>
-          {live && rows.length > 0 ? fillCopy(copy.computersOnlineCount, { online, total: rows.length }) : ""}
-        </span>
+        {live && rows.length > 0 ? (
+          <span className="bh-chip" data-tone="compact" data-chrome-chip="count" data-computers-count="">
+            {fillCopy(copy.computersOnlineCount, { online, total: rows.length })}
+          </span>
+        ) : (
+          <span data-computers-count="" style={{ color: MUTED, fontFamily: FONT, fontSize: 12, lineHeight: "16px" }} />
+        )}
       </div>
       {body}
       <div style={{ alignItems: "center", display: "flex", gap: 8, justifyContent: "space-between" }}>
@@ -233,24 +229,14 @@ export function BotOverviewComputers({ snapshot, unavailable, connection, onMana
         </span>
         <button
           type="button"
+          className="bh-button"
+          data-variant="quiet"
           data-computers-manage=""
           onClick={onManageMachines}
-          style={{
-            appearance: "none",
-            background: "transparent",
-            border: "none",
-            borderRadius: 6,
-            color: INK,
-            cursor: "pointer",
-            fontFamily: FONT,
-            fontSize: 12,
-            fontWeight: 500,
-            lineHeight: "16px",
-            minHeight: 28,
-            padding: "4px 8px",
-          }}
+          style={{ color: INK, padding: "4px 8px" }}
         >
           {copy.computersManage}
+          <ChevronRightIcon size={12} />
         </button>
       </div>
     </section>

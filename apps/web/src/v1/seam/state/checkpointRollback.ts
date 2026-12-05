@@ -421,14 +421,14 @@ export async function executeCheckpointRollback(
   }
 
   if (store.revertingByThread[threadId]) {
-    return { ok: false, errorMessage: "A rollback is already in progress." };
+    return { ok: false, errorMessage: webT("toast.rollbackInProgress") };
   }
 
   if (!undo && (turn === undefined || !Number.isInteger(turn) || turn < 0)) {
-    const message = "The target turn for this checkpoint could not be identified.";
+    const message = webT("toast.rollbackTurnUnknown");
     toastManager.add({
       type: "error",
-      title: "Could not roll back checkpoint",
+      title: webT("rollback.error.revertTitle"),
       description: message,
     });
     return { ok: false, errorMessage: message };
@@ -461,7 +461,7 @@ export async function executeCheckpointRollback(
             restoreFiles,
           });
     if (!response.ok) {
-      const errorMessage = response.error?.message || "Failed to roll back checkpoint.";
+      const errorMessage = response.error?.message || webT("toast.rollbackFailed");
       toastManager.add({
         type: "error",
         title: undo ? webT("rollback.error.undoTitle") : webT("rollback.error.revertTitle"),
@@ -564,7 +564,7 @@ function applyDiffListCheckpoints(
       turns: EMPTY_TURNS,
       isGitRepo: false,
       loaded: true,
-      error: list.message?.trim() || "Could not load checkpoint history.",
+      error: list.message?.trim() || webT("toast.checkpointHistoryFailed"),
     });
     return null;
   }
@@ -609,16 +609,16 @@ export async function refreshThreadCheckpoints(input: {
 }): Promise<CheckpointRestoreSafety | null> {
   const { client, threadId, completedRunCount } = input;
   if (client.getSnapshot().connection !== "open") {
-    throw new Error("Checkpoint connection is unavailable");
+    throw new Error(webT("toast.checkpointConnectionUnavailable"));
   }
   const list = await client.vcsDiff({
     threadId,
     scope: "turn",
     ignoreWhitespace: true,
   });
-  if (input.isCurrent && !input.isCurrent()) throw new Error("Checkpoint request cancelled");
+  if (input.isCurrent && !input.isCurrent()) throw new Error(webT("toast.checkpointCancelled"));
   if (list.state === "unavailable" || list.state === "not_repository" || !readDiffListRestoreSafety(list)) {
-    throw new Error("Checkpoint safety information is unavailable");
+    throw new Error(webT("toast.checkpointSafetyUnavailable"));
   }
   return applyDiffListCheckpoints(client, threadId, list, completedRunCount);
 }
@@ -762,7 +762,7 @@ export function useThreadCheckpoints(input: {
           const message =
             err instanceof Error && err.message.trim().length > 0
               ? err.message.trim()
-              : "Could not load checkpoint history.";
+              : webT("toast.checkpointHistoryFailed");
           useCheckpointRollbackStore.getState().setThreadCheckpoints(threadId, {
             turns: EMPTY_TURNS,
             isGitRepo: false,

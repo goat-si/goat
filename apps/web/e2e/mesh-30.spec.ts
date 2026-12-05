@@ -74,6 +74,22 @@ const PROBES = String.raw`(() => {
     nextTask("focus", t0);
   };
   addEventListener("keydown", (e) => { log.inputs.push({ t: Date.now(), delay: Math.max(0, performance.now() - e.timeStamp) }); }, true);
+  // The client asks the host for a one-time WebSocket ticket first (src/host/transport.ts) and, when that request cannot
+  // reach the host at all, retries it forever. lane D's fake host serves only /ws, with no CORS on that port, so the
+  // browser fails the request before it is sent and the app never connected (2026-12-05: 0 connections, boot timed out).
+  // Until the fake host answers /auth/ws-ticket, a ticket request that cannot reach it is answered 404, which is how the
+  // client sees an older host without tickets: it then connects with ?token=. A host that answers is left alone.
+  const realFetch = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    try {
+      return await realFetch(input, init);
+    } catch (error) {
+      if (error?.name === "AbortError" || !new URL(url, location.href).pathname.endsWith("/auth/ws-ticket")) throw error;
+      log.events.push({ name: "ws_ticket_unreachable", t: epoch() });
+      return new Response(null, { status: 404 });
+    }
+  };
 })();`;
 
 /** A minimal CDP client over the page target's WebSocket. */
@@ -146,7 +162,12 @@ test("mesh-30: 30 machines, 10,000 cards, hide/return, focus burst, drop, overfl
       const inside = (t: number) => t >= p.at && t < until;
       return { name: p.name, at: p.at, longtasks: log.longtasks.filter((l) => inside(l.start)), notificationBanners: log.banners.filter(inside).length, ...p.extra };
     });
-    writeFileSync(OUT!, JSON.stringify(error === null ? { phases: entries } : { phases: entries, error: (error instanceof Error ? error.message : String(error)).replace(/\u001b\[[0-9;]*m/g, "") }, null, 2));
+    // How often the page answered an unreachable /auth/ws-ticket itself (PROBES): nonzero means this run measured the
+    // ?token= connect path, not the ticket path a real host takes. Written beside the phases so a reader of the result
+    // sees it (the gate reads only the phases).
+    const wsTicketFallbacks = log.events.filter((e) => e.name === "ws_ticket_unreachable").length;
+    if (wsTicketFallbacks > 0) console.log(`mesh-30: the host did not answer /auth/ws-ticket ${wsTicketFallbacks} time(s); the page connected with ?token= instead`);
+    writeFileSync(OUT!, JSON.stringify(error === null ? { phases: entries, wsTicketFallbacks } : { phases: entries, wsTicketFallbacks, error: (error instanceof Error ? error.message : String(error)).replace(/\u001b\[[0-9;]*m/g, "") }, null, 2));
     written = true;
   };
   try {
@@ -215,8 +236,10 @@ test("mesh-30: 30 machines, 10,000 cards, hide/return, focus burst, drop, overfl
     const boot = await mark("boot");
     await cdp.send("Page.navigate", { url: new URL("/?host=" + encodeURIComponent(HOST!) + "&token=" + encodeURIComponent(TOKEN!), baseURL).toString() });
     await waitEvent("cards_caught_up", boot.at, (e) => e.cards === CARDS);
-    // Thread mode: its sidebar is the app's card view, whose commits the gate times (rail "Threads").
-    await evaluate("document.querySelector('[title=\"Threads\"]')?.click(), true");
+    // Thread mode: its sidebar is the app's card view, whose commits the gate times (rail "Threads"). The rail button is
+    // named by aria-label now (it had a title when this spec was written); the app opens on Bot home, so without this
+    // click no thread list renders and cards_committed never comes (2026-12-05).
+    await evaluate("document.querySelector('button[aria-label=\"Threads\"], [title=\"Threads\"]')?.click(), true");
     await waitEvent("cards_committed", boot.at, (e) => e.cards === CARDS);
     await new Promise((r) => setTimeout(r, HOLD_MS));
 

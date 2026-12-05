@@ -24,3 +24,20 @@ GOAT 1 reference: v1 `916b5ccc1b2`. TS-only lane (apps/mobile); no Rust or contr
 2. Bot chat: while a turn runs on another provider than the bot's chosen one, a line above the composer says the switch
    happens next turn, with Switch now (stops the running turn so the switch applies at once).
 3. BotProfile model picker: provider groups with a sign-in dot; enabled providers that are not ready show why.
+
+## Landed
+
+| Slice | Squash | Light check |
+|---|---|---|
+| S1 Library uses the shared Fleet Switcher Sheet | 7e0539b9d5d | PASS aaaaa596d08; P2 (Library picks missing from Recent) fixed in S2 |
+| S2 deferred provider switch line + Switch now | 259f841d8da | PASS 29a205305a; P2 member on the main bot's model read the member machine's settings (fixed in S3: the main bot's own menu names it); P3 Korean "(으)로" (fixed in S3) |
+
+Known limit (S2 review P2, kept): Switch now follows the chat's send gate, so a member whose machine is not the main bot's
+home (a chat that cannot send either) shows the notice without Switch now.
+
+Follow-ups (P2, not blocking): a member on the main bot's model still draws its pill label and "Same as" subtitle from its
+own machine's settings, while the deferred notice now uses the main bot's model (S3 review); verify the provider group
+header and model radios with VoiceOver on a device.
+
+NOT RUN: iOS simulator check. This lane host (cpaui-MacBookAir) has only the Command Line Tools, no Xcode, so
+`xcrun simctl` is unavailable; installing Xcode is a toolchain change. Screens are covered by the jsdom screen tests.

@@ -1,3 +1,5 @@
+import type { ProviderDriverKind } from "@goat/contracts";
+
 import type { GoatBotNextModel } from "./deferredProviderSwitch";
 import type { useMobileGoatBotModelMenu } from "./useMobileGoatBotModel";
 import type { MobileGoatBotMemberModelMenu } from "./useMobileGoatBotMemberModel";
@@ -8,6 +10,8 @@ type MainMenu = NonNullable<ReturnType<typeof useMobileGoatBotModelMenu>>;
 export interface GoatBotModelPillMenu {
   readonly label: string;
   readonly accessibilityLabel: string;
+  /** The provider the label's model runs on, drawn as its icon; null when it is not known. */
+  readonly provider: ProviderDriverKind | null;
   /** Said at the top of the menu; for a member that cannot change, why not. */
   readonly title: string;
   readonly items: ReadonlyArray<{
@@ -33,7 +37,10 @@ export function goatBotModelPillMenu(
   main: MainMenu | null,
   memberChat: boolean,
 ): GoatBotModelPillMenu | null {
-  if (memberChat) return member === null ? null : { ...member, opens: true };
+  if (memberChat)
+    return member === null
+      ? null
+      : { ...member, opens: true, next: member.followsMain ? (main?.next ?? null) : member.next };
   if (main === null) return null;
   return {
     ...main,

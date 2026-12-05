@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Seam (lane F, wp7 / Wave 3-3): ported from v1 apps/web/src/components/chat/AssistantSelectionToolbar.tsx @916b5cc.
 // Shows a floating Quote button when the user highlights text inside an assistant response, inserting a
 // formatted Markdown blockquote into the active composer via onCite.
@@ -34,6 +35,7 @@ export function AssistantSelectionToolbar({
   readonly threadRef: ScopedThreadRef;
   readonly onCite: (citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) => boolean;
 }) {
+  const t = useWebT();
   const [selection, setSelection] = useState<{
     readonly citation: AssistantCitation;
     readonly position: SelectionActionPoint;
@@ -210,7 +212,7 @@ export function AssistantSelectionToolbar({
       variant="glass"
       disabled={tooLong}
       data-assistant-selection-toolbar=""
-      aria-label={tooLong ? "Selection is too long to quote" : "Quote selection in composer"}
+      aria-label={t(tooLong ? "chat.selectionTooLong" : "chat.quoteSelection")}
       className="pointer-events-auto fixed z-50 max-w-[calc(100vw-1rem)]"
       style={{ left: selection.position.x, top: selection.position.y }}
       onPointerDown={(event) => event.preventDefault()}
@@ -224,7 +226,7 @@ export function AssistantSelectionToolbar({
       }}
     >
       <QuoteIcon aria-hidden="true" className="size-3.5" />
-      {tooLong ? "Shorten selection" : "Quote"}
+      {t(tooLong ? "chat.shortenSelection" : "chat.quote")}
     </Button>,
     v1PortalRoot(),
   );

@@ -43,6 +43,15 @@ beforeEach(() => {
   values.clear();
 });
 
+it.effect("ignores the old enabled Plan preference without losing other preferences", () =>
+  Effect.gen(function* () {
+    yield* seedStoredPreferences({ planModeEnabled: true, followUpBehavior: "queue" });
+    const loaded = yield* loadFresh;
+    expect(loaded.followUpBehavior).toBe("queue");
+    expect(loaded).not.toHaveProperty("planModeEnabled");
+  }),
+);
+
 describe("mobile language preference", () => {
   it.effect("keeps the chosen language across an app restart", () =>
     Effect.gen(function* () {

@@ -18,6 +18,19 @@ import {
   type MobileLibraryFilter,
 } from "./mobileBotLibraryView";
 import { MobileBotPanelEmpty } from "./MobileBotPanelEmpty";
+import {
+  classifyLibraryFileIcon,
+  MobileBotActionChip,
+  MobileBotMetaChip,
+  MobileBotSvgIcon,
+  type MobileBotSvgIconName,
+} from "./MobileBotSvgChips";
+
+const FILTER_ICON: Readonly<Record<MobileLibraryFilter, MobileBotSvgIconName>> = {
+  all: "layers",
+  media: "image",
+  files: "file-text",
+};
 
 /** The Library lists the computer's whole artifacts folder: every bot's workers save there. */
 export const MOBILE_LIBRARY_SCOPE_COPY =
@@ -108,27 +121,35 @@ export function MobileBotLibrary(props: {
         clearButtonMode="while-editing"
         className="min-h-[44px] rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
       />
-      <View accessibilityRole="tablist" className="flex-row gap-1">
-        {MOBILE_LIBRARY_FILTERS.map((pill) => (
-          <Pressable
-            key={pill.id}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: filter === pill.id }}
-            onPress={() => {
-              setFilter(pill.id);
-              setLimit(MOBILE_LIBRARY_PAGE);
-            }}
-            className={
-              filter === pill.id
-                ? "min-h-[44px] justify-center rounded-full bg-goat-bot-message px-4"
-                : "min-h-[44px] justify-center rounded-full border border-border-subtle px-4"
-            }
-          >
-            <Text className={filter === pill.id ? "text-foreground" : "text-foreground-muted"}>
-              {pill.label}
-            </Text>
-          </Pressable>
-        ))}
+      <View accessibilityRole="tablist" className="flex-row gap-1.5">
+        {MOBILE_LIBRARY_FILTERS.map((pill) => {
+          const selected = filter === pill.id;
+          return (
+            <Pressable
+              key={pill.id}
+              accessibilityRole="tab"
+              accessibilityState={{ selected }}
+              onPress={() => {
+                setFilter(pill.id);
+                setLimit(MOBILE_LIBRARY_PAGE);
+              }}
+              className={
+                selected
+                  ? "min-h-[44px] flex-row items-center justify-center gap-1.5 rounded-full border border-border bg-goat-bot-message px-3.5"
+                  : "min-h-[44px] flex-row items-center justify-center gap-1.5 rounded-full border border-border-subtle px-3.5"
+              }
+            >
+              <MobileBotSvgIcon
+                name={FILTER_ICON[pill.id]}
+                size={14}
+                colorClassName={selected ? "accent-icon" : "accent-icon-muted"}
+              />
+              <Text className={selected ? "font-medium text-foreground" : "text-foreground-muted"}>
+                {pill.label}
+              </Text>
+            </Pressable>
+          );
+        })}
       </View>
       <Text className="text-sm text-foreground-muted">{MOBILE_LIBRARY_SCOPE_COPY}</Text>
       {files.data.truncated ? (
@@ -153,25 +174,32 @@ export function MobileBotLibrary(props: {
           ...group.files.map((file) => {
             const name = botArtifactName(file.relativePath);
             const folder = file.relativePath.slice(0, -name.length).replace(/\/$/, "");
+            const fileIcon = classifyLibraryFileIcon(file.relativePath);
+            const metaLine = [folder, botArtifactSizeLabel(file.size)].filter(Boolean).join(" · ");
             return (
-              <View key={file.relativePath} className="border-b border-border py-1">
+              <View key={file.relativePath} className="border-b border-border py-1.5">
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={`Open ${name}`}
                   disabled={opening !== null}
                   onPress={() => void open(file)}
-                  className="min-h-[44px] justify-center"
+                  className="min-h-[44px] flex-row items-center gap-2.5"
                 >
-                  <Text className="text-foreground">{name}</Text>
-                  <Text className="text-foreground-muted">
-                    {[
-                      folder,
-                      botArtifactSizeLabel(file.size),
-                      opening === file.relativePath ? "Opening…" : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </Text>
+                  <MobileBotSvgIcon
+                    name={fileIcon}
+                    size={16}
+                    colorClassName="accent-icon-muted"
+                    testID={`library-file-icon-${fileIcon}`}
+                  />
+                  <View className="min-w-0 flex-1 gap-0.5">
+                    <Text className="text-foreground">{name}</Text>
+                    <View className="flex-row flex-wrap items-center gap-1.5">
+                      <Text className="text-xs text-foreground-muted">{metaLine}</Text>
+                      {opening === file.relativePath ? (
+                        <MobileBotMetaChip label="Opening…" />
+                      ) : null}
+                    </View>
+                  </View>
                 </Pressable>
                 {messages[file.relativePath] ? (
                   <Text className="text-danger-foreground">{messages[file.relativePath]}</Text>
@@ -182,13 +210,10 @@ export function MobileBotLibrary(props: {
         ])}
       </View>
       {hidden > 0 ? (
-        <Pressable
-          accessibilityRole="button"
+        <MobileBotActionChip
+          label={`Show more (${hidden})`}
           onPress={() => setLimit((current) => current + MOBILE_LIBRARY_PAGE)}
-          className="min-h-[44px] justify-center self-start"
-        >
-          <Text className="text-foreground underline">Show more ({hidden})</Text>
-        </Pressable>
+        />
       ) : null}
       {viewer}
     </View>

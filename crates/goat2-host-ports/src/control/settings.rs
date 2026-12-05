@@ -7,10 +7,11 @@ use std::io::Read;
 
 use goat2_contracts::{
     AgentToolListing, ClientFrame, CursorNameLabel, GoatBotAlertsKnown, HostSettings,
-    McpSecretInput, McpSecretSource, McpServerConfig, McpServerInput, MemoryEpisodicRetention,
-    ModelSelection, SnoozePresetInput, StorageCleanupSettingsPatch,
-    THREAD_TITLE_INSTRUCTIONS_MAX_UTF16, WorktreeCleanupPatch, is_ecmascript_whitespace,
-    is_reserved_mcp_server_name, limits::MAX_SNOOZE_PRESETS, validate_mcp_server_name,
+    MAX_AUTOMATIC_GIT_FETCH_INTERVAL_MS, McpSecretInput, McpSecretSource, McpServerConfig,
+    McpServerInput, MemoryEpisodicRetention, ModelSelection, SnoozePresetInput,
+    StorageCleanupSettingsPatch, THREAD_TITLE_INSTRUCTIONS_MAX_UTF16, WorktreeCleanupPatch,
+    is_ecmascript_whitespace, is_reserved_mcp_server_name, limits::MAX_SNOOZE_PRESETS,
+    validate_mcp_server_name,
 };
 use serde_json::{Map, Value, json};
 
@@ -19,7 +20,7 @@ use crate::api::{ErrorCode, SurfaceError};
 pub const MAX_READ_KEYS: usize = 64;
 pub const MAX_SETTING_FILE_BYTES: u64 = 1024 * 1024;
 
-pub const AGENT_WRITABLE_KEYS: [&str; 15] = [
+pub const AGENT_WRITABLE_KEYS: [&str; 18] = [
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
@@ -35,6 +36,9 @@ pub const AGENT_WRITABLE_KEYS: [&str; 15] = [
     "snoozePresets",
     "snoozeLimitedThreads",
     "autoResumeLimitedThreads",
+    "automaticGitFetchInterval",
+    "sidebarAutoSettleOnMerge",
+    "sidebarAutoSettleKeepPullRequests",
 ];
 
 pub const PERSON_ONLY_KEYS: [&str; 15] = [
@@ -55,7 +59,7 @@ pub const PERSON_ONLY_KEYS: [&str; 15] = [
     "memorySemanticEnabled",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 30] = [
+pub const ALL_KNOWN_KEYS: [&str; 33] = [
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
@@ -71,6 +75,9 @@ pub const ALL_KNOWN_KEYS: [&str; 30] = [
     "snoozePresets",
     "snoozeLimitedThreads",
     "autoResumeLimitedThreads",
+    "automaticGitFetchInterval",
+    "sidebarAutoSettleOnMerge",
+    "sidebarAutoSettleKeepPullRequests",
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
@@ -98,7 +105,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 30] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 33] = [
     SettingDescriptor {
         key: "computerUseEnabled",
         value_type: "boolean",
@@ -190,6 +197,18 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 30] = [
         description: "Automatically resume usage-limited threads once the limit resets.",
     },
     SettingDescriptor {
+        key: "sidebarAutoSettleOnMerge",
+        value_type: "boolean",
+        agent_writable: true,
+        description: "Automatically settle threads when their linked pull requests merge or close.",
+    },
+    SettingDescriptor {
+        key: "sidebarAutoSettleKeepPullRequests",
+        value_type: "boolean",
+        agent_writable: true,
+        description: "Keep threads with open pull requests out of inactivity auto-settlement.",
+    },
+    SettingDescriptor {
         key: "mcpServers",
         value_type: "object",
         agent_writable: false,
@@ -278,6 +297,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 30] = [
         value_type: "boolean",
         agent_writable: false,
         description: "Enable local semantic memory embeddings on this host.",
+    },
+    SettingDescriptor {
+        key: "automaticGitFetchInterval",
+        value_type: "integer",
+        agent_writable: true,
+        description: "Automatic background Git upstream fetch interval in milliseconds (0 disables; max 86400000).",
     },
 ];
 
@@ -597,12 +622,27 @@ pub fn parse_mcp_servers(
     Ok(out)
 }
 
+fn parse_automatic_git_fetch_interval(key: &str, value: &Value) -> Result<u32, Box<SurfaceError>> {
+    let Some(n) = value.as_u64() else {
+        return Err(invalid_value_error(key));
+    };
+    let Ok(ms) = u32::try_from(n) else {
+        return Err(invalid_value_error(key));
+    };
+    if ms > MAX_AUTOMATIC_GIT_FETCH_INTERVAL_MS {
+        return Err(invalid_value_error(key));
+    }
+    Ok(ms)
+}
+
 pub fn validate_value_for_key(key: &str, value: &Value) -> Result<(), Box<SurfaceError>> {
     match key {
         "computerUseEnabled"
         | "newWorktreesStartFromOrigin"
         | "snoozeLimitedThreads"
-        | "autoResumeLimitedThreads" => {
+        | "autoResumeLimitedThreads"
+        | "sidebarAutoSettleOnMerge"
+        | "sidebarAutoSettleKeepPullRequests" => {
             parse_bool_value(key, value)?;
         }
         "sourceControlWritingStyle" => {
@@ -635,6 +675,9 @@ pub fn validate_value_for_key(key: &str, value: &Value) -> Result<(), Box<Surfac
         }
         "snoozePresets" => {
             parse_snooze_presets(key, value)?;
+        }
+        "automaticGitFetchInterval" => {
+            parse_automatic_git_fetch_interval(key, value)?;
         }
         _ => {
             return Err(Box::new(SurfaceError::new(
@@ -724,6 +767,9 @@ pub fn build_update_frame(
     let mut snooze_presets = None;
     let mut snooze_limited_threads = None;
     let mut auto_resume_limited_threads = None;
+    let mut automatic_git_fetch_interval = None;
+    let mut sidebar_auto_settle_on_merge = None;
+    let mut sidebar_auto_settle_keep_pull_requests = None;
 
     for (key, value) in patch {
         match key.as_str() {
@@ -780,6 +826,16 @@ pub fn build_update_frame(
             "autoResumeLimitedThreads" => {
                 auto_resume_limited_threads = Some(parse_bool_value(key, value)?);
             }
+            "automaticGitFetchInterval" => {
+                automatic_git_fetch_interval =
+                    Some(parse_automatic_git_fetch_interval(key, value)?);
+            }
+            "sidebarAutoSettleOnMerge" => {
+                sidebar_auto_settle_on_merge = Some(parse_bool_value(key, value)?);
+            }
+            "sidebarAutoSettleKeepPullRequests" => {
+                sidebar_auto_settle_keep_pull_requests = Some(parse_bool_value(key, value)?);
+            }
             _ => unreachable!("validate_patch enforces agent-writable allowlist"),
         }
     }
@@ -793,6 +849,8 @@ pub fn build_update_frame(
         snooze_presets,
         snooze_limited_threads,
         auto_resume_limited_threads,
+        sidebar_auto_settle_on_merge,
+        sidebar_auto_settle_keep_pull_requests,
         keep_awake_while_agents_work: None,
         automatic_runtime_updates: None,
         automatic_server_updates: None,
@@ -816,6 +874,7 @@ pub fn build_update_frame(
         memory_dream_enabled: None,
         memory_dream_require_l1_approval: None,
         memory_semantic_enabled: None,
+        automatic_git_fetch_interval,
         machine: None,
     })
 }
@@ -849,6 +908,8 @@ pub fn parse_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceError>>
         | "newWorktreesStartFromOrigin"
         | "snoozeLimitedThreads"
         | "autoResumeLimitedThreads"
+        | "sidebarAutoSettleOnMerge"
+        | "sidebarAutoSettleKeepPullRequests"
         | "followChangeRequestTemplates" => match raw.trim().to_ascii_lowercase().as_str() {
             "true" | "on" | "1" => Value::Bool(true),
             "false" | "off" | "0" => Value::Bool(false),
@@ -866,6 +927,13 @@ pub fn parse_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceError>>
         | "snoozePresets" => {
             serde_json::from_str::<Value>(raw).map_err(|_| invalid_value_error(key))?
         }
+        "automaticGitFetchInterval" => {
+            let ms = raw
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| invalid_value_error(key))?;
+            Value::from(ms)
+        }
         _ => unreachable!("is_agent_writable checked above"),
     };
 
@@ -879,6 +947,8 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
         | "newWorktreesStartFromOrigin"
         | "snoozeLimitedThreads"
         | "autoResumeLimitedThreads"
+        | "sidebarAutoSettleOnMerge"
+        | "sidebarAutoSettleKeepPullRequests"
         | "threadTitleInstructions"
         | "sourceControlWritingStyle"
         | "sourceControlCustomInstructions"
@@ -889,7 +959,8 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
         | "agentToolListing"
         | "storageCleanup"
         | "worktreeCleanup"
-        | "snoozePresets" => validate_value_for_key(key, value),
+        | "snoozePresets"
+        | "automaticGitFetchInterval" => validate_value_for_key(key, value),
         "goatBotAlerts" => {
             parse_goat_bot_alerts(key, value)?;
             Ok(())
@@ -984,6 +1055,8 @@ pub fn build_human_update_frame(
     let mut snooze_presets = None;
     let mut snooze_limited_threads = None;
     let mut auto_resume_limited_threads = None;
+    let mut sidebar_auto_settle_on_merge = None;
+    let mut sidebar_auto_settle_keep_pull_requests = None;
     let mut keep_awake_while_agents_work = None;
     let mut automatic_runtime_updates = None;
     let mut automatic_server_updates = None;
@@ -997,6 +1070,7 @@ pub fn build_human_update_frame(
     let mut memory_dream_enabled = None;
     let mut memory_dream_require_l1_approval = None;
     let mut memory_semantic_enabled = None;
+    let mut automatic_git_fetch_interval = None;
     let mut new_worktrees_start_from_origin = None;
     let mut text_generation_model_selection = None;
     let mut source_control_writing_style = None;
@@ -1027,6 +1101,12 @@ pub fn build_human_update_frame(
             }
             "autoResumeLimitedThreads" => {
                 auto_resume_limited_threads = Some(parse_bool_value(key, value)?);
+            }
+            "sidebarAutoSettleOnMerge" => {
+                sidebar_auto_settle_on_merge = Some(parse_bool_value(key, value)?);
+            }
+            "sidebarAutoSettleKeepPullRequests" => {
+                sidebar_auto_settle_keep_pull_requests = Some(parse_bool_value(key, value)?);
             }
             "keepAwakeWhileAgentsWork" => {
                 keep_awake_while_agents_work = Some(parse_bool_value(key, value)?);
@@ -1066,6 +1146,10 @@ pub fn build_human_update_frame(
             }
             "memorySemanticEnabled" => {
                 memory_semantic_enabled = Some(parse_bool_value(key, value)?);
+            }
+            "automaticGitFetchInterval" => {
+                automatic_git_fetch_interval =
+                    Some(parse_automatic_git_fetch_interval(key, value)?);
             }
             "newWorktreesStartFromOrigin" => {
                 new_worktrees_start_from_origin = Some(parse_bool_value(key, value)?);
@@ -1120,6 +1204,8 @@ pub fn build_human_update_frame(
         snooze_presets,
         snooze_limited_threads,
         auto_resume_limited_threads,
+        sidebar_auto_settle_on_merge,
+        sidebar_auto_settle_keep_pull_requests,
         keep_awake_while_agents_work,
         automatic_runtime_updates,
         automatic_server_updates,
@@ -1133,6 +1219,7 @@ pub fn build_human_update_frame(
         memory_dream_enabled,
         memory_dream_require_l1_approval,
         memory_semantic_enabled,
+        automatic_git_fetch_interval,
         new_worktrees_start_from_origin,
         text_generation_model_selection,
         source_control_writing_style,
@@ -1286,6 +1373,8 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "newWorktreesStartFromOrigin"
             | "snoozeLimitedThreads"
             | "autoResumeLimitedThreads"
+            | "sidebarAutoSettleOnMerge"
+            | "sidebarAutoSettleKeepPullRequests"
             | "keepAwakeWhileAgentsWork"
             | "automaticRuntimeUpdates"
             | "automaticServerUpdates"
@@ -1345,6 +1434,10 @@ pub fn agent_setting_value(settings: &HostSettings, key: &str) -> Option<Value> 
         "snoozePresets" => Some(json!(settings.snooze_presets)),
         "snoozeLimitedThreads" => Some(json!(settings.snooze_limited_threads)),
         "autoResumeLimitedThreads" => Some(json!(settings.auto_resume_limited_threads)),
+        "sidebarAutoSettleOnMerge" => Some(json!(settings.sidebar_auto_settle_on_merge)),
+        "sidebarAutoSettleKeepPullRequests" => {
+            Some(json!(settings.sidebar_auto_settle_keep_pull_requests))
+        }
         _ => None,
     }
 }

@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/components/chat/SkillInlineText.tsx.
 // Lifted from GOAT 1 (origin/dev @905c3e48af9, SkillInlineText.tsx:1-133, with ContextChipPopover from
 // contextChipParts.tsx:68-98): an installed `$skill` in message markdown is a skill chip (package icon, the skill's
@@ -80,6 +81,7 @@ function SkillChip(props: {
   rawText: string;
   threadRef: ScopedThreadRef | undefined;
 }) {
+  const t = useWebT();
   const label = formatProviderSkillDisplayName(props.skill);
   const description = props.skill.description?.trim() || props.skill.shortDescription?.trim();
   return (
@@ -92,7 +94,7 @@ function SkillChip(props: {
               useRightPanelStore.getState().openFile(props.threadRef, props.skill.path);
           }}
         >
-          View instructions
+          {t("chat.skillInstructions")}
         </PopoverClose>
       ) : null}
     </SkillDetailsPopover>
@@ -105,17 +107,18 @@ export function SkillDetailsPopover(props: {
   copyMarkdown?: string;
   children: ReactNode;
 }) {
+  const t = useWebT();
   return (
     <ContextChipPopover
       kind="skill"
       icon={<SkillChipIcon />}
       label={props.label}
-      accessibleLabel={`Skill ${props.label}`}
+      accessibleLabel={t("chat.skillLabel", { label: props.label })}
       {...(props.copyMarkdown === undefined ? {} : { copyMarkdown: props.copyMarkdown })}
     >
       <div className="space-y-3 p-2 text-sm">
         <p className="font-medium">{props.label}</p>
-        <p>{props.description || "No description is available for this skill."}</p>
+        <p>{props.description || t("chat.skillNoDescription")}</p>
         {props.children}
       </div>
     </ContextChipPopover>
@@ -130,6 +133,7 @@ function ContextChipPopover(props: {
   accessibleLabel: string;
   children: ReactNode;
 }) {
+  const t = useWebT();
   return (
     <Popover>
       <PopoverTrigger
@@ -137,7 +141,7 @@ function ContextChipPopover(props: {
           <ContextChip
             kind={props.kind}
             render={<button type="button" />}
-            aria-label={`${props.accessibleLabel}. Show details`}
+            aria-label={t("chat.showDetails", { label: props.accessibleLabel })}
             data-markdown-copy={props.copyMarkdown}
           />
         }

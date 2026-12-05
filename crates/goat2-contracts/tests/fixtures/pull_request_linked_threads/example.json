@@ -1,1 +1,1 @@
-{"threads":["thread-a"]}
+{"threads":[{"id":"thread-a","projectId":"project-a","title":"Example","archivedAt":null}]}

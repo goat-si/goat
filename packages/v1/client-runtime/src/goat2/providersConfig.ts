@@ -59,6 +59,10 @@ export function getGoat2ProviderHandoff(wire: Wire): boolean {
   return wireProvidersState.get(wire)?.providerHandoff === true;
 }
 
+export function supportsGoat2PlanMode(wire: Wire, instanceId: string | undefined): boolean {
+  return instanceId !== undefined && wireProvidersState.get(wire)?.entriesByInstanceId.get(instanceId)?.planMode?.supported === true;
+}
+
 export function getGoat2ProviderCapabilities(
   wire: Wire,
   instanceId: string,
@@ -563,6 +567,7 @@ export function toV1ServerProvider(
     ...(requiresNewThreadForModelChange !== undefined ? { requiresNewThreadForModelChange } : {}),
     ...(setup !== undefined ? { setup } : {}),
     enabled: entry.enabled,
+    showInteractionModeToggle: entry.planMode?.supported === true,
     installed: probe.installed,
     version,
     ...(installedVersion !== undefined ? { installedVersion } : {}),

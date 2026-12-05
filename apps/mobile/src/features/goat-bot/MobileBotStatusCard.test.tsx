@@ -14,7 +14,9 @@ import { Atom, AtomRegistry } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 
 vi.mock("react-native", () => ({
-  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  View: ({ children, testID }: { children?: ReactNode; testID?: string }) => (
+    <div data-testid={testID}>{children}</div>
+  ),
   Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   Pressable: ({
     children,
@@ -30,6 +32,15 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
+vi.mock("react-native-svg", () => ({
+  default: (props: { testID?: string; width?: number; height?: number; viewBox?: string; children?: ReactNode }) => (
+    <svg data-testid={props.testID} width={props.width} height={props.height} viewBox={props.viewBox}>
+      {props.children}
+    </svg>
+  ),
+  Path: (props: { d?: string }) => <path d={props.d} />,
+}));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 
 const STUDIO = EnvironmentId.make("env-studio");
 const LAPTOP = EnvironmentId.make("env-laptop");
@@ -44,28 +55,66 @@ const state = vi.hoisted(() => ({
   presentations: new Map<string, unknown>(),
   slackQuery: { data: null as unknown, error: null as string | null, refresh: () => {} },
   homeError: null as string | null,
+  /** False: every machine is a GOAT 2 host, which takes no Home claims. */
+  claims: true,
 }));
 
-vi.mock("./useMobileGoatBotHomeSettings", () => ({
-  useMobileGoatBotHomeSettings: () => ({
-    resolution: {
-      state: "claimed",
-      claim: { environmentId: "env-studio", claimedAt: 1, claimId: "claim" },
-      homeKnown: true,
-      homeConnected: state.homeConnected,
-      homeSupportsBot: true,
-      staleTargetIds: [],
+vi.mock("./useMobileGoatBotHomeSettings", async () => {
+  const { resolveGoatBotHomeSelection } = await import("@goat/client-runtime/goatBot");
+  // A GOAT 2 host as mobileGoatBotEnvironmentInput reads it: settings loaded, no goatBotHome.
+  const goat2 = (environmentId: string, label: string, connected: boolean) => ({
+    environmentId,
+    label,
+    connected,
+    primary: false,
+    supportsChannelLedger: true,
+    settingsSnapshot: {},
+    homeTarget: {
+      environmentId,
+      connected,
+      supportsHome: false,
+      supportsBot: true,
+      settingsLoaded: true,
+      home: null,
     },
-    environments: [
-      { environmentId: "env-studio", label: "Mac Studio" },
-      { environmentId: "env-laptop", label: "MacBook" },
-    ],
-    moveTarget: state.moveTarget,
-    changeHome: state.changeHome,
-    busy: false,
-    error: state.homeError,
-  }),
-}));
+  });
+  return {
+    useMobileGoatBotHomeSettings: () => {
+      const common = {
+        moveTarget: state.moveTarget,
+        changeHome: state.changeHome,
+        busy: false,
+        error: state.homeError,
+      };
+      if (!state.claims) {
+        const environments = [goat2("env-studio", "Mac Studio", state.homeConnected)];
+        return {
+          ...common,
+          ...resolveGoatBotHomeSelection(environments as never, null),
+          environments,
+          botRef: null,
+        };
+      }
+      return {
+        ...common,
+        supported: true,
+        resolution: {
+          state: "claimed",
+          claim: { environmentId: "env-studio", claimedAt: 1, claimId: "claim" },
+          homeKnown: true,
+          homeConnected: state.homeConnected,
+          homeSupportsBot: true,
+          staleTargetIds: [],
+        },
+        environments: [
+          { environmentId: "env-studio", label: "Mac Studio" },
+          { environmentId: "env-laptop", label: "MacBook" },
+        ],
+        botRef: null,
+      };
+    },
+  };
+});
 vi.mock("../../state/entities", () => ({
   useThreadShell: (ref: unknown) => (ref === null ? null : { updatedAt: state.memberUpdatedAt }),
   useEnvironmentServerConfig: (environmentId: string | null) =>
@@ -367,4 +416,32 @@ it("offers both the waiting task and the chat when each holds a question", async
   expect(onOpenTask).toHaveBeenCalledWith("ask");
   await act(async () => button("Open the chat")?.click());
   expect(state.openChat).toHaveBeenCalledOnce();
+});
+
+it("names a connected GOAT 2 host as the home instead of choosing one forever, and says when it is offline", async () => {
+  state.claims = false;
+  try {
+    state.homeConnected = true;
+    await render({ rows: [] });
+    expect(container.textContent).toContain("Ready");
+    expect(container.textContent).toContain("Answers on Mac Studio");
+    expect(container.textContent).not.toContain("Choosing a home machine");
+    expect(container.textContent).not.toContain("Checking");
+    await render({ rows: [], quietWhenReady: true });
+    expect(container.textContent).toBe("");
+
+    state.homeConnected = false;
+    await render({ rows: "unavailable" });
+    expect(container.textContent).toContain("Home machine is offline (Mac Studio)");
+    expect(container.textContent).not.toContain("Choosing a home machine");
+  } finally {
+    state.claims = true;
+  }
+});
+
+it("renders monochrome SVG machine and model chips on diagnostic rows", async () => {
+  state.homeConnected = true;
+  await render({ rows: [] });
+  expect(container.querySelector('[data-testid="bot-status-icon-home"]')).not.toBeNull();
+  expect(container.querySelector('[data-testid="bot-status-icon-model"]')).not.toBeNull();
 });

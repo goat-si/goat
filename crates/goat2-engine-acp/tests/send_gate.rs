@@ -97,6 +97,7 @@ fn selection() -> ModelSelection {
 /// A session whose instructions carry frozen memory (the host gates such a start).
 fn memory_spec(cwd: &std::path::Path) -> SessionSpec {
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::new("thread-1"),
         engine: EngineConfig {
             interaction_mode: None,
@@ -134,6 +135,11 @@ fn settings(mode: RuntimeMode) -> TurnSettings {
 
 fn input(text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        kind: goat2_engine_api::EngineInputKind::Prompt,
+        authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
         input_id: goat2_contracts::InputId::new("in-1"),
         text: text.into(),
         attachments: vec![],

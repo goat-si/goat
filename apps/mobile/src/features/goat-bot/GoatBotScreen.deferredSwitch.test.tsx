@@ -6,16 +6,28 @@ import type { BotProfile } from "@goat/contracts";
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
-import { composer, models, render, screenSession, setupComposer, setupTaskNavigation } from "./goatBotScreenTestHarness";
+import {
+  composer,
+  models,
+  render,
+  screenSession,
+  setupComposer,
+  setupTaskNavigation,
+} from "./goatBotScreenTestHarness";
 import { GoatBotScreen } from "./GoatBotScreen";
 
 const commands = vi.hoisted(() => ({
   calls: [] as Array<unknown>,
 }));
 vi.mock("../../state/entities", () => ({ useThreadShell: () => null }));
-vi.mock("../../lib/appState", () => ({ useAppActive: () => true, useReduceMotionEnabled: () => false }));
+vi.mock("../../lib/appState", () => ({
+  useAppActive: () => true,
+  useReduceMotionEnabled: () => false,
+}));
 vi.mock("../../state/use-thread-detail", () => ({ useThreadVisibleTurnItems: () => [] }));
-vi.mock("./useMobileGoatBotHomeMode", () => ({ useMobileGoatBotHomeMode: () => ({ botRef: null }) }));
+vi.mock("./useMobileGoatBotHomeMode", () => ({
+  useMobileGoatBotHomeMode: () => ({ botRef: null }),
+}));
 
 const scout = {
   botId: "scout",
@@ -33,7 +45,10 @@ function botThread(status: "running" | "idle", instanceId: string) {
     environmentId: "env",
     id: "scout-thread",
     title: "Scout",
-    modelSelection: { instanceId, model: instanceId === "codex" ? "gpt-6.1-terra" : "claude-sonnet-4-6" },
+    modelSelection: {
+      instanceId,
+      model: instanceId === "codex" ? "gpt-6.1-terra" : "claude-sonnet-4-6",
+    },
     runtime: { status, activeRunId: status === "running" ? "run-7" : null },
   } as never;
 }
@@ -41,7 +56,8 @@ function botThread(status: "running" | "idle", instanceId: string) {
 const stopTurn = async (target: unknown) => {
   commands.calls.push(target);
 };
-const line = (c: HTMLElement) => c.querySelector<HTMLElement>('[data-testid="goat-bot-deferred-switch"]');
+const line = (c: HTMLElement) =>
+  c.querySelector<HTMLElement>('[data-testid="goat-bot-deferred-switch"]');
 
 beforeEach(() => {
   setupTaskNavigation();
@@ -56,7 +72,10 @@ beforeEach(() => {
     canChange: true,
     items: [],
     select: vi.fn(),
-    next: { selection: { instanceId: "claudeAgent", model: "claude-sonnet-4-6" }, providerLabel: "Claude" },
+    next: {
+      selection: { instanceId: "claudeAgent", model: "claude-sonnet-4-6" },
+      providerLabel: "Claude",
+    },
   };
 });
 
@@ -68,23 +87,27 @@ afterEach(() => {
 });
 
 it("says a provider switch waits for the running turn and switches now by stopping it", async () => {
-  screenSession.chatShell = (botThread("running", "codex"));
+  screenSession.chatShell = botThread("running", "codex");
   const view = await render(<GoatBotScreen visible member={scout} onStopBotTurn={stopTurn} />);
   expect(line(view.container)?.textContent).toContain("Switching to Claude next turn");
-  const now = [...(line(view.container)?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Switch now");
+  const now = [...(line(view.container)?.querySelectorAll("button") ?? [])].find(
+    (b) => b.textContent === "Switch now",
+  );
   expect(now?.getAttribute("aria-label")).toBe("Stop the current turn and switch to Claude now");
   await act(async () => now?.click());
-  expect(commands.calls).toEqual([{ environmentId: "env", threadId: "scout-thread", runId: "run-7" }]);
+  expect(commands.calls).toEqual([
+    { environmentId: "env", threadId: "scout-thread", runId: "run-7" },
+  ]);
   await view.unmount();
 });
 
 it("shows nothing when the turn already runs on the chosen provider or nothing runs", async () => {
-  screenSession.chatShell = (botThread("running", "claudeAgent"));
+  screenSession.chatShell = botThread("running", "claudeAgent");
   const same = await render(<GoatBotScreen visible member={scout} onStopBotTurn={stopTurn} />);
   expect(line(same.container)).toBeNull();
   await same.unmount();
 
-  screenSession.chatShell = (botThread("idle", "codex"));
+  screenSession.chatShell = botThread("idle", "codex");
   const idle = await render(<GoatBotScreen visible member={scout} onStopBotTurn={stopTurn} />);
   expect(line(idle.container)).toBeNull();
   await idle.unmount();
@@ -92,7 +115,7 @@ it("shows nothing when the turn already runs on the chosen provider or nothing r
 
 it("keeps the notice but offers no Switch now to someone who cannot act in the chat", async () => {
   composer.canSend = false;
-  screenSession.chatShell = (botThread("running", "codex"));
+  screenSession.chatShell = botThread("running", "codex");
   const view = await render(<GoatBotScreen visible member={scout} onStopBotTurn={stopTurn} />);
   expect(line(view.container)?.textContent).toContain("Switching to Claude next turn");
   expect([...(line(view.container)?.querySelectorAll("button") ?? [])]).toHaveLength(0);
