@@ -86,6 +86,8 @@ import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecov
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { DevImportOfferBanner } from "./onboarding/DevImportOfferBanner.tsx";
 import { FirstRunIdentityGate } from "./onboarding/FirstRunIdentityGate.tsx";
+import { CodeJoinGate } from "./onboarding/CodeJoinGate.tsx";
+import { CodeJoinDock } from "./onboarding/CodeJoinDock.tsx";
 import { useRemoteReadSync } from "./threads/useRemoteReadSync.ts";
 import { useBotModelDock } from "./bot-home/BotModelDock.tsx";
 import { BotStallDock } from "./bot-home/BotStallDock.tsx";
@@ -948,6 +950,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace /></LazyRouteBoundary>}
       {!scene ? <DevImportOfferBanner /> : null}
       {!scene ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}
+      {!scene ? <CodeJoinGate /> : null}
+      {!scene ? <CodeJoinDock /> : null}
       {returnBot && (ui.mode === "settings" || ui.mode === "routines")
         ? <BotReturnBanner bot={returnBot} onReturn={() => setUi({ mode: "bots", botId: returnBot.botId, panelThreadId: null, returnTo: null })} onDismiss={() => setUi({ returnTo: null })} />
         : null}

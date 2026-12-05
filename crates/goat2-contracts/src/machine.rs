@@ -247,6 +247,8 @@ fn cache_machines_write<S: Serializer>(
     values.serialize(serializer)
 }
 
+crate::open_enum! { pub enum MachineLinkPhase { Idle => "idle", Connecting => "connecting", Connected => "connected", Reconnecting => "reconnecting", } }
+crate::open_enum! { pub enum MachineLinkReason { Unreachable => "unreachable", Timeout => "timeout", Refused => "refused", Disconnected => "disconnected", } }
 crate::open_enum! { pub enum MachineState { Online => "online", GoatOff => "goat_off", Offline => "offline", Blocked => "blocked", UpdateNeeded => "update_needed", } }
 crate::open_enum! { pub enum DirectRoute { Lan => "lan", Tailscale => "tailscale", } }
 crate::open_enum! { pub enum MachinePath { Direct => "direct", Relay => "relay", } }
@@ -352,11 +354,40 @@ impl<'de> Deserialize<'de> for MachineRef {
     }
 }
 
+/// Link state is present when retry is supported for this bound remote machine.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineLinkStatus {
+    pub phase: MachineLinkPhase,
+    /// Next retry as a JSON-safe UNIX timestamp in milliseconds.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_nonnull"
+    )]
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "u64")]
+    pub retry_at: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "MachineLinkReason")]
+    pub reason: Option<MachineLinkReason>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineStatus {
     pub machine: MachineRef,
     pub state: MachineState,
+    /// Presence advertises retry support for this bound remote; omitted for local and older hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(with = "MachineLinkStatus")]
+    pub link: Option<MachineLinkStatus>,
     /// Present when the host supports switching this machine on or off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -388,6 +419,8 @@ impl<'de> Deserialize<'de> for MachineStatus {
             machine: MachineRef,
             state: MachineState,
             #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            link: Option<MachineLinkStatus>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
             enabled: Option<bool>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             path: Option<MachinePath>,
@@ -407,6 +440,7 @@ impl<'de> Deserialize<'de> for MachineStatus {
         Ok(Self {
             machine: r.machine,
             state: r.state,
+            link: r.link,
             enabled: r.enabled,
             path: r.path,
             direct_route: r.direct_route,

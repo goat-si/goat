@@ -18,7 +18,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { ProviderIcon, ProviderInstanceIcon } from "../../components/ProviderIcon";
 import { cn } from "../../lib/cn";
-import { useEnvironmentServerConfig, useProject, useThreadShell } from "../../state/entities";
+import { useEnvironmentServerConfig, useProject, useQuietThreadShell } from "../../state/entities";
 import { SUBAGENT_TONE_TEXT_CLASS, SubagentStatusDot } from "./SubagentStatusDot";
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation";
 
@@ -127,8 +127,8 @@ function SubagentMetadata(props: {
     : providers.find((candidate) => candidate.instanceId === subagent.providerInstanceId);
   const showBadge = provider !== undefined && shouldShowInstanceBadge(provider, providers);
   const driver = provider?.driver ?? (subagent.remote === undefined ? subagent.driver : undefined);
-  const parent = useThreadShell(scopeThreadRef(environmentId, subagent.threadId))?.source;
-  const child = useThreadShell(
+  const parent = useQuietThreadShell(scopeThreadRef(environmentId, subagent.threadId))?.source;
+  const child = useQuietThreadShell(
     subagent.childThreadId === null ? null : scopeThreadRef(environmentId, subagent.childThreadId),
   )?.source;
   const parentProject = useProject(

@@ -610,6 +610,133 @@ async fn wait_for_fleet_state(host: &Host, device_id: &str, want: MachineState) 
 }
 
 #[tokio::test]
+async fn retry_machine_over_ui_dials_bound_remote_and_denies_other_targets() {
+    let fx = setup_two_hosts().await;
+    let mut ws = connect_ui(&fx.local_ws_url).await;
+    send_json(
+        &mut ws,
+        json!({"type":"subscribe_fleet", "subId":"fleet-retry"}),
+    )
+    .await;
+    let snapshot = recv_until(&mut ws, |f| {
+        f["type"] == "fleet" && f["subId"] == "fleet-retry"
+    })
+    .await;
+    let machines = snapshot["snapshot"]["machines"].as_array().unwrap();
+    let remote = machines
+        .iter()
+        .find(|m| m["status"]["machine"]["nodeId"] == REMOTE_DEVICE_ID)
+        .unwrap();
+    assert_eq!(remote["status"]["link"]["phase"], "idle", "{remote}");
+    let local = machines
+        .iter()
+        .find(|m| m["status"]["machine"]["nodeId"] == LOCAL_DEVICE_ID)
+        .unwrap();
+    assert!(local["status"]["link"].is_null(), "{local}");
+
+    for (id, node, expected) in [
+        ("local-retry", LOCAL_DEVICE_ID, false),
+        ("unknown-retry", "unknown-device", false),
+        ("remote-retry", REMOTE_DEVICE_ID, true),
+    ] {
+        let before = fx.transport_opens.load(Ordering::SeqCst);
+        send_json(
+            &mut ws,
+            json!({"type":"retry_machine", "reqId":id,
+            "clientRequestId":id, "machine":{"nodeId":node,"name":"Machine"}}),
+        )
+        .await;
+        let result = recv_until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == id
+        })
+        .await;
+        assert_eq!(result["ok"], expected, "{result}");
+        if expected {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while fx.transport_opens.load(Ordering::SeqCst) <= before {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("retry must cause a peer dial");
+        }
+    }
+}
+
+#[tokio::test]
+async fn fleet_reports_backoff_and_retry_recovers_the_link() {
+    let fx = setup_two_hosts().await;
+    let mut ws = connect_ui(&fx.local_ws_url).await;
+    send_json(&mut ws, json!({"type":"subscribe_fleet","subId":"backoff"})).await;
+    send_json(&mut ws, json!({"type":"set_machine_interest","reqId":"focus",
+        "clientRequestId":"focus", "machine":{"nodeId":REMOTE_DEVICE_ID,"name":"Remote"}, "level":"focus"})).await;
+    let result = recv_until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "focus"
+    })
+    .await;
+    assert_eq!(result["ok"], true, "{result}");
+    let is_phase = |f: &Value, phase: &str| {
+        f["type"] == "fleet"
+            && f["subId"] == "backoff"
+            && f["snapshot"]["machines"].as_array().is_some_and(|rows| {
+                rows.iter().any(|m| {
+                    m["status"]["machine"]["nodeId"] == REMOTE_DEVICE_ID
+                        && m["status"]["link"]["phase"] == phase
+                })
+            })
+    };
+    recv_until(&mut ws, |f| is_phase(f, "connected")).await;
+    fx.remote_online.store(false, Ordering::SeqCst);
+    fx.remote_access
+        .set_members(BTreeSet::from([REMOTE_PEN_NODE.to_owned()]));
+    let backoff = recv_until(&mut ws, |f| {
+        is_phase(f, "reconnecting")
+            && f["snapshot"]["machines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| {
+                    m["status"]["machine"]["nodeId"] == REMOTE_DEVICE_ID
+                        && m["status"]["link"]["retryAt"].is_u64()
+                })
+    })
+    .await;
+    let row = backoff["snapshot"]["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["status"]["machine"]["nodeId"] == REMOTE_DEVICE_ID)
+        .unwrap();
+    assert!(
+        matches!(
+            row["status"]["link"]["reason"].as_str(),
+            Some("disconnected" | "unreachable" | "timeout" | "refused")
+        ),
+        "{row}"
+    );
+    assert!(row["status"]["link"]["retryAt"].as_u64().unwrap() <= 9_007_199_254_740_991);
+    let before = fx.transport_opens.load(Ordering::SeqCst);
+    fx.remote_access.set_members(BTreeSet::from([
+        LOCAL_PEN_NODE.to_owned(),
+        REMOTE_PEN_NODE.to_owned(),
+    ]));
+    fx.remote_online.store(true, Ordering::SeqCst);
+    send_json(
+        &mut ws,
+        json!({"type":"retry_machine","reqId":"retry-backoff",
+        "clientRequestId":"retry-backoff","machine":{"nodeId":REMOTE_DEVICE_ID,"name":"Remote"}}),
+    )
+    .await;
+    let result = recv_until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "retry-backoff"
+    })
+    .await;
+    assert_eq!(result["ok"], true, "{result}");
+    recv_until(&mut ws, |f| is_phase(f, "connected")).await;
+    assert!(fx.transport_opens.load(Ordering::SeqCst) > before);
+}
+
+#[tokio::test]
 async fn set_machine_enabled_over_ui_updates_only_bound_remote() {
     let fx = setup_two_hosts().await;
     let dialer = PenPeerDialer::new(fx.local.inner.pen_links.clone());
@@ -660,6 +787,15 @@ async fn set_machine_enabled_over_ui_updates_only_bound_remote() {
             .find(|m| m.status.machine.node_id == REMOTE_DEVICE_ID)
             .unwrap();
         assert_eq!(remote.status.enabled, Some(id == "enable"));
+        if id == "disable" {
+            send_json(&mut ws, json!({"type":"retry_machine", "reqId":"disabled-retry",
+                "clientRequestId":"disabled-retry", "machine":{"nodeId":REMOTE_DEVICE_ID,"name":"Remote"}})).await;
+            let denied = recv_until(&mut ws, |f| {
+                f["type"] == "command_result" && f["reqId"] == "disabled-retry"
+            })
+            .await;
+            assert_eq!(denied["ok"], false, "{denied}");
+        }
         // Switching off outbound connections must not revoke inbound authority for
         // a bound, trusted peer reporting work it already received.
         assert!(dialer.is_bound_peer(REMOTE_PEN_NODE));

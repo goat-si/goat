@@ -50,12 +50,12 @@ use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
 use crate::ws::peer::{
     MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_INTERACTION,
-    MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_ORGANIZE, MESH_CAP_REMOTE_SEND_MODE,
-    MESH_CAP_REMOTE_STOP, MESH_CAP_UI_ATTACHMENTS, MESH_CAP_UI_DELETE_ARCHIVE,
-    MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_MARK_READ, MESH_CAP_UI_NEW_THREAD_OPTIONS,
-    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_SETTINGS, MESH_CAP_UI_START_INTERACTION,
-    MESH_CAP_UI_START_THREAD, MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH, Peer, PeerAccess,
-    PeerCapability, PeerIo,
+    MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_ORGANIZE, MESH_CAP_REMOTE_RESEND,
+    MESH_CAP_REMOTE_SEND_MODE, MESH_CAP_REMOTE_STOP, MESH_CAP_UI_ATTACHMENTS,
+    MESH_CAP_UI_DELETE_ARCHIVE, MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_MARK_READ,
+    MESH_CAP_UI_NEW_THREAD_OPTIONS, MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_SETTINGS,
+    MESH_CAP_UI_START_INTERACTION, MESH_CAP_UI_START_THREAD, MESH_CAP_UI_THREAD_CONTROL,
+    PEER_RPC_PATH, Peer, PeerAccess, PeerCapability, PeerIo,
 };
 use goat2_contracts::BotWorkKindKnown;
 
@@ -1355,6 +1355,8 @@ pub(crate) struct PeerRpcClient {
     supports_remote_cancel: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_ORGANIZE].
     supports_remote_organize: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_RESEND].
+    supports_remote_resend: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DECISIONS].
     supports_remote_decisions: bool,
     supports_ui_start: bool,
@@ -1584,6 +1586,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == MESH_CAP_REMOTE_ORGANIZE),
+        supports_remote_resend: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == MESH_CAP_REMOTE_RESEND),
         supports_remote_decisions: hello
             .hello
             .capabilities
@@ -4164,6 +4171,107 @@ pub async fn thread_organize_remote(
     }
 }
 
+/// Remote `thread.resend` routed over Pen 2 ([MESH_CAP_REMOTE_RESEND]): answers the "The engine
+/// could not start. Retry or drop?" of a thread on the machine that owns it. The caller's runtime
+/// mode goes along and the owning machine refuses a thread above it, in the thread's actor; there
+/// a worker member reaches only the threads it launched (the rule for a remote `thread.send`).
+/// An older peer is never sent the op: it answers remote_outdated and nothing changes there.
+pub async fn thread_resend_remote(
+    host: &Host,
+    caller: &Caller,
+    peer_host: &str,
+    args: crate::api::ThreadResendArgs,
+) -> SurfaceResult {
+    if !valid_id_token(&args.client_request_id) {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "clientRequestId is required",
+            false,
+        );
+    }
+    // Check caller run liveness and drop fence_lock BEFORE network I/O (as thread_send_remote).
+    if let Err(e) = verify_caller_active(host, caller).await {
+        return e;
+    }
+    let caller_runtime_mode = match remote_send_ceiling(host, caller) {
+        Ok(mode) => mode,
+        Err(e) => return e,
+    };
+    let client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await {
+        Ok(client) => client,
+        Err(err) => return err,
+    };
+    if !client.supports_remote_resend {
+        // An older peer would refuse the operation as a bad frame; nothing was sent.
+        return SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "remote_outdated",
+            format!(
+                "Update GOAT 2 on {} to answer its threads' Retry or drop from another machine; nothing was sent there",
+                client.peer_name
+            ),
+            false,
+        );
+    }
+    // The handshake can take a while: the caller must still be live, in the same mode and out of
+    // Plan mode right before the request leaves (as thread_organize_remote).
+    if let Err(e) = verify_caller_active(host, caller).await {
+        return e;
+    }
+    match remote_send_ceiling(host, caller) {
+        Ok(now) if now == caller_runtime_mode => {}
+        Ok(now) => {
+            return SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "caller_changed",
+                format!(
+                    "This thread's runtime mode changed from {} to {} during the call; nothing was sent to {}.",
+                    caller_runtime_mode.as_str(),
+                    now.as_str(),
+                    client.peer_name
+                ),
+                false,
+            );
+        }
+        Err(e) => return e,
+    }
+    if host.is_plan_mode(caller).await || host.caller_in_plan_mode(caller).await {
+        return SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "caller_changed",
+            format!(
+                "This thread switched to Plan mode during the call; nothing was sent to {}.",
+                client.peer_name
+            ),
+            false,
+        );
+    }
+    let body = PeerRpcBody::ResendThread {
+        caller_thread_id: caller.thread_id.clone(),
+        caller_runtime_mode,
+        thread_id: args.thread_id,
+        choice: args.choice,
+        client_request_id: args.client_request_id,
+    };
+    // A failure after sending is host_unavailable: the caller's key then stays taken and replays
+    // outcome_unknown, so the same key never reaches the peer twice.
+    match send_peer_rpc(client, body).await {
+        Ok((resp, _, peer_name)) => {
+            if resp.ok {
+                let mut value = resp.value.unwrap_or_else(|| json!({}));
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("host".to_owned(), json!(peer_name));
+                }
+                SurfaceResult::ok(value)
+            } else {
+                resp.into_surface()
+            }
+        }
+        Err(err) => err,
+    }
+}
+
 /// Remote `thread.read` routed over Pen 2.
 pub async fn thread_read_remote(
     host: &Host,
@@ -6130,6 +6238,25 @@ pub async fn handle_peer_rpc_with_access(
                 caller_thread_id,
                 caller_runtime_mode,
                 input,
+                access.map(Arc::as_ref),
+            )
+            .await
+        }
+        PeerRpcBody::ResendThread {
+            caller_thread_id,
+            caller_runtime_mode,
+            thread_id,
+            choice,
+            client_request_id,
+        } => {
+            handle_remote_resend(
+                host,
+                peer,
+                caller_thread_id,
+                caller_runtime_mode,
+                thread_id,
+                choice,
+                client_request_id,
                 access.map(Arc::as_ref),
             )
             .await
@@ -8359,6 +8486,7 @@ async fn handle_remote_organize(
         Op(OrganizeOp),
         Direct(goat2_contracts::ThreadOrganizeInput),
     }
+    let archiving = matches!(input, In::Archive { .. });
     let act = match input {
         In::Settle { .. } => Act::Op(OrganizeOp::Settle {
             settled_at: None,
@@ -8385,7 +8513,10 @@ async fn handle_remote_organize(
     };
     let result = match act {
         Act::Direct(action) => host.apply_outside_client_organize(&card.id, action, &ceiling),
-        Act::Op(op) => match host.organize_with_ceiling(&card.id, op, ceiling).await {
+        Act::Op(op) => match host
+            .organize_with_ceiling(&card.id, op, ceiling.clone())
+            .await
+        {
             Ok(organized) => SurfaceResult::ok(json!({ "sequence": organized.applied_seq })),
             Err(r) => {
                 let e = crate::api::command_error(r.code, r.message);
@@ -8393,6 +8524,81 @@ async fn handle_remote_organize(
             }
         },
     };
+    // An archived thread asks nobody to resend any more (as a local archive).
+    if archiving && matches!(result, SurfaceResult::Ok { .. }) {
+        host.drop_resends_on_archive(
+            &card.id,
+            &peer_caller_label(peer, &caller_thread_id),
+            ceiling.clone(),
+        )
+        .await;
+    }
+    finish_organize_receipt(host, reserved, &card.id, result)
+}
+
+/// Who a peer's call acts as, in the words the thread's log keeps.
+fn peer_caller_label(peer: &Peer, caller_thread_id: &ThreadId) -> String {
+    format!("thread {caller_thread_id} on {}", peer.node_id)
+}
+
+/// Peer side of `thread_resend_remote`: the remote-send rule picks the thread and its ceiling
+/// ([remote_write_target]: the thread's launcher there, or for a full peer any thread, never
+/// above the caller's runtime mode); the answer runs in the thread's actor under that ceiling
+/// (`Host::apply_thread_resend`). The same clientRequestId answers the recorded result without
+/// applying it again (the organize receipt store, its own key space).
+#[allow(clippy::too_many_arguments)]
+async fn handle_remote_resend(
+    host: &Host,
+    peer: &Peer,
+    caller_thread_id: ThreadId,
+    caller_runtime_mode: RuntimeMode,
+    thread_id: ThreadId,
+    choice: crate::api::ResendChoice,
+    client_request_id: String,
+    access: Option<&PeerAccess>,
+) -> SurfaceResult {
+    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
+        return e;
+    }
+    if !valid_id_token(&client_request_id) {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "a peer resend names a valid clientRequestId",
+            false,
+        );
+    }
+    let (card, ceiling, _launcher) = match remote_write_target(
+        host,
+        peer,
+        &caller_thread_id,
+        Some(caller_runtime_mode),
+        &thread_id,
+        access,
+    ) {
+        Ok(target) => target,
+        Err(e) => return *e,
+    };
+    let receipt_key = format!(
+        "{}:{}:resend:{client_request_id}",
+        peer.node_id, caller_thread_id
+    );
+    let fingerprint = format!(
+        "{:x}",
+        Sha256::digest(format!("resend\n{}\n{}", card.id, choice.as_str()))
+    );
+    let reserved = match reserve_organize_receipt(host, &receipt_key, fingerprint) {
+        Ok(reserved) => reserved,
+        Err(answer) => return *answer,
+    };
+    let result = host
+        .apply_thread_resend(
+            &card.id,
+            choice,
+            ceiling,
+            peer_caller_label(peer, &caller_thread_id),
+        )
+        .await;
     finish_organize_receipt(host, reserved, &card.id, result)
 }
 

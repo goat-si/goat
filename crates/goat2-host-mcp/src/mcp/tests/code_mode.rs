@@ -645,6 +645,16 @@ impl McpHost for CodeModeMockHost {
     ) -> SurfaceResult {
         SurfaceResult::ok(json!({}))
     }
+    async fn authorize_thread_resend(
+        &self,
+        _: &api::Caller,
+        _: &api::ThreadResendArgs,
+    ) -> Result<(), api::SurfaceError> {
+        Ok(())
+    }
+    async fn thread_resend(&self, _: &api::Caller, _: api::ThreadResendArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
     async fn report_result(&self, _: &api::Caller, _: api::ReportResultArgs) -> SurfaceResult {
         SurfaceResult::ok(json!({}))
     }

@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => ({
-  appStateListeners: new Map<string, () => void>(),
+  appStateListeners: new Map<string, (arg?: unknown) => void>(),
   androidListeners: [] as Array<(event: { level: number }) => void>,
   trim: vi.fn(() => 23),
   clearMemoryCache: vi.fn(async () => true),
@@ -14,7 +14,7 @@ vi.mock("react", () => ({ useEffect: (effect: () => void) => effect() }));
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
   AppState: {
-    addEventListener: (event: string, listener: () => void) => {
+    addEventListener: (event: string, listener: (arg?: unknown) => void) => {
       mocks.appStateListeners.set(event, listener);
       return { remove: () => mocks.removed.push(event) };
     },
@@ -39,7 +39,7 @@ vi.mock("expo-video", () => ({}));
 import { useUiRuntimeMemoryWarningGc } from "./useUiRuntimeMemoryWarningGc";
 
 describe("memory warning eviction (PERF-P1-06)", () => {
-  it("evicts on an iOS memoryWarning and on Android memory pressure", () => {
+  it("evicts on an iOS memoryWarning, on Android memory pressure, and collects worklet GC on backgrounding", () => {
     useUiRuntimeMemoryWarningGc();
 
     mocks.appStateListeners.get("memoryWarning")!();
@@ -51,6 +51,14 @@ describe("memory warning eviction (PERF-P1-06)", () => {
     mocks.androidListeners[0]!({ level: 15 });
     expect(mocks.trim).toHaveBeenCalledTimes(2);
     expect(mocks.clearMemoryCache).toHaveBeenCalledTimes(2);
+    expect(mocks.scheduleOnUI).toHaveBeenCalledTimes(2);
+
+    const onChange = mocks.appStateListeners.get("change");
+    expect(onChange).toBeTypeOf("function");
+    onChange!("active");
+    expect(mocks.scheduleOnUI).toHaveBeenCalledTimes(2);
+    onChange!("background");
+    expect(mocks.scheduleOnUI).toHaveBeenCalledTimes(3);
   });
 });
 

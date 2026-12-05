@@ -2,6 +2,7 @@ import { ProjectReadFileError } from "@goat/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   formatWorkspaceFileReadError,
+  isAbsoluteWorkspacePath,
   joinWorkspaceDirectoryPath,
   stripWorkspaceDirectoryPrefix,
 } from "./filePreview.ts";
@@ -114,12 +115,24 @@ describe("formatWorkspaceFileReadError", () => {
     expect(formatWorkspaceFileReadError("This thread is not on this machine.")).toBe(
       "This thread is not on this machine.",
     );
+    expect(
+      formatWorkspaceFileReadError({
+        code: "failed_precondition",
+        reason: "remote_outdated",
+        message: "Update GOAT on Mac Studio to open this file.",
+      }),
+    ).toBe("Update GOAT on Mac Studio to open this file.");
   });
 });
 
 describe("workspace directory base helpers", () => {
   it("joins and strips both relative and outside-repo absolute base folders", () => {
     expect(joinWorkspaceDirectoryPath("", "")).toBe("");
+    expect(joinWorkspaceDirectoryPath("///", "etc")).toBe("/etc");
+    expect(isAbsoluteWorkspacePath("/Users/jun")).toBe(true);
+    expect(isAbsoluteWorkspacePath("C:\\Users\\jun")).toBe(true);
+    expect(isAbsoluteWorkspacePath("\\\\server\\share\\file.md")).toBe(true);
+    expect(isAbsoluteWorkspacePath("docs/README.md")).toBe(false);
     expect(joinWorkspaceDirectoryPath("/Users/jun/.codex/skills/aside-jun", "")).toBe(
       "/Users/jun/.codex/skills/aside-jun",
     );

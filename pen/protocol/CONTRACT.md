@@ -262,10 +262,10 @@ Message 1's payload is one JSON line of at most 256 bytes including the LF:
 | Member | Type | When |
 |---|---|---|
 | `v` | number | always 1 |
-| `stream` | string | `tcp`, `mesh`, `service`, `join`, `service-pair`, `account` or `addrs` (v1.5) |
+| `stream` | string | `tcp`, `mesh`, `service`, `join`, `service-pair`, `account`, `addrs` (v1.5) or `join-code` (v1.10) |
 | `port` | number | `tcp`: the TCP port on the responder's loopback, 1 to 65535 |
 | `invite` | string | `join`: the invite id; `service-pair`: the service invite id |
-| `name` | string | `join` and `account`: the joiner's node name; `service` and `service-pair`: the service name |
+| `name` | string | `join`, `join-code` and `account`: the joiner's node name; `service` and `service-pair`: the service name |
 
 Members are emitted in the order above; members that do not apply are omitted. A receiver ignores unknown members. Examples: `{"v":1,"stream":"tcp","port":22}`, `{"v":1,"stream":"join","invite":"MMv8Icxx-3wWxIZs","name":"joiner"}`, `{"v":1,"stream":"service-pair","invite":"-nMrEBPbKHmbCL6Q","name":"goat"}`, `{"v":1,"stream":"addrs"}`.
 
@@ -550,6 +550,31 @@ Then, over the session:
 
 A refusal is `{"t":"refused","reason":<text>}` (with `"notMember":true` when the inviter is no longer a member itself) followed by a close with 4401. The joiner accepts at most 4096 records and closes with 4400 if `done` names another mesh. It then checks that the set holds the found record of that mesh id and that its view makes the joiner a member, and syncs with every reachable member before it serves streams.
 
+### Code join (v1.10)
+
+A machine that is not in a mesh with other members joins through a member it reaches directly (its tailnet or LAN address), with no invite token and no relay: both machines show the same six-digit code, a person at the member accepts and a person at the joiner confirms that the codes match (PRD part10 identity.md J2, index.md done condition 2).
+
+**Node endpoint.** The direct listener also answers `GET /v1/node` with `{"node":<nodeId>,"noisePub":<noisePub>}` (200, `application/json`). It is a hint like an advertised address: the handshake proves the key, and the code shows a key someone substituted on the way, because the two ends of a session with a man in the middle hold different handshake hashes.
+
+**Session.** The joiner opens a kind `0x01` session to that nodeId and `noisePub` on the address's direct listener only (never a relay), with payload `{"v":1,"stream":"join-code","name":<joiner name>}`. The node admits it before message 2 only when the socket came in on its direct listener, the name is valid, the key is neither a member nor a revoked member, no code join from that key is pending, fewer than 4 code joins are pending (4429 past that), and the node is not deleting its account; anything else is 4401. After the key confirmation both ends compute the code from the handshake hash exactly as a pairing code (section "Sessions", derived values: `SHA-256("goat-pair/1 sas" || h)`, first 8 bytes mod 1,000,000).
+
+On the session, one JSON line per record:
+
+1. Joiner, at once: `{"t":"hello","signPub":<its signPub>}`. A first line that is not this closes with 4400.
+2. The node keeps the request pending, with an id (canonical b64 of 12 random bytes), the joiner's name, keys, fingerprint and code, for at most 10 minutes from the key confirmation. It proceeds only when both a person accepted it (op `join.code.answer`) and the joiner sent `{"t":"confirm"}`, in either order. Until then each end sends `{"t":"wait"}` every 30 s (the direct listener's idle timer); a receiver ignores it.
+3. The joiner sends `{"t":"confirm"}` once its person confirmed the match; it cancels by closing the session with 1000.
+4. A decline is `{"t":"refused","reason":"declined"}`, the deadline `{"t":"refused","reason":"expired"}`, each followed by a close with 4401. A joiner that closes, or a second `confirm`, ends the request.
+5. When both happened the node makes a bound invite for exactly the joiner's `signPub`, `noisePub` and name (1 minute), sends `{"t":"go"}` and serves the rest exactly as "Joining by invite", steps 1 to 4, on the same session, with that invite (the admit burns it); the joiner answers as a joiner by invite and then adopts the set as after `join`. A request is single use: whatever ends it removes it.
+
+**Ops on the member.**
+
+| Op | Request | Answer |
+|---|---|---|
+| `join.code.watch` | | `{"t":"code-joins","requests":[{"id","name","code","fingerprint","expiresAt","confirmed"}...]}` at once and after every change, sorted by `expiresAt`; at most 8 watchers, a watcher 16 lines behind is disconnected |
+| `join.code.answer` | `id`, `accept` (bool) | `{"t":"code-join","id","state"}` with `accepted`, `declined` or `absent` |
+
+**Op on the joiner.** `{"op":"join.code","address":"<ip:port>","name"?}` is refused when this node is in a mesh with more than one member or bound to an account (that node joins by signing in), and while another outgoing join from it (`join.code` or `join`) runs. While an outgoing join runs the node admits nobody into its own mesh (invite, account and incoming code joins are refused, and so are `approve`, `login-bind` and `adopt`). An admission, binding or adoption already under way when it starts finishes first, before the join reads its mesh; no lock is held while either side waits on a peer, so two nodes joining each other both refuse at once. The join checks that its mesh is still its own one-member, unbound mesh before it sends its card and before it adopts the joined set, and otherwise ends without joining. The invite `join` op follows the same rules. The node reads `/v1/node` at the address (within 5 s), opens the session and answers `{"t":"code","code":"<six digits>","node":<nodeId>}`. The client then sends exactly one line on the same connection, `{"op":"confirm"}` or `{"op":"cancel"}`; closing the connection cancels. The final line is Ls once the joined set is adopted, or `{"error":<text>}`, whose text starts with `declined`, `expired` or `cancelled` for those endings.
+
 ## Accounts
 
 A mesh may be bound to one Google account at one login service. Then a machine that signs in with that account can join without an invite, through any member.
@@ -692,6 +717,7 @@ The state folder (default `~/.goat2/pen`, Dev `~/.goat2-dev/pen`; `GOAT2_PEN_HOM
 | `service.register` | `name`, `port`, `key` | section "Registration" |
 | `traffic.report` | `node`, `relay`, `in`, `out` | section "Traffic counters" |
 | `invite.cancel`, `invite.status`, `invite.ack`, bound `invite` | | section "Bound invites" |
+| `join.code`, `join.code.watch`, `join.code.answer` | | section "Code join" (v1.10) |
 
 A push result is `taken`, `offline`, `refused`, `not taken: the relay is busy (4429); …`, `not taken: its mesh is full (4508)`, `not taken: it runs an older Pen than this mesh needs (4509)`, `not taken: it cannot write its state folder (4507)`, or `error: <text>`. A `leave` signs a revoke of the node's own key, pushes it, and deletes the node's keys only if at least one member took it (a member that refuses the key already holds its revoke and counts as taking it). A `join` is refused when the node is already in a mesh with more than one member.
 
@@ -882,7 +908,7 @@ A node also accepts client sockets directly, without a relay (Options `DirectLis
 
 **Default.** `goat2-pen up` runs the listener on every interface at the channel's default port (`:47021`, Dev `:47022`) and then admits TCP connections only from peers on private networks: loopback, RFC 1918, link-local, `100.64.0.0/10` and `fc00::/7` (Tailscale's `fd7a:115c:a1e0::/48` included); any other peer is closed at accept, before a request is read. `GOAT2_PEN_DIRECT` (Dev `GOAT2_DEV_PEN_DIRECT`) names another address to listen on, which admits every peer, and `off`, `none`, `false` or `0` runs no listener. A port that is taken is logged once and the node runs on its relays. Every session still needs a Noise handshake with a key the node admits (a member, a listed service client, or a service invite's psk): any other key is closed 4401 before message 2 and reaches no service.
 
-**Endpoints.** `GET /healthz` answers `{"ok":true,"direct":true}`. `/v1/client/<this nodeId>` upgrades (a request without an `Upgrade` header gets 426). Every other path is 404. The listener does not follow the relay's `?channel=` parameter and sends no OPEN or CLOSE frames.
+**Endpoints.** `GET /healthz` answers `{"ok":true,"direct":true}`. `GET /v1/node` (v1.10) answers `{"node":<nodeId>,"noisePub":<noisePub>}` (section "Code join"). `/v1/client/<this nodeId>` upgrades (a request without an `Upgrade` header gets 426). Every other path is 404. The listener does not follow the relay's `?channel=` parameter and sends no OPEN or CLOSE frames.
 
 **Limits** (the relay's limits for one node):
 
@@ -968,6 +994,7 @@ The code marks what each protocol version added in its comments, vectors and mes
 | v1.7 | The `service.invite` answer carries the node's direct candidates (`direct`), and pairing QR version 2 carries up to 4 of them and allows a code with no relay (section "Pairing QR"). A node older than 1.7 answers without `direct`, and its program writes version 1. |
 | v1.8 | Explained refusals: a kind `0x01` payload may carry `"refusal":1`, and a node then explains a key that its `goat2` registration's applied and vouched list (`service.clients.vouch`) does not name as `unlisted` in message 2 before its 4401 (sections "Explained refusal" and "Service clients"). A node older than 1.8 refuses the vouch as an unknown op and refuses dials with the plain 4401; an initiator that does not ask, and every list not vouched for, get the plain 4401 from every node. |
 | v1.9 | The exact pipe's path line after its ready line (section "Exact dial and the ready line"): `direct` with the address class, or `relay` with the relay's URL (no userinfo, query or fragment). An older pipe writes only the ready line, and its reader shows the path as unknown. |
+| v1.10 | Code join: `GET /v1/node` on the direct listener, the `join-code` stream and the ops `join.code`, `join.code.watch` and `join.code.answer` (section "Code join"). A node older than 1.10 answers 404 to `/v1/node`, refuses the stream with 4401 and the ops as unknown. |
 
 Not tied to a version number in the code: the shared epoch (record body version 2, sync announcement `"2.0"`, close code 4509), version 2 invite tokens with several relays, bound invites (advertised by the `features` list of `status`), and the feature-gated `/v2/tunnel/<nodeId>` multiplexed client endpoint.
 

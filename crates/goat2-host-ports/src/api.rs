@@ -526,6 +526,20 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_bot_proposals(&self) -> bool {
         false
     }
+    /// This host answers `code_join_start`, `code_join_finish` and `code_join_answer`: sent as
+    /// `host_status.codeJoin`.
+    fn serves_code_join(&self) -> bool {
+        false
+    }
+    /// Machines waiting to join through this one with a code: sent as `host_status.codeJoins` (the host wakes the
+    /// status feed when the list changes).
+    fn code_joins(&self) -> Vec<goat2_contracts::CodeJoinRequest> {
+        Vec::new()
+    }
+    /// This host answers `tailnet_peers_list`: sent as `host_status.tailnetPeers`.
+    fn serves_tailnet_peers(&self) -> bool {
+        false
+    }
     /// This host keeps `update_bot.tools` (lane goat2_p7_host_events S1): sent as
     /// `host_status.botTools`.
     fn serves_bot_tools(&self) -> bool {
@@ -861,6 +875,15 @@ pub trait McpHost: Send + Sync + 'static {
         args: &ThreadInterruptArgs,
     ) -> Result<(), SurfaceError>;
     async fn thread_interrupt(&self, caller: &Caller, args: ThreadInterruptArgs) -> SurfaceResult;
+    /// Refuses a `thread.resend` the caller may not make before its key is reserved, with the
+    /// same error the execution would give.
+    async fn authorize_thread_resend(
+        &self,
+        caller: &Caller,
+        args: &ThreadResendArgs,
+    ) -> Result<(), SurfaceError>;
+    /// `thread.resend`: answer a thread's pending "The engine could not start. Retry or drop?".
+    async fn thread_resend(&self, caller: &Caller, args: ThreadResendArgs) -> SurfaceResult;
     async fn report_result(&self, caller: &Caller, args: ReportResultArgs) -> SurfaceResult;
     async fn user_send(&self, caller: &Caller, args: UserSendArgs) -> SurfaceResult;
     async fn request_ask(&self, caller: &Caller, args: RequestAskArgs) -> SurfaceResult;

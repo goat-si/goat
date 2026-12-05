@@ -339,6 +339,29 @@ pub const PRE_DISPATCH_CODES: &[&str] = &[
     "transport_lease_required",
     "unknown_tool",
     "bounded_resource_outside_manifest",
+    "confirmation_required",
+    "consent_required",
+    "approval_required",
+    "interactive_auth_required",
+    "requires_user_approval",
+    "accessibility_denied",
+    "screen_recording_denied",
+    "automation_denied",
+    "screenshot_required",
+    "foreground_user_active",
+    "permissions_pending",
+    "window_moving",
+    "stale_snapshot",
+    "hit_test_unstable",
+    "temporary_unavailable",
+    "session_cleanup_pending",
+    "aborted_by_user",
+    "session_revoked",
+    "unauthorized_peer",
+    "lease_root_unavailable",
+    "capture_masking_unavailable",
+    "unsupported_platform",
+    "unrestricted_disabled",
 ];
 
 const REFUSAL_CODES: &[(&str, &str)] = &[
@@ -399,6 +422,29 @@ const REFUSAL_CODES: &[(&str, &str)] = &[
     ("session_unavailable", "helperUnavailable"),
     ("transport_lease_required", "helperUnavailable"),
     ("lock_timeout", "helperUnavailable"),
+    ("confirmation_required", "targetRefused"),
+    ("consent_required", "targetRefused"),
+    ("approval_required", "targetRefused"),
+    ("interactive_auth_required", "targetRefused"),
+    ("requires_user_approval", "targetRefused"),
+    ("accessibility_denied", "permissionsNotGranted"),
+    ("screen_recording_denied", "permissionsNotGranted"),
+    ("automation_denied", "permissionsNotGranted"),
+    ("screenshot_required", "staleElement"),
+    ("foreground_user_active", "userIntervened"),
+    ("permissions_pending", "permissionsPending"),
+    ("window_moving", "busy"),
+    ("stale_snapshot", "staleElement"),
+    ("hit_test_unstable", "busy"),
+    ("temporary_unavailable", "busy"),
+    ("session_cleanup_pending", "busy"),
+    ("aborted_by_user", "userStoppedSession"),
+    ("session_revoked", "helperUnavailable"),
+    ("unauthorized_peer", "helperUnavailable"),
+    ("lease_root_unavailable", "helperUnavailable"),
+    ("capture_masking_unavailable", "backgroundUnavailable"),
+    ("unsupported_platform", "unsupported"),
+    ("unrestricted_disabled", "targetRefused"),
 ];
 
 /// v1 DriverToolResult.
@@ -459,6 +505,24 @@ pub fn action_result_from_driver(result: &DriverToolResult<'_>) -> ActionResult 
     };
     match effect {
         Some("confirmed") => {
+            let readback_unreadable = result.structured.get("readback_available")
+                == Some(&Value::Bool(false))
+                || result.structured.get("readback_unreadable") == Some(&Value::Bool(true))
+                || result
+                    .structured
+                    .get("post_action_readback")
+                    .and_then(Value::as_str)
+                    == Some("unreadable");
+            if readback_unreadable {
+                return sent(
+                    SentOutcome::Unverifiable,
+                    Dispatch::DispatchedUnknown,
+                    Some(match detail {
+                        Some(d) => format!("{d} (post-action read-back was unreadable)"),
+                        None => "Post-action read-back was unreadable.".to_owned(),
+                    }),
+                );
+            }
             if result.structured.get("focus_confirmed") == Some(&Value::Bool(false)) {
                 return sent(
                     SentOutcome::Unverifiable,

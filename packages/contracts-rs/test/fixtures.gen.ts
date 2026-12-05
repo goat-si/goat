@@ -863,6 +863,30 @@ export const client_frame__clone_project = {
   "type": "clone_project"
 } satisfies ClientFrame;
 
+export const client_frame__code_join_answer = {
+  "accept": true,
+  "clientRequestId": "cli-code-join-3",
+  "id": "AAAAAAAAAAAAAAAA",
+  "reqId": "req-code-join-3",
+  "type": "code_join_answer"
+} satisfies ClientFrame;
+
+export const client_frame__code_join_finish = {
+  "clientRequestId": "cli-code-join-2",
+  "confirm": true,
+  "joinId": "JJJJJJJJJJJJJJJJ",
+  "reqId": "req-code-join-2",
+  "type": "code_join_finish"
+} satisfies ClientFrame;
+
+export const client_frame__code_join_start = {
+  "address": "100.64.0.20",
+  "clientRequestId": "cli-code-join-1",
+  "name": "office-mac",
+  "reqId": "req-code-join-1",
+  "type": "code_join_start"
+} satisfies ClientFrame;
+
 export const client_frame__computer_use_permissions = {
   "clientRequestId": "c",
   "reqId": "r",
@@ -2252,6 +2276,16 @@ export const client_frame__resync_item = {
   "type": "resync_item"
 } satisfies ClientFrame;
 
+export const client_frame__retry_machine = {
+  "clientRequestId": "retry-1",
+  "machine": {
+    "name": "Mac",
+    "nodeId": "remote"
+  },
+  "reqId": "r",
+  "type": "retry_machine"
+} satisfies ClientFrame;
+
 export const client_frame__retry_thread = {
   "clientRequestId": "c",
   "reqId": "r",
@@ -2851,6 +2885,12 @@ export const client_frame__subscribe_workspace = {
   ],
   "subId": "example",
   "type": "subscribe_workspace"
+} satisfies ClientFrame;
+
+export const client_frame__tailnet_peers_list = {
+  "clientRequestId": "cli-tailnet-peers-1",
+  "reqId": "req-tailnet-peers-1",
+  "type": "tailnet_peers_list"
 } satisfies ClientFrame;
 
 export const client_frame__terminal_clear = {
@@ -11170,6 +11210,19 @@ export const machine_status__example = {
     "nodeId": "node-1"
   },
   "state": "online"
+} satisfies MachineStatus;
+
+export const machine_status__link = {
+  "link": {
+    "phase": "reconnecting",
+    "reason": "timeout",
+    "retryAt": 1700000000000
+  },
+  "machine": {
+    "name": "Mac",
+    "nodeId": "remote"
+  },
+  "state": "offline"
 } satisfies MachineStatus;
 
 export const mcp_app_request_error_reason__session_stopped = "session-stopped" satisfies McpAppRequestErrorReason;

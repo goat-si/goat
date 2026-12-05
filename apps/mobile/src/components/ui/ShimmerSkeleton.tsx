@@ -1,47 +1,13 @@
 import { useEffect, useState } from "react";
-import {
-  AccessibilityInfo,
-  Animated,
-  Easing,
-  View,
-  type StyleProp,
-  type ViewStyle,
-} from "react-native";
+import { Animated, Easing, View, type StyleProp, type ViewStyle } from "react-native";
 
 import { useSafeGT } from "../../i18n/safeGT";
+import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
 import { cn } from "../../lib/cn";
 import { AppText as Text } from "./AppText";
 
 export const SYNC_STRIP_SHOW_DELAY_MS = 800;
 const STATIC_SHIMMER_OPACITY = 0.65;
-
-function useReduceMotion(): boolean {
-  const [reduceMotion, setReduceMotion] = useState(false);
-
-  // oxlint-disable-next-line goat/react-effect-budget -- syncs AccessibilityInfo reduce-motion preference
-  useEffect(() => {
-    let active = true;
-    if (typeof AccessibilityInfo?.isReduceMotionEnabled === "function") {
-      void AccessibilityInfo.isReduceMotionEnabled()
-        .then((enabled) => {
-          if (active) setReduceMotion(Boolean(enabled));
-        })
-        .catch(() => {});
-    }
-    const subscription =
-      typeof AccessibilityInfo?.addEventListener === "function"
-        ? AccessibilityInfo.addEventListener("reduceMotionChanged", (enabled) => {
-            if (active) setReduceMotion(Boolean(enabled));
-          })
-        : null;
-    return () => {
-      active = false;
-      subscription?.remove();
-    };
-  }, []);
-
-  return reduceMotion;
-}
 
 function usePulseOpacity(active = true): Animated.Value {
   const [opacity] = useState(() => new Animated.Value(active ? 0.55 : STATIC_SHIMMER_OPACITY));
@@ -57,13 +23,13 @@ function usePulseOpacity(active = true): Animated.Value {
           toValue: 0.95,
           duration: 650,
           easing: Easing.inOut(Easing.ease),
-          useNativeDriver: false,
+          useNativeDriver: true,
         }),
         Animated.timing(opacity, {
           toValue: 0.45,
           duration: 650,
           easing: Easing.inOut(Easing.ease),
-          useNativeDriver: false,
+          useNativeDriver: true,
         }),
       ]),
     );
@@ -81,8 +47,9 @@ export function ShimmerBlock(props: {
   readonly style?: StyleProp<ViewStyle>;
   readonly animated?: boolean;
 }) {
-  const reduceMotion = useReduceMotion();
-  const shouldAnimate = (props.animated ?? true) && !reduceMotion;
+  const reduceMotion = useReduceMotionEnabled();
+  const appActive = useAppActive();
+  const shouldAnimate = (props.animated ?? true) && !reduceMotion && appActive;
   const opacity = usePulseOpacity(shouldAnimate);
 
   if (!shouldAnimate) {

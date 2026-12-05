@@ -376,7 +376,7 @@ export function useComposerCommandMenu({
   /** The composer's thread, with the draft's unsent settings such as plan mode applied. */
   readonly thread?:
     | (Pick<EnvironmentThreadShell, "id" | "projectId" | "pullRequests" | "interactionMode"> &
-        Partial<Pick<EnvironmentThreadShell, "sideChatOf" | "lineage">>)
+        Partial<Pick<EnvironmentThreadShell, "sideChatOf" | "lineage" | "source">>)
     | null;
   readonly projectCwd: string | null;
   readonly pullRequestProjectId?: ProjectId | null;
@@ -524,7 +524,8 @@ export function useComposerCommandMenu({
   const shouldFetchApps =
     trigger?.kind === "path" && shouldFetchMobileComputerUseTargets(trigger.query);
 
-  const currentShell = threadShells.find((shell) => shell.id === currentThreadId);
+  const currentThreadSource =
+    thread?.source ?? threadShells.find((shell) => shell.id === currentThreadId)?.source;
   const verifiedThreadHosts = useThreadContextHosts(environmentId);
   const capabilityContext = useComposerCapabilityContext({
     environmentId,
@@ -536,7 +537,7 @@ export function useComposerCommandMenu({
     turn: {
       interactionMode: PLAN_MODE_ENABLED ? (thread?.interactionMode ?? "default") : "default",
       providerDrivers: selectedProviderStatus === null ? [] : [selectedProviderStatus.driver],
-      mayRunUnattended: composerThreadMayRunUnattended(currentThreadId, currentShell?.source),
+      mayRunUnattended: composerThreadMayRunUnattended(currentThreadId, currentThreadSource),
     },
   });
   // Bare `@` never fetches CUA apps (matches desktop `shouldFetchComputerUseTargets`).

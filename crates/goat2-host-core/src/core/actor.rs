@@ -793,6 +793,10 @@ pub enum Msg {
     /// Like [`Msg::Input`], enforcing `runtime_mode_ceiling` atomically against the target card's
     /// live `runtime_mode` under the card's write lock at admission time.
     InputWithCeiling(NewInput, goat2_contracts::RuntimeMode, Reply<InputAck>),
+    /// Like [`Msg::Resolve`], refused when the thread's live `runtime_mode` is above the ceiling:
+    /// checked here, so a runtime-mode change ([`Msg::ChangeThread`]) cannot race it
+    /// (`thread.resend`).
+    ResolveWithCeiling(Resolution, goat2_contracts::RuntimeMode, Reply<()>),
     TracedInput(NewInput, Reply<InputAck>, crate::send_trace::SendTrace),
     /// A host-internal wake (a lost child result found at restart): queued like a child's
     /// report, also while the session's terminal UI holds the thread, so it is never lost.
@@ -949,6 +953,9 @@ pub enum Msg {
         event: EngineEvent,
     },
     Tick,
+    /// The restore of a missing worktree the thread's start asked for ended: the notice for the
+    /// thread, or why it could not be restored ([Actor::restore_missing_worktree]).
+    WorkspaceRecreated(Result<String, String>),
     /// The workspace preparation task finished (P5-W). Carries the attempt's generation: a
     /// stopped attempt that ends after a Retry started another is ignored.
     Prepared(
@@ -1006,6 +1013,7 @@ impl std::fmt::Debug for Msg {
             Msg::ResumeQueue(_) => "resume_queue",
             Msg::StartQueued(..) => "start_queued",
             Msg::Resolve(..) => "resolve",
+            Msg::ResolveWithCeiling(..) => "resolve",
             Msg::Queue(..) => "queue",
             Msg::Organize(..) | Msg::OrganizeWithCeiling(..) => "organize",
             Msg::ChangeThread(..) => "change_thread",
@@ -1019,6 +1027,7 @@ impl std::fmt::Debug for Msg {
             Msg::Started { .. } => "started",
             Msg::Engine { .. } => "engine",
             Msg::Tick => "tick",
+            Msg::WorkspaceRecreated(_) => "workspace_recreated",
             Msg::Prepared(..) => "prepared",
             Msg::PreparationCreated(..) => "preparation_created",
             #[cfg(test)]
@@ -1667,6 +1676,13 @@ struct Actor {
     /// Queued work waits for the terminal UI: one waiter is armed (see [Msg::TuiReleased]).
     tui_wait_armed: bool,
     not_before: Option<Instant>,
+    /// The start found the worktree folder missing and its restore is running: nothing starts
+    /// until it ends ([Msg::WorkspaceRecreated]).
+    workspace_restoring: bool,
+    /// Why the last restore of the missing worktree failed: the next start fails without
+    /// starting the engine (the person gets Retry or drop with this reason), and a Resend tries
+    /// the restore again.
+    restore_failure: Option<String>,
     idle_gen: u64,
     /// When the armed provider-wait timer fires (one at a time; see [Self::arm_wait_check]).
     wait_timer_at: Option<Instant>,
@@ -1795,6 +1811,8 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         tui_check_needed: true,
         tui_wait_armed: false,
         not_before: None,
+        workspace_restoring: false,
+        restore_failure: None,
         idle_gen: 0,
         wait_timer_at: None,
         auth_reprobed_at: None,
@@ -1910,6 +1928,7 @@ fn refuse_deleted(msg: Msg) {
         Msg::CancelTask { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::ResumeQueue(reply) => drop(reply.send(Err(gone()))),
         Msg::Resolve(_, reply) => drop(reply.send(Err(gone()))),
+        Msg::ResolveWithCeiling(_, _, reply) => drop(reply.send(Err(gone()))),
         Msg::Queue(_, reply) => drop(reply.send(Err(gone()))),
         Msg::Organize(_, reply) | Msg::OrganizeWithCeiling(_, _, reply) => {
             drop(reply.send(Err(gone())))
@@ -2084,6 +2103,10 @@ impl Actor {
     /// Persist and update the Stop-held queue flag so queued messages stay held across restarts
     /// until explicitly resumed, superseded by a new send, or emptied.
     fn set_held(&mut self, held: bool) {
+        // A Stop ends the start a failed restore belonged to: the next start restores again.
+        if held {
+            self.restore_failure = None;
+        }
         if self.held == held {
             return;
         }
@@ -2807,6 +2830,28 @@ impl Actor {
                 self.apply_deferred_bot_switch().await;
                 self.maybe_start();
             }
+            Msg::ResolveWithCeiling(resolution, ceiling, reply) => {
+                let result = match self.host.inner.store.card(&self.id) {
+                    None => Err(Refusal::new(Reason::ThreadNotFound, "thread not found")),
+                    Some(card)
+                        if crate::bot::routing::exceeds(&ceiling, &card.engine.runtime_mode) =>
+                    {
+                        Err(Refusal::new(
+                            Reason::RuntimeModeEscalationDenied,
+                            format!(
+                                "Thread {} runs in {} mode, above the caller's {} mode; nothing was changed.",
+                                card.id,
+                                card.engine.runtime_mode.as_str(),
+                                ceiling.as_str()
+                            ),
+                        ))
+                    }
+                    Some(_) => self.resolve(resolution).await,
+                };
+                let _ = reply.send(result);
+                self.apply_deferred_bot_switch().await;
+                self.maybe_start();
+            }
             Msg::Queue(edit, reply) => {
                 let result = self.edit_queue(edit).await;
                 let _ = reply.send(result);
@@ -3000,6 +3045,47 @@ impl Actor {
                 }
             }
             Msg::Tick => self.maybe_start(),
+            Msg::WorkspaceRecreated(result) => {
+                self.workspace_restoring = false;
+                // A session left from before the folder went runs in a deleted folder: it never
+                // takes the next turn, whether the restore worked or not (a failed one must end
+                // in Retry or drop, never in that process).
+                if matches!(self.phase, Phase::Idle) && self.session.is_some() {
+                    self.stop_session("the worktree folder was removed").await;
+                }
+                match result {
+                    // A restore that reports success while the folder is still missing (never
+                    // expected) counts as failed, so the start never loops on it.
+                    Ok(_)
+                        if self.host.inner.store.card(&self.id).is_some_and(|card| {
+                            let cwd = card.resolved_cwd();
+                            !cwd.is_empty() && !std::path::Path::new(cwd).exists()
+                        }) =>
+                    {
+                        self.restore_failure =
+                            Some("the restored worktree folder is still missing".to_owned());
+                    }
+                    Ok(notice) => {
+                        self.append(vec![LogEvent::UserNotified(
+                            goat2_contracts::UserNotified {
+                                run_id: None,
+                                kind: goat2_contracts::NotifyKind::Result,
+                                text: notice,
+                                source: Some(goat2_contracts::NotificationSource::Fixed),
+                                stall: None,
+                            },
+                        )]);
+                    }
+                    Err(why) => {
+                        tracing::info!(thread = %self.id, why = %why, "the missing worktree could not be restored");
+                        // Stopped meanwhile: that start is over, the next one restores again.
+                        if !self.held {
+                            self.restore_failure = Some(why);
+                        }
+                    }
+                }
+                self.maybe_start();
+            }
             Msg::Settled => {
                 let settled = self.host.inner.store.card(&self.id).is_some_and(|c| {
                     c.settled_override == Some(goat2_contracts::SettledOverride::Settled)
@@ -5381,6 +5467,11 @@ impl Actor {
         if self.preparation_blocks() {
             return;
         }
+        // The worktree folder is gone (a cleanup removed it while work was queued): restore it
+        // first, as GOAT 1 does before every turn start; the start waits for it.
+        if self.workspace_restoring || self.restore_missing_worktree() {
+            return;
+        }
         // A queued start runs its input now; a collect window waits only for the queue.
         if self.start_only.is_none()
             && let Some(at) = self.not_before
@@ -5415,6 +5506,51 @@ impl Actor {
             }
         });
         self.permit_wait = Some(wait.abort_handle());
+    }
+
+    /// Starts the restore of this thread's worktree when its folder is missing and the thread
+    /// records a worktree and branch; true while that restore runs (the start waits for
+    /// [Msg::WorkspaceRecreated]). GOAT 1 restores before every local turn start
+    /// (ProviderTurnStartService.ts:532-583, prepareTurnWorkspace.ts:27-86 @ 916b5ccc1b2). After a
+    /// failed restore the next start fails without starting the engine, and the person's Retry
+    /// or drop names the reason ([Actor::on_permit], [Actor::fail_before_send]).
+    fn restore_missing_worktree(&mut self) -> bool {
+        if self.restore_failure.is_some() {
+            return false;
+        }
+        let Some(card) = self.host.inner.store.card(&self.id) else {
+            return false;
+        };
+        let Some(workspace) = card.workspace.as_ref() else {
+            return false;
+        };
+        let cwd = card.resolved_cwd();
+        let recorded = workspace
+            .worktree_path
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|path| !path.is_empty() && path == cwd);
+        let branch = workspace
+            .branch
+            .as_deref()
+            .is_some_and(|b| !b.trim().is_empty());
+        // exists() follows a symlink: a dangling one counts as missing, and the restore refuses it.
+        if !recorded || !branch || std::path::Path::new(cwd).exists() {
+            return false;
+        }
+        self.workspace_restoring = true;
+        self.withdraw_starts();
+        tracing::info!(thread = %self.id, "the worktree folder is missing: restoring it before the start");
+        let (host, thread, tx) = (self.host.clone(), self.id.clone(), self.tx.clone());
+        let task = tokio::spawn(async move {
+            let result = crate::worktree::restore::restore_missing_for_start(&host, &thread)
+                .await
+                .map(|restored| crate::worktree::restore::restore_notice(&restored))
+                .map_err(|e| e.message);
+            let _ = tx.send(Msg::WorkspaceRecreated(result));
+        });
+        self.host.track(&task);
+        true
     }
 
     async fn on_permit(&mut self, permit: RunPermit) {
@@ -5460,6 +5596,15 @@ impl Actor {
         };
         if let Some(reason) = unsupported_plan_reason_now(&self.host, &card) {
             self.fail_before_send(permit, &reason).await;
+            return;
+        }
+        // The worktree could not be restored: the start fails here, the engine never starts
+        // (GOAT 1 prepareTurnWorkspace.ts:78-83 returns Failed on a restore error). Whatever is
+        // at that path now (a folder with other files, a symlink) is never worked in, and the
+        // person's Retry or drop says why ([Actor::fail_before_send]).
+        if self.restore_failure.is_some() {
+            self.fail_before_send(permit, "the engine was not started")
+                .await;
             return;
         }
         // v1 channelSessionProfileFence.ts:37-48: a bot whose tools are narrower than all does
@@ -6334,6 +6479,8 @@ impl Actor {
     ) {
         let batch = self.batch_from(&self.pending());
         let selected = self.start_only.take().is_some();
+        // A missing worktree that could not be restored: the hold and the run say why.
+        let restore_failure = self.restore_failure.take();
         // Nothing left to run (the person cancelled the inputs while the engine was starting):
         // no run is written, as in begin_run. A resend request would have nothing to hold.
         if batch.is_empty() {
@@ -6353,6 +6500,10 @@ impl Actor {
         // `fold.pending_handoff` so Resend (or a follow-up switch) still delivers the conversation
         // context on a fresh session (GOAT 1 ProviderHandoffPending.ts:17-27).
         self.host.running_items_clear(&self.id);
+        let reason = match &restore_failure {
+            Some(why) => format!("{reason}; the missing worktree could not be restored: {why}"),
+            None => reason.to_owned(),
+        };
         let written = self.append(vec![
             LogEvent::RunStarted(RunStarted {
                 run_id: run_id.clone(),
@@ -6363,14 +6514,22 @@ impl Actor {
             match &unavailable {
                 // The bot model policy refused the model: say so, not that the engine failed.
                 Some(_) => model_refused_hold(&run_id),
-                None => start_failed_hold(&run_id),
+                None => start_failed_hold(
+                    &run_id,
+                    restore_failure.map(|why| {
+                        goat2_contracts::text::clamp_chars(
+                            &format!("GOAT could not restore the missing worktree: {why}"),
+                            goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS,
+                        )
+                    }),
+                ),
             },
             LogEvent::RunFinished(RunFinished {
                 stopped_by: None,
                 token_usage: None,
                 run_id: run_id.clone(),
                 outcome: RunOutcome::Failed,
-                reason: Some(reason.to_owned()),
+                reason: Some(reason.clone()),
                 model_unavailable: unavailable,
             }),
         ]);
@@ -6389,7 +6548,7 @@ impl Actor {
         });
         self.settle_after_run_ended(&run_id, &RunOutcome::Failed, &RunSteers::default());
         self.last_run_end = Some((run_id.clone(), RunOutcome::Failed, RunSteers::default()));
-        self.after_run(Some(run_id), ChildResultStatus::Failed, Some(reason))
+        self.after_run(Some(run_id), ChildResultStatus::Failed, Some(&reason))
             .await;
     }
 
@@ -6573,6 +6732,8 @@ impl Actor {
         permit: RunPermit,
         engine_ref: Option<goat2_contracts::EngineRef>,
     ) {
+        // The engine started: an earlier restore failure no longer explains anything.
+        self.restore_failure = None;
         let Some(card) = self.host.inner.store.card(&self.id) else {
             self.phase = Phase::Idle;
             return;
@@ -7671,7 +7832,7 @@ impl Actor {
                     let mut events = if reached {
                         actor.unknown_deliveries(&run_id)
                     } else {
-                        vec![start_failed_hold(&run_id)]
+                        vec![start_failed_hold(&run_id, None)]
                     };
                     events.push(LogEvent::RunFinished(RunFinished {
                         stopped_by: None,
@@ -11224,12 +11385,17 @@ fn start_failure(error: &crate::engine::EngineError) -> String {
     }
 }
 
+/// The summary of the hold a run whose engine could not start opens: an agent may answer this
+/// one over MCP (`thread.resend`), since nothing reached the engine (the screens match it too,
+/// apps/web/src/host/cardSelectors.ts FAILED_START_SUMMARY).
+pub(crate) const START_FAILED_SUMMARY: &str = "The engine could not start. Retry or drop?";
+
 /// The resend request a run that never reached the engine opens (an engine start that failed
 /// or was declined). Written before that run's run.finished in the same append: the store then
 /// holds the run's still-queued inputs behind it (structure: Fold resend rule), and the person
 /// chooses resend (safe, nothing was sent) or drop.
 fn model_refused_hold(run_id: &RunId) -> LogEvent {
-    let mut hold = start_failed_hold(run_id);
+    let mut hold = start_failed_hold(run_id, None);
     if let LogEvent::RequestOpened(request) = &mut hold {
         request.summary =
             "The model could not run here, so nothing was sent. Retry or drop?".to_owned();
@@ -11237,7 +11403,8 @@ fn model_refused_hold(run_id: &RunId) -> LogEvent {
     hold
 }
 
-fn start_failed_hold(run_id: &RunId) -> LogEvent {
+/// `context` says why when the start failed after its missing worktree could not be restored.
+fn start_failed_hold(run_id: &RunId, context: Option<String>) -> LogEvent {
     LogEvent::RequestOpened(RequestOpened {
         response_mode: None,
         restart_questions: None,
@@ -11248,8 +11415,8 @@ fn start_failed_hold(run_id: &RunId) -> LogEvent {
         run_id: Some(run_id.clone()),
         item_id: None,
         kind: RequestKind::Resend,
-        summary: "The engine could not start. Retry or drop?".to_owned(),
-        context: None,
+        summary: START_FAILED_SUMMARY.to_owned(),
+        context,
         options: None,
         recommended: None,
         item: None,

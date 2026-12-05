@@ -1,23 +1,37 @@
 import { useSyncExternalStore } from "react";
-import { AccessibilityInfo, AppState } from "react-native";
+import * as ReactNative from "react-native";
 
 type Listener = () => void;
 
+function readOptionalExport<T, K extends keyof T>(mod: T, key: K): T[K] | undefined {
+  try {
+    return mod[key];
+  } catch {
+    return undefined;
+  }
+}
+
 function subscribeAppState(onChange: Listener): () => void {
-  const subscription = AppState.addEventListener("change", () => onChange());
-  return () => subscription.remove();
+  const appState = readOptionalExport(ReactNative, "AppState");
+  if (typeof appState?.addEventListener !== "function") {
+    return () => undefined;
+  }
+  const subscription = appState.addEventListener("change", () => onChange());
+  return () => subscription?.remove();
 }
 
 function isAppActive(): boolean {
-  return AppState.currentState === "active";
+  const current = readOptionalExport(ReactNative, "AppState")?.currentState;
+  return current === undefined || current === "active";
 }
 
 export function useAppActive(): boolean {
-  return useSyncExternalStore(subscribeAppState, isAppActive);
+  return useSyncExternalStore(subscribeAppState, isAppActive, isAppActive);
 }
 
 function isAppForeground(): boolean {
-  return AppState.currentState !== "background";
+  const current = readOptionalExport(ReactNative, "AppState")?.currentState;
+  return current === undefined || current !== "background";
 }
 
 /**
@@ -26,7 +40,7 @@ function isAppForeground(): boolean {
  * counts as foreground, so live streams do not reconnect around it.
  */
 export function useAppForeground(): boolean {
-  return useSyncExternalStore(subscribeAppState, isAppForeground);
+  return useSyncExternalStore(subscribeAppState, isAppForeground, isAppForeground);
 }
 
 // Null until the native seed resolves; read as reduced so animated consumers
@@ -44,19 +58,25 @@ function setReduceMotionEnabled(next: boolean) {
 export function subscribeReduceMotion(onChange: Listener): () => void {
   reduceMotionListeners.add(onChange);
   if (reduceMotionSubscription === null) {
-    const subscription = AccessibilityInfo.addEventListener(
-      "reduceMotionChanged",
-      setReduceMotionEnabled,
-    );
-    reduceMotionSubscription = subscription;
-    // The native event only reports changes; seed the current value once per
-    // observation, and drop a seed that resolves after observation stopped.
-    void AccessibilityInfo.isReduceMotionEnabled().then(
-      (enabled) => {
-        if (reduceMotionSubscription === subscription) setReduceMotionEnabled(enabled);
-      },
-      () => undefined,
-    );
+    const accessibilityInfo = readOptionalExport(ReactNative, "AccessibilityInfo");
+    if (
+      typeof accessibilityInfo?.addEventListener === "function" &&
+      typeof accessibilityInfo?.isReduceMotionEnabled === "function"
+    ) {
+      const subscription = accessibilityInfo.addEventListener(
+        "reduceMotionChanged",
+        setReduceMotionEnabled,
+      );
+      reduceMotionSubscription = subscription;
+      // The native event only reports changes; seed the current value once per
+      // observation, and drop a seed that resolves after observation stopped.
+      void accessibilityInfo.isReduceMotionEnabled().then(
+        (enabled) => {
+          if (reduceMotionSubscription === subscription) setReduceMotionEnabled(enabled);
+        },
+        () => undefined,
+      );
+    }
   }
   return () => {
     reduceMotionListeners.delete(onChange);
