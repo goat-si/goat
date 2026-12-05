@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   refresh: vi.fn(),
   download: vi.fn(),
   shareLocal: vi.fn(),
+  copyImage: vi.fn(),
   shareDraft: vi.fn(),
   navigate: vi.fn(),
   copy: vi.fn(),
@@ -51,6 +52,7 @@ vi.mock("../state/atom-registry", () => ({
   },
 }));
 vi.mock("./attachmentDownload", () => ({
+  copyImageAttachmentToClipboard: state.copyImage,
   downloadAndShareAttachment: state.download,
   shareLocalAttachment: state.shareLocal,
 }));
@@ -91,6 +93,7 @@ beforeEach(() => {
   state.refresh.mockReset().mockResolvedValue("https://host.test/image.png");
   state.download.mockReset().mockResolvedValue(undefined);
   state.shareLocal.mockReset().mockResolvedValue(undefined);
+  state.copyImage.mockReset().mockResolvedValue(undefined);
   state.shareDraft.mockReset().mockResolvedValue(undefined);
   state.navigate.mockReset();
   state.copy.mockReset();
@@ -205,3 +208,37 @@ it.each(["https://cdn.test/image.png", "file:///device/image.png"])(
     expect(uri.startsWith("file:") ? state.shareLocal : state.download).toHaveBeenCalledOnce();
   },
 );
+
+it("offers copy-image only for raster images, enforces filesystem:read scope, and copies image bytes", async () => {
+  const deniedMedia = useMediaActions(hostSource());
+  expect(deniedMedia.actions.find(({ id }) => id === "copy-image")?.disabled).toBe(true);
+  await deniedMedia.copyImage();
+  expect(state.copyImage).not.toHaveBeenCalled();
+
+  state.sessions.set(environmentId, granted);
+  const grantedMedia = useMediaActions(hostSource());
+  expect(grantedMedia.actions.find(({ id }) => id === "copy-image")?.disabled).toBe(false);
+  await grantedMedia.copyImage();
+  expect(state.refresh).toHaveBeenCalledOnce();
+  expect(state.copyImage).toHaveBeenCalledWith(
+    expect.objectContaining({
+      uri: "https://host.test/image.png",
+      environmentId,
+      attachment: { name: "image.png", mimeType: "image/png" },
+    }),
+  );
+
+  const videoMedia = useMediaActions({
+    uri: "https://cdn.test/clip.mp4",
+    name: "clip.mp4",
+    mimeType: "video/mp4",
+  });
+  expect(videoMedia.actions.some(({ id }) => id === "copy-image")).toBe(false);
+
+  const svgMedia = useMediaActions({
+    uri: "https://cdn.test/diagram.svg",
+    name: "diagram.svg",
+    mimeType: "image/svg+xml",
+  });
+  expect(svgMedia.actions.some(({ id }) => id === "copy-image")).toBe(false);
+});

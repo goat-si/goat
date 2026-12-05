@@ -1,10 +1,10 @@
 // macOS signing with 4-plist minimal entitlements (Wave 7-2, zero disable-library-validation).
 // Lifted from GOAT v1 scripts/sign-macos-ad-hoc.ts (adapted): GOAT 2 has no electron-builder, so
 // it calls @electron/osx-sign directly on the assembled .app with per-helper minimal entitlements:
-//   - Main app + default helper: entitlements.mac.plist (allow-jit + audio-input only)
-//   - GPU Helper:                entitlements.mac.gpu.plist (allow-jit only)
-//   - Renderer Helper:           entitlements.mac.renderer.plist (allow-jit only)
-//   - Plugin Helper:             entitlements.mac.plugin.plist (empty <dict/>)
+//   - Main app + default Electron helper: entitlements.mac.plist (allow-jit + audio-input only)
+//   - GPU Helper:                         entitlements.mac.gpu.plist (allow-jit only)
+//   - Renderer Helper:                    entitlements.mac.renderer.plist (allow-jit only)
+//   - Plugin Helper & leaf utilities:     entitlements.mac.plugin.plist (empty <dict/>)
 //
 // Hardened Runtime note: macOS kernel library validation enforces matching non-empty Team IDs
 // between the executable and non-Apple frameworks (Electron Framework.framework). Ad-hoc
@@ -39,12 +39,40 @@ export type MacEntitlementRole = keyof typeof MAC_ENTITLEMENT_FILENAMES;
 
 export const DEFAULT_RESOURCES_DIR = fileURLToPath(new URL("../resources", import.meta.url));
 
-/** Maps a bundle file path to its minimal macOS entitlement role. */
+/**
+ * Maps a bundle file path to its minimal macOS entitlement role.
+ *
+ * Only the main Electron app bundle/executable and default Electron `Helper.app` receive `"main"`
+ * (`allow-jit` + `audio-input`); `(GPU).app` and `(Renderer).app` receive `allow-jit` only;
+ * `(Plugin).app` and all leaf utility executables (`ShipIt`, `app_shim_loader`,
+ * `chrome_crashpad_handler`, `sandbox_helper`, `rg`, frameworks, dylibs) receive `"plugin"`
+ * (empty `<dict/>`) so utility binaries never inherit JIT or microphone entitlements.
+ */
 export function classifyMacEntitlementRole(filePath: string): MacEntitlementRole {
-  if (filePath.includes("(Plugin).app")) return "plugin";
-  if (filePath.includes("(GPU).app")) return "gpu";
-  if (filePath.includes("(Renderer).app")) return "renderer";
-  return "main";
+  const normalized = filePath.replaceAll("\\", "/").replace(/\/+$/u, "");
+  if (/\/Contents\/Frameworks\/[^/]+ Helper \(Plugin\)\.app(?:\/Contents\/MacOS\/[^/]+)?$/u.test(normalized)) {
+    return "plugin";
+  }
+  if (/\/Contents\/Frameworks\/[^/]+ Helper \(GPU\)\.app(?:\/Contents\/MacOS\/[^/]+)?$/u.test(normalized)) {
+    return "gpu";
+  }
+  if (/\/Contents\/Frameworks\/[^/]+ Helper \(Renderer\)\.app(?:\/Contents\/MacOS\/[^/]+)?$/u.test(normalized)) {
+    return "renderer";
+  }
+  if (/\/Contents\/Frameworks\/[^/]+ Helper\.app(?:\/Contents\/MacOS\/[^/]+)?$/u.test(normalized)) {
+    return "main";
+  }
+  const insideNestedContainer =
+    normalized.includes("/Contents/Frameworks/") ||
+    normalized.includes("/Contents/Helpers/") ||
+    normalized.includes("/Contents/Resources/") ||
+    normalized.includes("/Contents/Library/");
+  if (!insideNestedContainer) {
+    if (normalized.endsWith(".app") || /\.app\/Contents\/MacOS\/[^/]+$/u.test(normalized)) {
+      return "main";
+    }
+  }
+  return "plugin";
 }
 
 /** Resolves the minimal entitlement plist path for a file inside a macOS Electron .app bundle. */

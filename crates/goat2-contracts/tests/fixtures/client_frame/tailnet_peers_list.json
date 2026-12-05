@@ -1,0 +1,5 @@
+{
+  "type": "tailnet_peers_list",
+  "reqId": "req-tailnet-peers-1",
+  "clientRequestId": "cli-tailnet-peers-1"
+}

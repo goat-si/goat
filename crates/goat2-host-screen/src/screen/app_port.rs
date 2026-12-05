@@ -359,6 +359,15 @@ pub struct CuaActivityState {
     pub audit_error: Option<super::audit_error::AuditErrorCode>,
 }
 
+/// Reason a conversation turn ended, forwarded to computer-use cleanup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnEndReason {
+    Stop,
+    Interrupt,
+    SubagentStop,
+}
+
 #[async_trait]
 pub trait AppEngine: Send + Sync {
     /// Cheap and side-effect free. Asked before a cell's first app call and for screen_run's
@@ -466,6 +475,11 @@ pub trait AppEngine: Send + Sync {
 
     /// Updates whether the active helper/host has Input Monitoring for physical Esc emergency stop.
     fn update_escape_tap_available(&self, _available: bool) {}
+
+    /// Notifies the engine that a turn ended so it can deterministically drain held inputs,
+    /// leases, and native cursors. Stale `turn_rank` values older than a newer already-ended turn
+    /// for `session_key` must be ignored.
+    async fn on_turn_ended(&self, _session_key: &str, _turn_rank: u64, _reason: TurnEndReason) {}
 }
 
 /// Scripted app engine for P3-S dispatcher tests. Not used by production code.
@@ -487,6 +501,7 @@ pub mod fake {
         scripted: HashMap<AppMethod, VecDeque<Result<AppReply, AppError>>>,
         bump_target: std::collections::HashSet<AppMethod>,
         calls: Vec<FakeCall>,
+        turn_ended_calls: Vec<(String, u64, TurnEndReason)>,
         host_cursor_allowed: bool,
         agent_cursor_enabled: bool,
     }
@@ -498,6 +513,7 @@ pub mod fake {
                 scripted: HashMap::new(),
                 bump_target: std::collections::HashSet::new(),
                 calls: Vec::new(),
+                turn_ended_calls: Vec::new(),
                 host_cursor_allowed: true,
                 agent_cursor_enabled: true,
             }
@@ -570,6 +586,10 @@ pub mod fake {
             self.state.lock().unwrap().calls.clone()
         }
 
+        pub fn turn_ended_calls(&self) -> Vec<(String, u64, TurnEndReason)> {
+            self.state.lock().unwrap().turn_ended_calls.clone()
+        }
+
         /// For unscripted calls of this method, answer like a v1 observe that followed a
         /// sheet: the value is the observation, carrying ctx.target_ref with its generation
         /// raised by one (NotSent).
@@ -608,6 +628,14 @@ pub mod fake {
             let mut state = self.state.lock().unwrap();
             state.agent_cursor_enabled = enabled;
             state.host_cursor_allowed && state.agent_cursor_enabled
+        }
+
+        async fn on_turn_ended(&self, session_key: &str, turn_rank: u64, reason: TurnEndReason) {
+            self.state.lock().unwrap().turn_ended_calls.push((
+                session_key.to_owned(),
+                turn_rank,
+                reason,
+            ));
         }
 
         async fn call(

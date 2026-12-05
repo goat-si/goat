@@ -256,6 +256,35 @@ impl Pinned {
         classify(sd.0, user.sid(), self.kind)
     }
 
+    /// The first account other than this user, SYSTEM and Administrators that may change the pinned object (write
+    /// its data, add, delete or rename what it holds, delete it, or change its descriptor or owner), as a SID string;
+    /// None when only those three may. This is OpenSSH for Windows' rule for the files it reads
+    /// (contrib/win32/win32compat/w32-sshfileperm.c), applied here to folders too. An owner outside the three, a
+    /// missing DACL and an allow entry of a kind this does not read count as such an account. Deny entries are not
+    /// credited, so the answer errs towards Some.
+    pub fn foreign_writer(&self) -> std::io::Result<Option<String>> {
+        let user = TokenUser::current()?;
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: as in [Pinned::verdict].
+        let err = unsafe {
+            GetSecurityInfo(
+                self.handle,
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut sd,
+            )
+        };
+        if err != ERROR_SUCCESS {
+            return Err(std::io::Error::from_raw_os_error(err as i32));
+        }
+        let sd = LocalSd(sd);
+        foreign_writer_of(sd.0, user.sid())
+    }
+
     /// Replace owner and DACL on the handle with the exact descriptor, then verify it.
     pub fn make_exact(&self) -> std::io::Result<()> {
         let sd = exact_sd(self.kind)?;
@@ -319,10 +348,139 @@ pub fn is_owner_only(path: &Path) -> std::io::Result<bool> {
     })
 }
 
+/// This process's user SID as text (S-1-5-21-...), read from its token.
+pub fn current_user_sid() -> std::io::Result<String> {
+    TokenUser::current()?.sid_string()
+}
+
 fn is_reparse(path: &Path) -> std::io::Result<bool> {
     use std::os::windows::fs::MetadataExt as _;
     let meta = std::fs::symlink_metadata(path)?;
     Ok(meta.file_type().is_symlink() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+}
+
+/// Rights that change a file or folder (winnt.h): FILE_WRITE_DATA/ADD_FILE, FILE_APPEND_DATA/ADD_SUBDIRECTORY,
+/// FILE_WRITE_EA, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES, DELETE, WRITE_DAC, WRITE_OWNER, GENERIC_ALL,
+/// GENERIC_WRITE, MAXIMUM_ALLOWED.
+const CHANGE_RIGHTS: u32 = 0x2
+    | 0x4
+    | 0x10
+    | 0x40
+    | 0x100
+    | 0x0001_0000
+    | WRITE_DAC
+    | WRITE_OWNER
+    | 0x1000_0000
+    | 0x4000_0000
+    | 0x0200_0000;
+/// INHERIT_ONLY_ACE: the entry applies to children only.
+const INHERIT_ONLY: u8 = 0x08;
+/// ACCESS_DENIED_ACE_TYPE, ACCESS_DENIED_OBJECT_ACE_TYPE, ACCESS_DENIED_CALLBACK_ACE_TYPE,
+/// ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE.
+const DENY_TYPES: [u8; 4] = [1, 6, 10, 12];
+
+/// [Pinned::foreign_writer] for one descriptor; pure, so each case is testable.
+fn foreign_writer_of(sd: PSECURITY_DESCRIPTOR, user: PSID) -> std::io::Result<Option<String>> {
+    let system = sddl_sid("SY")?;
+    let admins = sddl_sid("BA")?;
+    // SAFETY: each SID is valid for the call.
+    let trusted = |sid: PSID| unsafe {
+        EqualSid(sid, user) != 0
+            || EqualSid(sid, system.sid()) != 0
+            || EqualSid(sid, admins.sid()) != 0
+    };
+    let mut owner: PSID = std::ptr::null_mut();
+    let mut defaulted = 0;
+    let mut present = 0;
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    // SAFETY: sd is a valid descriptor for the duration; the out pointers are valid.
+    let ok = unsafe {
+        GetSecurityDescriptorOwner(sd, &mut owner, &mut defaulted) != 0
+            && GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) != 0
+    };
+    if !ok {
+        return Err(std::io::Error::last_os_error());
+    }
+    if owner.is_null() {
+        return Ok(Some("no owner".into()));
+    }
+    if !trusted(owner) {
+        return Ok(Some(sid_text(owner)?));
+    }
+    if present == 0 || dacl.is_null() {
+        return Ok(Some("S-1-1-0 (no DACL: everyone)".into()));
+    }
+    // SAFETY: dacl is a valid ACL inside sd.
+    let count = unsafe { (*dacl).AceCount };
+    for index in 0..u32::from(count) {
+        let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: index < AceCount; GetAce points ace into the ACL.
+        if unsafe { GetAce(dacl, index, &mut ace) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: every ACE starts with an ACE_HEADER.
+        let header = unsafe { &*ace.cast::<ACE_HEADER>() };
+        if header.AceFlags & INHERIT_ONLY != 0 || DENY_TYPES.contains(&header.AceType) {
+            continue;
+        }
+        if header.AceType != ACCESS_ALLOWED {
+            return Ok(Some(format!("an access entry of type {}", header.AceType)));
+        }
+        let allowed = ace.cast::<ACCESS_ALLOWED_ACE>();
+        // SAFETY: an ACCESS_ALLOWED ACE is an ACCESS_ALLOWED_ACE whose SID starts at SidStart.
+        let (sid, mask): (PSID, u32) =
+            unsafe { ((&raw mut (*allowed).SidStart).cast(), (*allowed).Mask) };
+        if mask & CHANGE_RIGHTS != 0 && !trusted(sid) {
+            return Ok(Some(sid_text(sid)?));
+        }
+    }
+    Ok(None)
+}
+
+/// A well-known SID from its SDDL alias (SY, BA), kept in a LocalAlloc'd buffer.
+struct LocalSid(PSID);
+
+impl LocalSid {
+    fn sid(&self) -> PSID {
+        self.0
+    }
+}
+
+impl Drop for LocalSid {
+    fn drop(&mut self) {
+        // SAFETY: allocated by ConvertStringSidToSidW, freed once here.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+fn sddl_sid(alias: &str) -> std::io::Result<LocalSid> {
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    let wide: Vec<u16> = alias.encode_utf16().chain(Some(0)).collect();
+    let mut sid: PSID = std::ptr::null_mut();
+    // SAFETY: wide is NUL-terminated; sid receives a LocalAlloc'd SID.
+    if unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut sid) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(LocalSid(sid))
+}
+
+/// A SID as text (S-1-...).
+fn sid_text(sid: PSID) -> std::io::Result<String> {
+    let mut text: *mut u16 = std::ptr::null_mut();
+    // SAFETY: sid is valid; text receives a LocalAlloc'd NUL-terminated string.
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: text is NUL-terminated; it is read up to the NUL, then freed once.
+    Ok(unsafe {
+        let mut len = 0;
+        while *text.add(len) != 0 {
+            len += 1;
+        }
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+        LocalFree(text.cast());
+        s
+    })
 }
 
 /// The verdict for one descriptor (see [Verdict]); pure, so every departure is testable.
@@ -641,6 +799,111 @@ mod tests {
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn writer_of(text: &str) -> Option<String> {
+        let sd = sddl(text).unwrap();
+        let user = TokenUser::current().unwrap();
+        foreign_writer_of(sd.0, user.sid()).unwrap()
+    }
+
+    /// OpenSSH for Windows' rule: only this user, SYSTEM and Administrators may own or change the object.
+    #[test]
+    fn foreign_writers_are_named_and_the_three_trusted_accounts_are_not() {
+        let me = user_sid();
+        for (text, why) in [
+            (format!("O:{me}D:P(A;;FA;;;{me})"), "exact"),
+            (
+                format!("O:{me}D:(A;ID;FA;;;{me})(A;ID;FA;;;SY)(A;ID;FA;;;BA)"),
+                "a normal profile folder",
+            ),
+            (format!("O:BAD:(A;;FA;;;{me})"), "owned by Administrators"),
+            (format!("O:SYD:(A;;FA;;;{me})"), "owned by SYSTEM"),
+            (
+                format!("O:{me}D:(A;;FA;;;{me})(A;;FR;;;WD)"),
+                "Everyone may read",
+            ),
+            (
+                format!("O:{me}D:(A;;FA;;;{me})(A;OICIIO;FA;;;CO)"),
+                "inherit-only CREATOR OWNER",
+            ),
+            (
+                format!("O:{me}D:(A;;FA;;;{me})(A;OICIIO;FA;;;WD)"),
+                "inherit-only Everyone",
+            ),
+            (
+                format!("O:{me}D:(A;;FA;;;{me})(D;;FA;;;WD)"),
+                "a deny entry",
+            ),
+        ] {
+            assert_eq!(writer_of(&text), None, "{why}: {text}");
+        }
+        for (text, who, why) in [
+            (
+                format!("O:{me}D:(A;;FA;;;{me})(A;;0x1301bf;;;WD)"),
+                "S-1-1-0",
+                "Everyone may modify",
+            ),
+            (
+                format!("O:{me}D:(A;;FA;;;{me})(A;ID;FW;;;BU)"),
+                "S-1-5-32-545",
+                "Users may write",
+            ),
+            (
+                format!("O:{me}D:(A;;FA;;;{me})(A;;0x40;;;WD)"),
+                "S-1-1-0",
+                "Everyone may delete children",
+            ),
+            (
+                format!("O:{me}D:(A;;FA;;;{me})(A;;SD;;;WD)"),
+                "S-1-1-0",
+                "Everyone may delete",
+            ),
+            (
+                format!("O:{me}D:(A;;FA;;;{me})(A;;WD;;;WD)"),
+                "S-1-1-0",
+                "Everyone may change the DACL",
+            ),
+            (
+                format!("O:{me}D:(A;;FA;;;{me})(A;;GW;;;WD)"),
+                "S-1-1-0",
+                "generic write",
+            ),
+            (
+                format!("O:WDD:(A;;FA;;;{me})"),
+                "S-1-1-0",
+                "owned by Everyone",
+            ),
+        ] {
+            assert_eq!(writer_of(&text).as_deref(), Some(who), "{why}: {text}");
+        }
+        assert!(writer_of(&format!("O:{me}")).is_some(), "no DACL");
+    }
+
+    /// The same rule read on a real folder's handle.
+    #[test]
+    fn foreign_writer_reads_a_real_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("d");
+        drop(Pinned::create(&dir, Kind::Dir).unwrap());
+        assert_eq!(
+            Pinned::open_readonly(&dir, Kind::Dir)
+                .unwrap()
+                .foreign_writer()
+                .unwrap(),
+            None
+        );
+        icacls(&dir, &["/grant", "*S-1-1-0:(OI)(CI)M"]);
+        assert_eq!(
+            Pinned::open_readonly(&dir, Kind::Dir)
+                .unwrap()
+                .foreign_writer()
+                .unwrap()
+                .as_deref(),
+            Some("S-1-1-0"),
+            "{}",
+            shown(&dir)
+        );
     }
 
     /// R1 P2: the same rule on real folders. Each starts exact (created by [Pinned::create],

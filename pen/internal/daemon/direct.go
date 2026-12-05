@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 )
 
@@ -34,7 +35,7 @@ func (d *Daemon) startDirect(ctx context.Context) {
 		d.opt.Logf("direct: cannot listen on %s: %v; this node is reached through its relays only", d.opt.DirectListen, err)
 		return
 	}
-	ds := &relay.DirectServer{NodeID: d.nodeID, Accept: d.accept, Ctx: ctx, Logf: d.opt.Logf, PrivatePeersOnly: d.opt.DirectPrivatePeersOnly, Now: d.opt.DirectNow}
+	ds := &relay.DirectServer{NodeID: d.nodeID, NoisePub: ident.B64.EncodeToString(d.id.NoisePub), Accept: d.accept, Ctx: ctx, Logf: d.opt.Logf, PrivatePeersOnly: d.opt.DirectPrivatePeersOnly, Now: d.opt.DirectNow}
 	srv := ds.Server()
 	ln = ds.Listen(ln)
 	d.direct.mu.Lock()

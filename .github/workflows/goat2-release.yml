@@ -808,6 +808,20 @@ jobs:
             --platform "$PLATFORM" --arch "$ARCH" \
             --out "$RUNNER_TEMP/server-runtime" --cache-dir "$RUNNER_TEMP/server-runtime-downloads"
 
+      - name: Fetch pinned cua-driver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          case "${PLATFORM}-${ARCH}" in
+            linux-x64) cua_platform=linux-x86_64 ;;
+            linux-arm64) cua_platform=linux-arm64 ;;
+            windows-x64) cua_platform=windows-x86_64 ;;
+            windows-arm64) cua_platform=windows-arm64 ;;
+            *) echo "::error::unsupported cua-driver target ${PLATFORM}-${ARCH}" >&2; exit 1 ;;
+          esac
+          bash scripts/fetch-cua-driver.sh --platform "$cua_platform" "$RUNNER_TEMP/cua-driver" >/dev/null
+
       - name: Package platform desktop and server release
         run: |
           set -euo pipefail
@@ -821,6 +835,7 @@ jobs:
             --bin-dir "target/${RUST_TARGET}/release"
             --output-dir release-platform
             --server-runtime-dir "$RUNNER_TEMP/server-runtime"
+            --cua-driver-dir "$RUNNER_TEMP/cua-driver"
           )
           if [ -n "${GOAT2_RELEASE_PUBLIC_KEY_FILE:-}" ] && [ -f "$GOAT2_RELEASE_PUBLIC_KEY_FILE" ]; then
             pkg_args+=(--public-key-file "$GOAT2_RELEASE_PUBLIC_KEY_FILE")

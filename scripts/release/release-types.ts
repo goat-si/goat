@@ -10,6 +10,8 @@ export const GOAT2_SOURCE_REPO = "goat-si/goat";
 export const GOAT2_APPLE_TEAM_ID = "U9ATA49N28";
 export const DEFAULT_ED25519_SIGNING_KEY_ENV = "GOAT2_RELEASE_ED25519_PRIVATE_KEY";
 export { LINUX_MAX_GLIBC_VERSION, LINUX_MAX_GLIBC_VERSION_STRING, LINUX_MAX_GLIBCXX_VERSION, LINUX_MAX_GLIBCXX_VERSION_STRING, LINUX_MAX_CXXABI_VERSION, LINUX_MAX_CXXABI_VERSION_STRING, MACOS_MAX_MINOS_VERSION, MACOS_MAX_MINOS_VERSION_STRING, MACOS_SERVER_NODE_MAX_MINOS_VERSION, MACOS_SERVER_NODE_MAX_MINOS_VERSION_STRING, WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS, WINDOWS_ORT_FORBIDDEN_HARD_IMPORTS } from "./verify-abi-floor.ts";
+export { GOAT2_LINUX_CUA_ENTRIES, GOAT2_WINDOWS_CUA_ENTRIES, serverCuaDriverBinaries, serverCuaDriverEntries, serverHcRelPath, serverNodeRelPath, serverOrtRelPath } from "./server-archive-layout.ts";
+import { serverCuaDriverEntries, serverNodeRelPath, serverOrtRelPath } from "./server-archive-layout.ts";
 
 export const GOAT2_CLI_BINARIES = [
   "goat2-host",
@@ -64,11 +66,8 @@ export const GOAT2_ORT_NUGET_PIN: PinnedDownload = {
   sha256: "6871ccbc97f3d5bdb4095a1dcec33aa78d56f6ed8de5980ef5fa1d9f2e7c679a",
 };
 
-export function serverNodeRelPath(platform: ReleasePlatform): string { return platform === "windows" ? "node/node.exe" : "node/bin/node"; }
-export function serverHcRelPath(platform: ReleasePlatform): string { return platform === "windows" ? "hc.exe" : "hc"; }
 /** The Pen 2 node beside goat2-host in a server archive (goat2-host finds it there before PATH). */
 export function serverPenRelPath(platform: ReleasePlatform): string { return platform === "windows" ? `${GOAT2_PEN_BINARY}.exe` : GOAT2_PEN_BINARY; }
-export function serverOrtRelPath(platform: ReleasePlatform): string | null { return platform === "linux" ? "libonnxruntime.so" : platform === "windows" ? "onnxruntime.dll" : null; }
 
 /** Every path (relative to the archive root folder) a server archive must hold. Packager, verifier, Rust updater and installers share this exact list. */
 export function requiredServerArchiveEntries(platform: ReleasePlatform, arch: "x64" | "arm64"): readonly string[] {
@@ -89,6 +88,7 @@ export function requiredServerArchiveEntries(platform: ReleasePlatform, arch: "x
   } else {
     entries.push("hc", "herdr-core/LICENSE", "herdr-core/THIRD-PARTY-NOTICES");
   }
+  entries.push(...serverCuaDriverEntries(platform));
   if (serverHelpersForTarget(platform, arch).includes("speech-helper")) {
     entries.push("speech-helper/package.json", "speech-helper/dist/main.js", "speech-helper/node_modules/");
   }

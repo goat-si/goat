@@ -34,7 +34,7 @@ import {
   type EnvironmentId,
 } from "@goat/contracts";
 import { Atom } from "effect/reactivity";
-import { useNavigation, type NavigationProp, type ParamListBase } from "@react-navigation/native";
+import { useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { Alert, type AlertButton, AppState, Platform, Pressable, Text, View } from "react-native";
 import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu";
@@ -51,6 +51,7 @@ import { useMobileBotPreview } from "./useMobileBotPreview";
 import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
 import { useMobileBotManage } from "./useMobileBotManage";
 import { isComputerReadable, useComputerReadable } from "./useKeptPerComputer";
+import { whereNow } from "./whereNow";
 
 const NO_PERMISSION = Atom.make(false);
 const OfflineBotRoster = lazy(() => import("./OfflineBotRoster"));
@@ -475,24 +476,3 @@ type RowAction = {
   readonly destructive?: boolean;
   readonly act: () => void;
 };
-type Navigation = Omit<NavigationProp<ParamListBase>, "getParent"> & {
-  getParent: () => Navigation | undefined;
-};
-type Route = { readonly key: string; readonly params?: object; readonly state?: State };
-type State = { readonly index?: number; readonly routes: ReadonlyArray<Route> };
-
-/** The focused route at every level, with its params. */
-function whereNow(navigation: ReturnType<typeof useNavigation>): string {
-  let root = navigation as unknown as Navigation;
-  for (let parent = root.getParent(); parent !== undefined; parent = parent.getParent())
-    root = parent;
-  const focused: Array<[string, object | null]> = [];
-  let state: State | undefined = root.getState() as State;
-  while (state !== undefined) {
-    const route: Route | undefined = state.routes[state.index ?? 0];
-    if (route === undefined) break;
-    focused.push([route.key, route.params ?? null]);
-    state = route.state;
-  }
-  return JSON.stringify(focused);
-}

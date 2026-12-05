@@ -270,6 +270,7 @@ import {
 import { ThreadMcpApp } from "./McpAppWebView";
 import { assetEnvironment } from "../../state/assets";
 import { MessageAttachmentImage } from "./MessageAttachmentImage";
+import { MessageImageCollage } from "./MessageImageCollage";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { readEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { projectEnvironment } from "../../state/projects";
@@ -587,28 +588,38 @@ function MessageAttachmentList(props: {
   readonly onPressPreview: (source: FilePreviewSource) => void;
   readonly onPlaybackStart: () => void;
 }) {
-  return props.attachments.map((attachment) =>
-    isImageAttachment(attachment) ? (
-      <MessageAttachmentImage
-        key={attachment.id}
-        environmentId={props.environmentId}
-        attachmentId={attachment.id}
-        name={attachment.name}
-        mimeType={attachment.mimeType}
-        className="mt-1.5 aspect-[1.3] w-full rounded-[18px] bg-subtle-strong"
-        onPressPreview={props.onPressPreview}
-      />
-    ) : isFileAttachment(attachment) ? (
-      <MessageAttachmentFile
-        key={attachment.id}
-        environmentId={props.environmentId}
-        attachment={attachment}
-        onPressPreview={props.onPressPreview}
-        onPlaybackStart={props.onPlaybackStart}
-      />
-    ) : (
-      <MessageAttachmentUnknown key={attachment.id} name={attachment.name} />
-    ),
+  const imageItems = props.attachments.flatMap((attachment) =>
+    isImageAttachment(attachment) ? [{ attachment }] : [],
+  );
+  const nonImageAttachments = props.attachments.filter(
+    (attachment) => !isImageAttachment(attachment),
+  );
+  return (
+    <>
+      {imageItems.length > 0 ? (
+        <View className="mt-1.5">
+          <MessageImageCollage
+            environmentId={props.environmentId}
+            images={imageItems}
+            tileBackgroundClassName="bg-subtle-strong"
+            onPressPreview={props.onPressPreview}
+          />
+        </View>
+      ) : null}
+      {nonImageAttachments.map((attachment) =>
+        isFileAttachment(attachment) ? (
+          <MessageAttachmentFile
+            key={attachment.id}
+            environmentId={props.environmentId}
+            attachment={attachment}
+            onPressPreview={props.onPressPreview}
+            onPlaybackStart={props.onPlaybackStart}
+          />
+        ) : (
+          <MessageAttachmentUnknown key={attachment.id} name={attachment.name} />
+        ),
+      )}
+    </>
   );
 }
 
@@ -1376,50 +1387,108 @@ function renderFeedEntry(
                 )}
                 {/* An empty container still takes a gap, which pads every attachment-free bubble. */}
                 {visibleAttachments.length > 0 ? (
-                  <View className={inlineAttachmentIds.size ? "flex-row flex-wrap gap-2" : "gap-2"}>
-                    {visibleAttachments.map((attachment) => {
-                      return isImageAttachment(attachment) ? (
-                        <MessageAttachmentImage
-                          key={attachment.id}
-                          environmentId={props.environmentId}
-                          attachmentId={attachment.id}
-                          name={attachment.name}
-                          mimeType={attachment.mimeType}
-                          handoff={sentImageHandoff(
-                            props.environmentId,
-                            message.id,
-                            attachments.indexOf(attachment),
-                          )}
-                          className={
-                            inlineAttachmentIds.size
-                              ? "h-24 w-24 rounded-[14px] bg-user-bubble-foreground/15"
-                              : "aspect-[1.3] w-full rounded-[14px] bg-user-bubble-foreground/15"
-                          }
-                          onPressPreview={props.onPressPreview}
-                        />
-                      ) : isFileAttachment(attachment) && videoMimeType(attachment) !== null ? (
-                        <UserMessageVideo
-                          key={attachment.id}
-                          environmentId={props.environmentId}
-                          messageId={message.id}
-                          index={attachments.indexOf(attachment)}
-                          local={null}
-                          uploaded={attachment}
-                          onPlaybackStart={props.onPlaybackStart}
-                        />
-                      ) : isFileAttachment(attachment) ? (
-                        <MessageAttachmentFile
-                          key={attachment.id}
-                          environmentId={props.environmentId}
-                          attachment={attachment}
-                          onPressPreview={props.onPressPreview}
-                          onPlaybackStart={props.onPlaybackStart}
-                        />
-                      ) : (
-                        <MessageAttachmentUnknown key={attachment.id} name={attachment.name} />
-                      );
-                    })}
-                  </View>
+                  inlineAttachmentIds.size ? (
+                    <View className="flex-row flex-wrap gap-2">
+                      {visibleAttachments.map((attachment) => {
+                        return isImageAttachment(attachment) ? (
+                          <MessageAttachmentImage
+                            key={attachment.id}
+                            environmentId={props.environmentId}
+                            attachmentId={attachment.id}
+                            name={attachment.name}
+                            mimeType={attachment.mimeType}
+                            handoff={sentImageHandoff(
+                              props.environmentId,
+                              message.id,
+                              attachments.indexOf(attachment),
+                            )}
+                            className="h-24 w-24 rounded-[14px] bg-user-bubble-foreground/15"
+                            onPressPreview={props.onPressPreview}
+                          />
+                        ) : isFileAttachment(attachment) && videoMimeType(attachment) !== null ? (
+                          <UserMessageVideo
+                            key={attachment.id}
+                            environmentId={props.environmentId}
+                            messageId={message.id}
+                            index={attachments.indexOf(attachment)}
+                            local={null}
+                            uploaded={attachment}
+                            onPlaybackStart={props.onPlaybackStart}
+                          />
+                        ) : isFileAttachment(attachment) ? (
+                          <MessageAttachmentFile
+                            key={attachment.id}
+                            environmentId={props.environmentId}
+                            attachment={attachment}
+                            onPressPreview={props.onPressPreview}
+                            onPlaybackStart={props.onPlaybackStart}
+                          />
+                        ) : (
+                          <MessageAttachmentUnknown key={attachment.id} name={attachment.name} />
+                        );
+                      })}
+                    </View>
+                  ) : (
+                    <View className="gap-2">
+                      {(() => {
+                        const imageItems = visibleAttachments.flatMap((attachment) =>
+                          isImageAttachment(attachment)
+                            ? [
+                                {
+                                  attachment,
+                                  handoff: sentImageHandoff(
+                                    props.environmentId,
+                                    message.id,
+                                    attachments.indexOf(attachment),
+                                  ),
+                                },
+                              ]
+                            : [],
+                        );
+                        const otherAttachments = visibleAttachments.filter(
+                          (attachment) => !isImageAttachment(attachment),
+                        );
+                        return (
+                          <>
+                            {imageItems.length > 0 ? (
+                              <MessageImageCollage
+                                environmentId={props.environmentId}
+                                images={imageItems}
+                                tileBackgroundClassName="bg-user-bubble-foreground/15"
+                                onPressPreview={props.onPressPreview}
+                              />
+                            ) : null}
+                            {otherAttachments.map((attachment) =>
+                              isFileAttachment(attachment) && videoMimeType(attachment) !== null ? (
+                                <UserMessageVideo
+                                  key={attachment.id}
+                                  environmentId={props.environmentId}
+                                  messageId={message.id}
+                                  index={attachments.indexOf(attachment)}
+                                  local={null}
+                                  uploaded={attachment}
+                                  onPlaybackStart={props.onPlaybackStart}
+                                />
+                              ) : isFileAttachment(attachment) ? (
+                                <MessageAttachmentFile
+                                  key={attachment.id}
+                                  environmentId={props.environmentId}
+                                  attachment={attachment}
+                                  onPressPreview={props.onPressPreview}
+                                  onPlaybackStart={props.onPlaybackStart}
+                                />
+                              ) : (
+                                <MessageAttachmentUnknown
+                                  key={attachment.id}
+                                  name={attachment.name}
+                                />
+                              ),
+                            )}
+                          </>
+                        );
+                      })()}
+                    </View>
+                  )
                 ) : null}
                 {presentation.standingInstructions ? (
                   <StandingInstructionsRow block={presentation.standingInstructions} />

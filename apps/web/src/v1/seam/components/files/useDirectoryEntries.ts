@@ -19,6 +19,7 @@ import { useTimelineThreadId } from "../../goat2/timeline/threadContext.ts";
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { EnvironmentId, ProjectEntry } from "@goat/contracts";
 import {
+  isAbsoluteWorkspacePath,
   joinWorkspaceDirectoryPath,
   stripWorkspaceDirectoryPrefix,
 } from "../../goat2/files/fileReadError.ts";
@@ -26,7 +27,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { useClient, useHostSelector } from "../../../../host/HostProvider.tsx";
 import type { WorkspaceWatchFrame } from "../../../../host/client.ts";
-import { findThreadCard } from "../../../../host/threadIdentity.ts";
+import { findThreadCard, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { readExpandedDirectories } from "../../../components/files/fileTreeExpansion";
 
 type Watch = ReturnType<ReturnType<typeof useClient>["watchWorkspace"]>;
@@ -61,9 +62,12 @@ export function useDirectoryEntries(
   const threadId = useTimelineThreadId();
   const hostFolder = options?.hostFolder === true;
   const workspaceRoot = options?.workspaceRoot ?? cwd;
-  const isRemoteThread =
-    threadId !== null &&
-    findThreadCard(client.getSnapshot().state.cards, threadId)?.machine != null;
+  const isRemoteThread = useHostSelector(
+    (s) =>
+      threadId !== null &&
+      (findThreadCard(s.state.cards, threadId)?.machine != null || threadKeyParts(threadId) !== null),
+    Object.is,
+  );
   // Local outside-repo host folders omit `threadId` so worktree threads are not rejected by
   // `check_thread_read_cwd`; remote outside-repo host folders keep `threadId` + the thread's
   // workspace `cwd` and pass the folder in `directoryPath` so the host routes to the owning machine.
@@ -86,6 +90,7 @@ export function useDirectoryEntries(
   // Listed folders a refresh has not read again yet. `revalidate` reads one once it is on screen.
   const stale = useRef(new Set<string>());
   const active = useRef(true);
+  const effectGeneration = useRef(0);
   const running = useRef(0);
   const waiting = useRef<Array<() => void>>([]);
   const watch = useRef<Watch | null>(null);
@@ -134,6 +139,7 @@ export function useDirectoryEntries(
   };
 
   const startRequest = (directoryPath: string, refresh: boolean, silent: boolean): Promise<void> => {
+    const requestGeneration = effectGeneration.current;
     loaded.current.add(directoryPath);
     requested.current.add(directoryPath);
     stale.current.delete(directoryPath);
@@ -141,16 +147,17 @@ export function useDirectoryEntries(
       if (running.current >= 4) await new Promise<void>((resolve) => waiting.current.push(resolve));
       else running.current++;
       const wireDirectoryPath = joinWorkspaceDirectoryPath(baseDirectory, directoryPath);
-      const result = active.current
-        ? await client.workspaceListEntries(listCwd, wireDirectoryPath, listScope)
-        : undefined;
+      const result =
+        active.current && effectGeneration.current === requestGeneration
+          ? await client.workspaceListEntries(listCwd, wireDirectoryPath, listScope)
+          : undefined;
       const next = waiting.current.shift();
       if (next) next();
       else running.current--;
       return result;
     })()
       .then((result) => {
-        if (!active.current || !result) return;
+        if (!active.current || effectGeneration.current !== requestGeneration || !result) return;
         const listing = result.ok ? result.value?.workspaceListing : undefined;
         if (listing) {
           const normalizedEntries =
@@ -158,7 +165,10 @@ export function useDirectoryEntries(
               ? listing.entries
               : listing.entries.flatMap((entry) => {
                   const stripped = stripWorkspaceDirectoryPrefix(entry.path, baseDirectory);
-                  if (stripped.length === 0 || (stripped === entry.path && entry.path.startsWith("/"))) {
+                  if (
+                    stripped.length === 0 ||
+                    (stripped === entry.path && isAbsoluteWorkspacePath(entry.path))
+                  ) {
                     return [];
                   }
                   return stripped === entry.path ? [entry] : [{ ...entry, path: stripped }];
@@ -199,6 +209,7 @@ export function useDirectoryEntries(
         }
       })
       .finally(() => {
+        if (effectGeneration.current !== requestGeneration) return;
         requests.current.delete(directoryPath);
         if (!active.current) return;
         if (!silent) setPending((count) => count - 1);
@@ -289,11 +300,26 @@ export function useDirectoryEntries(
   };
   useEffect(() => {
     active.current = true;
+    const isRerun = effectGeneration.current > 0;
+    effectGeneration.current += 1;
+    if (isRerun) {
+      requests.current.clear();
+      followUpRefreshes.current.clear();
+      loaded.current.clear();
+      requested.current.clear();
+      stale.current.clear();
+      listings.current = new Map();
+      setDirectories(new Map());
+      setErrors(new Map());
+      setPending(1);
+      setLoadingDirectories(new Set([""]));
+    }
     if (!requests.current.has("") && !loaded.current.has("")) void startRequest("", false, false);
     subscribe();
     askGitStatus();
     return () => {
       active.current = false;
+      effectGeneration.current += 1;
       watch.current?.close();
       watch.current = null;
       if (gitStatusTimer.current !== null) clearTimeout(gitStatusTimer.current);
@@ -301,7 +327,7 @@ export function useDirectoryEntries(
     };
     // v1 keys this effect on its request function; the panel remounts for another cwd.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, cwd, threadId]);
+  }, [client, cwd, threadId, isRemoteThread, listCwd, baseDirectory]);
 
   // A folder read fails at once while the host is unreachable; read it again once the connection is back
   // rather than leaving the error until someone retries by hand (v1 followed the session generation).
