@@ -430,6 +430,7 @@ fn peer_launch(
             caller_thread_title: None,
             launched_by: None,
             bot_work_kind: kind,
+            bot_owner: None,
             interaction_mode: None,
         },
     }

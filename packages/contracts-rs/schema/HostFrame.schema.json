@@ -646,6 +646,13 @@
         "name": {
           "type": "string"
         },
+        "pendingRemoteStops": {
+          "description": "Remote stops durably queued after a tools change and not yet acknowledged.",
+          "items": {
+            "$ref": "#/$defs/PendingRemoteStop"
+          },
+          "type": "array"
+        },
         "purpose": {
           "type": "string"
         },
@@ -10770,6 +10777,42 @@
         "remote_added"
       ],
       "type": "string"
+    },
+    "PendingRemoteStop": {
+      "properties": {
+        "correlationId": {
+          "type": "string"
+        },
+        "machineName": {
+          "type": "string"
+        },
+        "machineNodeId": {
+          "type": "string"
+        },
+        "sinceMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "machineNodeId",
+        "machineName",
+        "correlationId",
+        "sinceMs"
+      ],
+      "type": "object"
     },
     "PendingRepositoryPublish": {
       "description": "A publish that may be resumed without creating another remote repository.",

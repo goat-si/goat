@@ -153,6 +153,64 @@ async fn reopen(t: T) -> T {
     T { host, fake, dir }
 }
 
+#[tokio::test]
+async fn startup_loads_narrowed_bot_before_resuming_its_queued_input() {
+    let t = setup_steering_opts(false, quiet).await;
+    let (profile, tid) = bot(&t);
+    say(&t, &tid, "ordering-first", "first").await;
+    eventually("first bot run", || running(&t, &tid)).await;
+    say(&t, &tid, "ordering-queued", "queued").await;
+    eventually("queued input", || {
+        t.host
+            .store()
+            .fold(&tid)
+            .is_some_and(|f| !f.queued_inputs.is_empty())
+    })
+    .await;
+    let T { host, fake, dir } = t;
+    host.shutdown().await;
+    drop(host);
+    let path = dir.path().to_path_buf();
+    let bot_path = path.join("bots").join(format!("{}.json", profile.bot_id));
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&bot_path).unwrap()).unwrap();
+    saved["tools"] = serde_json::json!({"mcpServers":["github"], "skills":"all"});
+    std::fs::write(&bot_path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let (store, report) = LaneAStore::open(&path).unwrap();
+    let settled: Vec<ThreadId> = report
+        .settled
+        .iter()
+        .map(|s| ThreadId::new(s.thread_id.clone()))
+        .collect();
+    let pause = Arc::new(goat2_host::mcp::remote_dispatch::TestPause::default());
+    let mut opts = options(path.clone(), 2);
+    opts.bot_tools_enabled = true;
+    opts.test_settle_pause = Some(pause.clone());
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        StallRecorder::open(&path).unwrap(),
+    )
+    .unwrap();
+    let runner = host.clone();
+    let start = tokio::spawn(async move { runner.start(&settled).await });
+    tokio::time::timeout(Duration::from_secs(10), pause.entered.notified())
+        .await
+        .unwrap();
+    let loaded = host
+        .bots()
+        .into_iter()
+        .any(|b| b.bot_id == profile.bot_id && b.tools.is_some());
+    pause.release.notify_one();
+    start.await.unwrap().unwrap();
+    assert!(
+        loaded,
+        "settlement resumed before narrowed bot profiles loaded"
+    );
+    host.shutdown().await;
+}
+
 async fn eventually(what: &str, f: impl Fn() -> bool) {
     let start = Instant::now();
     while !f() {

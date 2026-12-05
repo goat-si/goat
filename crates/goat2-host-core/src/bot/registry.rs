@@ -287,10 +287,11 @@ pub(crate) fn sync_bot_after_deferred_switch(
             }
         };
         if updated_in_memory {
-            let _ = host
-                .inner
-                .cards_tx
-                .send(CardUpdate::BotChanged(Arc::new(record.profile)));
+            let _ = host.inner.cards_tx.send(CardUpdate::BotChanged(Arc::new(
+                host.inner
+                    .remote_dispatch
+                    .decorate_bot(host, record.profile),
+            )));
         }
     }
     Ok(())
@@ -378,6 +379,7 @@ fn create_bot_chosen_by(
         archived_at: None,
         exclude_shared_memory: false,
         approved_fallbacks: Vec::new(),
+        pending_remote_stops: Vec::new(),
     };
     save_bot_record(
         host,
@@ -388,10 +390,11 @@ fn create_bot_chosen_by(
         },
     )?;
     host.inner.bots.lock().expect("bots").push(profile.clone());
-    let _ = host
-        .inner
-        .cards_tx
-        .send(CardUpdate::BotChanged(Arc::new(profile.clone())));
+    let _ = host.inner.cards_tx.send(CardUpdate::BotChanged(Arc::new(
+        host.inner
+            .remote_dispatch
+            .decorate_bot(host, profile.clone()),
+    )));
     Ok(profile)
 }
 
@@ -532,10 +535,11 @@ fn update_bot_record_if(
             *slot = profile.clone();
         }
     }
-    let _ = host
-        .inner
-        .cards_tx
-        .send(CardUpdate::BotChanged(Arc::new(profile.clone())));
+    let _ = host.inner.cards_tx.send(CardUpdate::BotChanged(Arc::new(
+        host.inner
+            .remote_dispatch
+            .decorate_bot(host, profile.clone()),
+    )));
     Ok(Some(profile))
 }
 
@@ -844,6 +848,7 @@ mod tests {
             archived_at: None,
             exclude_shared_memory: false,
             approved_fallbacks: Vec::new(),
+            pending_remote_stops: Vec::new(),
         };
 
         // Plain BotProfile JSON deserializes as BotRecord with no pending switch.

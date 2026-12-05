@@ -446,7 +446,7 @@ pub(crate) async fn update_bot_with_memory_isolation(
     Ok(CommandValue {
         bot_id: Some(updated.bot_id.clone()),
         thread_id: Some(updated.session_thread_id.clone()),
-        bot: Some(updated),
+        bot: Some(host.inner.remote_dispatch.decorate_bot(host, updated)),
         ..Default::default()
     })
 }

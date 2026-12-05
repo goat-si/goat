@@ -131,6 +131,25 @@ pub struct BotProfile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<crate::ApprovedFallback>>")]
     pub approved_fallbacks: Vec<crate::model_policy::ApprovedFallback>,
+    /// Remote stops durably queued after a tools change and not yet acknowledged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<PendingRemoteStop>>")]
+    pub pending_remote_stops: Vec<PendingRemoteStop>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingRemoteStop {
+    pub machine_node_id: String,
+    pub machine_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_id: Option<ThreadId>,
+    pub correlation_id: String,
+    #[serde(with = "crate::serde_util::safe_i64")]
+    #[ts(as = "i64")]
+    #[schemars(with = "i64")]
+    pub since_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -250,6 +269,7 @@ mod tests {
             exclude_shared_memory: true,
             tools: None,
             approved_fallbacks: Vec::new(),
+            pending_remote_stops: Vec::new(),
         };
         let encoded = serde_json::to_value(&isolated).unwrap();
         assert_eq!(encoded["excludeSharedMemory"], serde_json::json!(true));

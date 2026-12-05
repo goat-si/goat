@@ -465,6 +465,7 @@ export type * from "./ParentRef.ts";
 export type * from "./PeerFrame.ts";
 export type * from "./PendingHandoff.ts";
 export type * from "./PendingPublishStage.ts";
+export type * from "./PendingRemoteStop.ts";
 export type * from "./PendingRepositoryPublish.ts";
 export type * from "./PermissionGuideBundlePath.ts";
 export type * from "./PermissionGuideName.ts";

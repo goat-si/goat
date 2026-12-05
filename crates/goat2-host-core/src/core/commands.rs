@@ -10101,7 +10101,10 @@ impl WsHost for Host {
     }
 
     fn bots(&self) -> Vec<BotProfile> {
-        self.inner.bots.lock().expect("bots").clone()
+        self.bots_snapshot()
+            .into_iter()
+            .map(|b| self.inner.remote_dispatch.decorate_bot(self, b))
+            .collect()
     }
 
     fn serve_card(&self, card: ThreadCard) -> ThreadCard {

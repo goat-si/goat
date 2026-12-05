@@ -21,6 +21,10 @@ use crate::store::StoreResult;
 const RECOVERY_PAGE_LINES: usize = 512;
 
 pub(crate) async fn settle_and_resume(host: &Host, settled: &[ThreadId]) -> StoreResult<()> {
+    if let Some(pause) = &host.options().test_settle_pause {
+        pause.entered.notify_one();
+        pause.release.notified().await;
+    }
     let store = host.inner.store.clone();
     let restarted: HashSet<&ThreadId> = settled.iter().collect();
     // Threads are picked from their cards first: a fold can read the thread's whole log, and

@@ -33,6 +33,8 @@ pub const MESH_CAP_REMOTE_STOP: &str = "remote_dispatch.stop/1";
 pub const MESH_CAP_REMOTE_CANCEL: &str = "remote_dispatch.cancel/1";
 /// Durable cancellation fences launch admission and cascades to remote descendants.
 pub const MESH_CAP_REMOTE_CANCEL_V2: &str = "remote_dispatch.cancel/2";
+/// Peer persists and propagates the bot origin and launch-time tools across further hops.
+pub const MESH_CAP_REMOTE_BOT_OWNER: &str = "remote_dispatch.bot_owner/1";
 /// Peer serves `PeerRpcBody::OrganizeThread`: an agent pins, snoozes, settles or archives a thread
 /// there (its launch, or any thread for a full peer) under the caller's runtime mode. Older peers
 /// decode `PeerRpcBody` with `deny_unknown_fields`, so the op is sent only to a peer that
@@ -114,7 +116,7 @@ pub const MESH_CAP_OPENCODEX_CHILD_SYNC: &str = "opencodex.child_sync/1";
 /// (`ThreadCard.botWorkKind`, S1b). Older `remote_dispatch/1` peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so the field is sent only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_work_kind/1";
-pub const MESH_CAPABILITIES: [&str; 40] = [
+pub const MESH_CAPABILITIES: [&str; 41] = [
     "cards",
     "host_status",
     "usage",
@@ -126,6 +128,7 @@ pub const MESH_CAPABILITIES: [&str; 40] = [
     MESH_CAP_REMOTE_STOP,
     MESH_CAP_REMOTE_CANCEL,
     MESH_CAP_REMOTE_CANCEL_V2,
+    MESH_CAP_REMOTE_BOT_OWNER,
     MESH_CAP_REMOTE_ORGANIZE,
     MESH_CAP_REMOTE_DECISIONS,
     MESH_CAP_UI_START_THREAD,

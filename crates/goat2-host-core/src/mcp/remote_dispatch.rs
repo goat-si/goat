@@ -283,6 +283,8 @@ pub struct RemoteOriginBinding {
     /// never received is delivered again (the origin dedupes on `remote-complete:{corr}:{run}`).
     #[serde(default)]
     pub completion_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_owner: Option<goat2_host_peer::rpc::RemoteBotOwner>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1157,6 +1159,35 @@ impl RemoteDispatchService {
         Ok(ids.len())
     }
 
+    fn queue_cancel_durable(
+        &self,
+        id: &str,
+        reason: &str,
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+    ) -> std::io::Result<()> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if self.persist_blocked || self.ui_receipt_store_unreadable {
+            return Err(std::io::Error::other(
+                "remote cancellation ledger unavailable",
+            ));
+        }
+        if guard.persisted.dispatched.contains_key(id) {
+            guard
+                .persisted
+                .pending_cancels
+                .entry(id.to_owned())
+                .or_insert_with(|| PendingCancel {
+                    reason: reason.to_owned(),
+                    stopped_by,
+                    attempts: 0,
+                    next_attempt_at_ms: 0,
+                    requested_at_ms: chrono::Utc::now().timestamp_millis(),
+                });
+            self.persist_ui_locked(&guard.persisted)?;
+        }
+        Ok(())
+    }
+
     /// Tests only: behave as if every peer were too old for remote cancels.
     #[doc(hidden)]
     pub fn set_legacy_cancel_for_tests(&self, on: bool) {
@@ -1256,6 +1287,69 @@ impl RemoteDispatchService {
             .iter()
             .map(|(id, c)| (id.clone(), c.clone()))
             .collect()
+    }
+
+    pub(crate) fn decorate_bot(
+        &self,
+        host: &Host,
+        mut bot: goat2_contracts::BotProfile,
+    ) -> goat2_contracts::BotProfile {
+        let pending: Vec<_> = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            guard
+                .persisted
+                .pending_cancels
+                .iter()
+                .filter_map(|(id, cancel)| {
+                    guard
+                        .persisted
+                        .dispatched
+                        .get(id)
+                        .map(|dispatch| (id.clone(), cancel.clone(), dispatch.clone()))
+                })
+                .collect()
+        };
+        bot.pending_remote_stops = pending
+            .into_iter()
+            .filter_map(|(id, pending, dispatch)| {
+                let owner = dispatch
+                    .bot_tools_at_launch
+                    .as_ref()
+                    .map(|s| s.bot_id.clone())
+                    .or_else(|| {
+                        host.inner
+                            .store
+                            .card(&dispatch.origin_thread_id)
+                            .and_then(|card| crate::bot::tools::owner(host, &card))
+                            .map(|b| b.bot_id)
+                    });
+                (owner.as_ref() == Some(&bot.bot_id)).then_some(
+                    goat2_contracts::PendingRemoteStop {
+                        machine_node_id: dispatch.remote_peer_node_id,
+                        machine_name: dispatch.remote_peer_name,
+                        thread_id: dispatch.remote_thread_id,
+                        correlation_id: id,
+                        since_ms: pending.requested_at_ms,
+                    },
+                )
+            })
+            .collect();
+        bot.pending_remote_stops.sort_by(|a, b| {
+            a.machine_node_id
+                .cmp(&b.machine_node_id)
+                .then_with(|| a.correlation_id.cmp(&b.correlation_id))
+        });
+        bot
+    }
+
+    fn publish_bot_stops(&self, host: &Host) {
+        for bot in host.bots_snapshot() {
+            let bot = self.decorate_bot(host, bot);
+            let _ = host
+                .inner
+                .cards_tx
+                .send(crate::api::CardUpdate::BotChanged(Arc::new(bot)));
+        }
     }
 
     /// Record whether `after_run` delivered `(thread_id, run_id)` to a live `thread.wait` caller
@@ -1533,6 +1627,7 @@ pub(crate) struct PeerRpcClient {
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_CANCEL].
     supports_remote_cancel: bool,
     supports_remote_cancel_v2: bool,
+    supports_remote_bot_owner: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_ORGANIZE].
     supports_remote_organize: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DECISIONS].
@@ -1762,6 +1857,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_CANCEL_V2),
+        supports_remote_bot_owner: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_BOT_OWNER),
         supports_remote_organize: hello
             .hello
             .capabilities
@@ -2498,6 +2598,38 @@ fn tools_epoch(host: &Host, caller: &Caller) -> Option<(goat2_contracts::BotId, 
     let bot = crate::bot::tools::owner(host, &card)?;
     let epoch = *epochs.get(&bot.bot_id).unwrap_or(&0);
     Some((bot.bot_id, epoch))
+}
+
+fn inherited_bot_owner(
+    host: &Host,
+    thread_id: &ThreadId,
+) -> Option<goat2_host_peer::rpc::RemoteBotOwner> {
+    let mut current = thread_id.clone();
+    let mut seen = HashSet::new();
+    while seen.insert(current.clone()) {
+        let binding = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .persisted
+            .origin_bindings
+            .get(current.as_str())
+            .and_then(|b| b.bot_owner.clone());
+        if binding.is_some() {
+            return binding;
+        }
+        let card = host.inner.store.card(&current)?;
+        current = if let Some(parent) = card.parent {
+            parent.thread_id
+        } else if let Some(launch) = card.launched_by {
+            ThreadId::new(launch.thread_id.as_str())
+        } else {
+            return None;
+        };
+    }
+    None
 }
 
 /// `thread.launch` MCP handler (local + remote Pen 2 dispatch).
@@ -3437,6 +3569,33 @@ async fn launch_on_remote_peer(
     if let Err(e) = verify_caller_active(host, caller).await {
         return e;
     }
+    let inherited_owner = inherited_bot_owner(host, &caller.thread_id);
+    if host.options().bot_tools_enabled
+        && tools_epoch.is_some()
+        && WsHost::this_machine(host).is_none()
+    {
+        return SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "local_identity_unavailable",
+            "The local machine identity is not available for bot dispatch yet.",
+            true,
+        );
+    }
+    let local_owner = if host.options().bot_tools_enabled {
+        tools_epoch
+            .as_ref()
+            .and_then(|(id, _)| host.bot(id))
+            .map(|bot| goat2_host_peer::rpc::RemoteBotOwner {
+                bot_id: bot.bot_id,
+                origin_node_id: WsHost::this_machine(host)
+                    .map(|m| m.node_id)
+                    .expect("checked local machine identity"),
+                tools: bot.tools,
+            })
+    } else {
+        None
+    };
+    let bot_owner = inherited_owner.or(local_owner);
 
     let correlation_id = new_id("corr");
     let local_placer = WsHost::this_machine(host)
@@ -3474,9 +3633,8 @@ async fn launch_on_remote_peer(
         Ok(c) => c,
         Err(err) => return err,
     };
-    if host.options().bot_tools_enabled
-        && tools_epoch.is_some()
-        && !client.supports_remote_cancel_v2
+    if bot_owner.is_some()
+        && (!client.supports_remote_cancel_v2 || !client.supports_remote_bot_owner)
     {
         return SurfaceResult::err(
             ErrorCode::FailedPrecondition,
@@ -3743,6 +3901,7 @@ async fn launch_on_remote_peer(
         caller_thread_title,
         launched_by: outbound_launched_by,
         bot_work_kind: outbound_bot_work_kind,
+        bot_owner,
     };
     // Phase 2: Send RPC frame. If transport fails post-send (uncertain outcome), KEEP the
     // provisional dispatched entry so reports from a remotely-started thread are still accepted!
@@ -4199,13 +4358,18 @@ pub async fn run_pending_cancels(host: &Host, now_ms: i64, force: bool) {
     for (id, pending, dispatched) in svc.due_cancels(now_ms, force) {
         let Some(d) = dispatched else {
             svc.cancel_done(&id);
+            svc.publish_bot_stops(host);
             continue;
         };
         match cancel_dispatched(host, &d, &pending.reason, pending.stopped_by.clone()).await {
-            Ok(CancelAttempt::Cancelled) => svc.cancel_done(&id),
+            Ok(CancelAttempt::Cancelled) => {
+                svc.cancel_done(&id);
+                svc.publish_bot_stops(host);
+            }
             Ok(CancelAttempt::NotLaunched) => {
                 if missing_binding_grace_expired(&pending, now_ms) {
                     svc.cancel_done(&id);
+                    svc.publish_bot_stops(host);
                 } else {
                     svc.cancel_failed(&id, now_ms);
                 }
@@ -4245,9 +4409,8 @@ pub(crate) fn reconcile_bot_tools_on_start(host: &Host) -> std::io::Result<()> {
                 .as_ref()
                 .map(crate::bot::tools::stopped_reason)
                 .unwrap_or_else(|| "Stopped: the bot profile is unavailable".to_owned());
-            let origins = std::collections::HashSet::from([dispatch.origin_thread_id]);
-            host.inner.remote_dispatch.queue_cancels_from(
-                &origins,
+            host.inner.remote_dispatch.queue_cancel_durable(
+                &dispatch.correlation_id,
                 &reason,
                 Some(goat2_contracts::StoppedBy::ToolsChanged),
             )?;
@@ -6267,6 +6430,7 @@ pub async fn handle_peer_rpc_with_access(
             caller_thread_title,
             launched_by,
             bot_work_kind,
+            bot_owner,
         } => {
             // Boxed: the launch future is the largest branch, and keeping it out of this future
             // keeps every peer RPC (panels, git status) within a test thread's stack in debug.
@@ -6293,6 +6457,7 @@ pub async fn handle_peer_rpc_with_access(
                 caller_thread_title,
                 launched_by,
                 bot_work_kind,
+                bot_owner,
             ))
             .await
         }
@@ -7780,8 +7945,24 @@ async fn handle_remote_launch(
     caller_thread_title: Option<String>,
     incoming_launched_by: Option<LaunchLineage>,
     incoming_bot_work_kind: Option<BotWorkKindKnown>,
+    incoming_bot_owner: Option<goat2_host_peer::rpc::RemoteBotOwner>,
 ) -> SurfaceResult {
     let title = title.trim().to_owned();
+    if incoming_bot_owner.as_ref().is_some_and(|owner| {
+        !valid_id_token(owner.bot_id.as_str())
+            || !valid_id_token(&owner.origin_node_id)
+            || owner
+                .tools
+                .as_ref()
+                .is_some_and(|tools| crate::bot::tools::check(tools).is_err())
+    }) {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "Invalid bot ownership on remote launch",
+            false,
+        );
+    }
     if title.is_empty() || title.chars().count() > 200 {
         return SurfaceResult::err(
             ErrorCode::InvalidRequest,
@@ -7880,6 +8061,10 @@ async fn handle_remote_launch(
     // launches without a kind (and of older origins) keep matching.
     let fingerprint = match incoming_bot_work_kind {
         Some(kind) => format!("{fingerprint}|botWorkKind={}", json!(kind)),
+        None => fingerprint,
+    };
+    let fingerprint = match &incoming_bot_owner {
+        Some(owner) => format!("{fingerprint}|botOwner={}", json!(owner)),
         None => fingerprint,
     };
 
@@ -8022,6 +8207,7 @@ async fn handle_remote_launch(
                     caller_thread_title,
                     incoming_launched_by,
                     incoming_bot_work_kind,
+                    incoming_bot_owner,
                     Some(&key_bg),
                     &fp_bg,
                 )
@@ -8080,6 +8266,7 @@ async fn handle_remote_launch(
         caller_thread_title,
         incoming_launched_by,
         incoming_bot_work_kind,
+        incoming_bot_owner,
         None,
         &fingerprint,
     )
@@ -8143,6 +8330,7 @@ async fn execute_remote_launch(
     caller_thread_title: Option<String>,
     incoming_launched_by: Option<LaunchLineage>,
     incoming_bot_work_kind: Option<BotWorkKindKnown>,
+    incoming_bot_owner: Option<goat2_host_peer::rpc::RemoteBotOwner>,
     dedupe_key: Option<&str>,
     fingerprint: &str,
 ) -> SurfaceResult {
@@ -8343,6 +8531,7 @@ async fn execute_remote_launch(
         report_receipts: HashMap::new(),
         created_at: now_rfc3339(),
         completion_seq: None,
+        bot_owner: incoming_bot_owner,
     };
     {
         let mut guard = host
@@ -8381,7 +8570,20 @@ async fn execute_remote_launch(
             .persisted
             .origin_bindings
             .insert(card.id.as_str().to_owned(), binding.clone());
-        host.inner.remote_dispatch.persist_locked(&guard.persisted);
+        if let Err(error) = host
+            .inner
+            .remote_dispatch
+            .persist_ui_locked(&guard.persisted)
+        {
+            guard.persisted.origin_bindings.remove(card.id.as_str());
+            tracing::warn!(%error, "could not persist remote launch ownership");
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "remote_state_unavailable",
+                "Could not persist remote launch binding",
+                true,
+            );
+        }
     }
 
     // Subscribe to thread completion BEFORE dispatching initial input so fast runs are never missed.
@@ -10603,6 +10805,7 @@ mod unit_tests {
                     report_receipts: HashMap::new(),
                     created_at: now_rfc3339(),
                     completion_seq: None,
+                    bot_owner: None,
                 },
             );
         }

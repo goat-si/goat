@@ -258,6 +258,8 @@ pub struct HostOptions {
     /// default until the owner turns it on ([crate::bot::tools::switch_enabled]). Off:
     /// `host_status.botTools` is false and `update_bot.tools` is refused.
     pub bot_tools_enabled: bool,
+    #[doc(hidden)]
+    pub test_settle_pause: Option<Arc<crate::mcp::remote_dispatch::TestPause>>,
     pub data_dir: PathBuf,
     pub clone_allowed_roots: Option<Vec<PathBuf>>,
     pub clone_git_bin: Option<PathBuf>,
@@ -510,6 +512,7 @@ impl HostOptions {
             bot_tools_enabled: crate::bot::tools::switch_enabled(
                 std::env::var(crate::bot::tools::SWITCH_ENV).ok().as_deref(),
             ),
+            test_settle_pause: None,
             auto_settle_after: Some(Duration::from_millis(
                 (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
                     * crate::thread_actions::rules::DAY_MS) as u64,
@@ -2194,10 +2197,11 @@ impl Host {
             .set_child_syncer(crate::opencodex_child_sync::PeerChildSyncer::new(self));
         // Restore completion watchers BEFORE settle_and_resume resumes queued runs (P1-NEW-2).
         self.inner.remote_dispatch.restore_watchers(self);
+        // Queued bot turns must see their persisted tools before any actor resumes them.
+        crate::bot::registry::load_bots(self)?;
         settle::settle_and_resume(self, settled).await?;
         self.spawn_flusher();
         self.spawn_cursor_flusher();
-        crate::bot::registry::load_bots(self)?;
         if self.options().bot_tools_enabled {
             crate::mcp::remote_dispatch::reconcile_bot_tools_on_start(self)?;
         }

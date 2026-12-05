@@ -424,6 +424,7 @@ mod part2_tests {
             archived_at: None,
             exclude_shared_memory: false,
             approved_fallbacks: Vec::new(),
+            pending_remote_stops: Vec::new(),
         }
     }
 

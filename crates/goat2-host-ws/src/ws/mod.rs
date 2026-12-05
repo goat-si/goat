@@ -7185,6 +7185,7 @@ mod tests {
             archived_at: None,
             exclude_shared_memory: false,
             approved_fallbacks: Vec::new(),
+            pending_remote_stops: Vec::new(),
         };
         host.cards
             .send(CardUpdate::BotChanged(Arc::new(bot)))
@@ -11174,6 +11175,7 @@ mod tests {
             archived_at: None,
             exclude_shared_memory: false,
             approved_fallbacks: Vec::new(),
+            pending_remote_stops: Vec::new(),
         }
     }
 

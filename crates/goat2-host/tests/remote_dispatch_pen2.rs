@@ -2333,6 +2333,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
             caller_thread_title: None,
             launched_by: None,
             bot_work_kind: None,
+            bot_owner: None,
         },
     };
     let wire_json = serde_json::to_value(&wire_req).unwrap();
@@ -2687,6 +2688,7 @@ async fn remote_launch_carries_caller_title_and_never_trusts_spoofed_launched_by
                 run_id: None,
             }),
             bot_work_kind: None,
+            bot_owner: None,
         },
     };
     let resp = peer_b.host.handle_peer_rpc(&auth_peer, req).await;
@@ -5107,6 +5109,7 @@ async fn a_remote_launch_cwd_with_tilde_runs_in_the_receiving_hosts_home() {
             caller_thread_title: None,
             launched_by: None,
             bot_work_kind: None,
+            bot_owner: None,
         },
     };
     let resp = peer_b
@@ -6279,6 +6282,78 @@ async fn narrowing_cascades_to_remote_grandchild() {
 }
 
 #[tokio::test]
+async fn bot_owned_remote_worker_cannot_dispatch_to_legacy_grandchild() {
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::mcp::remote_dispatch::PeerRpcResponse;
+    use tokio_tungstenite::tungstenite::Message;
+    let members = &["peer-a", "peer-b", "peer-c"];
+    let a = make_peer("peer-a", members, manual_script()).await;
+    let b = make_peer("peer-b", members, manual_script()).await;
+    let da = LoopbackMeshDialer::new("peer-a", "peer-a");
+    da.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(da);
+    let (tx, mut rx) = mpsc::channel::<(PeerIo, Peer)>(4);
+    let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sent_peer = sent.clone();
+    tokio::spawn(async move {
+        while let Some((stream, _)) = rx.recv().await {
+            let sent = sent_peer.clone();
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            "remote_dispatch/1".into(),
+                            "remote_dispatch.cancel/1".into(),
+                        ],
+                        host_version: "legacy".into(),
+                    },
+                    machine: serde_json::from_value(
+                        serde_json::json!({"nodeId":"peer-c", "name":"Legacy C"}),
+                    )
+                    .unwrap(),
+                };
+                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .unwrap();
+                if let Some(Ok(Message::Text(raw))) = ws.next().await {
+                    sent.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let req: PeerRpcRequest = serde_json::from_str(&raw).unwrap();
+                    let response = PeerRpcResponse {
+                        req_id: req.req_id,
+                        ok: true,
+                        value: Some(serde_json::json!({"threadId":"legacy-child"})),
+                        error: None,
+                    };
+                    let _ = ws
+                        .send(Message::Text(
+                            serde_json::to_string(&response).unwrap().into(),
+                        ))
+                        .await;
+                }
+            });
+        }
+    });
+    let db = LoopbackMeshDialer::new("peer-b", "peer-b");
+    db.register("peer-a", "peer-a", a.streams.clone());
+    db.register("peer-c", "peer-c", tx);
+    b.host.set_peer_dialer(db);
+    let bot = create_bot_thread(&a.host, &a.fake, "lineage").await;
+    let (parent, _) = remote_launch_running(&a, &b, &bot, "lineage-parent").await;
+    let caller = wait_for_active_caller(&b.host, &b.fake, &parent).await;
+    let args: ThreadLaunchArgs = serde_json::from_value(serde_json::json!({"title":"legacy grandchild", "host":"peer-c", "message":"work", "clientRequestId":"legacy-grandchild"})).unwrap();
+    let result = b.host.thread_launch(&caller, args).await;
+    let error = surface_error(result);
+    assert_eq!(error.reason, "remote_outdated");
+    assert!(!sent.load(std::sync::atomic::Ordering::SeqCst));
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn restart_reconciles_dispatch_launched_with_broader_bot_tools() {
     let (a, b, _) = two_peers().await;
     let caller = create_bot_thread(&a.host, &a.fake, "restart-tools").await;
@@ -6306,7 +6381,7 @@ async fn restart_reconciles_dispatch_launched_with_broader_bot_tools() {
     drop(old_host);
     let root = dir.path();
     let state_path = root.join("remote-dispatch/state.json");
-    let state: serde_json::Value =
+    let mut state: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     assert!(
         state["dispatched"]
@@ -6317,6 +6392,13 @@ async fn restart_reconciles_dispatch_launched_with_broader_bot_tools() {
                 == serde_json::json!({"botId": bot.bot_id, "tools": null})),
         "launch did not persist its bot tools"
     );
+    let dispatches = state["dispatched"].as_object_mut().unwrap();
+    let mut newer = dispatches.values().next().unwrap().clone();
+    newer["correlationId"] = serde_json::json!("newer-current-tools");
+    newer["botToolsAtLaunch"]["tools"] =
+        serde_json::json!({"mcpServers":["github"], "skills":"all"});
+    dispatches.insert("newer-current-tools".into(), newer);
+    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let bot_path = root.join("bots").join(format!("{}.json", bot.bot_id));
     let mut profile: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&bot_path).unwrap()).unwrap();
@@ -6338,8 +6420,24 @@ async fn restart_reconciles_dispatch_launched_with_broader_bot_tools() {
     );
     let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
     dialer.register("peer-b", "peer-b", b.streams.clone());
-    host.set_peer_dialer(dialer);
     host.start(&[]).await.unwrap();
+    assert_eq!(
+        goat2_host::bot::tools::pending_remote_cancels(&host),
+        1,
+        "only the stale dispatch should be cancelled"
+    );
+    let profile = host
+        .bots()
+        .into_iter()
+        .find(|b| b.bot_id == bot.bot_id)
+        .unwrap();
+    assert_eq!(
+        profile.pending_remote_stops.len(),
+        1,
+        "pending stop remains visible after restart"
+    );
+    assert_eq!(profile.pending_remote_stops[0].machine_node_id, "peer-b");
+    host.set_peer_dialer(dialer);
     goat2_host::bot::tools::retry_remote_cancels(&host).await;
     assert_eq!(
         wait_run_finished(&b.host, &remote, &run).await,
@@ -6367,6 +6465,7 @@ async fn narrowing_cancels_a_remote_thread_and_holds_its_queue() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -6399,7 +6498,68 @@ async fn a_remote_cancel_that_cannot_reach_its_machine_is_retried() {
     let bot_caller = create_bot_thread(&a.host, &a.fake, "bot-r").await;
     let (tid, run) = remote_launch_running(&a, &b, &bot_caller, "tools-retry").await;
     dialer.unregister("peer-b");
-    narrow_bot_tools(&a.host, &bot_caller.thread_id, "narrow-r").await;
+    let mut updates = a.host.watch_cards();
+    let bot_id = a
+        .host
+        .bots()
+        .into_iter()
+        .find(|b| b.session_thread_id == bot_caller.thread_id)
+        .unwrap()
+        .bot_id;
+    let narrow: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type":"update_bot", "reqId":"r", "clientRequestId":"narrow-r", "botId":bot_id,
+        "tools":{"mcpServers":["github"], "skills":"all"}
+    }))
+    .unwrap();
+    let reply = a.host.command(narrow).await.unwrap();
+    let reply_json = serde_json::to_value(&reply).unwrap();
+    assert_eq!(
+        reply_json["bot"]["pendingRemoteStops"][0]["machineNodeId"],
+        "peer-b"
+    );
+    assert_eq!(
+        reply_json["bot"]["pendingRemoteStops"][0]["threadId"],
+        tid.as_str()
+    );
+    assert!(
+        reply_json["bot"]["pendingRemoteStops"][0]["sinceMs"]
+            .as_i64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(
+        reply_json["bot"]["pendingRemoteStops"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "update must expose the pending stop"
+    );
+    let profile = a
+        .host
+        .bots()
+        .into_iter()
+        .find(|b| b.bot_id == bot_id)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(profile).unwrap()["pendingRemoteStops"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(goat2_host::api::CardUpdate::BotChanged(bot)) = updates.recv().await
+                && bot.bot_id == bot_id
+                && !bot.pending_remote_stops.is_empty()
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
     let start = Instant::now();
     while a
         .host
@@ -6429,6 +6589,30 @@ async fn a_remote_cancel_that_cannot_reach_its_machine_is_retried() {
         goat2_contracts::RunOutcome::Interrupted
     );
     assert_eq!(goat2_host::bot::tools::pending_remote_cancels(&a.host), 0);
+    let profile = a
+        .host
+        .bots()
+        .into_iter()
+        .find(|b| b.bot_id == bot_id)
+        .unwrap();
+    assert!(
+        serde_json::to_value(profile)
+            .unwrap()
+            .get("pendingRemoteStops")
+            .is_none()
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(goat2_host::api::CardUpdate::BotChanged(bot)) = updates.recv().await
+                && bot.bot_id == bot_id
+                && bot.pending_remote_stops.is_empty()
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
     a.host.shutdown().await;
     b.host.shutdown().await;
 }
@@ -6575,6 +6759,7 @@ async fn an_older_peer_is_stopped_again_until_its_queue_is_quiet() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();

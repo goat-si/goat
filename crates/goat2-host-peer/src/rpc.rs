@@ -27,6 +27,14 @@ pub enum RemoteWorkKind {
     Task,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteBotOwner {
+    pub bot_id: goat2_contracts::BotId,
+    pub origin_node_id: String,
+    pub tools: Option<goat2_contracts::BotTools>,
+}
+
 /// Whether an origin report came from an explicit `origin.report` call or from host run observation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -170,6 +178,8 @@ pub enum PeerRpcBody {
         /// card. Sent only to a peer with [crate::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bot_work_kind: Option<BotWorkKindKnown>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bot_owner: Option<RemoteBotOwner>,
     },
     SendThread {
         caller_thread_id: ThreadId,
