@@ -15,6 +15,7 @@ import {
 } from "../fleet/machineActions.tsx";
 import { useClient, useMachineInterest, useMachineOpenState } from "../host/HostProvider.tsx";
 import { Planned, plannedProps } from "../planned/Planned.tsx";
+import { useAddMachine } from "../fleet/useAddMachine.tsx";
 import { DevicesSection } from "./DevicesSection.tsx";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
 import {
@@ -402,6 +403,7 @@ function MachineList(props: {
   readonly alerts: readonly FleetAlert[];
 }) {
   const webT = useWebT();
+  const addMachine = useAddMachine();
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
   const all = props.snapshot?.machines ?? [];
@@ -636,29 +638,54 @@ function MachineList(props: {
       <V1Boundary style={{ marginBottom: 6 }}>
         <ProviderUpdatesAction variant="machines" className="w-full justify-center" />
       </V1Boundary>
-      <button
-        type="button"
-        disabled
-        {...plannedProps("machines-add")}
-        style={{
-          all: "unset",
-          alignItems: "center",
-          borderRadius: 8,
-          boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
-          boxSizing: "border-box",
-          cursor: "default",
-          display: "flex",
-          flexShrink: 0,
-          gap: 6,
-          height: 34,
-          justifyContent: "center",
-          opacity: 0.5,
-        }}
-      >
-        <Plus />
-        <span style={mText(13, 18, INK, 500)}>{webT("settings.machines.addMachine")}</span>
-        <Planned id="machines-add" style={{ marginLeft: 4 }} />
-      </button>
+      {addMachine.available ? (
+        <button
+          type="button"
+          data-machines-add=""
+          onClick={addMachine.open}
+          style={{
+            all: "unset",
+            alignItems: "center",
+            borderRadius: 8,
+            boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
+            boxSizing: "border-box",
+            cursor: "pointer",
+            display: "flex",
+            flexShrink: 0,
+            gap: 6,
+            height: 34,
+            justifyContent: "center",
+          }}
+        >
+          <Plus />
+          <span style={mText(13, 18, INK, 500)}>{webT("settings.machines.addMachine")}</span>
+        </button>
+      ) : (
+        <button
+          type="button"
+          disabled
+          {...plannedProps("machines-add")}
+          style={{
+            all: "unset",
+            alignItems: "center",
+            borderRadius: 8,
+            boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
+            boxSizing: "border-box",
+            cursor: "default",
+            display: "flex",
+            flexShrink: 0,
+            gap: 6,
+            height: 34,
+            justifyContent: "center",
+            opacity: 0.5,
+          }}
+        >
+          <Plus />
+          <span style={mText(13, 18, INK, 500)}>{webT("settings.machines.addMachine")}</span>
+          <Planned id="machines-add" style={{ marginLeft: 4 }} />
+        </button>
+      )}
+      {addMachine.dialog}
     </nav>
   );
 }

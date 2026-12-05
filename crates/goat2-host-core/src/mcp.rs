@@ -24,3 +24,4 @@ pub mod part5_ops;
 pub mod remote_attachments;
 pub mod remote_dispatch;
 pub mod schedule;
+pub(crate) mod ssh_connect;

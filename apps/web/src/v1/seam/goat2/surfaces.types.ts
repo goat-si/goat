@@ -1564,6 +1564,8 @@ export declare const V1FleetScreen: ComponentType<{
   readonly onOpenControlPlaneDetails?: (() => void) | undefined;
   /** The host's security alerts (identity alerts), drawn above the graph and under the Analysis header. */
   readonly alerts?: ReactNode;
+  /** Drawn beside the Table | Analysis tabs (Add a machine). */
+  readonly headerAction?: ReactNode;
 }>;
 /** The Machines sidebar beside Fleet: search, Overview, This machine, Your machines, Machine settings…. */
 /** v1's QR renderer (components/ui/qr-code.tsx, vendored Nayuki encoder): Settings › Machines' Pair a device. */

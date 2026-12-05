@@ -4130,6 +4130,17 @@ GOAT 1 references at `916b5ccc1b2`; full note in `docs/parity/failed-marks.md`.
 | `apps/web/src/v1/components/PublishRepositoryDialog.tsx`, `apps/web/src/v1/seam/goat2/forge/V1GitActionsControl.tsx` | `apps/web/src/components/PublishRepositoryDialog.tsx`, `GitActionsControl.tsx:730-731,852-861,1283-1290` | Adapted the provider/repository/summary wizard and menu trigger to GOAT 2's forge port; publishing currently supports GitHub CLI only. |
 | `crates/goat2-contracts/src/forge.rs`, `subscribe.rs`, `crates/goat2-host-forge/src/forge/host.rs` | `packages/contracts/src/sourceControl.ts:85-105`, `apps/server/src/sourceControl/SourceControlRepositoryService.ts:529-633` | Ported the publish input/result and create/add/push sequence to the Rust host with GOAT 2 thread, permission and peer routing. |
 
+## Add a machine over SSH (lane goat2_ssh_fleet_connect, 2026-12-05)
+
+Adapted from GOAT 1 @ `916b5ccc1b2` (no file copied verbatim, so no `scripts/v1-lift.d` entry):
+
+- `crates/goat2-host-service/src/ssh/config_hosts.rs`: `packages/ssh/src/config.ts:14-155, 298-443` (readconf line split, recursive globbed Include, literal Host names, known_hosts names).
+- `crates/goat2-host-service/src/ssh/destination.rs`: `packages/shared/src/sshDestination.ts:1-81` (rules and copy).
+- `crates/goat2-host-service/src/ssh/host_key.rs`: `packages/ssh/src/probeOptions.ts:8-101` (read-only floor, flattened strict jump route), `packages/ssh/src/preflight.ts:214-288` (unknown vs changed key), `packages/ssh/src/hostKey.ts:74-134` (disposable known_hosts collection, one key line).
+- `crates/goat2-host-service/src/ssh/pin.rs`: `apps/server/src/cloudMachines/sshConfig.ts:39-111, 213-391`, `apps/server/src/sshRemote/SshHostSetup.ts:146-154, 311-339, 384-404`, `packages/ssh/src/managedTrust.ts:17-155` (alias name, pin and conf text, Include first, refusals, check before every use). GOAT 2 writes `~/.ssh/goat2-hosts` and `goat2-` aliases.
+- `crates/goat2-host-service/src/ssh/connect.rs`, `crates/goat2-contracts/src/ssh_connect.rs`: `apps/server/src/sshRemote/SshDeviceAdd.ts:44-447` (outcomes, fingerprints only for the person) and the probe id of `packages/contracts/src/sshHost.ts:283-286` (single-use trust token).
+- `apps/web/src/fleet/AddMachineDialog.tsx`: `apps/web/src/components/settings/ConnectionEnvironmentsSection.tsx:1496-1751`, `apps/web/src/components/chat/HandoffReview.tsx:19-92` (fields and trust review copy).
+- `apps/web/src/v1/seam/goat2/fleet/fleetVersions.ts`: `apps/web/src/versionSkew.ts:47-75` and `apps/web/src/components/settings/hostStatusView.ts:150-175` (GOAT version per machine, behind latest).
 ## Host load warnings (`goat2_perf_load_warnings`, P1-03.7 (c), 2026-12-04)
 
 GOAT 1 @ `916b5ccc1b2` has no sidebar warning or thread-details load panel (its pressure reading is the Fleet hub's,
