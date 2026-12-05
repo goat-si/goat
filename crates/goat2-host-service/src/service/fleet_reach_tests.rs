@@ -106,6 +106,44 @@ fn a_command_that_ran_and_failed_is_not_a_reachability_failure() {
         ssh_unreachable(&target, Some(255), "some tool failed on its own\n"),
         None
     );
+    // A remote command may exit 255 too; its own lines that carry an ssh-like phrase keep its
+    // failure (only ssh's own diagnostic lines count, as whole lines).
+    assert_eq!(
+        ssh_unreachable(
+            &target,
+            Some(255),
+            "deploy: db: Connection closed by peer; Host key verification failed. (retrying)\n",
+        ),
+        None
+    );
+}
+
+/// Review R1 P1: OpenSSH prints the changed-key warning together with the generic
+/// "Host key verification failed."; a changed key must never read as a missing one.
+#[test]
+fn a_changed_host_key_is_never_reported_as_a_missing_one() {
+    let changed = "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\r\n\
+@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\n\
+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\r\n\
+Offending ED25519 key in /home/u/.ssh/goat2-pen/known_hosts:3\r\n\
+Host key for goat2-pen-lidge has changed and you have requested strict checking.\r\n\
+Host key verification failed.\r\n";
+    let words = ssh_unreachable(&member("lidge"), Some(255), changed).unwrap();
+    assert!(words.contains("lidge's SSH host key changed"), "{words}");
+    assert!(!words.contains("published"), "{words}");
+
+    // The generic line alone proves neither a missing nor a changed key.
+    let generic = ssh_unreachable(
+        &member("lidge"),
+        Some(255),
+        "Host key verification failed.\n",
+    )
+    .unwrap();
+    assert!(
+        generic.contains("could not verify lidge's SSH host key"),
+        "{generic}"
+    );
+    assert!(!generic.contains("published"), "{generic}");
 }
 
 /// A target whose alias ssh would refuse: a check that got past the presence test fails on the
