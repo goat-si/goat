@@ -29,6 +29,11 @@ each window waits for a person record newer than its own episode baseline before
 release the hold. State-only updates during sticky human control remain local; generation changes and closes still
 reach the host. A controllerless event from an older desktop remains unknown rather than establishing ownership.
 
+Owner-lag fix-forward (`goat2_browser_preview_owner_lag`): an owner broadcast lag or subscription queue pressure sends
+an owner-only fence and then uses the existing thread replay path. The existing `owner_stream_lagged` error clears
+owner evidence and temporarily marks the subscription as errored; the replay clears that error and restores the current
+owner snapshot and its epoch before normal live delivery resumes. Older clients also understand the existing fence.
+
 ## Open fix-forward
 
 - P2: after a reload or in a new window the cards stay masked until the agent's next action on the tab; a tab the agent
