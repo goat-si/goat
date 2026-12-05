@@ -500,6 +500,20 @@ fn build_forwarded_input(
     forwarded
 }
 
+/// Validates opt-in `return_compact_summary` for batch tools (`run_steps` / `run_script`).
+pub fn validate_return_compact_summary(
+    args: &Map<String, Value>,
+) -> Result<Option<bool>, Box<ScreenRunError>> {
+    match args.get("return_compact_summary") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(v)) => Ok(Some(*v)),
+        Some(_) => Err(Box::new(fail(
+            "invalid_argument",
+            "return_compact_summary must be a boolean.",
+        ))),
+    }
+}
+
 /// Whether the caller explicitly requested foreground delivery for this input.
 pub fn requests_foreground_delivery(args: &Map<String, Value>) -> bool {
     args.get("foreground") == Some(&Value::Bool(true))
@@ -644,6 +658,28 @@ pub fn prepare_desktop_input(
         return Err(Box::new(fail(
             "invalid_argument",
             "modifiers must contain only cmd, shift, alt or ctrl.",
+        )));
+    }
+    if method == "type_text"
+        && let Some(budget) = args.get("type_budget_ms")
+        && !budget.is_null()
+    {
+        let valid = budget.as_u64().is_some_and(|ms| ms >= 1);
+        if !valid {
+            return Err(Box::new(fail(
+                "invalid_argument",
+                "type_budget_ms must be a positive integer (>= 1).",
+            )));
+        }
+    }
+    if matches!(method, "press_key" | "type_text")
+        && let Some(guard) = args.get("guard_affirmative_submit")
+        && !guard.is_null()
+        && !guard.is_boolean()
+    {
+        return Err(Box::new(fail(
+            "invalid_argument",
+            "guard_affirmative_submit must be a boolean.",
         )));
     }
     if method == "press_key"
