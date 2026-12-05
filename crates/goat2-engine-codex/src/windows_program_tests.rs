@@ -1,97 +1,44 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use super::{ProgramKind, WindowsFs, WindowsLookupError, classify, resolve_bare_windows};
+use super::{
+    NPM_NATIVE_CODEX_HINT, ProgramKind, WindowsLookupError, classify, resolve_bare_windows,
+};
 
 const NPM: &str = r"C:\Users\tester\AppData\Roaming\npm";
 const PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC";
 const NESTED: &str = r"node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe";
-const PACKAGE_JSON: &str = r"node_modules\@openai\codex\package.json";
 
 fn at(dir: &str, rel: &str) -> String {
     format!(r"{dir}\{rel}")
 }
 
-/// What npm i -g @openai/codex leaves in the npm folder: three shims (no codex.exe), the
-/// package and its native binary at native_rel.
-fn npm_install(dir: &str, native_rel: &str) -> Vec<String> {
+/// What npm i -g @openai/codex leaves: three shims on PATH (no codex.exe) and the native binary
+/// deep in the package.
+fn npm_install(dir: &str) -> Vec<String> {
     vec![
         at(dir, "codex"),
         at(dir, "codex.cmd"),
         at(dir, "codex.ps1"),
-        at(dir, PACKAGE_JSON),
-        at(dir, native_rel),
+        at(dir, r"node_modules\@openai\codex\package.json"),
+        at(dir, NESTED),
     ]
 }
 
-/// A fake Windows file tree: the files that exist, and links (junctions) by canonical target.
-struct Tree {
-    files: BTreeSet<String>,
-    links: BTreeMap<String, String>,
-    /// Paths whose final path cannot be read (canonicalize fails).
-    unresolvable: BTreeSet<String>,
-}
-
-impl Tree {
-    fn new(files: &[String]) -> Self {
-        Self {
-            files: files.iter().cloned().collect(),
-            links: BTreeMap::new(),
-            unresolvable: BTreeSet::new(),
-        }
-    }
-
-    /// A link or junction: `from` (a file or a folder, and everything below it) is `to`.
-    fn link(mut self, from: &str, to: &str) -> Self {
-        self.links.insert(from.into(), to.into());
-        self
-    }
-
-    fn unresolvable(mut self, path: &str) -> Self {
-        self.unresolvable.insert(path.into());
-        self
-    }
-
-    /// The final path: the longest link prefix replaced; None for a missing or unresolvable path.
-    fn canonical(&self, path: &str) -> Option<PathBuf> {
-        let below = |dir: &str| format!(r"{dir}\");
-        let exists =
-            self.files.contains(path) || self.files.iter().any(|f| f.starts_with(&below(path)));
-        if !exists || self.unresolvable.contains(path) {
-            return None;
-        }
-        let link = self
-            .links
-            .iter()
-            .filter(|(from, _)| path == from.as_str() || path.starts_with(&below(from)))
-            .max_by_key(|(from, _)| from.len());
-        Some(PathBuf::from(match link {
-            Some((from, to)) => format!("{to}{}", &path[from.len()..]),
-            None => path.to_string(),
-        }))
-    }
-
-    fn lookup(
-        &self,
-        name: &str,
-        path: &str,
-        pathext: Option<&str>,
-        arch: &str,
-    ) -> Result<PathBuf, WindowsLookupError> {
-        let is_file = |p: &Path| self.files.contains(p.to_str().unwrap());
-        let canonicalize = |p: &Path| self.canonical(p.to_str().unwrap());
-        resolve_bare_windows(
-            name,
-            Some(OsStr::new(path)),
-            pathext.map(OsStr::new),
-            arch,
-            &WindowsFs {
-                is_file: &is_file,
-                canonicalize: &canonicalize,
-            },
-        )
-    }
+fn lookup(
+    files: &[String],
+    name: &str,
+    path: &str,
+    pathext: Option<&str>,
+) -> Result<PathBuf, WindowsLookupError> {
+    let files: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+    resolve_bare_windows(
+        name,
+        Some(OsStr::new(path)),
+        pathext.map(OsStr::new),
+        &|p: &Path| files.contains(p.to_str().unwrap()),
+    )
 }
 
 fn found(path: &str) -> Result<PathBuf, WindowsLookupError> {
@@ -109,56 +56,27 @@ fn script(path: &str) -> Result<PathBuf, WindowsLookupError> {
 }
 
 #[test]
-fn npm_shim_starts_the_native_codex_of_the_0174_layout() {
-    let tree = Tree::new(&npm_install(NPM, NESTED));
-    let path = format!(r"C:\Windows\system32;{NPM}");
-    assert_eq!(
-        tree.lookup("codex", &path, Some(PATHEXT), "x86_64"),
-        found(&at(NPM, NESTED)),
-        "the native binary inside the package, never the sh shim or codex.cmd"
-    );
-}
-
-#[test]
-fn npm_shim_starts_the_native_codex_of_older_and_hoisted_layouts() {
-    let older = r"node_modules\@openai\codex\vendor\x86_64-pc-windows-msvc\codex\codex.exe";
-    let tree = Tree::new(&npm_install(NPM, older));
-    assert_eq!(
-        tree.lookup("codex", NPM, Some(PATHEXT), "x86_64"),
-        found(&at(NPM, older))
-    );
-    let hoisted =
-        r"node_modules\@openai\codex-win32-arm64\vendor\aarch64-pc-windows-msvc\bin\codex.exe";
-    let tree = Tree::new(&npm_install(NPM, hoisted));
-    assert_eq!(
-        tree.lookup("codex", NPM, Some(PATHEXT), "aarch64"),
-        found(&at(NPM, hoisted))
-    );
-}
-
-#[test]
 fn bare_name_uses_pathext_in_path_order() {
-    let mut files = npm_install(NPM, NESTED);
+    let mut files = npm_install(NPM);
     files.push(r"C:\tools\codex.exe".into());
-    let path = format!(r"C:\tools;{NPM}");
     assert_eq!(
-        Tree::new(&files).lookup("codex", &path, Some(PATHEXT), "x86_64"),
+        lookup(&files, "codex", &format!(r"C:\tools;{NPM}"), Some(PATHEXT)),
         found(r"C:\tools\codex.exe"),
         "an earlier PATH entry's codex.exe wins over a later npm install"
     );
-    let tree = Tree::new(&[r"C:\my tools\codex.exe".to_string()]);
+    let files = [r"C:\my tools\codex.exe".to_string()];
     assert_eq!(
-        tree.lookup("codex", r#" ;"C:\my tools" "#, None, "x86_64"),
+        lookup(&files, "codex", r#" ;"C:\my tools" "#, None),
         found(r"C:\my tools\codex.exe"),
         "unset PATHEXT is .COM;.EXE;.BAT;.CMD; entries are trimmed and unquoted"
     );
     assert_eq!(
-        tree.lookup("codex", r"C:\my tools", Some(".exe;.cmd"), "x86_64"),
+        lookup(&files, "codex", r"C:\my tools", Some(".exe;.cmd")),
         found(r"C:\my tools\codex.exe"),
         "lower-case PATHEXT entries count"
     );
     assert_eq!(
-        tree.lookup("codex.exe", r"C:\my tools", Some(PATHEXT), "x86_64"),
+        lookup(&files, "codex.exe", r"C:\my tools", Some(PATHEXT)),
         found(r"C:\my tools\codex.exe"),
         "a name with a native extension is looked up as named"
     );
@@ -178,88 +96,42 @@ fn relative_and_empty_path_entries_are_never_searched() {
     ]
     .map(String::from);
     assert_eq!(
-        Tree::new(&files).lookup(
-            "codex",
-            r".;;bin;C:relative;\rooted",
-            Some(PATHEXT),
-            "x86_64"
-        ),
+        lookup(&files, "codex", r".;;bin;C:relative;\rooted", Some(PATHEXT)),
         not_found("codex")
     );
 }
 
 #[test]
-fn scripts_are_refused_unless_they_are_the_codex_npm_shim() {
+fn scripts_are_refused_including_the_npm_shim() {
+    assert_eq!(
+        lookup(&npm_install(NPM), "codex", NPM, Some(PATHEXT)),
+        script(&at(NPM, "codex.cmd")),
+        "npm's codex.cmd is a script: never the sh shim, never the package's binary"
+    );
     let other_installer = [r"C:\scoop\shims\codex.cmd", r"C:\later\codex.exe"].map(String::from);
     assert_eq!(
-        Tree::new(&other_installer).lookup(
+        lookup(
+            &other_installer,
             "codex",
             r"C:\scoop\shims;C:\later",
-            Some(PATHEXT),
-            "x86_64"
+            Some(PATHEXT)
         ),
         script(r"C:\scoop\shims\codex.cmd"),
         "the first hit decides, as on Windows; GOAT never starts a shell"
     );
     let bat = [r"C:\b\codex.bat".to_string()];
     assert_eq!(
-        Tree::new(&bat).lookup("codex", r"C:\b", Some(PATHEXT), "x86_64"),
+        lookup(&bat, "codex", r"C:\b", Some(PATHEXT)),
         script(r"C:\b\codex.bat")
     );
     let ps1 = [r"C:\p\codex.ps1".to_string()];
     assert_eq!(
-        Tree::new(&ps1).lookup("codex", r"C:\p", Some(".PS1;.EXE"), "x86_64"),
+        lookup(&ps1, "codex", r"C:\p", Some(".PS1;.EXE")),
         script(r"C:\p\codex.ps1")
     );
-    // Only the program named exactly codex maps to the package.
-    let mut files = npm_install(NPM, NESTED);
-    files.push(at(NPM, "tool.cmd"));
-    let tree = Tree::new(&files);
     assert_eq!(
-        tree.lookup("tool", NPM, Some(PATHEXT), "x86_64"),
-        script(&at(NPM, "tool.cmd"))
-    );
-    assert_eq!(
-        tree.lookup("codex.cmd", NPM, Some(PATHEXT), "x86_64"),
+        lookup(&npm_install(NPM), "codex.cmd", NPM, Some(PATHEXT)),
         script(&at(NPM, "codex.cmd"))
-    );
-}
-
-#[test]
-fn the_shim_maps_only_with_its_package_and_its_binary() {
-    let no_package = [at(NPM, "codex.cmd"), at(NPM, NESTED)];
-    assert_eq!(
-        Tree::new(&no_package).lookup("codex", NPM, Some(PATHEXT), "x86_64"),
-        script(&at(NPM, "codex.cmd")),
-        "no node_modules\\@openai\\codex\\package.json: an ordinary script"
-    );
-    let no_binary = [at(NPM, "codex.cmd"), at(NPM, PACKAGE_JSON)];
-    assert_eq!(
-        Tree::new(&no_binary).lookup("codex", NPM, Some(PATHEXT), "x86_64"),
-        Err(WindowsLookupError::ShimWithoutNative {
-            shim: PathBuf::from(at(NPM, "codex.cmd"))
-        })
-    );
-}
-
-#[test]
-fn a_native_binary_outside_the_npm_prefix_is_refused() {
-    let mut files = npm_install(NPM, NESTED);
-    files.push(r"D:\elsewhere\codex.exe".into());
-    let escaped = Tree::new(&files).link(&at(NPM, NESTED), r"D:\elsewhere\codex.exe");
-    assert_eq!(
-        escaped.lookup("codex", NPM, Some(PATHEXT), "x86_64"),
-        Err(WindowsLookupError::ShimWithoutNative {
-            shim: PathBuf::from(at(NPM, "codex.cmd"))
-        }),
-        "a junction out of node_modules\\@openai is not the package's binary"
-    );
-    let canonical = at(&NPM.to_uppercase(), NESTED);
-    let respelled = Tree::new(&npm_install(NPM, NESTED)).link(&at(NPM, NESTED), &canonical);
-    assert_eq!(
-        respelled.lookup("codex", NPM, Some(PATHEXT), "x86_64"),
-        found(&canonical),
-        "the canonical path is started; a case difference stays inside"
     );
 }
 
@@ -273,18 +145,18 @@ fn malformed_pathext_entries_are_ignored() {
     ]
     .map(String::from);
     assert_eq!(
-        Tree::new(&files).lookup(
+        lookup(
+            &files,
             "codex",
             r"C:\npm",
-            Some(r"\..\evil.exe;.\..\evil;.TOOLONGEXT;.E-X;exe"),
-            "x86_64"
+            Some(r"\..\evil.exe;.\..\evil;.TOOLONGEXT;.E-X;exe")
         ),
         not_found("codex"),
         "nothing valid left: the default list, which finds nothing here"
     );
     let files = [r"C:\npm\codex.exe".to_string()];
     assert_eq!(
-        Tree::new(&files).lookup("codex", r"C:\npm", Some(r"\..\x;.Exe"), "x86_64"),
+        lookup(&files, "codex", r"C:\npm", Some(r"\..\x;.Exe")),
         found(r"C:\npm\codex.exe")
     );
 }
@@ -317,18 +189,26 @@ fn every_refusal_names_the_binary_path_way_out() {
         WindowsLookupError::Script {
             path: PathBuf::from(r"C:\b\codex.bat"),
         },
-        WindowsLookupError::ShimWithoutNative {
-            shim: PathBuf::from(at(NPM, "codex.cmd")),
-        },
         WindowsLookupError::NotFullPath {
             program: "C:codex".into(),
         },
     ] {
+        let text = error.to_string();
         assert!(
-            error.to_string().contains("binary path"),
-            "{error:?}: {error}"
+            text.contains("set the provider's binary path to the full path of a native codex.exe"),
+            "{error:?}: {text}"
         );
     }
+    let script = WindowsLookupError::Script {
+        path: PathBuf::from(at(NPM, "codex.cmd")),
+    }
+    .to_string();
+    assert!(script.contains(NPM_NATIVE_CODEX_HINT), "{script}");
+    assert_eq!(
+        NPM_NATIVE_CODEX_HINT,
+        format!(r"%APPDATA%\npm\{NESTED}"),
+        "the hint is where npm keeps the binary"
+    );
 }
 
 /// Real Windows: a fresh scratch folder under the temp dir, removed again by the test.
@@ -349,46 +229,62 @@ fn options_with_path(path: &Path) -> crate::engine::CodexEngineOptions {
     options
 }
 
-#[cfg(windows)]
-fn same_file(a: &Path, b: &Path) -> bool {
-    std::fs::canonicalize(a).unwrap() == std::fs::canonicalize(b).unwrap()
-}
-
-/// Real Windows: an npm i -g @openai/codex tree on disk; the spawn and the probe both pick the
-/// package's native codex.exe for a bare codex.
+/// Real Windows: an npm i -g @openai/codex tree on disk is refused by the spawn with the way out
+/// (the native binary's npm location), and the probe reports no binary.
 #[cfg(windows)]
 #[test]
-fn npm_install_on_disk_resolves_for_spawn_and_probe() {
+fn an_npm_install_on_disk_is_refused_with_the_native_path() {
     let root = scratch("install");
     let npm = root.join("npm");
-    let (platform_package, triple) = match std::env::consts::ARCH {
-        "aarch64" => ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
-        _ => ("codex-win32-x64", "x86_64-pc-windows-msvc"),
-    };
-    let package = npm.join("node_modules").join("@openai").join("codex");
-    let native = package
-        .join("node_modules")
-        .join("@openai")
-        .join(platform_package)
-        .join("vendor")
-        .join(triple)
-        .join("bin")
-        .join("codex.exe");
+    let native = npm.join(NESTED);
     std::fs::create_dir_all(native.parent().unwrap()).unwrap();
     std::fs::write(&native, b"").unwrap();
-    std::fs::write(package.join("package.json"), b"{}").unwrap();
     for shim in ["codex", "codex.cmd", "codex.ps1"] {
         std::fs::write(npm.join(shim), b"").unwrap();
     }
-    let resolved =
-        crate::process::resolve_program(Path::new("codex"), Some(npm.as_os_str()), None).unwrap();
+    let spawn = crate::process::resolve_program(Path::new("codex"), Some(npm.as_os_str()), None);
     let probed = crate::probe::resolve_binary(Path::new("codex"), &options_with_path(&npm));
-    let ok = same_file(&resolved, &native)
-        && probed.as_deref().map(PathBuf::from).as_deref() == Some(resolved.as_path());
     let _ = std::fs::remove_dir_all(&root);
+    let error = spawn.expect_err("codex.cmd is refused");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
     assert!(
-        ok,
-        "spawn {resolved:?}, probe {probed:?}, native {native:?}"
+        error.to_string().contains("codex.cmd is a script"),
+        "{error}"
+    );
+    assert!(error.to_string().contains(NPM_NATIVE_CODEX_HINT), "{error}");
+    assert_eq!(probed, None);
+}
+
+/// Real Windows: a bare codex with a codex.exe on PATH is that file for the probe, and it is
+/// what ChildProcess::spawn starts (a copy of this test binary, run with a filter that matches
+/// nothing).
+#[cfg(windows)]
+#[tokio::test]
+async fn a_codex_exe_on_path_is_resolved_and_started() {
+    let root = scratch("exe");
+    let tools = root.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let exe = tools.join("codex.exe");
+    std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+    let resolved =
+        crate::process::resolve_program(Path::new("codex"), Some(tools.as_os_str()), None);
+    let probed = crate::probe::resolve_binary(Path::new("codex"), &options_with_path(&tools));
+    let mut launch = crate::process::Launch::new("codex")
+        .arg("--exact")
+        .arg("no_such_test_in_the_copy");
+    launch
+        .env_set
+        .push(("PATH".into(), tools.as_os_str().to_owned()));
+    let status = match crate::process::ChildProcess::spawn(&launch) {
+        Ok(mut child) => Ok(child.wait().await),
+        Err(error) => Err(error.to_string()),
+    };
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(resolved.unwrap(), exe);
+    assert_eq!(probed, Some(exe.display().to_string()));
+    assert!(
+        matches!(status, Ok(Some(ref s)) if s.success()),
+        "the codex.exe on PATH ran: {status:?}"
     );
 }
 
@@ -417,188 +313,18 @@ fn a_codex_exe_in_a_working_folder_is_never_started() {
     assert_eq!(probed, None);
 }
 
-/// Real Windows: a script-only install and a drive-relative setting are refused by the spawn,
-/// and the probe reports no binary for them.
+/// Real Windows: a drive-relative setting is refused by the spawn, and the probe reports no
+/// binary for it.
 #[cfg(windows)]
 #[test]
-fn scripts_and_drive_relative_settings_are_refused() {
-    let root = scratch("script");
-    std::fs::write(root.join("codex.cmd"), b"@echo off").unwrap();
-    let script =
-        crate::process::resolve_program(Path::new("codex"), Some(root.as_os_str()), None).err();
-    let drive_relative =
+fn a_drive_relative_setting_is_refused() {
+    let root = scratch("drive");
+    let spawn =
         crate::process::resolve_program(Path::new("C:codex"), Some(root.as_os_str()), None).err();
-    let probed_script = crate::probe::resolve_binary(Path::new("codex"), &options_with_path(&root));
-    let probed_drive =
-        crate::probe::resolve_binary(Path::new("C:codex"), &options_with_path(&root));
+    let probed = crate::probe::resolve_binary(Path::new("C:codex"), &options_with_path(&root));
     let _ = std::fs::remove_dir_all(&root);
-    for error in [script, drive_relative] {
-        let error = error.expect("refused");
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
-        assert!(error.to_string().contains("binary path"), "{error}");
-    }
-    assert_eq!((probed_script, probed_drive), (None, None));
-}
-
-#[test]
-fn a_junction_moving_node_modules_or_the_scope_out_of_the_npm_folder_is_refused() {
-    let shim_without_native = Err(WindowsLookupError::ShimWithoutNative {
-        shim: PathBuf::from(at(NPM, "codex.cmd")),
-    });
-    for junction in ["node_modules", r"node_modules\@openai"] {
-        let tree = Tree::new(&npm_install(NPM, NESTED))
-            .link(&at(NPM, junction), &format!(r"D:\outside\{junction}"));
-        assert_eq!(
-            tree.lookup("codex", NPM, Some(PATHEXT), "x86_64"),
-            shim_without_native,
-            "a junction at {junction} moves the package out of the npm folder"
-        );
-    }
-    let tree = Tree::new(&npm_install(NPM, NESTED)).unresolvable(NPM);
-    assert_eq!(
-        tree.lookup("codex", NPM, Some(PATHEXT), "x86_64"),
-        shim_without_native,
-        "an npm folder whose final path cannot be read fails closed"
-    );
-    let tree = Tree::new(&npm_install(NPM, NESTED)).link(NPM, r"E:\redirected\npm");
-    assert_eq!(
-        tree.lookup("codex", NPM, Some(PATHEXT), "x86_64"),
-        found(&at(r"E:\redirected\npm", NESTED)),
-        "an npm folder that is itself redirected keeps its package inside its final path"
-    );
-}
-
-#[test]
-fn the_final_verbatim_path_is_what_is_returned() {
-    for final_npm in [
-        format!(r"\\?\{NPM}"),
-        r"\\?\UNC\server\share\npm".to_string(),
-    ] {
-        let tree = Tree::new(&npm_install(NPM, NESTED)).link(NPM, &final_npm);
-        assert_eq!(
-            tree.lookup("codex", NPM, Some(PATHEXT), "x86_64"),
-            found(&at(&final_npm, NESTED)),
-            "the checked final path, prefix and all"
-        );
-    }
-}
-
-/// Real Windows: a directory junction (mklink /J), else a directory symlink.
-#[cfg(windows)]
-fn junction(link: &Path, target: &Path) {
-    let made = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
-        .output()
-        .is_ok_and(|out| out.status.success());
-    if !made {
-        std::os::windows::fs::symlink_dir(target, link).expect("a junction or a directory symlink");
-    }
-}
-
-/// An @openai/codex package with its native binary (the given bytes) under `scope`.
-#[cfg(windows)]
-fn codex_package(scope: &Path, native_bytes: &[u8]) -> PathBuf {
-    let (platform_package, triple) = match std::env::consts::ARCH {
-        "aarch64" => ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
-        _ => ("codex-win32-x64", "x86_64-pc-windows-msvc"),
-    };
-    let package = scope.join("codex");
-    let native = package
-        .join("node_modules")
-        .join("@openai")
-        .join(platform_package)
-        .join("vendor")
-        .join(triple)
-        .join("bin")
-        .join("codex.exe");
-    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
-    std::fs::write(&native, native_bytes).unwrap();
-    std::fs::write(package.join("package.json"), b"{}").unwrap();
-    native
-}
-
-#[cfg(windows)]
-fn npm_shims_on_disk(npm: &Path) {
-    std::fs::create_dir_all(npm).unwrap();
-    for shim in ["codex", "codex.cmd", "codex.ps1"] {
-        std::fs::write(npm.join(shim), b"").unwrap();
-    }
-}
-
-/// Real Windows: a junction at node_modules or at node_modules\@openai pointing out of the npm
-/// folder is refused by the spawn, and the probe reports no binary.
-#[cfg(windows)]
-#[test]
-fn junctions_out_of_the_npm_folder_are_refused_on_disk() {
-    for redirect in ["node_modules", "scope"] {
-        let root = scratch(&format!("junction-{redirect}"));
-        let npm = root.join("npm");
-        npm_shims_on_disk(&npm);
-        let outside = root.join("outside");
-        if redirect == "node_modules" {
-            codex_package(&outside.join("@openai"), b"");
-            junction(&npm.join("node_modules"), &outside);
-        } else {
-            codex_package(&outside, b"");
-            std::fs::create_dir_all(npm.join("node_modules")).unwrap();
-            junction(&npm.join("node_modules").join("@openai"), &outside);
-        }
-        let spawn =
-            crate::process::resolve_program(Path::new("codex"), Some(npm.as_os_str()), None);
-        let probed = crate::probe::resolve_binary(Path::new("codex"), &options_with_path(&npm));
-        let _ = std::fs::remove_dir_all(&root);
-        let error = spawn.expect_err(redirect);
-        assert_eq!(
-            error.kind(),
-            std::io::ErrorKind::InvalidInput,
-            "{redirect}: {error}"
-        );
-        assert!(error.to_string().contains("binary path"), "{error}");
-        assert_eq!(probed, None, "{redirect}");
-    }
-}
-
-/// Real Windows: a codex package in a folder only a verbatim path can name (`npm.`, beside an
-/// ordinary `npm` whose binary is not a program): the verbatim final path is resolved and started.
-/// Win32 normalisation drops a segment's single trailing period, so the same path without `\\?\`
-/// names the ordinary folder's binary.
-#[cfg(windows)]
-#[tokio::test]
-async fn a_verbatim_only_folder_is_resolved_and_started_as_checked() {
-    let root = std::fs::canonicalize(scratch("verbatim")).unwrap();
-    let ordinary = root.join("npm");
-    npm_shims_on_disk(&ordinary);
-    codex_package(
-        &ordinary.join("node_modules").join("@openai"),
-        b"not a program",
-    );
-    let verbatim_only = PathBuf::from(format!(r"{}\npm.", root.display()));
-    npm_shims_on_disk(&verbatim_only);
-    let real = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-    let native = codex_package(&verbatim_only.join("node_modules").join("@openai"), &real);
-    let resolved =
-        crate::process::resolve_program(Path::new("codex"), Some(verbatim_only.as_os_str()), None);
-    let mut launch = crate::process::Launch::new("codex")
-        .arg("--exact")
-        .arg("no_such_test_in_the_copy");
-    launch
-        .env_set
-        .push(("PATH".into(), verbatim_only.as_os_str().to_owned()));
-    let status = match crate::process::ChildProcess::spawn(&launch) {
-        Ok(mut child) => Ok(child.wait().await),
-        Err(error) => Err(error.to_string()),
-    };
-    let expected = std::fs::canonicalize(&native).unwrap();
-    let _ = std::fs::remove_dir_all(&root);
-    assert_eq!(resolved.unwrap(), expected, "the checked final path");
-    assert!(
-        expected.to_string_lossy().starts_with(r"\\?\"),
-        "{expected:?}"
-    );
-    assert!(
-        matches!(status, Ok(Some(ref s)) if s.success()),
-        "the copy inside npm. ran: {status:?}"
-    );
+    let error = spawn.expect("refused");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
+    assert!(error.to_string().contains("binary path"), "{error}");
+    assert_eq!(probed, None);
 }

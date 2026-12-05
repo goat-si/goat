@@ -1884,7 +1884,7 @@ fn failed(
 
 /// The executable the probe runs: the path as given when it has a directory, else the first
 /// match on PATH (the factory's PATH override first). On Windows it is exactly the file
-/// [crate::process::resolve_program] starts (PATHEXT, npm shim -> native codex.exe), and None
+/// [crate::process::resolve_program] starts (PATHEXT, native .exe/.com only), and None
 /// where the spawn refuses (a miss, a script, a drive-relative `C:codex`).
 pub(crate) fn resolve_binary(program: &Path, options: &CodexEngineOptions) -> Option<String> {
     let path_setting = || {
