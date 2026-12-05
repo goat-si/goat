@@ -1912,6 +1912,49 @@ async fn remote_control_command(
         .map_err(Refused::passing_error)
 }
 
+/// A person's side chat start or fork of a thread on another machine
+/// (`ui_thread_control.side_chat_fork/1`): the owner creates it next to the thread and keeps the
+/// durable receipt and fork admission, so this host forwards it before its own receipts, fork
+/// admission and start bookkeeping (none of which can see the owner's thread). Naming this machine
+/// is a local fork. Err(frame): not such a frame, or a local one (the caller goes on with it).
+#[inline(never)]
+async fn remote_side_chat_fork(
+    host: &Host,
+    mut frame: Command,
+    from_run: bool,
+) -> Result<CommandReply, Command> {
+    use goat2_host_peer::thread_commands::{ThreadCommandKind, thread_command_machine};
+    let Some((machine, ThreadCommandKind::SideChatFork)) = thread_command_machine(&frame) else {
+        return Err(frame);
+    };
+    let local = crate::mcp::remote_dispatch::local_device_id(host).await;
+    if local.as_deref() == Some(machine.node_id.as_str()) {
+        goat2_host_peer::thread_commands::clear_thread_command_machine(&mut frame);
+        return Err(frame);
+    }
+    if from_run {
+        return Ok(Err(command_error(
+            Reason::NotAllowed,
+            "a run cannot start side chats or forks on another machine",
+        )));
+    }
+    if crate::mcp::remote_dispatch::resolve_target_machine(host, machine).is_none() {
+        return Ok(Err(command_error(
+            Reason::NotAvailable,
+            "That machine is not connected to this one; connect it in Settings and try again",
+        )));
+    }
+    if frame.client_request_id().is_none_or(str::is_empty) {
+        return Ok(Err(command_error(
+            Reason::InvalidRequest,
+            "clientRequestId is empty",
+        )));
+    }
+    Ok(Box::pin(remote_control_command(host, frame))
+        .await
+        .map_err(|refused| refused.error))
+}
+
 /// A person's answer to a secret request of a thread on another machine: it goes to that machine
 /// only, over the direct peer link (`ui_thread_control.secret_answers/1`), and like a local answer
 /// never into this host's dedupe cache, in-flight table, command lock or log (docs/structure/71
@@ -2037,6 +2080,10 @@ async fn handle_merge_back_inner(
     if matches!(frame, Command::AnswerSecretRequest { .. }) && is_remote_control(host, &frame) {
         return remote_secret_answer(host, frame, caller_run.is_some()).await;
     }
+    frame = match Box::pin(remote_side_chat_fork(host, frame, caller_run.is_some())).await {
+        Ok(reply) => return reply,
+        Err(frame) => frame,
+    };
     // A file of a thread on another machine (H3): that machine mints its URL, this host serves it.
     if let Command::CreateAssetUrl {
         machine: Some(machine),

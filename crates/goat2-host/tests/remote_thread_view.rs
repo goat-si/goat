@@ -1843,6 +1843,245 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    // Nor a pinned reorder (ui_thread_control.more_commands/1 is missing).
+    send(&mut ws, json!({"type":"reorder_pinned_thread","reqId":"order","clientRequestId":"order-key","threadId":"t-remote","machine":remote(),"orderKey":"a0"})).await;
+    let refused = command_result(&mut ws, "order").await;
+    assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
+    // Nor a side chat or fork of its threads (ui_thread_control.side_chat_fork/1 is missing).
+    send(&mut ws, json!({"type":"fork_thread","reqId":"fork","clientRequestId":"fork-key","threadId":"t-remote","machine":remote()})).await;
+    let refused = command_result(&mut ws, "fork").await;
+    assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
+    send(&mut ws, json!({"type":"start_thread","reqId":"side","clientRequestId":"side-key","kind":"user","sideChatOf":"t-remote","machine":remote()})).await;
+    let refused = command_result(&mut ws, "side").await;
+    assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    drop(ws);
+    mesh.close().await;
+}
+
+/// The id of a thread on B with one finished turn (a fork copies a completed run).
+async fn finished_thread(owner: &TestHost) -> ThreadId {
+    let id = owner
+        .host
+        .command(ClientFrame::StartThread {
+            attachments: None,
+            context_records: None,
+            interaction_mode: None,
+            machine: None,
+            req_id: "start-done".into(),
+            client_request_id: "start-done".into(),
+            kind: ThreadKind::User,
+            title: Some("Has a turn".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: Some("first question".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    // The fake ends the turn once its run has one (finish_turn says whether it did).
+    until("turn ended", || {
+        owner.fake.finish_turn(&id, "first answer").then_some(())
+    })
+    .await;
+    until("turn finished", || {
+        (owner.host.store().card(&id)?.status == goat2_contracts::ThreadStatus::Idle).then_some(())
+    })
+    .await;
+    id
+}
+
+/// ui_thread_control.side_chat_fork/1 (owner report 2026-12-05: /side and Fork did nothing on a thread of
+/// mac-studio): a person's side chat and fork of a thread on another machine are created on that machine,
+/// next to the thread, and nothing is created on the person's own host. GOAT 1 creates both in the
+/// thread's own environment (SideChatSurface.tsx:92-105, useForkThread.ts:80-82).
+#[tokio::test]
+async fn a_side_chat_and_a_fork_of_a_remote_thread_are_created_on_its_machine() {
+    let mesh = Mesh::new().await;
+    let id = finished_thread(&mesh.b).await;
+    let mut ws = mesh.connect().await;
+
+    send(&mut ws, json!({"type":"start_thread","reqId":"side","clientRequestId":"side-key","kind":"user","title":"Side 1","sideChatOf":id,"machine":remote()})).await;
+    let side = command_result(&mut ws, "side").await;
+    assert_eq!(side["ok"], true, "{side}");
+    let side_id: ThreadId = serde_json::from_value(side["value"]["threadId"].clone()).unwrap();
+    let side_card = mesh.b.host.store().card(&side_id).expect("side chat on B");
+    assert_eq!(side_card.side_chat_of.as_ref(), Some(&id));
+    assert_eq!(side_card.title, "Side 1");
+    assert!(mesh.a.host.store().card(&side_id).is_none(), "nothing on A");
+
+    send(&mut ws, json!({"type":"fork_thread","reqId":"fork","clientRequestId":"fork-key","threadId":id,"machine":remote()})).await;
+    let fork = command_result(&mut ws, "fork").await;
+    assert_eq!(fork["ok"], true, "{fork}");
+    let fork_id: ThreadId = serde_json::from_value(fork["value"]["threadId"].clone()).unwrap();
+    let fork_card =
+        serde_json::to_value(mesh.b.host.store().card(&fork_id).expect("fork on B")).unwrap();
+    assert_eq!(
+        fork_card["forkedFrom"]["threadId"],
+        json!(id),
+        "{fork_card}"
+    );
+    assert!(mesh.a.host.store().card(&fork_id).is_none(), "nothing on A");
+
+    // The same key again is the same fork (the owner's durable receipt), not a second one.
+    send(&mut ws, json!({"type":"fork_thread","reqId":"fork-2","clientRequestId":"fork-key","threadId":id,"machine":remote()})).await;
+    let again = command_result(&mut ws, "fork-2").await;
+    assert_eq!(
+        again["value"]["threadId"], fork["value"]["threadId"],
+        "{again}"
+    );
+
+    // A member the owner does not let control its threads creates nothing there.
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    let before = mesh.b.host.store().cards().len();
+    send(&mut ws, json!({"type":"fork_thread","reqId":"w-fork","clientRequestId":"w-fork","threadId":id,"machine":remote()})).await;
+    let refused = command_result(&mut ws, "w-fork").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    send(&mut ws, json!({"type":"start_thread","reqId":"w-side","clientRequestId":"w-side","kind":"user","sideChatOf":id,"machine":remote()})).await;
+    let refused = command_result(&mut ws, "w-side").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(mesh.b.host.store().cards().len(), before);
+    drop(ws);
+    mesh.close().await;
+}
+
+/// Owner report 2026-12-05 (P1, stranded a landing desk): a thread on another machine whose engine could not start
+/// waits on a resend hold ("The engine could not start. Retry or drop?"). The person's view of that thread gets the
+/// hold, and Retry/Drop (resolve_request with the machine) run on the thread's machine.
+#[tokio::test]
+async fn a_remote_thread_s_resend_hold_reaches_the_view_and_is_answered_on_its_machine() {
+    let mesh = Mesh::new().await;
+    mesh.b.fake.set_script(FakeScript {
+        fail_start: Some("engine missing".into()),
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let id = mesh
+        .b
+        .host
+        .command(ClientFrame::StartThread {
+            attachments: None,
+            context_records: None,
+            interaction_mode: None,
+            machine: None,
+            req_id: "start-fail".into(),
+            client_request_id: "start-fail".into(),
+            kind: ThreadKind::User,
+            title: Some("Desk B".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: Some("land the train".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let request_id = until("resend hold", || {
+        let fold = mesh.b.host.store().fold(&id)?;
+        fold.open_requests
+            .iter()
+            .find(|r| r.kind == goat2_contracts::RequestKind::Resend)
+            .map(|r| r.request_id.as_str().to_owned())
+    })
+    .await;
+
+    let mut ws = mesh.connect().await;
+    send(
+        &mut ws,
+        json!({"type":"subscribe_thread","subId":"s","threadId":id,"machine":remote()}),
+    )
+    .await;
+    let mut seen_hold = false;
+    loop {
+        let frame = receive(&mut ws).await;
+        let text = frame.to_string();
+        if text.contains(&request_id) && text.contains("\"resend\"") {
+            seen_hold = true;
+        }
+        if frame["type"] == "thread_caught_up" || frame["type"] == "error" {
+            assert_eq!(frame["type"], "thread_caught_up", "{frame}");
+            break;
+        }
+    }
+    assert!(
+        seen_hold,
+        "the remote view carries the resend hold {request_id}"
+    );
+
+    mesh.b.fake.set_script(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    send(&mut ws, json!({"type":"resolve_request","reqId":"drop","clientRequestId":"drop-key","threadId":id,"machine":remote(),"requestId":request_id,"outcome":"dropped"})).await;
+    let dropped = command_result(&mut ws, "drop").await;
+    assert_eq!(dropped["ok"], true, "{dropped}");
+    let fold = mesh.b.host.store().fold(&id).unwrap();
+    assert!(
+        fold.open_requests
+            .iter()
+            .all(|r| r.kind != goat2_contracts::RequestKind::Resend),
+        "the hold closed on its machine"
+    );
+    assert!(mesh.a.host.store().card(&id).is_none());
+    drop(ws);
+    mesh.close().await;
+}
+
+/// ui_thread_control.more_commands/1: a person's drag of a pinned thread that lives on another machine and Stop on its
+/// held Codex turn run on that machine (GOAT 1 addresses both to the thread's own environment).
+#[tokio::test]
+async fn pinned_reorder_and_held_turn_stop_of_a_remote_thread_run_on_its_machine() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    mesh.b
+        .host
+        .command(serde_json::from_value(json!({"type":"pin_thread","reqId":"pin","clientRequestId":"pin","threadId":id,"orderKey":"m0"})).unwrap())
+        .await
+        .unwrap();
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"reorder_pinned_thread","reqId":"order","clientRequestId":"order-key","threadId":id,"machine":remote(),"orderKey":"a0"})).await;
+    let ordered = command_result(&mut ws, "order").await;
+    assert_eq!(ordered["ok"], true, "{ordered}");
+    assert_eq!(
+        mesh.b
+            .host
+            .store()
+            .card(&id)
+            .unwrap()
+            .pin_order_key
+            .as_deref(),
+        Some("a0")
+    );
+    // No held turn there: the owner answers "none" (this host, which has no such thread, would say thread_not_found).
+    send(&mut ws, json!({"type":"stop_held_turn","reqId":"held","clientRequestId":"held-key","threadId":id,"machine":remote(),"nativeTurnId":"turn-x"})).await;
+    let held = command_result(&mut ws, "held").await;
+    assert_eq!(held["ok"], true, "{held}");
+    assert_eq!(held["value"]["stopHeldTurnOutcome"], "none", "{held}");
+    assert!(mesh.a.host.store().card(&id).is_none());
     drop(ws);
     mesh.close().await;
 }

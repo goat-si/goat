@@ -458,6 +458,8 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_panels: false,
         remote_mark_read: false,
         remote_delete_archive: false,
+        remote_side_chat_fork: false,
+        remote_more_thread_commands: false,
         soft_delete_receipts: None,
         remote_settings: false,
         keybindings: false,

@@ -488,7 +488,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     const keysById = new Map(pinnedRows.map((thread) => [keyOf(thread), thread.pinOrderKey ?? null]));
     const assignments = planPinnedReorder({ orderedIds: order, keysById, movedId: moved });
     if (assignments.length === 0) return;
-    const threadIdByKey = new Map(pinnedRows.map((thread) => [keyOf(thread), thread.id as string]));
+    // A remote pin is reordered on its machine by its machine-scoped key (host_status remoteMoreThreadCommands).
+    const threadIdByKey = new Map(pinnedRows.map((thread) => [keyOf(thread), threadKey(thread.id, cardByKey.get(keyOf(thread))?.machine)]));
     const drop: PinDrop = { order, assigned: new Map(assignments.map(({ id, orderKey }) => [id, orderKey])) };
     setPinDrop(drop);
     void (async () => {

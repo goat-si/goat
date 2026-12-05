@@ -1156,6 +1156,10 @@ pub(crate) struct PeerRpcClient {
     supports_ui_assets: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS].
     supports_ui_remote_skills: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_SIDE_CHAT_FORK].
+    supports_ui_side_chat_fork: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_MORE_THREAD_COMMANDS].
+    supports_ui_more_thread_commands: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC].
     supports_opencodex_child_sync: bool,
     deadline: tokio::time::Instant,
@@ -1389,6 +1393,16 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_ASSETS),
+        supports_ui_side_chat_fork: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_SIDE_CHAT_FORK),
+        supports_ui_more_thread_commands: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_MORE_THREAD_COMMANDS),
         deadline,
     })
 }
@@ -5202,17 +5216,49 @@ pub async fn handle_peer_rpc_with_access(
                     false,
                 );
             }
-            let reply = Box::pin(WsHost::command(host, frame)).await;
-            return match serde_json::to_value(reply) {
-                Ok(value) => PeerRpcResponse::ok(req_id, value),
-                Err(_) => PeerRpcResponse::err(
-                    req_id,
-                    ErrorCode::UnknownOutcome,
-                    "unknown_outcome",
-                    "The result could not be encoded; retry with the same request key",
-                    true,
-                ),
+            // ui_thread_control.side_chat_fork/1: a side chat start goes through the durable,
+            // peer-scoped start receipt (as a person's launch does), and a fork's key is scoped
+            // to this peer, so neither replays or conflicts with another sender's or a local key.
+            let frame = match frame {
+                goat2_contracts::ClientFrame::StartThread {
+                    client_request_id,
+                    title,
+                    side_chat_of: Some(parent),
+                    ..
+                } => {
+                    let reply = Box::pin(ui_side_chat_start(
+                        host,
+                        peer,
+                        client_request_id,
+                        title,
+                        parent,
+                    ))
+                    .await;
+                    return encode_ui_reply(req_id, reply);
+                }
+                goat2_contracts::ClientFrame::ForkThread {
+                    req_id: fork_req,
+                    client_request_id,
+                    thread_id,
+                    parent,
+                    run_id,
+                    title,
+                    worktree,
+                    machine,
+                } => goat2_contracts::ClientFrame::ForkThread {
+                    req_id: fork_req,
+                    client_request_id: format!("{}:ui-fork:{client_request_id}", peer.node_id),
+                    thread_id,
+                    parent,
+                    run_id,
+                    title,
+                    worktree,
+                    machine,
+                },
+                other => other,
             };
+            let reply = Box::pin(WsHost::command(host, frame)).await;
+            return encode_ui_reply(req_id, reply);
         }
         PeerRpcBody::UiThreadPanel { frame } => {
             if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
@@ -5524,13 +5570,61 @@ async fn handle_ui_start(host: &Host, peer: &Peer, request: UiStartRequest) -> S
             );
         }
     };
+    let command = goat2_contracts::ClientFrame::StartThread {
+        interaction_mode: request.interaction_mode,
+        req_id: key.clone(),
+        client_request_id: key.clone(),
+        kind: ThreadKind::User,
+        title: request.title,
+        bot_id: None,
+        parent: None,
+        side_chat_of: None,
+        machine: None,
+        model_selection: Some(request.model_selection),
+        runtime_mode: request.runtime_mode,
+        cwd: request.cwd,
+        text: request.text,
+        attachments: None,
+        context_records: None,
+        mode: None,
+        workspace_strategy: request.workspace_strategy,
+        project_id: request.project_id,
+    };
+    Box::pin(run_ui_start(
+        host,
+        &peer.node_id,
+        key,
+        fingerprint,
+        &request.client_request_id,
+        command,
+    ))
+    .await
+}
+
+/// The owner's durable start for a person on another machine (`key` is peer-scoped): the first
+/// arrival reserves a persisted receipt and runs `command`; a repeat with the same key and
+/// arguments waits for or replays that outcome (across restarts too), different arguments
+/// conflict, and a reservation without an outcome after a restart answers unknown_outcome.
+async fn run_ui_start(
+    host: &Host,
+    placer: &str,
+    key: String,
+    fingerprint: String,
+    correlation_id: &str,
+    command: goat2_contracts::ClientFrame,
+) -> SurfaceResult {
+    if host.inner.remote_dispatch.ui_receipt_store_unreadable {
+        return SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_available",
+            "UI receipt store is unreadable",
+            true,
+        );
+    }
     let svc = &host.inner.remote_dispatch;
     let local_id = local_device_id(host).await;
     let admission = match local_id {
-        Some(id) => {
-            check_target_placement_admission(host, &id, &peer.node_id, &request.client_request_id)
-                .err()
-        }
+        Some(id) => check_target_placement_admission(host, &id, placer, correlation_id).err(),
         None => {
             let registry = crate::control::machine::drain_registry_for_host(host);
             if registry.is_corrupt() || !registry.snapshot().is_empty() {
@@ -5614,26 +5708,6 @@ async fn handle_ui_start(host: &Host, peer: &Peer, request: UiStartRequest) -> S
         let host = host.clone();
         let key = key.clone();
         tokio::spawn(async move {
-            let command = goat2_contracts::ClientFrame::StartThread {
-                interaction_mode: request.interaction_mode,
-                req_id: key.clone(),
-                client_request_id: key.clone(),
-                kind: ThreadKind::User,
-                title: request.title,
-                bot_id: None,
-                parent: None,
-                side_chat_of: None,
-                machine: None,
-                model_selection: Some(request.model_selection),
-                runtime_mode: request.runtime_mode,
-                cwd: request.cwd,
-                text: request.text,
-                attachments: None,
-                context_records: None,
-                mode: None,
-                workspace_strategy: request.workspace_strategy,
-                project_id: request.project_id,
-            };
             let reply = host.command(command).await;
             let svc = &host.inner.remote_dispatch;
             let mut state = svc.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -5674,6 +5748,92 @@ async fn handle_ui_start(host: &Host, peer: &Peer, request: UiStartRequest) -> S
                 true,
             );
         }
+    }
+}
+
+/// A forwarded thread command's answer on `/mesh/rpc`: the owner's own command reply.
+fn encode_ui_reply(req_id: String, reply: crate::api::CommandReply) -> PeerRpcResponse {
+    match serde_json::to_value(reply) {
+        Ok(value) => PeerRpcResponse::ok(req_id, value),
+        Err(_) => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            "The result could not be encoded; retry with the same request key",
+            true,
+        ),
+    }
+}
+
+/// A person's side chat of one of this host's threads, from another machine
+/// (`ui_thread_control.side_chat_fork/1`): started through [run_ui_start] under a key scoped to
+/// the sending peer, so a retry after a lost reply or a restart replays the same side chat.
+async fn ui_side_chat_start(
+    host: &Host,
+    peer: &Peer,
+    client_request_id: String,
+    title: Option<String>,
+    parent: ThreadId,
+) -> crate::api::CommandReply {
+    if !valid_id_token(&client_request_id) {
+        return Err(crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            "invalid side chat request",
+        ));
+    }
+    let key = format!("{}:ui-side:{client_request_id}", peer.node_id);
+    let fingerprint = {
+        use sha2::Digest;
+        let args = serde_json::json!({"title": title, "sideChatOf": parent});
+        format!("{:x}", sha2::Sha256::digest(args.to_string()))
+    };
+    let command = goat2_contracts::ClientFrame::StartThread {
+        interaction_mode: None,
+        req_id: key.clone(),
+        client_request_id: key.clone(),
+        kind: ThreadKind::User,
+        title,
+        bot_id: None,
+        parent: None,
+        side_chat_of: Some(parent),
+        machine: None,
+        model_selection: None,
+        runtime_mode: None,
+        cwd: None,
+        text: None,
+        attachments: None,
+        context_records: None,
+        mode: None,
+        workspace_strategy: None,
+        project_id: None,
+    };
+    match Box::pin(run_ui_start(
+        host,
+        &peer.node_id,
+        key,
+        fingerprint,
+        &client_request_id,
+        command,
+    ))
+    .await
+    {
+        SurfaceResult::Ok { value, .. } => serde_json::from_value(value).map_err(|_| {
+            crate::api::command_error(
+                crate::api::Reason::UnknownOutcome,
+                "invalid side chat receipt; retry with the same key",
+            )
+        }),
+        SurfaceResult::Error { error } => Err(goat2_contracts::CommandError {
+            code: error.code,
+            reason: error.reason,
+            message: error.message,
+            retryable: error.retryable,
+            details: error.details,
+        }),
+        _ => Err(crate::api::command_error(
+            crate::api::Reason::Internal,
+            "unexpected side chat result",
+        )),
     }
 }
 
@@ -5856,6 +6016,28 @@ pub(crate) async fn ui_thread_control(
             return Err(outdated(
                 "Update the remote machine to answer its secret requests from here",
             ));
+        }
+        Some(ThreadCommandKind::MoreCommand) if !client.supports_ui_more_thread_commands => {
+            return Err(outdated(&format!(
+                "Update GOAT 2 on {} to reorder its pinned threads or stop its held Codex turns from another machine",
+                if machine.name.trim().is_empty() {
+                    &machine.node_id
+                } else {
+                    &machine.name
+                }
+            )));
+        }
+        Some(ThreadCommandKind::SideChatFork) if !client.supports_ui_side_chat_fork => {
+            // GOAT 1 creates a side chat or fork in the thread's own environment
+            // (SideChatSurface.tsx:92-105, useForkThread.ts:80-82); an older owner refuses the frame.
+            return Err(outdated(&format!(
+                "Update GOAT 2 on {} to start side chats and forks of its threads from another machine",
+                if machine.name.trim().is_empty() {
+                    &machine.node_id
+                } else {
+                    &machine.name
+                }
+            )));
         }
         Some(_) => {}
         None => {

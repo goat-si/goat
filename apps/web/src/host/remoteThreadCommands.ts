@@ -14,6 +14,16 @@ export function useRemoteSkills(): boolean {
   );
 }
 
+/** Whether this host forwards a remote thread's pinned reorder and held-turn stop (host status remoteMoreThreadCommands). */
+export function useRemoteMoreThreadCommands(): boolean {
+  const client = useClient();
+  return useSyncExternalStore(
+    (onChange) => client.watchHostStatus(() => onChange()),
+    () => client.remoteMoreThreadCommands() === true,
+    () => false,
+  );
+}
+
 export function useRemoteThreadCommands(): boolean {
   const client = useClient();
   return useSyncExternalStore(

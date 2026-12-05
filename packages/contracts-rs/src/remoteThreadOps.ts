@@ -29,7 +29,7 @@ export type MachineScopedFrameType = FrameTypeWithKey<"machine">;
  */
 export interface RemoteOwnerOp { readonly remote: "owner"; readonly since?: RemoteHostCapability; readonly what?: string }
 /** Host status flags that turn on more forwarded frames. */
-export type RemoteHostCapability = "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview";
+export type RemoteHostCapability = "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands";
 /** Deliberately served by the connected host for any thread (say why). */
 export interface RemoteLocalOp { readonly remote: "local"; readonly why: string }
 /** Not available for a thread on another machine yet; `what` names the action for the person ("Renaming"). */
@@ -84,7 +84,7 @@ export const REMOTE_THREAD_OPS = {
   edit_queued: cmd("Editing queued messages of"), cancel_queued: cmd("Deleting queued messages of"),
   reorder_queued: cmd("Reordering queued messages of"), promote_to_steer: cmd("Steering a queued message of"),
   resume_queue: cmd("Resuming the queue of"), retry_thread: cmd("Retrying"), stop_agents: cmd("Stopping agents of"),
-  stop_held_turn: no("Stopping a held Codex turn of"),
+  stop_held_turn: { remote: "owner", since: "remoteMoreThreadCommands", what: "Stopping a held Codex turn of" },
   // timeline
   create_asset_url: { remote: "owner", since: "remoteAssets", what: "Opening images and files of" }, get_turn_item: cmd("Loading item details of"),
   // Sent to the thread's machine only, over the direct peer link and before any cache (goat2-host-core commands.rs
@@ -98,11 +98,13 @@ export const REMOTE_THREAD_OPS = {
   change_thread_workspace: OWNER, handoff_worktree: no("Handing off the worktree of"),
   remove_worktree: no("Removing the worktree of"), handoff_take_over: no("Taking over"),
   // thread organization
-  fork_thread: no("Forking"), merge_back: no("Merging back"), rename_thread: cmd("Renaming"),
+  // Created on the thread's machine (goat2-host-peer thread_commands.rs SideChatFork, ui_thread_control.side_chat_fork/1);
+  // a side chat start is start_thread {sideChatOf, machine}, which names no threadId.
+  fork_thread: { remote: "owner", since: "remoteSideChatFork", what: "Forking" }, merge_back: no("Merging back"), rename_thread: cmd("Renaming"),
   regenerate_thread_title: cmd("Regenerating the title of"), archive_thread: OWNER, delete_thread: OWNER,
   settle_thread: cmd("Settling"), unsettle_thread: cmd("Unsettling"), set_auto_settle: cmd("Changing auto-settle of"),
   snooze_thread: cmd("Snoozing"), unsnooze_thread: cmd("Unsnoozing"), pin_thread: cmd("Pinning"), unpin_thread: cmd("Unpinning"),
-  reorder_pinned_thread: no("Reordering pinned"),
+  reorder_pinned_thread: { remote: "owner", since: "remoteMoreThreadCommands", what: "Reordering pinned" },
   // computer use, skills, memory
   list_computer_use_apps: no("Listing computer use apps of"), list_desktop_apps: no("Listing desktop apps for"),
   revoke_computer_use_app: no("Revoking computer use apps of"), rescan_global_skills: { remote: "owner", since: "remoteSkills", what: "Reading the skills of" },

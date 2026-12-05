@@ -20,6 +20,12 @@ pub enum ThreadCommandKind {
     /// answer_secret_request: `ui_thread_control.secret_answers/1`. The sending host forwards it
     /// before its dedupe cache and log, like the owner's own secret path.
     SecretAnswer,
+    /// A side chat start (start_thread with sideChatOf) and fork_thread:
+    /// `ui_thread_control.side_chat_fork/1`. The owner creates the side chat or fork next to the
+    /// thread and keeps its own receipt; the sending host keeps none.
+    SideChatFork,
+    /// reorder_pinned_thread, stop_held_turn: `ui_thread_control.more_commands/1`.
+    MoreCommand,
 }
 
 macro_rules! forwarded {
@@ -58,6 +64,20 @@ macro_rules! forwarded {
             }
             ClientFrame::AnswerSecretRequest { machine: $bind, .. } => {
                 $body(ThreadCommandKind::SecretAnswer)
+            }
+            // A start names a machine for a launch too (UiStartThread); only a side chat start is a
+            // command on an existing thread of that machine.
+            ClientFrame::StartThread {
+                machine: $bind,
+                side_chat_of: Some(_),
+                ..
+            }
+            | ClientFrame::ForkThread { machine: $bind, .. } => {
+                $body(ThreadCommandKind::SideChatFork)
+            }
+            ClientFrame::ReorderPinnedThread { machine: $bind, .. }
+            | ClientFrame::StopHeldTurn { machine: $bind, .. } => {
+                $body(ThreadCommandKind::MoreCommand)
             }
             _ => $none,
         }
@@ -119,6 +139,22 @@ mod tests {
                 serde_json::json!({"type": "answer_secret_request", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "requestId": "q", "answer": {"type": "decline"}}),
                 ThreadCommandKind::SecretAnswer,
             ),
+            (
+                serde_json::json!({"type": "start_thread", "reqId": "r", "clientRequestId": "c", "kind": "user", "title": "Side 1", "sideChatOf": "t", "machine": machine}),
+                ThreadCommandKind::SideChatFork,
+            ),
+            (
+                serde_json::json!({"type": "fork_thread", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine}),
+                ThreadCommandKind::SideChatFork,
+            ),
+            (
+                serde_json::json!({"type": "reorder_pinned_thread", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "orderKey": "a0"}),
+                ThreadCommandKind::MoreCommand,
+            ),
+            (
+                serde_json::json!({"type": "stop_held_turn", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "nativeTurnId": "turn-1"}),
+                ThreadCommandKind::MoreCommand,
+            ),
         ] {
             let mut f = frame(json);
             let (m, k) = thread_command_machine(&f).expect("forwarded");
@@ -135,8 +171,13 @@ mod tests {
         );
         assert!(thread_command_machine(&local).is_none());
         let mut other = frame(
-            serde_json::json!({"type": "fork_thread", "reqId": "r", "clientRequestId": "c", "threadId": "t"}),
+            serde_json::json!({"type": "merge_back", "reqId": "r", "clientRequestId": "c", "threadId": "t", "targetThreadId": "u"}),
         );
         assert_eq!(clear_thread_command_machine(&mut other), None);
+        // A start on another machine without sideChatOf is a launch (UiStartThread), never a thread command.
+        let launch = frame(
+            serde_json::json!({"type": "start_thread", "reqId": "r", "clientRequestId": "c", "kind": "user", "machine": {"nodeId": "mbp-hub", "name": "x"}}),
+        );
+        assert!(thread_command_machine(&launch).is_none());
     }
 }

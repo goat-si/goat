@@ -633,7 +633,8 @@ mod tests {
             parent: None,
             run_id: None,
             title: None,
-            worktree: None
+            worktree: None,
+            machine: None
         }));
         let (req_id, client_request_id, _) = common();
         assert!(is_durable_receipt_command(&Command::CreateProject {
