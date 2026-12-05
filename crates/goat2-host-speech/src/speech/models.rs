@@ -68,7 +68,21 @@ pub struct SpeechModelEntry {
 impl SpeechModelEntry {
     /// Validates identifier, filename (no path traversal), SHA-256 format, URL scheme, and size.
     pub fn validate(&self) -> Result<(), ModelDownloadError> {
-        validate_safe_token(&self.id, "id", 128)?;
+        // Hugging Face model IDs have an optional namespace, but never become file paths.
+        if self.id.len() > 128 {
+            return Err(ModelDownloadError::InvalidManifest(
+                "id is too long".to_owned(),
+            ));
+        }
+        let parts: Vec<_> = self.id.split('/').collect();
+        if parts.len() > 2 {
+            return Err(ModelDownloadError::InvalidManifest(
+                "invalid model id".to_owned(),
+            ));
+        }
+        for part in parts {
+            validate_safe_token(part, "id", 128)?;
+        }
         validate_safe_filename(&self.filename)?;
         validate_sha256_hex(&self.sha256)?;
         validate_download_url(&self.url)?;
@@ -234,7 +248,18 @@ impl ModelDownloadManager {
         &self,
         entry: &SpeechModelEntry,
         source: &dyn ModelByteSource,
+        cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<DownloadOutcome, ModelDownloadError> {
+        self.download_with_progress(entry, source, cancel, &|_, _| {})
+            .await
+    }
+
+    pub async fn download_with_progress(
+        &self,
+        entry: &SpeechModelEntry,
+        source: &dyn ModelByteSource,
         mut cancel: tokio::sync::watch::Receiver<bool>,
+        progress: &(dyn Fn(u64, bool) + Send + Sync),
     ) -> Result<DownloadOutcome, ModelDownloadError> {
         entry.validate()?;
         if *cancel.borrow() {
@@ -256,15 +281,23 @@ impl ModelDownloadManager {
         reject_if_symlink(&final_path).await?;
         reject_if_symlink(&part_path).await?;
 
-        if tokio::fs::try_exists(&final_path).await?
-            && let Ok(actual) =
-                verify_file_sha256(&final_path, entry.size_bytes, &entry.sha256).await
-        {
-            return Ok(DownloadOutcome::AlreadyInstalled {
-                path: final_path,
-                sha256: actual,
-                size_bytes: entry.size_bytes,
-            });
+        if tokio::fs::try_exists(&final_path).await? {
+            progress(entry.size_bytes, true);
+            match verify_file_sha256(&final_path, entry.size_bytes, &entry.sha256).await {
+                Ok(actual) => {
+                    return Ok(DownloadOutcome::AlreadyInstalled {
+                        path: final_path,
+                        sha256: actual,
+                        size_bytes: entry.size_bytes,
+                    });
+                }
+                Err(
+                    ModelDownloadError::ChecksumMismatch { .. }
+                    | ModelDownloadError::SizeMismatch { .. },
+                ) => tokio::fs::remove_file(&final_path).await?,
+                Err(err) => return Err(err),
+            }
+            progress(0, false);
         }
 
         // Determine resume offset from any existing `.part` file.
@@ -277,6 +310,7 @@ impl ModelDownloadManager {
             }
             let existing_len = meta.len();
             if existing_len == entry.size_bytes {
+                progress(existing_len, true);
                 // Already fully written to `.part`: verify and promote if intact, else restart.
                 match verify_file_sha256(&part_path, entry.size_bytes, &entry.sha256).await {
                     Ok(actual) => {
@@ -330,6 +364,7 @@ impl ModelDownloadManager {
                 stream.start_offset, range_start
             )));
         };
+        progress(written_bytes, false);
 
         let mut buf = vec![0u8; STREAM_BUFFER_BYTES];
         loop {
@@ -363,6 +398,7 @@ impl ModelDownloadManager {
             }
 
             file.write_all(&buf[..n]).await?;
+            progress(written_bytes, false);
         }
 
         file.flush().await?;
@@ -377,6 +413,7 @@ impl ModelDownloadManager {
             });
         }
 
+        progress(written_bytes, true);
         let actual_sha256 =
             match verify_file_sha256(&part_path, entry.size_bytes, &entry.sha256).await {
                 Ok(digest) => digest,

@@ -189,6 +189,14 @@ fn router_inner(
             SPEECH_MODELS_PATH,
             get(models_http).options(preflight_get_http),
         )
+        .route(
+            "/api/speech/catalog",
+            get(catalog_http).options(preflight_get_http),
+        )
+        .route(
+            "/api/speech/models/{action}",
+            post(model_action_http).options(preflight_post_http),
+        )
         .merge(transcribe_route)
         .with_state(SpeechRouteState {
             service,
@@ -273,6 +281,155 @@ async fn models_http(State(state): State<SpeechRouteState>, headers: HeaderMap) 
     } else {
         Json(state.service.models_snapshot()).into_response()
     };
+    attach_origin_cors(&state.http_guard, &headers, &mut response);
+    response
+}
+
+async fn catalog_http(State(state): State<SpeechRouteState>, headers: HeaderMap) -> Response {
+    let mut response = if !is_bearer_authorized(&state.service, &headers) {
+        json_error(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "valid bearer token is required",
+        )
+    } else if let Ok(catalog) = super::catalog::catalog() {
+        let selected = state.service.settings().model_id;
+        let models: Vec<_> = catalog.models.iter().map(|m| serde_json::json!({
+            "id": m.id, "name": m.name, "description": m.description, "size": m.size,
+            "languages": m.languages, "recommended": m.recommended, "supportsStreaming": m.supports_streaming,
+            "installed": state.service.model_installed(m), "selected": m.id == selected,
+        })).collect();
+        Json(serde_json::json!({"models": models, "selectedModelId": selected, "download": state.service.download_snapshot()})).into_response()
+    } else {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "catalog_error",
+            "Speech catalog is invalid",
+        )
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut response);
+    response
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ModelAction {
+    model_id: String,
+}
+
+async fn model_action_http(
+    State(state): State<SpeechRouteState>,
+    Path(action): Path<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let result = async {
+        if !is_bearer_authorized(&state.service, &headers) {
+            return json_error(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "valid bearer token is required",
+            );
+        }
+        let Ok(bytes) = axum::body::to_bytes(body, 4096).await else {
+            return json_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "body_too_large",
+                "Request body is too large",
+            );
+        };
+        let Ok(request) = serde_json::from_slice::<ModelAction>(&bytes) else {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "Expected modelId",
+            );
+        };
+        let Some(model) = state.service.model(&request.model_id) else {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "unknown_model",
+                "Unknown speech model",
+            );
+        };
+        let service = &state.service;
+        let result = match action.as_str() {
+            "download" => service.start_download(
+                &request.model_id,
+                service
+                    .model_source
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone(),
+            ),
+            "cancel" => service.cancel_download(&request.model_id),
+            "select" => {
+                if !service.model_installed(&model) {
+                    Err("not_installed")
+                } else {
+                    let mut settings = service.settings();
+                    settings.model_id = model.id;
+                    service.save_settings(settings).map_err(|_| "storage_error")
+                }
+            }
+            "remove" => {
+                let sessions = service
+                    .active_sessions
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                let downloads = service
+                    .download_state
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if !sessions.is_empty() || downloads.cancel.is_some() {
+                    Err("speech_busy")
+                } else {
+                    let entry = model.download_entry();
+                    let paths = service.models().final_path(&entry).and_then(|final_path| {
+                        service
+                            .models()
+                            .part_path(&entry)
+                            .map(|part_path| [final_path, part_path])
+                    });
+                    paths.map_err(|_| "storage_error").and_then(|paths| {
+                        for path in paths {
+                            match std::fs::remove_file(path) {
+                                Ok(()) => (),
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                                Err(_) => return Err("storage_error"),
+                            }
+                        }
+                        Ok(())
+                    })
+                }
+            }
+            _ => return json_error(StatusCode::NOT_FOUND, "not_found", "Unknown action"),
+        };
+        match result {
+            Ok(()) => (
+                if action == "download" {
+                    StatusCode::ACCEPTED
+                } else {
+                    StatusCode::OK
+                },
+                Json(serde_json::json!({"ok":true})),
+            )
+                .into_response(),
+            Err(code) => json_error(
+                if code == "unknown_model" {
+                    StatusCode::NOT_FOUND
+                } else if code == "storage_error" {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                } else {
+                    StatusCode::CONFLICT
+                },
+                code,
+                code,
+            ),
+        }
+    }
+    .await;
+    let mut response = result;
     attach_origin_cors(&state.http_guard, &headers, &mut response);
     response
 }
@@ -584,6 +741,18 @@ async fn transcribe_http_inner(
         );
     };
 
+    if backend.requires_installed_model()
+        && !service
+            .model(&service.settings().model_id)
+            .is_some_and(|m| service.model_installed(&m))
+    {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "speech_unavailable",
+            "No voice model is downloaded yet.",
+        );
+    }
+
     let Some(_transcribe_permit) = service.try_acquire_http_transcribe_permit() else {
         return json_error(
             StatusCode::TOO_MANY_REQUESTS,
@@ -725,6 +894,33 @@ async fn transcribe_http_inner(
     };
     let mut shutdown_rx = service.subscribe_shutdown();
     let total_bytes = pcm16.len() as u64;
+
+    if backend.supports_direct_oneshot() {
+        let result = tokio::select! {
+            () = wait_true(&mut shutdown_rx) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "speech_unavailable", "Speech service is shutting down."),
+            result = tokio::time::timeout(Duration::from_secs(120), backend.transcribe_oneshot(&cfg, pcm16)) => result,
+        };
+        return match result {
+            Ok(Ok(text)) => Json(HttpTranscribeSuccessBody {
+                ok: true,
+                text,
+                accelerator: service.fallback().active_backend().label().to_owned(),
+                fallback_active: service.fallback().snapshot().fallback_active,
+                total_bytes,
+            })
+            .into_response(),
+            Ok(Err(error)) => json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "transcription_failed",
+                error.to_string(),
+            ),
+            Err(_) => json_error(
+                StatusCode::GATEWAY_TIMEOUT,
+                "transcription_failed",
+                "Speech transcription timed out.",
+            ),
+        };
+    }
 
     for chunk in pcm16.chunks(SPEECH_PCM_BACKPRESSURE_MAX_BYTES) {
         match http_transcribe_chunk_with_fallback(
@@ -917,6 +1113,17 @@ async fn upgrade(
             "speech transcription backend is not available",
         );
     };
+    if backend.requires_installed_model()
+        && !service
+            .model(&service.settings().model_id)
+            .is_some_and(|m| service.model_installed(&m))
+    {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "speech_unavailable",
+            "No voice model is downloaded yet.",
+        );
+    }
 
     if service.is_shutting_down() {
         return json_error(
@@ -1795,6 +2002,19 @@ pub async fn transcribe_pcm16_oneshot(
             "speech transcription backend is not available".to_owned(),
         ));
     };
+    if backend.supports_direct_oneshot() {
+        let mut shutdown = service.subscribe_shutdown();
+        let mut extra = extra_cancel;
+        return tokio::select! {
+            () = wait_true(&mut shutdown) => Err(OneshotTranscribeError::Cancelled),
+            () = wait_opt_true(&mut extra) => Err(OneshotTranscribeError::Cancelled),
+            result = tokio::time::timeout(Duration::from_secs(120), backend.transcribe_oneshot(config, pcm16)) => match result {
+                Ok(Ok(text)) => Ok(text),
+                Ok(Err(error)) => Err(OneshotTranscribeError::Failed(error.to_string())),
+                Err(_) => Err(OneshotTranscribeError::Failed("Speech transcription timed out.".into())),
+            }
+        };
+    }
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
     let mut shutdown_rx = service.subscribe_shutdown();
     let mut extra_rx = extra_cancel;
