@@ -5,6 +5,12 @@ import { observeFreshIdentity, readFreshIdentityObserved } from "./freshIdentity
 
 const client = (result: unknown) => ({ clientSettingsCommand: vi.fn().mockResolvedValue(result) }) as unknown as HostClient;
 describe("welcome settings host bridge", () => {
+  it("answers instead of throwing for a client without client settings or a failing command", async () => {
+    await expect(readWelcomeSettings({} as unknown as HostClient)).resolves.toMatchObject({ ok: false, unsupported: true });
+    await expect(writeWelcomeSettings({} as unknown as HostClient, { onboardingStartedAt: "2026-01-01T00:00:00Z" })).resolves.toMatchObject({ ok: false, unsupported: true });
+    const broken = { clientSettingsCommand: vi.fn().mockRejectedValue(new Error("socket closed")) } as unknown as HostClient;
+    await expect(readWelcomeSettings(broken)).resolves.toEqual({ ok: false, error: "socket closed", unsupported: false });
+  });
   it("reads and confirms the explicit welcome-start marker", async () => {
     const onboardingStartedAt = "2026-01-01T00:00:00Z";
     const host = client({ ok: true, value: { onboardingStartedAt } });

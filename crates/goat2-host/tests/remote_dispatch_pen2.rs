@@ -15,6 +15,8 @@ mod delegation_delivery;
 mod preparation_retry;
 #[path = "remote_dispatch_pen2/reply_wait.rs"]
 mod reply_wait;
+#[path = "remote_dispatch_pen2/resend.rs"]
+mod resend;
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
