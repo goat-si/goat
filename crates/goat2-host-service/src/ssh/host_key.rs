@@ -566,12 +566,13 @@ fn quote_proxy_arg(value: &str) -> String {
 /// starts ProxyJump hops as their own ssh, which does not inherit options from the command line). Ported from
 /// GOAT 1 packages/ssh/src/probeOptions.ts:26-101 @ 916b5ccc1b2. Empty when there is no route.
 ///
-/// Every ssh gets only `-o ProxyCommand=...` (`none` for a hop with no route), never `ProxyJump=none`. OpenSSH keeps
-/// the first ProxyJump or ProxyCommand it reads and ignores the other one after that (readconf.c parse_jump:
-/// `active &= o->proxy_command == NULL && o->jump_host == NULL`), and `-o` options are read before any config file.
-/// So the ProxyCommand alone already shuts out a ProxyJump from ~/.ssh/config or a GOAT alias conf. GOAT 1 put
-/// `ProxyJump=none` first, and then OpenSSH for Windows 9.5p2 keeps the "none" and drops the ProxyCommand: the route
-/// was never used and ssh dialed the final host directly.
+/// Every ssh gets only `-o ProxyCommand=...` (`none` for a hop with no route), never `ProxyJump=none`. `-o` options
+/// are read before any config file, and every OpenSSH ignores a ProxyJump read after a ProxyCommand (readconf.c
+/// parse_jump: `active &= o->proxy_command == NULL && o->jump_host == NULL`), so the ProxyCommand alone shuts out a
+/// ProxyJump from ~/.ssh/config or a GOAT alias conf. GOAT 1 put `ProxyJump=none` first: OpenSSH with the
+/// CVE-2026-35386 fix (10.3, and distribution backports) makes the two options first-match-wins between each other,
+/// and so does OpenSSH for Windows 9.5p2 build 9.5.5.1, so that "none" cancelled the route and ssh dialed the final
+/// host directly.
 pub async fn jump_options(
     runner: &dyn SshRunner,
     proxy_jump: Option<&str>,
