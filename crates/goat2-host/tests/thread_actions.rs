@@ -503,7 +503,11 @@ fn opts(
     }
 }
 
-async fn open(path: &std::path::Path, generation: u64, auto_settle_after: Option<Duration>) -> T {
+fn prepare(
+    path: &std::path::Path,
+    generation: u64,
+    auto_settle_after: Option<Duration>,
+) -> (T, Vec<ThreadId>) {
     let (store, report) = LaneAStore::open(path).unwrap();
     let settled: Vec<ThreadId> = report
         .settled
@@ -542,20 +546,28 @@ async fn open(path: &std::path::Path, generation: u64, auto_settle_after: Option
     )
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&settled).await.unwrap();
-    T {
-        host,
-        fake,
-        body_reads,
-        before_append_if,
-        after_append_if,
-        after_create,
-        batches,
-        fail_run_lookup,
-        fail_append_if,
-        before_delete,
-        fail_delete,
-    }
+    (
+        T {
+            host,
+            fake,
+            body_reads,
+            before_append_if,
+            after_append_if,
+            after_create,
+            batches,
+            fail_run_lookup,
+            fail_append_if,
+            before_delete,
+            fail_delete,
+        },
+        settled,
+    )
+}
+
+async fn open(path: &std::path::Path, generation: u64, auto_settle_after: Option<Duration>) -> T {
+    let (t, settled) = prepare(path, generation, auto_settle_after);
+    t.host.start(&settled).await.unwrap();
+    t
 }
 
 type Body<R> =
@@ -975,18 +987,19 @@ fn snooze_settle_and_auto_settle_survive_a_restart() {
                     )
                     .await
                     .unwrap();
+                let updated = parse_ms(&card(&t, &quiet).updated_at).unwrap();
+                eventually("quiet thread becomes eligible", || now_ms() > updated).await;
                 (snoozed, settled, quiet, wake)
             })
         }),
     );
-    std::thread::sleep(Duration::from_millis(400));
     let ids = [snoozed.clone(), settled.clone(), quiet.clone()];
     // Generation 2: the startup sweep settles the quiet thread and leaves the snoozed one (a
     // snoozed thread is never a candidate) and the settled one as they were.
-    let (snoozed_card, settled_card, quiet_card, (body_reads, every_card), started) = generation(
+    let (snoozed_card, settled_card, quiet_card, every_card, started, probe) = generation(
         &path,
         2,
-        Some(Duration::from_millis(300)),
+        Some(Duration::ZERO),
         Box::new(move |t: T| {
             Box::pin(async move {
                 let started = now_ms();
@@ -994,34 +1007,22 @@ fn snooze_settle_and_auto_settle_survive_a_restart() {
                     card(&t, &quiet).settled_override == Some(SettledOverride::Settled)
                 })
                 .await;
-                // A second pass changes nothing.
                 assert_eq!(t.host.sweep_auto_settle().await, 0);
-                // Counted since the store opened, so the first sweep (started inside
-                // Host::start) is included. The test itself reads cards only.
-                let body_reads = t.body_reads.lock().unwrap().clone();
                 let every_card: Vec<ThreadId> =
                     t.host.store().cards().into_iter().map(|c| c.id).collect();
-                (
-                    card(&t, &snoozed),
-                    card(&t, &settled),
-                    card(&t, &quiet),
-                    (body_reads, every_card),
-                    started,
-                )
+                let cards = (card(&t, &snoozed), card(&t, &settled), card(&t, &quiet));
+                // Leave a quiet candidate for an isolated sweep on the reopened store.
+                let probe = start_thread(&t, "sweep-read-probe", None).await;
+                let updated = parse_ms(&card(&t, &probe).updated_at).unwrap();
+                eventually("probe becomes quiet", || now_ms() > updated).await;
+                (cards.0, cards.1, cards.2, every_card, started, probe)
             })
         }),
     );
     assert_eq!(snoozed_card.snoozed_until, Some(format_ms(wake)));
     assert!(effective_snoozed(&snoozed_card, now_ms()));
     assert_eq!(snoozed_card.settled_override, None);
-    // The sweep and the settle it causes ask the store seam for no thread log: the only reads
-    // are host startup's command dedupe (lane E, core/commands.rs rebuild_dedupe), which reads
-    // each of the newest 50 threads (here every thread, the main bot's too) once. The
-    // settled-by-sweep thread was read no more often.
     assert!(ids.iter().all(|id| every_card.contains(id)));
-    let expected: std::collections::HashMap<ThreadId, usize> =
-        every_card.into_iter().map(|id| (id, 1)).collect();
-    assert_eq!(body_reads, expected);
     assert_eq!(
         settled_card.settled_override,
         Some(SettledOverride::Settled)
@@ -1029,6 +1030,25 @@ fn snooze_settle_and_auto_settle_survive_a_restart() {
     assert_eq!(quiet_card.settled_override, Some(SettledOverride::Settled));
     // v1 settles at the start of the quiet time, before this host even started.
     assert!(parse_ms(quiet_card.settled_at.as_deref().unwrap()).unwrap() < started);
+
+    // A host opened without starting its background tasks isolates the sweep from startup and
+    // client readers. It runs the same sweep and settles a real persisted candidate.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let (t, _) = prepare(&path, 3, None);
+        let before = t.body_reads.lock().unwrap().clone();
+        assert_eq!(t.host.sweep_auto_settle_after(Duration::ZERO).await, 1);
+        assert_eq!(
+            card(&t, &probe).settled_override,
+            Some(SettledOverride::Settled)
+        );
+        assert_eq!(
+            *t.body_reads.lock().unwrap(),
+            before,
+            "sweep read a thread log"
+        );
+        t.host.shutdown().await;
+    });
 }
 /// Inside a store hook (a write committed, not yet broadcast): rename the thread from another OS
 /// thread and wait until that rename finished or 500 ms passed. Without per-thread publish order
