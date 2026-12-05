@@ -222,7 +222,8 @@ fn retry_skip_preserves_saved_fork_snapshot_options() {
 async fn carry_record_and_cleanup_failures_keep_launch_owned_snapshot_for_retry() {
     for kind in ["created-record", "cleanup"] {
         let dir = tempfile::tempdir().unwrap();
-        let root = repo(dir.path(), "source");
+        let data = dir.path().canonicalize().unwrap();
+        let root = repo(&data, "source");
         std::fs::write(root.join("README.md"), b"carried\n").unwrap();
         let git = Git::default();
         let captured = super::carry::capture::capture_snapshot(&git, &root)
@@ -238,7 +239,7 @@ async fn carry_record_and_cleanup_failures_keep_launch_owned_snapshot_for_retry(
         };
         let id = goat2_contracts::ThreadId::new(format!("failure-{kind}"));
         super::wiring::save_launch(
-            dir.path(),
+            &data,
             &id,
             &super::wiring::StoredLaunch {
                 strategy: strategy.clone(),
@@ -253,7 +254,7 @@ async fn carry_record_and_cleanup_failures_keep_launch_owned_snapshot_for_retry(
             project_title: "source".into(),
             project_root: root.clone(),
             strategy,
-            default_dir: dir.path().join("worktrees"),
+            default_dir: data.join("worktrees"),
             worktrees_directory: String::new(),
             home: None,
             shell: super::setup_script::default_shell(),
@@ -272,16 +273,14 @@ async fn carry_record_and_cleanup_failures_keep_launch_owned_snapshot_for_retry(
             {
                 return Err(std::io::Error::other("injected Created record failure"));
             }
-            super::wiring::record_progress(dir.path(), &id, &p)
+            super::wiring::record_progress(&data, &id, &p)
         };
         let failure = super::prepare::prepare_with(&git, &req, &progress)
             .await
             .unwrap_err();
         assert!(failure.can_retry);
         assert_eq!(sh(&root, &["rev-parse", "--verify", &reference]), oid);
-        let saved = super::wiring::load_launch(dir.path(), &id)
-            .unwrap()
-            .unwrap();
+        let saved = super::wiring::load_launch(&data, &id).unwrap().unwrap();
         assert_eq!(
             saved.extras.carry_snapshot.as_deref(),
             Some(reference.as_str())
@@ -291,7 +290,7 @@ async fn carry_record_and_cleanup_failures_keep_launch_owned_snapshot_for_retry(
             Some(oid.as_str())
         );
         assert_eq!(saved.created.is_some(), kind == "cleanup");
-        let receipt_dir = dir.path().join("worktree-ownership");
+        let receipt_dir = data.join("worktree-ownership");
         let receipt_count = || {
             std::fs::read_dir(&receipt_dir)
                 .map(|entries| entries.count())
@@ -304,27 +303,17 @@ async fn carry_record_and_cleanup_failures_keep_launch_owned_snapshot_for_retry(
             super::ownership_receipt::Ownership::Unknown
         };
         assert_eq!(
-            super::ownership_receipt::check(
-                dir.path(),
-                &id,
-                &root,
-                failure.created.as_deref().unwrap()
-            ),
+            super::ownership_receipt::check(&data, &id, &root, failure.created.as_deref().unwrap()),
             expected
         );
         assert_eq!(
-            super::ownership_receipt::check(
-                dir.path(),
-                &id,
-                dir.path(),
-                failure.created.as_deref().unwrap()
-            ),
+            super::ownership_receipt::check(&data, &id, &data, failure.created.as_deref().unwrap()),
             super::ownership_receipt::Ownership::Unknown
         );
         req.resume = Some(*failure.created.unwrap());
         req.planned_branch = saved.planned_branch;
         let prepared = super::prepare::prepare_with(&git, &req, &|p| {
-            super::wiring::record_progress(dir.path(), &id, &p)
+            super::wiring::record_progress(&data, &id, &p)
         })
         .await
         .unwrap();

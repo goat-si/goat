@@ -184,7 +184,7 @@ fn open_child(
             dir.as_raw_fd(),
             name.as_ptr(),
             flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            mode as libc::mode_t,
+            mode as libc::c_uint,
         )
     };
     if fd < 0 {
@@ -213,7 +213,7 @@ fn receipt_dir(data: &Path, create: bool) -> std::io::Result<std::fs::File> {
         let m = dir.metadata()?;
         let uid = unsafe { libc::geteuid() };
         if (m.uid() != 0 && m.uid() != uid)
-            || (m.mode() & 0o022 != 0 && !(m.uid() == 0 && m.mode() & libc::S_ISVTX != 0))
+            || (m.mode() & 0o022 != 0 && !(m.uid() == 0 && m.mode() & (libc::S_ISVTX as u32) != 0))
         {
             return Err(std::io::Error::other("untrusted data ancestor"));
         }
@@ -292,12 +292,14 @@ mod tests {
     #[test]
     fn receipt_requires_private_store_and_original_registration() {
         let scratch = tempfile::tempdir().unwrap();
-        let data = scratch.path().join("data");
-        let project = scratch.path().join("project");
+        let scratch_path = scratch.path().canonicalize().unwrap();
+        let data = scratch_path.join("data");
+        let project = scratch_path.join("project");
         let common = project.join(".git");
         let registration = common.join("worktrees/wt");
-        let worktree = scratch.path().join("checkout");
+        let worktree = scratch_path.join("checkout");
         std::fs::create_dir(&data).unwrap();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::create_dir_all(&registration).unwrap();
         std::fs::create_dir(&worktree).unwrap();
         std::fs::write(
@@ -316,7 +318,7 @@ mod tests {
             path: worktree.to_string_lossy().into_owned(),
             branch: "branch".into(),
         };
-        record(&data, &id, &project, &checkout).unwrap();
+        record_inner(&data, &id, &project, &checkout).unwrap();
         assert_eq!(check(&data, &id, &project, &checkout), Ownership::Confirmed);
         let receipt = receipt_path(&data, &id);
         let original = std::fs::read(&receipt).unwrap();
@@ -348,7 +350,7 @@ mod tests {
         assert_eq!(check(&data, &id, &project, &checkout), Ownership::Unknown);
         std::fs::rename(&registration, common.join("worktrees/replacement")).unwrap();
         std::fs::rename(&old, &registration).unwrap();
-        let linked = scratch.path().join("linked");
+        let linked = scratch_path.join("linked");
         symlink(&data, &linked).unwrap();
         assert_eq!(check(&linked, &id, &project, &checkout), Ownership::Unknown);
         std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o777)).unwrap();
