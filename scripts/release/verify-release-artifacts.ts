@@ -504,6 +504,9 @@ export async function verifyPlatformArtifacts(
   let bundledPublicKeySha256: string | null = null;
   const expectedNames = options.hostOnly === true ? [cliName] : [desktopName, cliName];
   const { inputs, present } = await collectExpectedArtifacts(dir, expectedNames, problems, checks);
+  if (platform === "windows" && options.hostOnly !== true && options.stagedAppDir === undefined) {
+    problems.push("Windows desktop verification requires --staged-app-dir for installed executable, fuse and ASAR integrity checks");
+  }
 
   if (present.has(desktopName)) {
     const desktopPath = join(dir, desktopName);

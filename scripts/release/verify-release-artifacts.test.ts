@@ -664,6 +664,22 @@ describe("verifyPlatformArtifacts (Linux & Windows, R2 binary/NSIS/desktop/key c
       assert.equal(report.key, "win-x64");
       assert.equal(report.bundledPublicKeySha256, publicKeyPemSha256(pubPem));
 
+      const hostOnly = await verifyPlatformArtifacts(
+        { platform: "windows", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath: join(work, "verify-win-host-only.json"), hostOnly: true },
+        createMockPlatformRunner({ platform: "windows", arch: "x64", version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, shortSha: TEST_SHORT_SHA, pubKeyPem: pubPem }),
+      );
+      assert.equal(hostOnly.ok, true);
+
+      // A desktop report must not succeed without inspecting the installed app.
+      const missingStageReport = join(work, "verify-win-no-stage.json");
+      await assert.rejects(() => verifyPlatformArtifacts(
+        { platform: "windows", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath: missingStageReport },
+        createMockPlatformRunner({ platform: "windows", arch: "x64", version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, shortSha: TEST_SHORT_SHA, pubKeyPem: pubPem }),
+      ));
+      const missingStage = JSON.parse(await readFile(missingStageReport, "utf8")) as PlatformVerifyReport;
+      assert.equal(missingStage.ok, false);
+      assert.match(missingStage.problems.join("\n"), /--staged-app-dir/u);
+
       // 4-byte MZ stub, wrong PE arch in host zip, and symlink in zip must all fail closed.
       await writeFile(join(dir, winDesktop), Buffer.from([0x4d, 0x5a, 0x90, 0x00]));
       await assert.rejects(() =>
