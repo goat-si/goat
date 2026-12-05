@@ -19,6 +19,30 @@ use super::inventory::{
 };
 use super::removal::{RemovalInput, RemovalOutcome, remove};
 
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::{
+        collections::HashMap,
+        path::{Path, PathBuf},
+        sync::{LazyLock, Mutex},
+    };
+    type Hook = Box<dyn FnOnce() + Send>;
+    static HOOKS: LazyLock<Mutex<HashMap<(PathBuf, &'static str), Hook>>> =
+        LazyLock::new(Default::default);
+    pub fn install(path: &Path, point: &'static str, hook: Hook) {
+        HOOKS
+            .lock()
+            .unwrap()
+            .insert((path.to_path_buf(), point), hook);
+    }
+    pub fn run(path: &Path, point: &'static str) {
+        let hook = HOOKS.lock().unwrap().remove(&(path.to_path_buf(), point));
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
+
 /// Why a removal was refused (C5-39 reasons), or that its outcome is unknown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoveRefusal {
@@ -446,6 +470,8 @@ async fn host_remove_worktree_with_path_inner(
     if request.cleanup {
         stop_cleanup_sessions(host, &facts).await;
     }
+    #[cfg(test)]
+    test_hooks::run(&facts.entry.path, "after_probe");
     let repository = facts.entry.repository.clone();
     let mut recoverable = None;
     let mut retained = false;
@@ -492,7 +518,11 @@ async fn host_remove_worktree_with_path_inner(
         };
         let path = facts.entry.path.clone();
         let cleanup = request.cleanup;
+        let force = request.force;
+        let delete_branch = request.delete_branch;
+        let delete_unsaved_branch = request.delete_unsaved_branch;
         let expected_head = facts.head.clone();
+        let expected_branch = branch.clone();
         let pending = request.pending.clone();
         let peer_thread = require_managed.then(|| request.thread_id.clone()).flatten();
         let selected_target = target.clone();
@@ -541,7 +571,7 @@ async fn host_remove_worktree_with_path_inner(
                         reason
                     });
                 }
-                if cleanup {
+                {
                     let ctx = match host_context(host) {
                         Ok(ctx) => ctx,
                         Err(e) => return Some(format!("could not recheck worktree: {e}")),
@@ -553,14 +583,29 @@ async fn host_remove_worktree_with_path_inner(
                     let Some(current) = current else {
                         return Some("it is no longer a registered worktree".into());
                     };
-                    if sweep_blocker(&current).is_some() {
+                    if cleanup && sweep_blocker(&current).is_some() {
                         return Some("worktree is no longer eligible for cleanup".into());
                     }
-                    if current.entry.missing || current.head != expected_head {
-                        return Some("its folder or HEAD changed during cleanup".into());
+                    if current.entry.missing
+                        || current.entry.branch != expected_branch
+                        || (current.head != expected_head && (!force || delete_branch))
+                    {
+                        return Some("its folder, branch or HEAD changed during removal".into());
                     }
-                    if let Err(reason) = unsaved_work(&Git::default(), &current).await {
+                    if (cleanup || !force)
+                        && let Err(reason) = unsaved_work(&Git::default(), &current).await
+                    {
                         return Some(reason);
+                    }
+                    if delete_branch
+                        && let Some(reason) =
+                            branch_blocker(&Git::default(), &current, delete_unsaved_branch).await
+                    {
+                        return Some(match reason {
+                            BranchRefusal::Default(reason) | BranchRefusal::Unsaved(reason) => {
+                                reason
+                            }
+                        });
                     }
                 }
                 // The last step before the folder moves: a pending receipt, so a host that stops now
@@ -674,17 +719,42 @@ async fn host_remove_worktree_with_path_inner(
     } else if request.delete_branch
         && let Some(b) = &branch
     {
-        match git
-            .run(
-                "worktree.remove",
-                &repository,
-                &["branch", "-D", "--", b],
-                GitOptions::default(),
-            )
-            .await
+        #[cfg(test)]
+        test_hooks::run(&facts.entry.path, "before_branch_delete");
+        let reference = format!("refs/heads/{b}");
+        let worktrees = line(&git, &repository, &["worktree", "list", "--porcelain"], 10).await;
+        let checked_out = worktrees.as_ref().is_none_or(|list| {
+            list.lines()
+                .any(|line| line.strip_prefix("branch ") == Some(reference.as_str()))
+        });
+        if checked_out {
+            notes.push(note(format!(
+                "Branch {b} was kept: it is checked out or worktrees could not be listed."
+            )));
+        } else if let Some(reason) =
+            branch_blocker(&git, &facts, request.delete_unsaved_branch).await
         {
-            Ok(_) => branch_deleted = true,
-            Err(e) => notes.push(note(format!("Branch {b} was kept: {}", e.detail))),
+            let reason = match reason {
+                BranchRefusal::Default(reason) | BranchRefusal::Unsaved(reason) => reason,
+            };
+            notes.push(note(format!("Branch {b} was kept: {reason}.")));
+        } else if let Some(expected) = facts.head.as_deref() {
+            match git
+                .run(
+                    "worktree.remove",
+                    &repository,
+                    &["update-ref", "-d", &reference, expected],
+                    GitOptions::default(),
+                )
+                .await
+            {
+                Ok(_) => branch_deleted = true,
+                Err(e) => notes.push(note(format!("Branch {b} was kept: {}", e.detail))),
+            }
+        } else {
+            notes.push(note(format!(
+                "Branch {b} was kept: its original commit could not be verified."
+            )));
         }
     }
     Ok((
