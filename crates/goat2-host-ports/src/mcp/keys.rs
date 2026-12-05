@@ -2145,6 +2145,19 @@ exit [BlindAcl]::Set($Path, "O:${Sid}D:P(A;OICI;FA;;;${Sid})")
             if owner_rights {
                 icacls(&dir, &["/deny", &format!("*S-1-3-4:{deny}")]);
             }
+            // Does the deny bind this process? An account that bypasses ACL checks (an elevated
+            // CI runner with backup privilege) can still read the folder, and then the store is
+            // refused by its non-exact ACL instead of by the open error.
+            let denied = if owner_rights {
+                !std::process::Command::new("icacls")
+                    .arg(&dir)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            } else {
+                std::fs::read_dir(&dir).is_err()
+            };
             let (handle, reason) = open_handle_explained(Some(data.path().to_path_buf()));
             let reason = reason.unwrap_or_default();
             // Restore an exact ACL before asserting, so a failure leaks no deny entry.
@@ -2154,10 +2167,18 @@ exit [BlindAcl]::Set($Path, "O:${Sid}D:P(A;OICI;FA;;;${Sid})")
                 marker(data.path()).exists(),
                 "{deny}: refusal not recorded: {reason}"
             );
+            let expected = if denied {
+                "could not be opened or checked"
+            } else {
+                "not owner-only"
+            };
             assert!(
-                reason.contains("os error 5"),
-                "{deny}: no underlying error: {reason}"
+                reason.contains(expected),
+                "{deny} (denied={denied}): {reason}"
             );
+            if denied {
+                assert!(reason.contains("os error 5"), "{deny}: {reason}");
+            }
             assert!(is_owner_only(&dir).unwrap(), "{deny}: ACL not exact again");
             let (handle, reason) = open_handle_explained(Some(data.path().to_path_buf()));
             assert!(matches!(handle.0, Keys::Unavailable), "{deny}: reopened");
