@@ -1,22 +1,41 @@
 // @vitest-environment jsdom
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ProviderDriverKind, ThreadId } from "@goat/contracts";
 import type { VoiceInputState } from "@goat/client-runtime/voice-input";
 import { act, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
+import type { DraftComposerAttachment } from "../../lib/composerImages";
+
 type Props = {
   children?: ReactNode;
   className?: string;
   accessibilityLabel?: string;
+  accessibilityElementsHidden?: boolean;
   disabled?: boolean;
   onPress?: () => void;
+  style?: unknown;
+  testID?: string;
 };
+const inputCallbacks = vi.hoisted(() => ({
+  onContentSizeChange: null as
+    | null
+    | ((event: { nativeEvent: { contentSize: { width: number; height: number } } }) => void),
+}));
 vi.mock("react-native", () => ({
-  Platform: { OS: "ios" },
+  Platform: { OS: "android" },
+  I18nManager: { isRTL: false },
   Linking: { openSettings: async () => {} },
   ActivityIndicator: () => <span data-busy />,
-  View: (props: Props) => <div data-class={props.className}>{props.children}</div>,
+  View: (props: Props) => (
+    <div
+      data-testid={props.testID}
+      data-class={props.className}
+      data-style={JSON.stringify(props.style ?? null)}
+    >
+      {props.children}
+    </div>
+  ),
   Text: (props: Props) => <span>{props.children}</span>,
   Pressable: (props: Props & { accessible?: boolean }) =>
     props.accessible === false ? (
@@ -32,26 +51,49 @@ vi.mock("react-native", () => ({
     editable?: boolean;
     multiline?: boolean;
     onChangeText?: (text: string) => void;
-  }) => (
-    <input
-      aria-label={props.accessibilityLabel}
-      data-multiline={String(props.multiline)}
-      value={props.value ?? ""}
-      readOnly={props.editable === false}
-      onChange={(event) => props.onChangeText?.(event.currentTarget.value)}
-    />
-  ),
+    onContentSizeChange?: (event: {
+      nativeEvent: { contentSize: { width: number; height: number } };
+    }) => void;
+  }) => {
+    inputCallbacks.onContentSizeChange = props.onContentSizeChange ?? null;
+    return (
+      <input
+        aria-label={props.accessibilityLabel}
+        data-multiline={String(props.multiline)}
+        value={props.value ?? ""}
+        readOnly={props.editable === false}
+        onChange={(event) => props.onChangeText?.(event.currentTarget.value)}
+      />
+    );
+  },
 }));
 vi.mock("react-native-reanimated", () => {
   const chain = { duration: () => chain };
   const easing = (value: unknown) => value;
   return {
-    default: { View: (props: Props) => <div data-class={props.className}>{props.children}</div> },
+    default: {
+      View: (props: Props) => (
+        <div
+          data-class={props.className}
+          aria-hidden={props.accessibilityElementsHidden ? "true" : undefined}
+          data-style={JSON.stringify(props.style ?? null)}
+        >
+          {props.children}
+        </div>
+      ),
+    },
     FadeOut: chain,
     Easing: { out: easing, inOut: easing, cubic: easing, quad: easing },
     ReduceMotion: { System: "system" },
+    runOnJS:
+      <A extends unknown[]>(fn: (...args: A) => void) =>
+      (...args: A) =>
+        fn(...args),
     useReducedMotion: () => true,
-    useSharedValue: <T,>(value: T) => ({ value, set: () => {} }),
+    useSharedValue: <T,>(value: T) => {
+      const shared = { value, set: (next: T) => void (shared.value = next) };
+      return shared;
+    },
     useAnimatedStyle: (style: () => object) => style(),
     withTiming: <T,>(value: T) => value,
   };
@@ -73,10 +115,15 @@ vi.mock("../settings/appearance/useScaledTextRole", () => ({
   useComposerTextRole: () => ({ fontSize: 16, lineHeight: 22 }),
 }));
 vi.mock("../../lib/mobileTheme", () => ({ themeColorWithAlpha: () => "#000" }));
-vi.mock("./GoatBotComposerAttachments", () => ({ GoatBotAttachmentStrip: () => null }));
+vi.mock("./GoatBotComposerAttachments", () => ({
+  GoatBotAttachmentStrip: () => <div data-testid="attachment-strip" />,
+}));
 vi.mock("./GoatBotModelPill", () => ({
-  GoatBotModelPill: (props: { menu: { accessibilityLabel: string } }) => (
-    <button aria-label={props.menu.accessibilityLabel} />
+  GoatBotModelPill: (props: { menu: { accessibilityLabel: string }; iconOnly?: boolean }) => (
+    <button
+      aria-label={props.menu.accessibilityLabel}
+      data-icon-only={String(Boolean(props.iconOnly))}
+    />
   ),
 }));
 // The app-wide voice input stands in: its state is the test's, and the composer's wiring is kept.
@@ -126,12 +173,20 @@ const target: GoatBotVoiceTarget = {
 const menu = {
   label: "Claude Opus 5.5",
   accessibilityLabel: "GOAT Bot model: Claude Opus 5.5",
-  provider: null,
+  provider: ProviderDriverKind.make("claudeAgent"),
   title: "GOAT Bot model",
   items: [],
   opens: true,
   canChange: true,
   select: () => {},
+};
+const sampleAttachment: DraftComposerAttachment = {
+  id: "att-1",
+  type: "file",
+  name: "notes.txt",
+  mimeType: "text/plain",
+  sizeBytes: 12,
+  fileUri: "file:///notes.txt",
 };
 
 let unmount: (() => Promise<void>) | null = null;
@@ -141,15 +196,27 @@ afterEach(async () => {
   voice.state = { phase: "idle", error: null, errorAction: null };
   voice.available = true;
   voice.input = null;
+  voice.start.mockReset();
+  voice.stop.mockReset();
+  voice.cancel.mockReset();
+  inputCallbacks.onContentSizeChange = null;
 });
 
-async function draw(options: { voice?: GoatBotVoiceTarget | null; initial?: string } = {}) {
+async function draw(
+  options: {
+    voice?: GoatBotVoiceTarget | null;
+    initial?: string;
+    attachments?: ReadonlyArray<DraftComposerAttachment>;
+  } = {},
+) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
   const root = createRoot(container);
   const sent = vi.fn();
-  let rerender: () => Promise<void> = async () => {};
-  function Chat() {
+  let currentAttachments = options.attachments ?? [];
+  let rerender: (next?: { attachments?: ReadonlyArray<DraftComposerAttachment> }) => Promise<void> =
+    async () => {};
+  function Chat(props: { attachments: ReadonlyArray<DraftComposerAttachment> }) {
     const [text, setText] = useState(options.initial ?? "");
     return (
       <GoatBotComposer
@@ -158,45 +225,69 @@ async function draw(options: { voice?: GoatBotVoiceTarget | null; initial?: stri
         text={text}
         onChangeText={setText}
         editable
-        canSend={text.trim().length > 0}
+        canSend={text.trim().length > 0 || props.attachments.length > 0}
         onSend={sent}
         plus={<button aria-label="Add to message" />}
         modelMenu={menu}
         voice={options.voice === undefined ? target : options.voice}
-        attachments={[]}
+        attachments={props.attachments}
         environmentId={null}
         onRemoveAttachment={() => {}}
         paddingStyle={undefined}
       />
     );
   }
-  await act(async () => root.render(<Chat />));
-  rerender = () => act(async () => root.render(<Chat />));
+  await act(async () => root.render(<Chat attachments={currentAttachments} />));
+  rerender = (next) => {
+    if (next?.attachments !== undefined) currentAttachments = next.attachments;
+    return act(async () => root.render(<Chat attachments={currentAttachments} />));
+  };
   unmount = () => act(async () => root.unmount());
+  const visible = (node: Element) => node.closest('[aria-hidden="true"]') === null;
   const controls = () =>
-    [...container.querySelectorAll("input, button")].map((node) => node.getAttribute("aria-label"));
-  const toolbar = () => container.querySelector('[data-class^="h-[44px] flex-row"]');
+    [...container.querySelectorAll("input, button")]
+      .filter(visible)
+      .map((node) => node.getAttribute("aria-label"));
   const box = () => container.querySelector<HTMLInputElement>('input[aria-label="Message GOAT Bot"]');
   const button = (label: string) =>
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
-  return { container, controls, toolbar, box, button, sent, rerender };
+    [...container.querySelectorAll<HTMLButtonElement>(`button[aria-label="${label}"]`)].find(
+      visible,
+    ) ?? null;
+  const modelButton = () => button(menu.accessibilityLabel);
+  return { container, controls, box, button, modelButton, sent, rerender };
 }
 
-it("is two rows even when empty: the box above, then +, the model, the mic and Send", async () => {
+it("renders a compact 1-row glass pill when empty or short, and expands to 2 rows on wrap or attachments", async () => {
   const chat = await draw();
   expect(chat.controls()).toEqual([
-    "Message GOAT Bot",
     "Add to message",
+    "Message GOAT Bot",
     menu.accessibilityLabel,
     "Start dictation",
     "Send message",
   ]);
-  // The box has the first row to itself; the toolbar row holds every control and never the box.
-  expect(chat.box()?.closest('[data-row="box"]')).not.toBeNull();
   expect(chat.box()?.getAttribute("data-multiline")).toBe("true");
-  expect(chat.toolbar()?.contains(chat.box())).toBe(false);
-  expect(chat.toolbar()?.querySelectorAll("button")).toHaveLength(4);
+  expect(chat.modelButton()?.getAttribute("data-icon-only")).toBe("true");
   expect(chat.button("Send message")?.disabled).toBe(true);
+
+  // Adding an attachment forces 2-row expansion and reveals the full model label.
+  await chat.rerender({ attachments: [sampleAttachment] });
+  expect(chat.container.querySelector('[data-testid="attachment-strip"]')).not.toBeNull();
+  expect(chat.modelButton()?.getAttribute("data-icon-only")).toBe("false");
+  expect(chat.button("Send message")?.disabled).toBe(false);
+
+  // Removing attachments returns to compact 1-row pill when text is empty.
+  await chat.rerender({ attachments: [] });
+  expect(chat.modelButton()?.getAttribute("data-icon-only")).toBe("true");
+
+  // Wrapping onto 2+ lines expands to 2 rows and reveals the full model label.
+  await act(async () => voice.input?.onChangeDraftMessage("Line one\nLine two"));
+  await act(async () => {
+    inputCallbacks.onContentSizeChange?.({
+      nativeEvent: { contentSize: { width: 160, height: 44 } },
+    });
+  });
+  expect(chat.modelButton()?.getAttribute("data-icon-only")).toBe("false");
 });
 
 it("starts dictation for this chat's own owner and destination, and writes the transcript into the box", async () => {
@@ -252,10 +343,9 @@ it("leaves the mic out where the chat has nowhere to send or voice input is not 
   const offline = await draw();
   expect(offline.button("Start dictation")).toBeNull();
   expect(offline.controls()).toEqual([
-    "Message GOAT Bot",
     "Add to message",
+    "Message GOAT Bot",
     menu.accessibilityLabel,
     "Send message",
   ]);
 });
-

@@ -75,6 +75,8 @@ import { GoatBotDeferredSwitch } from "./GoatBotDeferredSwitch";
 import { goatBotModelPillMenu } from "./goatBotModelPillMenu";
 import { GoatBotReplyCards } from "./GoatBotReplyCards";
 import { GoatBotDocumentCard } from "./GoatBotDocumentCard";
+import { goatBotDocumentOutline } from "./goatBotDocumentText";
+import { MobileBotLiveStatusFooter } from "./MobileBotLiveStatusFooter";
 import { useMobileBotEditing } from "./MobileNewBotNameRow";
 import { chatFilesScope, GoatBotFilesProvider, GoatBotReplyFiles } from "./GoatBotReplyFiles";
 import { useBotFileOpener } from "./MobileBotFileViewer";
@@ -244,6 +246,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
       </Text>
     );
   const memory = row.memory ? <MemoryReportLink reference={row.memory} /> : null;
+  const hasDocumentCard = !props.streaming && goatBotDocumentOutline(row.text) !== null;
   return (
     <View className="gap-1.5" style={{ marginTop }}>
       {row.firstInGroup && row.proactive ? (
@@ -291,7 +294,15 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
         </GoatBotQuestionCard>
       ) : (
         <>
-          <GoatBotReplyCards text={row.text} renderText={renderText} footer={memory} />
+          <GoatBotReplyCards
+            text={row.text}
+            renderText={renderText}
+            footer={memory}
+            groupPosition={row.groupPosition}
+            collapsible
+            streaming={props.streaming}
+            hasDocumentCard={hasDocumentCard}
+          />
           {props.streaming ? null : <GoatBotDocumentCard text={row.text} renderText={renderText} />}
         </>
       )}
@@ -849,7 +860,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               />
             }
             ListFooterComponent={
-              placement.trailing || (!taskId && session.activity) ? (
+              placement.trailing || (!taskId && session.activity && !session.liveStatus) ? (
                 <View>
                   {placement.trailing ? (
                     <GoatBotStepsMark
@@ -858,7 +869,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                       onToggle={toggleSteps}
                     />
                   ) : null}
-                  {!taskId && session.activity ? (
+                  {!taskId && session.activity && !session.liveStatus ? (
                     // Only the progress line is measured: its motion runs while it shows.
                     <View
                       testID="goat-bot-progress-line"
@@ -938,6 +949,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             ) : null
           }
         >
+          {!taskId && session.liveStatus ? (
+            <MobileBotLiveStatusFooter
+              status={session.liveStatus}
+              botName={title}
+              inView={props.visible && props.foreground !== false && !opener.covered}
+              onOpenWork={openHome}
+            />
+          ) : null}
           {(taskId === undefined || session.taskChips.has(taskId)) && renderApprovals()}
           {editing.nameRow}
           {props.templateRetry}

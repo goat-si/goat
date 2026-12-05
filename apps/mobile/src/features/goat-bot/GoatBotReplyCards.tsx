@@ -1,8 +1,9 @@
-import type { GoatBotReplyRepository } from "@goat/client-runtime/goatBot";
+import type { GoatBotGroupPosition, GoatBotReplyRepository } from "@goat/client-runtime/goatBot";
 import { useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 
 import { goatBotChangeRequestContext } from "./goatBotChangeRequestText";
+import { GoatBotCollapsibleBubble } from "./GoatBotCollapsibleBubble";
 import { GoatBotCard } from "./GoatBotMessageParts";
 import { GoatBotTableCard } from "./GoatBotTableCard";
 import {
@@ -27,41 +28,88 @@ export function GoatBotReplyCards(props: {
   readonly footer?: ReactNode;
   /** Words without the chat's bubble, for a reply read on a page of its own. */
   readonly bare?: boolean;
+  /** Position within a consecutive group of bot bubbles; softens touching inner-left corners. */
+  readonly groupPosition?: GoatBotGroupPosition;
+  /** Fold very long non-streaming replies in-place with a Show more toggle. */
+  readonly collapsible?: boolean;
+  readonly streaming?: boolean;
+  readonly hasDocumentCard?: boolean;
 }) {
   const parts = useMemo(() => splitGoatBotReply(props.text), [props.text]);
   const keys = useMemo(() => goatBotReplyPartKeys(props.text, parts), [parts, props.text]);
   const repository = useMemo(() => goatBotChangeRequestContext(props.text), [props.text]);
-  const Words = props.bare ? View : GoatBotCard;
   if (parts.length === 1 && parts[0]?.kind === "prose") {
-    return (
-      <Words>
+    const content = (
+      <>
         {props.renderText(props.text, repository)}
         {props.footer}
-      </Words>
+      </>
+    );
+    if (props.bare) return <View>{content}</View>;
+    return (
+      <GoatBotCard groupPosition={props.groupPosition}>
+        {props.collapsible ? (
+          <GoatBotCollapsibleBubble
+            text={props.text}
+            streaming={props.streaming}
+            hasDocumentCard={props.hasDocumentCard}
+            fadeSurface="bubble"
+          >
+            {content}
+          </GoatBotCollapsibleBubble>
+        ) : (
+          content
+        )}
+      </GoatBotCard>
     );
   }
-  return (
+  const body = (
     <View className={props.bare ? "gap-3" : "gap-1"}>
       {parts.map((part, index) => {
         const last = index === parts.length - 1;
-        return part.kind === "table" ? (
-          <GoatBotTableCard
-            key={keys[index]}
-            columns={part.columns}
-            markdown={goatBotReplyPartSource(part)}
-          >
-            {props.renderText(goatBotReplyPartSource(part), repository)}
-          </GoatBotTableCard>
-        ) : (
-          <Words key={keys[index]}>
+        if (part.kind === "table") {
+          return (
+            <GoatBotTableCard
+              key={keys[index]}
+              columns={part.columns}
+              markdown={goatBotReplyPartSource(part)}
+            >
+              {props.renderText(goatBotReplyPartSource(part), repository)}
+            </GoatBotTableCard>
+          );
+        }
+        const prose = (
+          <>
             {props.renderText(goatBotReplyPartSource(part), repository)}
             {last ? props.footer : null}
-          </Words>
+          </>
+        );
+        return props.bare ? (
+          <View key={keys[index]}>{prose}</View>
+        ) : (
+          <GoatBotCard key={keys[index]} groupPosition={props.groupPosition}>
+            {prose}
+          </GoatBotCard>
         );
       })}
       {parts.at(-1)?.kind === "table" && props.footer ? (
-        <Words>{props.footer}</Words>
+        props.bare ? (
+          <View>{props.footer}</View>
+        ) : (
+          <GoatBotCard>{props.footer}</GoatBotCard>
+        )
       ) : null}
     </View>
+  );
+  if (props.bare || !props.collapsible) return body;
+  return (
+    <GoatBotCollapsibleBubble
+      text={props.text}
+      streaming={props.streaming}
+      hasDocumentCard={props.hasDocumentCard}
+      fadeSurface="screen"
+    >
+      {body}
+    </GoatBotCollapsibleBubble>
   );
 }

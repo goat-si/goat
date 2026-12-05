@@ -1,0 +1,76 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, it, vi } from "vite-plus/test";
+
+vi.mock("react-native", () => ({
+  I18nManager: { isRTL: false },
+  Platform: { OS: "android" },
+}));
+vi.mock("react-native-reanimated", () => ({
+  ReduceMotion: { System: "system" },
+  runOnJS:
+    <A extends unknown[]>(fn: (...args: A) => void) =>
+    (...args: A) =>
+      fn(...args),
+  useAnimatedStyle: (style: () => object) => style(),
+  useSharedValue: <T,>(initial: T) => {
+    const shared = { value: initial, set: (next: T) => void (shared.value = next) };
+    return shared;
+  },
+  withTiming: <T,>(target: T) => target,
+}));
+
+import { useCompactComposerEditor } from "./useCompactComposerEditor";
+
+const BODY = { fontSize: 16, lineHeight: 22 };
+
+let unmount: (() => Promise<void>) | null = null;
+afterEach(async () => {
+  await unmount?.();
+  unmount = null;
+});
+
+async function mountHook(initial: { value: string; forceExpanded?: boolean }) {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  let latest: ReturnType<typeof useCompactComposerEditor> | null = null;
+  function Harness(props: { value: string; forceExpanded?: boolean }) {
+    latest = useCompactComposerEditor(BODY, props.value, {
+      forceExpanded: props.forceExpanded,
+    });
+    return null;
+  }
+  await act(async () => root.render(<Harness {...initial} />));
+  unmount = () => act(async () => root.unmount());
+  return {
+    get current() {
+      if (latest === null) throw new Error("hook did not render");
+      return latest;
+    },
+    rerender: (next: { value: string; forceExpanded?: boolean }) =>
+      act(async () => root.render(<Harness {...next} />)),
+  };
+}
+
+it("stays compact when empty or short, and expands when forceExpanded is true for attachments", async () => {
+  const hook = await mountHook({ value: "", forceExpanded: false });
+  expect(hook.current.isExpanded).toBe(false);
+  expect(hook.current.isWide).toBe(false);
+
+  await hook.rerender({ value: "", forceExpanded: true });
+  expect(hook.current.isExpanded).toBe(true);
+  expect(hook.current.isWide).toBe(true);
+
+  await hook.rerender({ value: "Hi", forceExpanded: false });
+  expect(hook.current.isExpanded).toBe(false);
+  expect(hook.current.isWide).toBe(false);
+
+  // Wrapping onto 2+ lines expands even without forceExpanded.
+  await act(async () => {
+    hook.current.editorProps.onContentSizeChange({ width: 120, height: BODY.lineHeight * 2 });
+  });
+  expect(hook.current.isExpanded).toBe(true);
+  expect(hook.current.isWide).toBe(true);
+});

@@ -384,11 +384,22 @@ export function goatBotReplyingSince(input: {
     const replyTo = input.readers.message(item)?.replyToKey;
     if (replyTo) answered.add(replyTo);
   }
+  const unkeyedReplyRuns = new Set<string | null>();
   for (let index = input.visibleTurnItems.length - 1; index >= 0; index -= 1) {
     const item = input.visibleTurnItems[index]?.item;
-    if (item?.type !== "user_message") continue;
+    if (item === undefined) continue;
+    if (item.type === "assistant_message") {
+      if (item.text.trim().length > 0 && input.readers.message(item)?.replyToKey == null) {
+        unkeyedReplyRuns.add(item.runId);
+      }
+      continue;
+    }
+    if (item.type !== "user_message") continue;
     const presentation = input.readers.message(item);
     if (!presentation?.readAt || !presentation.requestKey) continue;
+    if (item.channel === undefined && unkeyedReplyRuns.has(item.runId)) {
+      return null;
+    }
     return answered.has(presentation.requestKey) ? null : presentation.readAt;
   }
   return null;
@@ -515,6 +526,8 @@ export function buildGoatBotTimeline(input: {
   const askedQuestions = new Map<string, string | null>();
   const openOnCard = new Set<string>();
   const sentTasks = new Map<string, string | null>();
+  const userReadMeta = new Map<string, { readonly runId: string | null; readonly unaccepted: boolean }>();
+  const botReadMeta = new Map<string, { readonly runId: string | null; readonly replyToKey: string | null }>();
   const committed: UngroupedRow[] = [];
   // Requests the person made in this view, so a task's reply to one of them is part of it.
   const mainInputs = new Set<string>();
@@ -562,6 +575,13 @@ export function buildGoatBotTimeline(input: {
         if (decided !== undefined) answerRowByQuestion.set(decided, committed.length);
       }
       if (input.taskId == null && presentation?.requestKey) mainInputs.add(presentation.requestKey);
+      userReadMeta.set(item.id, {
+        runId: item.runId,
+        unaccepted:
+          item.status === "pending" ||
+          item.inputIntent === "queued_turn" ||
+          (item.inputIntent === "steer" && item.completedAt === null),
+      });
       committed.push({
         kind: "user",
         id: item.id,
@@ -628,6 +648,10 @@ export function buildGoatBotTimeline(input: {
       }
       if (hasOptions || tone === "question")
         askedQuestions.set(item.id, presentation?.taskId ?? null);
+      botReadMeta.set(item.id, {
+        runId: item.runId,
+        replyToKey: presentation?.replyToKey ?? null,
+      });
       committed.push({
         kind: "bot",
         id: item.id,
@@ -856,6 +880,29 @@ export function buildGoatBotTimeline(input: {
     }
     nearestQuestion = index;
     nearestQuestionByTask.set(askedQuestions.get(row.id), index);
+  }
+  // Backward-pass fallback: upgrade a non-queued, accepted-turn delivered user message to read
+  // only when a later bot reply demonstrably correlates to it via replyToKey or matching non-null
+  // runId (never from an unrelated reply after a queued message or an unaccepted pending steer).
+  const botAtByRun = new Map<string, string>();
+  const botAtByReplyTo = new Map<string, string>();
+  for (let index = ordered.length - 1; index >= 0; index -= 1) {
+    const row = ordered[index];
+    if (row === undefined) continue;
+    if (row.kind === "bot") {
+      const meta = botReadMeta.get(row.id);
+      if (meta?.runId != null) botAtByRun.set(meta.runId, row.createdAt);
+      if (meta?.replyToKey != null) botAtByReplyTo.set(meta.replyToKey, row.createdAt);
+    } else if (row.kind === "user" && row.delivery.state === "delivered") {
+      const meta = userReadMeta.get(row.id);
+      if (meta === undefined || meta.unaccepted) continue;
+      const correlatedAt =
+        (row.requestKey !== null ? botAtByReplyTo.get(row.requestKey) : undefined) ??
+        (meta.runId !== null ? botAtByRun.get(meta.runId) : undefined);
+      if (correlatedAt !== undefined) {
+        ordered[index] = { ...row, delivery: { state: "read", readAt: correlatedAt } };
+      }
+    }
   }
   const shown = folded.size === 0 ? ordered : ordered.filter((row) => !folded.has(row.id));
 

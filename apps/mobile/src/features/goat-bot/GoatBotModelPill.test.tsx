@@ -127,3 +127,22 @@ it("draws a model that cannot change as a dimmed control with no menu", async ()
   expect(view.container.querySelector<HTMLButtonElement>('button[aria-label="GOAT Bot model"]')?.disabled).toBe(true);
   await view.unmount();
 });
+
+it("hides the label in iconOnly mode only when a provider icon is present, never leaving a bare chevron", async () => {
+  platform.OS = "ios";
+  const withProvider = await draw(
+    <GoatBotModelPill
+      menu={{ ...menu, provider: ProviderDriverKind.make("claudeAgent") }}
+      iconOnly
+    />,
+  );
+  expect(withProvider.container.querySelector('[data-provider="claudeAgent"]')).not.toBeNull();
+  expect(withProvider.container.querySelector("[data-lines]")).toBeNull();
+  expect(withProvider.container.querySelector('[data-box="ios-menu"]')).not.toBeNull();
+  await withProvider.unmount();
+
+  const withoutProvider = await draw(<GoatBotModelPill menu={menu} iconOnly />);
+  expect(withoutProvider.container.querySelector("[data-provider]")).toBeNull();
+  expect(withoutProvider.container.querySelector("[data-lines]")?.textContent).toBe(menu.label);
+  await withoutProvider.unmount();
+});

@@ -27,7 +27,15 @@ export function goatBotTime(iso: string): string {
 
 /** A new speaker or a pause opens a group with more air; messages inside a group stay close. */
 export const goatBotRowGap = (position: GoatBotGroupPosition) =>
-  position === "single" || position === "first" ? 16 : 6;
+  position === "single" || position === "first" ? 16 : 4;
+
+/** Softens touching inner-left corners (6px) for consecutive grouped bot bubbles (`IMG_3218.png`). */
+export function goatBotGroupedCornerStyle(groupPosition?: GoatBotGroupPosition) {
+  if (!groupPosition || groupPosition === "single") return undefined;
+  if (groupPosition === "first") return { borderBottomLeftRadius: 6 };
+  if (groupPosition === "middle") return { borderTopLeftRadius: 6, borderBottomLeftRadius: 6 };
+  return { borderTopLeftRadius: 6 };
+}
 
 /**
  * The bot's small avatar: its chosen emoji or initial, on its color when it has one, else the goat
@@ -86,11 +94,18 @@ export function GoatBotUpdateLabel(props: {
 }
 
 /** The bot's words: a tailless soft card on the left, the person's pill without its contrast. */
-export function GoatBotCard(props: { readonly children: ReactNode }) {
+export function GoatBotCard(props: {
+  readonly children: ReactNode;
+  readonly groupPosition?: GoatBotGroupPosition;
+}) {
+  const groupedCorners = goatBotGroupedCornerStyle(props.groupPosition);
   return (
     <View
       className="self-start bg-goat-bot-message"
-      style={{ borderRadius: 18, paddingHorizontal: 14, paddingVertical: 9, maxWidth: "88%" }}
+      style={[
+        { borderRadius: 18, paddingHorizontal: 14, paddingVertical: 9, maxWidth: "88%" },
+        groupedCorners,
+      ]}
     >
       {props.children}
     </View>
@@ -155,8 +170,9 @@ export function GoatBotBotCaption(props: {
 }
 
 /**
- * The line under a person's message. Waiting, sending and failed sends say so; otherwise the last
- * message of a group shows its time. Sent, delivered and read states stay quiet.
+ * The line under a person's message. Waiting, sending and failed sends say so; the latest read
+ * message shows a quiet muted "Read" receipt alongside its time; otherwise the last message of a
+ * group shows its time. Sent and delivered states stay quiet.
  */
 export function GoatBotPersonCaption(props: {
   readonly row: GoatBotUserRow;
@@ -199,14 +215,26 @@ export function GoatBotPersonCaption(props: {
       : null;
   const endsGroup = props.row.groupPosition === "last" || props.row.groupPosition === "single";
   const time = goatBotTime(props.row.createdAt);
-  if (!pending && (!endsGroup || !time)) return null;
+  const showRead = props.row.showReceipt && delivery.state === "read";
+  if (!pending && !showRead && (!endsGroup || !time)) return null;
+  const readTime = delivery.state === "read" ? goatBotTime(delivery.readAt) : "";
+  const label = pending
+    ? pending.text
+    : showRead
+      ? endsGroup && time
+        ? `Read · ${time}`
+        : "Read"
+      : time;
+  const accessibilityLabel = pending
+    ? pending.accessibleText
+    : showRead
+      ? readTime
+        ? `Read by ${props.botName} at ${readTime}`
+        : `Read by ${props.botName}`
+      : `Sent at ${time}`;
   return (
-    <Text
-      className="text-foreground-muted"
-      style={caption}
-      accessibilityLabel={pending?.accessibleText ?? `Sent at ${time}`}
-    >
-      {pending?.text ?? time}
+    <Text className="text-foreground-muted" style={caption} accessibilityLabel={accessibilityLabel}>
+      {label}
     </Text>
   );
 }
