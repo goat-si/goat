@@ -1480,7 +1480,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 include_inherited,
                             } => {
                                 subs.remove(&sub_id);
-                                let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes};
+                                let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes}; let local_ui = phone.is_none();
                                 let budget = TailBudget::from_subscribe(compact_window, max_turns, max_bytes);
                                 let accept_batches = accept_batches == Some(true);
                                 // The open thread is the connection's focus: its card is never held (push/1).
@@ -1489,7 +1489,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     if remote_thread::is_remote(&*host, machine.as_ref()) {
                                         let frame=ClientFrame::SubscribeThread { sub_id:id.clone(), thread_id, machine:None, after, compact_window, max_turns, max_bytes, accept_batches:Some(accept_batches), include_inherited };
                                         remote_thread::forward(host,tx,machine.expect("remote machine"),frame,Some(resync_rx)).await;
-                                    } else { thread(host,tx,id,thread_id,after,budget,accept_batches,include_inherited == Some(true),resync_rx,coalesce).await }
+                                    } else { thread(host,tx,id,thread_id,after,budget,accept_batches,include_inherited == Some(true),resync_rx,coalesce,local_ui).await }
                                 }); subs.insert(sub_id,Sub::new(handle,Some(resync_tx),live).with_focus(focus));
                             }
                             ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().expect("providers subs").remove(&sub_id); subs.remove(&sub_id); }
@@ -5015,6 +5015,7 @@ async fn thread(
     include_inherited: bool,
     mut resync: mpsc::UnboundedReceiver<ItemId>,
     coalesce: Coalesce,
+    local_ui: bool,
 ) {
     let full = tx.unbounded();
     let (mut rx, snapshot) = host.watch_thread(&id);
@@ -5044,6 +5045,17 @@ async fn thread(
     let (cursors, mut cursor_rx) = host.watch_cursor(&id);
     let mut drawn = Drawn::default();
     drawn.replay(&full, &sub, &id, cursors);
+    let owner_relay = local_ui.then(|| host.screen_relay()).flatten();
+    let owner_key = owner_relay
+        .as_ref()
+        .and_then(|relay| crate::screen::relay::TabPort::thread_key(relay.as_ref(), &id));
+    let mut owner_rx = if let (Some(relay), Some(_)) = (&owner_relay, &owner_key) {
+        let (owners, rx) = relay.watch_owners(&id);
+        send_owners(&full, &sub, &id, owners);
+        Some(rx)
+    } else {
+        None
+    };
     let mut cursor_open = true;
     tx.burst_done();
     let mut tick = tokio::time::interval(coalesce.every);
@@ -5062,6 +5074,20 @@ async fn thread(
         }
         if again.is_none() {
             tokio::select! {
+                owner = async { owner_rx.as_mut().expect("enabled").recv().await }, if owner_rx.is_some() => match owner {
+                    Ok(owner) if owner_key.as_ref().is_some_and(|key| owner.tab_ref.thread_id.as_str() == key.as_str()) => {
+                        send_owner(&tx, &sub, &id, owner);
+                        if tx.behind() {
+                            error(&full, Some(sub.clone()), None, "owner_stream_lagged", "Browser ownership needs a fresh subscription.");
+                            return;
+                        }
+                    },
+                    Ok(_) => {},
+                    Err(_) => {
+                        error(&full, Some(sub.clone()), None, "owner_stream_lagged", "Browser ownership needs a fresh subscription.");
+                        return;
+                    }
+                },
                 _ = tick.tick(), if streams.has_pending_non_widget() => streams.flush_non_widget(host.as_ref(), &tx, &full, &sub, &id),
                 _ = widget_tick.tick(), if streams.has_pending_widget() => streams.flush_widget(host.as_ref(), &tx, &full, &sub, &id),
                 cursor = cursor_rx.recv(), if cursor_open => match cursor {
@@ -5203,9 +5229,43 @@ async fn thread(
             cursor_rx = new_cursor_rx;
             cursor_open = true;
             drawn.replay(&full, &sub, &id, cursors);
+            if let (Some(relay), Some(_)) = (&owner_relay, &owner_key) {
+                let (owners, rx) = relay.watch_owners(&id);
+                owner_rx = Some(rx);
+                send_owners(&full, &sub, &id, owners);
+            }
             tx.burst_done();
         }
     }
+}
+
+fn send_owner(tx: &Tx, sub: &str, thread: &ThreadId, record: crate::screen::relay::TabOwner) {
+    send(
+        tx,
+        HostFrame::BrowserTabOwner {
+            machine: None,
+            sub_id: sub.to_owned(),
+            thread_id: thread.clone(),
+            tab_id: record.tab_ref.tab_id.as_str().to_owned(),
+            generation: record.tab_ref.generation,
+            owner: record.owner,
+            sequence: record.sequence,
+            closed: record.closed,
+        },
+    );
+}
+
+fn send_owners(tx: &Tx, sub: &str, thread: &ThreadId, owners: Vec<crate::screen::relay::TabOwner>) {
+    for owner in owners {
+        send_owner(tx, sub, thread, owner);
+    }
+    send(
+        tx,
+        HostFrame::BrowserTabOwnersCaughtUp {
+            sub_id: sub.to_owned(),
+            thread_id: thread.clone(),
+        },
+    );
 }
 
 /// Agent cursors a thread subscription may have drawn on its client: per target, the last
