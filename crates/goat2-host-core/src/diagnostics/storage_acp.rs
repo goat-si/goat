@@ -3,7 +3,7 @@
 use goat2_contracts::StorageCleanupCandidate;
 use std::{path::Path, time::Instant};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn scan(data: &Path, max: usize, deadline: Instant) -> Vec<StorageCleanupCandidate> {
     use goat2_engine_acp::registry::install::{
         PackageInstallReceipt, PackageKind, encode_uri_component,
@@ -23,24 +23,50 @@ pub(super) fn scan(data: &Path, max: usize, deadline: Instant) -> Vec<StorageCle
         },
     };
 
-    fn child(dir: &File, name: &OsStr, directory: bool, dev: u64) -> Option<File> {
+    // Match S1's Darwin mount identity: st_dev alone does not distinguish all mounts.
+    #[cfg(target_os = "macos")]
+    fn mount_identity(file: &File) -> Option<([i32; 2], Vec<u8>)> {
+        let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatfs(file.as_raw_fd(), &mut stat) } != 0 {
+            return None;
+        }
+        let fsid = unsafe { std::mem::transmute::<libc::fsid_t, [i32; 2]>(stat.f_fsid) };
+        let end = stat.f_mntonname.iter().position(|&c| c == 0)?;
+        if end == 0 {
+            return None;
+        }
+        Some((
+            fsid,
+            stat.f_mntonname[..end].iter().map(|&c| c as u8).collect(),
+        ))
+    }
+
+    struct RootMount {
+        dev: u64,
+        #[cfg(target_os = "macos")]
+        identity: ([i32; 2], Vec<u8>),
+    }
+    fn child(dir: &File, name: &OsStr, directory: bool, mount: &RootMount) -> Option<File> {
         let name = CString::new(name.as_bytes()).ok()?;
         let flags = libc::O_RDONLY
             | libc::O_CLOEXEC
             | libc::O_NOFOLLOW
             | libc::O_NONBLOCK
             | if directory { libc::O_DIRECTORY } else { 0 };
+        #[cfg(target_os = "linux")]
         #[repr(C)]
         struct OpenHow {
             flags: u64,
             mode: u64,
             resolve: u64,
         }
+        #[cfg(target_os = "linux")]
         let how = OpenHow {
             flags: flags as u64,
             mode: 0,
             resolve: 0x01 | 0x04,
         };
+        #[cfg(target_os = "linux")]
         let fd = unsafe {
             libc::syscall(
                 libc::SYS_openat2,
@@ -50,12 +76,21 @@ pub(super) fn scan(data: &Path, max: usize, deadline: Instant) -> Vec<StorageCle
                 std::mem::size_of::<OpenHow>(),
             )
         } as i32;
+        #[cfg(target_os = "macos")]
+        let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
         if fd < 0 {
             return None;
         }
         let file = unsafe { File::from_raw_fd(fd) };
         let meta = file.metadata().ok()?;
-        if meta.dev() != dev || (directory && !meta.is_dir()) || (!directory && !meta.is_file()) {
+        if meta.dev() != mount.dev
+            || (directory && !meta.is_dir())
+            || (!directory && !meta.is_file())
+        {
+            return None;
+        }
+        #[cfg(target_os = "macos")]
+        if mount.identity != mount_identity(&file)? {
             return None;
         }
         Some(file)
@@ -96,17 +131,24 @@ pub(super) fn scan(data: &Path, max: usize, deadline: Instant) -> Vec<StorageCle
     let Ok(meta) = root.metadata() else {
         return vec![];
     };
-    let dev = meta.dev();
-    let Some(tools) = child(&root, OsStr::new("tools"), true, dev) else {
+    let mount = RootMount {
+        dev: meta.dev(),
+        #[cfg(target_os = "macos")]
+        identity: match mount_identity(&root) {
+            Some(identity) => identity,
+            None => return vec![],
+        },
+    };
+    let Some(tools) = child(&root, OsStr::new("tools"), true, &mount) else {
         return vec![];
     };
-    let Some(caches) = child(&root, OsStr::new("caches"), true, dev) else {
+    let Some(caches) = child(&root, OsStr::new("caches"), true, &mount) else {
         return vec![];
     };
-    let Some(registry) = child(&caches, OsStr::new("acp-registry"), true, dev) else {
+    let Some(registry) = child(&caches, OsStr::new("acp-registry"), true, &mount) else {
         return vec![];
     };
-    let Some(receipts) = child(&registry, OsStr::new("package-installs"), true, dev) else {
+    let Some(receipts) = child(&registry, OsStr::new("package-installs"), true, &mount) else {
         return vec![];
     };
     let Ok(copy) = receipts.try_clone() else {
@@ -137,7 +179,7 @@ pub(super) fn scan(data: &Path, max: usize, deadline: Instant) -> Vec<StorageCle
         if !name.ends_with(".json") {
             continue;
         }
-        let Some(file) = child(&receipts, OsStr::new(name), false, dev) else {
+        let Some(file) = child(&receipts, OsStr::new(name), false, &mount) else {
             continue;
         };
         let mut bytes = Vec::new();
@@ -169,13 +211,13 @@ pub(super) fn scan(data: &Path, max: usize, deadline: Instant) -> Vec<StorageCle
             continue;
         }
         let version = encode_uri_component(&receipt.agent_version);
-        let Some(agent) = child(&tools, OsStr::new(&receipt.agent_id), true, dev) else {
+        let Some(agent) = child(&tools, OsStr::new(&receipt.agent_id), true, &mount) else {
             continue;
         };
-        let Some(version_dir) = child(&agent, OsStr::new(&version), true, dev) else {
+        let Some(version_dir) = child(&agent, OsStr::new(&version), true, &mount) else {
             continue;
         };
-        let Some(package) = child(&version_dir, OsStr::new(kind), true, dev) else {
+        let Some(package) = child(&version_dir, OsStr::new(kind), true, &mount) else {
             continue;
         };
         let path = data.join("tools").join(&receipt.agent_id).join(&version);
@@ -189,10 +231,10 @@ pub(super) fn scan(data: &Path, max: usize, deadline: Instant) -> Vec<StorageCle
         {
             continue;
         }
-        let Some(bin_dir) = child(&package, OsStr::new("bin"), true, dev) else {
+        let Some(bin_dir) = child(&package, OsStr::new("bin"), true, &mount) else {
             continue;
         };
-        if child(&bin_dir, executable.file_name().unwrap(), false, dev).is_none() {
+        if child(&bin_dir, executable.file_name().unwrap(), false, &mount).is_none() {
             continue;
         }
         if receipt.distribution == PackageKind::Npx {
@@ -220,15 +262,16 @@ pub(super) fn scan(data: &Path, max: usize, deadline: Instant) -> Vec<StorageCle
             if receipt.package_root.as_deref().map(Path::new) != Some(expected.as_path()) {
                 continue;
             }
-            let Some(lib) = child(&package, OsStr::new("lib"), true, dev) else {
+            let Some(lib) = child(&package, OsStr::new("lib"), true, &mount) else {
                 continue;
             };
-            let Some(mut package_root) = child(&lib, OsStr::new("node_modules"), true, dev) else {
+            let Some(mut package_root) = child(&lib, OsStr::new("node_modules"), true, &mount)
+            else {
                 continue;
             };
             let mut valid = true;
             for name in names {
-                match child(&package_root, OsStr::new(name), true, dev) {
+                match child(&package_root, OsStr::new(name), true, &mount) {
                     Some(next) => package_root = next,
                     None => {
                         valid = false;
@@ -239,7 +282,7 @@ pub(super) fn scan(data: &Path, max: usize, deadline: Instant) -> Vec<StorageCle
             if !valid {
                 continue;
             }
-            let Some(manifest) = child(&package_root, OsStr::new("package.json"), false, dev)
+            let Some(manifest) = child(&package_root, OsStr::new("package.json"), false, &mount)
             else {
                 continue;
             };
@@ -284,12 +327,12 @@ pub(super) fn scan(data: &Path, max: usize, deadline: Instant) -> Vec<StorageCle
     out
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(super) fn scan(_data: &Path, _max: usize, _deadline: Instant) -> Vec<StorageCleanupCandidate> {
     vec![]
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
@@ -351,6 +394,15 @@ mod tests {
         let rows = scan(&data, 100, Instant::now() + Duration::from_secs(5));
         assert_eq!(rows.len(), 1);
         assert!(rows[0].path.ends_with("/2.0"));
+        let executable = data.join("tools/agent/2.0/npm/bin/agent");
+        fs::remove_file(&executable).unwrap();
+        symlink(outside.join("sentinel"), &executable).unwrap();
+        symlink(outside.join("sentinel"), receipts.join("external.json")).unwrap();
+        assert!(scan(&data, 100, Instant::now() + Duration::from_secs(5)).is_empty());
+        assert_eq!(
+            fs::read_to_string(outside.join("sentinel")).unwrap(),
+            "untouched"
+        );
     }
 
     #[tokio::test]
