@@ -1,7 +1,7 @@
 // GOAT's Cua Driver fork (goat-si/goat-cu): unsigned release archives with build-provenance
 // attestations; GOAT signs the driver inside its helper. The daemon reports this version, and
 // hosts compare it exactly. Bump it with the archive pins and third-party-licenses.config.json.
-export const CUA_DRIVER_VERSION = "0.73.1-goat.1";
+export const CUA_DRIVER_VERSION = "0.73.1-goat.2";
 
 /** The macOS helper app that owns computer use's TCC identity (Contents/Helpers in GOAT.app). */
 export const COMPUTER_USE_HELPER_NAME = "GOAT Computer Use";
@@ -25,29 +25,29 @@ export const computerUseHelperBundleIdForChannel = (channel: DesktopChannel) =>
 
 const archives = {
   "darwin-universal": {
-    archiveName: "cua-driver-rs-0.73.1-goat.1-darwin-universal-binary.tar.gz",
-    bytes: 69_833_382,
-    sha256: "c7b2a0ed911b922bf64a363521fd64dac95b022a64ca42fe76100c955b52e601",
+    archiveName: "cua-driver-rs-0.73.1-goat.2-darwin-universal-binary.tar.gz",
+    bytes: 70_619_035,
+    sha256: "5882a0a3313e8a7bae54d1ee42862bd00c5a3d2f53c69740aa7cd024d4958de7",
   },
   "linux-x64": {
-    archiveName: "cua-driver-rs-0.73.1-goat.1-linux-x86_64-binary.tar.gz",
-    bytes: 43_854_693,
-    sha256: "227e2faf73b26be4d0af8081b5b63c53db280b34d61abd9ba8030291c9207e57",
+    archiveName: "cua-driver-rs-0.73.1-goat.2-linux-x86_64-binary.tar.gz",
+    bytes: 44_359_541,
+    sha256: "f003d4f401edcb71d30304884dee70e7174549c3dcf5a856c152a1b9270daf3c",
   },
   "linux-arm64": {
-    archiveName: "cua-driver-rs-0.73.1-goat.1-linux-arm64-binary.tar.gz",
-    bytes: 43_385_015,
-    sha256: "aeae2d2f73e9d5fac46c334908e70169a26088877d0654ab87b6c33775a38f38",
+    archiveName: "cua-driver-rs-0.73.1-goat.2-linux-arm64-binary.tar.gz",
+    bytes: 43_849_899,
+    sha256: "b749f8ad1fa224f181960bd41d1aba98da540c94e44c9bb604bcced0f6bc8dd9",
   },
   "win32-x64": {
-    archiveName: "cua-driver-rs-0.73.1-goat.1-windows-x86_64-binary.zip",
-    bytes: 41_288_422,
-    sha256: "891c81574a6567fe3e4ebfdda365adafedb48e8bb7b8a3cac401549ec7bfb204",
+    archiveName: "cua-driver-rs-0.73.1-goat.2-windows-x86_64-binary.zip",
+    bytes: 41_956_724,
+    sha256: "9f45747435afe6ee69b020a4c5b0a19a5521f97b8a26e639d6a3cee529a812b2",
   },
   "win32-arm64": {
-    archiveName: "cua-driver-rs-0.73.1-goat.1-windows-arm64-binary.zip",
-    bytes: 38_371_885,
-    sha256: "8f6fe3f3dbe31b9ad7cbea2a7369f39df831856aa784ce03218171c51c4b838b",
+    archiveName: "cua-driver-rs-0.73.1-goat.2-windows-arm64-binary.zip",
+    bytes: 39_453_766,
+    sha256: "4bf02b8f4aed62a4564448dac107744eb397adf551692cc532f2545dfbe6a3ea",
   },
 } as const;
 

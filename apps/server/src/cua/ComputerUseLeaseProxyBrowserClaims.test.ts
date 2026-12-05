@@ -218,6 +218,46 @@ it("limits browser calls to the claimed tab and replaces caller supplied origin 
   ).toEqual({ refused: true });
 });
 
+it("scopes browser_key to the claimed tab like other bound browser input", () => {
+  const claims = [
+    {
+      claimId: "claim-1",
+      claimGeneration: 1,
+      pid: 42,
+      windowId: 7,
+      targetId: "target-1",
+      tabId: "tab-1",
+      origins: ["https://example.test"],
+    },
+  ];
+  expect(
+    scopeBrowserCall(
+      "browser_key",
+      {
+        tab_id: "tab-1",
+        key: "Enter",
+        target_id: "target-other",
+        session: "someone-else",
+        origin_scope: ["https://other.test"],
+      },
+      claims,
+    ),
+  ).toEqual({
+    args: {
+      tab_id: "tab-1",
+      key: "Enter",
+      target_id: "target-1",
+      session: "goat-claim:claim-1",
+      origin_scope: ["https://example.test"],
+    },
+    claimId: "claim-1",
+    claimGeneration: 1,
+  });
+  expect(scopeBrowserCall("browser_key", { tab_id: "tab-2", key: "Enter" }, claims)).toEqual({
+    refused: true,
+  });
+});
+
 it("refuses browser calls that name a different pid or window for the claimed tab", () => {
   const claims = [
     {

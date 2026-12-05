@@ -65,6 +65,7 @@ const EXTRA_HEAD_BOUNDS_MS: Readonly<Record<string, number>> = {
   browser_navigate: 35_000,
   browser_click: 35_000,
   browser_type: 35_000,
+  browser_key: 35_000,
   browser_select: 35_000,
   browser_pointer: 35_000,
   browser_dialog: 35_000,
