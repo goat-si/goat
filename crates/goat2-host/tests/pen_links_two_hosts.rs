@@ -610,6 +610,51 @@ async fn wait_for_fleet_state(host: &Host, device_id: &str, want: MachineState) 
 /// Criterion 1: `OpenMachine` connects to a remote peer over Pen 2, transitions machine state to
 /// `Online`, streams remote cards, and reuses the existing authenticated link on repeat open.
 #[tokio::test]
+async fn set_machine_enabled_over_ui_updates_only_bound_remote() {
+    let fx = setup_two_hosts().await;
+    let mut ws = connect_ui(&fx.local_ws_url).await;
+    let snapshot = WsHost::fleet(&fx.local).unwrap().unwrap();
+    let remote = snapshot
+        .machines
+        .iter()
+        .find(|m| m.status.machine.node_id == REMOTE_DEVICE_ID)
+        .unwrap();
+    assert_eq!(remote.status.enabled, Some(true));
+    let local = snapshot
+        .machines
+        .iter()
+        .find(|m| m.status.machine.node_id == LOCAL_DEVICE_ID)
+        .unwrap();
+    assert_eq!(local.status.enabled, None);
+
+    for (id, node, enabled, expected) in [
+        ("disable", REMOTE_DEVICE_ID, false, true),
+        ("local", LOCAL_DEVICE_ID, false, false),
+        ("unknown", "unknown-device", false, false),
+        ("enable", REMOTE_DEVICE_ID, true, true),
+    ] {
+        send_json(
+            &mut ws,
+            json!({"type":"set_machine_enabled", "reqId":id,
+            "clientRequestId":id, "machine":{"nodeId":node,"name":"Machine"}, "enabled":enabled}),
+        )
+        .await;
+        let result = recv_until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == id
+        })
+        .await;
+        assert_eq!(result["ok"], expected, "{result}");
+        let snapshot = WsHost::fleet(&fx.local).unwrap().unwrap();
+        let remote = snapshot
+            .machines
+            .iter()
+            .find(|m| m.status.machine.node_id == REMOTE_DEVICE_ID)
+            .unwrap();
+        assert_eq!(remote.status.enabled, Some(id == "enable"));
+    }
+}
+
+#[tokio::test]
 async fn open_machine_connects_to_remote_peer_and_transitions_fleet_state_to_online() {
     let fx = setup_two_hosts().await;
 
