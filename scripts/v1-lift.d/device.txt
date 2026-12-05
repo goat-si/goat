@@ -59,5 +59,5 @@ adapted:apps/web/src/components/device/mountDeviceViewer.ts f33ead54e4c385193fb2
 adapted:apps/web/src/components/device/deviceModels.ts be5ea6743582286e74565da1db7de06f33ebea00e0673be0aa35f5e4f5b827d6  # W2-L2 iPhone, iPad, Duo and Magic Keyboard assets
 adapted:apps/web/src/components/device/DeviceStreamView.tsx c4306818f06cc19a8f771a4e545d66b98e941da830864de845c355f2558137db  # 3D default, framed flat bezel, viewer preload, cached pointer rect, useDocumentVisible reclamation
 adapted:apps/web/src/components/device/DeviceSetup.tsx d32d3f989e5b28697cf3817528b1383d2a61d7adf87c3d3b9e7d9ffcc28ae68b  # Stage 1 Local Mac iOS Simulator setup
-adapted:apps/web/src/components/device/DevicePanel.tsx db6d4031d06e0d0addeeb4195f0da514cb8f9dc0b0e7fbed51dbc7ce6a056e18  # mode="embedded" shell, hide Agent access bar when activeDevice streaming, Device settings menu link
+adapted:apps/web/src/components/device/DevicePanel.tsx f37aef2106a58d1f216f19021eb9c8182d268355719cda5288db60ae1ef7f540  # mode="embedded" shell, hide Agent access bar when activeDevice streaming, Device settings menu link
 adapted:packages/client-runtime/src/device/duoViewer.ts 10917b87c38eabe1ddf770b4b4d5e3604e41e1a88848d03927e195388ec116aa  # reclaim surface canvases on disposal

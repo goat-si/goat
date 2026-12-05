@@ -57,12 +57,12 @@ import { DeviceWorkspace } from "./DeviceWorkspace";
 import { PreviewPanelShell, type PreviewPanelMode } from "../preview/PreviewPanelShell";
 import { DeviceRuntimeAuthCard } from "../../seam/goat2/device/DeviceAuthModal";
 
-const platformLabel = (platform: DevicePlatform, devices: readonly DeviceSummary[]) =>
+const platformLabelKey = (platform: DevicePlatform, devices: readonly DeviceSummary[]) =>
   platform === "ios"
-    ? devices.some((device) => device.physical) ? "iOS & iPadOS Devices" : "iOS & iPadOS Simulators"
+    ? devices.some((device) => device.physical) ? "deviceUi.iosDevices" : "deviceUi.iosSimulators"
     : devices.some((device) => device.physical)
-      ? "Android Devices"
-      : "Android Emulators";
+      ? "deviceUi.androidDevices"
+      : "deviceUi.androidEmulators";
 
 const deviceKey = (device: Pick<DeviceSummary, "hostId" | "id">) =>
   `${device.hostId}\u0000${device.id}`;
@@ -443,8 +443,9 @@ export function DevicePanel(props: {
                 </span>
                 {!effectiveAgentAccess && activeProjectGrantIds.length > 0 ? (
                   <span className="text-muted-foreground">
-                    · {activeProjectGrantIds.length} project{" "}
-                    {activeProjectGrantIds.length === 1 ? "grant" : "grants"} active
+                    · {activeProjectGrantIds.length === 1
+                      ? t("deviceUi.projectGrantOne")
+                      : t("deviceUi.projectGrantMany", { count: activeProjectGrantIds.length })}
                   </span>
                 ) : null}
               </div>
@@ -550,7 +551,7 @@ export function DevicePanel(props: {
                         <div className="flex items-center gap-2 text-sm text-muted-foreground">
                           <Smartphone className="size-4 shrink-0" />
                           <h3 className="font-medium">
-                            {platformLabel(group.platform, group.devices)}
+                            {t(platformLabelKey(group.platform, group.devices))}
                           </h3>
                         </div>
                         <DiscoveryList>
