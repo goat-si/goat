@@ -95,6 +95,15 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    the offenders (and branches stacked on them) to their lanes and gates what is left. Train 29 lost rounds of
    50-60 min each to failures of exactly this kind (a contract fixture inventory missing `identity_read`, a byte
    edit to a lifted v1 file); the precheck finds them in the compile time plus minutes.
+   Measured on cc-12 (4 cores, 16 GB, warm target; train 29 replayed on 6a4b745eebd, 2026-12-05): a green
+   four-branch precheck took 12 min 47 s, with the cheap stage starting 3 min in; the first red of the five-branch
+   train showed 12 min 9 s after start on a cold target, where the long gate finds it after a 50-60 min round. Warm
+   single checks there: `cargo check --workspace --all-targets` 87 s, `cargo test -p goat2-contracts` 56 s,
+   `pnpm -r typecheck` 123 s, `pnpm check:ratchets` 24 s. Each bisect step costs one such stage (8-12 min there).
+   The precheck machine needs a GOAT 1 checkout at the pinned `V1_REF` for the v1 lift check (`~/Developer/goat` or
+   `GOAT_V1_LIFT_SOURCE`): origin refuses to serve that commit by sha (`not our ref`), and cc-12 had none, so there
+   any train that touches `apps/web/src/v1/` stops with `PRECHECK ERROR` (6 min). Until the cc machines have one,
+   run trains that touch the lifted tree on a machine that does (the desks' Macs), or give the task a GOAT 1 checkout.
    A check the machine itself cannot run blames no branch: when the v1 lift check finds GOAT 1 at its pinned commit
    neither in `~/Developer/goat` nor fetchable from origin (the pen-cc VMs fetch through the relay), the gate stops with
    `GATE COULD NOT RUN` (no bisect) and the precheck with `PRECHECK ERROR`; point `GOAT_V1_LIFT_SOURCE` at a GOAT 1
