@@ -7694,6 +7694,19 @@ mod tests {
             )
             .unwrap();
         }
+        // Windows: a symlink needs the create-symlink privilege (elevated, or Developer Mode). Without it
+        // there is no symlink to refuse, so the two symlink cases are left out below; reading a file that
+        // does not exist is a plain NotFound.
+        #[cfg(windows)]
+        let symlinks_made = std::os::windows::fs::symlink_file(&outside, docs_dir.join("leak.md"))
+            .is_ok()
+            && std::os::windows::fs::symlink_file(
+                docs_dir.join("architecture.md"),
+                docs_dir.join("internal-link.md"),
+            )
+            .is_ok();
+        #[cfg(not(windows))]
+        let symlinks_made = cfg!(unix);
 
         let cwd = workspace.display().to_string();
         let (_, caller) = start_thread(&host, &codex, "docs-thread", &cwd).await;
@@ -7807,25 +7820,34 @@ mod tests {
                 .contains("Line four details.")
         );
 
-        // Path traversal, disallowed extensions, and symlink opens are rejected without leaking paths.
+        // Path traversal (both separators, on every OS), disallowed extensions, and symlink opens are
+        // rejected without leaking paths.
         for bad in [
             "../outside.txt",
+            "..\\outside.txt",
+            "docs\\..\\..\\outside.txt",
             "/etc/passwd",
             "docs/leak.md",
             "docs/internal-link.md",
             "docs/script.sh",
             "docs/config.json",
         ] {
+            if !symlinks_made && matches!(bad, "docs/leak.md" | "docs/internal-link.md") {
+                continue;
+            }
             let res = handle_host(&host, &caller, "docs.read", json!({ "path": bad }))
                 .await
                 .unwrap();
             let SurfaceResult::Error { error } = res else {
                 panic!("expected rejection for {bad}, got {res:?}");
             };
-            assert!(matches!(
-                error.code,
-                ErrorCode::InvalidRequest | ErrorCode::PermissionDenied
-            ));
+            assert!(
+                matches!(
+                    error.code,
+                    ErrorCode::InvalidRequest | ErrorCode::PermissionDenied
+                ),
+                "unexpected error code for {bad:?}: {error:?}"
+            );
             assert!(!error.message.contains("SECRET_OUTSIDE_CONTENT"));
             assert!(
                 !error
