@@ -223,6 +223,13 @@ remoteThreadContext?: boolean,
  */
 sshConnect?: boolean,
 /**
+ * True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's
+ * work when they narrow). The bot Tools editor shows only then: an older host drops the
+ * field and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,
+ * `GoatBotEditBotDialog.tsx:33` @ 916b5ccc1b2). Omitted when false.
+ */
+botTools?: boolean,
+/**
  * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
  * importable state. Absent on Dev hosts or when no Dev data dir exists.
  */

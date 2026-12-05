@@ -409,6 +409,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         slack_channel: false,
         remote_thread_context: false,
         ssh_connect: false,
+        bot_tools: false,
         dev_import: None,
     })
     .expect("passes the contract's checks");

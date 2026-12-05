@@ -7124,6 +7124,13 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         ssh_connect: bool,
+        /// True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's
+        /// work when they narrow). The bot Tools editor shows only then: an older host drops the
+        /// field and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,
+        /// `GoatBotEditBotDialog.tsx:33` @ 916b5ccc1b2). Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        bot_tools: bool,
         /// Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
         /// importable state. Absent on Dev hosts or when no Dev data dir exists.
         #[serde(

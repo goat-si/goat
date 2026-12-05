@@ -4643,6 +4643,7 @@ async fn narrowing_a_bots_tools_stops_its_work_refuses_new_runs_and_replaces_its
 #[tokio::test]
 async fn update_bot_refuses_tool_names_v1_would_not_store() {
     let t = setup_quiet().await;
+    assert!(WsHost::serves_bot_tools(&t.host), "host_status.botTools");
     let (b, _) = bot(&t);
     for bad in [serde_json::json!([" github"]), serde_json::json!([""])] {
         let refused = command(
@@ -4664,4 +4665,30 @@ async fn update_bot_refuses_tool_names_v1_would_not_store() {
             .tools
             .is_none()
     );
+}
+
+/// Review R1 P1: a start that passed the tools fence and still waits for its engine when the
+/// bot's tools narrow never runs its turn (v1 cancels dispatching work too,
+/// channelBotToolRevocation.ts:20).
+#[tokio::test]
+async fn a_start_in_progress_when_the_tools_narrow_never_runs_its_turn() {
+    let t = setup_quiet().await;
+    let (b, id) = bot(&t);
+    t.fake.hold_starts(true);
+    say(&t, &id, "tr-1", "hello").await;
+    eventually("the start waits for its engine", || {
+        t.fake.starts_in_flight() == 1
+    })
+    .await;
+    set_tools(&t, &b, "tr-narrow", serde_json::json!(["github"])).await;
+    t.fake.hold_starts(false);
+    eventually("the held start returned", || t.fake.starts_in_flight() == 0).await;
+    // Nothing may start after it: give the actor time to act on the finished start.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        t.fake.turn_texts(&id).is_empty(),
+        "{:?}",
+        t.fake.turn_texts(&id)
+    );
+    assert!(!running(&t, &id));
 }

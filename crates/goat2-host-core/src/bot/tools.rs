@@ -12,9 +12,14 @@
 //! stops (v1 lists the bot's tasks that are dispatching, running or waiting for input; here
 //! every thread of the bot with an active run: its own thread and the workers it started).
 
-use goat2_contracts::{BotProfile, BotToolAllowlist, BotTools, StoppedBy, ThreadCard, ThreadKind};
+use std::collections::HashSet;
+
+use goat2_contracts::{
+    BotProfile, BotToolAllowlist, BotTools, StoppedBy, ThreadCard, ThreadKind, ThreadStatus,
+};
 
 use crate::core::Host;
+use crate::core::actor::Msg;
 
 /// v1 `BotToolNameList` (`botProfile.ts:27-29`): at most 256 names, each at most 256 characters.
 pub const MAX_NAMES: usize = 256;
@@ -82,40 +87,60 @@ pub(crate) fn refusal(host: &Host, card: &ThreadCard) -> Option<String> {
     ))
 }
 
-/// v1 `stopForBotToolsChange` (`channelBotToolRevocation.ts:7-41`): end every running thread of
-/// `bot` (its own thread and its workers) with `stoppedBy: "tools_changed"`. Returns the
-/// threads it interrupted.
+/// v1 `stopForBotToolsChange` (`channelBotToolRevocation.ts:7-41`): cancel all work of `bot`
+/// that is dispatching, running or waiting (v1 statuses `dispatching`, `running`,
+/// `waiting_input`): every local thread of the bot (its own thread and its workers) that runs,
+/// starts, waits for a run slot or has queued input is cancelled with the queue held; a running
+/// run ends with `stoppedBy: "tools_changed"` and v1's reason. A start that already passed the
+/// fence is caught either here (it is still starting) or by the second check before its run
+/// begins ([crate::core::actor] `begin_run`). Threads the bot started on other machines are
+/// stopped there in the background. Returns the local threads it cancelled.
 pub(crate) async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_contracts::ThreadId> {
     let reason = stopped_reason(bot);
-    let running: Vec<ThreadCard> = host
+    let owned: Vec<ThreadCard> = host
         .inner
         .store
         .cards()
         .into_iter()
-        .filter(|c| c.active_run_id.is_some())
         .filter(|c| owner(host, c).is_some_and(|b| b.bot_id == bot.bot_id))
         .collect();
     let mut stopped = Vec::new();
-    for card in running {
-        let args = crate::api::InterruptArgs {
-            thread_id: card.id.clone(),
-            run_id: card.active_run_id.clone(),
-            reason: Some(reason.clone()),
+    for card in &owned {
+        let busy = card.active_run_id.is_some()
+            || matches!(
+                card.status,
+                ThreadStatus::Queued | ThreadStatus::Running | ThreadStatus::NeedsYou
+            );
+        if !busy {
+            continue;
+        }
+        let reason = Some(reason.clone());
+        let cancelled = crate::core::commands::ask(host, &card.id, |tx| Msg::CancelTask {
+            reason,
             stopped_by: Some(StoppedBy::ToolsChanged),
-            stop_cascade: false,
-            client_request_id: None,
-        };
-        // Held like a person's Stop (PART1 "Stop holds the queue"): v1 cancels the work, so a
-        // stopped worker's report does not wake the bot into a refused start.
-        match host.interrupt_thread(args, true).await {
-            Ok(outcome) if outcome.status == crate::api::InterruptStatus::Interrupted => {
-                stopped.push(card.id.clone());
-            }
+            reply: tx,
+        })
+        .await;
+        match cancelled {
+            Ok(outcome) if outcome.cancelled => stopped.push(card.id.clone()),
             Ok(_) => {}
             Err(refusal) => {
-                tracing::warn!(thread = %card.id, bot = %bot.bot_id, reason = %refusal.message, "could not stop a run after the bot's tools changed");
+                tracing::warn!(thread = %card.id, bot = %bot.bot_id, reason = %refusal.message, "could not stop a thread after the bot's tools changed");
             }
         }
+    }
+    let origins: HashSet<goat2_contracts::ThreadId> = owned.into_iter().map(|c| c.id).collect();
+    let remote = host.inner.remote_dispatch.dispatched_from(&origins);
+    if !remote.is_empty() {
+        let host = host.clone();
+        let bot_id = bot.bot_id.clone();
+        tokio::spawn(async move {
+            for d in remote {
+                if let Err(err) = crate::mcp::remote_dispatch::stop_dispatched(&host, &d).await {
+                    tracing::warn!(bot = %bot_id, peer = %d.remote_peer_name, %err, "could not stop the bot's work on another machine after its tools changed");
+                }
+            }
+        });
     }
     stopped
 }

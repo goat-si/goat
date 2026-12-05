@@ -532,6 +532,21 @@ impl RemoteDispatchService {
             .is_some_and(|b| &b.launcher_thread_id == caller_thread_id)
     }
 
+    /// Threads on other machines that `origins` (threads of this host) started there.
+    pub(crate) fn dispatched_from(
+        &self,
+        origins: &std::collections::HashSet<ThreadId>,
+    ) -> Vec<DispatchedThread> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard
+            .persisted
+            .dispatched
+            .values()
+            .filter(|d| d.remote_thread_id.is_some() && origins.contains(&d.origin_thread_id))
+            .cloned()
+            .collect()
+    }
+
     /// Record whether `after_run` delivered `(thread_id, run_id)` to a live `thread.wait` caller
     /// and wake any local completion watcher waiting on that decision.
     pub(crate) fn record_local_run_wait_delivered(
@@ -3097,6 +3112,39 @@ pub async fn thread_interrupt_remote(
         ceiling,
     };
     stop_remote(host, caller, peer_host, body).await
+}
+
+/// A host-initiated stop of a thread this host started on another machine, sent as its launcher
+/// (`d.origin_thread_id`), whose run need not be live: a bot whose tools narrowed (lane
+/// goat2_p7_host_events S1; GOAT 1 cancels a bot's remote tasks too,
+/// `channelBotToolRevocation.ts:17-41`, through `goat_thread_interrupt`,
+/// `ChannelRemoteWorkers.ts:2674` @ 916b5ccc1b2). Err says why it did not reach the machine.
+pub(crate) async fn stop_dispatched(host: &Host, d: &DispatchedThread) -> Result<(), String> {
+    let Some(thread_id) = d.remote_thread_id.clone() else {
+        return Ok(());
+    };
+    let surface_text = |r: SurfaceResult| match r {
+        SurfaceResult::Error { error } => error.message,
+        other => format!("{other:?}"),
+    };
+    let client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &d.remote_peer_node_id)
+        .await
+        .map_err(surface_text)?;
+    if !client.supports_remote_stop {
+        return Err(format!(
+            "{} runs a GOAT 2 that cannot stop threads from another machine",
+            client.peer_name
+        ));
+    }
+    let body = PeerRpcBody::StopThread {
+        caller_thread_id: d.origin_thread_id.clone(),
+        thread_id,
+    };
+    match send_peer_rpc(client, body).await {
+        Ok((resp, _, _)) if resp.ok => Ok(()),
+        Ok((resp, _, _)) => Err(surface_text(resp.into_surface())),
+        Err(err) => Err(surface_text(err)),
+    }
 }
 
 async fn stop_remote(

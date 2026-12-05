@@ -8967,6 +8967,9 @@ impl WsHost for Host {
     fn serves_ssh_connect(&self) -> bool {
         true
     }
+    fn serves_bot_tools(&self) -> bool {
+        true
+    }
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
         Some(self.inner.memory.clone())
     }

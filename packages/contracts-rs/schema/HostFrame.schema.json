@@ -22457,6 +22457,10 @@
         "admission": {
           "$ref": "#/$defs/HostAdmission"
         },
+        "botTools": {
+          "description": "True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's\nwork when they narrow). The bot Tools editor shows only then: an older host drops the\nfield and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,\n`GoatBotEditBotDialog.tsx:33` @ 916b5ccc1b2). Omitted when false.",
+          "type": "boolean"
+        },
         "checkpointRevertMarkers": {
           "description": "This host marks the turns a checkpoint file restore undid (`TurnCheckpoint.reverted` in\n`vcs_diff` turns), so the UI reads them from the host instead of browser storage. Omitted\nwhen false, as a host before this field sends.",
           "type": "boolean"

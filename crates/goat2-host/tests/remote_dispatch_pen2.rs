@@ -5780,3 +5780,40 @@ async fn a_caller_that_turns_to_plan_mode_during_the_peer_handshake_sends_nothin
         "the Plan-mode caller's message reached machine B"
     );
 }
+
+/// Review R1 P1 (lane goat2_p7_host_events S1): narrowing a bot's tools stops the work it started
+/// on another machine too (GOAT 1 channelBotToolRevocation.ts:17-41 cancels every task of the
+/// bot, remote ones included).
+#[tokio::test]
+async fn narrowing_a_bots_tools_stops_its_work_on_another_machine() {
+    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
+    peer_a.host.set_peer_dialer(dialer_a);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
+    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
+    peer_b.host.set_peer_dialer(dialer_b);
+
+    let bot_caller = create_bot_thread(&peer_a.host, &peer_a.fake, "bot-tools").await;
+    let (tid, run) = remote_launch_running(&peer_a, &peer_b, &bot_caller, "tools-remote").await;
+    let bot_id = peer_a
+        .host
+        .bots()
+        .into_iter()
+        .find(|b| b.session_thread_id == bot_caller.thread_id)
+        .expect("the bot")
+        .bot_id;
+    let narrow: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "update_bot", "reqId": "r", "clientRequestId": "narrow-tools", "botId": bot_id,
+        "tools": { "mcpServers": ["github"], "skills": "all" },
+    }))
+    .unwrap();
+    peer_a.host.command(narrow).await.unwrap();
+    assert_eq!(
+        wait_run_finished(&peer_b.host, &tid, &run).await,
+        goat2_contracts::RunOutcome::Interrupted
+    );
+    peer_a.host.shutdown().await;
+    peer_b.host.shutdown().await;
+}

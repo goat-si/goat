@@ -9209,6 +9209,7 @@ impl McpHost for Host {
         };
         let result = match ask(self, &card.id, |tx| Msg::CancelTask {
             reason: reason.clone(),
+            stopped_by: None,
             reply: tx,
         })
         .await
