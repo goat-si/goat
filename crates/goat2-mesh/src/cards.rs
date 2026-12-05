@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use goat2_contracts::{Epoch, MachineRef, ThreadCard, ThreadId};
+use goat2_contracts::{Epoch, MachineRef, ThreadCard, ThreadId, ThreadStatus};
 use rand::RngCore as _;
 
 /// Removal records kept for catch-up; a cursor older than the oldest one dropped is unservable.
@@ -133,11 +133,15 @@ fn new_generation() -> Epoch {
     Epoch::new(b.iter().map(|x| format!("{x:02x}")).collect::<String>())
 }
 
-/// When the card last moved, as an instant (RFC 3339 strings with other offsets or precision don't sort as
-/// text; review of bac49cdf4da). An unreadable time counts as the oldest.
-type Activity = (i64, u32);
+/// Whether the card runs or waits on a person, then when it last moved, as an instant (RFC 3339 strings with other
+/// offsets or precision don't sort as text; review of bac49cdf4da). An unreadable time counts as the oldest. A running
+/// or waiting card ranks above every idle one, so over the cap it never gives way to newer idle cards
+/// (docs/lanes/goat2_fleet_scale_100.md H5: at 100 machines a machine with thousands of finished threads still shows
+/// the ones in flight).
+type Activity = (bool, i64, u32);
 
-/// Which cards a full projection keeps: more recent activity first, then the smaller thread id; the same order
+/// Which cards a full projection keeps: running or waiting cards first, then more recent activity, then the smaller
+/// thread id; the same order
 /// live and in a replay (review of 9a996bac840, P2 2). Sorted ascending, the first is the one to give way.
 type Rank = (Activity, Reverse<ThreadId>);
 
@@ -146,10 +150,14 @@ fn rank(card: &ThreadCard) -> Rank {
 }
 
 fn activity(card: &ThreadCard) -> Activity {
+    let live = matches!(
+        card.status,
+        ThreadStatus::Running | ThreadStatus::NeedsYou | ThreadStatus::Queued
+    ) || card.open_asks > 0;
     let text = card.last_activity_at.as_deref().unwrap_or(&card.updated_at);
     chrono::DateTime::parse_from_rfc3339(text)
-        .map(|t| (t.timestamp(), t.timestamp_subsec_nanos()))
-        .unwrap_or((i64::MIN, 0))
+        .map(|t| (live, t.timestamp(), t.timestamp_subsec_nanos()))
+        .unwrap_or((live, i64::MIN, 0))
 }
 
 /// Equal apart from the numbering the projection sets.

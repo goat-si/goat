@@ -575,3 +575,44 @@ fn expiring_an_old_pin_does_not_remove_its_held_card() {
     assert!(p.contains_thread(&ThreadId::new("old")));
     assert_eq!(p.len(), 1);
 }
+
+/// Fleet scale H5 (docs/lanes/goat2_fleet_scale_100.md): over the cap, a card waiting on a person or running never
+/// gives way to an idle one, however much newer the idle cards are, live and in a replay.
+#[test]
+fn over_the_cap_a_waiting_or_running_card_is_kept_ahead_of_newer_idle_ones() {
+    let waiting = |id: &str, seq: u64, at: &str| {
+        let mut c = card(id, seq, "t", at);
+        c.status = goat2_contracts::ThreadStatus::NeedsYou;
+        c.open_asks = 1;
+        c
+    };
+    let running = |id: &str, seq: u64, at: &str| {
+        let mut c = card(id, seq, "t", at);
+        c.status = goat2_contracts::ThreadStatus::Running;
+        c
+    };
+    let mut p = MachineCards::new(machine(), cap(2));
+    p.changed(waiting("asks", 1, "2026-10-01T00:00:00Z"));
+    p.changed(running("works", 2, "2026-10-02T00:00:00Z"));
+    assert!(
+        p.changed(card("idle-new", 3, "t", "2026-11-30T00:00:00Z"))
+            .is_empty()
+    );
+    let held: Vec<String> = p.cards().iter().map(|c| c.id.to_string()).collect();
+    assert!(
+        held.contains(&"asks".to_owned()) && held.contains(&"works".to_owned()),
+        "{held:?}"
+    );
+
+    let mut q = MachineCards::new(machine(), cap(2));
+    q.reset(Epoch::new("remote-1"));
+    q.changed(card("idle-a", 1, "t", "2026-11-30T00:00:00Z"));
+    q.changed(waiting("asks", 2, "2026-10-01T00:00:00Z"));
+    q.changed(card("idle-b", 3, "t", "2026-11-29T00:00:00Z"));
+    q.caught_up(Epoch::new("remote-1"), 3);
+    let held: Vec<String> = q.cards().iter().map(|c| c.id.to_string()).collect();
+    assert!(
+        held.contains(&"asks".to_owned()),
+        "a replay keeps the waiting card: {held:?}"
+    );
+}
