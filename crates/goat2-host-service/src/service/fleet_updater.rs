@@ -2369,7 +2369,10 @@ impl LiveFleetBackend {
         release_base_url: Option<String>,
         remote_peers: RemotePeersFn,
     ) -> Self {
-        let ssh_config_path = crate::config::home_dir().map(|h| h.join(".ssh").join("config"));
+        // The config the system ssh reads (Windows: the profile's, never HOME's).
+        let ssh_config_path = crate::config::ssh_home_dir()
+            .ok()
+            .map(|h| h.join(".ssh").join("config"));
         Self {
             local_host_label: local_host_label.into(),
             local_version: local_version.into(),

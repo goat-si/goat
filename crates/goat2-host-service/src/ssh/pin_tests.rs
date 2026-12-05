@@ -1003,3 +1003,47 @@ fn windows_a_ssh_folder_other_accounts_may_change_is_refused() {
     );
     assert!(!owner_only(&hosts_dir(&home)) && !owner_only(&pin_path(&home, alias)));
 }
+
+/// Windows: the check before every ssh looks at the profile folder Windows OpenSSH reads, never HOME or USERPROFILE
+/// (delta review of e15c2e5495c5, P1: with HOME set elsewhere, e.g. by Git Bash, it checked another tree than the
+/// one ssh reads). Runs this test binary again as a child with HOME and USERPROFILE pointing at other folders.
+#[cfg(windows)]
+#[test]
+fn windows_the_ssh_preflight_uses_the_profile_never_home() {
+    const CHILD: &str = "GOAT2_TEST_SSH_PREFLIGHT_HOME_OUT";
+    if let Some(out) = std::env::var_os(CHILD) {
+        let resolved = match preflight_home(None) {
+            Ok(p) => p.display().to_string(),
+            Err(e) => format!("ERR {e}"),
+        };
+        std::fs::write(out, resolved).unwrap();
+        return;
+    }
+    // This test's own environment is the runner's, untouched: the real profile folder.
+    let profile = PathBuf::from(std::env::var_os("USERPROFILE").expect("USERPROFILE"));
+    let elsewhere = tempfile::tempdir().unwrap();
+    let home = elsewhere.path().join("home");
+    let user_profile = elsewhere.path().join("userprofile");
+    std::fs::create_dir_all(home.join(".ssh").join("goat2-hosts")).unwrap();
+    std::fs::create_dir_all(&user_profile).unwrap();
+    let out = elsewhere.path().join("resolved.txt");
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "ssh::pin::tests::windows_the_ssh_preflight_uses_the_profile_never_home",
+            "--test-threads=1",
+        ])
+        .env("HOME", &home)
+        .env("USERPROFILE", &user_profile)
+        .env(CHILD, &out)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let resolved = std::fs::read_to_string(&out).expect("the child wrote its choice");
+    assert!(
+        resolved.eq_ignore_ascii_case(&profile.display().to_string()),
+        "the preflight checks {resolved}; Windows OpenSSH reads {} (HOME was {})",
+        profile.display(),
+        home.display()
+    );
+}

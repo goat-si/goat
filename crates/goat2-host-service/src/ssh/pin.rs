@@ -207,16 +207,23 @@ pub fn secure_all(home: &Path) -> Result<(), PinError> {
     Ok(())
 }
 
-/// [secure_all] for the person's home as GOAT finds it (`HOME`, else `USERPROFILE`), as text for an ssh error.
+/// [secure_all] for `home`, else for the home the system ssh reads ([preflight_home]), as text for an ssh error.
+/// Fails closed: without that home no ssh is started.
 pub fn secure_all_in(home: Option<&Path>) -> Result<(), String> {
-    let fallback = crate::config::home_dir();
-    let Some(home) = home.or(fallback.as_deref()) else {
-        return Ok(());
-    };
-    secure_all(home).map_err(|e| match e {
+    let home = preflight_home(home)?;
+    secure_all(&home).map_err(|e| match e {
         PinError::Conflict(m) | PinError::Io(m) => m,
         PinError::KeyChanged => "GOAT already saved a different key for this host.".to_owned(),
     })
+}
+
+/// The home [secure_all_in] checks: `home` when given (a connector's or a test's), else
+/// [crate::config::ssh_home_dir] (Windows: the profile folder Windows OpenSSH reads, never `HOME`).
+pub fn preflight_home(home: Option<&Path>) -> Result<PathBuf, String> {
+    match home {
+        Some(home) => Ok(home.to_path_buf()),
+        None => crate::config::ssh_home_dir(),
+    }
 }
 
 /// Windows permissions of GOAT's SSH files (OpenSSH for Windows lets only the owner, SYSTEM and Administrators

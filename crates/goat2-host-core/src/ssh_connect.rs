@@ -51,10 +51,13 @@ fn pen_refusal(error: &serde_json::Value) -> String {
     format!("{REFUSED}: {reason}")
 }
 
-/// This host's connector: the system ssh, the person's home, scratch under the data folder.
+/// This host's connector: the system ssh, the home the system ssh reads (Windows: the profile folder, never
+/// `HOME`), scratch under the data folder. Without that home the connector lists nothing and every ssh it would
+/// start is refused with the reason ([goat2_host_service::ssh::pin::secure_all_in]); its home is then a folder under
+/// the data folder, so nothing is written elsewhere.
 pub fn default_connector(data_dir: &Path) -> Arc<SshConnector> {
-    let home =
-        goat2_host_service::config::home_dir().unwrap_or_else(|| PathBuf::from("/nonexistent"));
+    let home = goat2_host_service::config::ssh_home_dir()
+        .unwrap_or_else(|_| data_dir.join("ssh-home-unavailable"));
     Arc::new(SshConnector::new(
         Arc::new(ProcessSshRunner::default()),
         home,

@@ -348,6 +348,11 @@ pub fn is_owner_only(path: &Path) -> std::io::Result<bool> {
     })
 }
 
+/// This process's user SID as text (S-1-5-21-...), read from its token.
+pub fn current_user_sid() -> std::io::Result<String> {
+    TokenUser::current()?.sid_string()
+}
+
 fn is_reparse(path: &Path) -> std::io::Result<bool> {
     use std::os::windows::fs::MetadataExt as _;
     let meta = std::fs::symlink_metadata(path)?;
