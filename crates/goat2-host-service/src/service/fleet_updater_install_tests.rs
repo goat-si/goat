@@ -8,7 +8,7 @@ use std::sync::Arc;
 use super::test_support::*;
 use super::*;
 use crate::service::runtime_install::{
-    DESKTOP_MANAGED, OPENCODEX_DESKTOP, RECORD_FILE, RuntimeLocations, write_record,
+    DESKTOP_MANAGED, OCX_UNPINNED, OPENCODEX_DESKTOP, RECORD_FILE, RuntimeLocations, write_record,
 };
 
 #[cfg(unix)]
@@ -260,7 +260,8 @@ fn entry<'a>(rows: &'a [FleetRuntimeUpdateEntry], runtime: &str) -> &'a FleetRun
 #[tokio::test]
 async fn a_failed_opencodex_update_carries_its_exit_code_and_what_it_printed() {
     let m = Machine::new();
-    let bin = m.npm_ocx("2.100.12", OnUpdate::RefuseOnStdout, "2.100.14");
+    let (bin, entry_path) = m.bun_ocx("2.100.12", OnUpdate::RefuseOnStdout);
+    m.role(&entry_path, Some("{}"));
     m.record(&[&bin]);
     let live = backend(&m).await;
     let rows = rows(&live).await;
@@ -269,7 +270,10 @@ async fn a_failed_opencodex_update_carries_its_exit_code_and_what_it_printed() {
     let err = live.apply_runtime_update(&local(), ocx).await.unwrap_err();
     assert!(err.contains("exited with code 10"), "{err}");
     assert!(err.contains("plan-unavailable"), "{err}");
-    assert_eq!(m.changes(), "npm-ocx update\n");
+    assert_eq!(
+        m.changes(),
+        "bun-ocx update --yes --json --version 2.100.14\n"
+    );
 }
 
 /// cc-01..03: "agy: command not found". agy lives in ~/.local/bin, on the host's login PATH only.
@@ -327,7 +331,32 @@ async fn desktop_only_opencodex_is_shown_but_never_offered_or_run() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn npm_and_desktop_opencodex_are_two_rows_and_only_the_npm_one_updates() {
+async fn a_cli_and_desktop_opencodex_are_two_rows_and_only_the_cli_one_updates() {
+    let m = Machine::new();
+    let (cli_bin, entry_path) = m.bun_ocx("2.100.12", OnUpdate::Bump("2.100.14"));
+    m.role(&entry_path, Some("{\"link\":{\"role\":\"home\"}}"));
+    let desktop_bin = m.desktop("2.100.13");
+    m.record(&[&cli_bin, &desktop_bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let cli = entry(&rows, OPENCODEX_RUNTIME);
+    let app = entry(&rows, OPENCODEX_DESKTOP);
+    assert!(cli.selectable, "{cli:?}");
+    assert!(!app.selectable, "{app:?}");
+    assert_eq!(app.reason.as_deref(), Some(DESKTOP_MANAGED));
+    assert_eq!(app.current_version.as_deref(), Some("2.100.13"));
+    let outcome = live.apply_runtime_update(&local(), cli).await.unwrap();
+    assert_eq!(outcome.to_version.as_deref(), Some("2.100.14"));
+    assert_eq!(
+        m.changes(),
+        "bun-ocx update --yes --json --version 2.100.14\n",
+        "only the CLI install's own updater ran"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn npm_and_desktop_opencodex_are_two_rows_neither_updated_by_goat() {
     let m = Machine::new();
     let npm_bin = m.npm_ocx("2.100.12", OnUpdate::Bump("2.100.14"), "2.100.14");
     let desktop_bin = m.desktop("2.100.13");
@@ -336,12 +365,10 @@ async fn npm_and_desktop_opencodex_are_two_rows_and_only_the_npm_one_updates() {
     let rows = rows(&live).await;
     let cli = entry(&rows, OPENCODEX_RUNTIME);
     let app = entry(&rows, OPENCODEX_DESKTOP);
-    assert!(cli.selectable, "{cli:?}");
-    assert!(!app.selectable, "{app:?}");
-    assert_eq!(app.current_version.as_deref(), Some("2.100.13"));
-    let outcome = live.apply_runtime_update(&local(), cli).await.unwrap();
-    assert_eq!(outcome.to_version.as_deref(), Some("2.100.14"));
-    assert_eq!(m.changes(), "npm-ocx update\n");
+    assert_eq!(cli.reason.as_deref(), Some(OCX_UNPINNED));
+    assert_eq!(app.reason.as_deref(), Some(DESKTOP_MANAGED));
+    assert!(!cli.selectable && !app.selectable);
+    assert_eq!(m.changes(), "");
 }
 
 fn home_and_children() -> Vec<MockTargetBehavior> {
@@ -356,13 +383,19 @@ fn home_and_children() -> Vec<MockTargetBehavior> {
 async fn an_npm_opencodex_is_never_updated_unpinned() {
     let m = Machine::new();
     let bin = m.npm_ocx("2.100.12", OnUpdate::Bump("2.100.14"), "2.100.14");
-    m.role(&bin.join("../lib/node_modules/@bitkyc08/opencodex/bin/ocx.mjs"), Some("{}"));
+    m.role(
+        &bin.join("../lib/node_modules/@bitkyc08/opencodex/bin/ocx.mjs"),
+        Some("{}"),
+    );
     m.record(&[&bin]);
     let live = backend(&m).await;
     let rows = rows(&live).await;
     let ocx = entry(&rows, OPENCODEX_RUNTIME);
     assert!(!ocx.selectable, "{ocx:?}");
-    assert!(ocx.reason.as_deref().unwrap_or("").contains("ocx update"), "{ocx:?}");
+    assert!(
+        ocx.reason.as_deref().unwrap_or("").contains("ocx update"),
+        "{ocx:?}"
+    );
     assert!(live.apply_runtime_update(&local(), ocx).await.is_err());
     assert_eq!(m.changes(), "", "an unpinned ocx update ran");
 }
@@ -379,7 +412,10 @@ async fn an_unreadable_opencodex_role_is_not_offered() {
     let unknown = rows(&live).await;
     let ocx = entry(&unknown, OPENCODEX_RUNTIME);
     assert!(!ocx.selectable, "{ocx:?}");
-    assert!(ocx.reason.as_deref().unwrap_or("").contains("role"), "{ocx:?}");
+    assert!(
+        ocx.reason.as_deref().unwrap_or("").contains("role"),
+        "{ocx:?}"
+    );
     m.role(&entry_path, Some("{\"link\":null}"));
     let standalone = rows(&live).await;
     let ocx = entry(&standalone, OPENCODEX_RUNTIME);
@@ -423,73 +459,36 @@ async fn a_bun_opencodex_updates_pinned_to_the_offered_version() {
         .await
         .unwrap();
     assert_eq!(outcome.to_version.as_deref(), Some("2.100.14"));
-    assert_eq!(m.changes(), "bun-ocx update --yes --json --version 2.100.14\n");
-}
-
-/// Review R1 P1: `ocx update` cannot be pinned, so right before it runs the owning npm is asked
-/// what it would install; a newer release than the offered one stops it before any change.
-#[cfg(unix)]
-#[tokio::test]
-async fn opencodex_is_not_updated_past_the_offered_version() {
-    let m = Machine::new();
-    let bin = m.npm_ocx("2.100.12", OnUpdate::Bump("2.100.15"), "2.100.15");
-    m.record(&[&bin]);
-    let live = backend(&m).await;
-    let rows = rows(&live).await;
-    let err = live
-        .apply_runtime_update(&local(), entry(&rows, OPENCODEX_RUNTIME))
-        .await
-        .unwrap_err();
-    assert!(
-        err.contains("exited with code 3") && err.contains("2.100.15"),
-        "{err}"
+    assert_eq!(
+        m.changes(),
+        "bun-ocx update --yes --json --version 2.100.14\n"
     );
-    assert_eq!(m.changes(), "", "ocx update ran");
 }
 
-/// Review R1 P1: an OpenCodex Child whose only channel is unpinned `ocx update` is not offered.
+/// Review R2 P1: a role read is a role, a confirmed standalone machine, or unknown.
 #[test]
-fn an_unpinned_opencodex_child_is_not_offered() {
-    use crate::service::runtime_install::{CHILD_UNPINNED, InstallKind, RuntimeInstall};
-    let install = |installer| RuntimeInstall {
-        row: OPENCODEX_RUNTIME.into(),
-        runtime: OPENCODEX_RUNTIME.into(),
-        command: "/n/bin/ocx".into(),
-        real: "/n/lib/node_modules/@bitkyc08/opencodex/bin/ocx.mjs".into(),
-        version_text: "2.100.12".into(),
-        kind: InstallKind::OpenCodexPackage {
-            installer,
-            npm_prefix: None,
-        },
-    };
-    let latest = || Ok("2.100.14".to_owned());
-    let child = install_snapshot(
-        &install("npm"),
-        Some("2.100.12".into()),
-        latest(),
-        true,
-        Some(OpenCodexRole::Child),
+fn opencodex_role_reads_tell_standalone_from_unknown() {
+    assert_eq!(
+        read_opencodex_role(true, "{\"link\":{\"role\":\"child\"}}"),
+        RoleRead::Role(OpenCodexRole::Child)
     );
     assert_eq!(
-        (child.selectable, child.reason.as_deref()),
-        (false, Some(CHILD_UNPINNED))
+        read_opencodex_role(true, "{\"link\":null}"),
+        RoleRead::Standalone
     );
-    let home = install_snapshot(
-        &install("npm"),
-        Some("2.100.12".into()),
-        latest(),
-        true,
-        Some(OpenCodexRole::Home),
-    );
-    assert!(home.selectable, "{home:?}");
-    let bun_child = install_snapshot(
-        &install("bun"),
-        Some("2.100.12".into()),
-        latest(),
-        true,
-        Some(OpenCodexRole::Child),
-    );
-    assert!(bun_child.selectable, "{bun_child:?}");
+    assert_eq!(read_opencodex_role(true, "{}"), RoleRead::Standalone);
+    assert!(matches!(
+        read_opencodex_role(false, "{}"),
+        RoleRead::Unknown(_)
+    ));
+    assert!(matches!(
+        read_opencodex_role(true, "not json"),
+        RoleRead::Unknown(_)
+    ));
+    assert!(matches!(
+        read_opencodex_role(true, "{\"role\":\"mirror\"}"),
+        RoleRead::Unknown(_)
+    ));
 }
 
 /// Review R1 P1: the update runs only against the install that was checked; another install at
@@ -576,7 +575,13 @@ async fn live_dry_run_prints_detected_install_kinds() {
             let latest = live_feeds
                 .fetch_latest_runtime_version(&install.runtime, facts.platform)
                 .await;
-            let row = install_snapshot(&install, current, latest, facts.record.is_some(), None);
+            let row = install_snapshot(
+                &install,
+                current,
+                latest,
+                facts.record.is_some(),
+                &RoleRead::Standalone,
+            );
             println!(
                 "{} {} ({:?})\n    kind {:?}\n    row {:?} -> {:?} selectable={} reason={:?}",
                 install.row,
@@ -648,7 +653,13 @@ fn a_row_is_offered_only_with_a_channel_a_login_path_and_a_newer_version() {
         "agy is not installed as a CLI here.".into(),
     ));
     let snap = |i: &RuntimeInstall, current: &str, path: bool| {
-        install_snapshot(i, Some(current.into()), Ok("1.5.24".into()), path, None)
+        install_snapshot(
+            i,
+            Some(current.into()),
+            Ok("1.5.24".into()),
+            path,
+            &RoleRead::Standalone,
+        )
     };
     let same = snap(&refused, "1.5.24", false);
     assert_eq!(
@@ -668,7 +679,13 @@ fn a_row_is_offered_only_with_a_channel_a_login_path_and_a_newer_version() {
         offered.selectable && offered.reason.is_none(),
         "{offered:?}"
     );
-    let unknown = install_snapshot(&native, None, Ok("1.5.24".into()), true, None);
+    let unknown = install_snapshot(
+        &native,
+        None,
+        Ok("1.5.24".into()),
+        true,
+        &RoleRead::Standalone,
+    );
     assert!(!unknown.selectable && unknown.reason.unwrap().contains("could not read"));
 }
 

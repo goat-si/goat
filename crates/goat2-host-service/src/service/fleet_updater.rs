@@ -1930,6 +1930,62 @@ pub fn parse_opencodex_role_from_json(raw: &str) -> Option<OpenCodexRole> {
     }
 }
 
+/// What a machine's OpenCodex said about its Home/Child role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoleRead {
+    Role(OpenCodexRole),
+    /// It answered its link status with no role: neither a Home nor a Child.
+    Standalone,
+    /// It could not be asked or its answer could not be read: it may be a Child.
+    Unknown(String),
+}
+
+impl RoleRead {
+    #[must_use]
+    pub fn role(&self) -> Option<OpenCodexRole> {
+        match self {
+            Self::Role(role) => Some(*role),
+            _ => None,
+        }
+    }
+}
+
+/// Reads `ocx link status --json` (or `ocx status --json`): a known role, a confirmed standalone
+/// machine (a JSON object with no role anywhere), or unknown, which callers treat as "may be a
+/// Child" and refuse.
+#[must_use]
+pub fn read_opencodex_role(exit_ok: bool, stdout: &str) -> RoleRead {
+    if !exit_ok {
+        return RoleRead::Unknown("its link status command failed".into());
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(stdout.trim()) else {
+        return RoleRead::Unknown("its link status was not JSON".into());
+    };
+    if !value.is_object() {
+        return RoleRead::Unknown("its link status was not a JSON object".into());
+    }
+    let found = [
+        value.get("link").and_then(|l| l.get("role")),
+        value.get("role"),
+        value.get("runtime").and_then(|r| r.get("role")),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|v| !v.is_null());
+    match found {
+        None => RoleRead::Standalone,
+        Some(role) => {
+            match parse_opencodex_role_from_json(&serde_json::json!({ "role": role }).to_string()) {
+                Some(role) => RoleRead::Role(role),
+                None => RoleRead::Unknown(format!(
+                    "it reported the role {}",
+                    crate::ssh::host_prepare::command_output_text(&role.to_string(), None, 64)
+                )),
+            }
+        }
+    }
+}
+
 /// Parses the number of loaded models from `ocx sync --json` or plain-text `ocx sync` output.
 #[must_use]
 pub fn parse_opencodex_sync_models_count(raw: &str) -> u32 {
@@ -2469,10 +2525,14 @@ impl LiveFleetBackend {
     ) -> Result<ScriptOutput, String> {
         let mut cmd = self.runtime_command(target, script)?;
         cmd.kill_on_drop(true);
-        let output = tokio::time::timeout(timeout, cmd.output())
-            .await
-            .map_err(|_| format!("the command timed out after {}s", timeout.as_secs()))?
-            .map_err(|e| format!("could not start the command: {e}"))?;
+        // Spawned under the spawn lock (macOS close-on-exec race, docs/lanes/goat2_spawn_cloexec.md).
+        let output = tokio::time::timeout(
+            timeout,
+            goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+        )
+        .await
+        .map_err(|_| format!("the command timed out after {}s", timeout.as_secs()))?
+        .map_err(|e| format!("could not start the command: {e}"))?;
         Ok(ScriptOutput::from(output))
     }
 
@@ -2511,8 +2571,8 @@ impl LiveFleetBackend {
             }
         };
         let child = match self.runtime_command(target, script).and_then(|mut cmd| {
-            cmd.kill_on_drop(false)
-                .spawn()
+            cmd.kill_on_drop(false);
+            goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
                 .map_err(|e| format!("could not start the command: {e}"))
         }) {
             Ok(child) => child,
@@ -2576,7 +2636,7 @@ impl LiveFleetBackend {
         target: &FleetTarget,
         install: &RuntimeInstall,
         login_path: Option<&str>,
-    ) -> Option<OpenCodexRole> {
+    ) -> RoleRead {
         let command = runtime_install::sh_quote(&install.command);
         let path = login_path
             .map(|p| format!("PATH={}; export PATH\n", runtime_install::sh_quote(p)))
@@ -2584,11 +2644,13 @@ impl LiveFleetBackend {
         let script = format!(
             "{path}{command} link status --json </dev/null 2>/dev/null || {command} status --json </dev/null 2>/dev/null\n"
         );
-        let out = self
+        match self
             .run_runtime_script(target, &script, self.command_timeout)
             .await
-            .ok()?;
-        parse_opencodex_role_from_json(out.stdout.trim())
+        {
+            Ok(out) => read_opencodex_role(out.code == Some(0), &out.stdout),
+            Err(err) => RoleRead::Unknown(err),
+        }
     }
 }
 
@@ -2646,19 +2708,22 @@ fn install_snapshot(
     current: Option<String>,
     latest: Result<String, LatestVersionMiss>,
     login_path_known: bool,
-    role: Option<OpenCodexRole>,
+    role: &RoleRead,
 ) -> RuntimeProbeSnapshot {
     let available = latest.as_ref().ok().cloned();
     let update_avail = runtime_update_available(current.as_deref(), available.as_deref());
-    let refusal = install.kind.refusal().or_else(|| {
-        (install.row == OPENCODEX_RUNTIME && role == Some(OpenCodexRole::Child))
-            .then(|| runtime_install::child_refusal(&install.kind))
-            .flatten()
-    });
+    // A machine whose OpenCodex role is unknown may be a Child: no update outside Home-first order.
+    let unknown_role = match role {
+        RoleRead::Unknown(why) if install.row == OPENCODEX_RUNTIME => {
+            Some(unknown_role_reason(why))
+        }
+        _ => None,
+    };
+    let refusal = install.kind.refusal().map(str::to_owned).or(unknown_role);
     let (selectable, reason) = if current.is_some() && available.is_some() && !update_avail {
         (false, Some("up_to_date".to_owned()))
     } else if let Some(why) = refusal {
-        (false, Some(why.to_owned()))
+        (false, Some(why))
     } else if !login_path_known {
         (false, Some(NO_LOGIN_PATH.to_owned()))
     } else if current.is_none() {
@@ -2683,7 +2748,7 @@ fn install_snapshot(
             FleetRuntimeKind::ProviderCli
         },
         open_codex_role: if install.row == OPENCODEX_RUNTIME {
-            role
+            role.role()
         } else {
             None
         },
@@ -2692,6 +2757,12 @@ fn install_snapshot(
         selectable,
         reason,
     }
+}
+
+fn unknown_role_reason(why: &str) -> String {
+    format!(
+        "GOAT could not read this machine's OpenCodex role, Home or Child ({why}), so it does not update it outside the Home-first order; check again."
+    )
 }
 
 /// Whether the install's command is an `ocx` to run (an app bundle row is not).
@@ -2888,7 +2959,7 @@ impl FleetBackend for LiveFleetBackend {
                 self.opencodex_role(target, ocx, login_path.as_deref())
                     .await
             }
-            None => None,
+            None => RoleRead::Unknown("no OpenCodex command to ask".into()),
         };
         let mut snapshots = Vec::new();
         for install in &installs {
@@ -2910,7 +2981,7 @@ impl FleetBackend for LiveFleetBackend {
                 current,
                 latest,
                 login_path.is_some(),
-                role,
+                &role,
             ));
         }
         Ok(snapshots)
@@ -3085,10 +3156,29 @@ impl FleetBackend for LiveFleetBackend {
         if let Some(why) = install.kind.refusal() {
             return Err(why.to_owned());
         }
-        if entry.open_codex_role == Some(OpenCodexRole::Child)
-            && let Some(why) = runtime_install::child_refusal(&install.kind)
-        {
-            return Err(why.to_owned());
+        // OpenCodex updates in Home-first order, so its role is read again: an unknown role or one
+        // that is no longer the checked one stops the update.
+        if install.row == OPENCODEX_RUNTIME {
+            match self
+                .opencodex_role(target, &install, login_path.as_deref())
+                .await
+            {
+                RoleRead::Unknown(why) => return Err(unknown_role_reason(&why)),
+                now if now.role() != entry.open_codex_role => {
+                    let name = |role: Option<OpenCodexRole>| match role {
+                        Some(OpenCodexRole::Home) => "Home",
+                        Some(OpenCodexRole::Child) => "Child",
+                        None => "standalone",
+                    };
+                    return Err(format!(
+                        "OpenCodex's role on {} changed from {} to {} since the check; check again",
+                        where_label(target),
+                        name(entry.open_codex_role),
+                        name(now.role())
+                    ));
+                }
+                _ => {}
+            }
         }
         let Some(login_path) = login_path else {
             return Err(NO_LOGIN_PATH.to_owned());

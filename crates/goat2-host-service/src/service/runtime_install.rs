@@ -461,6 +461,7 @@ impl InstallKind {
         match self {
             Self::Refused(reason) => Some(reason),
             Self::OpenCodexDesktop => Some(DESKTOP_MANAGED),
+            Self::OpenCodexPackage { installer, .. } if *installer != "bun" => Some(OCX_UNPINNED),
             _ => None,
         }
     }
@@ -468,20 +469,13 @@ impl InstallKind {
 
 pub const DESKTOP_MANAGED: &str =
     "Managed by OpenCodex Desktop: update it with Check for Updates\u{2026} in the app.";
-/// An OpenCodex Child must land on exactly its Home's version; only ocx's orchestrated update of
-/// a bun install takes a version (OpenCodex 2.100.14 orchestrated-entry.ts runOrchestratedUpdate).
-pub const CHILD_UNPINNED: &str = "OpenCodex here is updated by `ocx update`, which always installs the newest release and cannot be held to the Home's version, so GOAT does not update this Child; run `ocx update` on it after its Home is updated.";
-
-/// Why an OpenCodex Child install cannot be updated in step with its Home, None when it can.
-#[must_use]
-pub fn child_refusal(kind: &InstallKind) -> Option<&'static str> {
-    match kind {
-        InstallKind::OpenCodexPackage { installer, .. } if *installer != "bun" => {
-            Some(CHILD_UNPINNED)
-        }
-        _ => None,
-    }
-}
+/// OpenCodex's `ocx update` on an npm or pnpm install always installs the newest release through
+/// its own manager (OpenCodex 2.100.14 bin/ocx.mjs:341-345, src/update/index.ts updateCommand), and
+/// its orchestrated `update --yes --json --version` applies only bun installs
+/// (orchestrated-entry.ts runOrchestratedUpdate). GOAT cannot hold such an update to the offered
+/// version or the owning registry, and running npm itself would skip OpenCodex's own stop, install
+/// and restart, so it does not update these installs.
+pub const OCX_UNPINNED: &str = "OpenCodex here is an npm or pnpm install, which only its own `ocx update` updates, always to the newest release; GOAT cannot hold that to the offered version, so it does not run it. Run `ocx update` on that machine (after its Home, for a Child).";
 
 pub const GOAT1_MANAGED: &str = "Managed by GOAT 1: this OpenCodex is the release GOAT 1 installed under ~/.local/share/goat/opencodex, and GOAT 1 updates it.";
 
@@ -868,47 +862,15 @@ pub fn update_command(
                     .join(" ")
             ),
         }),
-        // ocx's orchestrated `update --yes --json` applies only bun installs (OpenCodex 2.100.14
-        // src/update/orchestrated-entry.ts runOrchestratedUpdate); for npm and pnpm it prints a
-        // refusal on stdout and exits 10. Those update through its own `ocx update`, which stops and
-        // restarts its proxy and runs the installer that owns the package.
+        // ocx's orchestrated `update --yes --json --version` applies only bun installs, pinned to
+        // the offered version (OpenCodex 2.100.14 src/update/orchestrated-entry.ts
+        // runOrchestratedUpdate); npm and pnpm installs are refused above ([OCX_UNPINNED]).
         InstallKind::OpenCodexPackage { installer, .. } if *installer == "bun" => {
             Ok(UpdateCommand {
                 label: format!("ocx update --yes --json --version {version} (bun install)"),
                 script: format!(
                     "{path}exec {command} update --yes --json --version {}\n",
                     sh_quote(version)
-                ),
-            })
-        }
-        InstallKind::OpenCodexPackage {
-            installer,
-            npm_prefix,
-        } => {
-            // `ocx update` installs its channel's newest release (index.ts latestVersion: `npm view
-            // <pkg>@<tag> version`, tag preview for a prerelease). Ask the same question right
-            // before it runs, with the npm that owns the install, and refuse unless the answer is
-            // the offered version.
-            let tag = if install.version_text.contains('-') {
-                "preview"
-            } else {
-                "latest"
-            };
-            let npm = match npm_prefix {
-                Some(prefix) => sh_quote(&format!("{prefix}/bin/npm")),
-                None => "npm".to_owned(),
-            };
-            Ok(UpdateCommand {
-                label: format!("ocx update ({installer} install)"),
-                script: format!(
-                    "{path}newest=$({npm} view {} version </dev/null 2>/dev/null | tail -n 1)\n\
-                     if [ \"$newest\" != {v} ]; then\n\
-                     echo \"OpenCodex's {tag} release is now ${{newest:-unknown}}, not the offered \"{v}\"; GOAT did not run ocx update. Check again.\" >&2\n\
-                     exit 3\n\
-                     fi\n\
-                     exec {command} update\n",
-                    sh_quote(&format!("{OPENCODEX_PACKAGE}@{tag}")),
-                    v = sh_quote(version),
                 ),
             })
         }

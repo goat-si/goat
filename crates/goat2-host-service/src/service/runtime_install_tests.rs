@@ -185,7 +185,7 @@ fn row<'a>(rows: &'a [RuntimeInstall], name: &str) -> &'a RuntimeInstall {
 
 #[cfg(unix)]
 #[test]
-fn npm_only_opencodex_is_its_package_install_and_updates_through_its_own_ocx_and_npm() {
+fn npm_only_opencodex_is_its_package_install_and_is_never_updated_unpinned() {
     let m = Machine::new();
     let prefix = m.npm_prefix("nvm-node", OPENCODEX_PACKAGE, "ocx", "2.100.12", None);
     m.record(&[&prefix.join("bin")], &[]);
@@ -200,13 +200,12 @@ fn npm_only_opencodex_is_its_package_install_and_updates_through_its_own_ocx_and
         }
     );
     assert_eq!(ocx.version_text, "2.100.12");
-    let update = update_command(ocx, &m.login_path(), "2.100.14").unwrap();
-    let (code, _, stderr) = m.run(&update.script);
-    assert_eq!(code, 0, "{stderr}");
+    // Review R2 P1: `ocx update` cannot be held to the offered version (OCX_UNPINNED).
     assert_eq!(
-        m.log(),
-        format!("nvm-node-ocx update PATH1={}/bin\n", prefix.display())
+        update_command(ocx, &m.login_path(), "2.100.14"),
+        Err(OCX_UNPINNED.to_owned())
     );
+    assert_eq!(m.log(), "");
 }
 
 #[cfg(unix)]
@@ -229,7 +228,7 @@ fn app_only_opencodex_is_one_desktop_row_that_goat_never_updates() {
 
 #[cfg(unix)]
 #[test]
-fn both_installs_are_two_rows_and_each_updates_only_through_its_own_channel() {
+fn both_installs_are_two_rows_and_neither_runs_the_others_updater() {
     for desktop_first in [false, true] {
         let m = Machine::new();
         let prefix = m.npm_prefix("node", OPENCODEX_PACKAGE, "ocx", "2.100.12", None);
@@ -261,17 +260,47 @@ fn both_installs_are_two_rows_and_each_updates_only_through_its_own_channel() {
         assert_eq!(cli.version_text, "2.100.12");
         assert_eq!(app.kind, InstallKind::OpenCodexDesktop);
         assert_eq!(app.version_text, "2.100.13");
-        assert!(update_command(app, &m.login_path(), "2.100.14").is_err());
-        let update = update_command(cli, &m.login_path(), "2.100.14").unwrap();
-        let (code, _, stderr) = m.run(&update.script);
-        assert_eq!(code, 0, "{stderr}");
-        let log = m.log();
-        assert!(log.starts_with("node-ocx update "), "{log}");
-        assert!(
-            !log.contains("desktop-cli"),
-            "the Desktop install ran: {log}"
+        assert_eq!(
+            update_command(app, &m.login_path(), "2.100.14"),
+            Err(DESKTOP_MANAGED.to_owned())
         );
+        assert_eq!(
+            update_command(cli, &m.login_path(), "2.100.14"),
+            Err(OCX_UNPINNED.to_owned())
+        );
+        assert_eq!(m.log(), "", "an updater ran");
     }
+}
+
+/// A bun OpenCodex is the one package install with a pinned updater: ocx's orchestrated update.
+#[cfg(unix)]
+#[test]
+fn a_bun_opencodex_updates_through_ocxs_pinned_orchestrated_update() {
+    let m = Machine::new();
+    let entry = m
+        .home
+        .join(".bun/install/global/node_modules/@bitkyc08/opencodex/bin/ocx.mjs");
+    exe(&entry, &cli("bun-ocx", "2.100.12", &m.log));
+    let bun_bin = m.home.join(".bun/bin");
+    link(&entry, &bun_bin.join("ocx"));
+    m.record(&[&bun_bin], &[]);
+    let rows = installs(&m.probe());
+    let ocx = row(&rows, OPENCODEX);
+    assert_eq!(
+        ocx.kind,
+        InstallKind::OpenCodexPackage {
+            installer: "bun",
+            npm_prefix: None
+        }
+    );
+    let update = update_command(ocx, &m.login_path(), "2.100.14").unwrap();
+    assert_eq!(m.run(&update.script).0, 0);
+    assert!(
+        m.log()
+            .starts_with("bun-ocx update --yes --json --version 2.100.14 "),
+        "{}",
+        m.log()
+    );
 }
 
 #[cfg(unix)]
