@@ -30,6 +30,19 @@
 //! again from the start, and a thread replaced twice during one call refuses the read. A store
 //! that cannot tell its incarnation gets one whole read per call, as before. Every call also
 //! reads the view's last line again, so a log that became unreadable fails closed.
+//!
+//! Memory (review P2): a view compacts as it grows. It drops the events of finished runs except
+//! the cross-run state the readers still read (the gates: each person run's Always allow; the
+//! desk: per app key its unrevoked Always allow and its newest revoke request), keeps every input
+//! no completed run started (a resend can start a run from it), and keeps of each event only
+//! the fields the readers match on. Compaction never changes an answer: the compacted events
+//! decide as the whole log does. A view still holding more than [MAX_HELD] entries after a
+//! compaction (thousands of Always allows, apps or unstarted inputs) is dropped after its
+//! decision, so that thread is decided from one whole read per call, as before this view
+//! existed: memory per thread stays bounded and the answer stays the whole log's.
+//! Compaction assumes a request is opened only while its run is live (every grant and desk
+//! request id names its run, and the host opens them only for the caller's live run), so a
+//! finished run's request is never opened again after its events were dropped.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -63,10 +76,9 @@ pub trait Selector: Default + Send + 'static {
 /// next one waits until the view has doubled, so a thread whose live runs hold many events does
 /// not compact on every line.
 pub(crate) const COMPACT_AT: usize = 512;
-/// Inputs not (yet) started by a completed run that a compaction keeps, newest first. A run that
-/// later starts from an older one is not person-started for the readers: they ask again (the
-/// restrictive side), never allow more.
-const PENDING_INPUTS: usize = 256;
+/// The most entries (events and tracked finished runs) a view keeps between calls. A view that
+/// a compaction cannot bring under it is dropped after the call's decision (whole read per call).
+pub(crate) const MAX_HELD: usize = 4 * COMPACT_AT;
 
 /// The approval gates' selector (`grants.rs`, `control/gate.rs`, `scheduled_tasks/gate.rs`).
 #[derive(Default)]
@@ -80,11 +92,7 @@ impl Selector for GateEvents {
         match event {
             LogEvent::InputAccepted(input) if input.from == InputSource::User => {
                 self.person_inputs.insert(input.input_id.clone());
-                let mut input = input.clone();
-                input.text = String::new();
-                input.attachments = Vec::new();
-                input.context_records = Vec::new();
-                Some(LogEvent::InputAccepted(input))
+                Some(LogEvent::InputAccepted(slim_input(input)))
             }
             LogEvent::RunStarted(started)
                 if !started.input_ids.is_empty()
@@ -98,12 +106,10 @@ impl Selector for GateEvents {
                 Some(LogEvent::RunStarted(started))
             }
             LogEvent::RequestOpened(opened) if is_grant_request(&opened.request_id) => {
-                let mut opened = opened.clone();
-                opened.item = None;
-                Some(LogEvent::RequestOpened(opened))
+                Some(LogEvent::RequestOpened(slim_opened(opened)))
             }
             LogEvent::RequestResolved(resolved) if is_grant_request(&resolved.request_id) => {
-                Some(event.clone())
+                Some(LogEvent::RequestResolved(slim_resolved(resolved)))
             }
             _ => None,
         }
@@ -182,6 +188,46 @@ impl Selector for GateEvents {
 /// The approval gates' views of this host's threads.
 pub type GateLogs = LogViews<GateEvents>;
 
+/// A person's input as the readers match on it: its id, source and how it was made (the desk's
+/// `person_started_in`); text, attachments, context records and the client request id dropped.
+pub(crate) fn slim_input(input: &goat2_contracts::InputAccepted) -> goat2_contracts::InputAccepted {
+    let mut input = input.clone();
+    input.text = String::new();
+    input.attachments = Vec::new();
+    input.context_records = Vec::new();
+    input.client_request_id = String::new();
+    input
+}
+
+/// A request as the readers match on it: id, run, kind, origin, the app it names and whether it
+/// is a code-cell approval; the person-facing text and payloads dropped.
+pub(crate) fn slim_opened(
+    opened: &goat2_contracts::RequestOpened,
+) -> goat2_contracts::RequestOpened {
+    let mut opened = opened.clone();
+    opened.item = None;
+    opened.summary = String::new();
+    opened.context = None;
+    opened.options = None;
+    opened.recommended = None;
+    opened.restart_questions = None;
+    opened.opened_at = None;
+    opened.secret = None;
+    opened.handoff = None;
+    opened
+}
+
+/// A resolution as the readers match on it: its request and outcome.
+pub(crate) fn slim_resolved(
+    resolved: &goat2_contracts::RequestResolved,
+) -> goat2_contracts::RequestResolved {
+    let mut resolved = resolved.clone();
+    resolved.option_id = None;
+    resolved.text = None;
+    resolved.answers = None;
+    resolved
+}
+
 struct View<S> {
     /// The thread incarnation the view was read from.
     incarnation: Option<u64>,
@@ -232,13 +278,18 @@ fn line_hash(line: &LogLine) -> u64 {
 }
 
 impl<S: Selector> View<S> {
+    /// The entries the view holds: its events and the finished runs it tracks.
+    fn held(&self) -> usize {
+        self.events.len() + self.finished.len()
+    }
+
     fn restart(&mut self, incarnation: Option<u64>) {
         self.incarnation = incarnation;
         self.seq = 0;
         self.anchor = 0;
-        self.events.clear();
+        self.events = Vec::new();
         self.selector = S::default();
-        self.finished.clear();
+        self.finished = HashMap::new();
         self.compact_at = COMPACT_AT;
     }
 
@@ -264,18 +315,20 @@ impl<S: Selector> View<S> {
         }
     }
 
-    /// Compacts once the view holds [COMPACT_AT] events (or finished runs) since the last time.
+    /// Compacts once the view holds `compact_at` entries: [COMPACT_AT] at first, then twice what
+    /// the last compaction kept, never more than [MAX_HELD].
     fn maybe_compact(&mut self, thread: &ThreadId) {
-        if self.events.len() < self.compact_at && self.finished.len() < self.compact_at {
+        if self.held() < self.compact_at {
             return;
         }
         self.compact(thread);
-        self.compact_at = COMPACT_AT.max(self.events.len().saturating_mul(2));
+        self.compact_at = self.held().saturating_mul(2).clamp(COMPACT_AT, MAX_HELD);
     }
 
     /// Drops what no later decision reads: events of finished runs and earlier runless events,
-    /// except the selector's cross-run witnesses, and the oldest inputs past [PENDING_INPUTS].
-    /// Everything from the first event of an unfinished run on stays as read.
+    /// except the selector's cross-run witnesses (and the request of every resolution kept).
+    /// Inputs no completed run started and everything from the first event of an unfinished run
+    /// on stay as read.
     fn compact(&mut self, thread: &ThreadId) {
         let events = std::mem::take(&mut self.events);
         let keep = {
@@ -325,14 +378,21 @@ impl<S: Selector> View<S> {
                 .map(|(i, o)| i < boundary && !matches!(o, Owner::Pending))
                 .collect();
             let mut keep = self.selector.witnesses(thread, &events, &retirable);
-            // Inputs no completed run started: the newest PENDING_INPUTS stay.
-            let mut pending = 0usize;
-            for i in (0..events.len()).rev() {
-                if keep[i] && matches!(owners[i], Owner::Pending) {
-                    pending += 1;
-                    if pending > PENDING_INPUTS {
-                        keep[i] = false;
-                    }
+            // A resolution kept keeps its request: the readers match a resolution only to a
+            // request they saw opened.
+            let resolutions: HashSet<&RequestId> = events
+                .iter()
+                .zip(&keep)
+                .filter_map(|(event, keep)| match event {
+                    LogEvent::RequestResolved(r) if *keep => Some(&r.request_id),
+                    _ => None,
+                })
+                .collect();
+            for (event, keep) in events.iter().zip(keep.iter_mut()) {
+                if let LogEvent::RequestOpened(opened) = event
+                    && resolutions.contains(&opened.request_id)
+                {
+                    *keep = true;
                 }
             }
             keep
@@ -342,6 +402,8 @@ impl<S: Selector> View<S> {
             .zip(keep)
             .filter_map(|(event, keep)| keep.then_some(event))
             .collect();
+        // The collect reuses the old allocation; give the dropped part back.
+        self.events.shrink_to_fit();
         let named: HashSet<&RunId> = self
             .events
             .iter()
@@ -352,6 +414,7 @@ impl<S: Selector> View<S> {
             })
             .collect();
         self.finished.retain(|run, _| named.contains(run));
+        self.finished.shrink_to_fit();
         self.selector.rebuild(&self.events);
     }
 
@@ -430,6 +493,10 @@ impl<S: Selector> LogViews<S> {
                 decide(&events)
             };
             if store.thread_incarnation(thread) == Some(incarnation) {
+                if view.held() > MAX_HELD {
+                    // More than a view may keep even compacted: decide from whole reads.
+                    view.restart(None);
+                }
                 return Ok(answer);
             }
             // Replaced (deleted, restored or created again) between the read and the decision.
@@ -463,13 +530,325 @@ impl<S: Selector> LogViews<S> {
 
 #[cfg(test)]
 impl<S: Selector> LogViews<S> {
-    /// What `thread`'s view holds: its events and the finished runs it tracks.
-    pub(crate) fn retained(&self, thread: &ThreadId) -> usize {
+    /// What `thread`'s view holds between calls: its entries (events and finished runs) and
+    /// the room allocated for them.
+    pub(crate) fn retained(&self, thread: &ThreadId) -> (usize, usize) {
         let threads = self.threads.lock().unwrap_or_else(|p| p.into_inner());
-        threads.get(thread).map_or(0, |view| {
+        threads.get(thread).map_or((0, 0), |view| {
             let view = view.lock().unwrap_or_else(|p| p.into_inner());
-            view.events.len() + view.finished.len()
+            (
+                view.held(),
+                view.events.capacity() + view.finished.capacity(),
+            )
         })
+    }
+}
+
+/// Test fixtures shared by the gates' equivalence tests (grants, control, scheduled): a long
+/// thread history for one gate and a decision taken from a warm view and from the whole log.
+#[cfg(test)]
+pub(crate) mod fixture {
+    use goat2_contracts::{
+        InputId, LogEvent, RequestId, RequestKind, RequestOpened, RequestOrigin, RequestOutcome,
+        RequestResolved, RunFinished, RunId, RunOutcome, RunStarted, ThreadId,
+    };
+
+    use super::{LogLine, LogViews, Selector, View};
+    use crate::store::ThreadStore;
+    use crate::test_store::{Counting, created};
+
+    pub(crate) fn thread() -> ThreadId {
+        ThreadId::new("thr_gate_fixture".to_owned())
+    }
+
+    pub(crate) fn input(id: &str, person: bool) -> LogEvent {
+        let from = if person {
+            goat2_contracts::InputSource::User
+        } else {
+            goat2_contracts::InputSource::System
+        };
+        LogEvent::InputAccepted(
+            serde_json::from_value(serde_json::json!({
+                "inputId": id, "from": from, "mode": "followup", "text": "x", "clientRequestId": id,
+            }))
+            .unwrap(),
+        )
+    }
+
+    pub(crate) fn started(run: &str, inputs: &[&str]) -> LogEvent {
+        LogEvent::RunStarted(RunStarted {
+            run_id: RunId::new(run.to_owned()),
+            input_ids: inputs
+                .iter()
+                .map(|i| InputId::new((*i).to_owned()))
+                .collect(),
+            generation: 1,
+            engine_ref: None,
+        })
+    }
+
+    pub(crate) fn finished(run: &str, outcome: RunOutcome) -> LogEvent {
+        LogEvent::RunFinished(RunFinished {
+            run_id: RunId::new(run.to_owned()),
+            outcome,
+            stopped_by: None,
+            reason: None,
+            token_usage: None,
+        })
+    }
+
+    /// An engine-origin approval request of `run`, as the gates open them.
+    pub(crate) fn opened(id: &RequestId, run: &str) -> LogEvent {
+        LogEvent::RequestOpened(RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
+            opened_at: None,
+            computer_use_app: None,
+            request_id: id.clone(),
+            run_id: Some(RunId::new(run.to_owned())),
+            item_id: None,
+            kind: RequestKind::Approval,
+            summary: "Allow this agent?".into(),
+            context: Some("detail".into()),
+            options: None,
+            recommended: None,
+            item: None,
+            origin: Some(RequestOrigin::Engine),
+            expires_at: None,
+            secret: None,
+            handoff: None,
+            code_cell_approval: None,
+        })
+    }
+
+    pub(crate) fn resolved(id: &RequestId, outcome: RequestOutcome) -> LogEvent {
+        LogEvent::RequestResolved(RequestResolved {
+            request_id: id.clone(),
+            outcome,
+            option_id: None,
+            text: Some("answer".into()),
+            answers: None,
+        })
+    }
+
+    fn attempt(base: &RequestId, n: u32) -> RequestId {
+        if n == 0 {
+            base.clone()
+        } else {
+            RequestId::new(format!("{base}_{n}"))
+        }
+    }
+
+    /// Where the only cross-run Always allow of a history comes from.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Always {
+        /// None at all.
+        Never,
+        /// A person run that completed.
+        Person,
+        /// A person run that was interrupted (its input is never started by a completed run).
+        Interrupted,
+        /// A run started from a system input.
+        Bot,
+        /// A person input whose first run failed, resent in a run that completed.
+        Resent,
+        /// Every bulk person run (more than a view may keep).
+        Every,
+    }
+
+    impl Always {
+        pub(crate) const ALL: [Always; 6] = [
+            Always::Never,
+            Always::Person,
+            Always::Interrupted,
+            Always::Bot,
+            Always::Resent,
+            Always::Every,
+        ];
+    }
+
+    /// How the live run (the run the gate decides for, last in the history) stands.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Live {
+        /// A person run that asked nothing yet.
+        Person,
+        /// A person run whose first ask was cancelled and whose second is open.
+        Retrying,
+        /// A person run that was declined.
+        Declined,
+        /// A run started from a system input.
+        Bot,
+    }
+
+    impl Live {
+        pub(crate) const ALL: [Live; 4] = [Live::Person, Live::Retrying, Live::Declined, Live::Bot];
+    }
+
+    /// A thread history for the gate whose request id for a run is `ask(run)`, in appends:
+    /// `always` places the cross-run Always allow, then `hundreds` appends of 100 runs each
+    /// (person runs answered Accept, Decline, or Cancel then Accept on attempt 1, or asking
+    /// nothing, a failed run every 7th, a person input no run started after each, a bot run every
+    /// 50th), and the live run `run_live`.
+    pub(crate) fn gate_history(
+        ask: &dyn Fn(&RunId) -> RequestId,
+        always: Always,
+        live: Live,
+        hundreds: usize,
+    ) -> (Vec<Vec<LogEvent>>, RunId) {
+        let id = |run: &str| ask(&RunId::new(run.to_owned()));
+        let mut chunks = Vec::new();
+        let mut head = Vec::new();
+        match always {
+            Always::Never | Always::Every => {}
+            Always::Person | Always::Interrupted => {
+                let ended = if always == Always::Person {
+                    RunOutcome::Completed
+                } else {
+                    RunOutcome::Interrupted
+                };
+                head.extend([
+                    input("in_always", true),
+                    started("run_always", &["in_always"]),
+                    opened(&id("run_always"), "run_always"),
+                    resolved(&id("run_always"), RequestOutcome::AcceptForSession),
+                    finished("run_always", ended),
+                ]);
+            }
+            Always::Bot => head.extend([
+                input("in_always", false),
+                started("run_always", &["in_always"]),
+                opened(&id("run_always"), "run_always"),
+                resolved(&id("run_always"), RequestOutcome::AcceptForSession),
+                finished("run_always", RunOutcome::Completed),
+            ]),
+            Always::Resent => head.extend([
+                input("in_always", true),
+                started("run_first", &["in_always"]),
+                finished("run_first", RunOutcome::Failed),
+                started("run_always", &["in_always"]),
+                opened(&id("run_always"), "run_always"),
+                resolved(&id("run_always"), RequestOutcome::AcceptForSession),
+                finished("run_always", RunOutcome::Completed),
+            ]),
+        }
+        chunks.push(head);
+        for chunk in 0..hundreds {
+            let mut events = Vec::new();
+            for n in chunk * 100..(chunk + 1) * 100 {
+                let (run, inp) = (format!("run_{n}"), format!("in_{n}"));
+                if n % 50 == 49 {
+                    let ask = id(&run);
+                    events.extend([
+                        input(&inp, false),
+                        started(&run, &[&inp]),
+                        opened(&ask, &run),
+                        resolved(&ask, RequestOutcome::Accept),
+                        finished(&run, RunOutcome::Completed),
+                    ]);
+                    continue;
+                }
+                events.extend([input(&inp, true), started(&run, &[&inp])]);
+                let base = id(&run);
+                match n % 4 {
+                    _ if always == Always::Every => events.extend([
+                        opened(&base, &run),
+                        resolved(&base, RequestOutcome::AcceptForSession),
+                    ]),
+                    0 => events
+                        .extend([opened(&base, &run), resolved(&base, RequestOutcome::Accept)]),
+                    1 => events.extend([
+                        opened(&base, &run),
+                        resolved(&base, RequestOutcome::Decline),
+                    ]),
+                    2 => events.extend([
+                        opened(&base, &run),
+                        resolved(&base, RequestOutcome::Cancel),
+                        opened(&attempt(&base, 1), &run),
+                        resolved(&attempt(&base, 1), RequestOutcome::Accept),
+                    ]),
+                    _ => {}
+                }
+                let outcome = if n % 7 == 3 {
+                    RunOutcome::Failed
+                } else {
+                    RunOutcome::Completed
+                };
+                events.push(finished(&run, outcome));
+                events.push(input(&format!("queued_{n}"), true));
+            }
+            chunks.push(events);
+        }
+        let base = id("run_live");
+        let mut tail = vec![
+            input("in_live", live != Live::Bot),
+            started("run_live", &["in_live"]),
+        ];
+        match live {
+            Live::Person | Live::Bot => {}
+            Live::Retrying => tail.extend([
+                opened(&base, "run_live"),
+                resolved(&base, RequestOutcome::Cancel),
+                opened(&attempt(&base, 1), "run_live"),
+            ]),
+            Live::Declined => tail.extend([
+                opened(&base, "run_live"),
+                resolved(&base, RequestOutcome::Decline),
+            ]),
+        }
+        chunks.push(tail);
+        (chunks, RunId::new("run_live".to_owned()))
+    }
+
+    /// Folds `chunks` (one thread's log, in appends) into a view of selector `S` in memory,
+    /// compacting after each append as a call does, and returns `decide` on the view, `decide`
+    /// on the whole log, and the entries the view holds. The view is never dropped here (even
+    /// past [MAX_HELD](super::MAX_HELD)), so the compaction itself is what is compared.
+    pub(crate) fn decide_both<S: Selector, R>(
+        chunks: &[Vec<LogEvent>],
+        decide: impl Fn(&[&LogEvent]) -> R,
+    ) -> (R, R, usize) {
+        let thread = thread();
+        let mut view = View::<S>::default();
+        let mut seq = 0u64;
+        let mut whole = Vec::new();
+        for chunk in chunks {
+            let lines: Vec<LogLine> = chunk
+                .iter()
+                .map(|event| {
+                    seq += 1;
+                    LogLine::new(seq, "2026-12-05T00:00:00Z", event.clone())
+                })
+                .collect();
+            view.fold(&lines);
+            view.maybe_compact(&thread);
+            whole.extend(lines);
+        }
+        let viewed = decide(&view.events.iter().collect::<Vec<_>>());
+        let all: Vec<&LogEvent> = whole.iter().map(|l| &l.event).collect();
+        (viewed, decide(&all), view.held())
+    }
+
+    /// Appends `chunks` to a new thread [thread()] in a store, catching a [LogViews] of
+    /// selector `S` up after each append, and returns `decide` through the views, `decide` on
+    /// the whole log, and what the view holds after the decision ([LogViews::retained]).
+    pub(crate) fn decide_through_store<S: Selector, R>(
+        chunks: &[Vec<LogEvent>],
+        decide: impl Fn(&[&LogEvent]) -> R,
+    ) -> (R, R, (usize, usize)) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Counting::open(dir.path());
+        let thread = thread();
+        store.create(&thread, created()).unwrap();
+        let views = LogViews::<S>::default();
+        for chunk in chunks {
+            store.append(&thread, chunk.clone()).unwrap();
+            views.with_events(&store, &thread, |_| ()).unwrap();
+        }
+        let viewed = views.with_events(&store, &thread, &decide).unwrap();
+        let whole = store.read_after(&thread, 0).unwrap();
+        let whole: Vec<&LogEvent> = whole.iter().map(|l| &l.event).collect();
+        (viewed, decide(&whole), views.retained(&thread))
     }
 }
 
@@ -896,101 +1275,83 @@ mod tests {
             store.append(&thread, events).unwrap();
             catch_up();
         }
-        let held = host.inner.gate_logs.retained(&thread);
+        let (held, room) = host.inner.gate_logs.retained(&thread);
         assert!(
-            held <= 2 * COMPACT_AT,
-            "the view holds {held} entries after 3,000 runs"
+            held <= 2 * COMPACT_AT && room <= 4 * COMPACT_AT,
+            "the view holds {held} entries in room for {room} after 3,000 runs"
         );
     }
 
-    /// The compacted view answers every gate question for the live run as the whole log does:
-    /// an early person run's Always allow still holds, a non-person run's does not, and a run
-    /// resent from an interrupted run's input is still person-started.
+    /// The compacted view answers every terminal grant question for the live run as the whole
+    /// log does, for every place the Always allow can come from (a completed, an interrupted or
+    /// a resent person run, a bot run, none, every run) and every state of the live run; the
+    /// interrupted run's input stays person input past hundreds of unstarted inputs (review P2).
     #[test]
     fn a_compacted_gate_view_decides_as_the_whole_log() {
-        let dir = tempfile::tempdir().unwrap();
-        let store: Arc<dyn ThreadStore> = Arc::new(Counting::open(dir.path()));
-        let host = open_host(dir.path(), store.clone());
-        let thread = ThreadId::new("thr_gate_same".to_owned());
-        store.create(&thread, created()).unwrap();
-        let mut head = Vec::new();
-        head.extend(asked_run(
-            &thread,
-            0,
-            Grant::TerminalRead,
-            RequestOutcome::AcceptForSession,
-        ));
-        let (id, opened) = grant_asked(&thread, "run_bot", Grant::TerminalOperate);
-        head.extend([
-            input("in_bot", "system"),
-            started("run_bot", "in_bot"),
-            opened,
-            resolved(&id, RequestOutcome::AcceptForSession),
-            finished("run_bot", goat2_contracts::RunOutcome::Completed),
-        ]);
-        head.extend(asked_run(
-            &thread,
-            1,
-            Grant::TerminalOperate,
-            RequestOutcome::Decline,
-        ));
-        store.append(&thread, head).unwrap();
-        for chunk in 0..6 {
-            let mut events = Vec::new();
-            for n in 2 + chunk * 200..2 + (chunk + 1) * 200 {
-                let outcome = match n % 3 {
-                    0 => RequestOutcome::Accept,
-                    1 => RequestOutcome::Decline,
-                    _ => RequestOutcome::Cancel,
-                };
-                events.extend(asked_run(&thread, n, Grant::TerminalOperate, outcome));
+        use fixture::{Always, Live};
+        let thread = fixture::thread();
+        for always in Always::ALL {
+            for live in Live::ALL {
+                for grant in [Grant::TerminalRead, Grant::TerminalOperate] {
+                    let (chunks, run) = fixture::gate_history(
+                        &|run| crate::grants::request_id(&thread, run, grant),
+                        always,
+                        live,
+                        3,
+                    );
+                    let (viewed, whole, held) =
+                        fixture::decide_both::<GateEvents, _>(&chunks, |events| {
+                            [Grant::TerminalRead, Grant::TerminalOperate]
+                                .map(|g| crate::grants::standing_in(events, &thread, &run, g))
+                        });
+                    assert_eq!(viewed, whole, "{always:?} {live:?} {grant:?}");
+                    let lines: usize = chunks.iter().map(Vec::len).sum();
+                    if always != Always::Every {
+                        assert!(
+                            held > 0 && held < lines / 4,
+                            "{always:?} {live:?}: the view holds {held} of {lines} lines"
+                        );
+                    }
+                }
             }
-            store.append(&thread, events).unwrap();
-            host.inner
-                .gate_logs
-                .with_events(store.as_ref(), &thread, |_| ())
-                .unwrap();
-        }
-        let (live_ask, live_opened) = grant_asked(&thread, "run_live", Grant::TerminalOperate);
-        store
-            .append(
-                &thread,
-                vec![
-                    input("in_live", "user"),
-                    started("run_live", "in_live"),
-                    live_opened,
-                ],
-            )
-            .unwrap();
-        let live = RunId::new("run_live".to_owned());
-        let whole = store.read_after(&thread, 0).unwrap();
-        let whole: Vec<&LogEvent> = whole.iter().map(|l| &l.event).collect();
-        for grant in [Grant::TerminalRead, Grant::TerminalOperate] {
-            let viewed = host
-                .inner
-                .gate_logs
-                .with_events(store.as_ref(), &thread, |events| {
-                    crate::grants::standing_in(events, &thread, &live, grant)
-                })
-                .unwrap();
-            assert_eq!(
-                viewed,
-                crate::grants::standing_in(&whole, &thread, &live, grant)
+            let (chunks, run) = fixture::gate_history(
+                &|run| crate::grants::request_id(&thread, run, Grant::TerminalRead),
+                always,
+                Live::Person,
+                3,
             );
+            let (_, whole, _) = fixture::decide_both::<GateEvents, _>(&chunks, |events| {
+                crate::grants::standing_in(events, &thread, &run, Grant::TerminalRead)
+            });
+            let carried = matches!(
+                always,
+                Always::Person | Always::Interrupted | Always::Resent | Always::Every
+            );
+            assert_eq!(whole == Standing::Allowed, carried, "{always:?}");
         }
-        assert_eq!(
-            crate::grants::standing_in(&whole, &thread, &live, Grant::TerminalRead),
-            Standing::Allowed
+    }
+
+    /// Review P2: a view never holds more than [MAX_HELD] entries between calls, even for a
+    /// thread whose every run gave an Always allow (more witnesses than a view may keep): that
+    /// thread is decided from whole reads, with the whole log's answer.
+    #[test]
+    fn a_view_past_its_bound_is_dropped_and_decides_from_the_whole_log() {
+        let thread = fixture::thread();
+        let (chunks, run) = fixture::gate_history(
+            &|run| crate::grants::request_id(&thread, run, Grant::TerminalRead),
+            fixture::Always::Every,
+            fixture::Live::Person,
+            6,
         );
-        assert_eq!(
-            crate::grants::standing_in(&whole, &thread, &live, Grant::TerminalOperate),
-            Standing::Pending(live_ask)
-        );
-        let held = host.inner.gate_logs.retained(&thread);
+        let (viewed, whole, (held, room)) =
+            fixture::decide_through_store::<GateEvents, _>(&chunks, |events| {
+                crate::grants::standing_in(events, &thread, &run, Grant::TerminalRead)
+            });
+        assert_eq!(viewed, whole);
+        assert_eq!(whole, Standing::Allowed);
         assert!(
-            held < whole.len() / 4,
-            "the view holds {held} of {} lines",
-            whole.len()
+            held <= MAX_HELD && room <= 2 * MAX_HELD,
+            "the view holds {held} entries in room for {room}"
         );
     }
 }
