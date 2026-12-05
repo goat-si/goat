@@ -5778,3 +5778,157 @@ async fn a_caller_that_turns_to_plan_mode_during_the_peer_handshake_sends_nothin
         "the Plan-mode caller's message reached machine B"
     );
 }
+
+/// Lane goat2_decision_free_text: a coordinator lists, reads and answers (in its own words) the
+/// decision of a worker it launched on another machine, as a local parent would its worker's;
+/// another thread of the coordinator's machine sees and answers nothing there, and the item stays
+/// in the worker machine's inbox for the person until it is answered.
+#[tokio::test]
+async fn a_launcher_lists_reads_and_answers_its_remote_workers_decision() {
+    use goat2_host::api::{AskKind, RequestAskArgs};
+    use goat2_host::bot::decisions::{DecisionListArgs, DecisionReadArgs};
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
+    dialer_b.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(dialer_b);
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "dec-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (_, other) =
+        create_active_thread(&a.host, &a.fake, "dec-other", "Other", RuntimeMode::Auto).await;
+    let (tid, _) = remote_launch_running(&a, &b, &coord, "remote-dec-1").await;
+    let worker = wait_for_active_caller(&b.host, &b.fake, &tid).await;
+    let opt = |id: &str, label: &str| goat2_contracts::DecisionOption {
+        id: id.into(),
+        label: label.into(),
+        consequence: format!("{label} it is"),
+    };
+    let asked = b
+        .host
+        .request_ask(
+            &worker,
+            RequestAskArgs {
+                kind: AskKind::Decision,
+                summary: "Pick a database".into(),
+                detail: None,
+                options: vec![opt("pg", "Postgres"), opt("sqlite", "SQLite")],
+                recommended: Some("sqlite".into()),
+                questions: Vec::new(),
+                expires_at: None,
+                client_request_id: Some("dec-ask-1".into()),
+            },
+        )
+        .await;
+    assert!(
+        matches!(asked, SurfaceResult::NeedsHuman { .. }),
+        "{asked:?}"
+    );
+    // The person's inbox on the worker's machine has it.
+    let inbox = goat2_host::bot::decisions::inbox(&b.host).unwrap();
+    let id = inbox
+        .items
+        .iter()
+        .find(|i| i.id.starts_with(&format!("decision:{tid}:")))
+        .map(|i| i.id.clone())
+        .expect("the decision is in the person's inbox on peer-b");
+
+    // The launcher lists it, with the machine it is on and itself as the parent.
+    let listed = unwrap_ok(
+        a.host
+            .decision_list(&coord, DecisionListArgs::default())
+            .await,
+    );
+    let items = listed["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{listed}");
+    assert_eq!(items[0]["id"], id.as_str(), "{listed}");
+    assert_eq!(items[0]["machine"]["nodeId"], "peer-b", "{listed}");
+    assert_eq!(
+        items[0]["from"]["parentThreadId"],
+        coord.thread_id.as_str(),
+        "{listed}"
+    );
+    assert!(listed.get("unavailableHosts").is_none(), "{listed}");
+    // Another thread of the launcher's machine lists nothing and reads nothing there.
+    let theirs = unwrap_ok(
+        a.host
+            .decision_list(&other, DecisionListArgs::default())
+            .await,
+    );
+    assert_eq!(theirs["items"].as_array().unwrap().len(), 0, "{theirs}");
+    let read_args = |host: Option<&str>| DecisionReadArgs {
+        id: id.clone(),
+        host: host.map(Into::into),
+    };
+    let refused = surface_error(
+        a.host
+            .decision_read(&other, read_args(Some("peer-b")))
+            .await,
+    );
+    assert_eq!(refused.reason, "decision_not_found", "{refused:?}");
+    // The launcher reads it by id alone (its launch names the machine) or with host.
+    let read = unwrap_ok(a.host.decision_read(&coord, read_args(None)).await);
+    assert_eq!(read["item"]["title"], "Pick a database", "{read}");
+    assert_eq!(read["host"], "peer-b", "{read}");
+    unwrap_ok(
+        a.host
+            .decision_read(&coord, read_args(Some("peer-b")))
+            .await,
+    );
+
+    let answer = |text: &str| goat2_contracts::DecisionAnswerInput {
+        id: id.clone(),
+        host: None,
+        option_id: None,
+        text: Some(text.into()),
+        answers: None,
+        decision: None,
+        reason: "The plan says embedded only".into(),
+    };
+    let refused = surface_error(
+        a.host
+            .decision_answer(
+                &other,
+                goat2_contracts::DecisionAnswerInput {
+                    host: Some("peer-b".into()),
+                    ..answer("Postgres")
+                },
+            )
+            .await,
+    );
+    assert_eq!(refused.reason, "decision_not_found", "{refused:?}");
+    let done = unwrap_ok(
+        a.host
+            .decision_answer(&coord, answer("Use DuckDB, it is embedded"))
+            .await,
+    );
+    assert_eq!(done["status"], "answered", "{done}");
+    assert_eq!(done["host"], "peer-b", "{done}");
+    b.fake.finish_turn(&tid, "asked");
+    let start = Instant::now();
+    while !b.fake.turn_texts(&tid).iter().any(|x| {
+        x.contains("Answer: Use DuckDB, it is embedded\nAnswered by: Coordinator on peer-a")
+    }) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the worker never got the answer: {:?}",
+            b.fake.turn_texts(&tid)
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    // Answered: no longer open anywhere.
+    let inbox = goat2_host::bot::decisions::inbox(&b.host).unwrap();
+    assert!(!inbox.items.iter().any(|i| i.id == id));
+    let again = surface_error(a.host.decision_answer(&coord, answer("again")).await);
+    assert_eq!(again.reason, "decision_not_found", "{again:?}");
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
