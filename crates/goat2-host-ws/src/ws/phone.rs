@@ -837,11 +837,14 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::VcsDiffFileContents { .. }
         | ClientFrame::ListRefs { .. }
         | ClientFrame::GitStatus { .. }
+        | ClientFrame::VcsRefreshUpstream { .. }
         | ClientFrame::ForgeProviders { .. }
         | ClientFrame::PullRequestList { .. }
         | ClientFrame::PullRequestGet { .. }
         | ClientFrame::ThreadPullRequest { .. }
         | ClientFrame::SubscribePullRequest { .. }
+        | ClientFrame::SubscribeVcsStatus { .. }
+        | ClientFrame::SubscribeVcsBranch { .. }
         | ClientFrame::SearchThreads { .. }
         | ClientFrame::ListWorktrees { .. }
         | ClientFrame::GetThreadWorkspaceStatus { .. }

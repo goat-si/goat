@@ -69,6 +69,7 @@
     "memoryDreamEnabled": true,
     "memoryDreamRequireL1Approval": true,
     "memorySemanticEnabled": true,
+    "automaticGitFetchInterval": 30000,
     "storageCleanup": {
       "worktreeKeepWhen": "uncommitted-changes",
       "worktreeAfterDays": 7,

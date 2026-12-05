@@ -1,0 +1,7 @@
+{
+  "type": "vcs_branch_changed",
+  "subId": "s1",
+  "cwd": "/work/repo",
+  "refName": "feat/live-refresh",
+  "isRepo": true
+}

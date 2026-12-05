@@ -1318,6 +1318,16 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         memory_semantic_enabled: Option<bool>,
+        /// Sets [crate::HostSettings::automatic_git_fetch_interval] (milliseconds; 0 = off).
+        /// Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::settings::automatic_git_fetch_interval::deserialize_present"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32", range(max = 86_400_000))]
+        automatic_git_fetch_interval: Option<u32>,
         /// Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
         /// null is invalid.
         #[serde(
@@ -2527,6 +2537,18 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         include_pr: Option<bool>,
+        /// When true, compute branch-vs-base diff totals (`branchChanges`) in addition to
+        /// working-tree totals (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        include_branch_changes: Option<bool>,
+        /// When true, run an isolated non-interactive upstream fetch before reading local status
+        /// so `behindCount` reflects recent remote pushes (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        refresh_upstream: Option<bool>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -3015,6 +3037,102 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "ThreadId")]
         thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    /// Open a live VCS status subscription for a folder (v1 `vcs.status` / `VcsStatusBroadcaster`,
+    /// `apps/server/src/vcs/VcsStatusBroadcaster.ts` @ 9a305e95e5b). Emits `vcs_status_changed` on
+    /// initial read, on local `.git/` or worktree edits, and on periodic isolated upstream fetches
+    /// when `automaticGitFetchInterval > 0`. Stops watching and fetching once unsubscribed.
+    #[serde(deserialize_with = "closed_subscribe_vcs_status")]
+    #[schemars(extend("additionalProperties" = false))]
+    SubscribeVcsStatus {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        sub_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        /// When true, also consult the linked/open PR for the current branch (default false: zero
+        /// forge I/O on passive status reads).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        include_pr: Option<bool>,
+        /// When true, compute branch-vs-base diff totals (`branchChanges`) on each update
+        /// (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        include_branch_changes: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    /// Open a lightweight live current-branch subscription for a folder (v1 `vcs.watchBranch` /
+    /// `headWatchers.ts` @ 9a305e95e5b). Emits `vcs_branch_changed` on initial read and whenever
+    /// HEAD switches branches, detaches, or enters/leaves a Git repository.
+    #[serde(deserialize_with = "closed_subscribe_vcs_branch")]
+    #[schemars(extend("additionalProperties" = false))]
+    SubscribeVcsBranch {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        sub_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    /// Run an explicit non-interactive isolated upstream fetch for a folder, broadcast any fresh
+    /// snapshot to active `subscribe_vcs_status` subscribers, and answer `command_result` with
+    /// `gitStatus`. A read outside the command lock: key reserved with its arguments, every
+    /// identical repeat refreshes afresh.
+    #[serde(deserialize_with = "closed_vcs_refresh_upstream")]
+    #[schemars(extend("additionalProperties" = false))]
+    VcsRefreshUpstream {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        /// When true, also consult the linked/open PR for the current branch (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        include_pr: Option<bool>,
+        /// When true, compute branch-vs-base diff totals (`branchChanges`, default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        include_branch_changes: Option<bool>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -5815,6 +5933,9 @@ impl ClientFrame {
             | Self::GitStatus {
                 client_request_id, ..
             }
+            | Self::VcsRefreshUpstream {
+                client_request_id, ..
+            }
             | Self::GitRunAction {
                 client_request_id, ..
             }
@@ -7093,6 +7214,12 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         forge: bool,
+        /// True when this host serves live VCS status/branch subscriptions (`subscribe_vcs_status`,
+        /// `subscribe_vcs_branch`) and explicit isolated upstream refresh (`vcs_refresh_upstream`).
+        /// Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        vcs_live_status: bool,
         /// This host supports fast-forward Git pulls.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
@@ -7851,6 +7978,22 @@ pub enum HostFrame {
         thread_id: ThreadId,
         contents: crate::vcs::DiffFileContents,
     },
+    /// Live phase and hook progress emitted while [ClientFrame::GitRunAction] is executing.
+    GitActionProgress {
+        /// Forwarded origin; absent for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
+        req_id: String,
+        cwd: String,
+        action: crate::GitStackedAction,
+        event: crate::GitActionProgressEvent,
+    },
     /// A refusal or failure tied to a subscription (`subId`) or a request (`reqId`). Codes include
     /// `payload_too_large` (C5-28): the frame for that subscription would have been over
     /// [crate::limits::HOST_FRAME_MAX_BYTES], so it was not sent; the subscription stays open.
@@ -8013,6 +8156,58 @@ pub enum HostFrame {
     PullRequestChanged {
         sub_id: String,
         detail: Box<crate::PullRequestDetail>,
+    },
+    /// Live Git status snapshot emitted to `subscribe_vcs_status` subscribers on initial read,
+    /// local `.git/` / worktree changes, and ref-moving upstream refreshes. `revision` is a
+    /// monotonic per-repo counter incremented on every real local FS / `.git/` change (including
+    /// same-line-count edits) and on ref-moving upstream refreshes.
+    VcsStatusChanged {
+        /// Forwarded origin; absent for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
+        sub_id: String,
+        cwd: String,
+        /// Monotonic revision counter (at most [crate::limits::MAX_SAFE_WIRE_INTEGER]).
+        #[serde(with = "crate::serde_util::safe_u64")]
+        #[ts(as = "u64")]
+        #[schemars(with = "u64", range(max = 9007199254740991u64))]
+        revision: u64,
+        /// What triggered this frame (`snapshot`, `local`, or `remote`). Absent-only for forward
+        /// compatibility.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::VcsStatusUpdateKind")]
+        update_kind: Option<crate::VcsStatusUpdateKind>,
+        status: Box<crate::GitStatusResult>,
+    },
+    /// Live current-branch snapshot emitted to `subscribe_vcs_branch` subscribers on initial read
+    /// and whenever HEAD switches branches, detaches, or enters/leaves a Git repository.
+    VcsBranchChanged {
+        /// Forwarded origin; absent for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
+        sub_id: String,
+        cwd: String,
+        #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+        #[schemars(with = "crate::serde_util::Nullable<String>")]
+        ref_name: Option<String>,
+        is_repo: bool,
     },
     /// Live host-wide computer-use control state pushed on WebSocket connect and whenever
     /// emergency stop or explicit resume changes state.
@@ -9085,6 +9280,8 @@ type GitStatusFields = (
     crate::ProjectText,
     Option<ThreadId>,
     Option<bool>,
+    Option<bool>,
+    Option<bool>,
     Option<crate::MachineRef>,
 );
 fn closed_git_status<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GitStatusFields, D::Error> {
@@ -9100,6 +9297,10 @@ fn closed_git_status<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GitStatus
         thread_id: Option<ThreadId>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         include_pr: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        include_branch_changes: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        refresh_upstream: Option<bool>,
         #[serde(default, deserialize_with = "closed_optional_machine_ref")]
         machine: Option<crate::MachineRef>,
     }
@@ -9110,6 +9311,8 @@ fn closed_git_status<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GitStatus
         r.cwd,
         r.thread_id,
         r.include_pr,
+        r.include_branch_changes,
+        r.refresh_upstream,
         r.machine,
     ))
 }
@@ -9902,6 +10105,108 @@ fn closed_subscribe_pull_request<'de, D: serde::Deserializer<'de>>(
         return Err(invalid());
     }
     Ok((r.sub_id, r.cwd, pr, r.thread_id, r.machine))
+}
+
+type SubscribeVcsStatusFields = (
+    String,
+    crate::ProjectText,
+    Option<ThreadId>,
+    Option<bool>,
+    Option<bool>,
+    Option<crate::MachineRef>,
+);
+fn closed_subscribe_vcs_status<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<SubscribeVcsStatusFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        sub_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        include_pr: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        include_branch_changes: Option<bool>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    Ok((
+        r.sub_id,
+        r.cwd,
+        r.thread_id,
+        r.include_pr,
+        r.include_branch_changes,
+        r.machine,
+    ))
+}
+
+type SubscribeVcsBranchFields = (
+    String,
+    crate::ProjectText,
+    Option<ThreadId>,
+    Option<crate::MachineRef>,
+);
+fn closed_subscribe_vcs_branch<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<SubscribeVcsBranchFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        sub_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    Ok((r.sub_id, r.cwd, r.thread_id, r.machine))
+}
+
+type VcsRefreshUpstreamFields = (
+    String,
+    String,
+    crate::ProjectText,
+    Option<ThreadId>,
+    Option<bool>,
+    Option<bool>,
+    Option<crate::MachineRef>,
+);
+fn closed_vcs_refresh_upstream<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<VcsRefreshUpstreamFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        include_pr: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        include_branch_changes: Option<bool>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.thread_id,
+        r.include_pr,
+        r.include_branch_changes,
+        r.machine,
+    ))
 }
 
 /// A workspace file path as v1 checks it: non-empty and at most

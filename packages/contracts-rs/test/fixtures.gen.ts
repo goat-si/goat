@@ -2464,6 +2464,22 @@ export const client_frame__subscribe_usage = {
   "type": "subscribe_usage"
 } satisfies ClientFrame;
 
+export const client_frame__subscribe_vcs_branch = {
+  "cwd": "/work/repo",
+  "subId": "s1",
+  "threadId": "t1",
+  "type": "subscribe_vcs_branch"
+} satisfies ClientFrame;
+
+export const client_frame__subscribe_vcs_status = {
+  "cwd": "/work/repo",
+  "includeBranchChanges": true,
+  "includePr": false,
+  "subId": "s1",
+  "threadId": "t1",
+  "type": "subscribe_vcs_status"
+} satisfies ClientFrame;
+
 export const client_frame__subscribe_workspace = {
   "cwd": "/Users/jun/Developer/goat2",
   "directories": [
@@ -2726,6 +2742,16 @@ export const client_frame__vcs_patch = {
   "threadId": "example",
   "to": "2222222222222222222222222222222222222222",
   "type": "vcs_patch"
+} satisfies ClientFrame;
+
+export const client_frame__vcs_refresh_upstream = {
+  "clientRequestId": "c1",
+  "cwd": "/work/repo",
+  "includeBranchChanges": true,
+  "includePr": false,
+  "reqId": "r1",
+  "threadId": "t1",
+  "type": "vcs_refresh_upstream"
 } satisfies ClientFrame;
 
 export const client_frame__workspace_asset_url = {
@@ -5189,6 +5215,19 @@ export const host_frame__fleet_summary = {
   "type": "fleet_summary"
 } satisfies HostFrame;
 
+export const host_frame__git_action_progress = {
+  "action": "commit",
+  "cwd": "/tmp/repo",
+  "event": {
+    "hookName": "pre-commit",
+    "kind": "hook_output",
+    "stream": "stderr",
+    "text": "Running eslint on src/app.ts"
+  },
+  "reqId": "req-git-action-1",
+  "type": "git_action_progress"
+} satisfies HostFrame;
+
 export const host_frame__host_status = {
   "admission": {
     "maxRuns": null,
@@ -6374,6 +6413,7 @@ export const host_frame__settings = {
   "settings": {
     "agentToolListing": "core",
     "autoResumeLimitedThreads": false,
+    "automaticGitFetchInterval": 30000,
     "automaticRuntimeUpdates": true,
     "automaticServerUpdates": true,
     "computerUseEnabled": true,
@@ -6728,6 +6768,14 @@ export const host_frame__usage = {
   "type": "usage"
 } satisfies HostFrame;
 
+export const host_frame__vcs_branch_changed = {
+  "cwd": "/work/repo",
+  "isRepo": true,
+  "refName": "feat/live-refresh",
+  "subId": "s1",
+  "type": "vcs_branch_changed"
+} satisfies HostFrame;
+
 export const host_frame__vcs_diff = {
   "diff": {
     "files": [
@@ -6818,6 +6866,49 @@ export const host_frame__vcs_patch = {
   "reqId": "example",
   "threadId": "example",
   "type": "vcs_patch"
+} satisfies HostFrame;
+
+export const host_frame__vcs_status_changed = {
+  "cwd": "/work/repo",
+  "revision": 1,
+  "status": {
+    "aheadCount": 1,
+    "aheadOfDefaultCount": 1,
+    "behindCount": 0,
+    "branchChanges": {
+      "baseRef": "origin/main",
+      "deletions": 3,
+      "insertions": 12
+    },
+    "hasPrimaryRemote": true,
+    "hasUpstream": true,
+    "hasWorkingTreeChanges": true,
+    "isDefaultRef": false,
+    "isRepo": true,
+    "pr": null,
+    "refName": "feat/live-refresh",
+    "sourceControlProvider": {
+      "baseUrl": "https://github.com",
+      "kind": "github",
+      "name": "GitHub"
+    },
+    "upstreamRef": "origin/feat/live-refresh",
+    "workingTree": {
+      "deletions": 1,
+      "files": [
+        {
+          "deletions": 1,
+          "insertions": 4,
+          "path": "src/main.rs"
+        }
+      ],
+      "insertions": 4,
+      "rootPath": "/work/repo"
+    }
+  },
+  "subId": "s1",
+  "type": "vcs_status_changed",
+  "updateKind": "snapshot"
 } satisfies HostFrame;
 
 export const host_frame__workspace_changed = {
@@ -6921,6 +7012,7 @@ export const host_settings_file__example = {
   "settings": {
     "agentToolListing": "core",
     "autoResumeLimitedThreads": false,
+    "automaticGitFetchInterval": 30000,
     "automaticRuntimeUpdates": true,
     "automaticServerUpdates": true,
     "computerUseEnabled": true,
@@ -6995,6 +7087,7 @@ export const host_settings_file__future_values = {
   "settings": {
     "agentToolListing": "full",
     "autoResumeLimitedThreads": false,
+    "automaticGitFetchInterval": 30000,
     "automaticRuntimeUpdates": true,
     "automaticServerUpdates": true,
     "computerUseEnabled": true,
