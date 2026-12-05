@@ -7,12 +7,15 @@ import { Pressable, View } from "react-native";
 import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useAppForeground } from "../../lib/appState";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { browserTabTitle } from "./browserTabs";
 import { PreviewStreamWebView } from "./PreviewStreamWebView";
 import { useThreadServerBrowserTabs } from "../../state/preview";
-import { usePreparedConnection } from "../../state/session";
+import { useEnvironmentIsGoat2Pen, usePreparedConnection } from "../../state/session";
+import { useGoat2BrowserOwners } from "../../state/goat2PhoneCapabilities";
 
 const PLAYER_LONG_SIDE = 184;
 const PLAYER_ENTERING = FadeIn.duration(180).reduceMotion(ReduceMotion.System);
@@ -22,6 +25,59 @@ export function ThreadBrowserFloat(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   /** Whether the environment serves browser tabs. */
+  readonly enabled: boolean;
+  readonly top: number;
+  readonly onOpen: (tabId: string) => void;
+  readonly connected?: boolean;
+  readonly goat2Enabled?: boolean;
+  readonly hasBrowserWork?: boolean;
+}) {
+  const goat2 = useEnvironmentIsGoat2Pen(props.environmentId);
+  return goat2 ? (props.goat2Enabled === false ? null : <Goat2BrowserFloat {...props} />) : <LegacyBrowserFloat {...props} />;
+}
+
+function Goat2BrowserFloat(props: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId; readonly top: number; readonly connected?: boolean; readonly hasBrowserWork?: boolean }) {
+  const gt = useSafeGT();
+  const focused = useIsFocused();
+  const connected = props.connected !== false;
+  const observed = useGoat2BrowserOwners(props.environmentId, props.threadId, focused && connected);
+  const owners = connected ? observed : null;
+  const threadKey = `${props.environmentId}\0${props.threadId}`;
+  const [seenThread, setSeenThread] = useState<string | null>(null);
+  const seenNow = owners !== null && Object.keys(owners.tabs).length > 0;
+  if (seenNow && seenThread !== threadKey) setSeenThread(threadKey);
+  if (!focused) return null;
+  if (!seenNow && seenThread !== threadKey && !props.hasBrowserWork) return null;
+  const tabs = owners?.ready ? Object.values(owners.tabs) : [];
+  const cards = tabs.length ? tabs : [null];
+  return (
+    <View className="absolute right-3 z-30 gap-2" style={{ top: props.top, width: PLAYER_LONG_SIDE }}>
+      {cards.map((tab) => {
+        const agent = owners?.ready === true && tab?.owner === "agent";
+        const person = owners?.ready === true && tab?.owner === "person";
+        const cursor = agent && tab ? owners?.cursors[tab.tabId] : undefined;
+        const point = cursor?.point;
+        const showCursor = cursor && cursor.phase !== "hidden" && cursor.phase !== "yielded" && point && Number.isFinite(point.fx) && Number.isFinite(point.fy) && point.fx >= 0 && point.fx <= 1 && point.fy >= 0 && point.fy <= 1;
+        return (
+          <View key={tab?.tabId ?? "unknown"} className="overflow-hidden rounded-2xl border border-border bg-sheet-solid p-3" style={{ minHeight: 112 }}>
+            {agent ? <>
+              <View className="flex-row items-center gap-2"><SymbolView name="globe" size={18} type="monochrome" /><Text numberOfLines={1} className="font-goat-medium text-sm text-foreground">{gt("Browser")}</Text></View>
+              <View className="mt-2 max-w-full flex-row flex-wrap self-start rounded-full border border-border px-2 py-0.5">
+                <Text className="text-xs text-foreground-muted">{gt("in GOAT browser")}</Text>
+                {owners?.machine ? <Text className="text-xs text-foreground-muted">{" · "}{owners.machine}</Text> : null}
+              </View>
+              {showCursor ? <View pointerEvents="none" style={{ position: "absolute", left: `${point.fx * 100}%`, top: `${point.fy * 100}%` }}><SymbolView name="cursorarrow" size={16} type="monochrome" accessibilityLabel={gt("Agent cursor")} /></View> : null}
+            </> : <View className="flex-1 items-center justify-center gap-2"><SymbolView name={person ? "person.crop.circle" : "lock"} size={18} type="monochrome" /><Text className="text-center text-xs text-foreground-muted">{person ? gt("A person is in control") : gt("Hidden: GOAT can't tell yet who is using this page")}</Text></View>}
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+function LegacyBrowserFloat(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
   readonly enabled: boolean;
   readonly top: number;
   readonly onOpen: (tabId: string) => void;

@@ -4464,6 +4464,8 @@ GOAT 1 source pin: `916b5ccc1b2`.
 
 | GOAT 2 | GOAT 1 (`916b5ccc1b2`) | Treatment |
 |---|---|---|
+| `apps/desktop/src/preview/automation/AutomationPorts.ts`, `apps/desktop/src/screen/ScreenRelay.ts`, `crates/goat2-host-screen/src/screen/relay.rs`, `crates/goat2-host-ws/src/ws/mod.rs`, `crates/goat2-contracts/src/subscribe.rs` | `apps/mobile/src/features/browser/ThreadBrowserFloat.tsx:21-141` | New: local phone subscriptions receive host-owned tab state; navigation metadata is disabled after R2/R3 privacy findings. No phone pixel stream; remote-machine tabs stay masked. |
+| `apps/mobile/src/features/browser/ThreadBrowserFloat.tsx`, `apps/mobile/src/state/goat2PhoneCapabilities.ts`, `packages/v1/client-runtime/src/goat2/browserOwners.ts` | `apps/mobile/src/features/browser/ThreadBrowserFloat.tsx:21-141` | Adapted: a floating mobile browser card; GOAT 2 shows a placeholder and host-proven agent cursor with a mobile engine and machine pill, without title or address. |
 | `apps/desktop/src/preview/automation/AutomationPorts.ts`, `apps/desktop/src/screen/ScreenRelay.ts`, `crates/goat2-host-screen/src/screen/relay.rs`, `crates/goat2-host-ws/src/ws/mod.rs`, `crates/goat2-contracts/src/subscribe.rs` | `apps/mobile/src/features/browser/ThreadBrowserFloat.tsx:21-141` | New: local phone subscriptions receive host-owned tab state and redacted agent-only navigation metadata. No phone pixel stream; remote-machine tabs stay masked. |
 
 ## Composer screenshots fitted and compressed before upload (goat2_ts_p6_voice_offline S5, 2026-12-05)

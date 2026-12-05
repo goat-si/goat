@@ -12,7 +12,7 @@ render in the desktop app and on the phone, like GOAT 1.
 | mask fix | post-merge review P1s: release only on a newly accepted `agent_cursor` frame for exactly that runtime tab, screenshot-only browser cards masked while a tab of their thread is held, hold kept across reload, exact runtime-id cursor match, close clears a hold not shown | LANDED `8ecc56eb262` (review R2 left one P1: both storages refusing the write lost the hold on reload; coordinator landed it as strictly better) |
 | mask fail-closed | review R1 found the stored-marker design unsafe across windows and storage errors, so nothing is stored: a window shows a browser page (hosted card, or screenshot-only card of the thread) only after it has itself seen the agent act on that exact tab since it loaded (a second accepted `agent_cursor` frame); a person's hold reaches the other windows over a BroadcastChannel; a reload, new window or first launch masks the cards, with the reason in words, until the agent acts | branch `goat2_browser_preview_mask_failclosed` |
 | host-side tab hold | host-owned per-tab sequence, local subscription replay and stream, desktop takeover and web card mask | IMPLEMENTED on `goat2_browser_preview_host_hold`; screenshot-only cards remain masked because desktop reattach does not prove a complete tab inventory; independent C4 review and delivery gates pending |
-| 3 phone | GOAT 1 mobile streams a floating mini browser from its server browser (`apps/mobile/src/features/browser/ThreadBrowserFloat.tsx:21-141` @ `916b5ccc1b2`); GOAT 2 has no server browser and refuses preview frames to phones (`crates/goat2-host-ws/src/ws/phone.rs` `SubscribePreviewFrames` LocalUiOnly) | OWNER DECISION: allow preview frames on phones, then a Rust+contracts capture/relay slice (full review, Desk A), then the mobile card. Not started |
+| 3 phone | GOAT 1 mobile streams a floating mini browser from its server browser (`apps/mobile/src/features/browser/ThreadBrowserFloat.tsx:21-141` @ `916b5ccc1b2`); GOAT 2 displays the placeholder, cursor and engine/machine pill after owner replay, without pixels or navigation metadata | host LANDED `fc78006e326` (Desk B train 45); mobile `goat2_browser_preview_phone` self-lands on top; remote-machine tabs stay masked; title/URL stay off until frame-complete secret collection (below) |
 
 Round 2 fix: expanded hosted cards also mask all human and unknown ownership. Desktop input events carry no window
 identity, so no window can safely infer that a person's hold is its own. Screenshot-only cards remain masked until
@@ -102,6 +102,10 @@ host advertises no metadata capability. R2 found cookie-read failure could silen
 and out-of-process child frames were omitted and cookies covered only the top URL. A later lane must collect secrets
 from all frames, including cross-origin/OOPIF, and cookies for every origin, and fail closed on any incomplete source
 before title or URL metadata can be re-enabled. Owner records, replay, pill and cursor remain available.
+
+The phone shows a card after the host reports a tab or a browser work-log entry identifies browser activity. Work-log
+evidence can only make an unknown placeholder visible; it never establishes ownership or reveals tab metadata. A
+previously observed tab remains masked through disconnect even if no work-log entry is available.
 
 The host also discards any owner title/URL supplied by a desktop and omits both from live and replay frames.
 The additive wire fields remain for compatibility and are not populated by the host.

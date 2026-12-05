@@ -1470,6 +1470,11 @@ function ThreadDetailBody(
           environmentId={props.environmentId}
           threadId={props.selectedThread.id}
           enabled={serverBrowserEnabled}
+          connected={props.connectionStateLabel === "connected"}
+          goat2Enabled={!props.draftMode}
+          hasBrowserWork={props.selectedThreadFeed.some((entry) =>
+            entry.type === "work-toggle" ? entry.toolSurface === "browser" || entry.summaryToolIcon === "browser"
+              : entry.type === "activity-group" && entry.activities.some((activity) => activity.workEntry.toolSurface === "browser"))}
           top={navigationHeaderHeight + 8}
           onOpen={openBrowserPreview}
         />
