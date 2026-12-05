@@ -318,6 +318,7 @@ export const DESKTOP_TEXT_EN = {
 export type DesktopTextId = keyof typeof DESKTOP_TEXT_EN;
 export type DesktopTextVars = Readonly<Record<string, string | number>>;
 export type DesktopTranslator = (id: DesktopTextId, vars?: DesktopTextVars) => string;
+const maxDesktopTextEntries = Object.keys(DESKTOP_TEXT_EN).length;
 const locales = new Set(["en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"]);
 let current: Partial<Record<DesktopTextId, string>> = {};
 let currentLocale = "en";
@@ -334,10 +335,10 @@ export function setDesktopUiStrings(value: unknown): boolean {
   const strings = data.strings as Record<string, unknown>;
   let count = 0;
   let total = 0;
-  const maxEntries = Object.keys(DESKTOP_TEXT_EN).length;
   for (const id in strings) {
+    if (++count > maxDesktopTextEntries) return false;
     if (!Object.hasOwn(strings, id)) continue;
-    if (++count > maxEntries || !Object.hasOwn(DESKTOP_TEXT_EN, id)) return false;
+    if (!Object.hasOwn(DESKTOP_TEXT_EN, id)) return false;
     const translated = strings[id];
     if (typeof translated !== "string" || translated.length === 0 || translated.length > 4096) return false;
     total += id.length + translated.length;
