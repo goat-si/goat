@@ -123,6 +123,7 @@ pub fn phone_mesh_hello_for_live_view(
         capabilities.push("preview_frames".to_owned());
         capabilities.push("browser_preview_frames".to_owned());
         capabilities.push("live_view_control".to_owned());
+        capabilities.push("desktop_live_view_control".to_owned());
     }
     MeshHello {
         protocol_version: PHONE_PROTOCOL,
@@ -2157,6 +2158,10 @@ mod tests {
                 .contains(&"browser_preview_frames".to_owned())
         );
         assert!(!off.capabilities.contains(&"live_view_control".to_owned()));
+        assert!(
+            !off.capabilities
+                .contains(&"desktop_live_view_control".to_owned())
+        );
 
         let on = phone_mesh_hello_for_live_view(&services, true);
         assert!(on.capabilities.contains(&"preview_frames".to_owned()));
@@ -2165,6 +2170,10 @@ mod tests {
                 .contains(&"browser_preview_frames".to_owned())
         );
         assert!(on.capabilities.contains(&"live_view_control".to_owned()));
+        assert!(
+            on.capabilities
+                .contains(&"desktop_live_view_control".to_owned())
+        );
 
         let browser_sub: ClientFrame = serde_json::from_value(json!({
             "type": "subscribe_preview_frames",

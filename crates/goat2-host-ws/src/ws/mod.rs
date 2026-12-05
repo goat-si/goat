@@ -609,6 +609,9 @@ enum LiveViewControlOp {
     },
 }
 
+type LiveViewThreadAliveMap =
+    HashMap<(ThreadId, goat2_contracts::PreviewFrameSurface), Arc<AtomicBool>>;
+
 /// Bounded per-connection FIFO worker for live-view takeover/release/input frames.
 /// Preserves exact wire order (Mouse Down -> Up, Key Down -> Up, Take -> Input -> Release),
 /// prevents unbounded task spawning on high-frequency pointer bursts, and guarantees that
@@ -619,7 +622,7 @@ struct LiveViewControlQueue {
     tx: Tx,
     conn_id: u64,
     op_tx: mpsc::Sender<LiveViewControlOp>,
-    thread_alive: std::sync::Mutex<HashMap<ThreadId, Arc<AtomicBool>>>,
+    thread_alive: std::sync::Mutex<LiveViewThreadAliveMap>,
 }
 
 impl Drop for LiveViewControlQueue {
@@ -687,13 +690,40 @@ impl LiveViewControlQueue {
                                 }
                             }
                             goat2_contracts::PreviewFrameSurface::Desktop => {
-                                HostFrame::command_err(
-                                    req_id,
-                                    live_view_control_err(
-                                        "not_available",
-                                        "Desktop computer-use interactive takeover is not available yet.",
+                                match worker_host.preview_frames() {
+                                    Some(hub) => {
+                                        let revoke_tx = worker_tx.clone();
+                                        let on_revoked = Arc::new(move |control| {
+                                            send(
+                                                &revoke_tx,
+                                                HostFrame::LiveViewControlChanged { control },
+                                            );
+                                        });
+                                        match hub
+                                            .take_control(conn_id, alive, &thread_id, on_revoked)
+                                            .await
+                                        {
+                                            Ok(control) => HostFrame::command_ok(
+                                                req_id,
+                                                goat2_contracts::CommandValue {
+                                                    live_view_control: Some(Box::new(control)),
+                                                    ..goat2_contracts::CommandValue::default()
+                                                },
+                                            ),
+                                            Err(err) => HostFrame::command_err(
+                                                req_id,
+                                                live_view_control_err(err.code, err.message),
+                                            ),
+                                        }
+                                    }
+                                    None => HostFrame::command_err(
+                                        req_id,
+                                        live_view_control_err(
+                                            "not_available",
+                                            "Desktop computer-use live view is not available on this host.",
+                                        ),
                                     ),
-                                )
+                                }
                             }
                         };
                         send(&worker_tx, reply);
@@ -728,16 +758,19 @@ impl LiveViewControlQueue {
                                 }
                             }
                             goat2_contracts::PreviewFrameSurface::Desktop => {
-                                Ok(goat2_contracts::LiveViewControlState {
-                                    thread_id,
-                                    surface,
-                                    tab_id,
-                                    controller: goat2_contracts::LiveViewController::None,
-                                    can_operate: false,
-                                    generation: 0,
-                                    viewport_width: None,
-                                    viewport_height: None,
-                                })
+                                match worker_host.preview_frames() {
+                                    Some(hub) => hub.release_control(conn_id, &thread_id).await,
+                                    None => Ok(goat2_contracts::LiveViewControlState {
+                                        thread_id,
+                                        surface,
+                                        tab_id,
+                                        controller: goat2_contracts::LiveViewController::None,
+                                        can_operate: false,
+                                        generation: 0,
+                                        viewport_width: None,
+                                        viewport_height: None,
+                                    }),
+                                }
                             }
                         };
                         let reply = match control_result {
@@ -796,13 +829,30 @@ impl LiveViewControlQueue {
                                 }
                             }
                             goat2_contracts::PreviewFrameSurface::Desktop => {
-                                HostFrame::command_err(
-                                    req_id,
-                                    live_view_control_err(
-                                        "not_available",
-                                        "Desktop computer-use interactive input is not available yet.",
+                                match worker_host.preview_frames() {
+                                    Some(hub) => {
+                                        match hub.send_input(conn_id, &thread_id, event).await {
+                                            Ok(ack) => HostFrame::command_ok(
+                                                req_id,
+                                                goat2_contracts::CommandValue {
+                                                    live_view_input: Some(Box::new(ack)),
+                                                    ..goat2_contracts::CommandValue::default()
+                                                },
+                                            ),
+                                            Err(err) => HostFrame::command_err(
+                                                req_id,
+                                                live_view_control_err(err.code, err.message),
+                                            ),
+                                        }
+                                    }
+                                    None => HostFrame::command_err(
+                                        req_id,
+                                        live_view_control_err(
+                                            "not_available",
+                                            "Desktop computer-use live view is not available on this host.",
+                                        ),
                                     ),
-                                )
+                                }
                             }
                         };
                         send(&worker_tx, reply);
@@ -819,9 +869,13 @@ impl LiveViewControlQueue {
         }
     }
 
-    fn thread_token(&self, thread_id: &ThreadId) -> Arc<AtomicBool> {
+    fn thread_token(
+        &self,
+        thread_id: &ThreadId,
+        surface: goat2_contracts::PreviewFrameSurface,
+    ) -> Arc<AtomicBool> {
         let mut map = self.thread_alive.lock().unwrap_or_else(|e| e.into_inner());
-        map.entry(thread_id.clone())
+        map.entry((thread_id.clone(), surface))
             .or_insert_with(|| Arc::new(AtomicBool::new(true)))
             .clone()
     }
@@ -834,7 +888,7 @@ impl LiveViewControlQueue {
     }
 
     /// Synchronously cancels any queued or in-flight takeover and releases every active lease held
-    /// by this connection on `thread_id` (never subject to the 64-slot queue cap).
+    /// by this connection on `(thread_id, surface)` (never subject to the 64-slot queue cap).
     pub(super) fn release_thread_now(
         &self,
         thread_id: &ThreadId,
@@ -845,7 +899,7 @@ impl LiveViewControlQueue {
             .thread_alive
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(thread_id)
+            .remove(&(thread_id.clone(), surface))
         {
             flag.store(false, Ordering::SeqCst);
         }
@@ -869,8 +923,9 @@ impl LiveViewControlQueue {
                     },
                 }
             }
-            goat2_contracts::PreviewFrameSurface::Desktop => {
-                goat2_contracts::LiveViewControlState {
+            goat2_contracts::PreviewFrameSurface::Desktop => match self.host.preview_frames() {
+                Some(hub) => hub.release_thread_for_connection(self.conn_id, thread_id),
+                None => goat2_contracts::LiveViewControlState {
                     thread_id: thread_id.clone(),
                     surface,
                     tab_id,
@@ -879,8 +934,8 @@ impl LiveViewControlQueue {
                     generation: 0,
                     viewport_width: None,
                     viewport_height: None,
-                }
-            }
+                },
+            },
         }
     }
 
@@ -894,7 +949,7 @@ impl LiveViewControlQueue {
     ) {
         let alive = goat2_host_screen::screen::live_control::ControlAlive::with_thread(
             conn_alive,
-            self.thread_token(&thread_id),
+            self.thread_token(&thread_id, surface),
         );
         if let Err(err) = self.op_tx.try_send(LiveViewControlOp::Take {
             req_id: req_id.clone(),
@@ -1672,6 +1727,10 @@ fn bad_frame_message(value: Option<&Value>, parse: Option<&serde_json::Error>) -
 }
 static NEXT_UI_CONN_ID: AtomicU64 = AtomicU64::new(1);
 
+pub(super) fn next_live_view_conn_id() -> u64 {
+    NEXT_UI_CONN_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 struct UiConnGuard {
     host: Arc<dyn WsHost>,
     conn_id: u64,
@@ -1684,6 +1743,9 @@ impl Drop for UiConnGuard {
         // InterestState either sees alive==false or runs before disconnect_ui removes conn_id.
         self.alive.store(false, Ordering::SeqCst);
         if let Some(hub) = self.host.browser_preview_frames() {
+            hub.release_all_for_connection(self.conn_id);
+        }
+        if let Some(hub) = self.host.preview_frames() {
             hub.release_all_for_connection(self.conn_id);
         }
         self.host.disconnect_ui(self.conn_id);

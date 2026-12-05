@@ -24,6 +24,7 @@ pub mod input_log;
 pub mod js;
 pub mod lease_messages;
 pub mod leases;
+pub mod live_control;
 pub mod live_frames;
 pub mod manifest;
 pub mod overlay;

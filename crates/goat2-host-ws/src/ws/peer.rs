@@ -1009,7 +1009,8 @@ async fn panel_stream_connection(
     let mut preview_keepalive = false;
     let mut preview_tick = tokio::time::interval(PREVIEW_KEEPALIVE);
     struct PeerLiveControlGuard {
-        hub: Option<Arc<crate::screen::live_frames::BrowserLiveFramesHub>>,
+        browser_hub: Option<Arc<crate::screen::live_frames::BrowserLiveFramesHub>>,
+        desktop_hub: Option<Arc<crate::cua::live_frames::LiveFramesHub>>,
         conn_id: u64,
         alive: std::sync::Mutex<Arc<std::sync::atomic::AtomicBool>>,
     }
@@ -1023,7 +1024,10 @@ async fn panel_stream_connection(
                 guard.store(false, std::sync::atomic::Ordering::SeqCst);
                 *guard = Arc::new(std::sync::atomic::AtomicBool::new(true));
             }
-            if let Some(hub) = &self.hub {
+            if let Some(hub) = &self.browser_hub {
+                hub.release_all_for_connection(self.conn_id);
+            }
+            if let Some(hub) = &self.desktop_hub {
                 hub.release_all_for_connection(self.conn_id);
             }
         }
@@ -1032,7 +1036,10 @@ async fn panel_stream_connection(
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .store(false, std::sync::atomic::Ordering::SeqCst);
-            if let Some(hub) = &self.hub {
+            if let Some(hub) = &self.browser_hub {
+                hub.release_all_for_connection(self.conn_id);
+            }
+            if let Some(hub) = &self.desktop_hub {
                 hub.release_all_for_connection(self.conn_id);
             }
         }
@@ -1042,22 +1049,43 @@ async fn panel_stream_connection(
             self.revoke_permanently();
         }
     }
-    let live_control_hub = app.host.browser_preview_frames();
-    let live_control_conn_id = live_control_hub
-        .as_ref()
-        .map(|h| h.alloc_control_conn_id())
-        .unwrap_or(0);
+    let live_control_conn_id = super::next_live_view_conn_id();
     let live_control_guard = PeerLiveControlGuard {
-        hub: live_control_hub,
+        browser_hub: app.host.browser_preview_frames(),
+        desktop_hub: app.host.preview_frames(),
         conn_id: live_control_conn_id,
         alive: std::sync::Mutex::new(Arc::new(std::sync::atomic::AtomicBool::new(true))),
     };
     let peer_live_view_queue =
         super::LiveViewControlQueue::spawn(app.host.clone(), tx.clone(), live_control_conn_id);
-    // Active browser preview subscriptions on this peer stream (sub_id -> thread_id) enforcing
-    // Privacy Rule 5 on the receiving host: remote takeover/input requires an open browser preview
-    // stream and releases automatically when that preview subscription closes or is revoked.
-    let mut browser_preview_subs: HashMap<String, goat2_contracts::ThreadId> = HashMap::new();
+    // Active preview subscriptions on this peer stream (sub_id -> (thread_id, surface)) enforcing
+    // Privacy Rule 5 on the receiving host for both browser and desktop live views: remote
+    // takeover/input requires an open preview stream for that exact surface and releases
+    // automatically when that subscription closes or is revoked.
+    let mut preview_subs: HashMap<
+        String,
+        (
+            goat2_contracts::ThreadId,
+            goat2_contracts::PreviewFrameSurface,
+        ),
+    > = HashMap::new();
+    let release_preview_sub = |subs_map: &mut HashMap<
+        String,
+        (
+            goat2_contracts::ThreadId,
+            goat2_contracts::PreviewFrameSurface,
+        ),
+    >,
+                               queue: &super::LiveViewControlQueue,
+                               sub_id: &str| {
+        if let Some((removed_tid, removed_surface)) = subs_map.remove(sub_id)
+            && !subs_map
+                .values()
+                .any(|(t, s)| t == &removed_tid && *s == removed_surface)
+        {
+            queue.release_thread_now(&removed_tid, removed_surface, None);
+        }
+    };
     let panel_peer = PanelPeer {
         app: &app,
         peer: &peer,
@@ -1082,15 +1110,7 @@ async fn panel_stream_connection(
                     .collect();
                 for id in revoked_ids {
                     subs.remove(&id);
-                    if let Some(removed_tid) = browser_preview_subs.remove(&id)
-                        && !browser_preview_subs.values().any(|t| t == &removed_tid)
-                    {
-                        peer_live_view_queue.release_thread_now(
-                            &removed_tid,
-                            goat2_contracts::PreviewFrameSurface::Browser,
-                            None,
-                        );
-                    }
+                    release_preview_sub(&mut preview_subs, &peer_live_view_queue, &id);
                     providers_subs
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
@@ -1125,15 +1145,7 @@ async fn panel_stream_connection(
                             verified_terminals.insert(terminal_id.clone(), tid);
                             peer_input_gate.resume_input(&terminal_id);
                             subs.remove(&sub_id);
-                            if let Some(prev_tid) = browser_preview_subs.remove(&sub_id)
-                                && !browser_preview_subs.values().any(|t| t == &prev_tid)
-                            {
-                                peer_live_view_queue.release_thread_now(
-                                    &prev_tid,
-                                    goat2_contracts::PreviewFrameSurface::Browser,
-                                    None,
-                                );
-                            }
+                            release_preview_sub(&mut preview_subs, &peer_live_view_queue, &sub_id);
                             let mut spawn_sub = |id: String, handle: tokio::task::JoinHandle<()>, live: Option<Arc<std::sync::atomic::AtomicBool>>| {
                                 subs.insert(id, (super::Sub::new(handle, None, live), PeerCapability::ControlThreads));
                             };
@@ -1232,27 +1244,17 @@ async fn panel_stream_connection(
                                 continue;
                             }
                             subs.remove(&sub_id);
-                            if let Some(prev_tid) = browser_preview_subs.remove(&sub_id)
-                                && !browser_preview_subs.values().any(|t| t == &prev_tid)
-                            {
-                                peer_live_view_queue.release_thread_now(
-                                    &prev_tid,
-                                    goat2_contracts::PreviewFrameSurface::Browser,
-                                    None,
-                                );
-                            }
+                            release_preview_sub(&mut preview_subs, &peer_live_view_queue, &sub_id);
                             preview_keepalive = true;
-                            let is_browser_surface =
-                                surface == Some(goat2_contracts::PreviewFrameSurface::Browser);
+                            let effective_surface =
+                                surface.unwrap_or(goat2_contracts::PreviewFrameSurface::Desktop);
                             let sub_tid = thread_id.clone();
                             if let Some(sub) = super::subscribe_preview_frames(
                                 &app.host, &tx, sub_id.clone(), thread_id, surface, tab_id, bundle_id, target, max_width, frame_interval_ms,
                             ) {
                                 // Ends when this member loses thread control, like the other panel streams.
                                 subs.insert(sub_id.clone(), (sub, PeerCapability::ControlThreads));
-                                if is_browser_surface {
-                                    browser_preview_subs.insert(sub_id, sub_tid);
-                                }
+                                preview_subs.insert(sub_id, (sub_tid, effective_surface));
                             }
                         }
                         Ok(ClientFrame::LiveViewTakeControl { req_id, client_request_id: _, thread_id, machine: None, surface, tab_id }) => {
@@ -1262,8 +1264,9 @@ async fn panel_stream_connection(
                                 send(&tx, HostFrame::command_err(req_id, super::live_view_control_err("not_allowed", "Peer is not permitted to control live views on this machine")));
                                 continue;
                             }
-                            if surface == goat2_contracts::PreviewFrameSurface::Browser
-                                && !browser_preview_subs.values().any(|t| t == &thread_id)
+                            if !preview_subs
+                                .values()
+                                .any(|(t, s)| t == &thread_id && *s == surface)
                             {
                                 send(&tx, HostFrame::command_err(req_id, super::live_view_control_err("not_available", "Open remote live view before taking control.")));
                                 continue;
@@ -1315,8 +1318,9 @@ async fn panel_stream_connection(
                                 send(&tx, HostFrame::command_err(req_id, super::live_view_control_err("not_allowed", "Peer is not permitted to control live views on this machine")));
                                 continue;
                             }
-                            if surface == goat2_contracts::PreviewFrameSurface::Browser
-                                && !browser_preview_subs.values().any(|t| t == &thread_id)
+                            if !preview_subs
+                                .values()
+                                .any(|(t, s)| t == &thread_id && *s == surface)
                             {
                                 send(&tx, HostFrame::command_err(req_id, super::live_view_control_err("not_available", "Open remote live view before sending input.")));
                                 continue;
@@ -1356,15 +1360,7 @@ async fn panel_stream_connection(
                                     continue;
                                 }
                             };
-                            if let Some(prev_tid) = browser_preview_subs.remove(&sub_id)
-                                && !browser_preview_subs.values().any(|t| t == &prev_tid)
-                            {
-                                peer_live_view_queue.release_thread_now(
-                                    &prev_tid,
-                                    goat2_contracts::PreviewFrameSurface::Browser,
-                                    None,
-                                );
-                            }
+                            release_preview_sub(&mut preview_subs, &peer_live_view_queue, &sub_id);
                             let mut spawn_sub = |id: String, handle: tokio::task::JoinHandle<()>, live: Option<Arc<std::sync::atomic::AtomicBool>>| {
                                 subs.insert(id, (super::Sub::new(handle, None, live), PeerCapability::ControlThreads));
                             };
@@ -1408,15 +1404,7 @@ async fn panel_stream_connection(
                                 continue;
                             }
                             subs.remove(&sub_id);
-                            if let Some(prev_tid) = browser_preview_subs.remove(&sub_id)
-                                && !browser_preview_subs.values().any(|t| t == &prev_tid)
-                            {
-                                peer_live_view_queue.release_thread_now(
-                                    &prev_tid,
-                                    goat2_contracts::PreviewFrameSurface::Browser,
-                                    None,
-                                );
-                            }
+                            release_preview_sub(&mut preview_subs, &peer_live_view_queue, &sub_id);
                             match app.host.forge() {
                                 Some(forge) => {
                                     let host = app.host.clone();
@@ -1480,15 +1468,7 @@ async fn panel_stream_connection(
                                 continue;
                             }
                             subs.remove(&sub_id);
-                            if let Some(prev_tid) = browser_preview_subs.remove(&sub_id)
-                                && !browser_preview_subs.values().any(|t| t == &prev_tid)
-                            {
-                                peer_live_view_queue.release_thread_now(
-                                    &prev_tid,
-                                    goat2_contracts::PreviewFrameSurface::Browser,
-                                    None,
-                                );
-                            }
+                            release_preview_sub(&mut preview_subs, &peer_live_view_queue, &sub_id);
                             match app.host.forge() {
                                 Some(forge) => {
                                     let host = app.host.clone();
@@ -1553,15 +1533,7 @@ async fn panel_stream_connection(
                                 continue;
                             }
                             subs.remove(&sub_id);
-                            if let Some(prev_tid) = browser_preview_subs.remove(&sub_id)
-                                && !browser_preview_subs.values().any(|t| t == &prev_tid)
-                            {
-                                peer_live_view_queue.release_thread_now(
-                                    &prev_tid,
-                                    goat2_contracts::PreviewFrameSurface::Browser,
-                                    None,
-                                );
-                            }
+                            release_preview_sub(&mut preview_subs, &peer_live_view_queue, &sub_id);
                             match app.host.forge() {
                                 Some(forge) => {
                                     let host = app.host.clone();
@@ -1609,15 +1581,8 @@ async fn panel_stream_connection(
                                 &providers_subs,
                                 &refresh_permits,
                             );
-                            if let Some(sub_id) = replaced_sub_id
-                                && let Some(prev_tid) = browser_preview_subs.remove(&sub_id)
-                                && !browser_preview_subs.values().any(|t| t == &prev_tid)
-                            {
-                                peer_live_view_queue.release_thread_now(
-                                    &prev_tid,
-                                    goat2_contracts::PreviewFrameSurface::Browser,
-                                    None,
-                                );
+                            if let Some(sub_id) = replaced_sub_id {
+                                release_preview_sub(&mut preview_subs, &peer_live_view_queue, &sub_id);
                             }
                         }
                         Ok(ClientFrame::Unsubscribe { sub_id }) => {
@@ -1630,15 +1595,7 @@ async fn panel_stream_connection(
                                 &mut spawn_sub,
                             );
                             subs.remove(&sub_id);
-                            if let Some(removed_tid) = browser_preview_subs.remove(&sub_id)
-                                && !browser_preview_subs.values().any(|t| t == &removed_tid)
-                            {
-                                peer_live_view_queue.release_thread_now(
-                                    &removed_tid,
-                                    goat2_contracts::PreviewFrameSurface::Browser,
-                                    None,
-                                );
-                            }
+                            release_preview_sub(&mut preview_subs, &peer_live_view_queue, &sub_id);
                             providers_subs
                                 .lock()
                                 .unwrap_or_else(|p| p.into_inner())

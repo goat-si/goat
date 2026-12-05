@@ -640,6 +640,14 @@ fn filter_listed_windows_by_pid(value: Option<&Value>, pid: u64) -> Option<Value
     Some(Value::Object(next))
 }
 
+type LiveTargetBoundsMap = HashMap<(ThreadId, u32, u64), super::desktop::frames::Rect>;
+
+struct MonitoredHumanEvent {
+    now: i64,
+    at: i64,
+    kind: super::input_log::InputKind,
+}
+
 /// Routes a human-input event observed by `InputMonitor` into `ScreenPause`, enforcing the
 /// active lease window. Pre-monitor-start filtering is enforced monotonically inside `PolledKind`
 /// (immune to backward wall-clock steps).
@@ -648,19 +656,22 @@ fn record_monitored_human_input(
     cursor_phases: &std::sync::RwLock<Option<ScreenCursorPhases>>,
     active_cursor_targets: &std::sync::Mutex<HashMap<(ThreadId, String), ScreenTargetRef>>,
     active_until: &std::sync::atomic::AtomicI64,
-    now: i64,
-    at: i64,
-    kind: super::input_log::InputKind,
+    live_control_state: &super::live_control::DesktopLiveControlState,
+    event: MonitoredHumanEvent,
 ) -> bool {
-    if now > active_until.load(std::sync::atomic::Ordering::Acquire) {
+    if event.now > active_until.load(std::sync::atomic::Ordering::Acquire)
+        && !live_control_state.has_any_lease()
+    {
         return false;
     }
     let paused = {
         let mut pause = pause.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = pause.human_input(now, &[(at, Some(kind))]);
+        let _ = pause.human_input(event.now, &[(event.at, Some(event.kind))]);
         pause.is_paused()
     };
     if paused {
+        // Privacy Rule 4: local desktop keyboard/pointer input ALWAYS wins over remote live view.
+        live_control_state.revoke_all();
         pause_all_cursors_with(
             cursor_phases,
             active_cursor_targets,
@@ -686,6 +697,7 @@ struct EngineStopHandle {
     overlay_bridge: Arc<std::sync::Mutex<NativeOverlayBridge>>,
     activity: ActivityHandle,
     live_frames_signal: Arc<super::live_frames::LiveStateSignal>,
+    live_control_state: Arc<super::live_control::DesktopLiveControlState>,
 }
 
 impl EngineStopHandle {
@@ -747,6 +759,7 @@ impl EngineStopHandle {
             reason: Some(normalized.clone()),
             stopped_at: Some(now.max(0) as u64),
         });
+        self.live_control_state.revoke_all();
         self.live_frames_signal.bump();
         (now, normalized, newly_stopped, inflight_threads)
     }
@@ -883,6 +896,9 @@ pub struct CuaAppEngine {
     overlay_hub_wired: std::sync::atomic::AtomicBool,
     /// Lock-free mirror of active bound desktop windows per thread for live preview frames.
     live_targets: Arc<std::sync::Mutex<HashMap<ThreadId, Vec<super::live_frames::LiveTargetInfo>>>>,
+    /// Lock-free mirror of logical window bounds per `(thread, pid, window_id)` for frame viewport
+    /// scaling and pointer coordinate mapping.
+    live_target_bounds: Arc<std::sync::Mutex<LiveTargetBoundsMap>>,
     /// Lock-free per-thread mirror of explicitly approved app keys for live preview frame gate checks.
     live_approved: Arc<std::sync::Mutex<HashMap<ThreadId, BTreeSet<String>>>>,
     /// Lock-free per-thread mirror of explicitly denied app keys for the active run.
@@ -892,6 +908,8 @@ pub struct CuaAppEngine {
     /// Synchronous gate-generation signal bumped whenever bound windows, pause, stop, lock,
     /// activity, mode, or approvals change.
     live_frames_signal: Arc<super::live_frames::LiveStateSignal>,
+    /// Shared synchronous takeover lease table for paired-person desktop live-view control.
+    live_control_state: Arc<super::live_control::DesktopLiveControlState>,
 }
 
 fn now_ms() -> i64 {
@@ -1697,6 +1715,8 @@ impl CuaAppEngine {
             super::permissions::input_monitoring_granted()
         };
         let live_frames_signal = super::live_frames::LiveStateSignal::new();
+        let live_control_state =
+            super::live_control::DesktopLiveControlState::new(live_frames_signal.clone());
         desk.set_live_frames_signal(live_frames_signal.clone());
         Self {
             data_dir,
@@ -1777,10 +1797,12 @@ impl CuaAppEngine {
             overlay_bridge: Arc::new(std::sync::Mutex::new(NativeOverlayBridge::new())),
             overlay_hub_wired: std::sync::atomic::AtomicBool::new(false),
             live_targets: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            live_target_bounds: Arc::new(std::sync::Mutex::new(HashMap::new())),
             live_approved: Arc::new(std::sync::Mutex::new(HashMap::new())),
             live_denied: Arc::new(std::sync::Mutex::new(HashMap::new())),
             live_person_runs: Arc::new(std::sync::Mutex::new(HashMap::new())),
             live_frames_signal,
+            live_control_state,
         }
     }
 
@@ -2228,6 +2250,7 @@ impl CuaAppEngine {
         self.session_locked
             .store(locked, std::sync::atomic::Ordering::SeqCst);
         if locked {
+            self.live_control_state.revoke_all();
             {
                 let mut bridge = self
                     .overlay_bridge
@@ -2296,6 +2319,7 @@ impl CuaAppEngine {
             overlay_bridge: self.overlay_bridge.clone(),
             activity: self.activity_handle(),
             live_frames_signal: self.live_frames_signal.clone(),
+            live_control_state: self.live_control_state.clone(),
         }
     }
 
@@ -3073,6 +3097,7 @@ impl CuaAppEngine {
 
     /// Stops any active driver and human-input monitor when Computer Use is disabled.
     async fn stop_for_disabled(&self) {
+        self.live_control_state.revoke_all();
         self.overlay_bridge
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -3253,6 +3278,7 @@ impl CuaAppEngine {
     }
 
     async fn handle_driver_drop_locked(&self, inner: &mut Inner) {
+        self.live_control_state.revoke_all();
         *self.ready.lock().expect("ready cache") = None;
         self.record_zero_rt_crash(inner);
         inner.timeout_suspect = false;
@@ -3803,11 +3829,17 @@ impl CuaAppEngine {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clear();
+            self.live_target_bounds
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            self.live_control_state.revoke_all();
             self.live_frames_signal.bump();
         }
         for (thread, revoked) in self.desk.take_revocations() {
             inner.approvals.revoke(&thread, &revoked);
             inner.leases.release_app(&thread, &revoked);
+            self.live_control_state.revoke_app(Some(&thread), &revoked);
             let revoked_key = app_key(&revoked);
             if let Some(apps) = self
                 .live_approved
@@ -5823,21 +5855,30 @@ impl CuaAppEngine {
         }
         self.activity_handle()
             .touch_lease(&ctx.thread, now.saturating_add(APP_LEASE_IDLE_MS));
+        self.ensure_input_monitor_locked(inner);
+        Ok(())
+    }
+
+    fn ensure_input_monitor_locked(&self, inner: &mut Inner) {
         if ORDINARY_INPUT_PAUSES && inner.monitor.is_none() {
             let (pause, active) = (self.pause.clone(), self.active_until.clone());
             let cursor_phases = self.cursor_phases.clone();
             let active_cursor_targets = self.active_cursor_targets.clone();
             let active_kill = self.active_kill.clone();
             let overlay_bridge = self.overlay_bridge.clone();
+            let live_control_state = self.live_control_state.clone();
             inner.monitor = super::human_input::InputMonitor::start(move |at, kind| {
                 if record_monitored_human_input(
                     &pause,
                     &cursor_phases,
                     &active_cursor_targets,
                     &active,
-                    now_ms(),
-                    at,
-                    kind,
+                    &live_control_state,
+                    MonitoredHumanEvent {
+                        now: now_ms(),
+                        at,
+                        kind,
+                    },
                 ) {
                     let mut bridge = overlay_bridge.lock().unwrap_or_else(|e| e.into_inner());
                     bridge.clear_active_for_suppression();
@@ -5848,7 +5889,6 @@ impl CuaAppEngine {
                 tracing::warn!(target: "goat2_host::cua", "human-input monitor did not start");
             }
         }
-        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6753,6 +6793,18 @@ impl CuaAppEngine {
         if self.is_session_locked() {
             return Err(Self::screen_locked_error());
         }
+        // Privacy Rule 3: block agent operations while a paired person holds live-view control.
+        if method != AppMethod::EndForeground
+            && self
+                .live_control_state
+                .is_thread_or_pid_controlled(&ctx.thread, None)
+        {
+            return Err(not_sent(
+                "user_in_control",
+                "The person is currently controlling this app from live view.",
+                "Wait until the person gives back control, then observe and continue.",
+            ));
+        }
         let run = (ctx.thread.clone(), ctx.run_id.clone());
         if self
             .declined
@@ -6825,6 +6877,23 @@ impl CuaAppEngine {
             return Err(Self::screen_locked_error());
         }
         self.drain_revocations(inner);
+        // Re-check after acquiring `inner` so an agent call targeting this thread OR the same app
+        // process is refused `user_in_control` while a paired person holds desktop live control.
+        if method != AppMethod::EndForeground {
+            let bound_pid = Self::bound_key(&ctx)
+                .and_then(|k| inner.bound.get(&k))
+                .and_then(|b| u32::try_from(b.pid).ok());
+            if self
+                .live_control_state
+                .is_thread_or_pid_controlled(&ctx.thread, bound_pid)
+            {
+                return Err(not_sent(
+                    "user_in_control",
+                    "The person is currently controlling this app from live view.",
+                    "Wait until the person gives back control, then observe and continue.",
+                ));
+            }
+        }
         // A pause refuses every method at once, reads included, before any driver traffic
         // (owner 2026-12-03: a paused list_windows waited 15 s for its deadline).
         if method != AppMethod::EndForeground {
@@ -7062,7 +7131,12 @@ impl CuaAppEngine {
                 }
             }
         }
+        self.live_target_bounds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(thread.clone(), pid, window_id));
         if changed {
+            self.live_control_state.revoke_thread(thread);
             self.live_frames_signal.bump();
         }
     }
@@ -7102,6 +7176,7 @@ impl CuaAppEngine {
             .entry(thread.clone())
             .or_default()
             .insert(key);
+        self.live_control_state.revoke_app(Some(thread), app);
         if inserted {
             self.live_frames_signal.bump();
         }
@@ -7132,6 +7207,11 @@ impl CuaAppEngine {
             .unwrap_or_else(|e| e.into_inner())
             .remove(thread)
             .is_some();
+        self.live_target_bounds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(tid, _, _), _| tid != thread);
+        self.live_control_state.revoke_thread(thread);
         if removed_target || removed_approved || removed_denied || removed_person {
             self.live_frames_signal.bump();
         }
@@ -7171,10 +7251,12 @@ impl CuaAppEngine {
     }
 
     /// Builds a host-owned [super::live_frames::LiveFramesHub] wired to this engine's live
-    /// bindings, approval/privacy/stop gates, and verified macOS helper capture path.
+    /// bindings, approval/privacy/stop gates, paired-person takeover/input controller, and verified
+    /// macOS helper capture path.
     pub fn build_live_frames_hub(self: &Arc<Self>) -> Arc<super::live_frames::LiveFramesHub> {
         let engine_for_provider = self.clone();
         let engine_for_source = self.clone();
+        let engine_for_control = self.clone();
         let provider: Arc<dyn super::live_frames::LiveControlProvider> =
             Arc::new(EngineLiveControlProvider(engine_for_provider));
         let source = Arc::new(super::live_frames::HelperFrameSource::new(move || {
@@ -7186,7 +7268,11 @@ impl CuaAppEngine {
                     .and_then(|launch| launch.helper)
             }
         }));
-        super::live_frames::LiveFramesHub::new(provider, source)
+        let control = Arc::new(super::live_control::DesktopLiveControl::new(
+            self.live_control_state.clone(),
+            Arc::new(EngineDesktopLiveControlProvider(engine_for_control)),
+        ));
+        super::live_frames::LiveFramesHub::with_control(provider, source, Some(control))
     }
 }
 
@@ -7201,8 +7287,10 @@ impl super::live_frames::LiveControlProvider for EngineLiveControlProvider {
         let engine = &self.0;
         let plan_mode = engine.desk.plan_mode(&watch.thread_id).await;
         let full_access = engine.desk.full_access(&watch.thread_id).await;
-        let run_active = engine.desk.run_active(&watch.thread_id).await
-            && engine.activity_handle().is_thread_active(&watch.thread_id);
+        let human_takeover = engine.live_control_state.has_thread_lease(&watch.thread_id);
+        let run_active = (engine.desk.run_active(&watch.thread_id).await
+            && engine.activity_handle().is_thread_active(&watch.thread_id))
+            || human_takeover;
         let person_run = engine
             .live_person_runs
             .lock()
@@ -7253,7 +7341,7 @@ impl super::live_frames::LiveControlProvider for EngineLiveControlProvider {
             emergency_stopped,
             session_locked,
             paused,
-            secure_input_active: secure_input_active(),
+            secure_input_active: engine.is_secure_input_active(),
             private_mode_enabled: is_private_mode_enabled_from_env(),
             approved_apps,
             target,
@@ -7263,6 +7351,385 @@ impl super::live_frames::LiveControlProvider for EngineLiveControlProvider {
 
     fn state_signal(&self) -> Arc<super::live_frames::LiveStateSignal> {
         self.0.live_frames_signal.clone()
+    }
+
+    fn target_viewport_size(
+        &self,
+        watch: &super::live_frames::PreviewFrameWatch,
+    ) -> Option<(u32, u32)> {
+        let target = self.0.resolve_live_target(watch)?;
+        let bounds = self
+            .0
+            .live_target_bounds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(watch.thread_id.clone(), target.pid, target.window_id))
+            .copied()?;
+        if !bounds.w.is_finite() || !bounds.h.is_finite() || bounds.w <= 0.0 || bounds.h <= 0.0 {
+            return None;
+        }
+        Some((
+            bounds.w.round().clamp(1.0, 16_384.0) as u32,
+            bounds.h.round().clamp(1.0, 16_384.0) as u32,
+        ))
+    }
+}
+
+struct EngineDesktopLiveControlProvider(Arc<CuaAppEngine>);
+
+#[async_trait]
+impl super::live_control::DesktopLiveControlProvider for EngineDesktopLiveControlProvider {
+    async fn resolve_admitted_target(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<
+        super::live_control::AdmittedDesktopTarget,
+        goat2_host_screen::screen::live_control::LiveViewControlError,
+    > {
+        use goat2_host_screen::screen::live_control::LiveViewControlError;
+        let engine = &self.0;
+        if !engine.is_enabled() {
+            return Err(LiveViewControlError::new(
+                "stopped",
+                "Computer use is turned off on this machine.",
+            ));
+        }
+        if engine.desk.plan_mode(thread_id).await {
+            return Err(LiveViewControlError::new(
+                "not_allowed",
+                "Interactive desktop control is disabled in Plan mode.",
+            ));
+        }
+        if engine.is_emergency_stopped() {
+            return Err(LiveViewControlError::new(
+                "stopped",
+                "Computer use is emergency-stopped.",
+            ));
+        }
+        if engine.is_session_locked() {
+            return Err(LiveViewControlError::new(
+                "paused",
+                "The computer screen is locked.",
+            ));
+        }
+        if engine.pause().is_paused() {
+            return Err(LiveViewControlError::new(
+                "paused",
+                "Computer use is paused while the screen is in use on the desktop.",
+            ));
+        }
+        let secure_input = engine.is_secure_input_active();
+        if secure_input {
+            return Err(LiveViewControlError::new(
+                "private",
+                "Sensitive content is hidden in live view.",
+            ));
+        }
+        if !super::status::serves() && engine.launch.is_none() {
+            return Err(LiveViewControlError::new(
+                "not_available",
+                "Desktop computer-use interactive control is unavailable on this host.",
+            ));
+        }
+        let watch = super::live_frames::PreviewFrameWatch {
+            thread_id: thread_id.clone(),
+            bundle_id: None,
+            target: None,
+            ask: super::live_frames::ViewerAsk::clamped(None, None),
+        };
+        let Some(target) = engine.resolve_live_target(&watch) else {
+            return Err(LiveViewControlError::new(
+                "no_tab",
+                "No admitted desktop app window is bound to this thread.",
+            ));
+        };
+        if target.pid == 0 || target.pid == std::process::id() {
+            return Err(LiveViewControlError::new(
+                "not_allowed",
+                "This app cannot be controlled in live view.",
+            ));
+        }
+        if super::approvals::is_excluded(&target.app_id)
+            || target
+                .bundle_id
+                .as_deref()
+                .is_some_and(super::approvals::is_excluded)
+        {
+            return Err(LiveViewControlError::new(
+                "not_allowed",
+                "GOAT never controls this app.",
+            ));
+        }
+        let effective_bundle = target.bundle_id.as_deref().or(Some(target.app_id.as_str()));
+        let mask = super::private_mode::DisplayMaskPolicy::default_security(
+            is_private_mode_enabled_from_env(),
+        )
+        .with_allowed_pids([target.pid]);
+        match super::private_mode::evaluate_capture_privacy(
+            &mask,
+            u64::from(target.pid),
+            effective_bundle,
+            target.window_title.as_deref(),
+            secure_input,
+        ) {
+            super::private_mode::CapturePrivacyVerdict::Allowed => {}
+            super::private_mode::CapturePrivacyVerdict::Refused {
+                code: "privateMode",
+                ..
+            } => {
+                return Err(LiveViewControlError::new(
+                    "private",
+                    "Sensitive content is hidden in live view.",
+                ));
+            }
+            super::private_mode::CapturePrivacyVerdict::Refused { .. } => {
+                return Err(LiveViewControlError::new(
+                    "not_allowed",
+                    "This app is excluded from live view.",
+                ));
+            }
+        }
+        let candidate_key = app_key(target.bundle_id.as_deref().unwrap_or(&target.app_id));
+        let target_denied = engine
+            .live_denied
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread_id)
+            .is_some_and(|set| set.contains(&candidate_key));
+        let target_revoked = engine.desk.is_revoked_pending(thread_id, &candidate_key);
+        if target_denied || target_revoked {
+            return Err(LiveViewControlError::new(
+                "not_allowed",
+                "Permission for this app was revoked or denied.",
+            ));
+        }
+        let full_access = engine.desk.full_access(thread_id).await;
+        let person_run = engine
+            .live_person_runs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread_id)
+            .copied()
+            .unwrap_or(false);
+        let explicitly_approved = engine
+            .live_approved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread_id)
+            .is_some_and(|apps| apps.contains(&candidate_key));
+        if !(explicitly_approved || (full_access && person_run)) {
+            return Err(LiveViewControlError::new(
+                "not_allowed",
+                "This app is not approved for live view control on this thread.",
+            ));
+        }
+
+        let bounds = {
+            let inner = engine.inner.lock().await;
+            inner
+                .bound
+                .iter()
+                .find(|((tid, _), b)| {
+                    tid == thread_id
+                        && b.pid == u64::from(target.pid)
+                        && b.window_id == target.window_id
+                })
+                .and_then(|(_, b)| {
+                    b.window_bounds
+                        .or(b.frames_basis)
+                        .or_else(|| b.latest_screenshot.as_ref().map(|s| s.basis))
+                })
+        };
+        if let Some(rect) = bounds {
+            engine
+                .live_target_bounds
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert((thread_id.clone(), target.pid, target.window_id), rect);
+        } else if let Some(cached) = engine
+            .live_target_bounds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(thread_id.clone(), target.pid, target.window_id))
+            .copied()
+        {
+            return Ok(super::live_control::AdmittedDesktopTarget {
+                pid: target.pid,
+                window_id: target.window_id,
+                app_key: candidate_key,
+                window_bounds: Some(cached),
+            });
+        }
+
+        Ok(super::live_control::AdmittedDesktopTarget {
+            pid: target.pid,
+            window_id: target.window_id,
+            app_key: candidate_key,
+            window_bounds: bounds,
+        })
+    }
+
+    async fn ensure_input_monitor_armed(&self) {
+        let engine = &self.0;
+        let deadline_ms = now_ms().saturating_add(APP_LEASE_IDLE_MS);
+        engine
+            .active_until
+            .fetch_max(deadline_ms, std::sync::atomic::Ordering::Release);
+        let mut inner = engine.inner.lock().await;
+        engine.ensure_input_monitor_locked(&mut inner);
+    }
+
+    async fn dispatch_live_input(
+        &self,
+        thread_id: &ThreadId,
+        target: &super::live_control::AdmittedDesktopTarget,
+        conn_id: u64,
+        tool: &'static str,
+        args: Value,
+    ) -> Result<(), goat2_host_screen::screen::live_control::LiveViewControlError> {
+        use goat2_host_screen::screen::live_control::LiveViewControlError;
+        let engine = &self.0;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut inner = engine.inner.lock().await;
+        engine.drain_revocations(&mut inner);
+        if !engine.is_enabled() || engine.is_emergency_stopped() {
+            engine.live_control_state.revoke_all();
+            return Err(LiveViewControlError::new(
+                "stopped",
+                "Computer use is stopped.",
+            ));
+        }
+        if engine.is_session_locked() || engine.pause().is_paused() {
+            engine.live_control_state.revoke_all();
+            return Err(LiveViewControlError::new(
+                "paused",
+                "Computer use is paused.",
+            ));
+        }
+        if engine.is_secure_input_active() {
+            engine.live_control_state.revoke_thread(thread_id);
+            return Err(LiveViewControlError::new(
+                "private",
+                "Sensitive content is hidden in live view.",
+            ));
+        }
+        if !engine
+            .live_control_state
+            .holds_lease(conn_id, thread_id, target.pid, target.window_id)
+        {
+            return Err(LiveViewControlError::new(
+                "not_in_control",
+                "Take control before interacting with this app.",
+            ));
+        }
+        if let Err(err) = engine
+            .driver(&mut inner, Some(&target.app_key), deadline)
+            .await
+        {
+            return Err(LiveViewControlError::new(
+                "not_available",
+                err.message().to_owned(),
+            ));
+        }
+        engine.ensure_input_monitor_locked(&mut inner);
+        let now = now_ms();
+        engine.active_until.fetch_max(
+            now.saturating_add(APP_LEASE_IDLE_MS),
+            std::sync::atomic::Ordering::Release,
+        );
+        let kinds = super::input_log::input_kinds(tool, &args);
+        let call_key = format!("live_view:{}:{}:{now}", conn_id, thread_id.as_str());
+        engine
+            .pause()
+            .agent_input_started(thread_id.as_str(), &call_key, now, &kinds);
+        let span = CallSpan {
+            pause: engine.pause.clone(),
+            owner: thread_id.as_str().to_owned(),
+            call: call_key,
+        };
+        let Some(driver) = inner.driver.as_ref() else {
+            drop(span);
+            return Err(LiveViewControlError::new(
+                "not_available",
+                "Computer use driver is unavailable.",
+            ));
+        };
+        let forwarded = with_cursor_session(args);
+        let reply = driver.call_envelope(tool, forwarded, deadline).await;
+        drop(span);
+
+        if is_driver_connection_lost(&reply.envelope)
+            || inner
+                .driver
+                .as_ref()
+                .is_some_and(CuaDriver::is_connection_lost)
+        {
+            engine.handle_driver_drop_locked(&mut inner).await;
+            return Err(LiveViewControlError::new(
+                "not_available",
+                "Computer use driver disconnected.",
+            ));
+        }
+        let is_err = reply
+            .envelope
+            .get("result")
+            .and_then(|r| r.get("isError"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if is_err {
+            let msg = reply
+                .envelope
+                .get("result")
+                .and_then(|r| r.get("structuredContent"))
+                .and_then(|s| s.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("Desktop app rejected the input.");
+            return Err(LiveViewControlError::new("input_failed", msg.to_owned()));
+        }
+        Ok(())
+    }
+
+    async fn probe_editable(
+        &self,
+        thread_id: &ThreadId,
+        target: &super::live_control::AdmittedDesktopTarget,
+        x: f64,
+        y: f64,
+    ) -> bool {
+        let inner = self.0.inner.lock().await;
+        let Some((_, bound)) = inner.bound.iter().find(|((tid, _), b)| {
+            tid == thread_id && b.pid == u64::from(target.pid) && b.window_id == target.window_id
+        }) else {
+            return false;
+        };
+        let (Some(frames), Some(elements)) =
+            (bound.frames.as_ref(), bound.elements_by_token.as_ref())
+        else {
+            return false;
+        };
+        let basis = bound
+            .frames_basis
+            .or(bound.window_bounds)
+            .or(target.window_bounds);
+        let (abs_x, abs_y) = match basis {
+            Some(b) => (b.x + x, b.y + y),
+            None => (x, y),
+        };
+        for (token, placed) in frames.iter() {
+            let rect = placed.frame;
+            if abs_x >= rect.x
+                && abs_x <= rect.x + rect.w
+                && abs_y >= rect.y
+                && abs_y <= rect.y + rect.h
+                && let Some(elem) = elements.get(token)
+                && elem.editable
+                && !elem.role.eq_ignore_ascii_case("AXSecureTextField")
+                && !elem.subrole.eq_ignore_ascii_case("AXSecureTextField")
+            {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -13885,9 +14352,12 @@ for req_id, name, args in iter_requests():
             &engine.cursor_phases,
             &engine.active_cursor_targets,
             &engine.active_until,
-            t0 + 60_001,
-            t0 + 60_000,
-            super::super::input_log::InputKind::Pointer,
+            &engine.live_control_state,
+            MonitoredHumanEvent {
+                now: t0 + 60_001,
+                at: t0 + 60_000,
+                kind: super::super::input_log::InputKind::Pointer,
+            },
         ));
         assert!(!engine.pause().is_paused());
 
@@ -13899,9 +14369,12 @@ for req_id, name, args in iter_requests():
             &engine.cursor_phases,
             &engine.active_cursor_targets,
             &engine.active_until,
-            t_step + 100,
-            t_step + 50,
-            super::super::input_log::InputKind::Keyboard,
+            &engine.live_control_state,
+            MonitoredHumanEvent {
+                now: t_step + 100,
+                at: t_step + 50,
+                kind: super::super::input_log::InputKind::Keyboard,
+            },
         ));
         assert!(engine.pause().is_paused());
         assert_eq!(
@@ -15860,5 +16333,227 @@ time.sleep(5)
             .expect_err("waitFor must fail fast when connection_generation changes");
         assert_eq!(err.code(), "unavailable");
         assert!(err.nothing_sent());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn desktop_live_view_takeover_blocks_agents_dispatches_window_input_and_yields_to_local_human()
+     {
+        use goat2_contracts::{
+            LiveViewControlState, LiveViewController, LiveViewInputEvent, LiveViewInputText,
+            LiveViewKeyAction, LiveViewMouseAction, LiveViewMouseButton, PreviewFrameSurface,
+        };
+        use goat2_host_screen::screen::live_control::{ControlAlive, ControlRevokedCallback};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("driver.jsonl");
+        let extra = r#"
+        if name == "get_window_state":
+            send({"jsonrpc": "2.0", "id": req_id, "result": {
+                "content": [{"type": "text", "text": "ok"}],
+                "structuredContent": {
+                    "pid": 42,
+                    "window_id": 7,
+                    "window_title": "Draft",
+                    "window_bounds": {"x": 10, "y": 20, "w": 600, "h": 400},
+                    "screenshot_width": 600,
+                    "screenshot_height": 400,
+                    "tree_markdown": "- [0] AXWindow \"Draft\"\n  - [1] AXTextArea \"Editor\"",
+                    "elements_complete": True,
+                    "snapshot_id": "snap-live",
+                    "elements": [
+                        {"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": "Draft", "frame": {"x": 10, "y": 20, "w": 600, "h": 400}},
+                        {"element_index": 1, "element_token": "t1", "role": "AXTextArea", "label": "Editor", "editable": True, "frame": {"x": 20, "y": 30, "w": 300, "h": 200}}
+                    ]
+                },
+                "isError": False
+            }})
+            handled = True
+"#;
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+        let exe = write_fake_mcp_executable(dir.path(), "desktop-live-control", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+        let engine = Arc::new(CuaAppEngine::new(Some(launch), None, desk));
+        let hub = engine.build_live_frames_hub();
+        let tid = startup_ctx().thread;
+
+        wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            ),
+        )
+        .await
+        .expect("bind admitted app");
+
+        // Observe once to populate BoundWindow.window_bounds & elements.
+        let obs_ctx = startup_ctx_from(ctx(
+            Some(AppBinding {
+                pid: 42,
+                window_id: 7,
+            }),
+            Some(
+                json!({"id": "win-a", "kind": "app", "environmentId": "e", "runId": "run-1", "turnId": "turn-1", "generation": 1}),
+            ),
+        ));
+        engine
+            .call(obs_ctx.clone(), AppMethod::GetWindowState, json!({}))
+            .await
+            .expect("observe populates window bounds");
+
+        let revoked = Arc::new(std::sync::Mutex::new(Vec::<LiveViewControlState>::new()));
+        let revoked_sink = revoked.clone();
+        let on_revoked: ControlRevokedCallback = Arc::new(move |st| {
+            revoked_sink.lock().unwrap().push(st);
+        });
+        let taken = hub
+            .take_control(
+                77,
+                ControlAlive::from(Arc::new(AtomicBool::new(true))),
+                &tid,
+                on_revoked,
+            )
+            .await
+            .expect("take desktop live control");
+        assert_eq!(taken.surface, PreviewFrameSurface::Desktop);
+        assert_eq!(taken.controller, LiveViewController::You);
+        assert_eq!(taken.viewport_width, Some(600));
+        assert_eq!(taken.viewport_height, Some(400));
+
+        // Rule 3: agent calls are immediately blocked `user_in_control`.
+        let blocked = engine
+            .call(obs_ctx.clone(), AppMethod::Click, json!({"x": 50, "y": 50}))
+            .await
+            .expect_err("agent click must be blocked during paired-person takeover");
+        assert_eq!(blocked.code(), "user_in_control");
+
+        // Phone input dispatches window-scoped click + text + key without self-pausing ScreenPause.
+        hub.send_input(
+            77,
+            &tid,
+            LiveViewInputEvent::Mouse {
+                action: LiveViewMouseAction::Down,
+                x: 80,
+                y: 90,
+                button: LiveViewMouseButton::Left,
+                buttons: 1,
+                click_count: 1,
+                modifiers: 0,
+            },
+        )
+        .await
+        .expect("mouse down");
+        hub.send_input(
+            77,
+            &tid,
+            LiveViewInputEvent::Mouse {
+                action: LiveViewMouseAction::Up,
+                x: 80,
+                y: 90,
+                button: LiveViewMouseButton::Left,
+                buttons: 0,
+                click_count: 1,
+                modifiers: 0,
+            },
+        )
+        .await
+        .expect("mouse up -> click");
+        hub.send_input(
+            77,
+            &tid,
+            LiveViewInputEvent::Text {
+                text: LiveViewInputText::new("typed from phone").unwrap(),
+            },
+        )
+        .await
+        .expect("type_text");
+        hub.send_input(
+            77,
+            &tid,
+            LiveViewInputEvent::Key {
+                action: LiveViewKeyAction::Down,
+                key: "Enter".into(),
+                code: "Enter".into(),
+                key_code: Some(13),
+                text: None,
+                modifiers: 0,
+            },
+        )
+        .await
+        .expect("press_key");
+        assert!(
+            !engine.pause().is_paused(),
+            "phone live-view input must not self-pause ScreenPause"
+        );
+
+        let lines: Vec<Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        assert!(
+            lines.iter().any(|e| {
+                e["tool"] == "click"
+                    && e["args"]["target"]["window_id"] == 7
+                    && e["args"]["coordinate_space"] == "window_points"
+            }),
+            "expected window-scoped click in driver log: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|e| e["tool"] == "type_text" && e["args"]["text"] == "typed from phone"),
+            "expected type_text in driver log"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|e| e["tool"] == "press_key" && e["args"]["key"] == "return"),
+            "expected press_key in driver log"
+        );
+
+        // Rule 4: local desktop human input pauses CUA and immediately revokes phone takeover.
+        let now = now_ms() + 1_000;
+        assert!(record_monitored_human_input(
+            &engine.pause,
+            &engine.cursor_phases,
+            &engine.active_cursor_targets,
+            &engine.active_until,
+            &engine.live_control_state,
+            MonitoredHumanEvent {
+                now,
+                at: now,
+                kind: super::super::input_log::InputKind::Pointer,
+            },
+        ));
+        assert!(engine.pause().is_paused());
+        assert!(!engine.live_control_state.has_any_lease());
+        let notices = revoked.lock().unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].controller, LiveViewController::None);
+        drop(notices);
+
+        // Rule 1: secure input blocks takeover even after resume.
+        engine.pause().resume(now + 10);
+        engine.secure_input_override.store(true, Ordering::SeqCst);
+        let priv_err = hub
+            .take_control(
+                77,
+                ControlAlive::from(Arc::new(AtomicBool::new(true))),
+                &tid,
+                Arc::new(|_| {}),
+            )
+            .await
+            .expect_err("secure input must block desktop takeover");
+        assert_eq!(priv_err.code, "private");
     }
 }
