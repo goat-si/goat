@@ -28,8 +28,10 @@ GOAT 1 `apps/web/src/components/sidebar/SidebarUpdatePill.tsx:264-298` and `useU
 | `bot/watchdog.rs` `WatchdogAlert::id` for a started run | `channelWorkerStall.ts:19-26` (`stall:<taskId>:<runId>:<activityAt>`) | adapted: the work id is the worker thread id; one notice per quiet stretch |
 | `bot/watchdog.rs` `notify_stall`, `stall_text`; `goat2-contracts` `UserNotified.stall`, `NotifyKind::Notice`, `NotificationSource::Watchdog` | `channelWorkerStall.ts:12-17,27-42` (`stallNotice`, a receipt to the task's origin) | adapted: the origin surface is the bot's thread, as a `user.notified` notice (no inbox item, the bot is not woken); the copy offers Stop and Wait buttons instead of 'say "stop"' |
 | `work_stall_wait`, `WorkEntry.stall_waited`, `host_status.botStallAlerts` | `channelWorkerStall.ts:17` ("or keep waiting") | written new: GOAT 1's keep waiting is doing nothing; GOAT 2 records it so the work row leaves "no progress" for that stretch |
+
 | GOAT 2 adaptation | GOAT 1 source | Behavior |
 | --- | --- | --- |
+| `apps/web/src/v1/components/sidebar/SidebarProjectScope.tsx` | `apps/web/src/components/sidebar/SidebarProjectScope.tsx:53–194` @ 916b5ccc1b2 | The GOAT 2 header supplies project definitions and an optional source for activity order. The picker observes activity while its menu is open or while multiple selected icons are visible. Other callers use their supplied groups. |
 | `apps/web/src/desktop/newerHostUpdateCheck.ts` | `apps/web/src/components/sidebar/newerHostUpdateCheck.logic.ts:9-18` @ `916b5ccc1b2` | Check once per newer host or local feed version, using normalized GOAT 2 release tags. |
 
 ## Update dialog lists only what needs updating (2026-12-05)

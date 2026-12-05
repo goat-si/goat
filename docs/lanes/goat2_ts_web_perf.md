@@ -361,3 +361,35 @@ On the slice 8 squash, the production churn profile attributed 746 ms to the com
 | Reset React commits | 12 | 12 |
 
 The replacement test observed zero enumerations after the change. Inclusive profile time fell to 4 ms. The preview-session unit suite passed 51 tests. The targeted Chromium desktop Escape case passed, with two other cases excluded by its name filter. The real mesh run passed 30 of 35 gates. Return/focus interactions took 1.4/5.4 ms, visible long tasks numbered 1/0/1/0/4, hidden CPU measured 6.36%, and all 10,000 cards rendered in 727.8 ms. A separate experimental stream receiver in the real app took 678.4 ms for the reset and also passed 30 of 35 gates. That receiver was confined to the measurement.
+
+Slice 9 landed as `62b69c0538d`. The post-push compile check passed.
+
+The four-core verification of the actual slice 8 implementation also finished on cc-15. The production owner-load harness ran control/treatment/treatment/control/control/treatment. Median scroll p50/p95 improved from 22/28 to 17/20 ms, scroll task time from 5,413 to 3,925 ms, and style time from 2,398 to 1,090 ms. All six runs covered 240 frames and ended at offset 161,111 and height 307,670. First timeline paint improved from 492 to 426 ms and warm paint from 251 to 193 ms. The six selected tests passed in each run.
+
+### Q21 slice 10 — project activity and the closed project filter
+
+At 62b69c0538d, project selection took 399 ms of sampled CPU in Q5 churn. With 30 project records matching the mesh fixture's 30 machine folders, the same code took 747 ms. The header sorts raw cards and the visible list sorts its own filtered cards. Candidate 3c583b9a38 indexes timestamp contributions separately for both. A direct change updates the contributing group, including a decreased maximum or a tie. Unknown history rebuilds from the current cards. Terra xhigh reviewed the projection at 3c583b9a38.
+
+The production-entry regression enumerated two successor maps on the parent and zero on the candidate. Four focused files passed 31 cases, including forked history, ties, removals and forced collection of superseded maps and cards. A separate comparison with the actual sorter from 62b69c0538d matched the complete project-key order over 1,500 seeded steps for all three sort settings. Chromium showed the open filter reorder as activity moved from oak to elm, then applied the selected scope.
+
+| Production median of three on lidge | 62b69c0538d | 3c583b9a38 |
+|---|---:|---:|
+| Q5 churn main-thread ms / commits | 2,989 / 147 | 2,633 / 147 |
+| Q5 reset main-thread ms / commits | 178 / 12 | 177 / 12 |
+| 30 matching projects, churn main-thread ms / commits | 3,676 / 648 | 3,204 / 685 |
+| 30 matching projects, reset main-thread ms / commits | 260 / 17 | 249 / 17 |
+
+Sampled project selection fell to 59 ms in Q5 and 104 ms with matching projects. The matching-project commit ranges were 648–649 and 677–689. Each delivered reordering woke the header and the combobox trigger even when the filter was closed. The faster candidate processed 254 → 273 publications at the median. The commit regression held up publication of the candidate. Its separate real mesh run had 3.1/0.1 ms first interactions, 0/0/1/0/2 visible long tasks and a 744.6 ms reset, including 655.4 ms to caught-up and 89.2 ms to paint.
+
+#### Project filter commit and snapshot repairs
+
+The filter now reads live project activity when its menu is open or when two or more selected project icons can change order. In production Chromium an activity reorder caused one closed header render before the change. The repaired closed header and trigger each rendered zero times. The open menu followed updates, a keyboard reopen picked up intervening activity, and the multi-selected label reordered while the picker was closed. Terra xhigh reviewed 12653cb6a1. Its retention finding reproduced after the last consumer closed. The project group cache kept the last raw map and its card alive while the project definitions remained reachable. With a weak reference to that map, both were collected and a subsequent call without cards returned project-only ordering.
+
+| Production median of three on lidge, main-thread ms / React commits | 62b69c0538d | f9c914eafa |
+|---|---:|---:|
+| Q5 churn | 2,986 / 147 | 2,641 / 147 |
+| Q5 reset | 178 / 12 | 172 / 12 |
+| 30 matching projects churn | 3,722 / 649 | 3,022 / 147 |
+| 30 matching projects reset | 252 / 17 | 233 / 17 |
+
+The focused unit run passed 42 tests and the project-scope Playwright run passed both cases. In the real mesh run the return/focus interactions took 1.6/0.1 ms and the visible phases recorded 0/0/1/0/4 long tasks. All 10,000 cards rendered in 709.1 ms. The host logged its final socket flush 169.8 ms after the page received the reset marker. The page received caught-up 429.8 ms after that flush and painted the complete list 109.5 ms later. Both clocks ran on lidge. These intervals include scheduling and socket backpressure.

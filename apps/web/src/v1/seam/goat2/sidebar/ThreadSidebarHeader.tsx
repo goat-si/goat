@@ -37,7 +37,6 @@ import type { Goat2SidebarCard } from "./cardShell";
 import { environmentProjectsOf, sidebarProjectGroupsOf } from "./sidebarProjects";
 import { useWebT } from "../../../../i18n/index.ts";
 
-const NO_HOST_SUBSCRIBE = () => () => {};
 const EMPTY_HOST_CARDS: Readonly<Record<string, Goat2SidebarCard>> = {};
 const READ_EMPTY_HOST_CARDS = () => EMPTY_HOST_CARDS;
 
@@ -202,8 +201,7 @@ export function ThreadSidebarHeader(props: {
   const projectSortOrder = useClientSettings((s) => s.sidebarProjectSortOrder);
   const keybindings = useResolvedKeybindings();
   const hostClient = useOptionalHostClient();
-  // PERF-P0-05: the cards only order the project groups (by recent activity), so the header subscribes to that order:
-  // a card frame that leaves it unchanged keeps the previous groups array and re-renders nothing.
+  // The picker owns the activity-order subscription, so a closed single/no-scope header stays quiet.
   const lastGroups = useRef<ReturnType<typeof sidebarProjectGroupsOf> | null>(null);
   const readGroups = () => {
     const next = sidebarProjectGroupsOf(environmentProjectsOf(props.projects), {
@@ -216,7 +214,10 @@ export function ThreadSidebarHeader(props: {
     lastGroups.current = next;
     return next;
   };
-  const groups = useSyncExternalStore(hostClient ? hostClient.subscribe : NO_HOST_SUBSCRIBE, readGroups, readGroups);
+  const groups = sidebarProjectGroupsOf(environmentProjectsOf(props.projects), {
+    grouping: projectGroupingSettings,
+    sortOrder: projectSortOrder,
+  });
   const scoped = groups.filter((g) => search.scopeKeys.includes(g.projectKey));
   const newThreadShortcutLabel = shortcutLabelForCommand(keybindings, "chat.new");
   const isSearching = search.query.trim().length > 0;
@@ -269,6 +270,7 @@ export function ThreadSidebarHeader(props: {
       onAddProject={() => openCommandPalette({ open: "add-project" })}
       projectGroups={groups}
       scopedProjectGroups={scoped}
+      {...(hostClient ? { projectOrderSource: { subscribe: hostClient.subscribe, getSnapshot: readGroups } } : {})}
       projectScopeKeys={search.scopeKeys}
       setProjectScopeKeys={setThreadSidebarScopeKeys}
       openProjectSettings={(project) => {

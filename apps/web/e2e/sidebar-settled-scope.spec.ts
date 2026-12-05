@@ -27,3 +27,51 @@ test("the settled tail resets when the project scope changes", async ({ page }) 
   await expect(page.getByLabel("Filter threads by project: web-dashboard", { exact: true })).toBeVisible();
   await expect(settled).toHaveCount(10);
 });
+
+test("the open project filter follows a change in the most recent thread", async ({ page }) => {
+  await page.goto("/?fake=1NEM-1");
+  await expect(page.getByTestId("sidebar-settled-shelf-toggle")).toBeVisible();
+  let cardSeq = 30000;
+  const emitActivity = (active: "oak" | "elm") => page.evaluate(({ latest, seq }) => {
+    const fake = (window as unknown as { __goat2Fake: {
+      projectSubs: Set<string>;
+      cardSubs: Set<string>;
+      world: { threads: Record<string, { card: Record<string, unknown> }> };
+      emit(frame: unknown): void;
+    } }).__goat2Fake;
+    const projects = ["oak", "elm"];
+    const initial = "2026-11-29T00:00:00Z";
+    if (seq === 30000) {
+      const records = projects.map(id => ({ id, title: id, workspaceRoot: "/work/" + id,
+        defaultModelSelection: null, scripts: [], createdAt: initial, updatedAt: initial, deletedAt: null }));
+      for (const subId of fake.projectSubs) fake.emit({ type: "projects", subId, projects: records });
+    }
+    for (const projectId of projects) {
+      const at = latest === projectId ? "2026-12-01T00:00:00Z" : initial;
+      const card = { ...fake.world.threads["t-copy"]!.card, id: "row-" + projectId, projectId,
+        createdAt: at, updatedAt: at, latestUserMessageAt: at, cardSeq: seq };
+      for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+    }
+  }, { latest: active, seq: cardSeq++ });
+  await emitActivity("oak");
+  await page.getByLabel("Filter threads by project", { exact: true }).click();
+  const projects = page.getByRole("option", { name: /^(oak|elm)$/ });
+  await expect(projects.nth(0)).toHaveAccessibleName("oak");
+  await expect(projects.nth(1)).toHaveAccessibleName("elm");
+  await emitActivity("elm");
+  await expect(projects.nth(0)).toHaveAccessibleName("elm");
+  await expect(projects.nth(1)).toHaveAccessibleName("oak");
+  await projects.first().click();
+  const elm = page.getByLabel("Filter threads by project: elm", { exact: true });
+  await expect(elm).toBeVisible();
+  await emitActivity("oak");
+  await elm.focus();
+  await page.keyboard.press("Enter");
+  await expect(projects.first()).toHaveAccessibleName("oak");
+  await projects.first().click({ modifiers: ["Shift"] });
+  await page.keyboard.press("Escape");
+  await expect(projects).toHaveCount(0);
+  await expect(page.getByLabel("Filter threads by project: oak, elm", { exact: true })).toBeVisible();
+  await emitActivity("elm");
+  await expect(page.getByLabel("Filter threads by project: elm, oak", { exact: true })).toBeVisible();
+});
