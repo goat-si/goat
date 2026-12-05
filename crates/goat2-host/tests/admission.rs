@@ -244,13 +244,19 @@ async fn overflow_requeues_run(warm: bool, hard: bool) {
                 }
             }
             Some((
-                if warm { 1_000_000_000 } else { 100_000_000_000 },
+                if warm && !hard {
+                    20_000_000_000
+                } else {
+                    100_000_000_000
+                },
                 200_000_000_000,
             ))
-        } else if path == std::path::Path::new("/overflow-critical") && state.2 {
-            Some((100_000_000_000, 200_000_000_000))
-        } else {
+        } else if path == std::path::Path::new("/overflow-critical") && !state.2 {
             Some((1_000_000_000, 200_000_000_000))
+        } else if path.to_string_lossy().starts_with("/overflow-fill-") {
+            Some((20_000_000_000, 200_000_000_000))
+        } else {
+            Some((100_000_000_000, 200_000_000_000))
         }
     });
     let t = setup_with_disk_reader(Some(reader), Some(1), Duration::from_secs(30)).await;
@@ -386,6 +392,8 @@ async fn pressure_requeues_after_start_slot(hard: bool) {
                 && path != std::path::Path::new("/overflow-critical"))
         {
             Some((100_000_000_000, 200_000_000_000))
+        } else if path.to_string_lossy().starts_with("/overflow-fill-") {
+            Some((20_000_000_000, 200_000_000_000))
         } else {
             Some((1_000_000_000, 200_000_000_000))
         }
