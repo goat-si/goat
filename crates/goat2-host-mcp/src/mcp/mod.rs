@@ -308,6 +308,8 @@ pub(crate) fn check_outside_client_policy(
             | "html.render"
             | "bot.notes_read"
             | "bot.notes_change"
+            | "bot.propose"
+            | "bot.proposals"
             | "review_findings.record"
             | "review_findings.export"
             | "pull_request.watch"
@@ -1341,6 +1343,14 @@ async fn dispatch(
         }
         "bot.notes_read" => {
             host.bot_notes_read(caller, decode!(args, e, api::BotNotesReadArgs))
+                .await
+        }
+        "bot.propose" => {
+            host.bot_propose(caller, decode!(args, e, api::BotProposeArgs))
+                .await
+        }
+        "bot.proposals" => {
+            host.bot_proposals(caller, decode!(args, e, api::BotProposalsArgs))
                 .await
         }
         "bot.notes_change" => {

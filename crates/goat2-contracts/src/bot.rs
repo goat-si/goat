@@ -52,7 +52,10 @@ pub struct BotProposal {
     #[ts(optional, as = "Option<String>")]
     #[schemars(with = "Option<String>", length(max = 16384))]
     pub instructions: Option<String>,
-    #[serde(deserialize_with = "proposal_reason")]
+    #[serde(
+        deserialize_with = "proposal_reason",
+        serialize_with = "serialize_proposal_reason"
+    )]
     #[schemars(length(min = 1, max = 1000))]
     pub reason: String,
     pub expires_at: String,
@@ -71,6 +74,19 @@ fn proposal_reason<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<
         ));
     }
     Ok(value.to_owned())
+}
+
+fn serialize_proposal_reason<S: serde::Serializer>(
+    value: &str,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let value = value.trim();
+    if value.is_empty() || value.chars().count() > 1000 {
+        return Err(serde::ser::Error::custom(
+            "reason must contain 1 to 1000 characters",
+        ));
+    }
+    serializer.serialize_str(value)
 }
 
 /// `bots/<botId>.json` and the `bot_changed` payload.
@@ -156,6 +172,9 @@ mod tests {
         let mut invalid = input.clone();
         invalid["reason"] = "   ".into();
         assert!(serde_json::from_value::<BotProposal>(invalid).is_err());
+        let mut invalid = proposal;
+        invalid.reason = " ".into();
+        assert!(serde_json::to_value(invalid).is_err());
         let mut invalid = input;
         invalid["instructions"] = "x".repeat(16385).into();
         assert!(serde_json::from_value::<BotProposal>(invalid).is_err());

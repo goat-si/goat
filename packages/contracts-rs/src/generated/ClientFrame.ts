@@ -303,7 +303,7 @@ instructions?: string,
  * Bidirectional shared-memory isolation (`BotProfile.exclude_shared_memory`): when true the
  * bot reads and writes only `bots/<botId>/` memory.
  */
-excludeSharedMemory?: boolean, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "restore_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "list_bot_notes", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "write_bot_notes", reqId: string, clientRequestId: string, botId: BotId, text: string, expectedRevision?: string, } | { "type": "mark_read", reqId: string, clientRequestId: string, threadId: ThreadId,
+excludeSharedMemory?: boolean, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "restore_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "list_bot_proposals", reqId: string, clientRequestId: string, } | { "type": "resolve_bot_proposal", reqId: string, clientRequestId: string, proposalId: string, accept: boolean, } | { "type": "list_bot_notes", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "write_bot_notes", reqId: string, clientRequestId: string, botId: BotId, text: string, expectedRevision?: string, } | { "type": "mark_read", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * Machine that owns the thread; omitted for this host. A remote thread's read state lives on its
  * own machine, so the person's desktop, phone and reloads all see the same read state.

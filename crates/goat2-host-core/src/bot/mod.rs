@@ -16,6 +16,7 @@ pub mod models;
 pub mod notes;
 pub mod pool;
 pub mod pool_brain;
+pub mod proposals;
 pub mod registry;
 pub mod routing;
 pub mod watchdog;
@@ -35,6 +36,7 @@ use crate::engine::EngineInput;
 /// Bot state the host keeps in memory.
 #[derive(Debug)]
 pub struct BotState {
+    pub(crate) proposals_lock: tokio::sync::Mutex<()>,
     pub(crate) briefed: Mutex<brief::Briefed>,
     pub(crate) guards: Mutex<guards::Guards>,
     pub(crate) routes: Mutex<routing::Routes>,
@@ -68,6 +70,7 @@ pub struct BotState {
 impl Default for BotState {
     fn default() -> Self {
         Self {
+            proposals_lock: tokio::sync::Mutex::new(()),
             briefed: Mutex::default(),
             guards: Mutex::default(),
             routes: Mutex::default(),

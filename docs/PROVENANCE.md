@@ -3,6 +3,9 @@
 | GOAT 2 path | v1 source | Treatment |
 |---|---|---|
 | `crates/goat2-contracts/src/bot.rs` | `packages/contracts/src/botProfile.ts:70-83` @ `916b5ccc1b2` | Proposal fields and status adapted to Rust; face, expired status and accepted bot ID are GOAT 2 additions. |
+| `crates/goat2-host-core/src/bot/proposals.rs` | `apps/server/src/channels/channelBotProposals.ts:1-160` @ `916b5ccc1b2` | Proposal idempotency, cap, expiry and decision rules ported to Rust; host file storage and expiry broadcast are new. |
+| `crates/goat2-host-core/src/core/mcp_ops.rs`, `crates/goat2-host-mcp/src/mcp/mod.rs`, `crates/goat2-host-mcp-catalog/src/registry.json` | `apps/server/src/mcp/toolkits/channel/handlers.ts:295-320`, `tools.ts:138-144` @ `916b5ccc1b2` | Bot proposal tool adapted to GOAT 2's bot-only MCP path. |
+| `crates/goat2-host/tests/bot_runtime.rs` | `apps/server/src/channels/channelBotProposals.test.ts:1-84` @ `916b5ccc1b2` | Decision, expiry and accepted retry cases adapted to the Rust host harness; cap and clock-tick coverage are new. |
 
 `apps/mobile/src/state/use-selected-thread-worktree.ts` adapts GOAT 2 web's `apps/web/src/host/threadCwd.ts` at `7c42da712f`: prefer the host's effective cwd and never fall back to the project root for a worktree without a path. The original phone hook was lifted from GOAT 1 `apps/mobile/src/state/use-selected-thread-worktree.ts` @ `064e2b2814d05951c0493410f04582e56ea94243`.
 

@@ -554,6 +554,256 @@ async fn a_bot_reads_and_changes_its_notes_through_mcp() {
 }
 
 #[tokio::test]
+async fn bot_proposal_retry_accept_and_dismiss() {
+    let t = setup_quiet().await;
+    let (_, thread) = bot(&t);
+    say(&t, &thread, "proposal-start", "propose a helper").await;
+    let me = caller(&t, &thread).await;
+    let args = goat2_host::api::BotProposeArgs {
+        name: "Helper".into(),
+        face: None,
+        purpose: "Help".into(),
+        instructions: Some("Be helpful".into()),
+        reason: "Need help".into(),
+        client_request_id: "proposal-one".into(),
+    };
+    let mut outsider = me.clone();
+    outsider.kind = goat2_contracts::ThreadKind::User;
+    let refused = t.host.bot_propose(&outsider, args.clone()).await;
+    assert!(matches!(refused, SurfaceResult::Error { ref error } if error.reason == "not_a_bot"));
+    let first = t.host.bot_propose(&me, args.clone()).await;
+    let SurfaceResult::Ok { value, .. } = first else {
+        panic!("{first:?}")
+    };
+    let proposal_id = value["proposalId"].as_str().unwrap().to_owned();
+    let reconciled = t
+        .host
+        .bot_proposals(
+            &me,
+            goat2_host::api::BotProposalsArgs {
+                client_request_id: "proposal-one".into(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(reconciled, SurfaceResult::Ok { value, .. } if value["botProposals"][0]["proposalId"] == proposal_id)
+    );
+    let again = t.host.bot_propose(&me, args.clone()).await;
+    assert!(matches!(again, SurfaceResult::Ok { value, .. } if value["proposalId"] == proposal_id));
+    let mut changed = args.clone();
+    changed.name = "Different".into();
+    let conflict = t.host.bot_propose(&me, changed).await;
+    assert!(
+        matches!(conflict, SurfaceResult::Error { ref error } if error.reason == "idempotency_conflict")
+    );
+    let listed = command(
+        &t,
+        serde_json::json!({"type":"list_bot_proposals", "reqId":"l", "clientRequestId":"list"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed.bot_proposals.unwrap()[0].proposal_id, proposal_id);
+    let mut changes = t.host.watch_cards();
+    let resolve = |key: &str, accept: bool| serde_json::json!({"type":"resolve_bot_proposal", "reqId":key, "clientRequestId":key, "proposalId":proposal_id, "accept":accept});
+    let accepted = command(&t, resolve("accept", true)).await.unwrap();
+    let reconciled = t
+        .host
+        .bot_proposals(
+            &me,
+            goat2_host::api::BotProposalsArgs {
+                client_request_id: "proposal-one".into(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(reconciled, SurfaceResult::Ok { value, .. } if value["botProposals"][0]["status"] == "accepted")
+    );
+    let profile = accepted.bot.as_ref().unwrap();
+    assert_eq!(profile.name, "Helper");
+    assert_eq!(profile.purpose, "Help");
+    assert_eq!(profile.instructions.as_deref(), Some("Be helpful"));
+    assert_eq!(profile.face.shape, "squircle");
+    assert_eq!(profile.role, BotRole::Member);
+    assert!(std::iter::from_fn(|| changes.try_recv().ok()).any(|event| matches!(event, goat2_host::api::CardUpdate::BotChanged(bot) if Some(&bot.bot_id) == accepted.bot_id.as_ref())));
+    let again = command(&t, resolve("accept-again", true)).await.unwrap();
+    assert_eq!(accepted.bot_id, again.bot_id);
+    assert!(
+        t.host
+            .bots()
+            .iter()
+            .any(|b| Some(&b.bot_id) == accepted.bot_id.as_ref())
+    );
+    let mut next = args;
+    next.client_request_id = "proposal-two".into();
+    let SurfaceResult::Ok { value, .. } = t.host.bot_propose(&me, next).await else {
+        panic!("second proposal refused")
+    };
+    let second = value["proposalId"].as_str().unwrap();
+    command(&t, serde_json::json!({"type":"resolve_bot_proposal", "reqId":"dismiss", "clientRequestId":"dismiss", "proposalId":second, "accept":false})).await.unwrap();
+    let error = command(&t, serde_json::json!({"type":"resolve_bot_proposal", "reqId":"after-dismiss", "clientRequestId":"after-dismiss", "proposalId":second, "accept":true})).await.unwrap_err();
+    assert_eq!(error.reason, "not_found");
+    let t = reopen(t).await;
+    let after_restart = command(&t, resolve("accept-after-restart", true))
+        .await
+        .unwrap();
+    assert_eq!(accepted.bot_id, after_restart.bot_id);
+}
+
+#[tokio::test]
+async fn bot_proposals_expire_and_the_capacity_is_bounded() {
+    use chrono::TimeZone;
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+    struct ExpiryLogs(Arc<AtomicUsize>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ExpiryLogs {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if event.metadata().target() == "goat2_host_core::bot::proposals"
+                && *event.metadata().level() == tracing::Level::INFO
+            {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+    let log_count = Arc::new(AtomicUsize::new(0));
+    let dispatch =
+        tracing::Dispatch::new(tracing_subscriber::registry().with(ExpiryLogs(log_count.clone())));
+    let seconds = Arc::new(AtomicI64::new(1_800_000_000));
+    let clock = seconds.clone();
+    let t = setup_opts(move |options| {
+        quiet(options);
+        options.bot_guards.expiry_tick = Duration::from_secs(3600);
+        options.proposal_clock = Arc::new(move || {
+            chrono::Utc
+                .timestamp_opt(clock.load(Ordering::SeqCst), 0)
+                .single()
+                .unwrap()
+        });
+    })
+    .await;
+    let (_, thread) = bot(&t);
+    say(&t, &thread, "proposals-start", "propose helpers").await;
+    let me = caller(&t, &thread).await;
+    let mut changes = t.host.watch_cards();
+    let mut first_proposal = String::new();
+    for i in 0..50 {
+        let result = t
+            .host
+            .bot_propose(
+                &me,
+                goat2_host::api::BotProposeArgs {
+                    name: format!("Helper {i}"),
+                    face: None,
+                    purpose: "Help".into(),
+                    instructions: None,
+                    reason: "Useful".into(),
+                    client_request_id: format!("proposal-{i}"),
+                },
+            )
+            .await;
+        let SurfaceResult::Ok { value, .. } = result else {
+            panic!("{result:?}")
+        };
+        if i == 0 {
+            first_proposal = value["proposalId"].as_str().unwrap().to_owned();
+        }
+    }
+    let full = t
+        .host
+        .bot_propose(
+            &me,
+            goat2_host::api::BotProposeArgs {
+                name: "Overflow".into(),
+                face: None,
+                purpose: "Help".into(),
+                instructions: None,
+                reason: "Useful".into(),
+                client_request_id: "overflow".into(),
+            },
+        )
+        .await;
+    assert!(matches!(full, SurfaceResult::Error { ref error } if error.reason == "bot_limit"));
+    seconds.fetch_add(7 * 24 * 3600, Ordering::SeqCst);
+    let listed = command(&t, serde_json::json!({"type":"list_bot_proposals", "reqId":"expired", "clientRequestId":"expired"})).with_subscriber(dispatch.clone()).await.unwrap();
+    assert!(listed.bot_proposals.unwrap().is_empty());
+    let error = command(&t, serde_json::json!({"type":"resolve_bot_proposal", "reqId":"expired-resolve", "clientRequestId":"expired-resolve", "proposalId":first_proposal, "accept":true})).await.unwrap_err();
+    assert_eq!(error.reason, "not_found");
+    let expired = std::iter::from_fn(|| changes.try_recv().ok()).filter(|event| matches!(event, goat2_host::api::CardUpdate::BotProposalChanged(p) if p.status == goat2_contracts::BotProposalStatus::Expired)).count();
+    assert_eq!(expired, 50);
+    command(&t, serde_json::json!({"type":"list_bot_proposals", "reqId":"again", "clientRequestId":"again"})).with_subscriber(dispatch).await.unwrap();
+    assert_eq!(log_count.load(Ordering::SeqCst), 50);
+    assert!(!std::iter::from_fn(|| changes.try_recv().ok()).any(|event| matches!(event, goat2_host::api::CardUpdate::BotProposalChanged(p) if p.status == goat2_contracts::BotProposalStatus::Expired)));
+    let fresh = t
+        .host
+        .bot_propose(
+            &me,
+            goat2_host::api::BotProposeArgs {
+                name: "Fresh".into(),
+                face: None,
+                purpose: "Help".into(),
+                instructions: None,
+                reason: "Useful".into(),
+                client_request_id: "fresh".into(),
+            },
+        )
+        .await;
+    assert!(matches!(fresh, SurfaceResult::Ok { .. }));
+    let persisted: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(t.dir.path().join("bots/proposals/store.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(persisted.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn bot_proposal_expiry_tick_broadcasts_without_a_list_request() {
+    use chrono::TimeZone;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let seconds = Arc::new(AtomicI64::new(1_800_000_000));
+    let clock = seconds.clone();
+    let t = setup_opts(move |options| {
+        quiet(options);
+        options.bot_guards.expiry_tick = Duration::from_millis(50);
+        options.proposal_clock = Arc::new(move || {
+            chrono::Utc
+                .timestamp_opt(clock.load(Ordering::SeqCst), 0)
+                .single()
+                .unwrap()
+        });
+    })
+    .await;
+    let (_, thread) = bot(&t);
+    say(&t, &thread, "tick-start", "propose a helper").await;
+    let me = caller(&t, &thread).await;
+    let mut changes = t.host.watch_cards();
+    let result = t
+        .host
+        .bot_propose(
+            &me,
+            goat2_host::api::BotProposeArgs {
+                name: "Tick helper".into(),
+                face: None,
+                purpose: "Help".into(),
+                instructions: None,
+                reason: "Useful".into(),
+                client_request_id: "tick-proposal".into(),
+            },
+        )
+        .await;
+    assert!(matches!(result, SurfaceResult::Ok { .. }));
+    seconds.fetch_add(7 * 24 * 3600, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if matches!(changes.recv().await.unwrap(), goat2_host::api::CardUpdate::BotProposalChanged(p) if p.status == goat2_contracts::BotProposalStatus::Expired) { break; }
+        }
+    }).await.expect("expiry tick did not broadcast");
+}
+
+#[tokio::test]
 async fn bot_notes_list_and_write_with_a_revision_check() {
     let t = setup().await;
     let (b, _) = bot(&t);

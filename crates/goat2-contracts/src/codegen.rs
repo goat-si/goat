@@ -1147,6 +1147,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "thread_card",
         "card_file",
         "bot_profile",
+        "bot_proposal",
         "channel_attention_event",
         "decision_answer_input",
         "decision_escalate_input",

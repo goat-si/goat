@@ -1,0 +1,10 @@
+{
+  "proposalId": "proposal-1",
+  "name": "Helper",
+  "face": { "shape": "squircle", "color": "zinc", "goat": false },
+  "purpose": "Help",
+  "instructions": "Be helpful",
+  "reason": "The team needs help",
+  "expiresAt": "2026-12-12T00:00:00Z",
+  "status": "pending"
+}

@@ -801,6 +801,26 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
+    /// A bot reads pending proposals.
+    async fn bot_proposals(&self, caller: &Caller, args: BotProposalsArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no bot proposals here",
+            false,
+        )
+    }
+    /// A bot proposes a member bot for review.
+    async fn bot_propose(&self, caller: &Caller, args: BotProposeArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no bot proposals here",
+            false,
+        )
+    }
     /// A bot saves or corrects a note.
     async fn bot_notes_change(&self, caller: &Caller, args: BotNotesChangeArgs) -> SurfaceResult {
         let _ = (caller, args);

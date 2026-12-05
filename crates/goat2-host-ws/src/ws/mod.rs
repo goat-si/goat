@@ -3132,6 +3132,16 @@ async fn cards(
                         },
                     );
                 }
+                Some(Ok(CardUpdate::BotProposalChanged(proposal))) => {
+                    client.flush_held(&tx, &sub_id);
+                    send(
+                        &tx,
+                        HostFrame::BotProposalChanged {
+                            sub_id: sub_id.clone(),
+                            proposal: Box::new((*proposal).clone()),
+                        },
+                    );
+                }
                 Some(Ok(CardUpdate::BotRemoved { bot_id })) => {
                     client.flush_held(&tx, &sub_id);
                     send(

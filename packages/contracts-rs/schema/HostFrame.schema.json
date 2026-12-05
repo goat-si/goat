@@ -600,6 +600,77 @@
       ],
       "type": "object"
     },
+    "BotProposal": {
+      "description": "A proposed member bot awaiting a person's decision.",
+      "properties": {
+        "botId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expiresAt": {
+          "type": "string"
+        },
+        "face": {
+          "$ref": "#/$defs/BotFace"
+        },
+        "instructions": {
+          "maxLength": 16384,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "proposalId": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/BotProposalStatus"
+        }
+      },
+      "required": [
+        "proposalId",
+        "name",
+        "face",
+        "purpose",
+        "reason",
+        "expiresAt",
+        "status"
+      ],
+      "type": "object"
+    },
+    "BotProposalStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "pending",
+            "accepted",
+            "dismissed",
+            "expired"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "BotRole": {
       "description": "`main` is the GOAT bot; every other bot is a `member`.",
       "enum": [
@@ -1577,6 +1648,15 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "botProposals": {
+          "items": {
+            "$ref": "#/$defs/BotProposal"
+          },
+          "type": [
+            "array",
+            "null"
           ]
         },
         "checkpointRevert": {
@@ -23582,6 +23662,27 @@
         "type",
         "subId",
         "bot"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A proposed bot changed state (on the `subscribe_cards` stream).",
+      "properties": {
+        "proposal": {
+          "$ref": "#/$defs/BotProposal"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "bot_proposal_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "proposal"
       ],
       "type": "object"
     },
