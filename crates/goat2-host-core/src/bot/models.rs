@@ -9,10 +9,18 @@
 //! of the same family (the slug without its version, `gpt-6-astra` -> `gpt-6.2-astra`). With no
 //! catalog, or a catalog without models, the selection stays and the UI shows v1's unavailable
 //! state.
+//!
+//! No silent downgrade (Clean-Slate Bot PRD v3, safety invariant 1): a family match is never an
+//! older version than the one selected, and a bot whose model a person selected, or whose thread
+//! has started, is never moved to the catalog default, to another provider, or to a model that
+//! would drop its options. Such a bot keeps its selection (profile and thread untouched) and the
+//! pass reports a [ModelRefusal]. Only an unstarted bot whose model the host picked by itself
+//! (the main bot's first start) still follows the catalog default or the best other provider.
 
 use goat2_contracts::{
-    ModelSelection, ProviderOptionDescriptor, ProviderOptionRole, ProviderOptionSelection,
-    ProviderOptionSelectionValue, ServerProviderEntry, ServerProviderModel, ServerProviderState,
+    BotProfile, ModelSelection, ProviderInstanceId, ProviderOptionDescriptor, ProviderOptionRole,
+    ProviderOptionSelection, ProviderOptionSelectionValue, ServerProviderEntry,
+    ServerProviderModel, ServerProviderState,
 };
 
 use crate::core::Host;
@@ -241,8 +249,13 @@ fn family(slug: &str) -> (String, Vec<u32>) {
     (words.join("-"), version)
 }
 
-/// The newest catalog model of the selection's family (owner fix).
-pub fn same_family(models: &[ServerProviderModel], selected: &str) -> Option<String> {
+/// The newest catalog model of the selection's family whose version is `at_least` or
+/// `below` the selected one.
+fn newest_of_family(
+    models: &[ServerProviderModel],
+    selected: &str,
+    at_least: bool,
+) -> Option<String> {
     let (want, version) = family(selected.trim());
     if version.is_empty() || want.is_empty() {
         return None;
@@ -250,32 +263,292 @@ pub fn same_family(models: &[ServerProviderModel], selected: &str) -> Option<Str
     models
         .iter()
         .map(|m| (family(&m.slug), &m.slug))
-        .filter(|((f, v), _)| *f == want && !v.is_empty())
+        .filter(|((f, v), _)| *f == want && !v.is_empty() && (*v >= version) == at_least)
         .max_by(|((_, a), _), ((_, b), _)| a.cmp(b))
         .map(|(_, slug)| slug.clone())
 }
 
-/// The model a selection runs as in this catalog; None = nothing fits (keep it, shown unavailable).
-pub fn resolve(models: &[ServerProviderModel], driver: &str, selected: &str) -> Option<String> {
-    selectable(models, driver, selected)
-        .or_else(|| same_family(models, selected))
-        .or_else(|| {
-            models
-                .iter()
-                .find(|m| m.is_default == Some(true))
-                .or_else(|| models.first())
-                .map(|m| m.slug.clone())
-        })
+/// The newest catalog model of the selection's family, never an older version than the one
+/// selected (owner fix: `gpt-6-astra` -> `gpt-6.2-astra`; `gpt-6.3-astra` never becomes
+/// `gpt-6.2-astra`).
+pub fn same_family(models: &[ServerProviderModel], selected: &str) -> Option<String> {
+    newest_of_family(models, selected, true)
 }
 
-/// Point every bot whose default model is missing from its provider's catalog at the model it
-/// resolves to: the profile's default and the bot thread's selection (when the thread still runs
-/// the old default; a model a person picked on the thread is left alone).
+/// Whether `candidate` is an older version of `selected`'s family (`gpt-6.2-astra` for
+/// `gpt-6.3-astra`), however it was found: slug, name, alias or catalog default.
+fn older_in_family(selected: &str, candidate: &str) -> bool {
+    let (want, version) = family(selected.trim());
+    let (found, found_version) = family(candidate.trim());
+    !want.is_empty()
+        && !version.is_empty()
+        && found == want
+        && !found_version.is_empty()
+        && found_version < version
+}
+
+/// The model a selection runs as in this catalog without substituting anything: the model it
+/// names (slug, name, alias) or a same-or-newer version of its family, never an older version
+/// of its family (even when a catalog alias or name points there). None = it is unavailable.
+pub fn resolve(models: &[ServerProviderModel], driver: &str, selected: &str) -> Option<String> {
+    selectable(models, driver, selected)
+        .filter(|model| !older_in_family(selected, model))
+        .or_else(|| same_family(models, selected))
+}
+
+/// Why a bot keeps its default model instead of being moved to another one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelRefusal {
+    /// The catalog only has older versions of the selected model's family.
+    Downgrade {
+        selected: String,
+        newest_available: String,
+    },
+    /// The selected model is not in the catalog and nothing of its family is the same or newer;
+    /// `fallback` is the catalog default it would otherwise have become.
+    ModelUnavailable {
+        selected: String,
+        fallback: Option<String>,
+    },
+    /// The model the selection resolves to does not offer these options of the selection.
+    OptionsDropped { model: String, dropped: Vec<String> },
+    /// The selection's provider is missing, turned off or lists no models; `fallback` is the
+    /// provider it would otherwise have moved to.
+    ProviderUnavailable {
+        instance_id: ProviderInstanceId,
+        fallback: Option<ProviderInstanceId>,
+    },
+}
+
+impl std::fmt::Display for ModelRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Downgrade {
+                selected,
+                newest_available,
+            } => write!(
+                f,
+                "{selected} is not available here; only the older {newest_available} is, and a model is never downgraded on its own"
+            ),
+            Self::ModelUnavailable { selected, .. } => write!(
+                f,
+                "{selected} is not available here; the selected model is kept until it is available or another model is picked"
+            ),
+            Self::OptionsDropped { model, dropped } => write!(
+                f,
+                "{model} does not offer {}; the selected options are kept",
+                dropped.join(", ")
+            ),
+            Self::ProviderUnavailable { instance_id, .. } => write!(
+                f,
+                "provider {instance_id} is not available here; the selected provider is kept"
+            ),
+        }
+    }
+}
+
+/// The ids of the options in `options` that `descriptors` cannot carry with the same value,
+/// including one that maps onto the same target option as an earlier one with another value
+/// (`reasoningEffort: high` and `effort: low` both landing on `effort`).
+fn dropped_options(
+    options: Option<&[ProviderOptionSelection]>,
+    descriptors: &[ProviderOptionDescriptor],
+) -> Vec<String> {
+    let mut kept: Vec<ProviderOptionSelection> = Vec::new();
+    let mut dropped = Vec::new();
+    for opt in options.unwrap_or_default() {
+        let mapped = sanitize_options_for_descriptors(Some(std::slice::from_ref(opt)), descriptors)
+            .and_then(|mapped| mapped.into_iter().next());
+        match mapped {
+            Some(mapped) => match kept.iter().find(|k| k.id == mapped.id) {
+                Some(earlier) if earlier.value == mapped.value => {}
+                Some(_) => dropped.push(opt.id.clone()),
+                None => kept.push(mapped),
+            },
+            None => dropped.push(opt.id.clone()),
+        }
+    }
+    dropped
+}
+
+/// Why nothing in `models` may stand in for `selected`.
+fn unavailable(models: &[ServerProviderModel], selected: &str) -> ModelRefusal {
+    match newest_of_family(models, selected, false) {
+        Some(newest_available) => ModelRefusal::Downgrade {
+            selected: selected.to_owned(),
+            newest_available,
+        },
+        None => ModelRefusal::ModelUnavailable {
+            selected: selected.to_owned(),
+            fallback: default_model_slug(models),
+        },
+    }
+}
+
+/// The selection a bot's default runs as in one provider's catalog.
 ///
-/// When an unstarted bot's current provider is missing, disabled, or has no models (e.g. Main Bot
-/// fell back to Codex at boot before the catalog arrived, while only Claude / Antigravity / Grok
-/// is enabled), move that unstarted bot to the best available enabled provider's default model.
-/// Started bots and enabled providers with models are never moved across providers.
+/// `may_substitute` is true only for an unstarted bot whose model the host picked by itself: it
+/// alone may become the catalog default (or, when that is an older version of its family, the
+/// first model that is not) or lose options the new model lacks. Every other bot keeps its
+/// selection unless the catalog has the model it names (or a same-or-newer version of its
+/// family) with all of its options.
+pub fn resolve_selection(
+    models: &[ServerProviderModel],
+    driver: &str,
+    selection: &ModelSelection,
+    may_substitute: bool,
+) -> Result<ModelSelection, ModelRefusal> {
+    let model = match resolve(models, driver, &selection.model) {
+        Some(model) => model,
+        None if may_substitute => {
+            let allowed: Vec<&ServerProviderModel> = models
+                .iter()
+                .filter(|m| !older_in_family(&selection.model, &m.slug))
+                .collect();
+            match allowed
+                .iter()
+                .find(|m| m.is_default == Some(true))
+                .or_else(|| allowed.first())
+            {
+                Some(m) => m.slug.clone(),
+                None => return Err(unavailable(models, &selection.model)),
+            }
+        }
+        None => return Err(unavailable(models, &selection.model)),
+    };
+    let mut next = selection.clone();
+    if let Some(descriptors) = models
+        .iter()
+        .find(|m| m.slug == model)
+        .and_then(|m| m.capabilities.as_ref())
+        .and_then(|c| c.option_descriptors.as_deref())
+    {
+        let dropped = dropped_options(selection.options.as_deref(), descriptors);
+        if !dropped.is_empty() && !may_substitute {
+            return Err(ModelRefusal::OptionsDropped { model, dropped });
+        }
+        next.options = sanitize_options_for_descriptors(selection.options.as_deref(), descriptors);
+    }
+    next.model = model;
+    Ok(next)
+}
+
+/// What a reconciliation pass does with one bot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Decision {
+    Keep,
+    Refused(ModelRefusal),
+    /// Same provider, another model or options (resolved by [resolve_selection]).
+    Resolve {
+        old: ModelSelection,
+        next: ModelSelection,
+    },
+    /// An unstarted host-picked bot moves to the best available provider.
+    Move {
+        old: ModelSelection,
+        next: ModelSelection,
+    },
+}
+
+fn decide(host: &Host, list: &[ServerProviderEntry], bot: &BotProfile) -> Decision {
+    if bot.archived_at.is_some() {
+        return Decision::Keep;
+    }
+    let selection = &bot.default_model_selection;
+    let entry = list.iter().find(|e| e.instance_id == selection.instance_id);
+    if entry.is_some_and(is_checking_status) {
+        // Still probing an enabled provider: wait for its probe to finish before deciding.
+        return Decision::Keep;
+    }
+    let card = host.inner.store.card(&bot.session_thread_id);
+    // A bot without a thread card counts as started: nothing may be substituted for it.
+    let started = card
+        .as_ref()
+        .is_none_or(|card| crate::core::commands::thread_started(host, card));
+    let may_substitute = !started && super::registry::default_model_chosen_by_host(host, bot);
+    match entry {
+        Some(entry) if entry.enabled && !entry.probe.models.is_empty() => {
+            match resolve_selection(
+                &entry.probe.models,
+                &entry.driver,
+                selection,
+                may_substitute,
+            ) {
+                Ok(next) if next == *selection => Decision::Keep,
+                Ok(next) => Decision::Resolve {
+                    old: selection.clone(),
+                    next,
+                },
+                Err(refusal) => Decision::Refused(refusal),
+            }
+        }
+        _ => {
+            let fallback = best_provider_selection(list)
+                .filter(|next| next.instance_id != selection.instance_id);
+            let Some(card) = card.filter(|_| may_substitute) else {
+                return Decision::Refused(ModelRefusal::ProviderUnavailable {
+                    instance_id: selection.instance_id.clone(),
+                    fallback: fallback.map(|next| next.instance_id),
+                });
+            };
+            if card.engine.model_selection != *selection
+                || card.engine.provider_instance_id != selection.instance_id
+            {
+                return Decision::Keep;
+            }
+            match fallback {
+                Some(next) => Decision::Move {
+                    old: selection.clone(),
+                    next,
+                },
+                None => Decision::Keep,
+            }
+        }
+    }
+}
+
+/// Log a refusal once per bot until its decision changes (passes run on every catalog change).
+fn report(host: &Host, bot: &BotProfile, decision: &Decision) {
+    static REPORTED: std::sync::Mutex<Vec<(String, ModelRefusal)>> =
+        std::sync::Mutex::new(Vec::new());
+    let key = format!(
+        "{}\0{}",
+        host.options().data_dir.display(),
+        bot.bot_id.as_str()
+    );
+    let mut reported = REPORTED.lock().expect("reported refusals");
+    let before = reported.iter().position(|(k, _)| *k == key);
+    let Decision::Refused(refusal) = decision else {
+        if let Some(at) = before {
+            reported.swap_remove(at);
+        }
+        return;
+    };
+    match before {
+        Some(at) if reported[at].1 == *refusal => return,
+        Some(at) => reported[at].1 = refusal.clone(),
+        None => reported.push((key, refusal.clone())),
+    }
+    tracing::warn!(
+        bot = %bot.bot_id,
+        instance = %bot.default_model_selection.instance_id,
+        model = %bot.default_model_selection.model,
+        refusal = ?refusal,
+        "bot default model kept: {refusal}"
+    );
+}
+
+/// Point every bot whose default model resolves differently in its provider's catalog at that
+/// model: the profile's default and the bot thread's selection (when the thread still runs the
+/// old default; a model a person picked on the thread is left alone). Only exact, alias and
+/// same-or-newer family matches with every option kept are applied, except for an unstarted bot
+/// whose model the host picked by itself, which also follows the catalog default.
+///
+/// When such an unstarted host-picked bot's provider is missing, disabled, or has no models (e.g.
+/// Main Bot fell back to Codex at boot before the catalog arrived, while only Claude /
+/// Antigravity / Grok is enabled), move it to the best available enabled provider's default
+/// model. A started bot, or one whose model a person selected, is never moved: it keeps its
+/// selection and the pass reports why ([ModelRefusal]).
 ///
 /// With `probe_only` nothing is written: it answers whether a pass would change a bot. `only_bot`
 /// limits the pass to one bot.
@@ -287,37 +560,14 @@ fn reconcile(host: &Host, probe_only: bool, only_bot: Option<&goat2_contracts::B
         if only_bot.is_some_and(|id| *id != bot.bot_id) {
             continue;
         }
-        if bot.archived_at.is_some() {
-            continue;
+        let decision = decide(host, &list, &bot);
+        if probe_only {
+            report(host, &bot, &decision);
         }
-        let selection = &bot.default_model_selection;
-        let entry = list.iter().find(|e| e.instance_id == selection.instance_id);
-        match entry {
-            Some(entry) if entry.enabled && !entry.probe.models.is_empty() => {
-                let Some(model) = resolve(&entry.probe.models, &entry.driver, &selection.model)
-                else {
-                    continue;
-                };
-                let old = selection.clone();
-                let mut next = old.clone();
-                next.model = model.clone();
-                if let Some(descriptors) = entry
-                    .probe
-                    .models
-                    .iter()
-                    .find(|m| m.slug == next.model)
-                    .and_then(|m| m.capabilities.as_ref())
-                    .and_then(|c| c.option_descriptors.as_deref())
-                {
-                    next.options =
-                        sanitize_options_for_descriptors(next.options.as_deref(), descriptors);
-                }
-                if next == old {
-                    continue;
-                }
-                if probe_only {
-                    return true;
-                }
+        match decision {
+            Decision::Keep | Decision::Refused(_) => {}
+            Decision::Resolve { .. } | Decision::Move { .. } if probe_only => return true,
+            Decision::Resolve { old, next } => {
                 // The bot thread first, decided on its current card: only while it still runs
                 // exactly the old default (a model or options a person picked since stay).
                 let thread = &bot.session_thread_id;
@@ -339,46 +589,20 @@ fn reconcile(host: &Host, probe_only: bool, only_bot: Option<&goat2_contracts::B
                     continue;
                 }
                 // Then the profile, only while it still holds the same old default.
-                let updated = super::registry::update_bot_if(host, &bot.bot_id, |b| {
-                    if b.default_model_selection != old {
-                        return false;
-                    }
-                    b.default_model_selection = next.clone();
-                    true
-                });
+                let updated = super::registry::update_bot_default_from_catalog(
+                    host,
+                    &bot.bot_id,
+                    &old,
+                    &next,
+                );
                 if let Err(err) = updated {
                     tracing::warn!(bot = %bot.bot_id, %err, "bot default model not updated");
                     continue;
                 }
-                let old = old.model;
-                tracing::info!(bot = %bot.bot_id, from = %old, to = %model, "bot default model resolved against the catalog");
+                tracing::info!(bot = %bot.bot_id, from = %old.model, to = %next.model, "bot default model resolved against the catalog");
             }
-            // Still probing an enabled provider: wait for its probe to finish before deciding.
-            Some(entry) if is_checking_status(entry) => continue,
-            _ => {
-                // Provider is missing, disabled, or has no models: move only if unstarted.
+            Decision::Move { old, next } => {
                 let thread = &bot.session_thread_id;
-                let Some(card) = host.inner.store.card(thread) else {
-                    continue;
-                };
-                if crate::core::commands::thread_started(host, &card) {
-                    continue;
-                }
-                let old = selection.clone();
-                if card.engine.model_selection != old
-                    || card.engine.provider_instance_id != old.instance_id
-                {
-                    continue;
-                }
-                let Some(next) = best_provider_selection(&list) else {
-                    continue;
-                };
-                if next.instance_id == old.instance_id {
-                    continue;
-                }
-                if probe_only {
-                    return true;
-                }
                 let mut emitted = false;
                 let moved = host.append_decided(thread, |card| {
                     if card.engine.model_selection == old
@@ -404,13 +628,12 @@ fn reconcile(host: &Host, probe_only: bool, only_bot: Option<&goat2_contracts::B
                 if !emitted {
                     continue;
                 }
-                let updated = super::registry::update_bot_if(host, &bot.bot_id, |b| {
-                    if b.default_model_selection != old {
-                        return false;
-                    }
-                    b.default_model_selection = next.clone();
-                    true
-                });
+                let updated = super::registry::update_bot_default_from_catalog(
+                    host,
+                    &bot.bot_id,
+                    &old,
+                    &next,
+                );
                 if let Err(err) = updated {
                     tracing::warn!(bot = %bot.bot_id, %err, "bot default provider not updated");
                     continue;
@@ -458,6 +681,26 @@ fn deferred_candidates(host: &Host) -> Vec<goat2_contracts::BotProfile> {
         .collect()
 }
 
+/// A person's deferred provider switch as it may be sent to the thread: the selection itself
+/// (alias or same-or-newer family normalized, every option kept), `Ok(None)` while its provider
+/// is still being probed, or why it waits. Without a catalog for the target (none loaded, no
+/// entry, no models) the selection goes as it is: nothing is substituted or stripped.
+pub(crate) fn deferred_selection(
+    host: &Host,
+    selection: &ModelSelection,
+) -> Result<Option<ModelSelection>, ModelRefusal> {
+    let Some(list) = host.inner.providers.current() else {
+        return Ok(Some(selection.clone()));
+    };
+    match list.iter().find(|e| e.instance_id == selection.instance_id) {
+        Some(entry) if is_checking_status(entry) => Ok(None),
+        Some(entry) if !entry.probe.models.is_empty() => {
+            resolve_selection(&entry.probe.models, &entry.driver, selection, false).map(Some)
+        }
+        _ => Ok(Some(selection.clone())),
+    }
+}
+
 /// Finish deferred bot provider switches, then [reconcile] against the catalog. One pass runs at
 /// a time. Each bot is decided under its thread's change fence (so a ChangeThread in flight on
 /// that thread finishes first) and the command lock (so it never interleaves with update_bot or
@@ -486,7 +729,12 @@ async fn reconcile_locked(host: &Host) {
         let Some(card) = host.inner.store.card(&bot.session_thread_id) else {
             continue;
         };
-        let selection = sanitize_selection_options(host, &bot.default_model_selection, true);
+        // Never stripped or substituted: a selection the target catalog cannot run as chosen
+        // waits (pending switch, profile and thread untouched); [reconcile] reports why.
+        let selection = match deferred_selection(host, &bot.default_model_selection) {
+            Ok(Some(selection)) => selection,
+            Ok(None) | Err(_) => continue,
+        };
         let (reply, result) = tokio::sync::oneshot::channel();
         let sent = host.send(
             &bot.session_thread_id,

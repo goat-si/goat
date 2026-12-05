@@ -2418,7 +2418,13 @@ impl Actor {
                         .is_some_and(|instance| instance.enabled)
                     && providers
                         .model_elsewhere(selection.instance_id.as_str(), &selection.model)
-                        .is_none();
+                        .is_none()
+                    // The catalog may have changed since the pass checked it: the selection must
+                    // still run as chosen (no stripped options, no other model).
+                    && matches!(
+                        crate::bot::models::deferred_selection(&self.host, &selection),
+                        Ok(Some(ref valid)) if *valid == selection
+                    );
                 let result = if still_wanted {
                     Box::pin(self.switch_provider(selection, true, None, None)).await
                 } else {
@@ -4845,6 +4851,24 @@ impl Actor {
             self.deferred_bot_switch = None;
             let _ = self.persist_deferred_bot_switch(None);
             return false;
+        };
+        // No silent downgrade (PRD v3 invariant 1): the pending selection is applied only as the
+        // current catalog can run it (same model or a same-or-newer one, every option kept).
+        // Otherwise it stays pending (here, on disk and as the bot's default) and the catalog
+        // pass reports why; a later catalog change or turn end tries again.
+        let selection = match crate::bot::models::deferred_selection(&self.host, &selection) {
+            Ok(Some(valid)) => valid,
+            Ok(None) => return false,
+            Err(refusal) => {
+                tracing::warn!(
+                    thread = %self.id,
+                    target = %selection.instance_id,
+                    model = %selection.model,
+                    refusal = ?refusal,
+                    "deferred bot provider switch waits: {refusal}"
+                );
+                return false;
+            }
         };
         if card.engine.provider_instance_id == selection.instance_id {
             self.deferred_bot_switch = None;
@@ -12244,23 +12268,22 @@ mod switch_blocker_tests {
         .await
         .unwrap();
 
-        // Finish the turn: deferred switch is dropped and bot profile reconciles back to codex.
+        // Finish the turn: the thread stays on codex in Plan, while the person's cursor pick
+        // stays the bot's default and its switch stays pending until cursor is back (no silent
+        // downgrade, PRD v3 invariant 1: bot/registry.rs sync_bot_after_deferred_switch).
+        let cursor_pick = ModelSelection {
+            instance_id: ProviderInstanceId::new("cursor"),
+            model: "cursor-model".into(),
+            options: None,
+        };
         assert!(codex.finish_turn(&tid, "done on codex"));
         tokio::time::timeout(Duration::from_secs(5), async {
-            while host.store().card(&tid).unwrap().status != ThreadStatus::Idle
-                || host
-                    .bot(&main.bot_id)
-                    .unwrap()
-                    .default_model_selection
-                    .instance_id
-                    .as_str()
-                    != "codex"
-            {
+            while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("bot profile reconciled back to codex after dropped deferred switch");
+        .expect("turn finished on codex");
 
         let card = host.store().card(&tid).unwrap();
         assert_eq!(card.engine.provider_instance_id.as_str(), "codex");
@@ -12269,8 +12292,12 @@ mod switch_blocker_tests {
             Some(goat2_contracts::ProviderInteractionMode::Plan)
         );
         assert_eq!(
+            host.bot(&main.bot_id).unwrap().default_model_selection,
+            cursor_pick
+        );
+        assert_eq!(
             crate::bot::registry::persisted_pending_deferred_switch(&host, &card),
-            None
+            Some(cursor_pick)
         );
         host.shutdown().await;
     }
