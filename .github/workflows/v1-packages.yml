@@ -10,18 +10,39 @@ on:
     branches:
       - goat2
       - main
+    paths:
+      - "packages/v1/**"
+      - "packages/contracts-rs/**"
+      - "packages/usage-model/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "tsconfig.base.json"
+      - "patches/**"
+      - ".github/workflows/v1-packages.yml"
   pull_request:
     branches:
       - goat2
       - main
+    paths:
+      - "packages/v1/**"
+      - "packages/contracts-rs/**"
+      - "packages/usage-model/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "tsconfig.base.json"
+      - "patches/**"
+      - ".github/workflows/v1-packages.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  # Same rule as ci.yml: pull requests cancel the running check, branch pushes let it finish.
+  # Dispatched runs get their own per-run group (matching ci.yml / OpenCodex #5037) so a concurrent dispatch
+  # never cancels requested evidence; PRs cancel superseded runs and branch pushes let in-flight runs finish.
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || format('{0}-{1}', github.event_name, github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

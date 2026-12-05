@@ -1,7 +1,8 @@
 # CI policy (owner, 2026-12-04; modelled on lidge-jun/opencodex .github/workflows/ci.yml):
-# * A push to goat2/main and a pull request run only the fast subset: Repo Hygiene, "Fast TypeScript checks"
-#   (pnpm -r typecheck, check:ratchets) and "Fast Rust check" (cargo fmt --check, cargo check). Desks gate every
-#   landing locally first (scripts/lane-merge.sh), so post-merge CI is a smoke check.
+# * A push to goat2/main and a pull request run only the fast subset: Repo Hygiene, plus path-filtered
+#   "Fast TypeScript checks" (pnpm -r typecheck, check:ratchets) and "Fast Rust check" (cargo fmt --check, cargo check).
+#   Docs/governance-only changes skip both fast code checks; Rust-free UI/mobile/v1 changes skip "Fast Rust check".
+#   Desks gate every landing locally first (scripts/lane-merge.sh), so post-merge CI is a smoke check.
 # * The full suite (Rust lint and test shards, Pen, Web & Desktop, Web browser, Mobile) runs only on a manual
 #   workflow_dispatch with lane=full (or one narrower lane) on the SHA to check. A release needs a green lane=full
 #   run on its exact SHA: scripts/goat2-release.ts REQUIRED_CI_JOBS and goat2-release.yml prepare require those job
@@ -540,10 +541,95 @@ jobs:
           git fetch --no-tags --depth=1 origin "$V1_LIFT_REF_FULL"
           GOAT_V1_LIFT_SOURCE="$GITHUB_WORKSPACE" python3 scripts/v1-lift.py --check
 
-  # Fast subset (every push, pull request and dispatch; see the CI policy at the top). Names differ from every
-  # REQUIRED_CI_JOBS entry on purpose: a run with only these jobs never satisfies the release gate.
+  # Lightweight change detector for the fast push/PR jobs (job-level filter rather than workflow-level `paths:` so
+  # Repo Hygiene always produces explicit green evidence on docs-only PRs and required checks never stall Pending).
+  # Fail-open on any diff ambiguity so checks are never silently skipped.
+  changes:
+    name: Detect changed areas
+    if: ${{ github.event_name != 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ts: ${{ steps.detect.outputs.ts }}
+      rust: ${{ steps.detect.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Classify changed paths
+        id: detect
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          fail_open() {
+            echo "changes: $1 -> running both fast checks (fail-open)"
+            {
+              echo "ts=true"
+              echo "rust=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          diff_files=""
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+              fail_open "missing merge parent HEAD^1 on pull_request"
+            fi
+            diff_files="$(git -c core.quotepath=false diff --name-only HEAD^1 HEAD)" || fail_open "git diff failed on pull_request"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if [[ ! "${BEFORE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+              fail_open "no previous push SHA"
+            fi
+            if ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$BEFORE_SHA" 2>/dev/null || fail_open "could not fetch push base $BEFORE_SHA"
+            fi
+            diff_files="$(git -c core.quotepath=false diff --name-only "$BEFORE_SHA" HEAD)" || fail_open "git diff failed on push"
+          else
+            fail_open "unhandled event '$EVENT_NAME'"
+          fi
+
+          if [ -z "$diff_files" ]; then
+            fail_open "empty diff file list"
+          fi
+
+          # Docs/governance-only paths (never read by pnpm typecheck, ratchets, or cargo check).
+          # Nested READMEs like crates/goat2-parity/README.md are excluded because tests use include_str!.
+          docs_only_re='^(docs/|assets/|LICENSES/|\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)'
+          # Paths independent of cargo fmt / cargo check (matches scripts/lane-merge.sh RUST_FREE + docs).
+          # crates/ uses include_str! from packages/contracts-rs/, packages/secret-redaction/, apps/server/, pen/, scripts/.
+          rust_free_re='^(apps/web/|apps/mobile/|apps/desktop/src/|packages/v1/|docs/|assets/|LICENSES/|\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)'
+
+          need_ts="false"
+          need_rust="false"
+          while IFS= read -r path; do
+            [ -n "$path" ] || continue
+            if ! [[ "$path" =~ $docs_only_re ]]; then
+              need_ts="true"
+            fi
+            if ! [[ "$path" =~ $rust_free_re ]]; then
+              need_rust="true"
+            fi
+          done <<< "$diff_files"
+
+          {
+            echo "ts=$need_ts"
+            echo "rust=$need_rust"
+          } >> "$GITHUB_OUTPUT"
+          echo "changes: ts=$need_ts rust=$need_rust"
+
+  # Fast subset (push and pull_request, path-filtered via `changes`; see the CI policy at the top). Names differ from
+  # every REQUIRED_CI_JOBS entry on purpose: a run with only these jobs never satisfies the release gate.
+  # On workflow_dispatch: fast-typescript runs only for lane=full|web (packages/* typecheck coverage), while fast-rust
+  # is skipped because rust-lint already runs cargo fmt + clippy (a strict superset) on lane=full|rust.
   fast-typescript:
     name: Fast TypeScript checks
+    needs: [changes]
+    if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'web')) || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.ts == 'true')) }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
@@ -589,6 +675,8 @@ jobs:
 
   fast-rust:
     name: Fast Rust check
+    needs: [changes]
+    if: ${{ !failure() && !cancelled() && github.event_name != 'workflow_dispatch' && needs.changes.outputs.rust == 'true' }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
