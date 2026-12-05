@@ -1554,7 +1554,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             Ok(taken) => { let (tx, host) = (tx.clone(), app.host.clone()); tokio::spawn(async move { send(&tx, crate::forge::ws::serve_read(&*host, taken).await) }); continue; }
                             Err(frame) => frame,
                         };
-                        if matches!(&frame, ClientFrame::StorageCleanupCandidates { .. } | ClientFrame::StorageCleanupRequest { .. } | ClientFrame::StorageCleanupExecute { .. })
+                        if matches!(&frame, ClientFrame::StorageCleanupRequest { .. } | ClientFrame::StorageCleanupExecute { .. })
                             && (!cfg!(any(target_os = "linux", target_os = "macos")) || !app.host.serves_storage_cleanup_approval()) {
                             if let Some(req_id) = req_id {
                                 send(&tx, HostFrame::command_err(req_id, crate::api::command_error(crate::api::Reason::NotAvailable, "Storage cleanup is unavailable.")));
@@ -6521,6 +6521,26 @@ mod tests {
     const ANSWER_MARK: &str = "ANSWER-CONTENT-";
     #[async_trait]
     impl WsHost for Fake {
+        async fn storage_cleanup_candidates(
+            &self,
+            _client_request_id: String,
+        ) -> Result<goat2_contracts::StorageCleanupCandidates, Box<goat2_contracts::CommandError>>
+        {
+            Ok(goat2_contracts::StorageCleanupCandidates {
+                items: vec![goat2_contracts::StorageCleanupCandidate {
+                    item_id: "item".into(),
+                    kind: "worktree".into(),
+                    path: "/fixture".into(),
+                    bytes: Some(10),
+                    eligible: false,
+                    reason: "protected".into(),
+                    thread_id: None,
+                    snapshot_ref: None,
+                }],
+                partial: false,
+                omissions: vec![],
+            })
+        }
         fn read_refreshed_since(&self, card_seq: u64) -> Vec<ThreadId> {
             self.read_refreshed
                 .lock()
@@ -6902,14 +6922,25 @@ mod tests {
     }
     #[tokio::test]
     async fn storage_cleanup_unavailable_and_unauthenticated() {
-        let (_dir, _host, url) = setup().await;
+        let (_dir, host, url) = setup().await;
+        assert!(!host.serves_storage_cleanup_approval());
         assert!(
             matches!(tokio_tungstenite::connect_async(format!("{url}?token=bad")).await,
             Err(tokio_tungstenite::tungstenite::Error::Http(ref r)) if r.status() == 401)
         );
         let mut ws = connect(&url).await;
-        for frame in [
+        write(
+            &mut ws,
             json!({"type":"storage_cleanup_candidates","reqId":"1","clientRequestId":"a"}),
+        )
+        .await;
+        let inventory = read(&mut ws).await;
+        assert_eq!(inventory["ok"], true);
+        assert_eq!(
+            inventory["value"]["storageCleanupCandidates"]["items"][0]["reason"],
+            "protected"
+        );
+        for frame in [
             json!({"type":"storage_cleanup_request","reqId":"2","clientRequestId":"b","itemIds":["item"]}),
             json!({"type":"storage_cleanup_execute","reqId":"3","clientRequestId":"c","approvalToken":"token"}),
         ] {
