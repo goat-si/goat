@@ -97,10 +97,27 @@ export async function resolveToolOutputImageSource(
 }
 
 export const timelineHostAtom = Atom.make<HostClient | null>(null).pipe(Atom.keepAlive);
+export const activeTimelineThreadAtom = Atom.make<{ readonly threadId: string | null; readonly cwd: string | null }>({
+  threadId: null,
+  cwd: null,
+}).pipe(Atom.keepAlive);
 export const historyAddressRevisionAtom = Atom.make(0).pipe(Atom.keepAlive);
 const hostAtom = timelineHostAtom;
 const installedHosts = new Map<HostClient, number>();
+const installedThreadScopes: Array<{ readonly token: symbol; readonly threadId: string; readonly cwd: string | null }> = [];
 const historyAddresses = new Map<HostClient, Map<symbol, { ownerThreadId: string; addresses: ReadonlyMap<string, HistoryAddress> }>>();
+
+export function installTimelineThreadScope(threadId: string, cwd: string | null): () => void {
+  const token = Symbol(threadId);
+  installedThreadScopes.push({ token, threadId, cwd });
+  appAtomRegistry.set(activeTimelineThreadAtom, { threadId, cwd });
+  return () => {
+    const idx = installedThreadScopes.findIndex((entry) => entry.token === token);
+    if (idx >= 0) installedThreadScopes.splice(idx, 1);
+    const tail = installedThreadScopes.at(-1);
+    appAtomRegistry.set(activeTimelineThreadAtom, tail ? { threadId: tail.threadId, cwd: tail.cwd } : { threadId: null, cwd: null });
+  };
+}
 
 export function findHistoryAddress(client: HostClient, sourceThreadId: string, key: string): { ownerThreadId: string; address: HistoryAddress } | undefined {
   for (const { ownerThreadId, addresses } of historyAddresses.get(client)?.values() ?? []) {

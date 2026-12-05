@@ -4488,3 +4488,11 @@ GOAT 1 had no equivalent: thread launch required a project (`apps/server/src/mcp
 | GOAT 2 | GOAT 1 | Adaptation |
 |---|---|---|
 | `apps/web/src/v1/components/sidebar/SidebarThreadRow.tsx` tooltip roots | `apps/web/src/components/sidebar/SidebarThreadRow.tsx:1023,1193` @ 916b5ccc1b2 | Adapted: preserve each v1 tooltip root and trigger while mounting its popup only after first open, retaining it for exit transitions and reopening. |
+
+## Lane `goat2_chat_media_parity` S1 — Web Lightbox, Zoom/Pan, Turn Gallery & Media Actions (2026-12-06)
+
+| GOAT 2 path | GOAT 1 source (`origin/dev` @ `98ff572b9c2`) | Treatment |
+|---|---|---|
+| `apps/web/src/v1/seam/components/chat/ZoomableImage.tsx` | `apps/web/src/components/chat/ZoomableImage.tsx:1-260` | adapted: 1x-8x cursor-anchored click/Ctrl+wheel/two-finger touch pinch zoom, drag-to-pan, SVG unbounded vector zoom, keyboard `+`/`-`/`0`/Enter/Space/Arrows, imperative toolbar handle, localized ARIA/live region |
+| `apps/web/src/v1/seam/components/chat/markdownImageGallery.ts` | `apps/web/src/components/chat/markdownImageGallery.ts:1-81` | adapted: `markdownImageItems` WeakMap + DOM gallery collection across `[data-turn-media-gallery]`, `[data-image-gallery]`, and `.chat-markdown` |
+| `apps/web/src/v1/seam/components/chat/ExpandedImageDialog.tsx`, `ExpandedImagePreview.tsx`, `ChatMarkdownMedia.tsx`, `apps/web/src/v1/seam/state/assets.ts`, `apps/web/src/v1/seam/goat2/timeline/{hostItems.ts,screenCellThumbnails.tsx,V1ThreadTimeline.tsx}`, `apps/web/src/v1/seam/goat2/BotMarkdown.tsx` | `apps/web/src/components/chat/ExpandedImageDialog.tsx:78-416`, `apps/web/src/components/media/{MediaActions.tsx,MediaVideoPlayer.tsx,mediaContent.ts}` | adapted: upgrades lightbox to `ZoomableImage` + `MediaVideoPlayer` + `MediaActions` context menu + visible toolbar (Zoom `-`/`%`/`+`, Copy image, Save, Share, Open file, Close) + touch swipe + thumbnail filmstrip + backdrop drag safety + focus return; unifies `ScreenCellThumbnails` into `ExpandedImageDialog`; resolves attachment `threadId` in `seam/state/assets.ts`; passes thread/cwd context in `V1BotMarkdown` |

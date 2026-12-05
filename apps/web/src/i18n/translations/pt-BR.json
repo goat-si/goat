@@ -6259,5 +6259,22 @@
   "pullRequestPanel.revertChanges": "Reverter alterações",
   "pullRequestPanel.confirmClose": "Confirmar fechamento?",
   "pullRequestPanel.confirmRevert": "Confirmar reversão?",
-  "pullRequestPanel.methodRebaseShort": "Rebase"
+  "pullRequestPanel.methodRebaseShort": "Rebase",
+  "chat.mediaZoomIn": "Aumentar zoom",
+  "chat.mediaZoomOut": "Diminuir zoom",
+  "chat.mediaZoomPercent": "Zoom de {percent}%",
+  "chat.mediaZoomReset": "Ajustar à tela",
+  "chat.mediaCopyImage": "Copiar imagem",
+  "chat.mediaImageCopied": "Imagem copiada",
+  "chat.mediaCopyImageFailed": "Não foi possível copiar a imagem",
+  "chat.mediaSave": "Salvar",
+  "chat.mediaSaveAria": "Salvar {name}",
+  "chat.mediaDownloadStarted": "Download iniciado",
+  "chat.mediaSaveFailed": "Não foi possível salvar a mídia",
+  "chat.mediaShare": "Compartilhar",
+  "chat.mediaShareAria": "Compartilhar {name}",
+  "chat.mediaThumbStripAria": "Miniaturas de mídia",
+  "chat.mediaSelectIndex": "Mostrar {index} de {total}: {name}",
+  "chat.mediaZoomableAria": "{name}, imagem com zoom",
+  "chat.mediaZoomableDesc": "Clique para aproximar ou ajustar. Faça pinça ou Ctrl+rolagem para dar zoom, role ou arraste para mover. Use Enter para alternar o zoom, +/- para ajustar e 0 para redefinir."
 }

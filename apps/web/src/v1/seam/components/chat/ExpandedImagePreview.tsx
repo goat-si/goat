@@ -35,9 +35,18 @@ export interface ExpandedImageItem {
   actionsSource?: MediaActionSource;
 }
 
+export interface ExpandedImageLabels {
+  readonly dialogAria?: string | undefined;
+  readonly previousAria?: string | undefined;
+  readonly nextAria?: string | undefined;
+  readonly counterKind?: "screen-cell" | undefined;
+}
+
 export interface ExpandedImagePreview {
   images: ExpandedImageItem[];
   index: number;
+  readonly threadId?: string | undefined;
+  readonly labels?: ExpandedImageLabels | undefined;
 }
 
 export function expandedImageKey(preview: ExpandedImagePreview): string {

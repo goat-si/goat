@@ -6259,5 +6259,22 @@
   "pullRequestPanel.revertChanges": "변경 사항 되돌리기",
   "pullRequestPanel.confirmClose": "닫기를 확인할까요?",
   "pullRequestPanel.confirmRevert": "되돌리기를 확인할까요?",
-  "pullRequestPanel.methodRebaseShort": "리베이스"
+  "pullRequestPanel.methodRebaseShort": "리베이스",
+  "chat.mediaZoomIn": "확대",
+  "chat.mediaZoomOut": "축소",
+  "chat.mediaZoomPercent": "{percent}% 확대",
+  "chat.mediaZoomReset": "화면에 맞추기",
+  "chat.mediaCopyImage": "이미지 복사",
+  "chat.mediaImageCopied": "이미지를 복사했습니다",
+  "chat.mediaCopyImageFailed": "이미지를 복사하지 못했습니다",
+  "chat.mediaSave": "저장",
+  "chat.mediaSaveAria": "{name} 저장",
+  "chat.mediaDownloadStarted": "다운로드를 시작했습니다",
+  "chat.mediaSaveFailed": "미디어를 저장하지 못했습니다",
+  "chat.mediaShare": "공유",
+  "chat.mediaShareAria": "{name} 공유",
+  "chat.mediaThumbStripAria": "미디어 썸네일",
+  "chat.mediaSelectIndex": "{total}개 중 {index}번 보기: {name}",
+  "chat.mediaZoomableAria": "{name}, 확대 가능한 이미지",
+  "chat.mediaZoomableDesc": "클릭해 확대하거나 화면에 맞춥니다. 핀치 또는 Ctrl+스크롤로 확대/축소하고, 스크롤이나 드래그로 이동합니다. Enter로 확대 전환, +/-로 배율 조절, 0으로 화면 맞춤을 할 수 있습니다."
 }

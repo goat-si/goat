@@ -6259,5 +6259,22 @@
   "pullRequestPanel.revertChanges": "Änderungen rückgängig machen",
   "pullRequestPanel.confirmClose": "Schließen bestätigen?",
   "pullRequestPanel.confirmRevert": "Rücknahme bestätigen?",
-  "pullRequestPanel.methodRebaseShort": "Rebase"
+  "pullRequestPanel.methodRebaseShort": "Rebase",
+  "chat.mediaZoomIn": "Vergrößern",
+  "chat.mediaZoomOut": "Verkleinern",
+  "chat.mediaZoomPercent": "{percent} % Zoom",
+  "chat.mediaZoomReset": "An Ansicht anpassen",
+  "chat.mediaCopyImage": "Bild kopieren",
+  "chat.mediaImageCopied": "Bild kopiert",
+  "chat.mediaCopyImageFailed": "Bild konnte nicht kopiert werden",
+  "chat.mediaSave": "Speichern",
+  "chat.mediaSaveAria": "{name} speichern",
+  "chat.mediaDownloadStarted": "Download gestartet",
+  "chat.mediaSaveFailed": "Medium konnte nicht gespeichert werden",
+  "chat.mediaShare": "Teilen",
+  "chat.mediaShareAria": "{name} teilen",
+  "chat.mediaThumbStripAria": "Medienvorschauen",
+  "chat.mediaSelectIndex": "{index} von {total} anzeigen: {name}",
+  "chat.mediaZoomableAria": "{name}, zoombares Bild",
+  "chat.mediaZoomableDesc": "Klicken zum Vergrößern oder Einpassen. Mit Fingern oder Strg+Scrollen zoomen, zum Verschieben scrollen oder ziehen. Enter schaltet Zoom um, +/- zoomt, 0 passt an."
 }

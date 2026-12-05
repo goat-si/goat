@@ -6259,5 +6259,22 @@
   "pullRequestPanel.revertChanges": "Revert changes",
   "pullRequestPanel.confirmClose": "Confirm close?",
   "pullRequestPanel.confirmRevert": "Confirm revert?",
-  "pullRequestPanel.methodRebaseShort": "Rebase"
+  "pullRequestPanel.methodRebaseShort": "Rebase",
+  "chat.mediaZoomIn": "Zoom in",
+  "chat.mediaZoomOut": "Zoom out",
+  "chat.mediaZoomPercent": "{percent}% zoom",
+  "chat.mediaZoomReset": "Reset zoom to fit",
+  "chat.mediaCopyImage": "Copy image",
+  "chat.mediaImageCopied": "Image copied",
+  "chat.mediaCopyImageFailed": "Could not copy image",
+  "chat.mediaSave": "Save",
+  "chat.mediaSaveAria": "Save {name}",
+  "chat.mediaDownloadStarted": "Download started",
+  "chat.mediaSaveFailed": "Could not save media",
+  "chat.mediaShare": "Share",
+  "chat.mediaShareAria": "Share {name}",
+  "chat.mediaThumbStripAria": "Media thumbnails",
+  "chat.mediaSelectIndex": "Show {index} of {total}: {name}",
+  "chat.mediaZoomableAria": "{name}, zoomable image",
+  "chat.mediaZoomableDesc": "Click to zoom in or return to fit. Pinch or Ctrl+scroll to zoom, scroll or drag to pan. Use Enter to toggle zoom, plus or minus to zoom, and 0 to fit."
 }

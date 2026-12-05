@@ -6259,5 +6259,22 @@
   "pullRequestPanel.revertChanges": "Отменить изменения",
   "pullRequestPanel.confirmClose": "Подтвердить закрытие?",
   "pullRequestPanel.confirmRevert": "Подтвердить отмену?",
-  "pullRequestPanel.methodRebaseShort": "Перебазирование"
+  "pullRequestPanel.methodRebaseShort": "Перебазирование",
+  "chat.mediaZoomIn": "Увеличить",
+  "chat.mediaZoomOut": "Уменьшить",
+  "chat.mediaZoomPercent": "Масштаб {percent}%",
+  "chat.mediaZoomReset": "Подогнать по размеру",
+  "chat.mediaCopyImage": "Копировать изображение",
+  "chat.mediaImageCopied": "Изображение скопировано",
+  "chat.mediaCopyImageFailed": "Не удалось скопировать изображение",
+  "chat.mediaSave": "Сохранить",
+  "chat.mediaSaveAria": "Сохранить {name}",
+  "chat.mediaDownloadStarted": "Загрузка началась",
+  "chat.mediaSaveFailed": "Не удалось сохранить медиафайл",
+  "chat.mediaShare": "Поделиться",
+  "chat.mediaShareAria": "Поделиться {name}",
+  "chat.mediaThumbStripAria": "Миниатюры медиафайлов",
+  "chat.mediaSelectIndex": "Показать {index} из {total}: {name}",
+  "chat.mediaZoomableAria": "{name}, масштабируемое изображение",
+  "chat.mediaZoomableDesc": "Нажмите, чтобы увеличить или вернуть исходный размер. Сводите пальцы или используйте Ctrl+колесо для масштабирования, прокручивайте или перетаскивайте для панорамирования. Enter переключает масштаб, +/- меняет его, 0 сбрасывает."
 }

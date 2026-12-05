@@ -6259,5 +6259,22 @@
   "pullRequestPanel.revertChanges": "変更を取り消す",
   "pullRequestPanel.confirmClose": "クローズを確認しますか？",
   "pullRequestPanel.confirmRevert": "取り消しを確認しますか？",
-  "pullRequestPanel.methodRebaseShort": "リベース"
+  "pullRequestPanel.methodRebaseShort": "リベース",
+  "chat.mediaZoomIn": "拡大",
+  "chat.mediaZoomOut": "縮小",
+  "chat.mediaZoomPercent": "{percent}% ズーム",
+  "chat.mediaZoomReset": "画面に合わせる",
+  "chat.mediaCopyImage": "画像をコピー",
+  "chat.mediaImageCopied": "画像をコピーしました",
+  "chat.mediaCopyImageFailed": "画像をコピーできませんでした",
+  "chat.mediaSave": "保存",
+  "chat.mediaSaveAria": "{name}を保存",
+  "chat.mediaDownloadStarted": "ダウンロードを開始しました",
+  "chat.mediaSaveFailed": "メディアを保存できませんでした",
+  "chat.mediaShare": "共有",
+  "chat.mediaShareAria": "{name}を共有",
+  "chat.mediaThumbStripAria": "メディアサムネイル",
+  "chat.mediaSelectIndex": "{total}件中{index}件目を表示: {name}",
+  "chat.mediaZoomableAria": "{name}、拡大可能な画像",
+  "chat.mediaZoomableDesc": "クリックで拡大または画面合わせを切り替えます。ピンチまたはCtrl+スクロールで拡大・縮小し、スクロールまたはドラッグで移動できます。Enterで切替、+/-で倍率変更、0でリセットします。"
 }

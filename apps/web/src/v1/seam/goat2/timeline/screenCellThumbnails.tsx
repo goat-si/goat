@@ -1,23 +1,19 @@
-// GOAT 2 seam (P3-S thumbnails, web half / MCP-5 UX-STATE-01): a finished screen cell's thumbnails on its
-// goat_screen_run tool row, as v1 showed a cell's images on that call's row (apps/server/src/cua/ComputerUseCallApps.ts
-// present() + screenRow, which tie the row to its cell @916b5ccc1b2). Renders geometry-matched skeletons while URLs
-// resolve, inline error + retry tiles on image failure, and an accessible lightbox dialog with keyboard navigation.
-import { createContext, use, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+// GOAT 2 seam (P3-S thumbnails, web half / MCP-5 UX-STATE-01 / goat2_chat_media_parity S1):
+// a finished screen cell's thumbnails on its goat_screen_run tool row, as v1 showed a cell's images
+// on that call's row (apps/server/src/cua/ComputerUseCallApps.ts present() + screenRow @916b5ccc1b2).
+// Renders geometry-matched skeletons while URLs resolve, inline error + retry tiles on image failure,
+// and opens the unified ExpandedImageDialog (zoom, pan, copy, save, gallery swipe).
+import { createContext, use, useContext, useEffect, useState } from "react";
 import { isKnownTurnItem, type ScreenCellImageRef } from "@goat2/contracts-rs";
 import type { AssetResource } from "@goat/contracts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import type { LogLine } from "../../../../host/wire.ts";
 import { useWebT } from "../../../../i18n/index.ts";
-import {
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  RefreshCwIcon,
-  TriangleAlertIcon,
-  XIcon,
-} from "../../../components/solar";
+import { RefreshCwIcon, TriangleAlertIcon } from "../../../components/solar";
+import { TimelineRowCtx, type TimelineRowSharedState } from "../../../components/chat/timelineRowContext.ts";
 import { useAssetUrls } from "../../assets/assetUrls.ts";
-import { v1PortalRoot } from "../../base-ui/portalRoot.ts";
+import { ExpandedImageDialog } from "../../components/chat/ExpandedImageDialog.tsx";
+import type { ExpandedImagePreview } from "../../components/chat/ExpandedImagePreview.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { mintThreadAssetUrl, sanitizeMediaUrl } from "./assetUrl.ts";
 import { useTimelineThreadId } from "./threadContext.ts";
@@ -143,19 +139,12 @@ export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined })
   }) as AssetResource);
   const urls = useAssetUrls(GOAT2_ENVIRONMENT_ID, resources);
 
+  const rowCtx = useContext(TimelineRowCtx) as TimelineRowSharedState | null;
   const [failedIds, setFailedIds] = useState<Readonly<Record<string, boolean>>>({});
   const [timedOutIds, setTimedOutIds] = useState<Readonly<Record<string, boolean>>>({});
   const [retryCounts, setRetryCounts] = useState<Readonly<Record<string, number>>>({});
   const [refreshedUrls, setRefreshedUrls] = useState<Readonly<Record<string, string>>>({});
-  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
-  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
-  const openerRef = useRef<HTMLElement | null>(null);
-
-  const imageCount = images.length;
-  const activeLightboxIndex =
-    lightboxIndex !== null && imageCount > 0
-      ? ((lightboxIndex % imageCount) + imageCount) % imageCount
-      : null;
+  const [localPreview, setLocalPreview] = useState<ExpandedImagePreview | null>(null);
 
   const pendingSignature = images
     .map((image, index) => {
@@ -189,38 +178,6 @@ export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined })
     }, 4000);
     return () => window.clearTimeout(timer);
   }, [pendingSignature]);
-
-  // ratchet-allow react-effect-hooks -- Moves focus into the screenshot lightbox on open and restores focus to the opener on close.
-  useEffect(() => {
-    if (activeLightboxIndex === null) {
-      openerRef.current?.focus();
-      openerRef.current = null;
-      return;
-    }
-    if (openerRef.current === null && typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
-      openerRef.current = document.activeElement;
-    }
-    closeButtonRef.current?.focus();
-  }, [activeLightboxIndex !== null]);
-
-  // ratchet-allow react-effect-hooks -- Handles Escape and arrow navigation while the screenshot lightbox dialog is open.
-  useEffect(() => {
-    if (activeLightboxIndex === null || typeof window === "undefined") return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setLightboxIndex(null);
-      } else if (event.key === "ArrowLeft" && imageCount > 1) {
-        event.preventDefault();
-        setLightboxIndex((cur) => (cur === null ? null : (cur - 1 + imageCount) % imageCount));
-      } else if (event.key === "ArrowRight" && imageCount > 1) {
-        event.preventDefault();
-        setLightboxIndex((cur) => (cur === null ? null : (cur + 1) % imageCount));
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeLightboxIndex, imageCount]);
 
   if (images.length === 0) return null;
 
@@ -263,102 +220,38 @@ export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined })
     return { isResolving, safeSrc, hasError };
   };
 
-  const activeImage = activeLightboxIndex !== null ? (images[activeLightboxIndex] ?? null) : null;
-  const activeResolved =
-    activeLightboxIndex !== null && activeImage !== null
-      ? resolveImage(activeImage, activeLightboxIndex)
-      : null;
-
-  const lightboxDialog =
-    activeLightboxIndex !== null && activeImage !== null && activeResolved !== null ? (
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={t("screenCell.dialogAria", {
-          current: activeLightboxIndex + 1,
-          total: imageCount,
-        })}
-        data-screen-cell-lightbox=""
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
-        onClick={(event) => {
-          if (event.target === event.currentTarget) setLightboxIndex(null);
-        }}
-      >
-        <div className="flex max-h-[90vh] max-w-[92vw] flex-col overflow-hidden rounded-xl border border-border/80 bg-background text-foreground shadow-2xl">
-          <div className="flex items-center justify-between gap-3 border-b border-border/60 px-4 py-2.5">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="truncate text-sm font-medium">
-                {t("screenCell.screenLabel", { index: activeLightboxIndex + 1 })}
-              </span>
-              <span
-                data-screen-cell-counter=""
-                className="shrink-0 text-xs text-muted-foreground tabular-nums"
-              >
-                {activeLightboxIndex + 1} / {imageCount}
-              </span>
-            </div>
-            <button
-              ref={closeButtonRef}
-              type="button"
-              aria-label={t("screenCell.closePreviewAria")}
-              onClick={() => setLightboxIndex(null)}
-              className="inline-flex size-7 items-center justify-center rounded-md border border-transparent text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-            >
-              <XIcon aria-hidden="true" className="size-4" />
-            </button>
-          </div>
-          <div className="relative flex min-h-[14rem] max-h-[78vh] max-w-[88vw] items-center justify-center bg-muted/30 p-4">
-            {imageCount > 1 ? (
-              <button
-                type="button"
-                aria-label={t("screenCell.previousAria")}
-                onClick={() => setLightboxIndex((activeLightboxIndex - 1 + imageCount) % imageCount)}
-                className="absolute left-3 z-10 inline-flex size-8 items-center justify-center rounded-full border border-border bg-background/90 text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
-              >
-                <ChevronLeftIcon aria-hidden="true" className="size-4" />
-              </button>
-            ) : null}
-
-            {activeResolved.hasError || !activeResolved.safeSrc ? (
-              <div
-                role="alert"
-                className="flex flex-col items-center gap-2 px-6 py-8 text-center text-xs text-muted-foreground"
-              >
-                <TriangleAlertIcon aria-hidden="true" className="size-4" />
-                <span>{t("screenCell.unavailable")}</span>
-                <button
-                  type="button"
-                  onClick={() => handleRetry(activeImage.attachmentId)}
-                  className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
-                >
-                  <RefreshCwIcon aria-hidden="true" className="size-3" />
-                  <span>{t("screenCell.retry")}</span>
-                </button>
-              </div>
-            ) : (
-              <img
-                key={`${activeImage.attachmentId}:full:${retryCounts[activeImage.attachmentId] ?? 0}`}
-                src={activeResolved.safeSrc}
-                alt={t("screenCell.screenLabel", { index: activeLightboxIndex + 1 })}
-                onError={() => markFailed(activeImage.attachmentId)}
-                className="max-h-[72vh] max-w-[82vw] rounded-lg border border-border/60 object-contain"
-              />
-            )}
-
-            {imageCount > 1 ? (
-              <button
-                type="button"
-                aria-label={t("screenCell.nextAria")}
-                onClick={() => setLightboxIndex((activeLightboxIndex + 1) % imageCount)}
-                className="absolute right-3 z-10 inline-flex size-8 items-center justify-center rounded-full border border-border bg-background/90 text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
-              >
-                <ChevronRightIcon aria-hidden="true" className="size-4" />
-              </button>
-            ) : null}
-          </div>
-        </div>
-      </div>
-    ) : null;
+  const openLightbox = (selectedIndex: number) => {
+    const preview: ExpandedImagePreview = {
+      images: images.map((image, idx) => {
+        const resolved = resolveImage(image, idx);
+        const label = t("screenCell.screenLabel", { index: idx + 1 });
+        const resource = resources[idx];
+        return {
+          src: resolved.safeSrc,
+          name: label,
+          mimeType: image.mimeType,
+          actionsSource: {
+            kind: "image",
+            name: label,
+            src: resolved.safeSrc,
+            ...(resource && threadId ? { asset: { environmentId: GOAT2_ENVIRONMENT_ID, resource } } : {}),
+          },
+        };
+      }),
+      index: selectedIndex,
+      ...(threadId ? { threadId } : {}),
+      labels: {
+        previousAria: t("screenCell.previousAria"),
+        nextAria: t("screenCell.nextAria"),
+        counterKind: "screen-cell",
+      },
+    };
+    if (rowCtx?.onImageExpand) {
+      rowCtx.onImageExpand(preview);
+    } else {
+      setLocalPreview(preview);
+    }
+  };
 
   return (
     <>
@@ -414,7 +307,7 @@ export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined })
               type="button"
               aria-label={t("screenCell.openPreviewAria", { index: index + 1 })}
               data-screen-cell-thumb=""
-              onClick={() => setLightboxIndex(index)}
+              onClick={() => openLightbox(index)}
               className="group/screen-thumb relative block cursor-zoom-in overflow-hidden rounded-md border border-border bg-background transition-colors hover:border-foreground/30 focus-visible:outline-2 focus-visible:outline-ring"
             >
               <img
@@ -423,6 +316,7 @@ export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined })
                 alt={t("screenCell.screenLabel", { index: index + 1 })}
                 width={image.width}
                 height={image.height}
+                decoding="async"
                 loading="lazy"
                 onError={() => markFailed(image.attachmentId)}
                 className="block h-auto max-h-40 w-auto max-w-[16rem] object-contain"
@@ -431,11 +325,9 @@ export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined })
           );
         })}
       </div>
-      {lightboxDialog !== null
-        ? typeof document !== "undefined"
-          ? createPortal(lightboxDialog, v1PortalRoot())
-          : lightboxDialog
-        : null}
+      {localPreview ? (
+        <ExpandedImageDialog preview={localPreview} onClose={() => setLocalPreview(null)} />
+      ) : null}
     </>
   );
 }

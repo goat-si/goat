@@ -8,6 +8,7 @@ import * as P from "../paper/parts.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
 import { cardsSettled } from "../host/store.ts";
 import type { TranscriptEntry } from "../host/deriveThread.ts";
+import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { duration } from "../lib/format.ts";
 import { WorkFold } from "../threads/ThreadMode.tsx";
@@ -250,7 +251,15 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
         : e.kind === "bot" ? (
           <P.PanelAnswer
             key={e.key}
-            text={<V1BotMarkdown text={e.text} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} />}
+            text={
+              <V1BotMarkdown
+                text={e.text}
+                streaming={e.streaming}
+                streamingId={e.key.replace(/^stream-/, "")}
+                threadId={threadId}
+                cwd={effectiveThreadCwd(card)}
+              />
+            }
           />
         ) : null)}
     </>

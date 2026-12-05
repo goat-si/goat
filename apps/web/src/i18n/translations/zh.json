@@ -6259,5 +6259,22 @@
   "pullRequestPanel.revertChanges": "还原更改",
   "pullRequestPanel.confirmClose": "确认关闭？",
   "pullRequestPanel.confirmRevert": "确认还原？",
-  "pullRequestPanel.methodRebaseShort": "变基"
+  "pullRequestPanel.methodRebaseShort": "变基",
+  "chat.mediaZoomIn": "放大",
+  "chat.mediaZoomOut": "缩小",
+  "chat.mediaZoomPercent": "{percent}% 缩放",
+  "chat.mediaZoomReset": "恢复适应窗口",
+  "chat.mediaCopyImage": "复制图片",
+  "chat.mediaImageCopied": "已复制图片",
+  "chat.mediaCopyImageFailed": "无法复制图片",
+  "chat.mediaSave": "保存",
+  "chat.mediaSaveAria": "保存 {name}",
+  "chat.mediaDownloadStarted": "已开始下载",
+  "chat.mediaSaveFailed": "无法保存媒体文件",
+  "chat.mediaShare": "分享",
+  "chat.mediaShareAria": "分享 {name}",
+  "chat.mediaThumbStripAria": "媒体缩略图",
+  "chat.mediaSelectIndex": "查看第 {index}/{total} 项：{name}",
+  "chat.mediaZoomableAria": "{name}，可缩放图片",
+  "chat.mediaZoomableDesc": "点击可放大或恢复适应窗口。双指捏合或按住 Ctrl 滚动缩放，滚动或拖动平移。按 Enter 切换缩放，按 +/- 调整倍率，按 0 恢复默认。"
 }

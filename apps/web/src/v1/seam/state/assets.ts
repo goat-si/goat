@@ -8,13 +8,14 @@ import type { AssetCreateUrlResult, AssetResource, EnvironmentId } from "@goat/c
 import * as Cause from "effect/Cause";
 import { Atom, AsyncResult } from "effect/reactivity";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { timelineHostAtom } from "../goat2/timeline/hostItems.ts";
+import { activeTimelineThreadAtom, timelineHostAtom } from "../goat2/timeline/hostItems.ts";
 import { mintAssetResourceUrl } from "../goat2/timeline/assetUrl.ts";
 
 interface AssetCreateTarget {
   readonly environmentId: EnvironmentId;
   readonly input: {
     readonly resource: AssetResource;
+    readonly threadId?: string | null;
     readonly cwd?: string | null;
   };
 }
@@ -26,11 +27,15 @@ const createUrl = Atom.family((target: AssetCreateTarget) =>
       return AsyncResult.failure(Cause.fail(new Error("Not connected to the host.")));
     }
     const resource = target.input.resource;
-    const threadId = "threadId" in resource && typeof resource.threadId === "string" ? resource.threadId : null;
+    const activeScope = appAtomRegistry.get(activeTimelineThreadAtom);
+    const threadId =
+      target.input.threadId ??
+      ("threadId" in resource && typeof resource.threadId === "string" ? resource.threadId : null) ??
+      activeScope.threadId;
     const scopedThreadId = threadId && !threadKeyParts(threadId) && target.environmentId !== GOAT2_ENVIRONMENT_ID
       ? threadKey(threadId, { nodeId: target.environmentId }) : threadId;
     const cardCwd = scopedThreadId ? effectiveThreadCwd(client.getSnapshot().state.cards[scopedThreadId]) : null;
-    const cwd = target.input.cwd ?? (resource._tag === "draft-workspace-file" ? resource.cwd : cardCwd);
+    const cwd = target.input.cwd ?? (resource._tag === "draft-workspace-file" ? resource.cwd : cardCwd ?? activeScope.cwd);
     let cancelled = false;
     get.addFinalizer(() => {
       cancelled = true;

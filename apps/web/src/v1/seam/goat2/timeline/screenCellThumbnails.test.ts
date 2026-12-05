@@ -12,9 +12,13 @@ import type { LogLine } from "../../../../host/wire.ts";
 
 const mockUrls: { current: ReadonlyArray<string | null | undefined> } = { current: [] };
 
-vi.mock("../../assets/assetUrls.ts", () => ({
-  useAssetUrls: () => mockUrls.current,
-}));
+vi.mock("../../assets/assetUrls.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../assets/assetUrls.ts")>();
+  return {
+    ...actual,
+    useAssetUrls: () => mockUrls.current,
+  };
+});
 
 import {
   ScreenCellImagesContext,

@@ -6259,5 +6259,22 @@
   "pullRequestPanel.revertChanges": "Annuler les modifications",
   "pullRequestPanel.confirmClose": "Confirmer la fermeture ?",
   "pullRequestPanel.confirmRevert": "Confirmer l’annulation ?",
-  "pullRequestPanel.methodRebaseShort": "Rebaser"
+  "pullRequestPanel.methodRebaseShort": "Rebaser",
+  "chat.mediaZoomIn": "Zoom avant",
+  "chat.mediaZoomOut": "Zoom arrière",
+  "chat.mediaZoomPercent": "Zoom {percent} %",
+  "chat.mediaZoomReset": "Ajuster à la vue",
+  "chat.mediaCopyImage": "Copier l’image",
+  "chat.mediaImageCopied": "Image copiée",
+  "chat.mediaCopyImageFailed": "Impossible de copier l’image",
+  "chat.mediaSave": "Enregistrer",
+  "chat.mediaSaveAria": "Enregistrer {name}",
+  "chat.mediaDownloadStarted": "Téléchargement lancé",
+  "chat.mediaSaveFailed": "Impossible d’enregistrer le média",
+  "chat.mediaShare": "Partager",
+  "chat.mediaShareAria": "Partager {name}",
+  "chat.mediaThumbStripAria": "Vignettes des médias",
+  "chat.mediaSelectIndex": "Afficher {index} sur {total} : {name}",
+  "chat.mediaZoomableAria": "{name}, image zoomable",
+  "chat.mediaZoomableDesc": "Cliquez pour zoomer ou ajuster. Pincez ou Ctrl+molette pour zoomer, faites défiler ou glisser pour déplacer. Entrée bascule le zoom, +/- zoome et 0 réinitialise."
 }
