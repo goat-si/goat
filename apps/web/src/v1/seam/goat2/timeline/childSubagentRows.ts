@@ -2,6 +2,7 @@
 // (`child.started` / `child.reported`) and quiet delegated-task completion notifications.
 import { useRef, useSyncExternalStore } from "react";
 import type { HostClient } from "../../../../host/client.ts";
+import { collectKnownRemoteNodeIds, findThreadCard, matchesThreadParent, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import type { ThreadCard } from "../../../../host/wire.ts";
 import type { ServerProviderEntry } from "../../../../providers/wire.ts";
 
@@ -397,36 +398,83 @@ export function appendOrCoalesceChildWakeNotification(input: AppendChildWakeNoti
   return entry;
 }
 
-function providerDriverLookup(
-  providers: readonly ServerProviderEntry[] | null,
-  providerInstanceId: string,
-): string {
-  if (providers) {
-    for (const provider of providers) {
-      if (provider.instanceId === providerInstanceId) {
-        return provider.driver;
-      }
-    }
+/** The provider list of the remote machine a thread runs on (`useMachineProviders`), null when not known. */
+export type ThreadMachineProviders = readonly ServerProviderEntry[] | null;
+
+/** Driver kinds an instance id can name by itself (`codex`, `codex_work`, `claude-work`), as v1 ProviderDriverKind. */
+const INSTANCE_DRIVER_PREFIXES: ReadonlyArray<readonly [string, string]> = [
+  ["claudeagent", "claudeAgent"],
+  ["claude", "claudeAgent"],
+  ["codex", "codex"],
+  ["antigravity", "antigravity"],
+  ["grok", "grok"],
+  ["cursor", "cursor"],
+  ["opencode", "opencode"],
+  ["muse", "muse"],
+  ["omo", "omo"],
+  ["pi", "pi"],
+  ["fx", "fx"],
+];
+const INSTANCE_DRIVER_SEPARATORS = new Set(["-", "_", ":"]);
+
+function driverNamedByInstance(providerInstanceId: string): string | null {
+  const normalized = providerInstanceId.trim().toLowerCase();
+  for (const [prefix, driver] of INSTANCE_DRIVER_PREFIXES) {
+    if (normalized === prefix) return driver;
+    if (normalized.startsWith(prefix) && INSTANCE_DRIVER_SEPARATORS.has(normalized.charAt(prefix.length))) return driver;
   }
-  return providerInstanceId;
+  return null;
 }
 
-/** Pure selector extracting `ChildCardsById` for direct children of `threadId`. */
+/**
+ * The driver a child card runs on: its own machine's catalog entry for the instance (this machine's for a local child,
+ * the thread's machine's for a remote one), else the engine session's driver, else a driver the instance id names.
+ * This machine's catalog never describes a remote child: the same instance id can name another driver there.
+ */
+function childCardDriver(
+  card: ThreadCard,
+  providers: readonly ServerProviderEntry[] | null,
+  threadNodeId: string | null,
+  threadMachineProviders: ThreadMachineProviders,
+): string {
+  const providerInstanceId = card.engine.providerInstanceId;
+  const nodeId = card.machine?.nodeId ?? null;
+  const catalog = nodeId === null ? providers : nodeId === threadNodeId ? threadMachineProviders : null;
+  const listed = catalog?.find((provider) => provider.instanceId === providerInstanceId)?.driver;
+  if (listed) return listed;
+  const session = card.engineRef?.driver;
+  if (typeof session === "string" && session) return session;
+  if (session && typeof session === "object" && "acpRegistry" in session) return "acpRegistry";
+  return driverNamedByInstance(providerInstanceId) ?? providerInstanceId;
+}
+
+/**
+ * Pure selector extracting `ChildCardsById` for the children of `threadId`: a raw id or a machine-scoped key
+ * (`threadKey`). Matches direct children on the thread's own machine and tasks it delegated to any machine
+ * (`launchedBy.via === "delegate_task"`), never another machine's thread with the same raw id.
+ * `threadMachineProviders` describes children on a remote thread's own machine; it is ignored for a local thread.
+ */
 export function selectChildCardsForThread(
   cards: Readonly<Record<string, ThreadCard>>,
   threadId: string,
   providers: readonly ServerProviderEntry[] | null,
+  threadMachineProviders: ThreadMachineProviders = null,
 ): ChildCardsById {
   let result: Record<string, ChildCardMeta> | null = null;
+  const parentCard = findThreadCard(cards, threadId);
+  const threadNodeId = parentCard?.machine?.nodeId ?? threadKeyParts(threadId)?.nodeId ?? null;
+  let knownRemoteNodes: ReadonlySet<string> | undefined;
   for (const card of Object.values(cards)) {
-    if (card.parent?.threadId !== threadId) continue;
+    if (!card.parent && card.launchedBy?.via !== "delegate_task") continue;
+    knownRemoteNodes ??= collectKnownRemoteNodeIds(cards);
+    if (!matchesThreadParent(card, threadId, cards, { parentCard, knownRemoteNodes, matchMode: "direct_or_delegated" })) continue;
     if (!result) result = {};
     const providerInstanceId = card.engine.providerInstanceId;
     result[card.id] = {
       title: card.title,
       providerInstanceId,
       model: card.engine.modelSelection.model,
-      driver: providerDriverLookup(providers, providerInstanceId),
+      driver: childCardDriver(card, providers, threadNodeId, threadMachineProviders),
     };
   }
   return result ?? EMPTY_CHILD_CARDS;
@@ -458,23 +506,27 @@ interface ChildCardsCache {
   cards: Readonly<Record<string, ThreadCard>> | null;
   threadId: string;
   providers: readonly ServerProviderEntry[] | null;
+  threadMachineProviders: ThreadMachineProviders;
   value: ChildCardsById;
 }
 
 /**
- * Safely subscribes to direct child cards of `threadId` from an optional `HostClient`.
+ * Safely subscribes to the child cards of `threadId` (raw id or machine-scoped key) from an optional `HostClient`.
  * Returns a referentially stable `ChildCardsById` that only changes when a child of `threadId`
  * is added, removed, or changes its `{ title, providerInstanceId, model, driver }`.
+ * `threadMachineProviders` is the provider list of the remote machine the thread runs on, when the caller has it.
  */
 export function useChildCardsForThread(
   client: HostClient | null,
   threadId: string,
   providers: readonly ServerProviderEntry[] | null,
+  threadMachineProviders: ThreadMachineProviders = null,
 ): ChildCardsById {
   const cacheRef = useRef<ChildCardsCache>({
     cards: null,
     threadId,
     providers,
+    threadMachineProviders,
     value: EMPTY_CHILD_CARDS,
   });
 
@@ -482,23 +534,29 @@ export function useChildCardsForThread(
   const getSnapshot = (): ChildCardsById => {
     if (!client) {
       if (cacheRef.current.cards !== null || cacheRef.current.value !== EMPTY_CHILD_CARDS) {
-        cacheRef.current = { cards: null, threadId, providers, value: EMPTY_CHILD_CARDS };
+        cacheRef.current = { cards: null, threadId, providers, threadMachineProviders, value: EMPTY_CHILD_CARDS };
       }
       return EMPTY_CHILD_CARDS;
     }
     const cards = client.getSnapshot().state.cards;
     const prev = cacheRef.current;
-    if (prev.cards === cards && prev.threadId === threadId && prev.providers === providers) {
+    if (
+      prev.cards === cards &&
+      prev.threadId === threadId &&
+      prev.providers === providers &&
+      prev.threadMachineProviders === threadMachineProviders
+    ) {
       return prev.value;
     }
-    const next = selectChildCardsForThread(cards, threadId, providers);
+    const next = selectChildCardsForThread(cards, threadId, providers, threadMachineProviders);
     if (childCardsEqual(prev.value, next)) {
       prev.cards = cards;
       prev.threadId = threadId;
       prev.providers = providers;
+      prev.threadMachineProviders = threadMachineProviders;
       return prev.value;
     }
-    cacheRef.current = { cards, threadId, providers, value: next };
+    cacheRef.current = { cards, threadId, providers, threadMachineProviders, value: next };
     return next;
   };
 

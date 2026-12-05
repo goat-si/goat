@@ -16,6 +16,8 @@ import { applyOrchestrationV2ProjectionEvent } from "../state/orchestrationV2Pro
 import { hasMissingPendingRequestCard } from "../state/threadPendingRequestCache.ts";
 import { makeGoat2RpcSession } from "./session.ts";
 import { subscribeGoat2ProviderUpdates } from "./providersConfig.ts";
+import { presentRunStartHold, presentRunStop } from "../state/threadExecution.ts";
+import { recordGoat2ThreadCard } from "./threadRegistry.ts";
 import { threadSupportsProviderHandoff } from "../state/threadWorkflows.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
 import {
@@ -2121,5 +2123,354 @@ describe("subscribeGoat2Thread provider switch lock on resume", () => {
     expect(resumed[0]?.kind).toBe("snapshot");
     if (resumed[0]?.kind !== "snapshot") throw new Error("expected a fresh snapshot");
     expect(threadSupportsProviderHandoff(resumed[0].projection)).toBe(true);
+  });
+
+  it("projects live card.startHold and card.runStop updates, preserves across cursor resume, and clears on reset or finish", async () => {
+    const cursorStore = createGoat2ThreadCursorStore();
+    const firstCard: ThreadCard = {
+      ...card(2),
+      status: "running",
+      activeRunId: "run-1",
+      activeRunStartedAt: AT,
+    };
+    const first = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_event", threadId: "t-1", line: createdLine(1) },
+          {
+            type: "thread_event",
+            threadId: "t-1",
+            line: line(2, {
+              type: "run.started",
+              runId: "run-1",
+              inputIds: [],
+              generation: 1,
+              engineRef: null,
+              v: 1,
+              seq: 2,
+              at: AT,
+            }),
+          },
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-1", seq: 2 }, card: firstCard },
+        ],
+      },
+    });
+
+    const liveResult = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(first.socket);
+          const q = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          yield* Effect.forkChild(
+            Stream.runForEach(
+              subscribeGoat2Thread(wire, { threadId: TID }, { cursorStore }),
+              (item) => Queue.offer(q, item),
+            ),
+          );
+          const initSnap = yield* Queue.take(q);
+          yield* Queue.take(q); // synchronized
+          expect(initSnap.kind).toBe("snapshot");
+
+          // Live CardChanged overlay via threadRegistry emits a new snapshot with startHold immediately.
+          recordGoat2ThreadCard(wire, {
+            ...firstCard,
+            cardSeq: 2,
+            startHold: { runId: "run-1", reason: "unowned_turn", nativeTurnId: "native-11" },
+          });
+          const heldSnap = yield* Queue.take(q);
+
+          // Live CardChanged overlay with runStop replaces/updates projection immediately.
+          recordGoat2ThreadCard(wire, {
+            ...firstCard,
+            cardSeq: 2,
+            runStop: { runId: "run-1", requestedAt: AT2, background: false },
+          });
+          const stoppedSnap = yield* Queue.take(q);
+          return { initSnap, heldSnap, stoppedSnap };
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+
+    if (liveResult.heldSnap.kind !== "snapshot" || liveResult.stoppedSnap.kind !== "snapshot") {
+      throw new Error("expected live snapshots");
+    }
+    expect(presentRunStartHold(liveResult.heldSnap.projection.runs)).toMatchObject({
+      runId: "run-1",
+      reason: "unowned_turn",
+      nativeTurnId: "native-11",
+    });
+    expect(presentRunStop(liveResult.stoppedSnap.projection)).toMatchObject({
+      state: "stopping",
+      runId: "run-1",
+      background: false,
+    });
+
+    const stoppedSnapshotSeq = liveResult.stoppedSnap.snapshotSequence;
+    // Cursor resume when ThreadCaughtUp brings an unresponsive runStop at the SAME cursor/cardSeq emits updated snapshot.
+    const second = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          {
+            type: "thread_caught_up",
+            threadId: "t-1",
+            cursor: { epoch: "ep-1", seq: 2 },
+            card: {
+              ...firstCard,
+              cardSeq: 2,
+              runStop: { runId: "run-1", requestedAt: AT2, unresponsiveAt: AT2, background: false },
+            },
+          },
+        ],
+      },
+    });
+    const resumed = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(second.socket);
+          return Array.from(
+            yield* Stream.runCollect(
+              Stream.take(
+                subscribeGoat2Thread(
+                  wire,
+                  { threadId: TID, afterSequence: stoppedSnapshotSeq },
+                  { cursorStore },
+                ),
+                2,
+              ),
+            ),
+          );
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    expect(resumed[0]?.kind).toBe("snapshot");
+    if (resumed[0]?.kind !== "snapshot") throw new Error("expected resumed snapshot");
+    const resumedSnapshotSeq = resumed[0].snapshotSequence;
+    expect(presentRunStop(resumed[0].projection)).toMatchObject({
+      state: "unresponsive",
+      runId: "run-1",
+    });
+
+    // ThreadReset + cold replay without overlay clears runStop cleanly when run finished.
+    const resetHost = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_reset", threadId: "t-1", reason: "epoch_changed", epoch: "ep-2" },
+          { type: "thread_event", threadId: "t-1", line: createdLine(1) },
+          {
+            type: "thread_event",
+            threadId: "t-1",
+            line: line(2, {
+              type: "run.started",
+              runId: "run-1",
+              inputIds: [],
+              generation: 1,
+              engineRef: null,
+              v: 1,
+              seq: 2,
+              at: AT,
+            }),
+          },
+          {
+            type: "thread_event",
+            threadId: "t-1",
+            line: line(3, {
+              type: "run.finished",
+              runId: "run-1",
+              outcome: "interrupted",
+              stoppedBy: "person",
+              reason: "stopped",
+              v: 1,
+              seq: 3,
+              at: AT2,
+            }),
+          },
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-2", seq: 3 } },
+        ],
+      },
+    });
+    const afterReset = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(resetHost.socket);
+          return Array.from(
+            yield* Stream.runCollect(
+              Stream.take(
+                subscribeGoat2Thread(
+                  wire,
+                  { threadId: TID, afterSequence: resumedSnapshotSeq },
+                  { cursorStore },
+                ),
+                2,
+              ),
+            ),
+          );
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    expect(afterReset[0]?.kind).toBe("snapshot");
+    if (afterReset[0]?.kind !== "snapshot") throw new Error("expected snapshot after reset");
+    expect(presentRunStartHold(afterReset[0].projection.runs)).toBeNull();
+    expect(presentRunStop(afterReset[0].projection)).toBeNull();
+
+    // Older-host fallback: same-cursor resume where `thread_caught_up` omits `card` after a prior
+    // overlay MUST still emit a fresh snapshot clearing `startHold`/`runStop`.
+    const oldHostCursorStore = createGoat2ThreadCursorStore();
+    const initialOverlayHost = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_event", threadId: "t-old", line: createdLine(1) },
+          {
+            type: "thread_event",
+            threadId: "t-old",
+            line: line(2, {
+              type: "run.started",
+              runId: "run-old-1",
+              inputIds: [],
+              generation: 1,
+              engineRef: null,
+              v: 1,
+              seq: 2,
+              at: AT,
+            }),
+          },
+          {
+            type: "thread_caught_up",
+            threadId: "t-old",
+            cursor: { epoch: "ep-old", seq: 2 },
+            card: {
+              ...card(2),
+              id: "t-old",
+              appliedSeq: 2,
+              status: "running",
+              activeRunId: "run-old-1",
+              startHold: {
+                runId: "run-old-1",
+                reason: "unowned_turn",
+                nativeTurnId: "native-old-1",
+              },
+            },
+          },
+        ],
+      },
+    });
+    const oldInitial = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(initialOverlayHost.socket);
+          return Array.from(
+            yield* Stream.runCollect(
+              Stream.take(
+                subscribeGoat2Thread(
+                  wire,
+                  { threadId: ThreadId.make("t-old") },
+                  { cursorStore: oldHostCursorStore },
+                ),
+                2,
+              ),
+            ),
+          );
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    expect(oldInitial[0]?.kind).toBe("snapshot");
+    if (oldInitial[0]?.kind !== "snapshot") throw new Error("expected initial snapshot");
+    const oldInitialSnapshotSeq = oldInitial[0].snapshotSequence;
+    expect(presentRunStartHold(oldInitial[0].projection.runs)).not.toBeNull();
+
+    const oldHostClearedNoCard = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          // Same cursor, NO `card` field (older host): must still emit snapshot clearing `startHold`.
+          { type: "thread_caught_up", threadId: "t-old", cursor: { epoch: "ep-old", seq: 2 } },
+        ],
+      },
+    });
+    const oldResumed = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(oldHostClearedNoCard.socket);
+          return Array.from(
+            yield* Stream.runCollect(
+              Stream.take(
+                subscribeGoat2Thread(
+                  wire,
+                  {
+                    threadId: ThreadId.make("t-old"),
+                    afterSequence: oldInitialSnapshotSeq,
+                  },
+                  { cursorStore: oldHostCursorStore },
+                ),
+                2,
+              ),
+            ),
+          );
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    expect(oldResumed[0]?.kind).toBe("snapshot");
+    if (oldResumed[0]?.kind !== "snapshot") throw new Error("expected cleared snapshot");
+    expect(presentRunStartHold(oldResumed[0].projection.runs)).toBeNull();
+  });
+
+  it("routes orchestrationV2.stopHeldTurn to stop_held_turn wire command and refuses remote threads", async () => {
+    const methods = registerGoat2Methods();
+    const stopHeldTurn = methods[ORCHESTRATION_V2_WS_METHODS.stopHeldTurn];
+    expect(stopHeldTurn).toBeDefined();
+
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type === "stop_held_turn") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              threadId: frame.threadId,
+              stopHeldTurnOutcome: frame.nativeTurnId === "native-held-9" ? "stopping" : "none",
+            },
+          };
+        }
+        return { type: "command_result", ok: true };
+      },
+    });
+
+    const [stoppingResult, noneResult, remoteExit] = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          const stopping = yield* stopHeldTurn(wire, {
+            threadId: TID,
+            nativeTurnId: "native-held-9",
+          });
+          const none = yield* stopHeldTurn(wire, {
+            threadId: TID,
+            nativeTurnId: "native-other",
+          });
+          const remote = yield* Effect.exit(
+            stopHeldTurn(wire, {
+              threadId: ThreadId.make("goat2-remote:peer-node:t-1"),
+              nativeTurnId: "native-held-9",
+            }),
+          );
+          return [stopping, none, remote] as const;
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+
+    expect(stoppingResult).toEqual({ outcome: "stopping" });
+    expect(noneResult).toEqual({ outcome: "none" });
+    expect(remoteExit._tag).toBe("Failure");
+
+    const sentStopHeldTurns = host.sent.filter((f) => f.type === "stop_held_turn");
+    expect(sentStopHeldTurns).toHaveLength(2);
+    expect(sentStopHeldTurns[0]).toMatchObject({
+      type: "stop_held_turn",
+      threadId: "t-1",
+      nativeTurnId: "native-held-9",
+    });
+    expect(sentStopHeldTurns[1]).toMatchObject({
+      type: "stop_held_turn",
+      threadId: "t-1",
+      nativeTurnId: "native-other",
+    });
   });
 });

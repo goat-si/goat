@@ -810,6 +810,7 @@ func (d *Daemon) syncLocalAccountFromBinding(acct *mesh.Account) {
 			d.opt.Logf("%s: %v", entitlementTokenFile, err)
 		}
 	}
+	d.signInEndsRequestLocked()
 	d.acctSave.Unlock()
 	d.liftDeletionHold() // this node's own bind: a sign-in
 	d.reconcileAccountUplinks(accountSwitched && hadEnt)
@@ -880,7 +881,10 @@ func (d *Daemon) setDeletionHold(on bool) error {
 // that saw the account before a deletion ran finds the node signed out (or a deletion running) and leaves that
 // deletion's hold alone.
 func (d *Daemon) liftDeletionHold() {
-	if !d.deletionHold.Load() || !d.signedIn() {
+	if !d.signedIn() {
+		return
+	}
+	if !d.deletionHold.Load() {
 		return
 	}
 	if h := d.testHooks.holdLift.Load(); h != nil {
@@ -919,6 +923,7 @@ func (d *Daemon) SetEntitlementToken(token string) {
 	if err := d.persistEntitlementToken([]byte(token)); err != nil {
 		d.opt.Logf("%s: %v", entitlementTokenFile, err)
 	}
+	d.signInEndsRequestLocked()
 	d.acctSave.Unlock()
 	d.liftDeletionHold() // a non-empty entitlement is a sign-in (coordinator 2026-12-04); an empty one is not signed in
 	d.reconcileAccountUplinks(prevTok != token)
@@ -984,6 +989,7 @@ func (d *Daemon) SetLocalAccountState(st *LocalAccountState) {
 	if err := d.persistEntitlementToken(entToPersist); err != nil {
 		d.opt.Logf("%s: %v", entitlementTokenFile, err)
 	}
+	d.signInEndsRequestLocked()
 	d.acctSave.Unlock()
 	d.liftDeletionHold() // a sign-in; a nil or empty state is not signed in and lifts nothing
 	d.reconcileAccountUplinks(prevTok != nextTok)
@@ -1256,10 +1262,12 @@ func (d *Daemon) accountLogin(ctx context.Context, provider, loginURL string, wa
 
 // AccountLogoutResult is the reply for control op "account.logout".
 type AccountLogoutResult struct {
-	SignedOut bool          `json:"signedOut"`
-	MeshBound bool          `json:"meshBound"`
-	RelayMode string        `json:"relayMode"`
-	Account   AccountStatus `json:"account"`
+	SignedOut bool `json:"signedOut"`
+	// HadAccount reports that this node was signed in (an account or an entitlement) before the logout.
+	HadAccount bool          `json:"hadAccount,omitempty"`
+	MeshBound  bool          `json:"meshBound"`
+	RelayMode  string        `json:"relayMode"`
+	Account    AccountStatus `json:"account"`
 }
 
 // AccountLogout clears local cached account state and secrets, removes account_state.json,
@@ -1271,15 +1279,39 @@ func (d *Daemon) AccountLogout() (AccountLogoutResult, error) {
 
 // AccountLogoutContext is AccountLogout bound to ctx for remote push revocation callbacks.
 func (d *Daemon) AccountLogoutContext(ctx context.Context) (AccountLogoutResult, error) {
+	res, _, err := d.accountLogout(ctx, false)
+	return res, err
+}
+
+// accountLogout signs out. requested signs out only for a pending goat2-pen logout request (signout.go), decided under
+// acctSave like every sign-in, which ends a request in the same hold: a sign-in that came first leaves no request to
+// honour, and one that comes after wins. ran reports a sign-out that ran.
+// Sign-outs run one at a time (logoutMu), push revocation and teardown included, so one cannot end a request while
+// another's revocation still runs. A failed write of the cleared account files still revokes and tears down (the node is
+// signed out in memory) and then returns the error, keeping any request for a retry.
+func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLogoutResult, ran bool, _ error) {
 	var accountID string
 	var pushDevices []string
-	var hadEnt bool
+	var hadEnt, hadAccount bool
+	if requested {
+		if h := d.testHooks.signOutRequest.Load(); h != nil {
+			(*h)()
+		}
+	}
+	d.logoutMu.Lock()
+	defer d.logoutMu.Unlock()
 	d.acctSave.Lock()
+	if requested && !SignOutPending(d.st) {
+		d.acctSave.Unlock()
+		return AccountLogoutResult{}, false, nil
+	}
+	gen := d.acctGen
 	d.mu.Lock()
 	if prev := d.localAcct; prev != nil {
 		accountID = prev.AccountID
 		pushDevices = slices.Clone(prev.PushDeviceIDs)
 		hadEnt = len(prev.EntitlementRaw) > 0
+		hadAccount = hadEnt || strings.TrimSpace(prev.AccountID) != ""
 		zeroSecretBytes(prev.EntitlementRaw)
 		zeroSecretBytes(prev.RoomKey)
 		prev.Identities = nil
@@ -1290,9 +1322,7 @@ func (d *Daemon) AccountLogoutContext(ctx context.Context) (AccountLogoutResult,
 	acctErr := d.persistLocalAccountState(nil)
 	entErr := d.persistEntitlementToken(nil)
 	d.acctSave.Unlock()
-	if err := errors.Join(acctErr, entErr); err != nil {
-		return AccountLogoutResult{}, err
-	}
+	persistErr := errors.Join(acctErr, entErr)
 	if len(pushDevices) > 0 && d.opt.OnPushRevoke != nil {
 		if accountID == "" {
 			if v := d.view(); v != nil && v.Account != nil {
@@ -1312,19 +1342,38 @@ func (d *Daemon) AccountLogoutContext(ctx context.Context) (AccountLogoutResult,
 	relayMode := "relay-active"
 	if d.opt.ZeroRelayAnonymous {
 		relayMode = "zero-relay-anonymous"
+		// A node still meant to be reached (reach.go) keeps its uplinks: stopping them here only had the next recheck
+		// dial them again. Decided under relaysMu, like startUplinks.
 		d.relaysMu.Lock()
-		d.stopUplinks("signed-out")
-		d.publishRelaysLocked()
+		keep := d.allowRelayUplinks()
+		if !keep {
+			d.stopUplinks("signed-out")
+			d.publishRelaysLocked()
+		}
 		d.relaysMu.Unlock()
+		if keep && hadEnt {
+			d.redialUplinks() // the kept uplinks dial again without the entitlement
+		}
 	} else if hadEnt {
 		d.redialUplinks()
 	}
+	if persistErr != nil {
+		return AccountLogoutResult{}, true, persistErr
+	}
+	// After the teardown, so a goat2-pen logout waiting on the request returns only once the relay is down; and only
+	// when no sign-in came since this one cleared the account (a request left now asks for a newer sign-out).
+	d.acctSave.Lock()
+	if d.acctGen == gen {
+		d.dropSignOutRequest()
+	}
+	d.acctSave.Unlock()
 	return AccountLogoutResult{
-		SignedOut: true,
-		MeshBound: d.view().Account != nil,
-		RelayMode: relayMode,
-		Account:   d.AccountStatus(),
-	}, nil
+		SignedOut:  true,
+		HadAccount: hadAccount,
+		MeshBound:  d.view().Account != nil,
+		RelayMode:  relayMode,
+		Account:    d.AccountStatus(),
+	}, true, nil
 }
 
 // DeleteAccountOptions configures the 6-step DELETE /v1/account cascade.

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useClient } from "../host/HostProvider.tsx";
 import { readComputerUsePermissions, type ComputerUsePermissions } from "../host/computerUsePermissions.ts";
 import { resolvePermissionGuideTarget } from "../host/computerUseViewModel.ts";
+import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";
 import type { Goat2DesktopBridge } from "../env.d.ts";
 
@@ -46,10 +47,24 @@ export function closeActiveGuideIfGranted(
 
 export const permissionsAvailable = () => typeof window !== "undefined" && window.goat2Desktop?.platform === "darwin";
 export function grantLabel(value: ComputerUsePermissions["accessibility"] | undefined): string {
-  return value === "granted" ? "Granted" : value === "missing" ? "Not granted" : "Not checked yet";
+  return webT(
+    value === "granted"
+      ? "settings.permissions.grant.granted"
+      : value === "missing"
+        ? "settings.permissions.grant.missing"
+        : "settings.permissions.grant.unknown",
+  );
 }
 export function notificationLabel(value: NotificationPermission | undefined): string {
-  return value === "granted" ? "Granted" : value === "denied" ? "Denied" : value === "default" ? "Not asked" : "Unavailable";
+  return webT(
+    value === "granted"
+      ? "settings.permissions.notification.granted"
+      : value === "denied"
+        ? "settings.permissions.notification.denied"
+        : value === "default"
+          ? "settings.permissions.notification.default"
+          : "settings.permissions.notification.unavailable",
+  );
 }
 
 /** Timer and event listeners live only while the page is mounted. */
@@ -73,16 +88,17 @@ export function watchVisiblePermissions(
   };
 }
 
-const rows: ReadonlyArray<{ pane: Pane; title: string; description?: string }> = [
-  { pane: "accessibility", title: "Accessibility", description: "Click, type, and read controls in other apps." },
-  { pane: "screen-recording", title: "Screen & System Audio Recording", description: "See windows to decide what to do next." },
-  { pane: "notifications", title: "Notifications" },
-  { pane: "automation", title: "Automation" },
-  { pane: "input-monitoring", title: "Input Monitoring" },
-  { pane: "full-disk-access", title: "Full Disk Access" },
-  { pane: "microphone", title: "Microphone" },
+const rows: ReadonlyArray<{ pane: Pane; titleKey: WebTranslationKey; descriptionKey?: WebTranslationKey }> = [
+  { pane: "accessibility", titleKey: "settings.permissions.row.accessibility.title", descriptionKey: "settings.permissions.row.accessibility.description" },
+  { pane: "screen-recording", titleKey: "settings.permissions.row.screenRecording.title", descriptionKey: "settings.permissions.row.screenRecording.description" },
+  { pane: "notifications", titleKey: "settings.permissions.row.notifications.title" },
+  { pane: "automation", titleKey: "settings.permissions.row.automation.title" },
+  { pane: "input-monitoring", titleKey: "settings.permissions.row.inputMonitoring.title" },
+  { pane: "full-disk-access", titleKey: "settings.permissions.row.fullDiskAccess.title" },
+  { pane: "microphone", titleKey: "settings.permissions.row.microphone.title" },
 ];
 export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpenComputerUse?: () => void } = {}) {
+  const t = useWebT();
   const client = useClient();
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [grants, setGrants] = useState<ComputerUsePermissions | null>(null);
@@ -125,7 +141,7 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
           if (!disposed) {
             grantsRef.current = null;
             setGrants(null);
-            setError("Could not check permissions. Try again.");
+            setError(webT("settings.permissions.checkFailed"));
           }
         })
         .finally(() => {
@@ -151,7 +167,7 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
       .then((opened) => {
         if (pollEpochRef.current !== epoch) return;
         if (!opened) {
-          setError("Could not open System Settings. Try again.");
+          setError(t("settings.permissions.openSettingsFailed"));
           return;
         }
         if (cuaPane !== null && !wasGranted) {
@@ -160,7 +176,7 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
         }
       })
       .catch(() => {
-        if (pollEpochRef.current === epoch) setError("Could not open System Settings. Try again.");
+        if (pollEpochRef.current === epoch) setError(t("settings.permissions.openSettingsFailed"));
       });
   };
   const openGuide = (pane: GuidePane) => {
@@ -174,7 +190,7 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
       .then((opened) => {
         if (pollEpochRef.current !== epoch) return;
         if (!opened) {
-          setError("Could not open System Settings. Try again.");
+          setError(t("settings.permissions.openSettingsFailed"));
           return;
         }
         if (!wasGranted) {
@@ -183,28 +199,31 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
         }
       })
       .catch(() => {
-        if (pollEpochRef.current === epoch) setError("Could not open System Settings. Try again.");
+        if (pollEpochRef.current === epoch) setError(t("settings.permissions.openSettingsFailed"));
       });
   };
   if (!permissionsAvailable()) return null;
   return <div data-settings-page="permissions" style={{ background: "var(--goat2-canvas, white)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
     <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 1180, padding: "28px 36px 48px" }}>
-      <h1 style={{ ...text(20, INK, 600), margin: "0 0 16px" }}>Permissions</h1>
+      <h1 style={{ ...text(20, INK, 600), margin: "0 0 16px" }}>{t("settings.permissions.title")}</h1>
       {onOpenComputerUse && <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, padding: "10px 14px", marginBottom: 14, background: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 10 }}>
-        <div style={{ minWidth: 0 }}><div style={text(13, INK, 500)}>Computer use helper &amp; allowed apps</div><div style={text(12, MUTED)}>Check helper sharing status, troubleshooting steps, and per-conversation app grants.</div></div>
-        <button type="button" data-open-computer-use="" onClick={onOpenComputerUse} style={{ background: "var(--goat2-surface, #FFFFFF)", border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", flexShrink: 0, ...text(12, INK, 500) }}>Open Computer use</button>
+        <div style={{ minWidth: 0 }}><div style={text(13, INK, 500)}>{t("settings.permissions.computerUseLink.title")}</div><div style={text(12, MUTED)}>{t("settings.permissions.computerUseLink.description")}</div></div>
+        <button type="button" data-open-computer-use="" onClick={onOpenComputerUse} style={{ background: "var(--goat2-surface, #FFFFFF)", border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", flexShrink: 0, ...text(12, INK, 500) }}>{t("settings.permissions.computerUseLink.open")}</button>
       </div>}
       {error && <p role="alert" style={text(13, MUTED)}>{error}</p>}
-      {grants?.enabled === false && <p data-permissions-disabled="" style={text(13, MUTED)}>Computer use is turned off on this host. Re-enable it in Settings › Computer use.</p>}
-      {grants?.needsRestart === true && <p role="status" data-permissions-restart="" style={text(13, "var(--goat2-status-warn, #C27A0E)")}>Restart required: quit and reopen {grants.grantee?.name ?? "GOAT 2"} so macOS applies newly granted Screen Recording permissions.</p>}
-      {grants?.diagnosticReason?.trim() && <p role="status" data-permissions-diagnostic="" style={text(12, MUTED)}>Helper diagnostic: {grants.diagnosticReason.trim()}</p>}
+      {grants?.enabled === false && <p data-permissions-disabled="" style={text(13, MUTED)}>{t("settings.permissions.disabled")}</p>}
+      {grants?.needsRestart === true && <p role="status" data-permissions-restart="" style={text(13, "var(--goat2-status-warn, #C27A0E)")}>{t("settings.permissions.restartRequired", { app: grants.grantee?.name ?? "GOAT 2" })}</p>}
+      {grants?.diagnosticReason?.trim() && <p role="status" data-permissions-diagnostic="" style={text(12, MUTED)}>{t("settings.permissions.helperDiagnostic", { reason: grants.diagnosticReason.trim() })}</p>}
       {grants?.nextStep?.trim() && <p style={text(13, MUTED)}>{grants.nextStep}</p>}
-      {rows.map(({ pane, title, description }) => {
+      {rows.map(({ pane, titleKey, descriptionKey }) => {
+        const title = t(titleKey);
+        const description = descriptionKey ? t(descriptionKey) : null;
         const status = pane === "accessibility" ? grantLabel(grants?.accessibility) : pane === "screen-recording" ? grantLabel(grants?.screenRecording) : pane === "notifications" ? notificationLabel(notification) : null;
+        const grantee = grants?.grantee?.name && (pane === "accessibility" || pane === "screen-recording") ? grants.grantee.name : null;
         return <div key={pane} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", borderBottom: "1px solid var(--goat2-line, #eee)" }}>
-          <div style={{ flex: 1, minWidth: 0 }}><div style={text(13, INK, 500)}>{title}</div>{description && <div style={text(12, MUTED)}>{description}</div>}{status && <div style={text(12, MUTED)}>{status}{grants?.grantee?.name && (pane === "accessibility" || pane === "screen-recording") ? ` · ${grants.grantee.name}` : ""}</div>}</div>
-          {(pane === "accessibility" || pane === "screen-recording") && <button type="button" aria-label={`Open guide for ${title}`} disabled={!window.goat2Desktop?.openPermissionGuide} onClick={() => openGuide(pane)} style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}>Open guide</button>}
-          <button type="button" aria-label={`Open System Settings for ${title}`} disabled={!window.goat2Desktop?.openSystemSettings} onClick={() => open(pane)} style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}>Open System Settings</button>
+          <div style={{ flex: 1, minWidth: 0 }}><div style={text(13, INK, 500)}>{title}</div>{description && <div style={text(12, MUTED)}>{description}</div>}{status && <div style={text(12, MUTED)}>{grantee ? t("settings.permissions.statusWithApp", { status, app: grantee }) : status}</div>}</div>
+          {(pane === "accessibility" || pane === "screen-recording") && <button type="button" aria-label={t("settings.permissions.openGuideAria", { permission: title })} disabled={!window.goat2Desktop?.openPermissionGuide} onClick={() => openGuide(pane)} style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}>{t("settings.permissions.openGuide")}</button>}
+          <button type="button" aria-label={t("settings.permissions.openSettingsAria", { permission: title })} disabled={!window.goat2Desktop?.openSystemSettings} onClick={() => open(pane)} style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}>{t("settings.permissions.openSettings")}</button>
         </div>;
       })}
     </div>

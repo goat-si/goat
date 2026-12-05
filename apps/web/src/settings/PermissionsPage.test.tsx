@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import { PermissionsSettingsMain, grantLabel, notificationLabel, watchVisiblePermissions } from "./PermissionsPage.tsx";
 import { readComputerUsePermissions, HostCapabilityFeed } from "../host/computerUsePermissions.ts";
 
@@ -333,4 +334,27 @@ describe("permissions", () => {
     el.remove();
   });
 
+});
+
+describe("permissions in Korean", () => {
+  it("switches the page to the ko catalog while mounted", async () => {
+    watch.mockImplementation((cb) => { cb(true); return () => {}; });
+    command.mockResolvedValue({ ok: true, value: { computerUsePermissions: { ...validPermissions, accessibility: "granted", grantee: { name: "GOAT Helper", bundleId: "si.goat.helper" } } } });
+    Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { platform: "darwin", openSystemSettings: vi.fn(), openPermissionGuide: vi.fn() } });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+    try {
+      await act(async () => root.render(<PermissionsSettingsMain />));
+      expect(el.querySelector("h1")?.textContent).toBe("Permissions");
+      await act(async () => { setWebLocaleForTest("ko"); await loadWebLocale("ko"); });
+      expect(el.querySelector("h1")?.textContent).toBe("권한");
+      expect(el.textContent).toContain("손쉬운 사용");
+      expect(el.textContent).toContain("허용됨 · GOAT Helper");
+      expect(el.querySelector('button[aria-label="손쉬운 사용 안내 열기"]')).not.toBeNull();
+      expect(grantLabel("missing")).toBe("허용 안 됨");
+    } finally {
+      await act(async () => { setWebLocaleForTest(null); root.unmount(); });
+      el.remove();
+    }
+  });
 });

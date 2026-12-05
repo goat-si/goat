@@ -10,29 +10,30 @@ import {
   V1SettingsSelect,
   V1SettingsSwitch,
 } from "@v1/surfaces";
-
-const DIFF_LAYOUT_OPTIONS: ReadonlyArray<{
-  readonly value: "stacked" | "split";
-  readonly label: string;
-}> = [
-  { value: "stacked", label: "Unified" },
-  { value: "split", label: "Side by side" },
-];
+import { useWebT } from "../../i18n/index.ts";
 
 export function GeneralDiffSection() {
+  const webT = useWebT();
   const settings = useGeneralClientSettings();
   const [hideTestFiles, setHideTestFiles] = useV1DiffHideTestFiles();
+  const diffLayoutOptions: ReadonlyArray<{
+    readonly value: "stacked" | "split";
+    readonly label: string;
+  }> = [
+    { value: "stacked", label: webT("settings.general.diff.layoutUnified") },
+    { value: "split", label: webT("settings.general.diff.layoutSplit") },
+  ];
 
   return (
-    <V1SettingsSection id="diff-settings" title="Diff">
+    <V1SettingsSection id="diff-settings" title={webT("settings.general.diff.sectionTitle")}>
       <V1SettingsRow
         id="diff-layout"
-        title="Diff layout"
-        description="Default presentation for code diffs in the Changes panel."
+        title={webT("settings.general.diff.layoutTitle")}
+        description={webT("settings.general.diff.layoutDescription")}
         resetAction={
           settings.diffLayout !== DEFAULT_GENERAL_CLIENT_SETTINGS.diffLayout ? (
             <V1SettingResetButton
-              label="diff layout"
+              label={webT("settings.general.diff.layoutResetLabel")}
               onClick={() =>
                 void updateGeneralClientSettings({
                   diffLayout: DEFAULT_GENERAL_CLIENT_SETTINGS.diffLayout,
@@ -44,8 +45,8 @@ export function GeneralDiffSection() {
         control={
           <V1SettingsSelect
             value={settings.diffLayout}
-            options={DIFF_LAYOUT_OPTIONS}
-            ariaLabel="Diff layout"
+            options={diffLayoutOptions}
+            ariaLabel={webT("settings.general.diff.layoutTitle")}
             onValueChange={(next) => {
               if (next === "stacked" || next === "split") {
                 void updateGeneralClientSettings({ diffLayout: next });
@@ -57,13 +58,13 @@ export function GeneralDiffSection() {
 
       <V1SettingsRow
         id="diff-files-collapsed"
-        title="Collapse diff files by default"
-        description="Start file sections collapsed when opening the Changes diff panel."
+        title={webT("settings.general.diff.collapsedTitle")}
+        description={webT("settings.general.diff.collapsedDescription")}
         resetAction={
           settings.diffFilesCollapsed !==
           DEFAULT_GENERAL_CLIENT_SETTINGS.diffFilesCollapsed ? (
             <V1SettingResetButton
-              label="collapse diff files by default"
+              label={webT("settings.general.diff.collapsedResetLabel")}
               onClick={() =>
                 void updateGeneralClientSettings({
                   diffFilesCollapsed: DEFAULT_GENERAL_CLIENT_SETTINGS.diffFilesCollapsed,
@@ -75,7 +76,7 @@ export function GeneralDiffSection() {
         control={
           <V1SettingsSwitch
             checked={settings.diffFilesCollapsed}
-            ariaLabel="Collapse diff files by default"
+            ariaLabel={webT("settings.general.diff.collapsedTitle")}
             onCheckedChange={(checked) =>
               void updateGeneralClientSettings({ diffFilesCollapsed: checked })
             }
@@ -85,13 +86,13 @@ export function GeneralDiffSection() {
 
       <V1SettingsRow
         id="diff-ignore-whitespace"
-        title="Ignore whitespace in diffs"
-        description="Hide whitespace-only line changes by default in diff panels and inline file diffs."
+        title={webT("settings.general.diff.whitespaceTitle")}
+        description={webT("settings.general.diff.whitespaceDescription")}
         resetAction={
           settings.diffIgnoreWhitespace !==
           DEFAULT_GENERAL_CLIENT_SETTINGS.diffIgnoreWhitespace ? (
             <V1SettingResetButton
-              label="ignore whitespace in diffs"
+              label={webT("settings.general.diff.whitespaceResetLabel")}
               onClick={() =>
                 void updateGeneralClientSettings({
                   diffIgnoreWhitespace: DEFAULT_GENERAL_CLIENT_SETTINGS.diffIgnoreWhitespace,
@@ -103,7 +104,7 @@ export function GeneralDiffSection() {
         control={
           <V1SettingsSwitch
             checked={settings.diffIgnoreWhitespace}
-            ariaLabel="Ignore whitespace in diffs"
+            ariaLabel={webT("settings.general.diff.whitespaceTitle")}
             onCheckedChange={(checked) =>
               void updateGeneralClientSettings({ diffIgnoreWhitespace: checked })
             }
@@ -113,12 +114,12 @@ export function GeneralDiffSection() {
 
       <V1SettingsRow
         id="diff-hide-test-files"
-        title="Hide test files in diffs"
-        description="Exclude test and spec files by default when viewing diffs."
+        title={webT("settings.general.diff.hideTestsTitle")}
+        description={webT("settings.general.diff.hideTestsDescription")}
         resetAction={
           hideTestFiles !== false ? (
             <V1SettingResetButton
-              label="hide test files in diffs"
+              label={webT("settings.general.diff.hideTestsResetLabel")}
               onClick={() => setHideTestFiles(false)}
             />
           ) : null
@@ -126,7 +127,7 @@ export function GeneralDiffSection() {
         control={
           <V1SettingsSwitch
             checked={hideTestFiles}
-            ariaLabel="Hide test files in diffs"
+            ariaLabel={webT("settings.general.diff.hideTestsTitle")}
             onCheckedChange={(checked) => setHideTestFiles(checked)}
           />
         }
