@@ -2431,6 +2431,7 @@ async fn a_lane_is_freed_only_once_the_workers_task_can_no_longer_arrive() {
         attachments: Vec::new(),
         mode: None,
         client_request_id: format!("mcp:{}:start", slow.id),
+        model_override: None,
     };
     assert!(host.send(&slow.id, crate::core::actor::Msg::Input(task, tx)));
     drop(hold);
