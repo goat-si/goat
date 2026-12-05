@@ -29,6 +29,8 @@ import { threadProjectLabel } from "./threadProject.ts";
 import type { ThreadCard, TurnItem } from "../host/wire.ts";
 import { threadScopedCardsEqual } from "./threadScopedCards.ts";
 import { quietCardsEqual } from "./quietCards.ts";
+import { createListCardsProjector, listCardOf, marksOf } from "./listCards.ts";
+export { listCardsOf } from "./listCards.ts";
 import { cardsSettled, FENCED_TEXT, preparationFailed, type TranscriptEntry, type WorkStep } from "../host/store.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../host/pendingTimeline.ts";
 import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "../host/steerHandoff.ts";
@@ -38,13 +40,12 @@ import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_PROJECTS_PATH } from "../settings/
 import { appendSnapShotContextToMessage } from "../desktop/snapShot.ts";
 import { readShowBotConversationsInThreads, useShowBotConversationsInThreads } from "../settings/bot/botThreadsVisibility.ts";
 import { BotCodingFold } from "./BotCodingFold.tsx";
-import { hiddenAsBotConversation } from "./botCodingFold.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { subscribeModelPickerToggle } from "../ui-state/v1ShortcutsDispatch.ts";
 import { needsYouCount } from "../requests/needsYouCount.ts";
-import { ReadVisits, excerptKey, isThreadUnread, type ReadPosition } from "./readState.ts";
+import { ReadVisits, excerptKey, type ReadPosition } from "./readState.ts";
 import {
   clearThreadManualUnread,
   getManualUnreadThreadIds,
@@ -204,60 +205,6 @@ function NativeAgentView({ initial, client, onParent, providers }: { initial: Ag
   return <V1Boundary style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}><AgentDetail agent={agent} visible nativeMain provider={providers.find(p => p.instanceId === agent.providerInstanceId) ?? null} loadDetail={load} onBack={onParent} onOpenThread={onParent} /></V1Boundary>;
 }
 
-// A card shown with this client's unread flag: one copy per card object and flag, so the sidebar's per-card shell cache
-// (seam sidebar/cardShell.ts) still hits and an unread card is not decoded again on every card frame.
-const unreadCopies = new WeakMap<ThreadCard, ThreadCard>();
-function withUnread(card: ThreadCard, unread: boolean): ThreadCard {
-  const hit = unreadCopies.get(card);
-  if (hit && (hit.unread ?? false) === unread) return hit;
-  const copy = { ...card, unread };
-  unreadCopies.set(card, copy);
-  return copy;
-}
-// Each card's unread flag with what it was decided from (that thread's read position and first-seen answer, the host
-// read-state flag, whether it is the open thread): only cards that changed, or whose read state did, are decided again
-// (10,000 threads made the full pass a large share of each sidebar update, mesh-30).
-const unreadDecided = new WeakMap<ThreadCard, { readonly position: unknown; readonly firstSeen: unknown; readonly host: boolean; readonly open: boolean; readonly manual: boolean; readonly unread: boolean }>();
-function unreadOf(card: ThreadCard, activeThreadId: string | null, marks: Parameters<typeof isThreadUnread>[2], manualUnread: ReadonlySet<string>): boolean {
-  const key = threadKey(card.id, card.machine);
-  const position = marks.positions[key];
-  const firstSeen = marks.firstSeen[key];
-  const open = key === activeThreadId;
-  const manual = manualUnread.has(key);
-  const hit = unreadDecided.get(card);
-  if (hit && hit.position === position && hit.firstSeen === firstSeen && hit.host === marks.hostReadState && hit.open === open && hit.manual === manual) return hit.unread;
-  const unread = manual ? true : isThreadUnread(card, activeThreadId, marks);
-  unreadDecided.set(card, { position, firstSeen, host: marks.hostReadState, open, manual, unread });
-  return unread;
-}
-
-/** The thread sidebar's cards: thread cards (not bots or archived ones) with this client's unread flag (readState.ts). */
-type ListReadState = Pick<UiState, "readPositions" | "firstSeenAnswers" | "hostReadState" | "threadId">;
-const marksOf = (ui: ListReadState) => ({ positions: ui.readPositions ?? {}, firstSeen: ui.firstSeenAnswers ?? {}, hostReadState: ui.hostReadState ?? false });
-/** One card as the list shows it, or null when the list leaves it out. Bot conversations stay out unless this device's
- * "Show bot conversations in Threads" (Settings > Bots, settings/bot/botThreadsVisibility.ts) is on: a bot's own thread,
- * the threads under it that are not coding work, and its coding work while it runs (the "Bots · N running" line at the
- * top shows that, BotCodingFold.tsx; botCodingFold.ts walks the lineage). */
-function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>, manualUnread: ReadonlySet<string>, showBotConversations: boolean, cards: Readonly<Record<string, ThreadCard>>, live: ThreadCard = c): ThreadCard | null {
-  if (c.archivedAt) return null;
-  if (!showBotConversations && (c.kind === "bot" || hiddenAsBotConversation(c, cards))) return null;
-  const unread = unreadOf(live, ui.threadId, marks, manualUnread);
-  return unread === (c.unread ?? false) ? c : withUnread(c, unread);
-}
-/** live: the store's current cards, when cards is the sidebar's quiet copy (quietCards.ts): a running row keeps its
- * quiet card for what it draws, but read state is decided on the current card, so reading a running thread clears its
- * unread mark at once (GOAT 1 decides unread on the visit, not on the quiet shell). */
-export function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: ListReadState, manualUnread: ReadonlySet<string>, showBotConversations = false, live: Readonly<Record<string, ThreadCard>> = cards): Record<string, ThreadCard> {
-  const out: Record<string, ThreadCard> = {};
-  const marks = marksOf(ui);
-  for (const key in cards) {
-    const c = cards[key];
-    if (c === undefined) continue;
-    const shown = listCardOf(c, ui, marks, manualUnread, showBotConversations, cards, live[key] ?? c);
-    if (shown !== null) out[threadKey(c.id, c.machine)] = shown;
-  }
-  return out;
-}
 const HIDDEN_PREPARE_MS = 1000;
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
@@ -1018,8 +965,9 @@ function ThreadSidebarCards({ ui, manualUnread, showBotConversations, ...props }
   // GOAT 1 quiet shells (quietCards.ts): a running thread's routine frame keeps the cards the sidebar has.
   const cards = useHostSelector((s) => s.state.cards, quietCardsEqual);
   const client = useClient();
+  const projector = useMemo(() => createListCardsProjector(), []);
   // Read state is decided on the live cards whenever the list is derived (a read mark, a non-quiet frame).
-  const listCards = useMemo(() => listCardsOf(cards, ui, manualUnread, showBotConversations, client.getSnapshot().state.cards), [cards, client, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
+  const listCards = useMemo(() => projector(cards, ui, manualUnread, showBotConversations, client.getSnapshot().state.cards), [cards, client, projector, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
   return <ThreadSidebarList cards={listCards} {...props} />;
 }
 
