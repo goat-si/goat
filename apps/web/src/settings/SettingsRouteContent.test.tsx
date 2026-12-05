@@ -6,7 +6,7 @@ import { SettingsRouteContent } from "./SettingsRouteContent.tsx";
 import { DEFAULT_UI } from "../ui-state/uiState.ts";
 
 vi.mock("@v1/surfaces", () => ({ V1Boundary: ({ children }: any) => children, SkillsMcpSettingsScreen: () => null, scrollToSettingsTarget: () => {}, setV1Location: () => {} }));
-vi.mock("../host/HostProvider.tsx", () => ({ useHostSelector: () => undefined }));
+vi.mock("../host/HostProvider.tsx", () => ({ useHostSelector: () => undefined, useOptionalHostClient: () => null }));
 vi.mock("../providers/ModelChip.tsx", () => ({ DEFAULT_SELECTION: {}, useBotModelChange: () => ({}) }));
 vi.mock("../providers/ProvidersMode.tsx", () => ({ ProvidersContent: () => <div>Providers pane</div> }));
 vi.mock("../providers/BotSettings.tsx", () => ({ BotSettingsMain: () => null }));

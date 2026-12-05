@@ -141,6 +141,12 @@ pub(super) async fn serve(
         Ok(location) => location,
         Err(error) => return HostFrame::command_err(req_id, error),
     };
+    if location.outcome == ThreadLocationOutcome::Remote
+        && let Some(machine) = &location.machine
+        && let Some(cards) = host.remote_cards()
+    {
+        cards.pin_thread(&machine.node_id, location.thread_id.clone());
+    }
     HostFrame::command_ok(
         req_id,
         CommandValue {

@@ -1,13 +1,15 @@
-import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { goatBotAlertChoices } from "@goat/client-runtime/goatBot";
 import type { BotProfile, EnvironmentId } from "@goat/contracts";
-import { useContext, useState } from "react";
+import { AsyncResult } from "effect/reactivity";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { Alert, Text } from "react-native";
 
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { channelEnvironment } from "../../state/channels";
 import { useEnvironments } from "../../state/environments";
 import { environmentPresentations } from "../../state/presentation";
+import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import { useEnvironmentQuery } from "../../state/query";
 import { MobileBotProfileSheet } from "../goat-bot/MobileBotProfileSheet";
 import {
@@ -110,8 +112,30 @@ export function SettingsGoatBotRouteScreen() {
             ) : null}
           </>
         )}
+        <GoatBotThreadsVisibilitySection />
       </ScreenScrollView>
     </SettingsScreen>
+  );
+}
+
+/**
+ * The device-local "Show GOAT Bot threads" switch, the same preference Thread behavior › Thread
+ * list switches and the thread list reads. Off by default; it needs no computer, so it shows even
+ * when none can run GOAT Bot.
+ */
+function GoatBotThreadsVisibilitySection() {
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const savePreferences = useAtomSet(updateMobilePreferencesAtom);
+  return (
+    <SettingsSection title="Visibility">
+      <SettingsSwitchRow
+        icon="bubble.left.and.bubble.right"
+        label="Show GOAT Bot threads"
+        subtitle="List bot conversations and the work bots keep under their tasks. Search finds them either way. Applies to this device."
+        value={AsyncResult.isSuccess(preferences) && preferences.value.showGoatBotThreads === true}
+        onValueChange={(value) => savePreferences({ showGoatBotThreads: value })}
+      />
+    </SettingsSection>
   );
 }
 
@@ -351,8 +375,8 @@ function GoatBotProfileSection({
                 />
               ))}
               <Text className="px-4 py-2 text-foreground-muted">
-                Archived bots keep their conversation until you restore them. A phone can't delete
-                a bot for good.
+                Archived bots keep their conversation until restored or permanently deleted. To
+                delete a bot permanently, use GOAT on its host computer.
               </Text>
             </>
           ) : null}
@@ -370,8 +394,8 @@ function botLabel(bot: BotProfile) {
  * One switch per bot that answers: on, the bot reads neither USER.md nor the shared MEMORY.md and
  * keeps to its own memory. Offline or without permission the switches keep the last value read and
  * stay off, saying why; a failed save puts the switch back and says what went wrong. A saved value
- * shows until the bot list next answers, and from then on the list decides, so a change another
- * device made meanwhile is not hidden.
+ * shows until the bot list next answers after the save, and from then on the list decides, so a
+ * change another device made meanwhile is not hidden.
  */
 function BotMemoryIsolationSection({
   bots,
@@ -397,6 +421,11 @@ function BotMemoryIsolationSection({
     ReadonlyMap<string, { readonly value: boolean; readonly over: object | null }>
   >(new Map());
   const [error, setError] = useState<string | null>(null);
+  // The latest answer, for a save that finishes after the render it started in.
+  const latestRead = useRef(read);
+  useLayoutEffect(() => {
+    latestRead.current = read;
+  });
   const stale = [...saved].filter(
     ([botId, { value, over }]) =>
       (read !== null && read !== over) ||
@@ -413,11 +442,12 @@ function BotMemoryIsolationSection({
       ? saving.value
       : (saved.get(bot.botId)?.value ?? bot.excludeSharedMemory === true);
   const change = async (bot: BotProfile, value: boolean) => {
-    // The answer shown when the person flipped it; a later one carries the bot's word on the save.
-    const over = read;
     setSaving({ botId: bot.botId, value });
     setError(null);
     const failure = await onChange(bot, value);
+    // The answer shown when the save finished: one that landed while it was on its way may have been
+    // asked before it, so only a later one carries the bot's word on the save.
+    const over = latestRead.current;
     if (failure === null) setSaved((current) => new Map(current).set(bot.botId, { value, over }));
     else setError(failure);
     setSaving(null);

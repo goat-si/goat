@@ -441,6 +441,7 @@ mod settings_writer_tests {
             client_request_id: "during-save".into(),
             instance_id: None,
             refresh_models: None,
+            machine: None,
         })
         .await
         .expect("answered");
@@ -556,6 +557,7 @@ mod settings_writer_tests {
                 client_request_id: format!("during-{write}"),
                 instance_id: None,
                 refresh_models: None,
+                machine: None,
             })
             .await
             .expect("answered");
@@ -635,6 +637,7 @@ mod busy_state_tests {
             client_request_id: key.into(),
             instance_id: None,
             refresh_models: None,
+            machine: None,
         }
     }
 

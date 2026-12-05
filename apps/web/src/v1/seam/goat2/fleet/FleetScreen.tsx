@@ -1,9 +1,12 @@
 // GOAT 2 Fleet screen: header, Table | Analysis tabs, fluid summary strip, FleetGraph with legend, and the filterable,
 // virtualized Machines table; plus the Machines sidebar beside it. Data flows through fleetAdapter.ts in one pass over
 // machines using host-maintained counters.
-import { useState, type CSSProperties, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { FleetSnapshot as Goat2FleetSnapshot } from "@goat2/contracts-rs";
 import type { FleetMachine } from "@goat/client-runtime/state/fleet";
+import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { fleetUpdateProbe, type FleetProbeSnapshot } from "../../../../host/fleetUpdateProbe.ts";
+import type { FleetUpdateCheckResult } from "../../../../host/fleetUpdateRpc.ts";
 import { useWebT, webT, type WebTranslationKey, type WebTranslationVars } from "../../../../i18n/index.ts";
 import { useProviderEntries } from "../../../../providers/context.tsx";
 import {
@@ -22,6 +25,7 @@ import {
 import { FleetMachinesTable } from "./FleetMachinesTable";
 import { FleetRaftRecoveryBanner } from "./FleetRaftRecoveryBanner";
 import { FleetSummaryStrip } from "./FleetSummaryStrip";
+import { fleetMachineVersions } from "./fleetVersions";
 
 export type FleetTab = "table" | "analysis";
 
@@ -208,6 +212,23 @@ export interface FleetScreenProps {
   readonly onOpenControlPlaneDetails?: (() => void) | undefined;
   /** The host's security alerts (identity), drawn by the caller: above the graph, and under the Analysis header. */
   readonly alerts?: ReactNode;
+  /**
+   * The fleet update check whose rows give each machine's versions. Omitted: the host client's shared check (the one
+   * the Update dialog reads, refreshed every 30 minutes). null: no check yet.
+   */
+  readonly updateCheck?: FleetUpdateCheckResult | null;
+}
+
+const NO_SUBSCRIBE = () => () => {};
+const NO_PROBE: FleetProbeSnapshot = { answer: null, latest: null, settled: null, checking: false, stopped: false, capability: "unknown", displayedCount: null };
+const noProbe = () => NO_PROBE;
+
+/** The shared fleet update check, started when Fleet shows (a host that cannot answer it leaves versions as reported). */
+function useSharedFleetUpdateCheck(enabled: boolean): FleetUpdateCheckResult | null {
+  const client = useOptionalHostClient();
+  const probe = enabled && client ? fleetUpdateProbe(client) : null;
+  const shared = useSyncExternalStore(probe ? probe.subscribeView : NO_SUBSCRIBE, probe ? probe.getSnapshot : noProbe, noProbe);
+  return shared.latest ?? shared.settled;
 }
 
 /** One adapter per mounted screen, so heat hysteresis and the cached view follow the screen's life. */
@@ -241,6 +262,16 @@ export function FleetScreen(props: FleetScreenProps) {
   const webT = useWebT();
   const live = props.live && props.unavailable === null;
   const view = useGoat2FleetView(props.snapshot, props.live, props.unavailable !== null);
+  const sharedCheck = useSharedFleetUpdateCheck(props.updateCheck === undefined);
+  const updateCheck = props.updateCheck === undefined ? sharedCheck : props.updateCheck;
+  const versions =
+    view === null
+      ? null
+      : fleetMachineVersions(
+          view.snapshot.machines.map((m) => ({ id: m.id, reportedVersion: view.records.get(m.id)?.status.version ?? null })),
+          updateCheck,
+          view.currentMachineId,
+        );
   const [pendingOverrides, setPendingOverrides] = useState<PendingHostControlOverrides>({});
   const [lastSnapshotRef, setLastSnapshotRef] = useState<unknown>(props.snapshot);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -460,6 +491,7 @@ export function FleetScreen(props: FleetScreenProps) {
             <FleetMachinesTable
               view={view}
               live={live}
+              versions={versions}
               selected={props.selectedMachineId}
               hostControls={hostControls}
               statusNotice={statusNotice}

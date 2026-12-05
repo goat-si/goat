@@ -47,6 +47,7 @@ pub fn require_local_thread_for_command(
         | Command::PullRequestDiffFileContents { thread_id, .. }
         | Command::PullRequestLinkedThreads { thread_id, .. } => thread_id.as_ref(),
         Command::GitStatus { thread_id, .. }
+        | Command::GitPull { thread_id, .. }
         | Command::GitRunAction { thread_id, .. }
         | Command::GitCreateBranch { thread_id, .. }
         | Command::GitCheckoutBranch { thread_id, .. }

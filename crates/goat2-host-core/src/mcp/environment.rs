@@ -80,7 +80,12 @@ pub(crate) async fn probe_toolchain(name: &'static str) -> ToolchainInfo {
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    let output = match tokio::time::timeout(TOOLCHAIN_PROBE_TIMEOUT, cmd.output()).await {
+    let output = match tokio::time::timeout(
+        TOOLCHAIN_PROBE_TIMEOUT,
+        goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+    )
+    .await
+    {
         Ok(Ok(out)) => out,
         _ => {
             return ToolchainInfo {

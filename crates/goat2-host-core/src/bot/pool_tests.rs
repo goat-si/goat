@@ -1,0 +1,965 @@
+//! Pool join: the four cases, the main claim race and a cut-off run at every durable point.
+
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use goat2_contracts::{BotProfile, BotRole, ClientFrame, LogEvent};
+use goat2_control::state::{Command, ControlEntry, ControlState, Response};
+
+use super::*;
+use crate::api::WsHost;
+use crate::core::HostOptions;
+use crate::stall::StallRecorder;
+
+/// The replicated record as every voter applies it: one ControlState, entries in commit order.
+#[derive(Default)]
+struct SharedRecord {
+    state: Mutex<(u64, ControlState)>,
+    /// An older leader: every Pool command is answered Unsupported (format 1 only).
+    old_leader: std::sync::atomic::AtomicBool,
+}
+
+impl SharedRecord {
+    fn apply(&self, cmd: &Command) -> Response {
+        let mut guard = self.state.lock().unwrap();
+        guard.0 += 1;
+        let index = guard.0;
+        let mut entry = ControlEntry::new(1_000 + index, cmd);
+        if self.old_leader.load(std::sync::atomic::Ordering::SeqCst) {
+            // What an older build does with an entry newer than it reads.
+            entry.v = goat2_control::state::ENTRY_VERSION + 1;
+        }
+        guard.1.apply(index, &entry)
+    }
+
+    fn pool(&self) -> goat2_control::state::PoolBots {
+        self.state.lock().unwrap().1.pool.clone()
+    }
+}
+
+impl PoolRecord for SharedRecord {
+    async fn propose(&self, cmd: Command) -> Result<Response, String> {
+        // Let two joins interleave as two machines' proposals do.
+        tokio::task::yield_now().await;
+        Ok(self.apply(&cmd))
+    }
+
+    async fn main(&self) -> Option<MainRef> {
+        self.pool().main.map(|m| MainRef {
+            bot_id: m.bot_id,
+            machine: m.machine,
+        })
+    }
+
+    async fn prepare(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn declare_worker(&self, machine: &str) -> Result<(), String> {
+        self.apply(&Command::DesiredSet {
+            key: goat2_control::state::pool_worker_key(machine),
+            spec_json: "1".into(),
+            expected: None,
+        });
+        Ok(())
+    }
+
+    async fn declare_no_main(&self, node: u64) -> Result<(), String> {
+        self.apply(&Command::DesiredSet {
+            key: goat2_control::state::pool_no_main_key(node),
+            spec_json: "1".into(),
+            expected: None,
+        });
+        Ok(())
+    }
+}
+
+async fn open_host(dir: &Path) -> Host {
+    let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
+    let host = Host::open(
+        HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
+        Arc::new(store),
+        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        StallRecorder::open(dir).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    host
+}
+
+async fn restart(host: Host, dir: &Path) -> Host {
+    host.shutdown().await;
+    drop(host);
+    open_host(dir).await
+}
+
+/// Each test machine's node in the record.
+fn node_of(machine: &str) -> u64 {
+    match machine {
+        "m-founder" => 1,
+        "m-a" => 11,
+        "m-b" => 12,
+        "m-w" => 13,
+        _ => 99,
+    }
+}
+
+fn ctx(machine: &str, label: &str) -> JoinCtx {
+    JoinCtx {
+        node: node_of(machine),
+        machine: machine.into(),
+        label: label.into(),
+        pooled: true,
+    }
+}
+
+fn main_of(host: &Host) -> Option<BotProfile> {
+    host.bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+}
+
+async fn eventually(what: &str, f: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out waiting for: {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn log(host: &Host, bot: &BotProfile) -> Vec<LogEvent> {
+    host.inner
+        .store
+        .read_after(&bot.session_thread_id, 0)
+        .unwrap()
+        .into_iter()
+        .map(|l| l.event)
+        .collect()
+}
+
+/// A person's message to the main bot, answered by the fake engine.
+async fn talk_to_main(host: &Host, text: &str) {
+    talk_to(host, &main_of(host).unwrap(), text).await;
+}
+
+async fn talk_to(host: &Host, main: &BotProfile, text: &str) {
+    let finished = log(host, main)
+        .iter()
+        .filter(|e| matches!(e, LogEvent::RunFinished(_)))
+        .count();
+    host.command(ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id: "r".into(),
+        client_request_id: format!("talk-{text}"),
+        thread_id: main.session_thread_id.clone(),
+        text: text.into(),
+        mode: goat2_contracts::InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+    })
+    .await
+    .unwrap();
+    eventually("the bot answered", || {
+        log(host, main)
+            .iter()
+            .filter(|e| matches!(e, LogEvent::RunFinished(_)))
+            .count()
+            > finished
+    })
+    .await;
+}
+
+async fn create_member(host: &Host, name: &str) -> BotProfile {
+    let reply = host
+        .command(ClientFrame::CreateBot {
+            req_id: "r".into(),
+            client_request_id: format!("create-{name}"),
+            name: name.into(),
+            purpose: "Test".into(),
+            face: goat2_contracts::BotFace {
+                shape: "circle".into(),
+                color: "#225588".into(),
+                goat: false,
+            },
+            model_selection: goat2_contracts::ModelSelection {
+                instance_id: goat2_contracts::ProviderInstanceId::new("codex"),
+                model: "gpt-5".into(),
+                options: None,
+            },
+        })
+        .await
+        .expect("create member bot");
+    host.bot(&reply.bot_id.unwrap()).unwrap()
+}
+
+/// A record whose main bot is already the founder's, with the founder's member "Ops".
+fn founded_record() -> Arc<SharedRecord> {
+    let record = Arc::new(SharedRecord::default());
+    assert!(matches!(
+        record.apply(&Command::PoolMainClaim {
+            bot_id: "goat".into(),
+            machine: "m-founder".into(),
+            node: 1,
+        }),
+        Response::PoolMain { won: true, .. }
+    ));
+    assert!(matches!(
+        record.apply(&Command::PoolMemberImport {
+            machine: "m-founder".into(),
+            machine_label: "home".into(),
+            bot_id: "bot-ops".into(),
+            name: "Ops".into(),
+        }),
+        Response::PoolMember { created: true, .. }
+    ));
+    record
+}
+
+/// The join notices in a thread (the bot's own replies are `user.notified` lines too).
+fn notices(events: &[LogEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            LogEvent::UserNotified(n) if n.text.starts_with("This machine joined a Pool") => {
+                Some(n.text.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn said(events: &[LogEvent], text: &str) -> bool {
+    events
+        .iter()
+        .any(|e| matches!(e, LogEvent::InputAccepted(i) if i.text == text))
+}
+
+#[tokio::test]
+async fn case_a_empty_local_main_is_removed_and_start_creates_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = founded_record();
+    let host = open_host(dir.path()).await;
+    let main = main_of(&host).expect("a fresh machine has its main bot");
+
+    let report = reconcile(&host, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap();
+    assert_eq!(
+        report.local_main,
+        LocalMain::Discarded {
+            bot_id: main.bot_id.clone()
+        }
+    );
+    assert!(host.bots_snapshot().is_empty(), "no bot is left");
+    assert!(!dir.path().join("bots/goat.json").exists());
+    assert!(host.inner.store.card(&main.session_thread_id).is_none());
+    assert_eq!(record.pool().main.unwrap().machine, "m-founder");
+
+    // Start does not make a new local main while the Pool main is elsewhere.
+    let host = restart(host, dir.path()).await;
+    assert!(main_of(&host).is_none());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn case_b_main_with_conversation_is_archived_whole_with_one_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = founded_record();
+    let host = open_host(dir.path()).await;
+    talk_to_main(&host, "remember the deploy key rotation").await;
+    let main = main_of(&host).unwrap();
+    let before = log(&host, &main);
+
+    let report = reconcile(&host, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap();
+    let name = "GOAT archive (studio)".to_owned();
+    assert_eq!(
+        report.local_main,
+        LocalMain::Archived {
+            bot_id: main.bot_id.clone(),
+            name: name.clone()
+        }
+    );
+    let archived = host.bot(&main.bot_id).expect("kept");
+    assert_eq!(archived.role, BotRole::Member);
+    assert_eq!(archived.name, name);
+    assert!(archived.archived_at.is_some());
+    assert_eq!(archived.session_thread_id, main.session_thread_id);
+    let after = log(&host, &archived);
+    assert_eq!(
+        &after[..before.len()],
+        &before[..],
+        "the conversation is kept as it was"
+    );
+    assert!(said(&after, "remember the deploy key rotation"));
+    assert_eq!(notices(&after), vec![archive_notice(&name)]);
+    assert!(main_of(&host).is_none());
+
+    // A restart and another run change nothing: no new main, no second notice.
+    let host = restart(host, dir.path()).await;
+    assert!(main_of(&host).is_none());
+    reconcile(&host, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap();
+    let archived = host.bot(&main.bot_id).expect("still kept");
+    assert_eq!(notices(&log(&host, &archived)).len(), 1);
+    assert!(said(
+        &log(&host, &archived),
+        "remember the deploy key rotation"
+    ));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn case_c_members_are_imported_once_and_a_taken_name_gets_one_machine_suffix() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = founded_record();
+    let host = open_host(dir.path()).await;
+    let ops = create_member(&host, "Ops").await;
+    let docs = create_member(&host, "Docs").await;
+
+    let report = reconcile(&host, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap();
+    assert_eq!(
+        report.renamed,
+        vec![(ops.bot_id.clone(), "Ops (studio)".to_owned())]
+    );
+    assert_eq!(host.bot(&ops.bot_id).unwrap().name, "Ops (studio)");
+    assert_eq!(host.bot(&docs.bot_id).unwrap().name, "Docs");
+    assert_eq!(record.pool().members.len(), 3);
+
+    // Retries, and a run that lost its journal's member list, add nothing and never nest.
+    for _ in 0..2 {
+        reconcile(&host, &*record, &ctx("m-b", "studio"))
+            .await
+            .unwrap();
+    }
+    let mut journal = read_journal(dir.path()).unwrap();
+    journal.members.clear();
+    write_journal(dir.path(), &journal).unwrap();
+    reconcile(&host, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap();
+    assert_eq!(host.bot(&ops.bot_id).unwrap().name, "Ops (studio)");
+    let pool = record.pool();
+    assert_eq!(pool.members.len(), 3);
+    let mut names: Vec<&str> = pool.members.values().map(|m| m.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, vec!["Docs", "Ops", "Ops (studio)"]);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn case_d_a_worker_creates_no_main_bot_and_never_claims() {
+    let dir = tempfile::tempdir().unwrap();
+    remember_role(dir.path(), parse_role("headless")).unwrap();
+    let host = open_host(dir.path()).await;
+    assert!(
+        main_of(&host).is_none(),
+        "a worker starts without a main bot"
+    );
+    assert!(!dir.path().join("bots/goat.json").exists());
+
+    let record = SharedRecord::default();
+    reconcile(&host, &record, &ctx("m-w", "rack"))
+        .await
+        .unwrap();
+    assert_eq!(record.pool().main, None, "a worker never claims the main");
+    let host = restart(host, dir.path()).await;
+    assert!(main_of(&host).is_none(), "the role is remembered");
+    host.shutdown().await;
+
+    // A desktop machine that never joined a Pool still gets its main bot, with no journal.
+    let desk = tempfile::tempdir().unwrap();
+    let host = open_host(desk.path()).await;
+    assert!(main_of(&host).is_some());
+    assert!(!journal_path(desk.path()).exists());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn two_machines_claiming_at_once_leave_exactly_one_main() {
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let record = SharedRecord::default();
+    let a = open_host(dir_a.path()).await;
+    let b = open_host(dir_b.path()).await;
+    let (ctx_a, ctx_b) = (ctx("m-a", "alpha"), ctx("m-b", "beta"));
+    let (ra, rb) = tokio::join!(
+        reconcile(&a, &record, &ctx_a),
+        reconcile(&b, &record, &ctx_b),
+    );
+    let outcomes = [ra.unwrap().local_main, rb.unwrap().local_main];
+    assert_eq!(
+        outcomes.iter().filter(|o| **o == LocalMain::Kept).count(),
+        1,
+        "{outcomes:?}"
+    );
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|o| matches!(o, LocalMain::Discarded { .. }))
+            .count(),
+        1
+    );
+    let mains = [main_of(&a).is_some(), main_of(&b).is_some()];
+    assert_eq!(mains.iter().filter(|m| **m).count(), 1);
+    let winner = record.pool().main.unwrap();
+    assert_eq!(main_of(&a).is_some(), winner.machine == "m-a");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_older_leader_changes_nothing_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = SharedRecord::default();
+    record
+        .old_leader
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let host = open_host(dir.path()).await;
+    let err = reconcile(&host, &record, &ctx("m-b", "studio"))
+        .await
+        .unwrap_err();
+    assert!(err.contains("does not run Pool commands"), "{err}");
+    assert!(main_of(&host).is_some());
+    assert_eq!(
+        read_journal(dir.path()).unwrap().local_main,
+        LocalMain::Undecided
+    );
+    assert_eq!(record.pool(), Default::default());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_single_machine_record_keeps_its_main_and_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = SharedRecord::default();
+    let host = open_host(dir.path()).await;
+    let first = create_member(&host, "Ops").await;
+    let second = create_member(&host, "Ops").await;
+    let alone = JoinCtx {
+        pooled: false,
+        ..ctx("m-a", "alpha")
+    };
+    let report = reconcile(&host, &record, &alone).await.unwrap();
+    assert_eq!(report.local_main, LocalMain::Kept);
+    assert!(main_of(&host).is_some());
+    assert_eq!(host.bot(&first.bot_id).unwrap().name, "Ops");
+    assert_eq!(host.bot(&second.bot_id).unwrap().name, "Ops");
+    assert!(record.pool().members.is_empty());
+    host.shutdown().await;
+}
+
+/// The machine of a cut-off run: conversation (or none) on the main bot, a member "Ops".
+async fn joining_machine(dir: &Path, talk: bool) -> (Host, BotProfile, BotProfile) {
+    let host = open_host(dir).await;
+    if talk {
+        talk_to_main(&host, "keep this").await;
+    }
+    let main = main_of(&host).unwrap();
+    let ops = create_member(&host, "Ops").await;
+    (host, main, ops)
+}
+
+#[tokio::test]
+async fn a_join_cut_off_at_any_point_finishes_on_restart_without_loss_or_duplicates() {
+    let archive_points = [
+        Point::Claimed,
+        Point::Decided,
+        Point::Demoted,
+        Point::Noticed,
+        Point::MemberProposed,
+        Point::MemberRenamed,
+    ];
+    for point in archive_points {
+        let dir = tempfile::tempdir().unwrap();
+        let record = founded_record();
+        let (host, main, ops) = joining_machine(dir.path(), true).await;
+        let err = reconcile_with(&host, &*record, &ctx("m-b", "studio"), &|p| p == point)
+            .await
+            .unwrap_err();
+        assert!(err.contains("cut off"), "{point:?}: {err}");
+        let host = restart(host, dir.path()).await;
+        assert!(
+            main_of(&host).is_none() || point == Point::Claimed || point == Point::Decided,
+            "{point:?}: a demoted main is never made again"
+        );
+        reconcile(&host, &*record, &ctx("m-b", "studio"))
+            .await
+            .unwrap();
+        // And once more, as a later start would.
+        reconcile(&host, &*record, &ctx("m-b", "studio"))
+            .await
+            .unwrap();
+
+        assert!(main_of(&host).is_none(), "{point:?}: no local main");
+        let archived = host.bot(&main.bot_id).expect("archived main kept");
+        assert!(archived.archived_at.is_some(), "{point:?}");
+        let events = log(&host, &archived);
+        assert!(said(&events, "keep this"), "{point:?}: conversation kept");
+        assert_eq!(notices(&events).len(), 1, "{point:?}: one notice");
+        let pool = record.pool();
+        assert_eq!(pool.main.unwrap().machine, "m-founder", "{point:?}");
+        let mine: Vec<_> = pool
+            .members
+            .values()
+            .filter(|m| m.machine == "m-b")
+            .collect();
+        assert_eq!(mine.len(), 1, "{point:?}: one import");
+        assert_eq!(mine[0].name, "Ops (studio)");
+        assert_eq!(
+            host.bot(&ops.bot_id).unwrap().name,
+            "Ops (studio)",
+            "{point:?}"
+        );
+        host.shutdown().await;
+    }
+
+    for point in [Point::Decided, Point::Demoted, Point::ArchivedBeforeDelete] {
+        let dir = tempfile::tempdir().unwrap();
+        let record = founded_record();
+        let (host, main, _) = joining_machine(dir.path(), false).await;
+        reconcile_with(&host, &*record, &ctx("m-b", "studio"), &|p| p == point)
+            .await
+            .unwrap_err();
+        let host = restart(host, dir.path()).await;
+        let report = reconcile(&host, &*record, &ctx("m-b", "studio"))
+            .await
+            .unwrap();
+        assert_eq!(
+            report.local_main,
+            LocalMain::Discarded {
+                bot_id: main.bot_id.clone()
+            },
+            "{point:?}"
+        );
+        assert!(host.bot(&main.bot_id).is_none(), "{point:?}");
+        let host = restart(host, dir.path()).await;
+        assert!(main_of(&host).is_none(), "{point:?}: never made again");
+        host.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_message_after_the_discard_decision_turns_it_into_an_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = founded_record();
+    let host = open_host(dir.path()).await;
+    let main = main_of(&host).unwrap();
+    reconcile_with(&host, &*record, &ctx("m-b", "studio"), &|p| {
+        p == Point::Decided
+    })
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        read_journal(dir.path()).unwrap().local_main,
+        LocalMain::Discard { .. }
+    ));
+    talk_to_main(&host, "arrived late").await;
+    let report = reconcile(&host, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap();
+    assert!(matches!(report.local_main, LocalMain::Archived { .. }));
+    let archived = host.bot(&main.bot_id).expect("kept");
+    assert!(said(&log(&host, &archived), "arrived late"));
+    host.shutdown().await;
+}
+
+#[test]
+fn roles_parse() {
+    assert_eq!(parse_role("worker"), Some(PoolRole::Worker));
+    assert_eq!(parse_role(" Headless "), Some(PoolRole::Worker));
+    assert_eq!(parse_role("desktop"), Some(PoolRole::Desktop));
+    assert_eq!(parse_role("main"), None);
+}
+
+#[test]
+fn an_unreadable_journal_creates_no_main() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!suppresses_local_main(dir.path()));
+    std::fs::create_dir_all(dir.path().join("pool")).unwrap();
+    std::fs::write(journal_path(dir.path()), b"{not json").unwrap();
+    assert!(suppresses_local_main(dir.path()));
+}
+
+#[tokio::test]
+async fn a_lost_journal_never_writes_a_new_main_over_the_archived_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = founded_record();
+    let host = open_host(dir.path()).await;
+    talk_to_main(&host, "precious").await;
+    let main = main_of(&host).unwrap();
+    reconcile(&host, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap();
+    std::fs::remove_file(journal_path(dir.path())).unwrap();
+    let host = restart(host, dir.path()).await;
+    let kept = host
+        .bot(&main.bot_id)
+        .expect("the archived bot is still there");
+    assert_eq!(kept.role, BotRole::Member);
+    assert!(said(&log(&host, &kept), "precious"));
+    assert!(main_of(&host).is_none());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_name_the_person_gives_after_the_import_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = founded_record();
+    let host = open_host(dir.path()).await;
+    let ops = create_member(&host, "Ops").await;
+    reconcile(&host, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap();
+    assert_eq!(host.bot(&ops.bot_id).unwrap().name, "Ops (studio)");
+    registry::update_bot(&host, &ops.bot_id, |b| b.name = "Deploys".into()).unwrap();
+    reconcile(&host, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap();
+    assert_eq!(host.bot(&ops.bot_id).unwrap().name, "Deploys");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_member_name_too_long_for_the_record_is_skipped_and_the_rest_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = founded_record();
+    let host = open_host(dir.path()).await;
+    let long = create_member(
+        &host,
+        &"L".repeat(goat2_control::MAX_METADATA_STRING_BYTES + 1),
+    )
+    .await;
+    let ops = create_member(&host, "Ops").await;
+    reconcile(&host, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap();
+    assert_eq!(host.bot(&ops.bot_id).unwrap().name, "Ops (studio)");
+    assert_eq!(
+        host.bot(&long.bot_id).unwrap().name.len(),
+        goat2_control::MAX_METADATA_STRING_BYTES + 1
+    );
+    assert_eq!(record.pool().members.len(), 2);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_worker_gives_up_its_existing_main_bot_at_once() {
+    for talk in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_host(dir.path()).await;
+        if talk {
+            talk_to_main(&host, "from my desktop days").await;
+        }
+        let main = main_of(&host).unwrap();
+        remember_role(dir.path(), Some(PoolRole::Worker)).unwrap();
+        // No Pool main anywhere yet: a worker still never keeps one.
+        let record = SharedRecord::default();
+        let report = reconcile(&host, &record, &ctx("m-w", "rack"))
+            .await
+            .unwrap();
+        assert!(main_of(&host).is_none(), "talk={talk}");
+        assert_eq!(record.pool().main, None, "a worker never claims");
+        if talk {
+            assert!(matches!(report.local_main, LocalMain::Archived { .. }));
+            let kept = host.bot(&main.bot_id).unwrap();
+            assert!(said(&log(&host, &kept), "from my desktop days"));
+        } else {
+            assert!(matches!(report.local_main, LocalMain::Discarded { .. }));
+        }
+        let host = restart(host, dir.path()).await;
+        assert!(main_of(&host).is_none(), "talk={talk}");
+        host.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_rename_between_a_cut_off_import_and_its_retry_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = founded_record();
+    let host = open_host(dir.path()).await;
+    let ops = create_member(&host, "Ops").await;
+    reconcile_with(&host, &*record, &ctx("m-b", "studio"), &|p| {
+        p == Point::MemberRenamed
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(host.bot(&ops.bot_id).unwrap().name, "Ops (studio)");
+    registry::update_bot(&host, &ops.bot_id, |b| b.name = "Deploys".into()).unwrap();
+    let host = restart(host, dir.path()).await;
+    reconcile(&host, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap();
+    assert_eq!(host.bot(&ops.bot_id).unwrap().name, "Deploys");
+    host.shutdown().await;
+}
+
+/// A run cut off after the record committed the import but before the journal said so: the
+/// person renames the bot, and the retry (sending the new name) must leave it, as the rename
+/// after a journaled import does.
+#[tokio::test]
+async fn a_rename_between_an_unjournaled_import_and_its_retry_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = founded_record();
+    let host = open_host(dir.path()).await;
+    let ops = create_member(&host, "Ops").await;
+    // What the cut-off run committed.
+    assert!(matches!(
+        record.apply(&Command::PoolMemberImport {
+            machine: "m-b".into(),
+            machine_label: "studio".into(),
+            bot_id: ops.bot_id.to_string(),
+            name: "Ops".into(),
+        }),
+        Response::PoolMember { created: true, .. }
+    ));
+    registry::update_bot(&host, &ops.bot_id, |b| b.name = "Deploys".into()).unwrap();
+    reconcile(&host, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap();
+    assert_eq!(host.bot(&ops.bot_id).unwrap().name, "Deploys");
+    let j = read_journal(dir.path()).unwrap();
+    assert_eq!(j.members[ops.bot_id.as_str()].source_name, "Ops");
+    host.shutdown().await;
+}
+
+/// The journal says the machine enrolled before its first claim goes out: a run cut off before the
+/// claim's answer is saved leaves a machine its brain gate treats as in a Pool.
+#[tokio::test]
+async fn a_machine_is_enrolled_before_its_first_claim() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = SharedRecord::default();
+    record
+        .old_leader
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let host = open_host(dir.path()).await;
+    reconcile(&host, &record, &ctx("m-a", "alpha"))
+        .await
+        .unwrap_err();
+    let j = read_journal(dir.path()).unwrap();
+    assert!(j.enrolled);
+    assert_eq!(j.main, None);
+    host.shutdown().await;
+}
+
+/// A worker says so in the record, so the record never gives it the brain.
+#[tokio::test]
+async fn a_worker_is_recorded_as_one_and_never_gets_the_brain() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = founded_record();
+    remember_role(dir.path(), Some(PoolRole::Worker)).unwrap();
+    let host = open_host(dir.path()).await;
+    reconcile(&host, &*record, &ctx("m-w", "rack"))
+        .await
+        .unwrap();
+    assert_eq!(
+        record.apply(&Command::PoolBrainAcquire {
+            machine: "m-w".into(),
+            node: node_of("m-w"),
+            ttl_ms: 15_000,
+            wall_ms: 1_000,
+            waited_ms: 0,
+        }),
+        Response::PoolRefused {
+            reason: goat2_control::state::PoolRefusal::Worker
+        }
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_message_after_the_demotion_archives_it_under_one_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = founded_record();
+    let host = open_host(dir.path()).await;
+    let main = main_of(&host).unwrap();
+    reconcile_with(&host, &*record, &ctx("m-b", "studio"), &|p| {
+        p == Point::Demoted
+    })
+    .await
+    .unwrap_err();
+    let demoted = host.bot(&main.bot_id).unwrap();
+    assert_eq!(demoted.name, "GOAT archive (studio)");
+    talk_to(&host, &demoted, "after the demotion").await;
+    let report = reconcile(&host, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap();
+    assert_eq!(
+        report.local_main,
+        LocalMain::Archived {
+            bot_id: main.bot_id.clone(),
+            name: "GOAT archive (studio)".into()
+        }
+    );
+    let kept = host.bot(&main.bot_id).unwrap();
+    assert_eq!(kept.name, "GOAT archive (studio)");
+    assert!(said(&log(&host, &kept), "after the demotion"));
+    host.shutdown().await;
+}
+
+/// The live path: the server installs the control plane after host start; the join task then
+/// records this build's entry format and claims the main bot on the real control node.
+#[tokio::test]
+async fn the_host_claims_its_main_bot_once_its_control_plane_is_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let cp = crate::control_plane::ControlPlaneHandle::start(
+        crate::control_plane::ControlPlaneConfig::standalone(
+            dir.path().to_path_buf(),
+            "m-solo".into(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(host.inner.control_plane.set(cp.clone()).is_ok());
+    // Host start ran with the switch off (GOAT2_POOL unset): turn the join on here.
+    start_with(&host, true);
+    let node = cp.node().unwrap();
+    let start = Instant::now();
+    loop {
+        let main = node.read(|s| s.pool.main.clone()).await;
+        if let Some(main) = main {
+            assert_eq!(main.machine, "m-solo");
+            assert_eq!(main.bot_id, "goat");
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(15), "no claim");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    eventually("the journal says kept", || {
+        read_journal(dir.path()).is_ok_and(|j| j.local_main == LocalMain::Kept)
+    })
+    .await;
+    assert!(main_of(&host).is_some(), "the founder keeps its main bot");
+    assert_eq!(
+        node.read(|s| s.entry_format_of(node.id())).await,
+        goat2_control::state::ENTRY_VERSION
+    );
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+/// A record that the machine with node 1 formed alone: it is the founder, nothing claimed yet.
+fn record_founded_by_node_1() -> Arc<SharedRecord> {
+    let record = Arc::new(SharedRecord::default());
+    record.apply(&Command::DesiredSet {
+        key: goat2_control::state::POOL_FOUNDER_KEY.into(),
+        spec_json: "1".into(),
+        expected: None,
+    });
+    record
+}
+
+#[tokio::test]
+async fn a_joiner_faster_than_the_founder_changes_nothing_until_the_founder_claims() {
+    let (dir_f, dir_j) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let record = record_founded_by_node_1();
+    let founder = open_host(dir_f.path()).await;
+    talk_to_main(&founder, "the founder's history").await;
+    let joiner = open_host(dir_j.path()).await;
+    let joiner_main = main_of(&joiner).unwrap();
+
+    // The joiner runs first: it waits, its main bot stays as it is.
+    let err = reconcile(&joiner, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap_err();
+    assert!(err.contains("waiting for the Pool's founder"), "{err}");
+    assert_eq!(main_of(&joiner).unwrap(), joiner_main);
+    assert_eq!(
+        read_journal(dir_j.path()).unwrap().local_main,
+        LocalMain::Undecided
+    );
+    assert_eq!(record.pool().main, None);
+
+    // The founder keeps its main; the joiner then gives its (empty) one up.
+    let report = reconcile(&founder, &*record, &ctx("m-founder", "home"))
+        .await
+        .unwrap();
+    assert_eq!(report.local_main, LocalMain::Kept);
+    assert!(said(
+        &log(&founder, &main_of(&founder).unwrap()),
+        "the founder's history"
+    ));
+    let report = reconcile(&joiner, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap();
+    assert!(matches!(report.local_main, LocalMain::Discarded { .. }));
+    assert!(main_of(&joiner).is_none());
+    founder.shutdown().await;
+    joiner.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_founder_that_is_a_worker_lets_the_first_joiner_hold_the_main() {
+    let (dir_w, dir_j) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let record = record_founded_by_node_1();
+    remember_role(dir_w.path(), Some(PoolRole::Worker)).unwrap();
+    let worker = open_host(dir_w.path()).await;
+    reconcile(&worker, &*record, &ctx("m-founder", "rack"))
+        .await
+        .unwrap();
+    let joiner = open_host(dir_j.path()).await;
+    let report = reconcile(&joiner, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap();
+    assert_eq!(report.local_main, LocalMain::Kept);
+    assert_eq!(record.pool().main.unwrap().machine, "m-b");
+    worker.shutdown().await;
+    joiner.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_machine_that_holds_the_main_keeps_it_when_it_becomes_a_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = SharedRecord::default();
+    let host = open_host(dir.path()).await;
+    talk_to_main(&host, "still mine").await;
+    let report = reconcile(&host, &record, &ctx("m-a", "alpha"))
+        .await
+        .unwrap();
+    assert_eq!(report.local_main, LocalMain::Kept);
+    remember_role(dir.path(), Some(PoolRole::Worker)).unwrap();
+    let host = restart(host, dir.path()).await;
+    let report = reconcile(&host, &record, &ctx("m-a", "alpha"))
+        .await
+        .unwrap();
+    assert_eq!(report.local_main, LocalMain::Kept);
+    let main = main_of(&host).expect("the Pool's main bot stays");
+    assert!(said(&log(&host, &main), "still mine"));
+    assert_eq!(record.pool().main.unwrap().machine, "m-a");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn with_the_switch_off_an_active_control_plane_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let cp = crate::control_plane::ControlPlaneHandle::start(
+        crate::control_plane::ControlPlaneConfig::standalone(
+            dir.path().to_path_buf(),
+            "m-off".into(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(host.inner.control_plane.set(cp.clone()).is_ok());
+    let tasks = host.tracked_tasks();
+    start_with(&host, false);
+    assert_eq!(host.tracked_tasks(), tasks, "no join task starts");
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    let node = cp.node().unwrap();
+    assert_eq!(node.read(|s| s.pool.clone()).await, Default::default());
+    assert!(!journal_path(dir.path()).exists());
+    assert!(main_of(&host).is_some());
+    host.shutdown().await;
+    cp.shutdown().await;
+}

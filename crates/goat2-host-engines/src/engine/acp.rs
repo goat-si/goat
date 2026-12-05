@@ -58,7 +58,8 @@ use goat2_engine_acp::sign_in::{self, SignInFlows};
 use goat2_engine_acp::{AcpEngineFactory, AcpFlavor, AttachmentResolver, LaunchCommand};
 use goat2_engine_api::{
     EngineError, EngineFactory, EngineHandle, EngineInput, EngineSession, LaunchSpec,
-    ProviderTarget, RequestAnswer, SessionSpec, SteerResult, TurnSettings, TurnStartResult,
+    ProviderTarget, RequestAnswer, SendGate, SessionSpec, SteerResult, TurnSettings,
+    TurnStartResult,
 };
 
 /// v1 ProviderDriverKind slugs, as each flavor names its driver.
@@ -1288,6 +1289,20 @@ impl EngineFactory for RegistryAgentEngine {
         true
     }
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+        self.start_gated(spec, None).await
+    }
+
+    /// P0-01.8: the registry agent's ACP factory passes the session's instructions through the
+    /// gate ([goat2_engine_acp::AcpEngineFactory]); [OnLaunch] forwards the turn gates.
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    async fn start_gated(
+        &self,
+        spec: SessionSpec,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> Result<EngineHandle, EngineError> {
         let source = self.source()?;
         let instance_id = spec
             .instance
@@ -1299,7 +1314,7 @@ impl EngineFactory for RegistryAgentEngine {
             .resolve(&source, &settings, true)
             .await
             .map_err(|e| EngineError::StartFailed(e.detail))?;
-        let mut handle = launch.factory.start(spec).await?;
+        let mut handle = launch.factory.start_gated(spec, gate).await?;
         handle.session = Box::new(OnLaunch {
             session: handle.session,
             _launch: launch,
@@ -1805,6 +1820,28 @@ impl EngineSession for OnLaunch {
     ) -> TurnStartResult {
         self.session.start_turn(inputs, settings).await
     }
+    fn send_gate_support(&self) -> bool {
+        self.session.send_gate_support()
+    }
+    async fn start_turn_gated(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        self.session.start_turn_gated(inputs, settings, gate).await
+    }
+    async fn start_continuation_gated(
+        &self,
+        key: &str,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        self.session
+            .start_continuation_gated(key, inputs, settings, gate)
+            .await
+    }
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
         self.session.steer(turn_id, inputs).await
     }
@@ -1970,6 +2007,108 @@ mod tests {
     use super::*;
     use goat2_contracts::{BlobRef, ChatAttachment, ChatAttachmentType, ThreadId};
     use goat2_engine_api::EngineFactory;
+
+    /// P0-01.8: a registry agent's session wrapper passes the host's turn gate through to the ACP
+    /// session and reports its support (otherwise the gate would be dropped, failing open).
+    #[tokio::test]
+    async fn on_launch_forwards_the_send_gate() {
+        struct Open;
+        #[async_trait]
+        impl SendGate for Open {
+            async fn acquire(
+                &self,
+            ) -> Result<goat2_engine_api::SendPermit, goat2_engine_api::SendRefused> {
+                Ok(goat2_engine_api::SendPermit::new(()))
+            }
+        }
+        struct Recording(Arc<Mutex<Vec<&'static str>>>);
+        #[async_trait]
+        impl EngineSession for Recording {
+            async fn start_turn(&self, _: Vec<EngineInput>, _: &TurnSettings) -> TurnStartResult {
+                self.0.lock().unwrap().push("start_turn");
+                TurnStartResult::Declined {
+                    reason: String::new(),
+                }
+            }
+            fn send_gate_support(&self) -> bool {
+                true
+            }
+            async fn start_turn_gated(
+                &self,
+                _: Vec<EngineInput>,
+                _: &TurnSettings,
+                gate: Option<Arc<dyn SendGate>>,
+            ) -> TurnStartResult {
+                self.0.lock().unwrap().push(if gate.is_some() {
+                    "start_turn_gated with gate"
+                } else {
+                    "start_turn_gated without gate"
+                });
+                TurnStartResult::Declined {
+                    reason: String::new(),
+                }
+            }
+            async fn start_continuation_gated(
+                &self,
+                _: &str,
+                _: Vec<EngineInput>,
+                _: &TurnSettings,
+                gate: Option<Arc<dyn SendGate>>,
+            ) -> TurnStartResult {
+                self.0.lock().unwrap().push(if gate.is_some() {
+                    "continuation with gate"
+                } else {
+                    "continuation without gate"
+                });
+                TurnStartResult::Declined {
+                    reason: String::new(),
+                }
+            }
+            async fn steer(&self, _: &str, _: Vec<EngineInput>) -> SteerResult {
+                SteerResult::Declined {
+                    reason: String::new(),
+                }
+            }
+            async fn interrupt(&self, _: &str) -> Result<(), EngineError> {
+                Ok(())
+            }
+            async fn answer_request(&self, _: &str, _: RequestAnswer) -> Result<(), EngineError> {
+                Ok(())
+            }
+            async fn shutdown(&self) {}
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let session = OnLaunch {
+            session: Box::new(Recording(Arc::clone(&calls))),
+            _launch: Arc::new(RegistryAgentFactory {
+                factory: grok_factory(dir.path(), None),
+                runtime_temp: None,
+            }),
+        };
+        assert!(session.send_gate_support());
+        let settings = TurnSettings {
+            interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
+            run_id: None,
+            model_selection: goat2_contracts::ModelSelection {
+                instance_id: goat2_contracts::ProviderInstanceId::new("registry"),
+                model: "m".into(),
+                options: None,
+            },
+            runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+        };
+        let gate: Arc<dyn SendGate> = Arc::new(Open);
+        session
+            .start_turn_gated(Vec::new(), &settings, Some(Arc::clone(&gate)))
+            .await;
+        session
+            .start_continuation_gated("wake", Vec::new(), &settings, Some(gate))
+            .await;
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec!["start_turn_gated with gate", "continuation with gate"]
+        );
+    }
 
     fn attachment(path: &str) -> ChatAttachment {
         ChatAttachment {

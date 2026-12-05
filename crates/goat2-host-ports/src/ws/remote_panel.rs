@@ -31,6 +31,7 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::VcsDiffFileContents { machine, .. }
         | ClientFrame::ListRefs { machine, .. }
         | ClientFrame::GitStatus { machine, .. }
+        | ClientFrame::GitPull { machine, .. }
         | ClientFrame::GitRunAction { machine, .. }
         | ClientFrame::GitCreateBranch { machine, .. }
         | ClientFrame::GitCheckoutBranch { machine, .. }
@@ -89,6 +90,7 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::PullRequestSetReaction { .. }
             | ClientFrame::PullRequestRequestReviewers { .. }
             | ClientFrame::PullRequestSetLabels { .. }
+            | ClientFrame::GitPull { .. }
             | ClientFrame::GitRunAction { .. }
             | ClientFrame::GitCreateBranch { .. }
             | ClientFrame::GitCheckoutBranch { .. }
@@ -106,6 +108,7 @@ pub fn is_forge_write_panel_frame(frame: &ClientFrame) -> bool {
     matches!(
         frame,
         ClientFrame::GitRunAction { .. }
+            | ClientFrame::GitPull { .. }
             | ClientFrame::PublishRepository { .. }
             | ClientFrame::PullRequestRunAction { .. }
             | ClientFrame::PullRequestUpdate { .. }
@@ -118,4 +121,15 @@ pub fn is_forge_write_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::PullRequestRequestReviewers { .. }
             | ClientFrame::PullRequestSetLabels { .. }
     )
+}
+
+#[cfg(test)]
+mod forge_write_tests {
+    use super::*;
+    #[test]
+    fn git_pull_is_an_ambiguous_remote_write() {
+        let frame: ClientFrame = serde_json::from_value(serde_json::json!({"type":"git_pull","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t"})).unwrap();
+        assert!(is_mutating_panel_frame(&frame));
+        assert!(is_forge_write_panel_frame(&frame));
+    }
 }

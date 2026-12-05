@@ -30,14 +30,23 @@
     },
     "SlackOutboxStatus": {
       "description": "Lifecycle state of an outbound Slack message in the durable outbox ledger.",
-      "enum": [
-        "pending",
-        "in_flight",
-        "delivered",
-        "failed",
-        "dead_letter"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "pending",
+            "in_flight",
+            "delivered",
+            "failed",
+            "dead_letter"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "ambiguous",
+          "description": "The send may or may not have reached Slack (timeout, dropped connection, or a holder that\nstopped mid-send). Never resent automatically, so a reply is never posted twice.",
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

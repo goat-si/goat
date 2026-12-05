@@ -1,4 +1,4 @@
-// Copy for the bot home's Work Peek, task list states and rail status (owner D3/D4 2026-12-04). Kept beside the bot home
+// Copy for the bot home's Work Peek, task list states, Computers and Routines cards and rail status (owner D3/D4 2026-12-04). Kept beside the bot home
 // so this lane's strings stay in its own files; en and ko as the web catalogs.
 import { useWebLocale, type WebLocale } from "../i18n/index.ts";
 
@@ -53,6 +53,44 @@ const en = {
   docAsk: "Ask about this",
   docCopyFormatted: "Copy formatted",
   docClose: "Close document",
+  computersTitle: "Computers",
+  computersOnlineCount: "{online}/{total} online",
+  computersLoading: "Loading computers",
+  computersOffline: "Can't reach your host. Computers show here when it reconnects.",
+  computersOfflineSaved: "Offline · last known computers",
+  computersUnavailable: "Computer list unavailable: {reason}",
+  computersEmpty: "No computers connected yet.",
+  computersEmptyHint: "Pair a computer in Settings to run work there.",
+  computersMore: "{count} more",
+  computersManage: "Manage machines",
+  computerThis: "This computer",
+  computerHome: "Home",
+  computerOnline: "Online",
+  computerOffline: "Offline",
+  computerGoatOff: "GOAT is off",
+  computerUpdateNeeded: "Update needed",
+  computerBlocked: "Needs attention",
+  computerReconnecting: "Reconnecting",
+  routinesTitle: "Routines",
+  routinesNew: "New routine",
+  routinesNewLabel: "New routine, opens Routines",
+  routinesLoading: "Loading routines",
+  routinesOffline: "Can't reach your host. Routines show here when it reconnects.",
+  routinesOfflineSaved: "Offline · showing saved routines",
+  routinesUnavailable: "This host doesn't support routines.",
+  routinesError: "Couldn't load routines.",
+  routinesRetry: "Retry",
+  routinesEmpty: "No routines yet.",
+  routinesEmptyHint: "Create one to run a prompt on a schedule.",
+  routinesShowMore: "Show {count} more",
+  routinesShowLess: "Show less",
+  routineSwitchLabel: "Run {title} on schedule",
+  routinePaused: "Paused",
+  routineNeverRun: "Not run yet",
+  routineRunning: "Running now",
+  routineSucceeded: "Last run succeeded",
+  routineFailed: "Last run failed",
+  routineToggleFailed: "Couldn't update {title}: {reason}",
 } as const;
 
 export type BotHomeCopy = { readonly [K in keyof typeof en]: string };
@@ -108,6 +146,44 @@ const ko: BotHomeCopy = {
   docAsk: "이 문서에 대해 묻기",
   docCopyFormatted: "서식 포함 복사",
   docClose: "문서 닫기",
+  computersTitle: "컴퓨터",
+  computersOnlineCount: "{total}대 중 {online}대 온라인",
+  computersLoading: "컴퓨터를 불러오는 중",
+  computersOffline: "호스트에 연결할 수 없어요. 다시 연결되면 컴퓨터가 여기에 표시돼요.",
+  computersOfflineSaved: "오프라인 · 마지막으로 확인한 컴퓨터",
+  computersUnavailable: "컴퓨터 목록을 볼 수 없어요: {reason}",
+  computersEmpty: "아직 연결된 컴퓨터가 없어요.",
+  computersEmptyHint: "설정에서 컴퓨터를 연결하면 그곳에서 작업을 실행할 수 있어요.",
+  computersMore: "{count}대 더 있음",
+  computersManage: "머신 관리",
+  computerThis: "이 컴퓨터",
+  computerHome: "Home",
+  computerOnline: "온라인",
+  computerOffline: "오프라인",
+  computerGoatOff: "GOAT 꺼짐",
+  computerUpdateNeeded: "업데이트 필요",
+  computerBlocked: "확인 필요",
+  computerReconnecting: "다시 연결하는 중",
+  routinesTitle: "루틴",
+  routinesNew: "새 루틴",
+  routinesNewLabel: "새 루틴, 루틴 화면 열기",
+  routinesLoading: "루틴을 불러오는 중",
+  routinesOffline: "호스트에 연결할 수 없어요. 다시 연결되면 루틴이 여기에 표시돼요.",
+  routinesOfflineSaved: "오프라인 · 저장된 루틴을 보여주고 있어요",
+  routinesUnavailable: "이 호스트는 루틴을 지원하지 않아요.",
+  routinesError: "루틴을 불러오지 못했어요.",
+  routinesRetry: "다시 시도",
+  routinesEmpty: "아직 루틴이 없어요.",
+  routinesEmptyHint: "루틴을 만들면 정해진 시간에 프롬프트를 실행해요.",
+  routinesShowMore: "{count}개 더 보기",
+  routinesShowLess: "접기",
+  routineSwitchLabel: "{title} 예약 실행",
+  routinePaused: "일시정지",
+  routineNeverRun: "아직 실행 전",
+  routineRunning: "지금 실행 중",
+  routineSucceeded: "최근 실행 성공",
+  routineFailed: "최근 실행 실패",
+  routineToggleFailed: "{title}을(를) 바꾸지 못했어요: {reason}",
 };
 
 const COPY: Readonly<Record<WebLocale, BotHomeCopy>> = { en, ko };
@@ -118,4 +194,9 @@ export function botHomeCopy(locale: WebLocale): BotHomeCopy {
 
 export function useBotHomeCopy(): BotHomeCopy {
   return botHomeCopy(useWebLocale());
+}
+
+/** Fills {name} slots in a copy string; a slot without a value stays as written so a missing value shows. */
+export function fillCopy(template: string, vars: Readonly<Record<string, string | number>>): string {
+  return template.replace(/\{(\w+)\}/g, (slot, name: string) => (name in vars ? String(vars[name]) : slot));
 }

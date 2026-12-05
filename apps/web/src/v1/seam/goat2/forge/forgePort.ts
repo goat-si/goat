@@ -17,6 +17,7 @@ import type {
   ForgeProviderStatus,
   GitActionResult,
   GitInitResult,
+  GitPullResult,
   PublishRepositoryResult,
   GitStackedAction,
   GitStatusResult,
@@ -315,6 +316,7 @@ export function toForgeReadError(
 export interface ForgePort {
   /** True only when the host has advertised `host_status.forge === true`. */
   isEnabled(): boolean;
+  supportsGitPull?(): boolean;
   /** Subscribe to capability changes or cache invalidations (git action / `pull_request_changed`). */
   subscribe(listener: () => void): () => void;
   /** Monotonic version counter bumped on capability changes and PR updates. */
@@ -323,6 +325,7 @@ export interface ForgePort {
   initGit(input: Omit<CommandBody<"git_init">, "type">): Promise<GitInitResult>;
   publishRepository?(input: Omit<CommandBody<"publish_repository">, "type">, clientRequestId?: string): Promise<PublishRepositoryResult>;
   runGitAction(input: ForgeGitActionInput): Promise<GitActionResult>;
+  pullGit?(input: Omit<CommandBody<"git_pull">, "type">): Promise<GitPullResult>;
   getThreadPullRequest(input: ForgeThreadPrInput): Promise<ThreadPullRequestStatus>;
   /** Drops the cached linked PRs of one thread and notifies, after a link or unlink changed them on the host. */
   invalidateThreadPullRequest?(input: { readonly threadId: ThreadId; readonly machine?: MachineRef }): void;
@@ -444,6 +447,7 @@ function unavailableError(): Error {
 /** Host-backed ForgePort bound 1:1 to typed `HostClient` commands and `subscribe_pull_request`. */
 export function createHostForgePort(client: HostClient): ForgePort & Required<Pick<ForgePort, "listPullRequests">> {
   let enabled = false;
+  let gitPullSupported = false;
   let version = 0;
   const listeners = new Set<() => void>();
   const threadCache = new Map<string, CacheEntry<ThreadPullRequestStatus>>();
@@ -453,6 +457,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
   const prCache = new Map<string, CacheEntry<ForgePullRequestGetResult>>();
   const inflight = new Map<string, Promise<unknown>>();
   let stopCapability: (() => void) | null = null;
+  let stopPullCapability: (() => void) | null = null;
 
   const notify = () => {
     version += 1;
@@ -461,6 +466,12 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
 
   const startWatching = () => {
     if (stopCapability !== null) return;
+    if (typeof client.watchHostStatus === "function") {
+      stopPullCapability = client.watchHostStatus((status) => {
+        const next = status?.gitPull === true;
+        if (next !== gitPullSupported) { gitPullSupported = next; notify(); }
+      });
+    }
     stopCapability = client.watchForgeCapability((flag) => {
       const next = flag === true;
       if (next !== enabled) {
@@ -475,6 +486,9 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
   };
 
   const stopWatching = () => {
+    stopPullCapability?.();
+    stopPullCapability = null;
+    gitPullSupported = false;
     stopCapability?.();
     stopCapability = null;
     enabled = false;
@@ -615,6 +629,19 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       notify();
       notifyWorkspaceMutation(input.cwd, machineNodeId);
       return gitAction;
+    },
+    supportsGitPull: () => gitPullSupported,
+    async pullGit(input) {
+      if (!enabled || !gitPullSupported) throw unavailableError();
+      const { machineNodeId } = resolveScopeMachineNodeId(client, input);
+      const result = await client.gitPull(input);
+      if (!result.ok) throw new Error(result.error?.message ?? "Git pull failed.");
+      if (!result.value?.gitPull) throw new Error("Invalid git_pull response from host.");
+      threadCache.clear();
+      prCache.clear();
+      notify();
+      notifyWorkspaceMutation(input.cwd, machineNodeId);
+      return result.value.gitPull;
     },
     async getThreadPullRequest(input) {
       if (!enabled) return { pullRequest: null };

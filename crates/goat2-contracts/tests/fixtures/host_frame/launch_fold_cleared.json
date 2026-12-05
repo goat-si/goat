@@ -1,0 +1,8 @@
+{
+  "type": "launch_fold",
+  "subId": "cards",
+  "launcher": {
+    "threadId": "launcher",
+    "nodeId": "machine-a"
+  }
+}

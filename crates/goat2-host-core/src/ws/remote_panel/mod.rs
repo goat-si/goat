@@ -130,6 +130,7 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::PullRequestDiffFileContents { .. }
         | ClientFrame::PullRequestLinkedThreads { .. }
         | ClientFrame::ThreadPullRequest { .. }
+        | ClientFrame::GitPull { .. }
         | ClientFrame::GitRunAction { .. }
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
@@ -158,7 +159,7 @@ pub(crate) async fn execute_peer_panel_frame(
                 cwd: None,
                 include_built_in: *include_built_in,
             };
-            let value = WsHost::command(host, frame).await?;
+            let value = Box::pin(WsHost::command(host, frame)).await?;
             serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
         _ => Err(command_error(
@@ -834,7 +835,8 @@ async fn execute_forge_panel(
             .await?;
             serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
-        mut frame @ (ClientFrame::PullRequestRunAction { .. }
+        mut frame @ (ClientFrame::GitPull { .. }
+        | ClientFrame::PullRequestRunAction { .. }
         | ClientFrame::PullRequestUpdate { .. }
         | ClientFrame::PullRequestComment { .. }
         | ClientFrame::PullRequestUpdateComment { .. }
@@ -852,7 +854,8 @@ async fn execute_forge_panel(
         | ClientFrame::PublishRepository { .. }
         | ClientFrame::GitDeleteBranch { .. }) => {
             let cwd_str = match &frame {
-                ClientFrame::GitRunAction { cwd, .. }
+                ClientFrame::GitPull { cwd, .. }
+                | ClientFrame::GitRunAction { cwd, .. }
                 | ClientFrame::PullRequestRunAction { cwd, .. }
                 | ClientFrame::PullRequestUpdate { cwd, .. }
                 | ClientFrame::PullRequestComment { cwd, .. }
@@ -884,7 +887,8 @@ async fn execute_forge_panel(
             }
             let canonical = canonical_project_text(&ws.canonical_cwd)?;
             match &mut frame {
-                ClientFrame::GitRunAction { cwd, .. }
+                ClientFrame::GitPull { cwd, .. }
+                | ClientFrame::GitRunAction { cwd, .. }
                 | ClientFrame::PullRequestRunAction { cwd, .. }
                 | ClientFrame::PullRequestUpdate { cwd, .. }
                 | ClientFrame::PullRequestComment { cwd, .. }

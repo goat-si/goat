@@ -137,11 +137,14 @@ func (h *fakeTunnelHost) closedConns() int {
 }
 
 // useTestPool swaps the process pool for one dialing h, with the given busy grace and idle timeout.
+// useTestPool installs a pool without idle retention: the cases that use it were written for a session that closes
+// with its last request (tunnelPoolMaxIdle 0, before Pen contract v1.6); useRetainingTestPool keeps the default.
 func useTestPool(t *testing.T, h *fakeTunnelHost, busyGrace, idleTimeout time.Duration) *sessionPool {
 	t.Helper()
 	p := newSessionPool(h.dial)
 	p.busyGrace = busyGrace
 	p.idleTimeout = idleTimeout
+	p.maxIdle = 0
 	old := tunnelPool
 	tunnelPool = p
 	t.Cleanup(func() {
@@ -151,12 +154,11 @@ func useTestPool(t *testing.T, h *fakeTunnelHost, busyGrace, idleTimeout time.Du
 	return p
 }
 
-// useRetainingTestPool is useTestPool with one idle session kept per node: the retention machinery stays tested for
-// when the phone-slot contract change turns it back on (tunnelPoolMaxIdle).
+// useRetainingTestPool is useTestPool with the default idle retention (tunnelPoolMaxIdle, one session per node).
 func useRetainingTestPool(t *testing.T, h *fakeTunnelHost, busyGrace, idleTimeout time.Duration) *sessionPool {
 	t.Helper()
 	p := useTestPool(t, h, busyGrace, idleTimeout)
-	p.maxIdle = 1
+	p.maxIdle = tunnelPoolMaxIdle
 	return p
 }
 
@@ -783,10 +785,20 @@ func (h *fakeTunnelHost) openStats() (open, maxOpen int) {
 	return h.open, h.maxOpen
 }
 
-// With idle retention off (the default until the phone-slot contract change), a session closes as soon as its last
+// With idle retention off (the default before Pen contract v1.6), a session closes as soon as its last
 // request ends: no phone slot stays taken between requests.
 func TestTunnelPoolReturnsEverySessionWhenTheLastRequestEnds(t *testing.T) {
-	h := newFakeTunnelHost(t, echoPathHandler)
+	// The burst shares one session only if every request reaches the pool while the first is still at the host: hold
+	// the host until the other three are proven to wait in the pool (milestone), so a late goroutine never finds the
+	// session already closed and dials again.
+	gate, entered := make(chan struct{}), make(chan struct{}, 4)
+	h := newFakeTunnelHost(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/burst") {
+			entered <- struct{}{}
+			<-gate
+		}
+		echoPathHandler(w, r)
+	})
 	p := useTestPool(t, h, time.Minute, time.Minute)
 	id, node := testPeers(t)
 	var wg sync.WaitGroup
@@ -799,6 +811,21 @@ func TestTunnelPoolReturnsEverySessionWhenTheLastRequestEnds(t *testing.T) {
 			}
 		}()
 	}
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no burst request reached the host")
+	}
+	waitFor(t, "the other three requests to wait in the pool", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		waiting := 0
+		for _, np := range p.nodes {
+			waiting += len(np.waiters)
+		}
+		return waiting == 3
+	})
+	close(gate)
 	wg.Wait()
 	waitFor(t, "every session to close", func() bool { open, _ := h.openStats(); return open == 0 })
 	p.mu.Lock()
@@ -907,5 +934,31 @@ func TestTunnelPoolCountsClosingSessionsAgainstTheCap(t *testing.T) {
 	waitFor(t, "every session to close", func() bool { open, _ := h.openStats(); return open == 0 })
 	if _, maxOpen := h.openStats(); maxOpen > tunnelPoolMaxLive {
 		t.Fatalf("4 requests in a row held %d sessions at once while earlier ones were closing, want at most %d", maxOpen, tunnelPoolMaxLive)
+	}
+}
+
+// From Pen contract v1.6 a node answers phone-slot pressure with 4429 (busy), which the phone retries, never 4401, so
+// the default pool keeps one idle session per node again (coordinator 2026-12-04: flip after the first published
+// Nightly carrying the v1.6 node, 4d44f3cefb4): requests one after another share one dial.
+func TestTheDefaultPoolKeepsOneIdleSessionPerNode(t *testing.T) {
+	h := newFakeTunnelHost(t, echoPathHandler)
+	p := newSessionPool(h.dial)
+	if p.maxIdle != 1 {
+		t.Errorf("default maxIdle = %d, want 1", p.maxIdle)
+	}
+	old := tunnelPool
+	tunnelPool = p
+	t.Cleanup(func() {
+		p.evict()
+		tunnelPool = old
+	})
+	id, node := testPeers(t)
+	for i := range 3 {
+		if _, _, err := fetchText(t, id, node, fmt.Sprintf("/seq%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := h.dials.Load(); got != 1 {
+		t.Fatalf("dials = %d for three requests one after another, want 1 (the idle session reused)", got)
 	}
 }

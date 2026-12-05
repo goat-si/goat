@@ -15,7 +15,8 @@ import type {
   SlackSanitizedAttachment,
 } from "./types.ts";
 
-export const DEFAULT_SLACK_CHUNK_CHARS = 3900;
+/** Same limit as the host's outbox chunks (goat2-host-channels SLACK_CHUNK_UTF16_UNITS). */
+export const DEFAULT_SLACK_CHUNK_CHARS = 3500;
 export const MAX_SLACK_REPLY_CHUNKS = 10;
 const MIN_FENCE_AWARE_LIMIT = 24;
 const MAX_FENCE_LANG = 20;
@@ -317,6 +318,8 @@ export function routeSlackEvent(
   if (
     rawEvent.bot_id !== undefined ||
     rawEvent.bot_profile !== undefined ||
+    // An app's post (this bot's own replies included) is never input: no reply loops.
+    rawEvent.app_id !== undefined ||
     subtype === "bot_message"
   ) {
     return ignore("bot_message");
