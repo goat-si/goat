@@ -6169,5 +6169,12 @@
   "pullRequestPanel.revertChanges": "Annuler les modifications",
   "pullRequestPanel.confirmClose": "Confirmer la fermeture ?",
   "pullRequestPanel.confirmRevert": "Confirmer l’annulation ?",
-  "pullRequestPanel.methodRebaseShort": "Rebaser"
+  "pullRequestPanel.methodRebaseShort": "Rebaser",
+  "status.limitRecovery.resumeAtReset": "Reprendre à la réinitialisation",
+  "status.limitRecovery.resumeNow": "Reprendre maintenant",
+  "status.limitRecovery.cancel": "Annuler la reprise automatique",
+  "status.limitRecovery.snooze": "Mettre en veille jusqu’à la réinitialisation",
+  "status.limitRecovery.wake": "Réactiver maintenant",
+  "status.limitRecovery.saving": "Enregistrement...",
+  "status.limitRecovery.error": "Une erreur s’est produite."
 }

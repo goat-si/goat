@@ -6169,5 +6169,12 @@
   "pullRequestPanel.revertChanges": "还原更改",
   "pullRequestPanel.confirmClose": "确认关闭？",
   "pullRequestPanel.confirmRevert": "确认还原？",
-  "pullRequestPanel.methodRebaseShort": "变基"
+  "pullRequestPanel.methodRebaseShort": "变基",
+  "status.limitRecovery.resumeAtReset": "重置时恢复",
+  "status.limitRecovery.resumeNow": "立即恢复",
+  "status.limitRecovery.cancel": "取消自动恢复",
+  "status.limitRecovery.snooze": "暂停至重置",
+  "status.limitRecovery.wake": "立即唤醒",
+  "status.limitRecovery.saving": "正在保存...",
+  "status.limitRecovery.error": "发生错误。"
 }

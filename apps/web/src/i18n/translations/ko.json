@@ -6169,5 +6169,12 @@
   "pullRequestPanel.revertChanges": "변경 사항 되돌리기",
   "pullRequestPanel.confirmClose": "닫기를 확인할까요?",
   "pullRequestPanel.confirmRevert": "되돌리기를 확인할까요?",
-  "pullRequestPanel.methodRebaseShort": "리베이스"
+  "pullRequestPanel.methodRebaseShort": "리베이스",
+  "status.limitRecovery.resumeAtReset": "초기화 시 재개",
+  "status.limitRecovery.resumeNow": "지금 재개",
+  "status.limitRecovery.cancel": "자동 재개 취소",
+  "status.limitRecovery.snooze": "초기화까지 미루기",
+  "status.limitRecovery.wake": "지금 깨우기",
+  "status.limitRecovery.saving": "저장 중...",
+  "status.limitRecovery.error": "오류가 발생했습니다."
 }

@@ -6169,5 +6169,12 @@
   "pullRequestPanel.revertChanges": "Revert changes",
   "pullRequestPanel.confirmClose": "Confirm close?",
   "pullRequestPanel.confirmRevert": "Confirm revert?",
-  "pullRequestPanel.methodRebaseShort": "Rebase"
+  "pullRequestPanel.methodRebaseShort": "Rebase",
+  "status.limitRecovery.resumeAtReset": "Resume at reset",
+  "status.limitRecovery.resumeNow": "Resume now",
+  "status.limitRecovery.cancel": "Cancel auto-resume",
+  "status.limitRecovery.snooze": "Snooze until reset",
+  "status.limitRecovery.wake": "Wake now",
+  "status.limitRecovery.saving": "Saving...",
+  "status.limitRecovery.error": "An error occurred."
 }

@@ -6169,5 +6169,12 @@
   "pullRequestPanel.revertChanges": "Отменить изменения",
   "pullRequestPanel.confirmClose": "Подтвердить закрытие?",
   "pullRequestPanel.confirmRevert": "Подтвердить отмену?",
-  "pullRequestPanel.methodRebaseShort": "Перебазирование"
+  "pullRequestPanel.methodRebaseShort": "Перебазирование",
+  "status.limitRecovery.resumeAtReset": "Возобновить после сброса",
+  "status.limitRecovery.resumeNow": "Возобновить сейчас",
+  "status.limitRecovery.cancel": "Отменить автовозобновление",
+  "status.limitRecovery.snooze": "Отложить до сброса",
+  "status.limitRecovery.wake": "Пробудить сейчас",
+  "status.limitRecovery.saving": "Сохранение...",
+  "status.limitRecovery.error": "Произошла ошибка."
 }

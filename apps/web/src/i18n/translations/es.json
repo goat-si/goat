@@ -6169,5 +6169,12 @@
   "pullRequestPanel.revertChanges": "Revertir cambios",
   "pullRequestPanel.confirmClose": "¿Confirmar cierre?",
   "pullRequestPanel.confirmRevert": "¿Confirmar reversión?",
-  "pullRequestPanel.methodRebaseShort": "Rebasar"
+  "pullRequestPanel.methodRebaseShort": "Rebasar",
+  "status.limitRecovery.resumeAtReset": "Reanudar al restablecerse",
+  "status.limitRecovery.resumeNow": "Reanudar ahora",
+  "status.limitRecovery.cancel": "Cancelar reanudación automática",
+  "status.limitRecovery.snooze": "Posponer hasta el restablecimiento",
+  "status.limitRecovery.wake": "Activar ahora",
+  "status.limitRecovery.saving": "Guardando...",
+  "status.limitRecovery.error": "Se produjo un error."
 }

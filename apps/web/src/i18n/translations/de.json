@@ -6169,5 +6169,12 @@
   "pullRequestPanel.revertChanges": "Änderungen rückgängig machen",
   "pullRequestPanel.confirmClose": "Schließen bestätigen?",
   "pullRequestPanel.confirmRevert": "Rücknahme bestätigen?",
-  "pullRequestPanel.methodRebaseShort": "Rebase"
+  "pullRequestPanel.methodRebaseShort": "Rebase",
+  "status.limitRecovery.resumeAtReset": "Beim Zurücksetzen fortsetzen",
+  "status.limitRecovery.resumeNow": "Jetzt fortsetzen",
+  "status.limitRecovery.cancel": "Automatische Fortsetzung abbrechen",
+  "status.limitRecovery.snooze": "Bis zum Zurücksetzen pausieren",
+  "status.limitRecovery.wake": "Jetzt aufwecken",
+  "status.limitRecovery.saving": "Speichern...",
+  "status.limitRecovery.error": "Ein Fehler ist aufgetreten."
 }

@@ -6169,5 +6169,12 @@
   "pullRequestPanel.revertChanges": "変更を取り消す",
   "pullRequestPanel.confirmClose": "クローズを確認しますか？",
   "pullRequestPanel.confirmRevert": "取り消しを確認しますか？",
-  "pullRequestPanel.methodRebaseShort": "リベース"
+  "pullRequestPanel.methodRebaseShort": "リベース",
+  "status.limitRecovery.resumeAtReset": "リセット時に再開",
+  "status.limitRecovery.resumeNow": "今すぐ再開",
+  "status.limitRecovery.cancel": "自動再開をキャンセル",
+  "status.limitRecovery.snooze": "リセットまでスヌーズ",
+  "status.limitRecovery.wake": "今すぐスヌーズ解除",
+  "status.limitRecovery.saving": "保存中...",
+  "status.limitRecovery.error": "エラーが発生しました。"
 }
