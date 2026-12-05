@@ -1,4 +1,4 @@
-import { DESKTOP_TEXT_EN, desktopText, getDesktopLocale, subscribeDesktopUiStrings, type DesktopTextId } from "../i18n/desktopText.ts";
+import { DESKTOP_TEXT_EN, desktopText, desktopPluralId, getDesktopLocale, subscribeDesktopUiStrings, type DesktopTextId } from "../i18n/desktopText.ts";
 // Floating Computer Use Mini-Popup HUD (Lane CM-4).
 // Always-on-top, non-focus-stealing control pill shown while Computer Use is active on a desktop
 // app or browser tab. Window flags and capture protection follow GOAT v1 PreviewSessionPopout.ts
@@ -255,7 +255,7 @@ function localizedHudLabel(value: string): string {
   const activeApps = /^(\d+) apps? active$/.exec(value);
   if (activeApps) {
     const count = Number(activeApps[1]);
-    return desktopText(count === 1 ? "hudAppActiveOne" : "hudAppActiveOther", { count });
+    return desktopText(desktopPluralId("hudAppActive", count), { count });
   }
   return value;
 }

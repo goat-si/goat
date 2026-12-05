@@ -1,4 +1,4 @@
-import { desktopText, DESKTOP_TEXT_EN } from "./i18n/desktopText.ts";
+import { desktopText, desktopPluralId, DESKTOP_TEXT_EN } from "./i18n/desktopText.ts";
 // Pure state and policy helpers for desktop menu-bar residency and active-run quit confirmation.
 
 export type ResidencyLocale = "en" | "de" | "es" | "fr" | "ja" | "ko" | "pt-BR" | "ru" | "zh";
@@ -132,7 +132,7 @@ export function decideActiveRunQuitPrompt(
   return {
     shouldPrompt: true,
     activeRunCount: normalizedCount,
-    title: normalizedCount === 1 ? desktopText("residencyQuitOne") : desktopText("residencyQuitOther", { count: normalizedCount }),
+    title: desktopText(desktopPluralId("residencyQuit", normalizedCount), { count: normalizedCount }),
     primaryAction: desktopText("residencyKeep"),
     destructiveAction: desktopText("residencyQuit"),
   };

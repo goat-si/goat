@@ -164,6 +164,10 @@ test("count messages use the active locale's plural rules", async () => {
   } }), true);
   try {
     assert.equal(quitDialogText({ kind: "count", busyThreads: 21 }).message, "один 21");
+    assert.equal(quitDialogText({ kind: "count", busyThreads: 1 }).message, "один 1");
     assert.equal(quitDialogText({ kind: "count", busyThreads: 2 }).message, "несколько 2");
+    assert.equal(quitDialogText({ kind: "count", busyThreads: 5 }).message, "несколько 5");
+    assert.equal(setDesktopUiStrings({ locale: "ja", strings: { quitCountOne: "one {count}", quitCountOther: "other {count}" } }), true);
+    assert.equal(quitDialogText({ kind: "count", busyThreads: 1 }).message, "other 1");
   } finally { setDesktopUiStrings({ locale: "en", strings: {} }); }
 });

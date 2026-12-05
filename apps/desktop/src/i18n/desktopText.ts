@@ -331,8 +331,17 @@ export function setDesktopUiStrings(value: unknown): boolean {
   const data = value as Record<string, unknown>;
   if (typeof data.locale !== "string" || !locales.has(data.locale) || !data.strings || typeof data.strings !== "object" || Array.isArray(data.strings)) return false;
   const next: Partial<Record<DesktopTextId, string>> = {};
-  for (const [id, translated] of Object.entries(data.strings)) {
-    if (!Object.hasOwn(DESKTOP_TEXT_EN, id) || typeof translated !== "string" || translated.length === 0 || translated.length > 4096) return false;
+  const strings = data.strings as Record<string, unknown>;
+  let count = 0;
+  let total = 0;
+  const maxEntries = Object.keys(DESKTOP_TEXT_EN).length;
+  for (const id in strings) {
+    if (!Object.hasOwn(strings, id)) continue;
+    if (++count > maxEntries || !Object.hasOwn(DESKTOP_TEXT_EN, id)) return false;
+    const translated = strings[id];
+    if (typeof translated !== "string" || translated.length === 0 || translated.length > 4096) return false;
+    total += id.length + translated.length;
+    if (total > 262144) return false;
     const source = DESKTOP_TEXT_EN[id as DesktopTextId];
     const placeholders = (text: string) => [...text.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]).sort().join("\0");
     if (placeholders(translated) !== placeholders(source)) return false;
@@ -345,6 +354,13 @@ export function setDesktopUiStrings(value: unknown): boolean {
   return true;
 }
 export function getDesktopLocale(): string { return currentLocale; }
+
+/** Languages with more than two forms use count-neutral Other translations. */
+export function desktopPluralId(base: "quitCount" | "residencyQuit" | "hostBusy" | "trayNeedsYou" | "trayRunning" | "trayStopComputerUse" | "hudAppActive", count: number): DesktopTextId {
+  const form = new Intl.PluralRules(currentLocale).select(count);
+  const one = `${base}One` as DesktopTextId;
+  return form === "one" && (count === 1 || DESKTOP_TEXT_EN[one].includes("{count}")) ? one : `${base}Other` as DesktopTextId;
+}
 export function desktopText(id: DesktopTextId, vars?: DesktopTextVars): string {
   return (current[id] ?? DESKTOP_TEXT_EN[id]).replace(/\{([A-Za-z0-9_]+)\}/g, (match, key: string) => vars?.[key] === undefined ? match : String(vars[key]));
 }

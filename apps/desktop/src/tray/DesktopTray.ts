@@ -1,4 +1,4 @@
-import { desktopText } from "../i18n/desktopText.ts";
+import { desktopText, desktopPluralId } from "../i18n/desktopText.ts";
 // Adapted from apps/desktop/src/tray/DesktopTray.ts:32-160, 180-262 @ 916b5ccc1b2.
 import type { NativeImage, MenuItemConstructorOptions } from 'electron';
 import { createTrayMenuGate, menuUpdatesWhileOpen } from './trayMenuGate.ts';
@@ -42,12 +42,12 @@ export function installDesktopTray(deps: TrayDependencies) {
   let latest = empty;
   const update = (menu: TrayMenuPayload) => {
     latest = menu;
-    tray.setToolTip(desktopText(menu.running === 1 ? "trayRunningOne" : "trayRunningOther", { name: deps.appName, count: menu.running }));
+    tray.setToolTip(desktopText(desktopPluralId("trayRunning", menu.running), { name: deps.appName, count: menu.running }));
     gate.update(menu);
   };
   update(empty);
   const refresh = () => {
-    tray.setToolTip(desktopText(latest.running === 1 ? "trayRunningOne" : "trayRunningOther", { name: deps.appName, count: latest.running }));
+    tray.setToolTip(desktopText(desktopPluralId("trayRunning", latest.running), { name: deps.appName, count: latest.running }));
     gate.reapply();
   };
   return { update, refresh, destroy: () => tray.destroy() };

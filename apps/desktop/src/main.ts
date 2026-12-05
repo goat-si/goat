@@ -1,4 +1,4 @@
-import { desktopText, setDesktopUiStrings, DESKTOP_TEXT_EN, localizeHostBlocked, type DesktopTextId } from "./i18n/desktopText.ts";
+import { desktopText, desktopPluralId, setDesktopUiStrings, DESKTOP_TEXT_EN, localizeHostBlocked, type DesktopTextId } from "./i18n/desktopText.ts";
 import {
   showPermissionGuide,
   closePermissionGuide,
@@ -549,7 +549,7 @@ async function restartAttachedHost(win: BrowserWindow | undefined): Promise<void
   if (outcome.kind !== "busy") return;
   const { response } = await show({
     type: "question",
-    message: desktopText(outcome.busyThreads === 1 ? "hostBusyOne" : "hostBusyOther", { count: outcome.busyThreads }),
+    message: desktopText(desktopPluralId("hostBusy", outcome.busyThreads), { count: outcome.busyThreads }),
     detail: desktopText("hostRestartBusyDetail"),
     buttons: [desktopText("hostRestartAfter"), desktopText("cancel")],
     defaultId: 0,

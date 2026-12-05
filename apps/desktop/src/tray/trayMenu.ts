@@ -1,4 +1,4 @@
-import { desktopText, type DesktopTranslator } from "../i18n/desktopText.ts";
+import { desktopText, desktopPluralId, type DesktopTranslator } from "../i18n/desktopText.ts";
 import type { TrayBot, TrayMenuPayload, TrayThread } from './trayMenuPayload.ts';
 
 export interface TrayMenuActions {
@@ -50,10 +50,10 @@ export function trayMenuTemplate(menu: TrayMenuPayload, actions: TrayMenuActions
   const threads = menu.recentThreads;
   return [
     ...(activeComputerUseCount > 0 ? [
-      { label: t(activeComputerUseCount === 1 ? "trayStopComputerUseOne" : "trayStopComputerUseOther", { count: activeComputerUseCount }), click: actions.stopAllComputerUse },
+      { label: t(desktopPluralId("trayStopComputerUse", activeComputerUseCount), { count: activeComputerUseCount }), click: actions.stopAllComputerUse },
       { type: 'separator' as const },
     ] : []),
-    { label: t(menu.needsYou === 1 ? "trayNeedsYouOne" : "trayNeedsYouOther", { count: menu.needsYou }), click: actions.inbox },
+    { label: t(desktopPluralId("trayNeedsYou", menu.needsYou), { count: menu.needsYou }), click: actions.inbox },
     ...(bots.length ? [
       { type: 'separator' as const },
       { label: t("trayBots"), enabled: false },
