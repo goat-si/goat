@@ -732,6 +732,22 @@ async fn remote_clone_subscription_replays_owner_snapshot_and_project() {
     let cancelled = command_result(&mut ws, "cancel-done").await;
     assert_eq!(cancelled["ok"], true, "{cancelled}");
     assert_eq!(cancelled["value"]["projectCloneAction"]["applied"], false, "{cancelled}");
+    let mut owner_clones = mesh.b.host.watch_project_clones();
+    tokio::time::timeout(Duration::from_secs(40), async {
+        loop {
+            if !owner_clones.borrow_and_update().iter().any(|clone| clone.clone_id == id) {
+                break;
+            }
+            owner_clones.changed().await.expect("clone tracker alive");
+        }
+    }).await.expect("completed clone should be evicted");
+    send(&mut ws, json!({"type":"subscribe_project_clones","subId":"evicted","machine":remote(),"cloneId":id})).await;
+    let evicted = loop {
+        let frame = receive(&mut ws).await;
+        if frame["subId"] == "evicted" { break frame; }
+    };
+    assert_eq!(evicted["type"], "error", "{evicted}");
+    assert_eq!(evicted["code"], "project_clone_not_found", "{evicted}");
     send(&mut ws, json!({"type":"subscribe_project_clones","subId":"missing","machine":remote(),"cloneId":"evicted-or-missing"})).await;
     let missing = loop {
         let frame = receive(&mut ws).await;
