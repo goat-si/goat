@@ -4534,5 +4534,12 @@
   "pullRequest.linkInvalid": "Use a pull request URL, 123, or #123.",
   "pullRequest.linkNoProject": "No project in this environment can read {repository}.",
   "pullRequest.linkNoRepository": "Paste the full pull request URL; this thread has no repository to resolve the number against.",
-  "pullRequest.linkNoHostUrl": "Paste a full URL; this project's host has no known {kind} URL."
+  "pullRequest.linkNoHostUrl": "Paste a full URL; this project's host has no known {kind} URL.",
+  "pullRequest.stateFilter": "Pull request state filter",
+  "pullRequest.filterHint": "Filter by #number, title, branch, or author",
+  "pullRequest.noLinked": "No pull request is linked to this thread yet.",
+  "pullRequest.noLinkedMatches": "No linked pull requests match the current filter.",
+  "pullRequest.linkedToThread": "Linked to this thread",
+  "pullRequest.showingLinked": "Showing pull requests linked to this thread.",
+  "pullRequest.loadFailed": "Could not load pull requests."
 }

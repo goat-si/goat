@@ -4534,5 +4534,12 @@
   "pullRequest.linkInvalid": "Verwende eine Pull-Request-URL, 123 oder #123.",
   "pullRequest.linkNoProject": "Kein Projekt in dieser Umgebung kann {repository} lesen.",
   "pullRequest.linkNoRepository": "Füge die vollständige Pull-Request-URL ein; dieser Thread hat kein Repository für die Nummer.",
-  "pullRequest.linkNoHostUrl": "Füge eine vollständige URL ein; für diesen Host ist keine {kind}-URL bekannt."
+  "pullRequest.linkNoHostUrl": "Füge eine vollständige URL ein; für diesen Host ist keine {kind}-URL bekannt.",
+  "pullRequest.stateFilter": "Pull-Request-Statusfilter",
+  "pullRequest.filterHint": "Nach #Nummer, Titel, Branch oder Autor filtern",
+  "pullRequest.noLinked": "Noch kein Pull Request ist mit diesem Thread verknüpft.",
+  "pullRequest.noLinkedMatches": "Keine verknüpften Pull Requests entsprechen dem Filter.",
+  "pullRequest.linkedToThread": "Mit diesem Thread verknüpft",
+  "pullRequest.showingLinked": "Mit diesem Thread verknüpfte Pull Requests werden angezeigt.",
+  "pullRequest.loadFailed": "Pull Requests konnten nicht geladen werden."
 }

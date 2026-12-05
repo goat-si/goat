@@ -688,24 +688,6 @@
     "Changed files",
     "Open in Changes tab"
   ],
-  "apps/web/src/v1/seam/goat2/forge/V1PullRequestsSurface.tsx": [
-    "Open PR #{} on {}",
-    "Open on",
-    "Pull requests",
-    "Refresh pull requests",
-    "Refresh pull requests",
-    "Pull request state filter",
-    "Filter pull requests",
-    "Filter by #number, title, branch, or author",
-    "Retry",
-    "Loading pull requests",
-    "Loading pull requests…",
-    "No pull request is linked to this thread yet.",
-    "No linked pull requests match the current filter.",
-    "Linked to this thread",
-    "Linked to this thread",
-    "Showing pull requests linked to this thread."
-  ],
   "apps/web/src/v1/seam/goat2/forkOperation.ts": [
     "Fork outcome unknown",
     "Check the thread list for the fork. This fork remains blocked while its outcome is unknown.",

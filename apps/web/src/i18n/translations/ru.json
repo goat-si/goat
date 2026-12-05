@@ -4534,5 +4534,12 @@
   "pullRequest.linkInvalid": "Используйте URL pull request, 123 или #123.",
   "pullRequest.linkNoProject": "Ни один проект в этой среде не может прочитать {repository}.",
   "pullRequest.linkNoRepository": "Вставьте полный URL: у треда нет репозитория для поиска номера.",
-  "pullRequest.linkNoHostUrl": "Вставьте полный URL: адрес {kind} для этого хоста неизвестен."
+  "pullRequest.linkNoHostUrl": "Вставьте полный URL: адрес {kind} для этого хоста неизвестен.",
+  "pullRequest.stateFilter": "Фильтр состояния pull request",
+  "pullRequest.filterHint": "Фильтр по #номеру, названию, ветке или автору",
+  "pullRequest.noLinked": "С этим тредом пока не связан pull request.",
+  "pullRequest.noLinkedMatches": "Нет связанных pull request, соответствующих фильтру.",
+  "pullRequest.linkedToThread": "Связаны с этим тредом",
+  "pullRequest.showingLinked": "Показаны pull request, связанные с этим тредом.",
+  "pullRequest.loadFailed": "Не удалось загрузить pull request."
 }

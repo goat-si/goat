@@ -4534,5 +4534,12 @@
   "pullRequest.linkInvalid": "Utilisez une URL de pull request, 123 ou #123.",
   "pullRequest.linkNoProject": "Aucun projet de cet environnement ne peut lire {repository}.",
   "pullRequest.linkNoRepository": "Collez l’URL complète ; ce fil n’a pas de dépôt pour résoudre le numéro.",
-  "pullRequest.linkNoHostUrl": "Collez une URL complète ; aucune URL {kind} n’est connue pour cet hôte."
+  "pullRequest.linkNoHostUrl": "Collez une URL complète ; aucune URL {kind} n’est connue pour cet hôte.",
+  "pullRequest.stateFilter": "Filtre d’état des pull requests",
+  "pullRequest.filterHint": "Filtrer par #numéro, titre, branche ou auteur",
+  "pullRequest.noLinked": "Aucune pull request n’est encore associée à ce fil.",
+  "pullRequest.noLinkedMatches": "Aucune pull request associée ne correspond au filtre.",
+  "pullRequest.linkedToThread": "Associées à ce fil",
+  "pullRequest.showingLinked": "Affichage des pull requests associées à ce fil.",
+  "pullRequest.loadFailed": "Impossible de charger les pull requests."
 }

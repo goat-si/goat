@@ -4534,5 +4534,12 @@
   "pullRequest.linkInvalid": "请使用拉取请求 URL、123 或 #123。",
   "pullRequest.linkNoProject": "此环境中没有项目可以读取 {repository}。",
   "pullRequest.linkNoRepository": "请粘贴完整 URL；此线程没有可用于解析编号的仓库。",
-  "pullRequest.linkNoHostUrl": "请粘贴完整 URL；此主机的 {kind} URL 未知。"
+  "pullRequest.linkNoHostUrl": "请粘贴完整 URL；此主机的 {kind} URL 未知。",
+  "pullRequest.stateFilter": "拉取请求状态筛选",
+  "pullRequest.filterHint": "按 #编号、标题、分支或作者筛选",
+  "pullRequest.noLinked": "此线程尚未关联拉取请求。",
+  "pullRequest.noLinkedMatches": "没有关联的拉取请求符合当前筛选条件。",
+  "pullRequest.linkedToThread": "已关联到此线程",
+  "pullRequest.showingLinked": "显示与此线程关联的拉取请求。",
+  "pullRequest.loadFailed": "无法加载拉取请求。"
 }

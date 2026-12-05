@@ -4534,5 +4534,12 @@
   "pullRequest.linkInvalid": "プルリクエストの URL、123、または #123 を使用してください。",
   "pullRequest.linkNoProject": "この環境で {repository} を読み取れるプロジェクトはありません。",
   "pullRequest.linkNoRepository": "完全な URL を入力してください。このスレッドには番号の参照先となるリポジトリがありません。",
-  "pullRequest.linkNoHostUrl": "完全な URL を入力してください。このホストの {kind} URL は不明です。"
+  "pullRequest.linkNoHostUrl": "完全な URL を入力してください。このホストの {kind} URL は不明です。",
+  "pullRequest.stateFilter": "プルリクエストの状態フィルター",
+  "pullRequest.filterHint": "#番号、タイトル、ブランチ、作成者で絞り込み",
+  "pullRequest.noLinked": "このスレッドにはまだプルリクエストがリンクされていません。",
+  "pullRequest.noLinkedMatches": "現在のフィルターに一致するリンク済みプルリクエストはありません。",
+  "pullRequest.linkedToThread": "このスレッドにリンク済み",
+  "pullRequest.showingLinked": "このスレッドにリンクされたプルリクエストを表示しています。",
+  "pullRequest.loadFailed": "プルリクエストを読み込めませんでした。"
 }
