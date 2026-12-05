@@ -42,7 +42,7 @@ function isRemote(card: RemoteCardFields): boolean {
 }
 
 function only<C>(matches: ReadonlyArray<C>): C | null {
-  return matches.length === 1 ? matches[0]! : null;
+  return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
 /**
