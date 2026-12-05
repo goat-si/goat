@@ -94,3 +94,16 @@ ws test: thread subscription replays and streams owners; contracts round-trip/fi
 masked until the host says agent, a second window's card follows the host, reload shows at once when the host says
 agent), `cargo test -p goat2-contracts -p goat2-host-screen -p goat2-host-ws`, clippy, `pnpm -r typecheck`,
 `pnpm check:ratchets`, v1-lift. Full independent review (computer-use/screen class), max two rounds, READY to Desk A.
+
+## Next slice: phone browser metadata (`goat2_browser_preview_phone_host` + `goat2_browser_preview_phone`)
+
+Owner decision b: on the phone, show only an agent-owned browser tab's title, address, cursor and engine/machine pill
+once its owner replay has completed. Person, unknown, missing records, older hosts and disconnection stay masked; no
+pixels are sent. Host/contracts and mobile ship as stacked branches. Remote-machine tabs stay masked unless the owning
+host's frames can be routed with equivalent authorization and privacy.
+
+The host slice wires local phone thread subscriptions and carries bounded, redacted navigation metadata solely on
+agent owner records; transitions to person/unknown remove it. Verify desktop reporting, relay and phone WebSocket
+boundaries, contract/schema/fixtures, denial paths and disconnect/replay. The mobile slice connects the existing
+GOAT 2 session to a thread-scoped owner projection and renders the phone card with fail-closed state and translated
+copy; test replay barrier, stale sequences, person/unknown, lost connection and the pill. No simulator.
