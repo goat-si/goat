@@ -3,6 +3,7 @@
 //! Port of GOAT 1 `DeviceHubProxy.ts` (`916b5ccc1b2`).
 
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message as AxumWsMsg, WebSocket};
@@ -10,21 +11,20 @@ use axum::extract::{FromRequestParts as _, Path as AxumPath, State, WebSocketUpg
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, UPGRADE};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
-use futures_util::{SinkExt, StreamExt, stream};
+use futures_util::{FutureExt, SinkExt, StreamExt, stream};
 use regex::Regex;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message as TungMsg;
 
-use super::LOCAL_DEVICE_HOST_ID;
-use super::mjpeg::{
-    SIGNAL_MAX_BYTES, STILL_FRAME_DELAY, repeat_still_frame_channel, signal_session_id,
-};
+use super::mjpeg::{MjpegPartTracker, SIGNAL_MAX_BYTES, STILL_FRAME_DELAY, signal_session_id};
 use super::proxy::{
     ProxyState, TicketUse, VerifiedMediaAuth, attach_origin_cors, authenticate_media_or_bearer,
     device_error_response, preflight_response, text_response, unauthorized_response,
 };
+use super::{HubLeaseGuard, LOCAL_DEVICE_HOST_ID};
 
-const WS_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const WS_KEEPALIVE_PAYLOAD: &[u8] = b"goat2-keepalive";
 
 const DROPPED_REQUEST_HEADERS: &[&str] = &[
     "host",
@@ -61,6 +61,9 @@ fn allowed_paths() -> &'static [Regex] {
     PATTERNS.get_or_init(|| {
         [
             r"^/api/devices$",
+            r"^/vendor/serve-emu/api$",
+            r"^/vendor/serve-emu/api/(devices|screenshot|stream-mode|stream-settings|accessibility|fold)$",
+            r"^/vendor/serve-emu/health$",
             r"^/vendor/serve-sim/api$",
             r"^/vendor/serve-sim/api/screenshot$",
             r"^/vendor/serve-sim/api/event-log(/events)?$",
@@ -79,6 +82,8 @@ fn mutable_paths() -> &'static [Regex] {
     static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
     PATTERNS.get_or_init(|| {
         [
+            r"^/vendor/serve-emu/webrtc/(offer|close)$",
+            r"^/vendor/serve-emu/api/(screenshot|stream-mode|stream-settings|fold)$",
             r"^/vendor/serve-sim/api/screenshot$",
             r"^/vendor/serve-sim/helper/[^/]+/webrtc/(offer|close)$",
         ]
@@ -91,10 +96,14 @@ fn mutable_paths() -> &'static [Regex] {
 fn allowed_ws_paths() -> &'static [Regex] {
     static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
     PATTERNS.get_or_init(|| {
-        [r"^/api/devices/ws$", r"^/vendor/serve-sim/helper/ws$"]
-            .into_iter()
-            .map(|p| Regex::new(p).expect("valid ws path regex"))
-            .collect()
+        [
+            r"^/api/devices/ws$",
+            r"^/vendor/serve-sim/helper/ws$",
+            r"^/vendor/serve-emu/ws$",
+        ]
+        .into_iter()
+        .map(|p| Regex::new(p).expect("valid ws path regex"))
+        .collect()
     })
 }
 
@@ -237,6 +246,7 @@ pub(crate) async fn proxy_device_hub(
         );
     }
 
+    let hub_lease = state.service.acquire_hub_lease().await;
     let Some(hub_origin) = state.service.hub_origin().await else {
         return text_response(
             &state.http_guard,
@@ -293,7 +303,18 @@ pub(crate) async fn proxy_device_hub(
             upstream_url
         };
         let stop_rx = auth.stop_rx;
-        return ws_upgrade.on_upgrade(move |socket| proxy_websocket(socket, ws_url, stop_rx));
+        let ws_ping_interval = state.ws_ping_interval;
+        let ws_pong_timeout = state.ws_pong_timeout;
+        return ws_upgrade.on_upgrade(move |socket| {
+            proxy_websocket(
+                socket,
+                ws_url,
+                stop_rx,
+                hub_lease,
+                ws_ping_interval,
+                ws_pong_timeout,
+            )
+        });
     }
 
     if let Some(caps) = webrtc_signal_re().captures(&hub_path) {
@@ -309,6 +330,7 @@ pub(crate) async fn proxy_device_hub(
             screenshot_device.as_deref(),
             signal_kind,
             auth,
+            hub_lease,
         )
         .await;
     }
@@ -337,6 +359,7 @@ pub(crate) async fn proxy_device_hub(
         &upstream_url,
         req_bytes,
         auth.stop_rx,
+        Some(hub_lease),
     )
     .await
 }
@@ -353,6 +376,7 @@ async fn handle_webrtc_signal(
     device_param: Option<&str>,
     signal_kind: &str,
     auth: VerifiedMediaAuth,
+    hub_lease: HubLeaseGuard,
 ) -> Response {
     let bytes = match axum::body::to_bytes(body, SIGNAL_MAX_BYTES).await {
         Ok(b) => b,
@@ -420,6 +444,7 @@ async fn handle_webrtc_signal(
         upstream_url,
         Some(bytes),
         auth.stop_rx.clone(),
+        None,
     )
     .await;
 
@@ -434,6 +459,7 @@ async fn handle_webrtc_signal(
                 sid,
                 auth.stop_rx,
                 state.http.clone(),
+                Some(hub_lease),
             );
             None
         }
@@ -455,6 +481,7 @@ async fn handle_webrtc_signal(
     response
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn proxy_http_request(
     state: &ProxyState,
     method: &Method,
@@ -462,7 +489,8 @@ async fn proxy_http_request(
     hub_origin: &str,
     upstream_url: &str,
     body_bytes: Option<Bytes>,
-    mut stop_rx: watch::Receiver<bool>,
+    stop_rx: watch::Receiver<bool>,
+    hub_lease: Option<HubLeaseGuard>,
 ) -> Response {
     let Ok(req_method) = reqwest::Method::from_bytes(method.as_str().as_bytes()) else {
         return text_response(
@@ -543,60 +571,57 @@ async fn proxy_http_request(
         HeaderValue::from_static("no-store, no-transform"),
     );
 
-    let (chunk_tx, chunk_rx) = mpsc::channel::<Result<Vec<u8>, std::io::Error>>(8);
-    let mut pump_stop = stop_rx.clone();
-    tokio::spawn(async move {
-        let mut resp = upstream_resp;
+    struct StreamState {
+        response: Option<reqwest::Response>,
+        stop: watch::Receiver<bool>,
+        tracker: MjpegPartTracker,
+        mjpeg: bool,
+        pending: std::vec::IntoIter<Bytes>,
+        deadline: tokio::time::Instant,
+        _hub_lease: Option<HubLeaseGuard>,
+    }
+    let stream_state = StreamState {
+        response: Some(upstream_resp),
+        stop: stop_rx,
+        tracker: MjpegPartTracker::new(),
+        mjpeg: is_mjpeg,
+        pending: Vec::new().into_iter(),
+        deadline: tokio::time::Instant::now() + STILL_FRAME_DELAY,
+        _hub_lease: hub_lease,
+    };
+    let body_stream = stream::unfold(stream_state, |mut state| async move {
         loop {
+            if *state.stop.borrow() {
+                return None;
+            }
+            if let Some(piece) = state.pending.next() {
+                return Some((Ok::<_, std::io::Error>(piece), state));
+            }
+            let response = state.response.as_mut()?;
             tokio::select! {
-                () = chunk_tx.closed() => break,
-                changed = pump_stop.changed() => {
-                    if changed.is_err() || *pump_stop.borrow() { break; }
+                biased;
+                changed = state.stop.changed() => {
+                    if changed.is_err() || *state.stop.borrow() { return None; }
                 }
-                chunk = resp.chunk() => {
-                    match chunk {
-                        Ok(Some(bytes)) => {
-                            if chunk_tx.send(Ok(bytes.to_vec())).await.is_err() { break; }
+                chunk = response.chunk() => match chunk {
+                    Ok(Some(bytes)) => {
+                        if state.mjpeg {
+                            state.tracker.feed(bytes.clone());
+                            state.deadline = tokio::time::Instant::now() + STILL_FRAME_DELAY;
                         }
-                        Ok(None) => break,
-                        Err(err) => {
-                            let _ = chunk_tx.send(Err(std::io::Error::other(err))).await;
-                            break;
-                        }
+                        return Some((Ok(bytes), state));
                     }
+                    Ok(None) => return None,
+                    Err(err) => {
+                        state.response = None;
+                        return Some((Err(std::io::Error::other(err)), state));
+                    }
+                },
+                () = tokio::time::sleep_until(state.deadline), if state.mjpeg && state.tracker.has_still() => {
+                    state.pending = state.tracker.take_still().unwrap_or_default().into_iter();
                 }
             }
         }
-    });
-
-    let final_rx = if is_mjpeg {
-        repeat_still_frame_channel(chunk_rx, stop_rx, STILL_FRAME_DELAY)
-    } else {
-        let (out_tx, out_rx) = mpsc::channel(8);
-        tokio::spawn(async move {
-            let mut rx = chunk_rx;
-            loop {
-                tokio::select! {
-                    () = out_tx.closed() => break,
-                    changed = stop_rx.changed() => {
-                        if changed.is_err() || *stop_rx.borrow() { break; }
-                    }
-                    item = rx.recv() => {
-                        match item {
-                            Some(chunk) => {
-                                if out_tx.send(chunk).await.is_err() { break; }
-                            }
-                            None => break,
-                        }
-                    }
-                }
-            }
-        });
-        out_rx
-    };
-
-    let body_stream = stream::unfold(final_rx, |mut rx| async move {
-        rx.recv().await.map(|item| (item, rx))
     });
     let mut response = Response::builder()
         .status(status)
@@ -611,10 +636,17 @@ async fn proxy_websocket(
     mut client: WebSocket,
     upstream_url: String,
     mut stop_rx: watch::Receiver<bool>,
+    _hub_lease: HubLeaseGuard,
+    ws_ping_interval: Duration,
+    ws_pong_timeout: Duration,
 ) {
+    if *stop_rx.borrow() {
+        let _ = client.close().await;
+        return;
+    }
     let Ok(Ok((upstream, _))) = tokio::time::timeout(
         WS_CONNECT_TIMEOUT,
-        tokio_tungstenite::connect_async(&upstream_url),
+        tokio_tungstenite::connect_async_with_config(&upstream_url, None, true),
     )
     .await
     else {
@@ -624,49 +656,278 @@ async fn proxy_websocket(
 
     let (mut client_tx, mut client_rx) = client.split();
     let (mut up_tx, mut up_rx) = upstream.split();
+    let (ping_tx, mut ping_rx) = mpsc::channel::<oneshot::Sender<()>>(1);
 
-    loop {
-        tokio::select! {
-            changed = stop_rx.changed() => {
-                if changed.is_err() || *stop_rx.borrow() { break; }
+    enum KeepaliveState {
+        Idle {
+            next_ping: tokio::time::Instant,
+        },
+        Sending {
+            sent_rx: oneshot::Receiver<()>,
+            deadline: tokio::time::Instant,
+        },
+        AwaitingPong {
+            deadline: tokio::time::Instant,
+        },
+    }
+    enum KeepaliveEvent {
+        SendPing,
+        PingSent,
+        PingFailed,
+        PongTimeout,
+    }
+    async fn wait_keepalive(state: &mut KeepaliveState) -> KeepaliveEvent {
+        match state {
+            KeepaliveState::Idle { next_ping } => {
+                tokio::time::sleep_until(*next_ping).await;
+                KeepaliveEvent::SendPing
             }
-            from_client = client_rx.next() => {
-                match from_client {
-                    Some(Ok(AxumWsMsg::Text(text))) => {
-                        if up_tx.send(TungMsg::Text(text.as_str().to_owned().into())).await.is_err() { break; }
+            KeepaliveState::Sending { sent_rx, deadline } => {
+                tokio::select! {
+                    biased;
+                    res = sent_rx => {
+                        if res.is_ok() {
+                            KeepaliveEvent::PingSent
+                        } else {
+                            KeepaliveEvent::PingFailed
+                        }
                     }
-                    Some(Ok(AxumWsMsg::Binary(bytes))) => {
-                        if up_tx.send(TungMsg::Binary(bytes.to_vec().into())).await.is_err() { break; }
-                    }
-                    Some(Ok(AxumWsMsg::Ping(bytes))) => {
-                        if up_tx.send(TungMsg::Ping(bytes.to_vec().into())).await.is_err() { break; }
-                    }
-                    Some(Ok(AxumWsMsg::Pong(bytes))) => {
-                        if up_tx.send(TungMsg::Pong(bytes.to_vec().into())).await.is_err() { break; }
-                    }
-                    Some(Ok(AxumWsMsg::Close(_))) | Some(Err(_)) | None => break,
+                    () = tokio::time::sleep_until(*deadline) => KeepaliveEvent::PongTimeout,
                 }
             }
-            from_up = up_rx.next() => {
-                match from_up {
-                    Some(Ok(TungMsg::Text(text))) => {
-                        if client_tx.send(AxumWsMsg::Text(text.as_str().to_owned().into())).await.is_err() { break; }
-                    }
-                    Some(Ok(TungMsg::Binary(bytes))) => {
-                        if client_tx.send(AxumWsMsg::Binary(bytes.to_vec().into())).await.is_err() { break; }
-                    }
-                    Some(Ok(TungMsg::Ping(bytes))) => {
-                        if client_tx.send(AxumWsMsg::Ping(bytes.to_vec().into())).await.is_err() { break; }
-                    }
-                    Some(Ok(TungMsg::Pong(bytes))) => {
-                        if client_tx.send(AxumWsMsg::Pong(bytes.to_vec().into())).await.is_err() { break; }
-                    }
-                    Some(Ok(TungMsg::Frame(_))) => {}
-                    Some(Ok(TungMsg::Close(_))) | Some(Err(_)) | None => break,
-                }
+            KeepaliveState::AwaitingPong { deadline } => {
+                tokio::time::sleep_until(*deadline).await;
+                KeepaliveEvent::PongTimeout
             }
         }
     }
-    let _ = up_tx.close().await;
-    let _ = client_tx.close().await;
+
+    {
+        let client_to_up = async {
+            let mut keepalive = KeepaliveState::Idle {
+                next_ping: tokio::time::Instant::now() + ws_ping_interval,
+            };
+            loop {
+                let first_msg = tokio::select! {
+                    biased;
+                    msg = client_rx.next() => match msg {
+                        Some(Ok(msg)) => msg,
+                        _ => return,
+                    },
+                    ev = wait_keepalive(&mut keepalive) => match ev {
+                        KeepaliveEvent::SendPing => {
+                            let (ack_tx, ack_rx) = oneshot::channel();
+                            if ping_tx.try_send(ack_tx).is_err() {
+                                return;
+                            }
+                            keepalive = KeepaliveState::Sending {
+                                sent_rx: ack_rx,
+                                deadline: tokio::time::Instant::now() + ws_pong_timeout,
+                            };
+                            continue;
+                        }
+                        KeepaliveEvent::PingSent => {
+                            keepalive = KeepaliveState::AwaitingPong {
+                                deadline: tokio::time::Instant::now() + ws_pong_timeout,
+                            };
+                            continue;
+                        }
+                        KeepaliveEvent::PingFailed => return,
+                        KeepaliveEvent::PongTimeout => {
+                            tracing::debug!("closing unresponsive device-hub WebSocket client");
+                            return;
+                        }
+                    },
+                };
+
+                let mut next = Some(first_msg);
+                let mut fed = false;
+                for index in 0..16 {
+                    let Some(msg) = next.take() else { break };
+                    let probe_outstanding = matches!(
+                        keepalive,
+                        KeepaliveState::Sending { .. } | KeepaliveState::AwaitingPong { .. }
+                    );
+                    keepalive = KeepaliveState::Idle {
+                        next_ping: tokio::time::Instant::now() + ws_ping_interval,
+                    };
+                    let close = matches!(msg, AxumWsMsg::Close(_));
+                    let converted = match msg {
+                        AxumWsMsg::Text(t) => {
+                            TungMsg::Text(Bytes::from(t).try_into().expect("valid UTF-8"))
+                        }
+                        AxumWsMsg::Binary(b) => TungMsg::Binary(b),
+                        AxumWsMsg::Ping(b) => TungMsg::Ping(b),
+                        AxumWsMsg::Pong(b)
+                            if probe_outstanding && b.as_ref() == WS_KEEPALIVE_PAYLOAD =>
+                        {
+                            match client_rx.next().now_or_never() {
+                                Some(Some(Ok(msg))) => {
+                                    next = Some(msg);
+                                    continue;
+                                }
+                                Some(_) => {
+                                    if fed {
+                                        let _ = up_tx.flush().await;
+                                    }
+                                    return;
+                                }
+                                None => break,
+                            }
+                        }
+                        AxumWsMsg::Pong(b) => TungMsg::Pong(b),
+                        AxumWsMsg::Close(_) => TungMsg::Close(None),
+                    };
+                    if up_tx.feed(converted).await.is_err() {
+                        return;
+                    }
+                    fed = true;
+                    if close {
+                        let _ = up_tx.flush().await;
+                        return;
+                    }
+                    if index == 15 {
+                        break;
+                    }
+                    match client_rx.next().now_or_never() {
+                        Some(Some(Ok(msg))) => next = Some(msg),
+                        Some(_) => {
+                            if fed {
+                                let _ = up_tx.flush().await;
+                            }
+                            return;
+                        }
+                        None => break,
+                    }
+                }
+                if fed && up_tx.flush().await.is_err() {
+                    return;
+                }
+            }
+        };
+        let up_to_client = async {
+            loop {
+                let first_msg = tokio::select! {
+                    biased;
+                    ping = ping_rx.recv() => {
+                        let Some(ack_tx) = ping else {
+                            return;
+                        };
+                        let send_res = tokio::time::timeout(
+                            ws_pong_timeout,
+                            client_tx.send(AxumWsMsg::Ping(Bytes::from_static(WS_KEEPALIVE_PAYLOAD))),
+                        )
+                        .await;
+                        if !matches!(send_res, Ok(Ok(()))) {
+                            return;
+                        }
+                        let _ = ack_tx.send(());
+                        continue;
+                    }
+                    msg = up_rx.next() => match msg {
+                        Some(Ok(msg)) => msg,
+                        _ => return,
+                    }
+                };
+
+                let mut next = Some(first_msg);
+                let mut fed = false;
+                for index in 0..16 {
+                    let Some(msg) = next.take() else { break };
+                    let close = matches!(msg, TungMsg::Close(_));
+                    let converted = match msg {
+                        TungMsg::Text(t) => {
+                            AxumWsMsg::Text(Bytes::from(t).try_into().expect("valid UTF-8"))
+                        }
+                        TungMsg::Binary(b) => AxumWsMsg::Binary(b),
+                        TungMsg::Ping(b) => AxumWsMsg::Ping(b),
+                        TungMsg::Pong(b) => AxumWsMsg::Pong(b),
+                        TungMsg::Close(_) => AxumWsMsg::Close(None),
+                        TungMsg::Frame(_) => match up_rx.next().now_or_never() {
+                            Some(Some(Ok(msg))) => {
+                                next = Some(msg);
+                                continue;
+                            }
+                            Some(_) => {
+                                if fed {
+                                    let _ = client_tx.flush().await;
+                                }
+                                return;
+                            }
+                            None => break,
+                        },
+                    };
+                    if client_tx.feed(converted).await.is_err() {
+                        return;
+                    }
+                    fed = true;
+                    if close {
+                        let _ = client_tx.flush().await;
+                        return;
+                    }
+                    if index == 15 {
+                        break;
+                    }
+                    match up_rx.next().now_or_never() {
+                        Some(Some(Ok(msg))) => next = Some(msg),
+                        Some(_) => {
+                            if fed {
+                                let _ = client_tx.flush().await;
+                            }
+                            return;
+                        }
+                        None => break,
+                    }
+                }
+                if fed && client_tx.flush().await.is_err() {
+                    return;
+                }
+            }
+        };
+        if !*stop_rx.borrow() {
+            tokio::select! {
+                biased;
+                _ = async { loop { if *stop_rx.borrow() || stop_rx.changed().await.is_err() { break; } } } => {},
+                () = client_to_up => {},
+                () = up_to_client => {},
+            }
+        }
+    }
+
+    let _ = tokio::time::timeout(
+        Duration::from_millis(250),
+        futures_util::future::join(up_tx.close(), client_tx.close()),
+    )
+    .await;
+}
+
+#[cfg(test)]
+mod android_route_tests {
+    use super::*;
+
+    #[test]
+    fn android_routes_preserve_method_boundaries() {
+        assert!(matches_any(
+            allowed_paths(),
+            "/vendor/serve-emu/api/devices"
+        ));
+        assert!(matches_any(allowed_paths(), "/vendor/serve-emu/health"));
+        assert!(matches_any(
+            mutable_paths(),
+            "/vendor/serve-emu/api/stream-settings"
+        ));
+        assert!(matches_any(
+            mutable_paths(),
+            "/vendor/serve-emu/webrtc/offer"
+        ));
+        assert!(!matches_any(
+            allowed_paths(),
+            "/vendor/serve-emu/webrtc/offer"
+        ));
+        assert!(matches_any(allowed_ws_paths(), "/vendor/serve-emu/ws"));
+        assert!(!matches_any(
+            allowed_paths(),
+            "/vendor/serve-emu/api/unknown"
+        ));
+    }
 }

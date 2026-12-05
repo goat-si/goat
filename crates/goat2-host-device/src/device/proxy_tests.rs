@@ -52,7 +52,9 @@ pub(super) fn proxy_state(
         http_guard: test_guard(),
         tickets: tickets.clone(),
         peers: peers.clone(),
-        http: reqwest::Client::new(),
+        http: super::proxy::build_hub_http_client(),
+        ws_ping_interval: super::proxy::DEFAULT_WS_PING_INTERVAL,
+        ws_pong_timeout: super::proxy::DEFAULT_WS_PONG_TIMEOUT,
     }
 }
 
@@ -192,9 +194,9 @@ async fn mjpeg_still_frame_tracker_repeats_last_complete_part_once() {
     .into_bytes();
 
     let mut tracker = MjpegPartTracker::new();
-    tracker.feed(&part[..12]);
+    tracker.feed(axum::body::Bytes::copy_from_slice(&part[..12]));
     assert!(!tracker.has_still());
-    tracker.feed(&part[12..]);
+    tracker.feed(axum::body::Bytes::copy_from_slice(&part[12..]));
     assert!(tracker.has_still());
 
     let (tx, rx) = mpsc::channel(4);
@@ -235,7 +237,9 @@ async fn control_plane_auth_cors_and_sse_events() {
         http_guard: test_guard(),
         tickets: tickets.clone(),
         peers: WebRtcPeerRegistry::new(),
-        http: reqwest::Client::new(),
+        http: super::proxy::build_hub_http_client(),
+        ws_ping_interval: super::proxy::DEFAULT_WS_PING_INTERVAL,
+        ws_pong_timeout: super::proxy::DEFAULT_WS_PONG_TIMEOUT,
     };
     let (addr, server) = spawn_router(router_with_state(state)).await;
     let client = reqwest::Client::new();
@@ -485,5 +489,1030 @@ async fn webrtc_offers_refused_at_the_peer_cap_leave_no_lock_behind() {
     assert_eq!(fake.hub().log().webrtc_offers.len(), MAX_PEERS_PER_SESSION);
 
     server.abort();
+    svc.shutdown_all().await;
+}
+
+struct FixedOriginHost {
+    origin: String,
+    inner: Arc<FakeDeviceHost>,
+}
+
+#[async_trait::async_trait]
+impl super::host::DeviceHost for FixedOriginHost {
+    async fn summary(&self) -> super::DeviceHostSummary {
+        self.inner.summary().await
+    }
+    fn diagnostics(&self) -> super::DeviceHostDiagnostics {
+        self.inner.diagnostics()
+    }
+    fn platform_availability(
+        &self,
+        platform: super::DevicePlatform,
+    ) -> super::DevicePlatformAvailability {
+        self.inner.platform_availability(platform)
+    }
+    fn http(&self) -> &reqwest::Client {
+        self.inner.http()
+    }
+    async fn hub_origin(&self) -> Option<String> {
+        Some(self.origin.clone())
+    }
+    async fn ensure_ready(
+        &self,
+        _on_phase: super::host::HostPhaseFn<'_>,
+    ) -> Result<super::local_host::LocalHostReady, super::DeviceError> {
+        Ok(super::local_host::LocalHostReady {
+            origin: self.origin.clone(),
+            node_path: None,
+            helpers: super::toolchain::DeviceHelperPaths::default(),
+        })
+    }
+    async fn ensure_agent_ready(
+        &self,
+        on_phase: super::host::HostPhaseFn<'_>,
+    ) -> Result<super::local_host::LocalHostAgentReady, super::DeviceError> {
+        self.inner.ensure_agent_ready(on_phase).await
+    }
+    async fn current_agent_endpoint(&self) -> Option<super::local_host::AgentDaemonEndpoint> {
+        self.inner.current_agent_endpoint().await
+    }
+    async fn install_tool(
+        &self,
+        tool: super::toolchain::DeviceToolKind,
+    ) -> Result<(), super::DeviceError> {
+        self.inner.install_tool(tool).await
+    }
+    async fn stop_hub(&self) {
+        self.inner.stop_hub().await;
+    }
+    async fn stop_agent(&self) {
+        self.inner.stop_agent().await;
+    }
+    async fn shutdown(&self) {
+        self.inner.shutdown().await;
+    }
+    async fn close_agent_session(
+        &self,
+        target: &super::agent::AgentSessionTarget,
+        authority: Option<&super::local_host::AgentDaemonEndpoint>,
+        issued_config: Option<&std::path::Path>,
+    ) -> Result<super::agent::AgentCloseResult, super::DeviceError> {
+        self.inner
+            .close_agent_session(target, authority, issued_config)
+            .await
+    }
+}
+
+async fn wait_until_cond(mut cond: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !cond() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    true
+}
+
+#[tokio::test]
+async fn avcc_stream_forwards_unbuffered_and_tears_down_on_disconnect_and_revocation() {
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(
+        tmp.path().to_path_buf(),
+        "ui-secret".to_owned(),
+        fake.clone(),
+    );
+    enable_device_support(&svc, false).await;
+    let tickets = MediaTicketStore::default();
+    let peers = WebRtcPeerRegistry::new();
+    let (addr, server) = spawn_router(router_with_state(proxy_state(&svc, &tickets, &peers))).await;
+    let client = super::proxy::build_hub_http_client();
+    let base = format!("http://{addr}");
+
+    let ticket_a = tickets.mint(None).unwrap().ticket;
+    let avcc_url = |ticket: &str| {
+        format!("{base}/api/device-hub/vendor/serve-sim/helper/{SIM}/stream.avcc?wsTicket={ticket}")
+    };
+
+    // 1) First AVCC chunk arrives immediately while the upstream stream stays open, and dropping
+    //    the client body tears down the upstream stream and releases the ticket hold.
+    let mut resp_a = client.get(avcc_url(&ticket_a)).send().await.unwrap();
+    assert_eq!(resp_a.status(), StatusCode::OK);
+    let chunk = tokio::time::timeout(Duration::from_secs(2), resp_a.chunk())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(chunk.len() > 5, "expected framed AVCC chunk");
+    assert_eq!(chunk[4], 0x02);
+    assert!(
+        std::str::from_utf8(&chunk[5..])
+            .unwrap_or("")
+            .starts_with("avcc-nal-")
+    );
+    assert_eq!(fake.hub().active_streams(), 1);
+    drop(resp_a);
+    assert!(
+        wait_until_cond(|| fake.hub().active_streams() == 0).await,
+        "client disconnect must close upstream AVCC stream"
+    );
+    assert!(
+        wait_until_cond(|| tickets.stream_holds(&ticket_a) == Some(0)).await,
+        "client disconnect must release ticket stop_rx"
+    );
+
+    // 2) Revoking the ticket ends the live AVCC response and closes the upstream stream.
+    let ticket_b = tickets.mint(None).unwrap().ticket;
+    let mut resp_b = client.get(avcc_url(&ticket_b)).send().await.unwrap();
+    assert_eq!(resp_b.status(), StatusCode::OK);
+    let _first = tokio::time::timeout(Duration::from_secs(2), resp_b.chunk())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(fake.hub().active_streams(), 1);
+    assert!(tickets.revoke(&ticket_b));
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match resp_b.chunk().await {
+                Ok(None) | Err(_) => break true,
+                Ok(Some(_)) => {}
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+    assert!(ended, "ticket revocation must terminate AVCC stream");
+    assert!(
+        wait_until_cond(|| fake.hub().active_streams() == 0).await,
+        "ticket revocation must tear down upstream AVCC stream"
+    );
+
+    server.abort();
+    svc.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn mjpeg_split_chunks_repeat_still_frame_and_stop_on_revoke_and_disconnect() {
+    use std::convert::Infallible;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::body::{Body, Bytes};
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+
+    // 1) MjpegPartTracker handles headers, CRLF, and body split across 3-byte chunks.
+    let body = b"SPLIT_JPEG_PAYLOAD";
+    let part = format!(
+        "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\nSPLIT_JPEG_PAYLOAD\r\n",
+        body.len()
+    )
+    .into_bytes();
+    let mut tracker = MjpegPartTracker::new();
+    for piece in part.chunks(3) {
+        tracker.feed(Bytes::copy_from_slice(piece));
+    }
+    assert!(tracker.has_still());
+    let reassembled: Vec<u8> = tracker
+        .take_still()
+        .unwrap()
+        .into_iter()
+        .flat_map(|b| b.to_vec())
+        .collect();
+    assert_eq!(reassembled, part);
+
+    // 2) End-to-end MJPEG proxy through a hub that emits one split frame and then stays silent:
+    //    verifies still-frame repeat, single-shot repeat, revocation teardown, and disconnect teardown.
+    let active = Arc::new(AtomicUsize::new(0));
+    let active_for_hub = active.clone();
+    let part_bytes = Bytes::from(part.clone());
+    let hub_app = Router::new().route(
+        "/vendor/serve-sim/helper/{udid}/stream.mjpeg",
+        get(move || {
+            let active = active_for_hub.clone();
+            let part_bytes = part_bytes.clone();
+            async move {
+                struct Guard(Arc<AtomicUsize>);
+                impl Drop for Guard {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                active.fetch_add(1, Ordering::SeqCst);
+                let guard = Guard(active);
+                let split_at = 17;
+                let chunks = vec![part_bytes.slice(..split_at), part_bytes.slice(split_at..)];
+                let stream = futures_util::stream::unfold(
+                    (guard, chunks.into_iter()),
+                    |(guard, mut iter)| async move {
+                        if let Some(chunk) = iter.next() {
+                            return Some((Ok::<Bytes, Infallible>(chunk), (guard, iter)));
+                        }
+                        std::future::pending::<()>().await;
+                        None
+                    },
+                );
+                (
+                    [(CONTENT_TYPE, "multipart/x-mixed-replace; boundary=frame")],
+                    Body::from_stream(stream),
+                )
+                    .into_response()
+            }
+        }),
+    );
+    let (hub_addr, hub_server) = spawn_router(hub_app).await;
+    let hub_origin = format!("http://{hub_addr}");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]);
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), fake);
+    let custom_host = Arc::new(FixedOriginHost {
+        origin: hub_origin,
+        inner: FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]),
+    });
+    let svc2 = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), custom_host);
+    let tickets = MediaTicketStore::default();
+    let peers = WebRtcPeerRegistry::new();
+    let (addr, server) =
+        spawn_router(router_with_state(proxy_state(&svc2, &tickets, &peers))).await;
+    let client = super::proxy::build_hub_http_client();
+    let base = format!("http://{addr}");
+
+    let ticket1 = tickets.mint(None).unwrap().ticket;
+    let url1 = format!(
+        "{base}/api/device-hub/vendor/serve-sim/helper/{SIM}/stream.mjpeg?wsTicket={ticket1}"
+    );
+    let mut resp1 = client.get(&url1).send().await.unwrap();
+    assert_eq!(resp1.status(), StatusCode::OK);
+    let mut collected = Vec::new();
+    let target_len = part.len() * 2;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while collected.len() < target_len && Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(remaining, resp1.chunk()).await {
+            Ok(Ok(Some(chunk))) => collected.extend_from_slice(&chunk),
+            _ => break,
+        }
+    }
+    assert_eq!(
+        collected.len(),
+        target_len,
+        "expected initial split frame plus single still-frame repeat"
+    );
+    assert_eq!(&collected[..part.len()], part.as_slice());
+    assert_eq!(&collected[part.len()..], part.as_slice());
+    // No second repeat without another upstream frame.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), resp1.chunk())
+            .await
+            .is_err()
+    );
+    assert_eq!(active.load(Ordering::SeqCst), 1);
+
+    // Revoking ticket1 terminates the response and drops the upstream stream.
+    assert!(tickets.revoke(&ticket1));
+    let ended = tokio::time::timeout(Duration::from_secs(3), resp1.chunk())
+        .await
+        .unwrap();
+    assert!(matches!(ended, Ok(None) | Err(_)));
+    assert!(
+        wait_until_cond(|| active.load(Ordering::SeqCst) == 0).await,
+        "revoking MJPEG ticket must close upstream"
+    );
+
+    // Client disconnect also tears down the upstream stream immediately.
+    let ticket2 = tickets.mint(None).unwrap().ticket;
+    let url2 = format!(
+        "{base}/api/device-hub/vendor/serve-sim/helper/{SIM}/stream.mjpeg?wsTicket={ticket2}"
+    );
+    let mut resp2 = client.get(&url2).send().await.unwrap();
+    assert_eq!(resp2.status(), StatusCode::OK);
+    let _ = tokio::time::timeout(Duration::from_secs(2), resp2.chunk())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(active.load(Ordering::SeqCst), 1);
+    drop(resp2);
+    assert!(
+        wait_until_cond(|| active.load(Ordering::SeqCst) == 0).await,
+        "disconnecting MJPEG client must close upstream"
+    );
+
+    server.abort();
+    hub_server.abort();
+    svc.shutdown_all().await;
+    svc2.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn ws_proxy_is_full_duplex_handles_bursts_ping_pong_close_and_revocation() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use axum::extract::ws::{Message as AxumMsg, WebSocketUpgrade};
+    use axum::routing::get;
+
+    // 1) Burst (>16 frames), Ping/Pong, and Close propagation over FakeDeviceHost.
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), fake.clone());
+    enable_device_support(&svc, false).await;
+    let tickets = MediaTicketStore::default();
+    let peers = WebRtcPeerRegistry::new();
+    let (addr, server) = spawn_router(router_with_state(proxy_state(&svc, &tickets, &peers))).await;
+
+    let ticket = tickets.mint(None).unwrap().ticket;
+    let ws_url = format!("ws://{addr}/api/device-hub/vendor/serve-sim/helper/ws?wsTicket={ticket}");
+    let (mut ws, _) = tokio_tungstenite::connect_async_with_config(&ws_url, None, true)
+        .await
+        .unwrap();
+    for i in 0..48u32 {
+        ws.feed(TungMsg::Binary(i.to_be_bytes().to_vec().into()))
+            .await
+            .unwrap();
+    }
+    ws.flush().await.unwrap();
+    for i in 0..48u32 {
+        let msg = tokio::time::timeout(Duration::from_secs(3), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(msg.into_data().as_ref(), &i.to_be_bytes());
+    }
+    // Ping -> Pong roundtrip through proxy.
+    ws.send(TungMsg::Ping(b"touch-ping".to_vec().into()))
+        .await
+        .unwrap();
+    let pong = tokio::time::timeout(Duration::from_secs(3), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(pong, TungMsg::Pong(data) if data.as_ref() == b"touch-ping"));
+    let _ = ws.close(None).await;
+    assert!(
+        wait_until_cond(|| tickets.stream_holds(&ticket) == Some(0)).await,
+        "closing WS must release ticket stop_rx"
+    );
+
+    // 2) True full-duplex independence + revocation + close teardown via custom upstream WS server.
+    let received_touches = Arc::new(AtomicUsize::new(0));
+    let upstream_closed = Arc::new(AtomicBool::new(false));
+    let (touches_done_tx, mut touches_done_rx) = mpsc::channel::<()>(1);
+    let touches_done_tx = Arc::new(touches_done_tx);
+
+    let recv_for_ws = received_touches.clone();
+    let closed_for_ws = upstream_closed.clone();
+    let done_tx_for_ws = touches_done_tx.clone();
+    let custom_ws_app = Router::new().route(
+        "/vendor/serve-sim/helper/ws",
+        get(move |ws: WebSocketUpgrade| {
+            let recv_for_ws = recv_for_ws.clone();
+            let closed_for_ws = closed_for_ws.clone();
+            let done_tx_for_ws = done_tx_for_ws.clone();
+            async move {
+                ws.on_upgrade(move |socket| async move {
+                    let (mut tx, mut rx) = socket.split();
+                    // Flood large downstream frames to induce backpressure on up_to_client
+                    // when the test client stops draining its read half.
+                    let flood = tokio::spawn(async move {
+                        let big = axum::body::Bytes::from(vec![0xABu8; 64 * 1024]);
+                        for _ in 0..64 {
+                            if tx.send(AxumMsg::Binary(big.clone())).await.is_err() {
+                                break;
+                            }
+                        }
+                        std::future::pending::<()>().await;
+                    });
+                    while let Some(Ok(msg)) = rx.next().await {
+                        match msg {
+                            AxumMsg::Binary(b)
+                                if b.starts_with(b"touch:")
+                                    && recv_for_ws.fetch_add(1, Ordering::SeqCst) + 1 == 32 =>
+                            {
+                                let _ = done_tx_for_ws.try_send(());
+                            }
+                            AxumMsg::Close(_) => break,
+                            _ => {}
+                        }
+                    }
+                    flood.abort();
+                    closed_for_ws.store(true, Ordering::SeqCst);
+                })
+            }
+        }),
+    );
+    let (up_addr, up_server) = spawn_router(custom_ws_app).await;
+    let up_origin = format!("http://{up_addr}");
+
+    let ws_host = Arc::new(FixedOriginHost {
+        origin: up_origin,
+        inner: FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]),
+    });
+    let svc2 = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), ws_host);
+    let tickets2 = MediaTicketStore::default();
+    let peers2 = WebRtcPeerRegistry::new();
+    let (proxy_addr, proxy_server) =
+        spawn_router(router_with_state(proxy_state(&svc2, &tickets2, &peers2))).await;
+
+    let ticket2 = tickets2.mint(None).unwrap().ticket;
+    let url2 =
+        format!("ws://{proxy_addr}/api/device-hub/vendor/serve-sim/helper/ws?wsTicket={ticket2}");
+    let (client_ws, _) = tokio_tungstenite::connect_async_with_config(&url2, None, true)
+        .await
+        .unwrap();
+    let (mut client_tx, mut client_rx) = client_ws.split();
+
+    // Deliberately DO NOT read `client_rx` while sending 32 touch packets upstream!
+    // Under a single serialized select! loop, downstream flood backpressure would stall client_to_up.
+    for i in 0..32u32 {
+        let payload = format!("touch:{i}").into_bytes();
+        client_tx
+            .send(TungMsg::Binary(payload.into()))
+            .await
+            .unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(3), touches_done_rx.recv())
+        .await
+        .expect("touch frames must arrive upstream even while downstream read is stalled")
+        .unwrap();
+    assert_eq!(received_touches.load(Ordering::SeqCst), 32);
+
+    // Revoking the ticket closes BOTH upstream and client sockets promptly.
+    assert!(tickets2.revoke(&ticket2));
+    assert!(
+        wait_until_cond(|| upstream_closed.load(Ordering::SeqCst)).await,
+        "WS revocation must close upstream socket"
+    );
+    let client_ended = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(item) = client_rx.next().await {
+            if matches!(item, Ok(TungMsg::Close(_)) | Err(_)) {
+                return true;
+            }
+        }
+        true
+    })
+    .await
+    .unwrap_or(false);
+    assert!(client_ended, "WS revocation must close client socket");
+
+    proxy_server.abort();
+    up_server.abort();
+    server.abort();
+    svc.shutdown_all().await;
+    svc2.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn android_serve_emu_proxy_routes_methods_and_webrtc_ticket_ownership() {
+    let emu_id = "emulator-5554";
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::android(emu_id, "Pixel 9").booted()]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(
+        tmp.path().to_path_buf(),
+        "ui-secret".to_owned(),
+        fake.clone(),
+    );
+    enable_device_support(&svc, false).await;
+    let tickets = MediaTicketStore::default();
+    let peers = WebRtcPeerRegistry::new();
+    let (addr, server) = spawn_router(router_with_state(proxy_state(&svc, &tickets, &peers))).await;
+    let client = super::proxy::build_hub_http_client();
+    let base = format!("http://{addr}");
+
+    let ticket = tickets.mint(Some("goat2://app".to_owned())).unwrap().ticket;
+    let owner = tickets
+        .verify(&ticket, Some("goat2://app"), true)
+        .unwrap()
+        .owner;
+
+    // GET read-only route succeeds.
+    let dev_resp = client
+        .get(format!(
+            "{base}/api/device-hub/vendor/serve-emu/api/devices?wsTicket={ticket}"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dev_resp.status(), StatusCode::OK);
+
+    // GET on mutable-only WebRTC route -> 405 Method Not Allowed.
+    let bad_method = client
+        .get(format!(
+            "{base}/api/device-hub/vendor/serve-emu/webrtc/offer?device={emu_id}&wsTicket={ticket}"
+        ))
+        .header(ORIGIN, "goat2://app")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_method.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    // POST mutable settings requires Origin for origin-bound ticket.
+    let no_origin = client
+        .post(format!(
+            "{base}/api/device-hub/vendor/serve-emu/api/stream-settings?wsTicket={ticket}"
+        ))
+        .json(&json!({ "fps": 60 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_origin.status(), StatusCode::UNAUTHORIZED);
+
+    let with_origin = client
+        .post(format!(
+            "{base}/api/device-hub/vendor/serve-emu/api/stream-settings?wsTicket={ticket}"
+        ))
+        .header(ORIGIN, "goat2://app")
+        .json(&json!({ "fps": 60 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(with_origin.status(), StatusCode::OK);
+
+    // Android WebRTC offer/close ticket ownership keyed by ?device=.
+    let emu_offer = client
+        .post(format!(
+            "{base}/api/device-hub/vendor/serve-emu/webrtc/offer?device={emu_id}&wsTicket={ticket}"
+        ))
+        .header(ORIGIN, "goat2://app")
+        .json(&json!({ "sessionId": "emu-peer-1" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(emu_offer.status(), StatusCode::OK);
+    assert_eq!(peers.active_slots(&owner), 1);
+
+    // Expire ticket: closing another device is refused, closing own device succeeds.
+    tickets.expire_now(&ticket);
+    let wrong_device_close = client
+        .post(format!(
+            "{base}/api/device-hub/vendor/serve-emu/webrtc/close?device=emulator-9999&wsTicket={ticket}"
+        ))
+        .header(ORIGIN, "goat2://app")
+        .json(&json!({ "sessionId": "emu-peer-1" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_device_close.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(peers.active_slots(&owner), 1);
+
+    let own_close = client
+        .post(format!(
+            "{base}/api/device-hub/vendor/serve-emu/webrtc/close?device={emu_id}&wsTicket={ticket}"
+        ))
+        .header(ORIGIN, "goat2://app")
+        .json(&json!({ "sessionId": "emu-peer-1" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(own_close.status(), StatusCode::OK);
+    assert_eq!(peers.active_slots(&owner), 0);
+    assert_eq!(
+        fake.hub().log().webrtc_closes,
+        vec![(emu_id.to_owned(), "emu-peer-1".to_owned())]
+    );
+
+    // Android WS route forwards frames cleanly.
+    let ticket_ws = tickets.mint(None).unwrap().ticket;
+    let emu_ws_url = format!("ws://{addr}/api/device-hub/vendor/serve-emu/ws?wsTicket={ticket_ws}");
+    let (mut ws, _) = tokio_tungstenite::connect_async_with_config(&emu_ws_url, None, true)
+        .await
+        .unwrap();
+    ws.send(TungMsg::Text("emu-ping".into())).await.unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(3), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply.to_text().unwrap(), "echo:emu-ping");
+    let _ = ws.close(None).await;
+
+    server.abort();
+    svc.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn orphaned_webrtc_peer_expires_and_releases_its_slot() {
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), fake.clone());
+    enable_device_support(&svc, false).await;
+    let tickets = MediaTicketStore::default();
+    let peers = WebRtcPeerRegistry::with_max_lifetime(Duration::from_millis(80));
+    let (addr, server) = spawn_router(router_with_state(proxy_state(&svc, &tickets, &peers))).await;
+    let ticket = tickets.mint(None).unwrap().ticket;
+    let owner = tickets.verify(&ticket, None, false).unwrap().owner;
+    let response = post_offer(
+        &reqwest::Client::new(),
+        &format!("http://{addr}"),
+        &ticket,
+        "orphan",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(peers.active_slots(&owner), 1);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while peers.active_slots(&owner) != 0 || peers.lock_count() != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("orphan peer was not reclaimed");
+    assert_eq!(
+        fake.hub().log().webrtc_closes,
+        vec![(SIM.to_owned(), "orphan".to_owned())]
+    );
+    server.abort();
+    svc.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn ws_idle_ping_reclaims_unresponsive_client_and_keeps_live_client_alive() {
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), fake.clone());
+    enable_device_support(&svc, false).await;
+    let tickets = MediaTicketStore::default();
+    let peers = WebRtcPeerRegistry::new();
+    let mut state = proxy_state(&svc, &tickets, &peers);
+    state.ws_ping_interval = Duration::from_millis(60);
+    state.ws_pong_timeout = Duration::from_millis(80);
+    let (addr, server) = spawn_router(router_with_state(state)).await;
+
+    // 1) Unresponsive client: connect WS and deliberately stop polling its read half so it never
+    //    answers the proxy's keepalive Ping; proxy must close it and release the ticket stop_rx.
+    let dead_ticket = tickets.mint(None).unwrap().ticket;
+    let dead_url =
+        format!("ws://{addr}/api/device-hub/vendor/serve-sim/helper/ws?wsTicket={dead_ticket}");
+    let (_dead_ws, _) = tokio_tungstenite::connect_async_with_config(&dead_url, None, true)
+        .await
+        .unwrap();
+    assert!(
+        wait_until_cond(|| tickets.stream_holds(&dead_ticket) == Some(1)).await,
+        "WS connection must hold its ticket while alive"
+    );
+    assert!(
+        wait_until_cond(|| tickets.stream_holds(&dead_ticket) == Some(0)).await,
+        "unresponsive WS client must be reclaimed after ping+pong timeout"
+    );
+
+    // 2) Live client that answers Ping frames stays connected past >2x (ping_interval + pong_timeout).
+    let live_ticket = tickets.mint(None).unwrap().ticket;
+    let live_url =
+        format!("ws://{addr}/api/device-hub/vendor/serve-sim/helper/ws?wsTicket={live_ticket}");
+    let (mut live_ws, _) = tokio_tungstenite::connect_async_with_config(&live_url, None, true)
+        .await
+        .unwrap();
+    let keep_until = Instant::now() + Duration::from_millis(320);
+    let mut saw_keepalive_ping = false;
+    while Instant::now() < keep_until {
+        let remaining = keep_until.saturating_duration_since(Instant::now());
+        if let Ok(Some(Ok(msg))) = tokio::time::timeout(remaining, live_ws.next()).await {
+            if let TungMsg::Ping(payload) = msg {
+                saw_keepalive_ping = true;
+                live_ws.send(TungMsg::Pong(payload)).await.unwrap();
+            } else {
+                panic!("unexpected frame on idle live WS: {msg:?}");
+            }
+        }
+    }
+    assert!(saw_keepalive_ping, "proxy must emit keepalive Ping frames");
+    // Connection is still alive and echoes traffic cleanly.
+    live_ws
+        .send(TungMsg::Text("still-here".into()))
+        .await
+        .unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match live_ws.next().await.unwrap().unwrap() {
+                TungMsg::Ping(p) => live_ws.send(TungMsg::Pong(p)).await.unwrap(),
+                other => break other,
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(reply.to_text().unwrap(), "echo:still-here");
+    let _ = live_ws.close(None).await;
+
+    server.abort();
+    svc.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn idle_agent_daemon_reclaimed_after_sessions_close_and_cancelled_on_reopen() {
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host_and_idle_config(
+        tmp.path().to_path_buf(),
+        "ui".to_owned(),
+        fake.clone(),
+        super::DeviceIdleConfig {
+            agent_idle_timeout: Duration::from_millis(90),
+            hub_idle_timeout: Duration::from_secs(60),
+        },
+    );
+    enable_device_support(&svc, true).await;
+
+    // Open session + acquire agent_target so agent-device daemon starts.
+    svc.open(super::DeviceOpenInput {
+        thread_id: "thr-idle-1".to_owned(),
+        host_id: None,
+        device_id: SIM.to_owned(),
+        platform: super::DevicePlatform::Ios,
+        boot: Some(true),
+    })
+    .await
+    .unwrap();
+    let _target = svc
+        .agent_target("thr-idle-1", "local", SIM, super::DevicePlatform::Ios, None)
+        .await
+        .unwrap();
+    assert_eq!(fake.agent_starts(), 1);
+    assert!(fake.agent_running().await);
+
+    // While a session is open, idle timeout must NOT stop the agent daemon.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    svc.reclaim_idle_if_due().await;
+    assert_eq!(fake.agent_stops(), 0);
+    assert!(fake.agent_running().await);
+
+    // Release thread -> once idle timeout elapses with 0 sessions and 0 pending closes,
+    // the background sweeper reclaims the idle agent daemon cleanly.
+    svc.release_thread("thr-idle-1").await;
+    assert!(
+        wait_until_cond(|| fake.agent_stops() == 1).await,
+        "idle agent daemon must be reclaimed once no sessions remain"
+    );
+    assert!(!fake.agent_running().await);
+    // Simulator was NOT shut down and hub stays alive.
+    assert!(fake.hub().log().shutdowns.is_empty());
+    assert_eq!(fake.hub_stops(), 0);
+
+    // Next open + agent_target transparently restarts the agent daemon.
+    svc.open(super::DeviceOpenInput {
+        thread_id: "thr-idle-2".to_owned(),
+        host_id: None,
+        device_id: SIM.to_owned(),
+        platform: super::DevicePlatform::Ios,
+        boot: Some(true),
+    })
+    .await
+    .unwrap();
+    let _target2 = svc
+        .agent_target("thr-idle-2", "local", SIM, super::DevicePlatform::Ios, None)
+        .await
+        .unwrap();
+    assert_eq!(fake.agent_starts(), 2);
+    assert!(fake.agent_running().await);
+
+    svc.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn idle_hub_protected_by_active_stream_and_reclaimed_without_shutting_down_simulator() {
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host_and_idle_config(
+        tmp.path().to_path_buf(),
+        "ui".to_owned(),
+        fake.clone(),
+        super::DeviceIdleConfig {
+            agent_idle_timeout: Duration::from_millis(80),
+            hub_idle_timeout: Duration::from_millis(120),
+        },
+    );
+    enable_device_support(&svc, false).await;
+    assert_eq!(fake.hub_starts(), 1);
+
+    let tickets = MediaTicketStore::default();
+    let peers = WebRtcPeerRegistry::new();
+    let (addr, server) = spawn_router(router_with_state(proxy_state(&svc, &tickets, &peers))).await;
+    let client = super::proxy::build_hub_http_client();
+    let base = format!("http://{addr}");
+    let ticket = tickets.mint(None).unwrap().ticket;
+
+    // Open an active AVCC stream: its HubLeaseGuard must keep the hub alive past hub_idle_timeout.
+    let mut resp = client
+        .get(format!(
+            "{base}/api/device-hub/vendor/serve-sim/helper/{SIM}/stream.avcc?wsTicket={ticket}"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let _first = tokio::time::timeout(Duration::from_secs(2), resp.chunk())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    svc.reclaim_idle_if_due().await;
+    assert_eq!(
+        fake.hub_stops(),
+        0,
+        "active AVCC stream must protect hub from idle reclamation"
+    );
+
+    // Drop the stream -> hub is reclaimed after hub_idle_timeout, simulator stays booted,
+    // device support stays enabled, and next list() restarts hub transparently.
+    drop(resp);
+    assert!(
+        wait_until_cond(|| fake.hub_stops() == 1).await,
+        "idle hub must be reclaimed once all streams and sessions end"
+    );
+    assert!(svc.hub_origin().await.is_none());
+    assert!(fake.hub().log().shutdowns.is_empty());
+    assert!(fake.hub().devices().iter().all(|d| d.booted));
+    assert!(svc.is_enabled());
+    assert_eq!(svc.state().await.host_status, super::DeviceHostStatus::Idle);
+
+    let restarted = svc.list(false, None).await.unwrap();
+    assert_eq!(fake.hub_starts(), 2);
+    assert_eq!(restarted.host_status, super::DeviceHostStatus::Ready);
+
+    server.abort();
+    svc.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn release_thread_if_rechecks_still_applies_under_lock() {
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), fake.clone());
+    enable_device_support(&svc, false).await;
+
+    svc.open(super::DeviceOpenInput {
+        thread_id: "thr-recheck".to_owned(),
+        host_id: None,
+        device_id: SIM.to_owned(),
+        platform: super::DevicePlatform::Ios,
+        boot: Some(true),
+    })
+    .await
+    .unwrap();
+    assert_eq!(svc.sessions_for_thread("thr-recheck").await.len(), 1);
+
+    // When `still_applies` returns false (e.g. thread un-settled while waiting on lock),
+    // the thread's device sessions must remain intact.
+    svc.release_thread_if("thr-recheck", || false).await;
+    assert_eq!(svc.sessions_for_thread("thr-recheck").await.len(), 1);
+
+    // When `still_applies` returns true, the thread's device sessions are released.
+    svc.release_thread_if("thr-recheck", || true).await;
+    assert!(svc.sessions_for_thread("thr-recheck").await.is_empty());
+
+    svc.shutdown_all().await;
+}
+
+/// Deterministic P1 concurrency proof on a single-threaded (`current_thread`) runtime: once idle
+/// reclamation claims hub stop (with no prior watch subscribers), a concurrent `open()` genuinely
+/// yields on `watch::Receiver::wait_for` until `stop_hub()` completes (never spinning/starving)
+/// and then restarts the hub cleanly instead of having its hub killed mid-flight.
+#[tokio::test(flavor = "current_thread")]
+async fn idle_hub_stop_serializes_concurrent_open_without_killing_active_hub() {
+    use tokio::sync::{Notify, oneshot};
+
+    struct GatedStopHost {
+        inner: Arc<FakeDeviceHost>,
+        stop_entered: std::sync::Mutex<Option<oneshot::Sender<()>>>,
+        allow_stop_finish: Arc<Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl super::host::DeviceHost for GatedStopHost {
+        fn http(&self) -> &reqwest::Client {
+            self.inner.http()
+        }
+        fn diagnostics(&self) -> super::DeviceHostDiagnostics {
+            self.inner.diagnostics()
+        }
+        fn platform_availability(
+            &self,
+            platform: super::DevicePlatform,
+        ) -> super::DevicePlatformAvailability {
+            self.inner.platform_availability(platform)
+        }
+        async fn summary(&self) -> super::DeviceHostSummary {
+            self.inner.summary().await
+        }
+        async fn hub_origin(&self) -> Option<String> {
+            self.inner.hub_origin().await
+        }
+        async fn ensure_ready(
+            &self,
+            on_phase: super::host::HostPhaseFn<'_>,
+        ) -> Result<super::local_host::LocalHostReady, super::DeviceError> {
+            self.inner.ensure_ready(on_phase).await
+        }
+        async fn ensure_agent_ready(
+            &self,
+            on_phase: super::host::HostPhaseFn<'_>,
+        ) -> Result<super::local_host::LocalHostAgentReady, super::DeviceError> {
+            self.inner.ensure_agent_ready(on_phase).await
+        }
+        async fn current_agent_endpoint(&self) -> Option<super::local_host::AgentDaemonEndpoint> {
+            self.inner.current_agent_endpoint().await
+        }
+        async fn stop_hub(&self) {
+            let tx = self
+                .stop_entered
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
+            if let Some(tx) = tx {
+                let _ = tx.send(());
+                self.allow_stop_finish.notified().await;
+            }
+            self.inner.stop_hub().await;
+        }
+        async fn stop_agent(&self) {
+            self.inner.stop_agent().await;
+        }
+        async fn shutdown(&self) {
+            self.inner.shutdown().await;
+        }
+        async fn install_tool(
+            &self,
+            tool: super::toolchain::DeviceToolKind,
+        ) -> Result<(), super::DeviceError> {
+            self.inner.install_tool(tool).await
+        }
+        async fn close_agent_session(
+            &self,
+            target: &super::agent::AgentSessionTarget,
+            authority: Option<&super::local_host::AgentDaemonEndpoint>,
+            issued_config: Option<&std::path::Path>,
+        ) -> Result<super::agent::AgentCloseResult, super::DeviceError> {
+            self.inner
+                .close_agent_session(target, authority, issued_config)
+                .await
+        }
+    }
+
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]);
+    let (entered_tx, entered_rx) = oneshot::channel();
+    let allow_stop_finish = Arc::new(Notify::new());
+    let gated = Arc::new(GatedStopHost {
+        inner: fake.clone(),
+        stop_entered: std::sync::Mutex::new(Some(entered_tx)),
+        allow_stop_finish: allow_stop_finish.clone(),
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    // Long sweeper timeout so we drive reclaim_idle_if_due deterministically after a tiny wait.
+    let svc = DeviceService::with_host_and_idle_config(
+        tmp.path().to_path_buf(),
+        "ui".to_owned(),
+        gated,
+        super::DeviceIdleConfig {
+            agent_idle_timeout: Duration::from_secs(60),
+            hub_idle_timeout: Duration::from_millis(20),
+        },
+    );
+    enable_device_support(&svc, false).await;
+    assert_eq!(fake.hub_starts(), 1);
+
+    // Wait past hub_idle_timeout until reclamation deterministically enters stop_hub() and pauses.
+    tokio::time::timeout(Duration::from_secs(3), entered_rx)
+        .await
+        .expect("reclaim must enter stop_hub")
+        .unwrap();
+
+    // Start a concurrent `open()` while stop_hub() is mid-flight: it MUST wait on the stop claim
+    // rather than racing against the dying hub.
+    let svc_for_open = svc.clone();
+    let open_task = tokio::spawn(async move {
+        svc_for_open
+            .open(super::DeviceOpenInput {
+                thread_id: "thr-race".to_owned(),
+                host_id: None,
+                device_id: SIM.to_owned(),
+                platform: super::DevicePlatform::Ios,
+                boot: Some(true),
+            })
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(
+        !open_task.is_finished(),
+        "concurrent open must wait while hub stop claim is held"
+    );
+
+    // Release stop_hub(): stop finishes cleanly, then open() acquires a fresh lease, restarts
+    // the hub, and succeeds with the simulator session open.
+    allow_stop_finish.notify_one();
+    let session = tokio::time::timeout(Duration::from_secs(5), open_task)
+        .await
+        .expect("open must complete once stop finishes")
+        .unwrap()
+        .expect("open must succeed after hub stop completes");
+    assert_eq!(session.device_id, SIM);
+    assert_eq!(fake.hub_stops(), 1);
+    assert_eq!(fake.hub_starts(), 2);
+    assert!(svc.hub_origin().await.is_some());
+
     svc.shutdown_all().await;
 }

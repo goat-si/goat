@@ -928,7 +928,7 @@ async fn start_inner(
     ));
     let server = tokio::spawn(async move {
         if let Err(err) = axum::serve(
-            listener,
+            with_tcp_nodelay(listener),
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .await
@@ -982,6 +982,19 @@ async fn start_inner(
         lifecycle,
         speech,
     })
+}
+
+fn enable_tcp_nodelay(tcp_stream: &mut tokio::net::TcpStream) {
+    if let Err(err) = tcp_stream.set_nodelay(true) {
+        tracing::debug!(%err, "failed to set TCP_NODELAY on accepted socket");
+    }
+}
+
+fn with_tcp_nodelay(
+    listener: tokio::net::TcpListener,
+) -> axum::serve::TapIo<tokio::net::TcpListener, fn(&mut tokio::net::TcpStream)> {
+    use axum::serve::ListenerExt as _;
+    listener.tap_io(enable_tcp_nodelay as fn(&mut tokio::net::TcpStream))
 }
 
 fn attach_origin_cors(
@@ -3123,5 +3136,27 @@ mod fleet_cors_tests {
         }
 
         running.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn with_tcp_nodelay_enables_nodelay_on_accepted_sockets() {
+        use axum::serve::Listener as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut wrapped = with_tcp_nodelay(listener);
+
+        let connect = tokio::spawn(async move { tokio::net::TcpStream::connect(addr).await });
+        let (accepted, peer_addr) = wrapped.accept().await;
+        let _client = connect.await.unwrap().unwrap();
+
+        assert_eq!(
+            peer_addr.ip(),
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+        );
+        assert!(
+            accepted.nodelay().unwrap(),
+            "accepted host TCP sockets must have TCP_NODELAY enabled"
+        );
     }
 }

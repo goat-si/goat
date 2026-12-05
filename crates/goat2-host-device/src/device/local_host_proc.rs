@@ -11,7 +11,7 @@ use tokio::process::Child;
 
 use super::{DeviceError, LOCAL_DEVICE_HOST_ID};
 
-const HUB_POLL_INTERVAL: Duration = Duration::from_millis(150);
+const HUB_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Persisted loopback hub metadata (`<dataDir>/device/agent-device/hub.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

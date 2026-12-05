@@ -104,6 +104,17 @@ impl FakeHubDevice {
         }
     }
 
+    /// A shut-down Android emulator.
+    pub fn android(id: &str, name: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            version: "Android 15".to_owned(),
+            platform: DevicePlatform::Android,
+            booted: false,
+        }
+    }
+
     pub fn booted(mut self) -> Self {
         self.booted = true;
         self
@@ -232,6 +243,19 @@ fn fake_hub_router(state: Arc<FakeHubState>) -> Router {
         .route("/vendor/serve-sim/grid/api/shutdown", post(hub_shutdown))
         .route("/vendor/serve-sim/api/screenshot", post(hub_screenshot))
         .route("/vendor/serve-sim/helper/ws", get(hub_ws_echo))
+        .route("/vendor/serve-emu/ws", get(hub_ws_echo))
+        .route("/vendor/serve-emu/api/devices", get(hub_list))
+        .route(
+            "/vendor/serve-emu/api/stream-settings",
+            get(|| async { Json(json!({ "transport": "webrtc" })) })
+                .post(|Json(body): Json<Value>| async move { Json(json!({ "ok": true, "settings": body })) }),
+        )
+        .route("/vendor/serve-emu/webrtc/offer", post(hub_emu_offer))
+        .route("/vendor/serve-emu/webrtc/close", post(hub_emu_close))
+        .route(
+            "/vendor/serve-sim/helper/{udid}/stream.avcc",
+            get(hub_avcc),
+        )
         .route(
             "/vendor/serve-sim/helper/{udid}/stream.mjpeg",
             get(hub_mjpeg),
@@ -357,6 +381,75 @@ async fn hub_close(
     let session = body_str(&body, "sessionId");
     state.record(|log| log.webrtc_closes.push((udid, session)));
     Json(json!({ "ok": true }))
+}
+
+fn query_device_param(uri: &axum::http::Uri) -> String {
+    uri.query()
+        .and_then(|q| {
+            url::form_urlencoded::parse(q.as_bytes())
+                .find(|(k, _)| k == "device")
+                .map(|(_, v)| v.into_owned())
+        })
+        .unwrap_or_default()
+}
+
+async fn hub_emu_offer(
+    State(state): State<Arc<FakeHubState>>,
+    uri: axum::http::Uri,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let device = query_device_param(&uri);
+    let session = body_str(&body, "sessionId");
+    state.record(|log| log.webrtc_offers.push((device, session)));
+    Json(json!({ "type": "answer", "sdp": "v=0\r\ns=fake-emu\r\n" }))
+}
+
+async fn hub_emu_close(
+    State(state): State<Arc<FakeHubState>>,
+    uri: axum::http::Uri,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let device = query_device_param(&uri);
+    let session = body_str(&body, "sessionId");
+    state.record(|log| log.webrtc_closes.push((device, session)));
+    Json(json!({ "ok": true }))
+}
+
+async fn hub_avcc(State(state): State<Arc<FakeHubState>>) -> Response {
+    state.active_streams.fetch_add(1, Ordering::SeqCst);
+    let stop = state
+        .stop
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .subscribe();
+    let guard = StreamGuard(state);
+    let frames =
+        futures_util::stream::unfold((guard, 0u64, stop), |(guard, n, mut stop)| async move {
+            if n > 0 {
+                tokio::select! {
+                    () = tokio::time::sleep(FAKE_MJPEG_FRAME_INTERVAL) => {}
+                    _ = stop.changed() => return None,
+                }
+            }
+            if *stop.borrow() {
+                return None;
+            }
+            let seq = guard.0.frames_sent.fetch_add(1, Ordering::SeqCst);
+            let payload = format!("avcc-nal-{seq}");
+            let mut frame = Vec::with_capacity(5 + payload.len());
+            frame.extend_from_slice(&((payload.len() + 1) as u32).to_be_bytes());
+            frame.push(0x02);
+            frame.extend_from_slice(payload.as_bytes());
+            Some((
+                Ok::<Bytes, Infallible>(Bytes::from(frame)),
+                (guard, n + 1, stop),
+            ))
+        });
+    (
+        [(CONTENT_TYPE, "application/octet-stream")],
+        Body::from_stream(frames),
+    )
+        .into_response()
 }
 
 async fn hub_ws_echo(ws: WebSocketUpgrade) -> Response {
@@ -574,7 +667,9 @@ pub struct FakeDeviceHost {
     hub: AsyncMutex<Option<FakeServer>>,
     agent: AsyncMutex<Option<FakeServer>>,
     hub_starts: AtomicUsize,
+    hub_stops: AtomicUsize,
     agent_starts: AtomicUsize,
+    agent_stops: AtomicUsize,
 }
 
 impl FakeDeviceHost {
@@ -600,7 +695,9 @@ impl FakeDeviceHost {
             hub: AsyncMutex::new(None),
             agent: AsyncMutex::new(None),
             hub_starts: AtomicUsize::new(0),
+            hub_stops: AtomicUsize::new(0),
             agent_starts: AtomicUsize::new(0),
+            agent_stops: AtomicUsize::new(0),
         }
     }
 
@@ -617,9 +714,19 @@ impl FakeDeviceHost {
         self.hub_starts.load(Ordering::SeqCst)
     }
 
+    /// How many times the fake hub was stopped (idle reclamation or shutdown).
+    pub fn hub_stops(&self) -> usize {
+        self.hub_stops.load(Ordering::SeqCst)
+    }
+
     /// How many times the fake daemon was started (a running daemon is reused).
     pub fn agent_starts(&self) -> usize {
         self.agent_starts.load(Ordering::SeqCst)
+    }
+
+    /// How many times the fake daemon was stopped (idle reclamation or disable/shutdown).
+    pub fn agent_stops(&self) -> usize {
+        self.agent_stops.load(Ordering::SeqCst)
     }
 
     pub async fn agent_running(&self) -> bool {
@@ -755,15 +862,27 @@ impl DeviceHost for FakeDeviceHost {
         agent.as_ref().map(|s| self.agent_endpoint(&s.origin))
     }
 
+    async fn stop_hub(&self) {
+        if self.hub.lock().await.take().is_some() {
+            self.hub_state.stop_streams();
+            self.hub_stops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
     async fn stop_agent(&self) {
-        self.agent.lock().await.take();
+        if self.agent.lock().await.take().is_some() {
+            self.agent_stops.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     async fn shutdown(&self) {
         if self.hub.lock().await.take().is_some() {
             self.hub_state.stop_streams();
+            self.hub_stops.fetch_add(1, Ordering::SeqCst);
         }
-        self.agent.lock().await.take();
+        if self.agent.lock().await.take().is_some() {
+            self.agent_stops.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     async fn install_tool(&self, _tool: DeviceToolKind) -> Result<(), DeviceError> {

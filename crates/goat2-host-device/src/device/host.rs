@@ -41,6 +41,7 @@ pub trait DeviceHost: Send + Sync + 'static {
         on_phase: HostPhaseFn<'_>,
     ) -> Result<LocalHostAgentReady, DeviceError>;
     async fn current_agent_endpoint(&self) -> Option<AgentDaemonEndpoint>;
+    async fn stop_hub(&self);
     async fn stop_agent(&self);
     async fn shutdown(&self);
     async fn install_tool(&self, tool: DeviceToolKind) -> Result<(), DeviceError>;
@@ -89,6 +90,10 @@ impl DeviceHost for LocalDeviceHost {
 
     async fn current_agent_endpoint(&self) -> Option<AgentDaemonEndpoint> {
         LocalDeviceHost::current_agent_endpoint(self).await
+    }
+
+    async fn stop_hub(&self) {
+        LocalDeviceHost::stop_hub(self).await;
     }
 
     async fn stop_agent(&self) {

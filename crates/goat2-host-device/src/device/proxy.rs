@@ -390,6 +390,9 @@ fn evict_expired_streams(
     }
 }
 
+pub(crate) const DEFAULT_WS_PING_INTERVAL: Duration = Duration::from_secs(30);
+pub(crate) const DEFAULT_WS_PONG_TIMEOUT: Duration = Duration::from_secs(15);
+
 #[derive(Clone)]
 pub(crate) struct ProxyState {
     pub(crate) service: Arc<DeviceService>,
@@ -397,6 +400,17 @@ pub(crate) struct ProxyState {
     pub(crate) tickets: MediaTicketStore,
     pub(crate) peers: WebRtcPeerRegistry,
     pub(crate) http: reqwest::Client,
+    pub(crate) ws_ping_interval: Duration,
+    pub(crate) ws_pong_timeout: Duration,
+}
+
+pub(crate) fn build_hub_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(16)
+        .build()
+        .expect("build device hub HTTP client")
 }
 
 /// Build the Axum router serving `/api/device/*`, `/api/device-hub/ticket`, and `/api/device-hub/{*path}`.
@@ -406,10 +420,9 @@ pub fn router(service: Arc<DeviceService>, http_guard: HttpGuard) -> Router {
         http_guard,
         tickets: MediaTicketStore::default(),
         peers: WebRtcPeerRegistry::new(),
-        http: reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new()),
+        http: build_hub_http_client(),
+        ws_ping_interval: DEFAULT_WS_PING_INTERVAL,
+        ws_pong_timeout: DEFAULT_WS_PONG_TIMEOUT,
     };
     router_with_state(state)
 }
