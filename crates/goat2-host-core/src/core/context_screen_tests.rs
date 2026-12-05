@@ -189,6 +189,7 @@ async fn context_record_send_input_persists_folds_and_dedupes() {
             attachments: None,
             workspace_strategy: None,
             context_records: Some(invalid_records),
+            model_override: None,
         })
         .await
         .unwrap_err();
@@ -213,6 +214,7 @@ async fn context_record_send_input_persists_folds_and_dedupes() {
             attachments: None,
             workspace_strategy: None,
             context_records: records,
+            model_override: None,
         };
     let steer_res = host
         .command(steer_frame("r-steer-1", Some(steer_records.clone())))
@@ -299,6 +301,7 @@ async fn context_record_send_input_persists_folds_and_dedupes() {
             attachments: None,
             workspace_strategy: None,
             context_records: Some(followup_records.clone()),
+            model_override: None,
         })
         .await
         .unwrap();
@@ -340,6 +343,7 @@ async fn context_record_send_input_persists_folds_and_dedupes() {
             context_records: initial_records.clone(),
             first_input: true,
             project_id: None,
+            model_override: None,
         }),
         reply: Ok(Default::default()),
         rerun: false,

@@ -112,6 +112,12 @@ remoteMarkRead?: boolean,
  */
 remoteThreadCommands?: boolean,
 /**
+ * This host runs the bot model policy ([crate::BOT_MODEL_POLICY_CAPABILITY]): approved
+ * fallbacks, `send_input.modelOverride`, structured model refusals and
+ * `run.accepted.actualExecution`. Omitted when false.
+ */
+botModelPolicy?: boolean,
+/**
  * This host forwards `delete_thread` and `archive_thread` naming another machine to that
  * machine (a host before this field refuses the `machine` field). Omitted when false.
  */
@@ -147,6 +153,10 @@ remoteSettings?: boolean,
  * when false, as a host before this field sends.
  */
 keybindings?: boolean,
+/**
+ * This host accepts `measure_storage`. Omitted on older hosts.
+ */
+storageMeasure?: boolean,
 /**
  * This host sends a person's answer to a secret request of a thread on another machine
  * (`answer_secret_request` with `machine`) to that machine, over the direct peer link and

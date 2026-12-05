@@ -1,5 +1,27 @@
 {
   "$defs": {
+    "ApprovedFallback": {
+      "description": "One pre-approved backup model of a bot (`BotProfile.approvedFallbacks`, in the order tried).\nAn entry on another provider than the bot's own carries the person's consent.",
+      "properties": {
+        "consent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderBoundaryConsent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selection": {
+          "$ref": "#/$defs/ModelSelection"
+        }
+      },
+      "required": [
+        "selection"
+      ],
+      "type": "object"
+    },
     "BotFace": {
       "description": "A bot's face, drawn by `packages/bot-face`.",
       "properties": {
@@ -33,42 +55,19 @@
       ],
       "type": "string"
     },
-    "BotToolAllowlist": {
+    "ConsentScope": {
       "anyOf": [
         {
-          "$ref": "#/$defs/BotToolsAll"
+          "enum": [
+            "bot_fallback",
+            "one_reply"
+          ],
+          "type": "string"
         },
         {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
+          "type": "string"
         }
-      ],
-      "description": "v1 `BotToolAllowlist` (`packages/contracts/src/botProfile.ts:34` @ 916b5ccc1b2): every tool of\na kind, or only the named ones (each a trimmed, non-empty name of at most 256 characters, at\nmost 256 names; the host checks both)."
-    },
-    "BotTools": {
-      "description": "v1 `BotTools` (`botProfile.ts:35-38`): which MCP servers and skills a bot may use.",
-      "properties": {
-        "mcpServers": {
-          "$ref": "#/$defs/BotToolAllowlist"
-        },
-        "skills": {
-          "$ref": "#/$defs/BotToolAllowlist"
-        }
-      },
-      "required": [
-        "mcpServers",
-        "skills"
-      ],
-      "type": "object"
-    },
-    "BotToolsAll": {
-      "description": "The `\"all\"` of a [BotToolAllowlist].",
-      "enum": [
-        "all"
-      ],
-      "type": "string"
+      ]
     },
     "ModelSelection": {
       "description": "v1 `ModelSelection`: provider instance, model and model options.",
@@ -92,6 +91,33 @@
       "required": [
         "instanceId",
         "model"
+      ],
+      "type": "object"
+    },
+    "ProviderBoundaryConsent": {
+      "description": "A person agreed that a bot's conversation may go to another provider (its data boundary\nchanges). It names exactly what was agreed: the provider it leaves, and the provider, model and\noptions it goes to. Changing any of them needs a new consent.",
+      "properties": {
+        "consentedAt": {
+          "description": "RFC 3339 time the person agreed.",
+          "type": "string"
+        },
+        "fromProvider": {
+          "$ref": "#/$defs/ProviderInstanceId",
+          "description": "The provider the conversation runs on when the person agreed."
+        },
+        "scope": {
+          "$ref": "#/$defs/ConsentScope"
+        },
+        "selection": {
+          "$ref": "#/$defs/ModelSelection",
+          "description": "The provider, model and options the person agreed to."
+        }
+      },
+      "required": [
+        "fromProvider",
+        "selection",
+        "consentedAt",
+        "scope"
       ],
       "type": "object"
     },
@@ -134,6 +160,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "`bots/<botId>.json` and the `bot_changed` payload.",
   "properties": {
+    "approvedFallbacks": {
+      "description": "Pre-approved backup models (PRD v3 B1), tried in order when the bot's own model cannot\nrun, on a host with the bot model policy on ([crate::BOT_MODEL_POLICY_CAPABILITY]). Empty\n(the default) = the bot never switches model by itself. An entry on another provider\ncarries the person's consent ([crate::validate_approved_fallbacks]).",
+      "items": {
+        "$ref": "#/$defs/ApprovedFallback"
+      },
+      "type": "array"
+    },
     "archivedAt": {
       "description": "RFC 3339 timestamp when this bot was archived; absent when active.",
       "type": [
@@ -175,17 +208,6 @@
     "sessionThreadId": {
       "$ref": "#/$defs/ThreadId",
       "description": "The bot's own `bot` thread (v1 `sessionThreadId`)."
-    },
-    "tools": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/BotTools"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "v1 `BotProfile.tools` (`botProfile.ts:46`): the MCP servers and skills this bot may use.\nAbsent means all. GOAT 2 cannot apply a narrower list to an engine yet, so as in v1\n(`channelBotTools.ts:16-22`) a bot whose list is narrower than all does not run: its\nrunning work ends with `run.finished` `stoppedBy: \"tools_changed\"` and later starts are\nrefused until its tools are all again."
     }
   },
   "required": [

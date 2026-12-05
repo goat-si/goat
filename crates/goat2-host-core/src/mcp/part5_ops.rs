@@ -2999,6 +2999,7 @@ mod tests {
                     model: "gpt-6-astra".into(),
                     options: None,
                 },
+                approved_fallbacks: None,
             })
             .await
             .unwrap();

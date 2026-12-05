@@ -231,6 +231,7 @@ async fn execute_create(
         purpose: purpose.clone(),
         face,
         model_selection: model_selection.clone(),
+        approved_fallbacks: None,
     };
 
     let created_val = match client.send_command(&req_id, &frame, COMMAND_TIMEOUT).await {
@@ -272,6 +273,7 @@ async fn execute_create(
             default_model_selection: None,
             instructions: Some(text.to_owned()),
             exclude_shared_memory: None,
+            approved_fallbacks: None,
         };
         match client
             .send_command(&update_req_id, &update_frame, COMMAND_TIMEOUT)
@@ -468,6 +470,7 @@ async fn execute_update(
         default_model_selection,
         instructions: instructions.map(str::to_owned),
         exclude_shared_memory: None,
+        approved_fallbacks: None,
     };
 
     let res = client.send_command(&req_id, &frame, COMMAND_TIMEOUT).await;

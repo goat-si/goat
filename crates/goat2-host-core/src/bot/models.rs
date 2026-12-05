@@ -119,34 +119,48 @@ pub(crate) fn sanitize_selection_options(
     selection: &ModelSelection,
     cross_provider: bool,
 ) -> ModelSelection {
+    sanitize_selection_options_reporting(host, selection, cross_provider).0
+}
+
+/// [sanitize_selection_options] and the ids of the options it dropped (or could not carry with
+/// the same value), for the bot model policy's strict explicit picks.
+pub(crate) fn sanitize_selection_options_reporting(
+    host: &Host,
+    selection: &ModelSelection,
+    cross_provider: bool,
+) -> (ModelSelection, Vec<String>) {
     let mut out = selection.clone();
     let Some(opts) = out.options.as_deref() else {
-        return out;
+        return (out, Vec::new());
     };
     if opts.is_empty() {
         out.options = None;
-        return out;
+        return (out, Vec::new());
     }
     let Some(list) = host.inner.providers.current() else {
-        return out;
+        return (out, Vec::new());
     };
     let model = list
         .iter()
         .find(|e| e.instance_id == selection.instance_id)
         .and_then(|e| e.probe.models.iter().find(|m| m.slug == selection.model));
-    match model
+    let dropped = match model
         .and_then(|m| m.capabilities.as_ref())
         .and_then(|c| c.option_descriptors.as_deref())
     {
         Some(descriptors) => {
+            let dropped = dropped_options(Some(opts), descriptors);
             out.options = sanitize_options_for_descriptors(Some(opts), descriptors);
+            dropped
         }
         None if cross_provider && model.is_some() => {
+            let dropped = opts.iter().map(|o| o.id.clone()).collect();
             out.options = None;
+            dropped
         }
-        None => {}
-    }
-    out
+        None => Vec::new(),
+    };
+    (out, dropped)
 }
 
 /// The catalog's preferred default model slug (explicit `isDefault`, else first model).
@@ -182,7 +196,7 @@ pub(crate) fn best_provider_selection(list: &[ServerProviderEntry]) -> Option<Mo
     })
 }
 
-fn is_checking_status(entry: &ServerProviderEntry) -> bool {
+pub(crate) fn is_checking_status(entry: &ServerProviderEntry) -> bool {
     entry.enabled
         && entry.probe.status == ServerProviderState::Warning
         && entry.probe.message.as_deref() == Some(CHECKING_STATUS_MESSAGE)

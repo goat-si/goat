@@ -653,6 +653,7 @@ pub fn render_limits() -> String {
     constant!(
         BOT_INSTRUCTIONS_MAX_CHARS,
         BOT_INSTRUCTIONS_MAX_BYTES,
+        BOT_APPROVED_FALLBACKS_MAX,
         REQUEST_CONTEXT_MAX_CHARS,
         LOG_FORMAT_VERSION,
         CARD_FILE_FORMAT_VERSION,
