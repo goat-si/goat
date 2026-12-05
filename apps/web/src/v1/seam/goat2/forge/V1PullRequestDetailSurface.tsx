@@ -21,6 +21,8 @@ import { ScrollArea } from "../../../components/ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { threadKeyParts } from "../../../../host/threadIdentity.ts";
+import { useMainComposer } from "../../../../threads/mainComposer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { PullRequestTitleEditor } from "../../../components/pullRequest/PullRequestTitleEditor";
@@ -86,6 +88,7 @@ export function V1PullRequestDetailSurface({
 }: V1PullRequestDetailSurfaceProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
+  const mainComposer = useMainComposer(threadId ? threadKeyParts(threadId)?.threadId ?? threadId : null);
   const { port, enabled, version } = useForgePort(client);
   const [detail, setDetail] = useState<{ scope: string; value: PullRequestDetail } | null>(null);
   const [loading, setLoading] = useState(false);
@@ -211,6 +214,7 @@ export function V1PullRequestDetailSurface({
     canResolve: (canResolve) => available("pull_request_set_thread_resolution") && capabilities?.review.resolve === true && viewer?.resolve === true && canResolve === true,
     draft: discussion.draft,
     setDraft: discussion.setDraft,
+    ...(mainComposer && summary ? { onAddToChat: (comment, replies) => mainComposer.insert(`Pull request #${summary.number}: ${summary.title}\n${comment.url ?? summary.url}\n${[comment, ...replies].map((entry) => `@${entry.author?.login ?? "ghost"}:\n${entry.body}`).join("\n\n")}`) } : {}),
     edit: (comment, body) => comment.kind === "issue-comment" || comment.kind === "review-comment" ? discussion.edit({ commentId: comment.id, kind: comment.kind, body }) : Promise.resolve(false),
     react: (subjectId, content, reacted) => discussion.react({ ...(subjectId ? { subjectId } : {}), content, reacted }),
     reply: (threadId, body) => discussion.reply({ threadId, body }),
@@ -485,7 +489,7 @@ export function V1PullRequestDetailSurface({
           )}
         </div>
       </ScrollArea>}
-      {activeDetail && cwd ? <div className="absolute right-4 bottom-3 z-20"><PullRequestComposer key={actionScopeKey} canComment={available("pull_request_comment") && prActions.permissions?.capabilities.comment === true && prActions.permissions.viewerPermissions.comment === true} followUp={available("pull_request_run_action") && actionPolicy(activeDetail, prActions, port).action(activeDetail.summary.state === "open" ? "close" : "reopen") ? activeDetail.summary.state === "open" ? "close" : activeDetail.summary.state === "closed" ? "reopen" : null : null} disabled={discussion.pending || prActions.pending} uncertain={discussion.uncertain} onSubmit={discussion.comment} /></div> : null}
+      {activeDetail && cwd ? <div className="absolute right-4 bottom-3 z-20"><PullRequestComposer key={actionScopeKey} body={discussion.draft("composer", "")} setBody={(body) => discussion.setDraft("composer", body)} canComment={available("pull_request_comment") && prActions.permissions?.capabilities.comment === true && prActions.permissions.viewerPermissions.comment === true} followUp={available("pull_request_run_action") && actionPolicy(activeDetail, prActions, port).action(activeDetail.summary.state === "open" ? "close" : "reopen") ? activeDetail.summary.state === "open" ? "close" : activeDetail.summary.state === "closed" ? "reopen" : null : null} disabled={discussion.pending || prActions.pending} uncertain={discussion.uncertain} onSubmit={discussion.comment} /></div> : null}
     </div>
     </PullRequestDiscussionContext>
   );

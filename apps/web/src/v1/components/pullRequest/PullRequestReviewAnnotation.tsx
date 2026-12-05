@@ -54,10 +54,10 @@ export function ReviewThreadCard({ thread, cwd }: { thread: PullRequestReviewThr
                   </div>
                   {editingId === comment.id && controls ? (
                     <div className="mt-1 space-y-2">
-                      <PullRequestMarkdownTextarea completionScope={null} aria-label="Edit comment" value={draft} onValueChange={(value) => { setLocalDraft(value); controls.setDraft(key, value); }} />
+                      <PullRequestMarkdownTextarea completionScope={null} disabled={controls.pending} aria-label="Edit comment" value={draft} onValueChange={(value) => { setLocalDraft(value); controls.setDraft(key, value); }} />
                       <div className="flex justify-end gap-2">
                         <Button size="xs" variant="ghost" disabled={controls.pending} onClick={() => { controls.setDraft(key, null); setEditingId(null); }}>Cancel</Button>
-                        <Button size="xs" variant="outline" aria-label="Save comment" disabled={controls.pending || controls.blocked || !controls.canEdit(comment) || !draft.trim()} onClick={() => { void controls.edit(comment, draft).then((ok) => { if (ok) { controls.setDraft(key, null); setEditingId(null); } }); }}>Save</Button>
+                        <Button size="xs" variant="outline" aria-label="Save comment" disabled={controls.pending || controls.blocked || !controls.canEdit(comment) || !draft.trim()} onClick={() => { void controls.edit(comment, draft).then((ok) => { if (ok) setEditingId(null); }); }}>Save</Button>
                       </div>
                     </div>
                   ) : (
@@ -73,10 +73,10 @@ export function ReviewThreadCard({ thread, cwd }: { thread: PullRequestReviewThr
           <PullRequestMoreReplies moreReplies={Math.max(0, commentCount - thread.comments.length)} hasMoreReplies={Boolean(thread.nextCommentsCursor) || commentCount > thread.comments.length} url={thread.comments.at(-1)?.url ?? null} />
           {controls?.canReply ? replying ? (
             <div className="mt-2">
-              <PullRequestMarkdownTextarea completionScope={null} size="sm" placeholder="Reply" aria-label="Reply to review thread" value={reply} onValueChange={(value) => { setLocalReply(value); controls.setDraft(replyKey, value); }} />
+              <PullRequestMarkdownTextarea completionScope={null} disabled={controls.pending} size="sm" placeholder="Reply" aria-label="Reply to review thread" value={reply} onValueChange={(value) => { setLocalReply(value); controls.setDraft(replyKey, value); }} />
               <div className="mt-2 flex flex-wrap justify-end gap-2">
                 <Button size="xs" variant="ghost" onClick={() => setReplying(false)}>Cancel</Button>
-                <Button size="xs" aria-label="Send reply" disabled={controls.pending || controls.blocked || !controls.canReply || !reply.trim()} onClick={() => { void controls.reply(thread.id, reply).then((ok) => { if (ok) { setLocalReply(""); controls.setDraft(replyKey, null); setReplying(false); } }); }}>Reply</Button>
+                <Button size="xs" aria-label="Send reply" disabled={controls.pending || controls.blocked || !controls.canReply || !reply.trim()} onClick={() => { void controls.reply(thread.id, reply).then((ok) => { if (ok) { setLocalReply(""); setReplying(false); } }); }}>Reply</Button>
               </div>
             </div>
           ) : <Button size="xs" variant="ghost" className="mt-2" aria-label="Reply to thread" disabled={controls.pending} onClick={() => setReplying(true)}>Reply</Button> : null}

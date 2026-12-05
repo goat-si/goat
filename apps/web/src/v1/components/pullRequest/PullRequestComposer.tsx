@@ -5,12 +5,12 @@ import { Button } from "../ui/button";
 import { Popover, PopoverClose, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
 import { PullRequestMarkdownTextarea } from "./PullRequestMarkdownTextarea";
 
-export function PullRequestComposer({ canComment, followUp, disabled, uncertain, onSubmit }: {
+export function PullRequestComposer({ canComment, followUp, disabled, uncertain, body, setBody, onSubmit }: {
   canComment: boolean; followUp: "close" | "reopen" | null; disabled: boolean; uncertain: boolean;
+  body: string; setBody: (body: string) => void;
   onSubmit: (body: string, action: "comment" | "close" | "reopen") => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
-  const [body, setBody] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [armed, setArmed] = useState(false);
   const busy = useRef(false);
@@ -20,7 +20,7 @@ export function PullRequestComposer({ canComment, followUp, disabled, uncertain,
     const text = body.trim();
     if (!text || busy.current || disabled || uncertain || !canComment) return;
     busy.current = true; setSubmitting(true);
-    try { if (await onSubmit(text, action)) { setBody(""); setOpen(false); } }
+    try { if (await onSubmit(text, action)) setOpen(false); }
     finally { busy.current = false; setSubmitting(false); setArmed(false); }
   };
   return <Popover open={open} onOpenChange={setOpen}>

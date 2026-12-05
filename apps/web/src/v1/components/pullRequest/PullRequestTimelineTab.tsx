@@ -251,7 +251,7 @@ export function ReadOnlyReactions({ reactions }: { reactions: ReadonlyArray<Pull
 }
 
 function PullRequestDiffStat({ additions, deletions, className }: { additions: number; deletions: number; className?: string }) { return <span className={cn("inline-flex items-baseline gap-1 tabular-nums", className)}><span className="text-diff-addition-foreground">+{additions}</span><span className="text-diff-deletion">-{deletions}</span></span>; }
-function ConversationCard({ event, cwd, showPath = true }: { event: PullRequestTimelineEvent; cwd: string; showPath?: boolean }) {
+function ConversationCard({ event, cwd, showPath = true, reply = false }: { event: PullRequestTimelineEvent; cwd: string; showPath?: boolean; reply?: boolean }) {
   const controls = useContext(PullRequestDiscussionContext);
   const [editing, setEditing] = useState(false);
   const [localDraft, setLocalDraft] = useState(event.body ?? "");
@@ -284,11 +284,12 @@ function ConversationCard({ event, cwd, showPath = true }: { event: PullRequestT
             </PullRequestMetaLine>
           </div>
           {comment && controls?.canEdit(comment) && !editing ? <PullRequestEditButton aria-label="Edit comment" onClick={() => setEditing(true)} /> : null}
+          {event.body && comment && !reply && controls?.onAddToChat ? <Tooltip><TooltipTrigger render={<Button size="icon-xs" variant="ghost-muted" className="-mt-1 shrink-0" aria-label="Add to chat" onClick={() => controls.onAddToChat?.(comment, event.thread?.replies.flatMap((item) => item.comment ? [item.comment] : []) ?? [])} />}><MessageSquareIcon className="size-3" /></TooltipTrigger><TooltipPopup>Add to chat</TooltipPopup></Tooltip> : null}
           {controls && comment ? <PullRequestReactionBar className="ml-auto justify-end" reactions={event.reactions} canReact={controls.canReact(comment)} pending={controls.pending || controls.blocked} onToggle={(content, reacted) => controls.react(comment.id, content, reacted)} /> : <ReadOnlyReactions reactions={event.reactions} />}
           {event.url ? <a href={event.url} target="_blank" rel="noopener noreferrer" className="text-xs text-muted-foreground hover:underline">Open on host</a> : null}
         </div>
       </div>
-      {editing && comment && controls ? <div className="space-y-2 px-2 pb-2"><PullRequestMarkdownTextarea completionScope={null} aria-label="Edit comment" value={draft} onValueChange={(value) => { setLocalDraft(value); controls.setDraft(draftKey, value); }} /><div className="flex justify-end gap-2"><Button size="xs" variant="ghost" disabled={controls.pending} onClick={() => { controls.setDraft(draftKey, null); setEditing(false); }}>Cancel</Button><Button size="xs" variant="outline" aria-label="Save comment" disabled={controls.pending || controls.blocked || !controls.canEdit(comment) || !draft.trim()} onClick={() => { void controls.edit(comment, draft).then((ok) => { if (ok) { controls.setDraft(draftKey, null); setEditing(false); } }); }}>Save</Button></div></div> : event.body ? (
+      {editing && comment && controls ? <div className="space-y-2 px-2 pb-2"><PullRequestMarkdownTextarea completionScope={null} disabled={controls.pending} aria-label="Edit comment" value={draft} onValueChange={(value) => { setLocalDraft(value); controls.setDraft(draftKey, value); }} /><div className="flex justify-end gap-2"><Button size="xs" variant="ghost" disabled={controls.pending} onClick={() => { controls.setDraft(draftKey, null); setEditing(false); }}>Cancel</Button><Button size="xs" variant="outline" aria-label="Save comment" disabled={controls.pending || controls.blocked || !controls.canEdit(comment) || !draft.trim()} onClick={() => { void controls.edit(comment, draft).then((ok) => { if (ok) setEditing(false); }); }}>Save</Button></div></div> : event.body ? (
         <div className="px-2 pb-2"><TimelineBody body={event.body} markdown={event.markdown} cwd={cwd} /></div>
       ) : null}
     </article>
@@ -446,12 +447,13 @@ function ReviewThreadEvent({ event, thread, cwd }: { event: PullRequestTimelineE
                   event={reply}
                   cwd={cwd}
                   showPath={false}
+                  reply
                                   />
               ))}
             </div>
           ) : null}
           {controls && (controls.canReply || controls.canResolve(thread.canResolve)) ? <div className="flex flex-wrap items-center gap-2 px-2 py-2">{controls.canReply ? <Button size="xs" variant="outline" disabled={controls.pending} onClick={() => setReplyOpen((value) => !value)}>Reply to thread</Button> : null}{controls.canResolve(thread.canResolve) ? <Button size="xs" variant="outline" disabled={controls.pending || controls.blocked} onClick={() => void controls.resolve(thread.id, !thread.isResolved)}>{thread.isResolved ? "Unresolve thread" : "Resolve thread"}</Button> : null}</div> : null}
-          {replyOpen && controls ? <div className="space-y-2 px-2"><PullRequestMarkdownTextarea completionScope={null} aria-label="Reply to review thread" value={reply} onValueChange={(value) => { setLocalReply(value); controls.setDraft(replyKey, value); }} /><Button size="xs" variant="outline" disabled={controls.pending || controls.blocked || !controls.canReply || !reply.trim()} onClick={() => { void controls.reply(thread.id, reply).then((ok) => { if (ok) { setLocalReply(""); controls.setDraft(replyKey, null); setReplyOpen(false); } }); }}>Send reply</Button></div> : null}
+          {replyOpen && controls ? <div className="space-y-2 px-2"><PullRequestMarkdownTextarea completionScope={null} disabled={controls.pending} aria-label="Reply to review thread" value={reply} onValueChange={(value) => { setLocalReply(value); controls.setDraft(replyKey, value); }} /><Button size="xs" variant="outline" disabled={controls.pending || controls.blocked || !controls.canReply || !reply.trim()} onClick={() => { void controls.reply(thread.id, reply).then((ok) => { if (ok) { setLocalReply(""); setReplyOpen(false); } }); }}>Send reply</Button></div> : null}
         </>
       ) : null}
       {thread.hasMoreReplies ? (
