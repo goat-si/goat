@@ -581,7 +581,7 @@ fn v1_korean_japanese_chinese_and_whole_short_words() {
     let mut res = w.find("res");
     res.sort();
     assert_eq!(res, vec![addresses.to_string(), scripts.to_string()]);
-    // Two-character CJK words go through the scan (too short for trigrams).
+    // Two-character CJK words use pair postings (too short for trigrams).
     assert_eq!(w.find("検索"), vec![scripts.to_string()]);
     assert_eq!(w.find("검색"), vec![scripts.to_string()]);
 }
@@ -1238,6 +1238,118 @@ fn v1_matcher_rules() {
     assert_eq!(rules::indexed_text("it’s"), "it's");
 }
 
+/// Reproducible old-hit corpus for the CJK postings index. Run with
+/// `cargo test -p goat2-host-search cjk_old_corpus -- --nocapture`.
+#[test]
+fn cjk_old_corpus() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = SearchIndex::open(dir.path()).unwrap();
+    {
+        let mut conn = index.write.lock().unwrap();
+        let tx = conn.transaction().unwrap();
+        for n in 0..10_000_i64 {
+            let id = format!("thread-{n:05}");
+            tx.execute("INSERT INTO threads (thread_id, epoch, indexed_seq, missing_to, meta_seq, title, project_id, status, updated_at, updated_ms, updated_us, archived, card_seq) VALUES (?1, 'e', 1, 0, 1, 'neutral', 'p', 'idle', '2026-01-01T00:00:00Z', ?2, ?2, 0, ?2)", rusqlite::params![id, n]).unwrap();
+            for k in 0..3_i64 {
+                let rowid = n * 3 + k + 1;
+                let body = match rowid {
+                    1 => "검색기능 kestrel",
+                    2 => "部署管理 kestrel",
+                    3 => "かな文字 kestrel",
+                    _ => "ordinary filler",
+                };
+                tx.execute("INSERT INTO messages (rowid, thread_id, message_id, role, created_at, text, indexed) VALUES (?1, ?2, ?3, 'user', '2026-01-01T00:00:00Z', ?4, 1)", rusqlite::params![rowid, id, format!("m{k}"), body]).unwrap();
+                tx.execute(
+                    "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
+                    rusqlite::params![rowid, body],
+                )
+                .unwrap();
+                super::write_pairs(&tx, rowid, body).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+    let mut counts = Vec::new();
+    for query in [
+        "검색",
+        "部署",
+        "かな",
+        "검색 kestrel",
+        "部署 kestrel",
+        "かな kestrel",
+    ] {
+        let started = std::time::Instant::now();
+        let result = index
+            .search(&SearchRequest {
+                query: query.into(),
+                limit: 50,
+                ..SearchRequest::default()
+            })
+            .unwrap();
+        println!(
+            "{query}: {} hits, {:.3} ms",
+            result.total,
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        counts.push(result.total);
+        let expected = match query {
+            "部署" | "部署 kestrel" => "m1",
+            "かな" | "かな kestrel" => "m2",
+            _ => "m0",
+        };
+        if let Some(hit) = result.matches.first() {
+            assert_eq!(hit.message_id.as_deref(), Some(expected));
+        }
+    }
+    assert_eq!(counts, [1, 1, 1, 1, 1, 1]);
+    // A common pair with more than 10,000 newer matches must intersect the rare trigram,
+    // and filtered-out projects must not exhaust the candidate budget.
+    {
+        let mut conn = index.write.lock().unwrap();
+        let tx = conn.transaction().unwrap();
+        tx.execute(
+            "UPDATE threads SET project_id='excluded' WHERE thread_id != 'thread-00000'",
+            [],
+        )
+        .unwrap();
+        for rowid in std::iter::once(1_i64).chain(4..10_010) {
+            let body = if rowid == 1 {
+                "검색기능 kestrel 검증 rareword"
+            } else {
+                "검증 ordinary filler"
+            };
+            tx.execute("DELETE FROM message_search WHERE rowid = ?1", [rowid])
+                .unwrap();
+            tx.execute("DELETE FROM pair_search WHERE rowid = ?1", [rowid])
+                .unwrap();
+            tx.execute(
+                "UPDATE messages SET text = ?2 WHERE rowid = ?1",
+                rusqlite::params![rowid, body],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO message_search(rowid, text) VALUES (?1, ?2)",
+                rusqlite::params![rowid, body],
+            )
+            .unwrap();
+            super::write_pairs(&tx, rowid, body).unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    for (query, filtered) in [("검증 rareword", false), ("검증", true)] {
+        let result = index
+            .search(&SearchRequest {
+                query: query.into(),
+                project_ids: filtered.then(|| vec![ProjectId::new("p")]),
+                limit: 50,
+                ..SearchRequest::default()
+            })
+            .unwrap();
+        assert_eq!(result.total, 1, "{query}");
+        assert_eq!(result.matches[0].message_id.as_deref(), Some("m0"));
+    }
+}
+
 /// Part 5 done criterion 5: 10k threads, each query under 0.3 s. Run on the lane machine:
 /// `cargo test --release -p goat2-host search::tests::bench_10k -- --ignored --nocapture`.
 #[test]
@@ -1392,6 +1504,50 @@ fn bench_10k_threads() {
             assert!(result.total > 0, "{query} must find threads");
         }
     }
+    // Keep the common-case corpus and measurements above unchanged. Add one rare
+    // old mixed hit afterwards to measure intersection with a common pair.
+    {
+        let mut conn = index.write.lock().unwrap();
+        let tx = conn.transaction().unwrap();
+        let rowid: i64 = tx
+            .query_row(
+                "SELECT min(rowid) FROM messages WHERE indexed = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let body = "결제 q9raremixedmarker";
+        tx.execute("DELETE FROM message_search WHERE rowid = ?1", [rowid])
+            .unwrap();
+        tx.execute("DELETE FROM pair_search WHERE rowid = ?1", [rowid])
+            .unwrap();
+        tx.execute(
+            "UPDATE messages SET text = ?2 WHERE rowid = ?1",
+            rusqlite::params![rowid, body],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO message_search(rowid, text) VALUES (?1, ?2)",
+            rusqlite::params![rowid, body],
+        )
+        .unwrap();
+        super::write_pairs(&tx, rowid, body).unwrap();
+        tx.commit().unwrap();
+    }
+    let started = std::time::Instant::now();
+    let mixed = index
+        .search(&SearchRequest {
+            query: "결제 q9raremixedmarker".into(),
+            limit: 50,
+            ..SearchRequest::default()
+        })
+        .unwrap();
+    println!(
+        "common pair + rare trigram: {} threads, {:.1} ms",
+        mixed.total,
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    assert_eq!(mixed.total, 1);
     println!("worst {:.1} ms", worst.as_secs_f64() * 1000.0);
     assert!(
         worst < std::time::Duration::from_millis(300),
@@ -2853,4 +3009,106 @@ fn the_wrapper_reports_the_thread_incarnation() {
     store.create(&id, created("again", None)).unwrap();
     let again = store.thread_incarnation(&id);
     assert!(again.is_some() && again != first);
+}
+
+#[test]
+fn cjk_pair_migration_resumes_and_preserves_writes_and_rebuild() {
+    let mut w = World::new();
+    let id = w.thread("migration", "neutral", None);
+    w.say(&id, "검색 first", None);
+    w.say(&id, "部署 second", None);
+    w.say(&id, "かな third", None);
+    assert_eq!(w.find("검색"), vec!["migration"]);
+    w.close();
+    {
+        let conn = rusqlite::Connection::open(w.dir.path().join("search.sqlite")).unwrap();
+        conn.execute_batch("DROP TABLE pair_search; DELETE FROM meta WHERE key IN ('pairs_complete', 'pairs_cursor'); UPDATE meta SET value = '5' WHERE key = 'schema';").unwrap();
+        conn.execute("INSERT INTO messages(rowid, thread_id, message_id, role, created_at, text, indexed) VALUES (?1, 'migration', 'pending', 'user', '2026-01-01T00:00:00Z', 'pending text', 0)", [i64::MIN + 1]).unwrap();
+    }
+    let index = w.open();
+    assert!(!index.status().0);
+    assert_eq!(
+        index
+            .write
+            .lock()
+            .unwrap()
+            .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap(),
+        "6"
+    );
+    assert!(!index.migrate_pairs_batch(1).unwrap());
+    assert_eq!(
+        index
+            .write
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'pairs_cursor'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        i64::MIN + 1
+    );
+    drop(index);
+    w.say(&id, "한글 live A中 É中", None);
+    assert_eq!(w.find("a中"), vec!["migration"]);
+    assert_eq!(w.find("e中"), vec!["migration"]);
+    assert_eq!(w.find("한글"), vec!["migration"]);
+    w.close();
+    let index = w.open();
+    assert!(!index.status().0);
+    while !index.migrate_pairs_batch(1).unwrap() {}
+    assert!(index.status().0);
+    for term in ["검색", "部署", "かな", "한글"] {
+        assert_eq!(w.find(term), vec!["migration"], "{term}");
+    }
+    index.rebuild(&**w.store().inner()).unwrap();
+    for term in ["검색", "部署", "かな", "한글"] {
+        assert_eq!(w.find(term), vec!["migration"], "{term}");
+    }
+    w.store().delete(&id).unwrap();
+    assert!(w.find("검색").is_empty());
+}
+
+#[test]
+fn cjk_upgrade_migrates_cached_messages_when_thread_backfill_stalls() {
+    let mut w = World::new();
+    let old = w.thread("cached", "neutral", None);
+    w.say(&old, "검색 cached", None);
+    assert_eq!(w.find("검색"), vec!["cached"]);
+    let inner = w.store().inner().clone();
+    let missing = ThreadId::from("unreadable");
+    inner.create(&missing, created("unreadable", None)).unwrap();
+    w.close();
+    {
+        let conn = rusqlite::Connection::open(w.dir.path().join("search.sqlite")).unwrap();
+        conn.execute_batch("DROP TABLE pair_search; UPDATE meta SET value='5' WHERE key='schema'; UPDATE meta SET value='0' WHERE key='complete';").unwrap();
+    }
+    let index = SearchIndex::open(w.dir.path()).unwrap();
+    let counting = Arc::new(Counting::new(inner));
+    *counting.fail_card.lock().unwrap() = Some("unreadable".into());
+    let store: Arc<dyn ThreadStore> = counting;
+    index.start_backfill(
+        Arc::downgrade(&store),
+        Arc::new(super::backfill::NoPressure),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !index.pairs_complete() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(index.pairs_complete());
+    let result = index
+        .search(&SearchRequest {
+            query: "검색".into(),
+            limit: 50,
+            ..SearchRequest::default()
+        })
+        .unwrap();
+    assert!(!result.index_complete);
+    assert_eq!(result.total, 1);
+    assert_eq!(result.matches[0].thread_id.as_str(), "cached");
+    index.stop_backfill();
 }

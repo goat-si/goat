@@ -1436,6 +1436,12 @@ export const client_frame__mcp_app_request_update_model_context = {
   "type": "mcp_app_request"
 } satisfies ClientFrame;
 
+export const client_frame__measure_storage = {
+  "clientRequestId": "storage-measure-1",
+  "reqId": "req-storage-1",
+  "type": "measure_storage"
+} satisfies ClientFrame;
+
 export const client_frame__memory_approve_pending_l1 = {
   "clientRequestId": "creq-mem-16",
   "reqId": "req-mem-16",
@@ -2367,6 +2373,17 @@ export const client_frame__set_cards_open = {
   ],
   "subId": "cards",
   "type": "set_cards_open"
+} satisfies ClientFrame;
+
+export const client_frame__set_machine_enabled = {
+  "clientRequestId": "enable-1",
+  "enabled": false,
+  "machine": {
+    "name": "Mac",
+    "nodeId": "remote"
+  },
+  "reqId": "r",
+  "type": "set_machine_enabled"
 } satisfies ClientFrame;
 
 export const client_frame__set_machine_interest = {

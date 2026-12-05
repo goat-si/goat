@@ -154,6 +154,7 @@ pub fn this_device(
             status: MachineStatus {
                 machine,
                 state: MachineState::Online,
+                enabled: None,
                 path: None,
                 direct_route: None,
                 last_seen_at: None,

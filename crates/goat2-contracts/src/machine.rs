@@ -357,6 +357,11 @@ impl<'de> Deserialize<'de> for MachineRef {
 pub struct MachineStatus {
     pub machine: MachineRef,
     pub state: MachineState,
+    /// Present when the host supports switching this machine on or off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub path: Option<MachinePath>,
@@ -382,6 +387,8 @@ impl<'de> Deserialize<'de> for MachineStatus {
         struct Raw {
             machine: MachineRef,
             state: MachineState,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            enabled: Option<bool>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             path: Option<MachinePath>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -400,6 +407,7 @@ impl<'de> Deserialize<'de> for MachineStatus {
         Ok(Self {
             machine: r.machine,
             state: r.state,
+            enabled: r.enabled,
             path: r.path,
             direct_route: r.direct_route,
             last_seen_at: r.last_seen_at,
