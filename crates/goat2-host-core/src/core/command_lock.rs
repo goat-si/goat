@@ -61,6 +61,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::OpenMachine { .. } => "OpenMachine",
         crate::api::Command::LocateThread { .. } => "LocateThread",
         crate::api::Command::SetMachineInterest { .. } => "SetMachineInterest",
+        crate::api::Command::SetMachineEnabled { .. } => "SetMachineEnabled",
         crate::api::Command::SubscribeFleet { .. } => "SubscribeFleet",
         crate::api::Command::SubscribeFleetSummary { .. } => "SubscribeFleetSummary",
         crate::api::Command::SubscribeFleetUsage { .. } => "SubscribeFleetUsage",

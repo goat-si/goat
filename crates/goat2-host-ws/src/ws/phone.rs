@@ -1047,6 +1047,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // LocalUiOnly: explicit product & security boundaries preserved from existing policy.
         // - Desktop screen relay
         ClientFrame::DesktopScreenAttach { .. }
+        | ClientFrame::SetMachineEnabled { .. }
         | ClientFrame::ScreenTabReply { .. }
         | ClientFrame::PermissionGuideReply { .. }
         | ClientFrame::ScreenTabEvent { .. }

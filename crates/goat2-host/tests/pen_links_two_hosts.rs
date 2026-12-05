@@ -607,8 +607,6 @@ async fn wait_for_fleet_state(host: &Host, device_id: &str, want: MachineState) 
     }
 }
 
-/// Criterion 1: `OpenMachine` connects to a remote peer over Pen 2, transitions machine state to
-/// `Online`, streams remote cards, and reuses the existing authenticated link on repeat open.
 #[tokio::test]
 async fn set_machine_enabled_over_ui_updates_only_bound_remote() {
     let fx = setup_two_hosts().await;
@@ -644,6 +642,11 @@ async fn set_machine_enabled_over_ui_updates_only_bound_remote() {
         })
         .await;
         assert_eq!(result["ok"], expected, "{result}");
+        if id == "local" {
+            assert_eq!(result["error"]["reason"], "invalid_request", "{result}");
+        } else if id == "unknown" {
+            assert_eq!(result["error"]["reason"], "machine_not_found", "{result}");
+        }
         let snapshot = WsHost::fleet(&fx.local).unwrap().unwrap();
         let remote = snapshot
             .machines
@@ -654,6 +657,8 @@ async fn set_machine_enabled_over_ui_updates_only_bound_remote() {
     }
 }
 
+/// Criterion 1: `OpenMachine` connects to a remote peer over Pen 2, transitions machine state to
+/// `Online`, streams remote cards, and reuses the existing authenticated link on repeat open.
 #[tokio::test]
 async fn open_machine_connects_to_remote_peer_and_transitions_fleet_state_to_online() {
     let fx = setup_two_hosts().await;
