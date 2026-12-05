@@ -79,11 +79,11 @@ impl DiskService {
                     } else {
                         None
                     };
-                    let _ = tx.send(Some(result));
                     pending
                         .lock()
                         .expect("disk pending")
                         .retain(|_, (_, r)| !r.same_channel(&tx.subscribe()));
+                    let _ = tx.send(Some(result));
                 });
                 (sequence, rx)
             }
