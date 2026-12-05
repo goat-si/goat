@@ -241,6 +241,24 @@ fn outcome_unknown() -> SurfaceResult {
 pub(crate) const OUTSIDE_CLIENT_THREAD_REQUIRED_REASON: &str =
     "Needs an agent running inside a GOAT thread.";
 
+/// The longest a reply-mode `thread.wait` waits in the host (the host's `max_wait`).
+const REPLY_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The MCP edge's outer guard on `thread.wait`. The host bounds every wait itself; a reply-mode
+/// wait promises `still_running` with its cursor at its timeout, so its guard leaves room past
+/// the wait: the caller's run slot resume (local), or the Pen handshake (up to 30 s) and GOAT 1's
+/// 60 s answer margin (remote, HostThreadsMcpService.ts:760 @916b5ccc1b2). A plain wait keeps 60 s.
+fn thread_wait_guard(a: &api::ThreadWaitArgs) -> std::time::Duration {
+    if !a.reply_mode() {
+        return std::time::Duration::from_secs(60);
+    }
+    let wait = a.timeout_ms.map_or(REPLY_WAIT_MAX, |ms| {
+        std::time::Duration::from_millis(ms).min(REPLY_WAIT_MAX)
+    });
+    let margin = if a.host.is_some() { 95 } else { 15 };
+    wait + std::time::Duration::from_secs(margin)
+}
+
 fn outside_client_thread_required(path: &str) -> api::SurfaceError {
     api::SurfaceError::new(
         ErrorCode::Unauthenticated,
@@ -269,7 +287,7 @@ pub(crate) fn check_outside_client_policy(
     client: &crate::auth::ClientTokenGrant,
     path: &str,
     entry: &Value,
-    _args: Option<&Value>,
+    args: Option<&Value>,
 ) -> Result<(), api::SurfaceError> {
     use crate::auth::{
         ClientTokenMode, SCOPE_DIAGNOSTICS_READ, SCOPE_ENVIRONMENT_MAINTAIN, SCOPE_FILESYSTEM_READ,
@@ -288,7 +306,6 @@ pub(crate) fn check_outside_client_policy(
             | "task.read"
             | "task.cancel"
             | "thread.start"
-            | "thread.wait"
             | "thread.stop"
             | "thread.unwatch"
             | "thread.fork"
@@ -349,6 +366,24 @@ pub(crate) fn check_outside_client_policy(
     // 2. Meta tools are always callable by any authenticated outside client.
     if matches!(path, "surface.describe" | "surface.call") {
         return Ok(());
+    }
+
+    // An outside client waits only for a reply (lane goat2_mcp_reply_delivery S1): a plain wait on
+    // a child registers as the waiter of its run, and that run's result belongs to the thread that
+    // owns it (GOAT 1 keeps thread.wait thread-only, toolAvailability.ts:94-95 @916b5ccc1b2).
+    if path == "thread.wait"
+        && args.is_some_and(|a| {
+            !["afterSeq", "inputId", "returnReply"]
+                .iter()
+                .any(|k| a.get(*k).is_some_and(|v| !v.is_null()))
+        })
+    {
+        return Err(api::SurfaceError::new(
+            ErrorCode::Unauthenticated,
+            "thread_credential_required",
+            "thread.wait from outside a GOAT thread waits only for a reply: pass afterSeq (goat_thread_send's baselineSeq), inputId or returnReply.",
+            false,
+        ));
     }
 
     // 3. SSH-reaching calls are always refused for read-only clients (v1 `McpToolAccess.ts:121-123`).
@@ -413,6 +448,7 @@ pub(crate) fn check_outside_client_policy(
         "thread.list"
         | "thread.read"
         | "thread.status"
+        | "thread.wait"
         | "thread.search"
         | "thread.turn_diff"
         | "project.list"
@@ -1277,17 +1313,13 @@ async fn dispatch(
             if a.timeout_ms.is_some_and(|n| n > 60000) {
                 return invalid(e, "timeoutMs exceeds 60000".into());
             }
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(60),
-                host.thread_wait(caller, a),
-            )
-            .await
-            {
+            let guard = thread_wait_guard(&a);
+            match tokio::time::timeout(guard, host.thread_wait(caller, a)).await {
                 Ok(result) => result,
                 Err(_) => SurfaceResult::err(
                     ErrorCode::Timeout,
                     "wait_timeout",
-                    "Thread wait exceeded 60 seconds",
+                    "Thread wait exceeded its time limit",
                     true,
                 ),
             }
@@ -3033,6 +3065,15 @@ impl Service {
         {
             return invalid(e, "timeoutMs exceeds 60000".into());
         }
+        // thread.send {waitForReply} waits at most 60 s too (lane goat2_mcp_reply_delivery S1).
+        if path == "thread.send"
+            && args
+                .get("waitTimeoutMs")
+                .and_then(Value::as_u64)
+                .is_some_and(|n| n > 60000)
+        {
+            return invalid(e, "waitTimeoutMs exceeds 60000".into());
+        }
         if path == "request.ask"
             && args.get("kind") == Some(&json!("decision"))
             && args
@@ -3831,6 +3872,28 @@ mod circuit_breaker_wiring_tests {
             breaker.snapshot(&key).unwrap().state,
             circuit_breaker::CircuitState::Closed
         );
+    }
+
+    /// Review round 1 P1: a reply-mode wait that runs its whole (default or maximum) time must
+    /// end in the host's `still_running` answer, so the edge guard outlasts the host's 60 s bound
+    /// plus the resume; a remote one outlasts GOAT 1's 60 s answer margin too.
+    #[test]
+    fn reply_waits_outlast_the_host_bound_at_the_edge() {
+        let wait = |extra: serde_json::Value| {
+            let mut args = json!({"threadId": "t", "returnReply": true});
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            thread_wait_guard(&serde_json::from_value::<api::ThreadWaitArgs>(args).unwrap())
+        };
+        let host_max = Duration::from_secs(60);
+        for local in [wait(json!({})), wait(json!({"timeoutMs": 60000}))] {
+            assert!(local >= host_max + Duration::from_secs(10), "{local:?}");
+        }
+        assert!(wait(json!({"timeoutMs": 1000})) >= Duration::from_secs(11));
+        assert!(wait(json!({"host": "peer-b"})) >= host_max + Duration::from_secs(90));
+        let plain: api::ThreadWaitArgs = serde_json::from_value(json!({"threadId": "t"})).unwrap();
+        assert_eq!(thread_wait_guard(&plain), host_max);
     }
 
     #[test]

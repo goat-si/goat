@@ -29,6 +29,9 @@ fn wait_args(id: &ThreadId, timeout_ms: u64) -> ThreadWaitArgs {
         host: None,
         run_id: None,
         until_delegated_work_settled: None,
+        after_seq: None,
+        input_id: None,
+        return_reply: None,
     }
 }
 
@@ -306,6 +309,8 @@ fn send_args(id: &ThreadId, text: &str, key: Option<&str>) -> goat2_host::api::T
         text: text.into(),
         mode: None,
         client_request_id: key.map(str::to_owned),
+        wait_for_reply: None,
+        wait_timeout_ms: None,
     }
 }
 

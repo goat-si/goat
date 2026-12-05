@@ -723,6 +723,14 @@
         },
         "clientRequestId": {
           "type": "string"
+        },
+        "waitForReply": {
+          "type": "boolean"
+        },
+        "waitTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 60000
         }
       },
       "required": [
@@ -739,11 +747,20 @@
           "text": "Rebase on dev and rerun the failing test.",
           "clientRequestId": "followup-rebase-1"
         }
+      },
+      {
+        "title": "Send and wait for the reply to this message",
+        "args": {
+          "threadId": "<threadId>",
+          "text": "What did the last test run show?",
+          "waitForReply": true,
+          "waitTimeoutMs": 30000
+        }
       }
     ],
     "idempotency": "key",
     "reconcile": "thread.read",
-    "guide": "Use clientRequestId for idempotent retries. Any thread can message any other thread, on this machine or with host on another machine: your children and launches, and every thread you did not start. The target's runtime mode must not be above yours (runtime_mode_escalation_denied otherwise), and a thread in Plan mode cannot send. The message shows your thread as its sender. Archived threads and your own thread are refused, and a thread a person stopped takes a message only from its parent or launcher (whose message resumes it) or from the person; on another machine, a worker member of the mesh reaches only the threads it launched there (not_authorized). Without mode, a message to another thread steers once its turn is ready. Messaging another thread does not make it your child: its result does not wake you.",
+    "guide": "Use clientRequestId for idempotent retries. Any thread can message any other thread, on this machine or with host on another machine: your children and launches, and every thread you did not start. The target's runtime mode must not be above yours (runtime_mode_escalation_denied otherwise), and a thread in Plan mode cannot send. The message shows your thread as its sender. Archived threads and your own thread are refused, and a thread a person stopped takes a message only from its parent or launcher (whose message resumes it) or from the person; on another machine, a worker member of the mesh reaches only the threads it launched there (not_authorized). Without mode, a message to another thread steers once its turn is ready. Messaging another thread does not make it your child: its result does not wake you. The result has inputId and baselineSeq (the thread's log position just before this message). waitForReply waits, at most waitTimeoutMs (60000), for the run that carries this message and adds reply: outcome (replied, still_running, needs_human, failed or idle), replyText (that run's final answer, cut at 16000 characters) and nextAfterSeq; the message stays sent whatever the wait does (replyUnavailable says why there is no reply). To keep waiting, call goat_thread_wait with afterSeq: nextAfterSeq and the same inputId.",
     "annotations": {
       "title": "Send to a GOAT thread",
       "idempotentHint": false,
@@ -752,7 +769,9 @@
     "parameters": {
       "threadId": "The thread to message. With host, the id that host returned.",
       "text": "The message, up to 64 KB. message is accepted as its alias.",
-      "mode": "steer adds it to the running turn, followup and collect queue it for the next turn, interrupt stops the running turn and starts a new one with this message (it never only stops)."
+      "mode": "steer adds it to the running turn, followup and collect queue it for the next turn, interrupt stops the running turn and starts a new one with this message (it never only stops).",
+      "waitForReply": "Wait for the reply to this message and return it as reply.",
+      "waitTimeoutMs": "With waitForReply: how long to wait, at most 60000 milliseconds. A timeout leaves the run going."
     }
   },
   {
@@ -985,7 +1004,7 @@
     "path": "thread.wait",
     "name": "goat_thread_wait",
     "summary": "Wait for a GOAT thread",
-    "description": "Wait for a thread's run to end, a child's or any other thread's on this machine. This only reads state: timeout leaves work running.",
+    "description": "Wait for a thread's run to end, or with afterSeq, inputId or returnReply for the reply to a message you sent, here or with host on another machine. This only reads state: timeout leaves work running.",
     "effect": "read",
     "requires": "thread",
     "inputSchema": {
@@ -1001,6 +1020,16 @@
         "host": {
           "type": "string",
           "description": "Optional remote host target (local host when omitted)."
+        },
+        "afterSeq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "inputId": {
+          "type": "string"
+        },
+        "returnReply": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -1015,9 +1044,19 @@
           "threadId": "<threadId>",
           "timeoutMs": 60000
         }
+      },
+      {
+        "title": "Wait for the reply to a message you sent",
+        "args": {
+          "threadId": "<threadId>",
+          "afterSeq": 41,
+          "inputId": "<inputId>",
+          "returnReply": true,
+          "timeoutMs": 60000
+        }
       }
     ],
-    "guide": "Timeout does not interrupt work. A child's completion wakes this thread; do not poll. Waiting on a thread that is not your child only watches it: its own parent still gets the result, and no completion wakes you. Waits are limited to 60000 milliseconds.",
+    "guide": "Timeout does not interrupt work. A child's completion wakes this thread; do not poll. Waiting on a thread that is not your child only watches it: its own parent still gets the result, and no completion wakes you. Waits are limited to 60000 milliseconds. Reply mode (afterSeq, inputId or returnReply; outside MCP clients and host waits use only this mode): pass goat_thread_send's baselineSeq as afterSeq and its inputId, and the wait ends on the run that carries that message, not on another sender's run. It returns outcome (replied, still_running, needs_human, failed or idle), runId, replySeq, replyText with returnReply (cut at 16000 characters; read the rest with goat_thread_read) and nextAfterSeq, the afterSeq for the next wait. Without inputId the first run end after afterSeq answers; without afterSeq the wait starts at the thread's current end. needs_human means a request on that run (or on the run the message waits behind) needs an answer first.",
     "annotations": {
       "title": "Wait for a GOAT thread",
       "idempotentHint": true,
@@ -1026,7 +1065,10 @@
     "parameters": {
       "threadId": "The thread to wait on. With host, the id that host returned.",
       "timeoutMs": "How long to wait, at most 60000 milliseconds. A timeout leaves the run going.",
-      "host": "Optional remote host target (local host when omitted)."
+      "host": "Optional remote host target (local host when omitted).",
+      "afterSeq": "Reply mode: end on the first run end or open request after this log position (goat_thread_send's baselineSeq, or the last nextAfterSeq).",
+      "inputId": "Reply mode: only the run that carries this message counts.",
+      "returnReply": "Reply mode: include that run's final answer as replyText."
     }
   },
   {

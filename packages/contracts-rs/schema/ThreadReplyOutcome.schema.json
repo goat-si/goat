@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "How a reply wait ended.",
+  "oneOf": [
+    {
+      "const": "replied",
+      "description": "The awaited run finished `completed`.",
+      "type": "string"
+    },
+    {
+      "const": "still_running",
+      "description": "The timeout passed while the run goes on; nothing was stopped.",
+      "type": "string"
+    },
+    {
+      "const": "needs_human",
+      "description": "A request is open on the awaited run (or on the run a still-queued input waits behind).",
+      "type": "string"
+    },
+    {
+      "const": "failed",
+      "description": "The awaited run finished otherwise, or the input was cancelled or refused before it ran.",
+      "type": "string"
+    },
+    {
+      "const": "idle",
+      "description": "Nothing runs or waits on the thread, and no run ended after `afterSeq`.",
+      "type": "string"
+    }
+  ],
+  "title": "ThreadReplyOutcome"
+}

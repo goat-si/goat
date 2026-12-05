@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 244] = [
+pub const ROOTS: [&str; 246] = [
     "PullRequestPermissionsResult",
     "PullRequestActionInput",
     "PullRequestUpdateInput",
@@ -78,6 +78,8 @@ pub const ROOTS: [&str; 244] = [
     "ThreadStartMcpResult",
     "ThreadLaunchMcpInput",
     "ThreadLaunchMcpResult",
+    "ThreadReplyWait",
+    "ThreadReplyOutcome",
     "ReviewFindingsRecordMcpInput",
     "ReviewFindingsRecordMcpResult",
     "MachineRef",
@@ -370,6 +372,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ThreadStartMcpResult>(&cfg)?;
         export::<ThreadLaunchMcpInput>(&cfg)?;
         export::<ThreadLaunchMcpResult>(&cfg)?;
+        export::<ThreadReplyWait>(&cfg)?;
+        export::<ThreadReplyOutcome>(&cfg)?;
         export::<ReviewFindingsRecordMcpInput>(&cfg)?;
         export::<ReviewFindingsRecordMcpResult>(&cfg)?;
         export::<MachineRef>(&cfg)?;
@@ -900,6 +904,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ThreadStartMcpResult>(&mut files, "ThreadStartMcpResult");
     schema_file::<ThreadLaunchMcpInput>(&mut files, "ThreadLaunchMcpInput");
     schema_file::<ThreadLaunchMcpResult>(&mut files, "ThreadLaunchMcpResult");
+    schema_file::<ThreadReplyWait>(&mut files, "ThreadReplyWait");
+    schema_file::<ThreadReplyOutcome>(&mut files, "ThreadReplyOutcome");
     schema_file::<ReviewFindingsRecordMcpInput>(&mut files, "ReviewFindingsRecordMcpInput");
     schema_file::<ReviewFindingsRecordMcpResult>(&mut files, "ReviewFindingsRecordMcpResult");
     schema_file::<MachineRef>(&mut files, "MachineRef");
@@ -1145,6 +1151,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "thread_start_mcp_result",
         "thread_launch_mcp_input",
         "thread_launch_mcp_result",
+        "thread_reply_wait",
+        "thread_reply_outcome",
         "review_findings_record_mcp_input",
         "review_findings_record_mcp_result",
         "machine_ref",

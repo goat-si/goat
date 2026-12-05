@@ -117,6 +117,13 @@ pub struct ThreadSendArgs {
     pub mode: Option<goat2_contracts::InputMode>,
     #[serde(default)]
     pub client_request_id: Option<String>,
+    /// Wait for the reply after sending: the result adds `reply` (a [goat2_contracts::ThreadReplyWait]
+    /// for this input) or `replyUnavailable`. The send is never undone by the wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_for_reply: Option<bool>,
+    /// With `waitForReply`: how long to wait, at most 60 000 ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_timeout_ms: Option<u64>,
 }
 
 /// `thread.send` `mode`: one of the known [goat2_contracts::InputMode] values. The error names no
@@ -374,6 +381,24 @@ pub struct ThreadWaitArgs {
     pub run_id: Option<RunId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until_delegated_work_settled: Option<bool>,
+    /// Reply mode (with `inputId` or `returnReply`): resolve on the first run end, or open
+    /// request, after this log sequence (`thread.send`'s `baselineSeq`, or an earlier
+    /// `nextAfterSeq`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_seq: Option<u64>,
+    /// Reply mode: only the run that carries this input counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_id: Option<goat2_contracts::InputId>,
+    /// Reply mode: include the run's final assistant message as `replyText`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_reply: Option<bool>,
+}
+
+impl ThreadWaitArgs {
+    /// Whether the caller asked for the reply shape ([goat2_contracts::ThreadReplyWait]).
+    pub fn reply_mode(&self) -> bool {
+        self.after_seq.is_some() || self.input_id.is_some() || self.return_reply.is_some()
+    }
 }
 
 /// [crate::core::Host::interrupt_thread]: interrupt one run of a thread (stop_agents; P5-M's

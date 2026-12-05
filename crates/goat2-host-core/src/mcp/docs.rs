@@ -245,7 +245,7 @@ GOAT supports both top-level threads and delegated child tasks with structured l
 - `thread.launch`: Starts a new top-level thread (locally or on a peer host).
 - `task.create`: Delegates scoped work to a child task owned by the calling thread.
 - `task.read` / `task.cancel`: Inspect status or cancel an active delegated child task.
-- `thread.wait` / `thread.unwatch`: Wait for completion or stop completion notifications.
+- `thread.wait` / `thread.unwatch`: Wait for completion or stop completion notifications. To get the reply to a message you sent, pass `thread.send`'s `baselineSeq` as `afterSeq` with its `inputId` and `returnReply: true` (also with `host`), or send with `waitForReply: true`.
 - `thread.report_result` / `origin.report`: Report structured completion or progress back to the caller.
 
 ## Reading and Messaging Other Threads

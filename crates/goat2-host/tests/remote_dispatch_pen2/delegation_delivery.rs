@@ -347,6 +347,8 @@ async fn a_replayed_remote_run_end_carries_that_runs_own_report() {
                     text: "Second round".into(),
                     mode: Some(InputMode::Followup),
                     client_request_id: Some("second-round".into()),
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
                 },
             )
             .await,

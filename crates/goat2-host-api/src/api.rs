@@ -29,7 +29,7 @@ pub use mcp_model_target::{
     LAUNCH_MODEL_EXAMPLE, TASK_TARGET_EXAMPLE, TaskCreateTarget, model_shape_hint,
     with_model_shape_hint,
 };
-pub use run_watch::{RunWatch, run_watch_reply};
+pub use run_watch::{ReplyEnd, ReplyItem, ReplyWaitState, ReplyWatch, RunWatch, run_watch_reply};
 
 /// `terminal.list` arguments (v1 `AgentTerminalEmptyInput`, agentTerminal.ts:5).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -464,6 +464,8 @@ async fn mcp_child_followup_registers_before_restart() {
                 text: "second run".into(),
                 mode: None,
                 client_request_id: Some("second-run-key".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
             };
             let sent = t.host.thread_send(&me, args.clone()).await;
             assert!(matches!(sent, SurfaceResult::Ok { .. }), "{sent:?}");

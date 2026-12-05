@@ -39,7 +39,8 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::api::{
     Caller, ErrorCode, McpHost, OriginReportArgs, OriginReportStatus, ReportDeliveryMode,
     SurfaceResult, TaskCreateArgs, ThreadLaunchArgs, ThreadListArgs, ThreadLive, ThreadReadArgs,
-    ThreadSendArgs, ThreadStartMcpInput, ThreadStartMcpTarget, ThreadStatusArgs, WsHost,
+    ThreadSendArgs, ThreadStartMcpInput, ThreadStartMcpTarget, ThreadStatusArgs, ThreadWaitArgs,
+    WsHost,
 };
 use crate::core::Host;
 use crate::core::actor::{InputAck, Msg, NewInput};
@@ -1190,6 +1191,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_more_thread_commands: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC].
     supports_opencodex_child_sync: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_REPLY].
+    supports_wait_reply: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -1441,6 +1444,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_MORE_THREAD_COMMANDS),
+        supports_wait_reply: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_REPLY),
         deadline,
     })
 }
@@ -3446,6 +3454,73 @@ pub async fn thread_send_remote(
                 resp.into_surface()
             }
         }
+        Err(err) => err,
+    }
+}
+
+/// GOAT 1's answer margin for a remote wait: a peer that times out answers `still_running`; only
+/// silence past the wait plus this margin is unavailability (HostThreadsMcpService.ts:100, :760
+/// @916b5ccc1b2).
+const REMOTE_WAIT_ANSWER_MARGIN: Duration = Duration::from_secs(60);
+
+/// Remote `thread.wait` in reply mode routed over Pen 2 (`MESH_CAP_REMOTE_WAIT_REPLY`): the peer
+/// that holds the thread follows its log and answers a `ThreadReplyWait`. An older peer is refused
+/// before anything is sent.
+pub async fn thread_wait_remote(
+    host: &Host,
+    caller: &Caller,
+    peer_host: &str,
+    mut args: ThreadWaitArgs,
+) -> SurfaceResult {
+    // A remote wait reads another machine: the caller's run must still be live, as for a remote
+    // read (GOAT 1 HostToolAuthorization.ts:21-22 runs for reads too).
+    if let Err(e) = verify_caller_active(host, caller).await {
+        return e;
+    }
+    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await
+    {
+        Ok(client) => client,
+        Err(err) => return err,
+    };
+    if !client.supports_wait_reply {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "remote_outdated",
+            format!(
+                "GOAT 2 on {} cannot wait for a reply yet: update it, or read the thread there with thread.read and host",
+                client.peer_name
+            ),
+            false,
+        );
+    }
+    let max = host.inner.opts.max_wait;
+    let wait = args
+        .timeout_ms
+        .map_or(max, |ms| Duration::from_millis(ms).min(max));
+    args.host = None;
+    args.timeout_ms = Some(wait.as_millis() as u64);
+    let body = PeerRpcBody::WaitThread {
+        caller_thread_id: caller.thread_id.clone(),
+        args,
+    };
+    let deadline = tokio::time::Instant::now() + wait + REMOTE_WAIT_ANSWER_MARGIN;
+    // Give up the run slot while the peer waits, as a local wait does.
+    let parked = host.park_caller(caller);
+    let answer = rpc_round_trip(&mut client, body, deadline).await;
+    if let Some(parked) = parked {
+        parked.resume().await;
+    }
+    let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+    match answer {
+        Ok(resp) if resp.ok => {
+            let mut value = resp.value.unwrap_or_else(|| json!({}));
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("host".to_owned(), json!(client.peer_name));
+            }
+            SurfaceResult::ok(value)
+        }
+        Ok(resp) => resp.into_surface(),
         Err(err) => err,
     }
 }
@@ -5595,6 +5670,10 @@ pub async fn handle_peer_rpc_with_access(
             caller_thread_id,
             args,
         } => handle_remote_list(host, peer, caller_thread_id, args, access.map(Arc::as_ref)).await,
+        PeerRpcBody::WaitThread {
+            caller_thread_id,
+            args,
+        } => handle_remote_wait(host, peer, caller_thread_id, args, access.map(Arc::as_ref)).await,
         PeerRpcBody::StatusThread {
             caller_thread_id,
             thread_id,
@@ -8130,15 +8209,16 @@ async fn handle_remote_send(
         let read = tokio::task::spawn_blocking(move || store.read_after(&tid, 0)).await;
         match read {
             Ok(Ok(lines)) => {
-                if let Some(input_id) = lines.into_iter().find_map(|l| match l.event {
+                if let Some((input_id, seq)) = lines.into_iter().find_map(|l| match l.event {
                     LogEvent::InputAccepted(i) if spellings.contains(&i.client_request_id) => {
-                        Some(i.input_id)
+                        Some((i.input_id, l.seq))
                     }
                     _ => None,
                 }) {
                     return SurfaceResult::ok(json!({
                         "threadId": card.id,
                         "inputId": input_id,
+                        "baselineSeq": seq.saturating_sub(1),
                         "deduplicated": true,
                     }));
                 }
@@ -8206,16 +8286,23 @@ async fn handle_remote_send(
         }),
         model_override: None,
     };
+    // Where to look for this input's line afterwards (`baselineSeq`).
+    let before_send = host.inner.store.card(&card.id).map_or(0, |c| c.applied_seq);
     match ask(host, &card.id, |tx| {
         Msg::InputWithCeiling(input, effective_ceiling, tx)
     })
     .await
     {
-        Ok(InputAck { input_id, run_id }) => SurfaceResult::ok(json!({
-            "threadId": card.id,
-            "inputId": input_id,
-            "steeredInto": run_id,
-        })),
+        Ok(InputAck { input_id, run_id }) => {
+            let mut value = json!({
+                "threadId": card.id,
+                "inputId": input_id,
+                "steeredInto": run_id,
+            });
+            host.add_baseline(&mut value, &card.id, &input_id, before_send)
+                .await;
+            SurfaceResult::ok(value)
+        }
         Err(r) if r.code == crate::api::Reason::RuntimeModeEscalationDenied => SurfaceResult::err(
             ErrorCode::PermissionDenied,
             "runtime_mode_escalation_denied",
@@ -8298,6 +8385,55 @@ async fn handle_remote_read_options(
         kind: card.kind,
     };
     host.thread_read(&caller, args).await
+}
+
+/// Peer side of a remote reply wait (`MESH_CAP_REMOTE_WAIT_REPLY`): the same authorization as a remote
+/// `thread.read` (the launcher, or any thread of a full peer with `RemoteThreads`), so the reply
+/// text it returns is what that caller could read anyway.
+async fn handle_remote_wait(
+    host: &Host,
+    peer: &Peer,
+    caller_thread_id: ThreadId,
+    args: ThreadWaitArgs,
+    access: Option<&PeerAccess>,
+) -> SurfaceResult {
+    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
+        return e;
+    }
+    if args.host.is_some() {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "peer waits cannot target another host",
+            false,
+        );
+    }
+    if !args.reply_mode() {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "a peer wait needs afterSeq, inputId or returnReply",
+            false,
+        );
+    }
+    let card = match authorize_peer_thread(host, peer, &caller_thread_id, &args.thread_id) {
+        Ok(card) => card,
+        Err(e) => {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads)) {
+                return *e;
+            }
+            let Some(card) = host.inner.store.card(&args.thread_id) else {
+                return SurfaceResult::err(
+                    ErrorCode::NotFound,
+                    "thread_not_found",
+                    "remote thread not found",
+                    false,
+                );
+            };
+            card
+        }
+    };
+    host.reply_wait_on(&card, &args).await
 }
 
 /// Peer side of a remote `thread.status`: the launcher, or any thread of a full peer

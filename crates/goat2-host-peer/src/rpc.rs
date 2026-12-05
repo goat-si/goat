@@ -10,7 +10,7 @@ use goat2_contracts::{
 };
 use goat2_host_api::{
     ErrorCode, OriginReportStatus, ReportDeliveryMode, SurfaceResult, ThreadListArgs,
-    ThreadReadArgs,
+    ThreadReadArgs, ThreadWaitArgs,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -201,6 +201,13 @@ pub enum PeerRpcBody {
     StatusThread {
         caller_thread_id: ThreadId,
         thread_id: ThreadId,
+    },
+    /// Agent- or outside-client-origin reply wait on a thread of this peer
+    /// ([crate::peer::MESH_CAP_REMOTE_WAIT_REPLY]); `args` carries no `host`. Answered with a
+    /// `ThreadReplyWait` value.
+    WaitThread {
+        caller_thread_id: ThreadId,
+        args: ThreadWaitArgs,
     },
     /// Agent-origin `thread.stop` of a thread the caller launched on this peer
     /// (`MESH_CAP_REMOTE_STOP`): stops its current run and sends it nothing.
@@ -758,6 +765,37 @@ mod tests {
             crate::peer::MESH_CAPABILITIES
                 .contains(&crate::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND)
         );
+    }
+
+    /// S1 reply wait: `wait_thread` round-trips with the reply arguments, refuses unknown fields,
+    /// and is advertised under its own capability (older peers never receive it).
+    #[test]
+    fn wait_thread_wire_round_trips_and_is_gated_by_its_capability() {
+        let frame = json!({
+            "reqId": "r1",
+            "body": {
+                "op": "wait_thread",
+                "callerThreadId": "caller",
+                "args": {"threadId": "t1", "timeoutMs": 5000, "afterSeq": 41, "inputId": "in_1", "returnReply": true}
+            }
+        });
+        let parsed: PeerRpcRequest = serde_json::from_value(frame.clone()).unwrap();
+        let PeerRpcBody::WaitThread {
+            caller_thread_id,
+            args,
+        } = &parsed.body
+        else {
+            panic!("wait_thread body");
+        };
+        assert_eq!(caller_thread_id.as_str(), "caller");
+        assert_eq!(args.after_seq, Some(41));
+        assert_eq!(args.input_id.as_ref().map(|i| i.as_str()), Some("in_1"));
+        assert!(args.reply_mode());
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), frame);
+        let mut unknown = frame.clone();
+        unknown["body"]["args"]["sinceSeq"] = json!(1);
+        assert!(serde_json::from_value::<PeerRpcRequest>(unknown).is_err());
+        assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_REMOTE_WAIT_REPLY));
     }
 
     #[test]

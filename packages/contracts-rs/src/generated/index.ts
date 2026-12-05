@@ -912,6 +912,8 @@ export type * from "./ThreadOrganizeAction.ts";
 export type * from "./ThreadOrganizeInput.ts";
 export type * from "./ThreadOrganizeResult.ts";
 export type * from "./ThreadPullRequestStatus.ts";
+export type * from "./ThreadReplyOutcome.ts";
+export type * from "./ThreadReplyWait.ts";
 export type * from "./ThreadReport.ts";
 export type * from "./ThreadReportOutcome.ts";
 export type * from "./ThreadSearchHit.ts";
