@@ -482,12 +482,14 @@ export function createAutomationActions(ctx: ActionContext): Pick<
         `claim|${ref.tabId}`,
         ref,
         async () => {
-          const changed = tab.controller !== "agent";
           tab.controller = "agent";
-          if (changed) ctx.emitState(ref.tabId, tab, state);
         },
         options?.deadlineAt,
       );
+      // Replayed successful claims also refresh the host after a relay reattach. Re-read the
+      // live state: a person may have taken control while the effect was settling.
+      const currentState = ctx.tabs.state(ref.tabId);
+      if (receipt.kind === "dispatched" && currentState && ctx.agentTabs.get(ref.tabId) === tab && !tab.closed && tab.generation === ref.generation) ctx.emitState(ref.tabId, tab, currentState);
       return receipt.kind === "dispatched" ? { receipt, claimed: true, controller: "agent" } : { receipt };
     },
 

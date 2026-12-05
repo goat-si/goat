@@ -165,6 +165,10 @@ test("claiming an already agent-controlled tab emits its owner again", async () 
   assert.equal((await port.claimTab(id(2), ref)).claimed, true);
   await flush();
   assert.ok(events.some((event) => event.kind === "state" && event.controller === "agent"));
+  events.length = 0;
+  assert.equal((await port.claimTab(id(2), ref)).claimed, true);
+  await flush();
+  assert.ok(events.some((event) => event.kind === "state" && event.controller === "agent"), "a replay refreshes the host too");
 });
 
 test("openAgentTab asks the renderer, settles when the guest attaches, replays the same tab, refuses another URL", async () => {
