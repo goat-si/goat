@@ -122,6 +122,14 @@ function buildBotHomeCopy(locale: WebLocale) {
     routineSucceeded: t("botHome.routineSucceeded", undefined, locale),
     routineFailed: t("botHome.routineFailed", undefined, locale),
     routineToggleFailed: t("botHome.routineToggleFailed", undefined, locale),
+    liveThinking: t("botHome.liveThinking", undefined, locale),
+    liveWorking: t("botHome.liveWorking", undefined, locale),
+    liveWrappingUp: t("botHome.liveWrappingUp", undefined, locale),
+    liveBackgroundWork: t("botHome.liveBackgroundWork", undefined, locale),
+    liveBackgroundWorkLabel: t("botHome.liveBackgroundWorkLabel", undefined, locale),
+    showMore: t("botHome.showMore", undefined, locale),
+    showLess: t("botHome.showLess", undefined, locale),
+    readReceipt: t("botHome.readReceipt", undefined, locale),
   };
 }
 

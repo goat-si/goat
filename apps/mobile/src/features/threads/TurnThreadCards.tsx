@@ -20,6 +20,7 @@ import { useQuietThreadShell } from "../../state/entities";
 import { useTurnItemDetail } from "../../state/queries";
 import {
   type KnownMachines,
+  knownMachinesOf,
   lookupMobileTurnThread,
   type MobileTurnThreadTarget,
   TurnThreadTargetsContext,
@@ -60,8 +61,6 @@ function cardStatus(shell: EnvironmentThreadShell): CardStatus {
   return run === undefined ? "idle" : "done";
 }
 
-const NO_MACHINES: KnownMachines = { localNodeId: null, machines: [] };
-
 /** The machines this phone knows through an environment (its fleet). */
 function useKnownMachines(environmentId: EnvironmentId): KnownMachines {
   const snapshots = useSyncExternalStore(
@@ -69,13 +68,7 @@ function useKnownMachines(environmentId: EnvironmentId): KnownMachines {
     getMobileFleetSnapshots,
     getMobileFleetSnapshots,
   );
-  const snapshot = snapshots.find((candidate) => candidate.environmentId === String(environmentId));
-  return snapshot === undefined
-    ? NO_MACHINES
-    : {
-        localNodeId: snapshot.localNodeId,
-        machines: snapshot.machines.map((machine) => machine.status.machine),
-      };
+  return knownMachinesOf(snapshots, String(environmentId));
 }
 
 /** The cards for the threads run `runId` started or messaged; nothing when it reached none. */

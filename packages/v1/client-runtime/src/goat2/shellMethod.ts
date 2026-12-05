@@ -52,6 +52,8 @@ import {
   indexActiveBackgroundChildren,
   projectThreadShell,
   realProjectShells,
+  remoteFolderProjectIdOf as remoteCardFolderProjectIdOf,
+  type PlaceableProject,
 } from "./shellProjection.ts";
 import {
   getGoat2ThreadProjection,
@@ -168,12 +170,19 @@ export function readCachedGoat2LocalCards(
 
 export { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 
-const remoteFolderProjectIdOf = (card: ThreadCard): string | null => {
-  if (!card.machine) return folderProjectIdOf(card);
-  return card.projectId === null
-    ? `goat2-folder:remote:${encodeURIComponent(card.machine.nodeId)}:${card.engine.cwd || ""}`
-    : null;
+// A card without a project joins its checkout's folder project (folderPlacement.ts): on this machine unless a host
+// project holds it, on another machine always (that machine's projects are not known here).
+const remoteFolderProjectIdOf = (
+  card: ThreadCard,
+  realProjects: Iterable<PlaceableProject> = [],
+): string | null => {
+  if (!card.machine) return folderProjectIdOf(card, realProjects);
+  return remoteCardFolderProjectIdOf(card, card.machine.nodeId);
 };
+
+/** The host projects' ids and roots, in a form two project lists compare by. */
+const projectRootsKey = (projects: ReadonlyMap<string, PlaceableProject>): string =>
+  [...projects.values()].map((project) => `${project.id}\0${project.workspaceRoot}`).sort().join("\n");
 
 const cardStoreKey = (threadId: string, machine?: MachineRef | null): string =>
   machine ? `${machine.nodeId}\0${threadId}` : threadId;
@@ -213,10 +222,11 @@ const projectCard = (
   hostNodeId: string | undefined,
   localActiveChildren?: ReturnType<typeof indexActiveBackgroundChildren>,
   machineScope: RemoteMachineScope = makeRemoteMachineScope(byKey, inbox),
+  realProjects: Iterable<PlaceableProject> = [],
 ): OrchestrationV2ThreadShell | null => {
   const activeChildren =
     localActiveChildren ?? indexActiveBackgroundChildren(byKey.values(), hostNodeId);
-  if (!card.machine) return projectThreadShell(card, byKey, inbox, activeChildren, hostNodeId);
+  if (!card.machine) return projectThreadShell(card, byKey, inbox, activeChildren, hostNodeId, realProjects);
   const { machine, ...localView } = card;
   const scopedById = machineScope.cards(machine.nodeId);
   const scopedInbox = machineScope.inbox(machine.nodeId);
@@ -513,7 +523,7 @@ export function subscribeGoat2Shell(
         };
 
         const joinFolder = (key: string, card: ThreadCard): string | null => {
-          const id = remoteFolderProjectIdOf(card);
+          const id = remoteFolderProjectIdOf(card, realProjects.values());
           if (id) {
             const group = folders.get(id) ?? new Map<string, ThreadCard>();
             group.set(key, card);
@@ -563,7 +573,7 @@ export function subscribeGoat2Shell(
             computed !== undefined
               ? computed
               : card
-                ? projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren, machineScope)
+                ? projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren, machineScope, realProjects.values())
                 : null;
           if (shell) shells.set(key, shell);
           else shells.delete(key);
@@ -602,7 +612,7 @@ export function subscribeGoat2Shell(
           const localActiveChildren = indexActiveBackgroundChildren(cards.values(), wire.hostNodeId);
           const machineScope = makeRemoteMachineScope(cards, inbox);
           for (const [key, card] of cards) {
-            const shell = projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren, machineScope);
+            const shell = projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren, machineScope, realProjects.values());
             if (shell) {
               shells.set(key, shell);
               const folderId = joinFolder(key, card);
@@ -627,7 +637,7 @@ export function subscribeGoat2Shell(
             if (oldFolder) touchedFolders.add(oldFolder);
             const card = cards.get(key);
             const shell = card
-              ? projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren, machineScope)
+              ? projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren, machineScope, realProjects.values())
               : null;
             computedShells.set(key, shell);
             if (shell !== null && card !== undefined) {
@@ -782,9 +792,17 @@ export function subscribeGoat2Shell(
                   }
                 }
               }
+              // A project-less card shows under the host project that holds its checkout (folderPlacement.ts), so a
+              // project added, moved or removed re-places those cards.
+              const rootsChanged = projectRootsKey(realProjects) !== projectRootsKey(nextProjects);
               realProjects = nextProjects;
               readyProjects = true;
               if (live) {
+                if (rootsChanged) {
+                  const unplaced = new Set<string>();
+                  for (const [key, card] of cards) if (!card.machine && card.projectId === null) unplaced.add(key);
+                  flushCardIds(unplaced, out, true);
+                }
                 emit(out);
                 saveCursorStore();
                 return;
@@ -922,6 +940,10 @@ export function subscribeGoat2Shell(
                   if (!projectShellEquals(baselineRealProjects.get(id), p)) {
                     out.push({ kind: "project.updated", sequence: next(), project: p });
                   }
+                }
+                // Projects that changed while away re-place the project-less cards (folderPlacement.ts).
+                if (projectRootsKey(baselineRealProjects) !== projectRootsKey(realProjects)) {
+                  for (const [key, card] of cards) if (!card.machine && card.projectId === null) catchupDirtyCards.add(key);
                 }
                 flushCardIds(catchupDirtyCards, out, true);
                 catchupDirtyCards.clear();

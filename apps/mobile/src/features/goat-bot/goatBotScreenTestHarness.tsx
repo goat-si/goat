@@ -4,7 +4,9 @@ import type { GoatBotActivity, GoatBotRow } from "@goat/client-runtime/goatBot";
 import { vi } from "vite-plus/test";
 
 import type { DraftComposerAttachment } from "../../lib/composerImages";
+import type { ComposerEditorProps } from "../../native/GoatComposerEditor";
 import type { GoatBotAttachmentPickTarget } from "./GoatBotComposerAttachments";
+import type { MobileBotLiveStatus } from "./mobileBotLiveStatus";
 
 // The GoatBotScreen DOM harness: native modules, the session, the list and the composer, mocked
 // once for the screen's appearance and unread suites.
@@ -14,6 +16,7 @@ const appearance = vi.hoisted(() => ({
 }));
 const screenSession = vi.hoisted(() => ({
   activity: null as GoatBotActivity | null,
+  liveStatus: null as MobileBotLiveStatus | null,
   faceShell: null as unknown,
   rows: [] as GoatBotRow[],
   supportsTaskThreads: false,
@@ -323,6 +326,25 @@ vi.mock("../threads/ComposerSurface", () => ({
     <div data-testid="goat-bot-composer-surface" data-style={JSON.stringify(props.style)}>
       {props.children}
     </div>
+  ),
+}));
+// The coding composer's native editor (the bot's message box), as an input the tests can type into.
+// Its Return setting reads the app's preferences: none saved here.
+vi.mock("../../state/preferences", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  return { mobilePreferencesAtom: Atom.make(AsyncResult.success({})) };
+});
+vi.mock("../../native/GoatComposerEditor", () => ({
+  ComposerEditor: (props: ComposerEditorProps) => (
+    <input
+      aria-label={
+        props.placeholder?.startsWith("Message ") ? "Message GOAT Bot" : props.placeholder
+      }
+      data-style={JSON.stringify(props.textStyle)}
+      value={props.value}
+      readOnly={props.readOnly === true || props.editable === false}
+      onChange={(event) => props.onChangeText(event.currentTarget.value)}
+    />
   ),
 }));
 vi.mock("react-native", () => ({
@@ -664,6 +686,7 @@ vi.mock("./useMobileGoatBotSession", () => ({
       onRetryAvailability: screenSession.retryAvailability,
       replyingSince: null,
       activity: screenSession.activity,
+      liveStatus: screenSession.liveStatus,
       supportsTaskThreads: screenSession.supportsTaskThreads,
       homeConnected: screenSession.homeConnected,
       homeListsWork: screenSession.homeListsWork,

@@ -319,6 +319,7 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
         buffer += decoder.decode(chunk.value, { stream: true });
         if (buffer.length > MAX_LINE_BUFFER_CHARS) {
           log("cua-safety: events stream line exceeded buffer limit; reconnecting");
+          buffer = "";
           break;
         }
         let newlineIndex = buffer.indexOf("\n");
@@ -339,6 +340,11 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
       clearActiveState();
       scheduleReconnect(generation);
     } finally {
+      try {
+        await reader?.cancel();
+      } catch {
+        // Cancellation can fail when the stream has already errored.
+      }
       try {
         reader?.releaseLock();
       } catch {

@@ -251,7 +251,12 @@ impl Registration {
         .map_err(|_| OpError::Timeout)??;
         let t = answer.get("t").and_then(|t| t.as_str());
         if t == Some("refused") {
-            if answer.get("op").and_then(|o| o.as_str()) == Some(name) {
+            let op = answer.get("op").and_then(|o| o.as_str());
+            // A node that does not know the op (older than the op's version) refuses it naming no op; the node
+            // answers every op in order and nothing is sent once broken, so that refusal is this op's answer.
+            let unknown = op.is_none_or(str::is_empty)
+                && answer.get("reason").and_then(|r| r.as_str()) == Some("unknown op");
+            if op == Some(name) || unknown {
                 ops.broken = false;
                 return Err(OpError::Refused);
             }
@@ -289,6 +294,26 @@ impl Registration {
             serde_json::json!({"op": "service.clients", "gen": generation, "clients": list}),
             |v| {
                 (v.get("t").and_then(|t| t.as_str()) == Some("clients")
+                    && v.get("gen").and_then(|g| g.as_u64()) == Some(generation))
+                .then_some(())
+            },
+        )
+        .await
+    }
+
+    /// service.clients.vouch (Pen v1.8): this program's word that the list it applied as `generation` is its own list
+    /// of phones, so the node may tell a phone that list does not name that it is no longer listed. Send it only for a
+    /// list read from this program's own store. A node older than 1.8 refuses it (OpError::Refused) and changes
+    /// nothing; the registration stays usable.
+    pub async fn vouch_clients(&self, generation: u64) -> Result<(), OpError> {
+        if !(1..=MAX_GEN).contains(&generation) {
+            return Err(OpError::Invalid("gen"));
+        }
+        self.op(
+            "service.clients.vouch",
+            serde_json::json!({"op": "service.clients.vouch", "gen": generation}),
+            |v| {
+                (v.get("t").and_then(|t| t.as_str()) == Some("vouched")
                     && v.get("gen").and_then(|g| g.as_u64()) == Some(generation))
                 .then_some(())
             },
@@ -444,7 +469,7 @@ where
                             .to_owned()
                     };
                     match t {
-                        "clients" | "invite" | "invite-cancelled" | "refused" => {
+                        "clients" | "vouched" | "invite" | "invite-cancelled" | "refused" => {
                             if answers_tx.send(v).await.is_err() {
                                 return;
                             }
@@ -562,6 +587,17 @@ where
         Ok(Err(e)) => Err(ReportError::MaybeCounted(e)),
         Err(_) => Err(ReportError::MaybeCounted(ControlError::Timeout)),
     }
+}
+
+/// A stand-in node's answer to a list op it takes, for tests of programs that register: `{"t":"clients","gen":..}` for
+/// service.clients and `{"t":"vouched","gen":..}` for service.clients.vouch (Pen v1.8), with the op's gen.
+pub fn taken_list_answer(op: &serde_json::Value) -> serde_json::Value {
+    let t = if op["op"] == "service.clients.vouch" {
+        "vouched"
+    } else {
+        "clients"
+    };
+    serde_json::json!({"t": t, "gen": op["gen"]})
 }
 
 #[cfg(test)]

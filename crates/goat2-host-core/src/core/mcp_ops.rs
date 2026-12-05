@@ -6732,7 +6732,8 @@ impl McpHost for Host {
         }
         let mut first = false;
         if caller.kind == ThreadKind::Bot {
-            // A bot run can carry several messages: one ack and one result per message.
+            // A bot run can carry several messages: one ack per message and one to three result
+            // messages per message (guards::MAX_RESULT_BUBBLES).
             first = crate::bot::guards::may_send(self, &caller.run_id, args.kind.clone());
             if first {
                 self.runtime_update(&caller.thread_id, |rt| {
@@ -6745,6 +6746,13 @@ impl McpHost for Host {
             });
         }
         if !first {
+            if caller.kind == ThreadKind::Bot && args.kind == goat2_contracts::NotifyKind::Result {
+                return err(
+                    ErrorCode::Conflict,
+                    "already_sent",
+                    "this reply already has its result messages (at most 3 per message from the person)",
+                );
+            }
             return err(
                 ErrorCode::Conflict,
                 "already_sent",

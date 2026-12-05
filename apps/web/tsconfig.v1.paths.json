@@ -104,6 +104,9 @@
       "@goat/client-runtime/hub-devices": [
         "./src/v1/packages/client-runtime/src/hubDevices.ts"
       ],
+      "@goat/client-runtime/image-attachment-size": [
+        "./src/v1/packages/client-runtime/src/imageAttachmentSize.ts"
+      ],
       "@goat/client-runtime/locales": [
         "./src/v1/packages/client-runtime/src/locales.ts"
       ],
@@ -487,6 +490,9 @@
       ],
       "@goat/shared/image": [
         "./src/v1/packages/shared/src/image.ts"
+      ],
+      "@goat/shared/imageDimensions": [
+        "./src/v1/packages/shared/src/imageDimensions.ts"
       ],
       "@goat/shared/inlineSkills": [
         "./src/v1/packages/shared/src/inlineSkills.ts"
