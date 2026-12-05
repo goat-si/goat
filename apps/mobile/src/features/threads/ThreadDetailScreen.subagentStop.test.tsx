@@ -156,6 +156,13 @@ vi.mock("../../lib/appState", () => ({ useAppActive: () => true }));
 vi.mock("../../lib/clock", () => ({ useDeadlinePassed: () => false }));
 vi.mock("../../lib/commandMetadata", () => ({ makeTurnCommandMetadata: () => ({}) }));
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "uuid-test-1" }));
+vi.mock("../../state/goat2PhoneCapabilities", () => ({
+  GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES: "browser_preview_frames",
+  GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES: "preview_frames",
+  GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL: "live_view_control",
+  hasGoat2PhoneCapability: () => false,
+  useGoat2PhoneCapabilities: () => ({ loaded: true, capabilities: [] }),
+}));
 vi.mock("../../native/native-glass", () => ({ NATIVE_LIQUID_GLASS_SUPPORTED: false }));
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: (props: { name: string }) => createElement("span", { "data-symbol": props.name }),

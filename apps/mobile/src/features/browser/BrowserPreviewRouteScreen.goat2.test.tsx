@@ -1,0 +1,424 @@
+// @vitest-environment jsdom
+import { act, createElement, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { Goat2LiveViewOverlayReason } from "./useGoat2LiveViewBridge";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const mocks = vi.hoisted(() => ({
+  focused: true,
+  foreground: true,
+  phoneCaps: {
+    loaded: true,
+    capabilities: ["browser_preview_frames", "live_view_control"] as ReadonlyArray<string>,
+  },
+  threadTarget: null as {
+    readonly threadId: string;
+    readonly isRemote: boolean;
+    readonly peerId: string | null;
+    readonly machineName: string | null;
+    readonly remotePreviewSupported: boolean;
+  } | null,
+  bridgeState: {
+    overlay: "streaming" as Goat2LiveViewOverlayReason,
+    errorDetail: null as string | null,
+    controller: "unclaimed" as "unclaimed" | "agent" | "you" | "another-viewer",
+    canOperate: true,
+    controlPending: false,
+  },
+  bridgeCalls: [] as Array<{
+    readonly threadId: string;
+    readonly surface: string;
+    readonly active: boolean;
+    readonly canOperate: boolean;
+    readonly onDisconnected?: () => void;
+  }>,
+  takeControl: vi.fn(),
+  releaseControl: vi.fn(),
+  handleBridgeInput: vi.fn(),
+  flushToWebView: vi.fn(),
+}));
+
+vi.mock("react-native", () => ({
+  Platform: { OS: "ios", isPad: false },
+  Pressable: (props: {
+    readonly children?: ReactNode;
+    readonly accessibilityLabel?: string;
+    readonly className?: string;
+    readonly disabled?: boolean;
+    readonly onPress?: () => void;
+  }) =>
+    createElement(
+      "button",
+      {
+        type: "button",
+        "aria-label": props.accessibilityLabel,
+        className: props.className,
+        disabled: props.disabled,
+        onClick: props.onPress,
+      },
+      props.children,
+    ),
+  TextInput: () => createElement("input", { "data-testid": "forbidden-address-input" }),
+  View: (props: { readonly children?: ReactNode; readonly className?: string }) =>
+    createElement("div", { className: props.className }, props.children),
+}));
+
+vi.mock("react-native-webview", () => ({
+  WebView: (props: { readonly testID?: string }) =>
+    createElement("div", { "data-testid": props.testID ?? "live-view-webview" }),
+}));
+
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 44, right: 0, bottom: 34, left: 0 }),
+}));
+
+vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => mocks.focused,
+  useNavigation: () => ({ goBack: vi.fn() }),
+}));
+
+vi.mock("@react-navigation/native-stack", () => ({
+  createNativeStackNavigator: () => ({
+    Navigator: (props: { readonly children?: ReactNode }) =>
+      createElement("div", null, props.children),
+    Screen: (props: { readonly children: () => ReactNode }) =>
+      createElement("div", null, props.children()),
+  }),
+}));
+
+vi.mock("@goat/mobile-preview-stream", () => ({
+  default: "window.GoatPreviewStream={start(){},receive(){},pictureInPicture(){}};",
+}));
+
+vi.mock("expo-clipboard", () => ({
+  getStringAsync: vi.fn(async () => "pasted text"),
+}));
+
+vi.mock("../../i18n/I18nProvider", () => ({
+  useGT: () => (template: string, vars?: Record<string, string>) =>
+    vars
+      ? template.replace(/\{(\w+)\}/g, (_, key: string) => vars[key] ?? "")
+      : template,
+}));
+
+vi.mock("../../lib/appState", () => ({
+  useAppForeground: () => mocks.foreground,
+}));
+
+vi.mock("../../components/ui/AppBar", () => ({
+  AppBar: (props: { readonly title?: string }) =>
+    createElement("header", { "data-testid": "app-bar" }, props.title),
+}));
+
+vi.mock("../../components/ui/SheetHeader", () => ({
+  SheetHeader: (props: { readonly title: string; readonly accessibilityLabel?: string }) =>
+    createElement("div", { "data-testid": "sheet-header", "aria-label": props.accessibilityLabel }, props.title),
+}));
+
+vi.mock("../../components/ui/AppActivityIndicator", () => ({
+  AppActivityIndicator: () => createElement("span", { "data-testid": "spinner" }),
+}));
+
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: (props: { readonly name: string }) =>
+    createElement("span", { "data-symbol": props.name }),
+}));
+
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: (props: { readonly children?: ReactNode }) =>
+    createElement("span", null, props.children),
+}));
+
+vi.mock("../../components/ui/Button", () => ({
+  Button: (props: {
+    readonly label: string;
+    readonly disabled?: boolean;
+    readonly onPress?: () => void;
+  }) =>
+    createElement(
+      "button",
+      { type: "button", disabled: props.disabled, onClick: props.onPress },
+      props.label,
+    ),
+}));
+
+vi.mock("../../components/ui/ControlPill", () => ({
+  ControlPill: () => null,
+}));
+
+vi.mock("../../components/ui/Dialog", () => ({
+  alert: vi.fn(),
+}));
+
+vi.mock("../../state/entities", () => ({
+  useEnvironmentServerConfig: () => null,
+}));
+
+vi.mock("../../state/preview", () => ({
+  useThreadServerBrowserTabs: () => ({ tabs: [], loaded: true }),
+}));
+
+vi.mock("../../state/session", () => ({
+  usePreparedConnection: () => ({ _tag: "None" }),
+}));
+
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({
+    themeVariables: {
+      "--color-icon": "#ffffff",
+      "--color-sheet-solid": "#111111",
+    },
+  }),
+}));
+
+vi.mock("../../state/goat2PhoneCapabilities", () => ({
+  GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES: "browser_preview_frames",
+  GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES: "preview_frames",
+  GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL: "live_view_control",
+  hasGoat2PhoneCapability: (caps: ReadonlyArray<string>, cap: string) => caps.includes(cap),
+  useGoat2PhoneCapabilities: () => mocks.phoneCaps,
+}));
+
+vi.mock("../../connection/runtime", () => ({
+  connectionAtomRuntime: {},
+}));
+
+vi.mock("../../state/atom-registry", () => ({
+  appAtomRegistry: {},
+}));
+
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: () => vi.fn(),
+}));
+
+vi.mock("./BrowserTabMenu", () => ({
+  BrowserTabMenu: () => null,
+}));
+
+vi.mock("./PreviewStreamWebView", () => ({
+  PreviewStreamWebView: () => null,
+}));
+
+vi.mock("./useGoat2LiveViewBridge", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./useGoat2LiveViewBridge")>();
+  return {
+    ...actual,
+    useGoat2LiveViewThreadTarget: () => mocks.threadTarget,
+    useGoat2LiveViewBridge: (options: {
+      readonly threadId: string;
+      readonly surface: string;
+      readonly active: boolean;
+      readonly canOperate: boolean;
+      readonly onDisconnected?: () => void;
+    }) => {
+      mocks.bridgeCalls.push(options);
+      return {
+        overlay: mocks.bridgeState.overlay,
+        errorDetail: mocks.bridgeState.errorDetail,
+        control: {
+          controller: mocks.bridgeState.controller,
+          canOperate: options.canOperate && mocks.bridgeState.canOperate,
+          generation: 1,
+          dialog: null,
+        },
+        controlPending: mocks.bridgeState.controlPending,
+        handleBridgeInput: mocks.handleBridgeInput,
+        takeControl: mocks.takeControl,
+        releaseControl: mocks.releaseControl,
+        flushToWebView: mocks.flushToWebView,
+      };
+    },
+  };
+});
+
+import { BrowserPreviewRouteScreen } from "./BrowserPreviewRouteScreen";
+
+describe("BrowserPreviewRouteScreen (GOAT 2 live view)", () => {
+  let container: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    mocks.focused = true;
+    mocks.foreground = true;
+    mocks.phoneCaps = {
+      loaded: true,
+      capabilities: ["browser_preview_frames", "live_view_control"],
+    };
+    mocks.threadTarget = null;
+    mocks.bridgeState = {
+      overlay: "streaming",
+      errorDetail: null,
+      controller: "unclaimed",
+      canOperate: true,
+      controlPending: false,
+    };
+    mocks.bridgeCalls.length = 0;
+    mocks.takeControl.mockReset();
+    mocks.releaseControl.mockReset();
+    mocks.handleBridgeInput.mockReset();
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("enforces Rule 6 (no URL/title/address bar) and Rule 4 (persistent controlling banner + >=44px Give back)", () => {
+    mocks.bridgeState.controller = "you";
+    act(() => {
+      root.render(
+        createElement(BrowserPreviewRouteScreen, {
+          route: {
+            params: {
+              environmentId: "env-local",
+              threadId: "thr_local_browser",
+              surface: "browser",
+            },
+          },
+        } as never),
+      );
+    });
+
+    expect(container.textContent).toContain("Browser");
+    expect(container.textContent).toContain("in GOAT browser");
+    expect(container.textContent).not.toContain("http://");
+    expect(container.textContent).not.toContain("https://");
+    expect(container.querySelector('[data-testid="forbidden-address-input"]')).toBeNull();
+
+    // Persistent Rule 4 takeover state + >= 44px Give back button
+    expect(container.textContent).toContain("You are controlling");
+    const giveBack = container.querySelector('button[aria-label="Give back"]');
+    expect(giveBack).not.toBeNull();
+    expect(giveBack?.className).toContain("min-h-[44px]");
+
+    act(() => {
+      giveBack?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(mocks.releaseControl).toHaveBeenCalledTimes(1);
+
+    // Browser action bar (Back / Forward / Reload / Paste) while controlling
+    expect(container.querySelector('button[aria-label="Back"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Forward"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Reload page"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Paste"]')).not.toBeNull();
+  });
+
+  it("enforces Rule 5: remote thread defaults masked with 0 subscriptions until opened, and re-masks on disconnect or blur", () => {
+    mocks.threadTarget = {
+      threadId: "goat2-remote:peer-mac:thr_99",
+      isRemote: true,
+      peerId: "peer-mac",
+      machineName: "Mac Studio",
+      remotePreviewSupported: true,
+    };
+
+    const renderScreen = () =>
+      createElement(BrowserPreviewRouteScreen, {
+        route: {
+          params: {
+            environmentId: "env-local",
+            threadId: "goat2-remote:peer-mac:thr_99",
+            surface: "browser",
+          },
+        },
+      } as never);
+
+    act(() => {
+      root.render(renderScreen());
+    });
+
+    // Masked initially: 0 bridge subscriptions!
+    expect(mocks.bridgeCalls).toHaveLength(0);
+    expect(container.textContent).toContain("Live view on Mac Studio");
+    expect(container.textContent).toContain(
+      "Nothing streams from this machine until you open live view.",
+    );
+
+    const openBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Open live view",
+    );
+    expect(openBtn).toBeDefined();
+
+    // Tapping "Open live view" activates the bridge with machine subtitle (Rule 6: no URL/title)
+    act(() => {
+      openBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(mocks.bridgeCalls.length).toBeGreaterThan(0);
+    const latest = mocks.bridgeCalls[mocks.bridgeCalls.length - 1];
+    expect(latest?.active).toBe(true);
+    expect(container.textContent).toContain("in GOAT browser · Mac Studio");
+
+    // Host disconnect immediately re-masks
+    act(() => {
+      latest?.onDisconnected?.();
+    });
+    expect(container.textContent).toContain("Open live view");
+
+    // Re-open, then app backgrounding re-masks
+    const reopenBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Open live view",
+    );
+    act(() => {
+      reopenBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(container.textContent).not.toContain("Open live view");
+
+    mocks.foreground = false;
+    act(() => {
+      root.render(renderScreen());
+    });
+    expect(container.textContent).toContain("Open live view");
+  });
+
+  it("enforces Rule 1 privacy shield overlay on Unavailable(private)", () => {
+    mocks.bridgeState.overlay = "private";
+    act(() => {
+      root.render(
+        createElement(BrowserPreviewRouteScreen, {
+          route: {
+            params: {
+              environmentId: "env-local",
+              threadId: "thr_private_tab",
+              surface: "browser",
+            },
+          },
+        } as never),
+      );
+    });
+
+    expect(container.textContent).toContain("Hidden for privacy");
+    expect(container.textContent).toContain("Sensitive content is hidden in live view.");
+    expect(container.querySelector('[data-symbol="eye.slash"]')).not.toBeNull();
+  });
+
+  it("keeps Take control disabled on surface=desktop until S3+S4-CUA lands", () => {
+    mocks.phoneCaps = {
+      loaded: true,
+      capabilities: ["preview_frames", "browser_preview_frames", "live_view_control"],
+    };
+    act(() => {
+      root.render(
+        createElement(BrowserPreviewRouteScreen, {
+          route: {
+            params: {
+              environmentId: "env-local",
+              threadId: "thr_desktop_cua",
+              surface: "desktop",
+            },
+          },
+        } as never),
+      );
+    });
+
+    const latest = mocks.bridgeCalls[mocks.bridgeCalls.length - 1];
+    expect(latest?.canOperate).toBe(false);
+    expect(container.textContent).not.toContain("Take control");
+  });
+});

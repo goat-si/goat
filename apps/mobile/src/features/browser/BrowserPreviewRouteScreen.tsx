@@ -1,8 +1,15 @@
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
+import {
+  isRemoteGoat2ThreadId,
+  type PreviewFrameSurface,
+} from "@goat/client-runtime/goat2/live-view";
 import { EnvironmentId, ThreadId, type PreviewSessionSnapshot } from "@goat/contracts";
 import { normalizePreviewUrl, previewPdfAssetUrl } from "@goat/shared/preview";
 import * as Option from "effect/Option";
@@ -11,20 +18,30 @@ import { Platform, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ControlPill } from "../../components/ui/ControlPill";
+import { useGT } from "../../i18n/I18nProvider";
 import { useAppForeground } from "../../lib/appState";
 import { AppBar } from "../../components/ui/AppBar";
 
 import { useEnvironmentServerConfig } from "../../state/entities";
+import {
+  GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES,
+  GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL,
+  GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES,
+  hasGoat2PhoneCapability,
+  useGoat2PhoneCapabilities,
+} from "../../state/goat2PhoneCapabilities";
 import { useThreadServerBrowserTabs } from "../../state/preview";
 import { usePreparedConnection } from "../../state/session";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { BrowserTabMenu } from "./BrowserTabMenu";
 import { browserTabTitle, browserTabUrl, latestBrowserTab } from "./browserTabs";
+import { Goat2LiveViewWebView, type Goat2LiveViewRef } from "./Goat2LiveViewWebView";
 import {
   PreviewStreamWebView,
   type PreviewPictureInPictureState,
   type PreviewStreamRef,
 } from "./PreviewStreamWebView";
+import { useGoat2LiveViewThreadTarget } from "./useGoat2LiveViewBridge";
 
 const BrowserPreviewStack = createNativeStackNavigator<{ BrowserPreview: undefined }>();
 
@@ -34,12 +51,13 @@ type BrowserPreviewRouteScreenProps = StaticScreenProps<{
   readonly environmentId: string;
   readonly threadId: string;
   readonly tabId?: string;
+  readonly surface?: PreviewFrameSurface;
 }>;
 
 export function BrowserPreviewRouteScreen({ route }: BrowserPreviewRouteScreenProps) {
   const navigation = useNavigation();
   const onClose = useCallback(() => navigation.goBack(), [navigation]);
-  const { environmentId, threadId } = route.params;
+  const { environmentId, threadId, surface } = route.params;
   if (!environmentId?.trim() || !threadId?.trim()) {
     return <BrowserUnavailableScreen onClose={onClose} />;
   }
@@ -56,15 +74,231 @@ export function BrowserPreviewRouteScreen({ route }: BrowserPreviewRouteScreenPr
       >
         <BrowserPreviewStack.Screen name="BrowserPreview">
           {() => (
-            <BrowserPreviewScreen
+            <BrowserPreviewRouteContent
               environmentId={EnvironmentId.make(environmentId)}
               threadId={ThreadId.make(threadId)}
               initialTabId={route.params.tabId ?? null}
+              requestedSurface={surface ?? null}
               onClose={onClose}
             />
           )}
         </BrowserPreviewStack.Screen>
       </BrowserPreviewStack.Navigator>
+    </View>
+  );
+}
+
+function BrowserPreviewRouteContent({
+  environmentId,
+  threadId,
+  initialTabId,
+  requestedSurface,
+  onClose,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly initialTabId: string | null;
+  readonly requestedSurface: PreviewFrameSurface | null;
+  readonly onClose: () => void;
+}) {
+  const phoneCaps = useGoat2PhoneCapabilities(environmentId, true);
+  const { themeVariables } = useAppearancePreferences();
+  if (!phoneCaps.loaded) {
+    return (
+      <View className="flex-1 items-center justify-center bg-sheet">
+        <AppActivityIndicator color={themeVariables["--color-icon"]} />
+      </View>
+    );
+  }
+  const hasGoat2Browser = hasGoat2PhoneCapability(
+    phoneCaps.capabilities,
+    GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES,
+  );
+  const hasGoat2Desktop = hasGoat2PhoneCapability(
+    phoneCaps.capabilities,
+    GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES,
+  );
+  const surfaceToUse: PreviewFrameSurface = requestedSurface ?? "browser";
+  const canOperate =
+    surfaceToUse === "browser" &&
+    hasGoat2PhoneCapability(
+      phoneCaps.capabilities,
+      GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL,
+    );
+  if (
+    requestedSurface !== null ||
+    hasGoat2Browser ||
+    (requestedSurface === "desktop" && hasGoat2Desktop)
+  ) {
+    return (
+      <Goat2LiveViewScreen
+        environmentId={environmentId}
+        threadId={threadId}
+        surface={surfaceToUse}
+        tabId={initialTabId}
+        canOperate={canOperate}
+        onClose={onClose}
+      />
+    );
+  }
+  return (
+    <BrowserPreviewScreen
+      environmentId={environmentId}
+      threadId={threadId}
+      initialTabId={initialTabId}
+      onClose={onClose}
+    />
+  );
+}
+
+/**
+ * GOAT 2 mobile live view over Pen (`subscribe_preview_frames` + `live_view_*`).
+ * - Privacy Rule 5: remote-machine threads stay masked with 0 preview subscriptions until
+ *   explicitly opened, and re-mask + wipe + release on background, blur, or disconnect.
+ * - Privacy Rule 6: phone browser header shows ONLY "Browser" + "in GOAT browser [· <machine>]"
+ *   with ZERO page URL, ZERO page title, and ZERO address bar.
+ */
+function Goat2LiveViewScreen({
+  environmentId,
+  threadId,
+  surface,
+  tabId,
+  canOperate,
+  onClose,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly surface: PreviewFrameSurface;
+  readonly tabId: string | null;
+  readonly canOperate: boolean;
+  readonly onClose: () => void;
+}) {
+  const gt = useGT();
+  const insets = useSafeAreaInsets();
+  const { themeVariables } = useAppearancePreferences();
+  const focused = useIsFocused();
+  const foreground = useAppForeground();
+  const streamRef = useRef<Goat2LiveViewRef>(null);
+  const [pictureInPicture, setPictureInPicture] = useState(NO_PICTURE_IN_PICTURE);
+  const isRemote = isRemoteGoat2ThreadId(threadId);
+  const threadTarget = useGoat2LiveViewThreadTarget(environmentId, threadId, true);
+  // Privacy Rule 5: remote threads default masked until the person explicitly opens live view.
+  const [remoteOpened, setRemoteOpened] = useState(false);
+
+  useEffect(() => {
+    if (!focused || !foreground) {
+      setRemoteOpened(false);
+    }
+  }, [focused, foreground]);
+
+  const onPictureInPicture = useCallback(
+    (state: PreviewPictureInPictureState, detail?: string) => {
+      setPictureInPicture({ supported: state.supported, active: state.active });
+      if (detail) Dialog.alert(String(gt("Picture in picture is unavailable")), detail);
+    },
+    [gt],
+  );
+
+  const onDisconnected = useCallback(() => {
+    if (isRemote) setRemoteOpened(false);
+  }, [isRemote]);
+
+  const machineLabel = threadTarget?.machineName ?? null;
+  const headerTitle =
+    surface === "desktop" ? String(gt("Desktop")) : String(gt("Browser"));
+  const headerSubtitle =
+    surface === "browser"
+      ? machineLabel
+        ? String(gt("in GOAT browser · {machine}", { machine: machineLabel }))
+        : String(gt("in GOAT browser"))
+      : machineLabel
+        ? String(gt("Live view · {machine}", { machine: machineLabel }))
+        : String(gt("Admitted app live view"));
+
+  const live = ((focused && foreground) || pictureInPicture.active) && (!isRemote || remoteOpened);
+  const remoteUnsupported = isRemote && threadTarget?.remotePreviewSupported === false;
+
+  return (
+    <View className="flex-1 bg-sheet" style={{ paddingBottom: insets.bottom }}>
+      <AppBar
+        title={headerTitle}
+        sidebar={false}
+        onBack={onClose}
+        options={{ headerBackVisible: false }}
+        actions={
+          Platform.OS === "ios" && live && pictureInPicture.supported
+            ? [
+                {
+                  accessibilityLabel: pictureInPicture.active
+                    ? String(gt("Exit picture in picture"))
+                    : String(gt("Picture in picture")),
+                  icon: {
+                    ios: pictureInPicture.active ? "pip.exit" : "pip.enter",
+                    android: "visibility",
+                  },
+                  selected: pictureInPicture.active,
+                  onPress: () => streamRef.current?.togglePictureInPicture(),
+                },
+              ]
+            : []
+        }
+      />
+      {Platform.OS === "ios" ? (
+        <SheetHeader
+          title={headerTitle}
+          onClose={onClose}
+          accessibilityLabel={String(gt("Close live view"))}
+        />
+      ) : null}
+      <View className="border-b border-secondary-border px-4 py-1.5">
+        <AppText numberOfLines={1} className="text-xs text-foreground-muted">
+          {headerSubtitle}
+        </AppText>
+      </View>
+
+      {isRemote && !remoteOpened ? (
+        <View className="flex-1 items-center justify-center gap-4 px-6">
+          <View className="h-12 w-12 items-center justify-center rounded-2xl border border-secondary-border bg-subtle">
+            <SymbolView
+              name={surface === "desktop" ? "desktopcomputer" : "globe"}
+              size={22}
+              tintColorClassName="accent-foreground"
+              type="monochrome"
+            />
+          </View>
+          <View className="items-center gap-1.5">
+            <AppText className="text-center font-goat-semibold text-base text-foreground">
+              {machineLabel
+                ? gt("Live view on {machine}", { machine: machineLabel })
+                : gt("Remote live view")}
+            </AppText>
+            <AppText className="text-center text-sm text-foreground-muted">
+              {remoteUnsupported
+                ? gt("Update GOAT 2 on the paired host to view live screens from this machine.")
+                : gt("Nothing streams from this machine until you open live view.")}
+            </AppText>
+          </View>
+          <Button
+            label={String(gt("Open live view"))}
+            tone="primary"
+            disabled={remoteUnsupported}
+            onPress={() => setRemoteOpened(true)}
+          />
+        </View>
+      ) : (
+        <Goat2LiveViewWebView
+          ref={streamRef}
+          environmentId={environmentId}
+          threadId={threadId}
+          surface={surface}
+          {...(tabId !== null ? { tabId } : {})}
+          active={live}
+          canOperate={canOperate}
+          background={themeVariables["--color-sheet-solid"]}
+          onPictureInPicture={onPictureInPicture}
+          onDisconnected={onDisconnected}
+        />
+      )}
     </View>
   );
 }

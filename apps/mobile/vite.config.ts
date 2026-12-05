@@ -256,6 +256,7 @@ const reactTests = [
   "src/features/workspace/WorkspaceMuseDock.test.tsx",
   "src/features/pull-requests/PullRequestsRouteScreen.test.tsx",
   "src/features/threads/ThreadDetailScreen.subagentStop.test.tsx",
+  "src/features/browser/BrowserPreviewRouteScreen.goat2.test.tsx",
 ];
 
 const sourceRoot = `${normalizePath(NodeURL.fileURLToPath(new URL("./src", import.meta.url)))}/`;
@@ -283,6 +284,19 @@ const babel: {
 const babelConfig = require("./babel.config.js")({ cache: () => {} });
 
 export default defineConfig({
+  plugins: [
+    {
+      name: "mobile-virtual-preview-stream",
+      resolveId(id) {
+        if (id === "@goat/mobile-preview-stream") return "\0@goat/mobile-preview-stream";
+      },
+      load(id) {
+        if (id === "\0@goat/mobile-preview-stream") {
+          return 'export default "window.GoatPreviewStream={start(){},receive(){},pictureInPicture(){}};";';
+        }
+      },
+    },
+  ],
   test: {
     hookTimeout: 60_000,
     testTimeout: 60_000,

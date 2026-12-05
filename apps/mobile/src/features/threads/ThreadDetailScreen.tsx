@@ -109,6 +109,13 @@ import { ANDROID_READING_MAX_WIDTH, CHAT_CONTENT_MAX_WIDTH } from "../../lib/lay
 import { editPendingThreadMessage } from "../../state/edit-pending-thread-message";
 import { useThreadDevicePreviewCount } from "../../state/device";
 import { ThreadBrowserFloat } from "../browser/ThreadBrowserFloat";
+import { ThreadLiveViewContext } from "../browser/ThreadLiveViewContext";
+import {
+  GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES,
+  hasGoat2PhoneCapability,
+  useGoat2PhoneCapabilities,
+} from "../../state/goat2PhoneCapabilities";
+import { parseScreenCellEntry } from "./screenCellPresentation";
 import { useThreadServerBrowserTabCount } from "../../state/preview";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { scopedThreadKey } from "../../lib/scopedEntities";
@@ -283,18 +290,47 @@ function ThreadDetailBody(
   };
   const serverBrowserEnabled =
     !props.draftMode && props.serverConfig?.environment.capabilities.serverBrowser === true;
+  const phoneCaps = useGoat2PhoneCapabilities(props.environmentId, !props.draftMode);
+  const goat2BrowserLiveEnabled =
+    !props.draftMode &&
+    hasGoat2PhoneCapability(phoneCaps.capabilities, GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES);
+  // Desktop admitted-app live view enables in S3+S4-CUA once host CUA takeover/input lands.
+  const goat2DesktopLiveEnabled = false;
   const browserTabCount = useThreadServerBrowserTabCount({
     environmentId: props.environmentId,
     threadId: props.selectedThread.id,
     enabled: serverBrowserEnabled,
   });
-  const openBrowserPreview = (tabId?: string) => {
+  const hasGoat2BrowserScreenCell =
+    goat2BrowserLiveEnabled &&
+    props.selectedThreadFeed.some(
+      (entry) =>
+        entry.type === "activity-group" &&
+        entry.activities.some((activity) => {
+          const cell = parseScreenCellEntry(
+            activity.projectedItem.item,
+            activity.workEntry.toolLifecycleStatus,
+          );
+          return cell !== null && (cell.targetKind === "site" || cell.targetKind === "browser");
+        }),
+    );
+  const openBrowserPreview = (tabId?: string, surface?: "browser" | "desktop") => {
     Keyboard.dismiss();
     navigation.navigate("ThreadBrowserPreview", {
       environmentId: props.environmentId,
       threadId: props.selectedThread.id,
       ...(tabId === undefined ? {} : { tabId }),
+      ...(surface === undefined ? {} : { surface }),
     });
+  };
+  const liveViewContextValue = {
+    browserLiveEnabled: goat2BrowserLiveEnabled,
+    desktopLiveEnabled: goat2DesktopLiveEnabled,
+    ...(goat2BrowserLiveEnabled || goat2DesktopLiveEnabled
+      ? {
+          onOpenLiveView: (surface: "browser" | "desktop") => openBrowserPreview(undefined, surface),
+        }
+      : {}),
   };
   const insets = useSafeAreaInsets();
   const isKeyboardVisible = useKeyboardState((state) => state.isVisible);
@@ -1383,7 +1419,8 @@ function ThreadDetailBody(
             )}
           >
             <WorkspaceMutationIdProvider threadRef={props.selectedThreadDetailRef}>
-              <ThreadFeed
+              <ThreadLiveViewContext.Provider value={liveViewContextValue}>
+                <ThreadFeed
                 toolCallVisibility={toolCallVisibility}
                 environmentId={props.environmentId}
                 offline={props.connectionStateLabel !== "connected"}
@@ -1443,6 +1480,7 @@ function ThreadDetailBody(
                 skills={selectedProviderSkills}
                 onUseArtifactTemplate={handleUseArtifactTemplate}
               />
+              </ThreadLiveViewContext.Provider>
             </WorkspaceMutationIdProvider>
           </RenderErrorBoundary>
         </View>
@@ -1528,7 +1566,9 @@ function ThreadDetailBody(
                   browserPreview={
                     browserTabCount > 0
                       ? { count: browserTabCount, onPress: () => openBrowserPreview() }
-                      : null
+                      : hasGoat2BrowserScreenCell
+                        ? { count: 1, onPress: () => openBrowserPreview(undefined, "browser") }
+                        : null
                   }
                   showScrollToEnd={showScrollToEndButton}
                   onScrollToEnd={handleScrollToEnd}

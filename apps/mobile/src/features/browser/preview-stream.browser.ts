@@ -10,7 +10,11 @@ import {
 } from "@goat/client-runtime/preview/server-browser-stream";
 import type { AgentCursorOwner } from "@goat/contracts";
 
-import type { PreviewStreamConfiguration, PreviewStreamMessage } from "./preview-stream-document";
+import type {
+  PreviewStreamBridgePacket,
+  PreviewStreamConfiguration,
+  PreviewStreamMessage,
+} from "./preview-stream-document";
 
 declare global {
   interface Window {
@@ -46,6 +50,7 @@ const AGENT_CURSOR_SVG =
 interface Viewer {
   readonly stop: () => void;
   readonly command: (input: PreviewStreamInput) => void;
+  readonly receive: (packet: PreviewStreamBridgePacket) => void;
   readonly togglePictureInPicture: () => void;
 }
 
@@ -60,8 +65,23 @@ export function command(input: PreviewStreamInput) {
   activeViewer?.command(input);
 }
 
+export function receive(packet: PreviewStreamBridgePacket) {
+  activeViewer?.receive(packet);
+}
+
 export function pictureInPicture() {
   activeViewer?.togglePictureInPicture();
+}
+
+function decodeBase64ToArrayBuffer(base64: string): ArrayBuffer | null {
+  try {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes.buffer;
+  } catch {
+    return null;
+  }
 }
 
 export function start(configuration: PreviewStreamConfiguration) {
@@ -155,12 +175,142 @@ export function start(configuration: PreviewStreamConfiguration) {
     input.blur();
   };
 
+  const isGoat2Bridge = configuration.transport === "goat2-bridge";
+  const applyViewport = (page: PreviewStreamViewport) => {
+    if (viewport?.width === page.width && viewport.height === page.height) return;
+    viewport = page;
+    post({ type: "viewport", width: page.width, height: page.height });
+  };
+  const applyProbe = (result: { readonly x: number; readonly y: number; readonly editable: boolean }) => {
+    if (control?.controller !== "you") return;
+    const current = probe;
+    if (!current || current.x !== result.x || current.y !== result.y) return;
+    probeCache = {
+      clientX: current.clientX,
+      clientY: current.clientY,
+      editable: result.editable,
+      time: performance.now(),
+    };
+    if (current.end === "touching") {
+      current.editable = result.editable;
+      return;
+    }
+    probe = null;
+    if (current.end === "panned") return;
+    if (current.end === "acted" && current.editable === result.editable) return;
+    // Late answers can raise Android's keyboard; iOS needs another tap.
+    if (result.editable) input.focus({ preventScroll: true });
+    else input.blur();
+  };
+  const applyControl = (nextControl: PreviewStreamControl, activeClient: PreviewStreamClient | null) => {
+    const previous = control;
+    control = nextControl;
+    post({ type: "control", ...nextControl });
+    if (nextControl.controller === "you") agentCursor.style.opacity = "0";
+    if (nextControl.controller !== "you") clearInput();
+    else {
+      input.disabled = !interactive;
+      if (!isGoat2Bridge && interactive && size && previous?.controller !== "you") {
+        activeClient?.send({ type: "resize", ...size });
+      }
+    }
+  };
+  const exitPictureInPictureIfActive = () => {
+    if (!video || !pictureInPictureActive()) return;
+    if (document.pictureInPictureElement) void document.exitPictureInPicture().catch(() => {});
+    else video.webkitSetPresentationMode?.("inline");
+  };
+  const wipeCanvasFailClosed = () => {
+    // Privacy Rule 1: discard any queued/in-flight decode, zero canvas pixels, exit PiP, and clear input.
+    painter.setSuppressed(true);
+    canvas.width = 0;
+    canvas.height = 0;
+    exitPictureInPictureIfActive();
+    clearInput();
+    if (streaming) reportStatus("connecting");
+  };
+  const receiveBridgePacket = (packet: PreviewStreamBridgePacket) => {
+    if (!isGoat2Bridge || stopped) return;
+    switch (packet.type) {
+      case "frame": {
+        const vpW = packet.viewportWidth ?? packet.width;
+        const vpH = packet.viewportHeight ?? packet.height;
+        if (vpW > 0 && vpH > 0) applyViewport({ width: vpW, height: vpH });
+        const bytes = decodeBase64ToArrayBuffer(packet.data);
+        if (!bytes) return;
+        painter.setSuppressed(false);
+        painter.paint(bytes);
+        return;
+      }
+      case "wipe":
+        wipeCanvasFailClosed();
+        return;
+      case "control": {
+        if (
+          typeof packet.viewportWidth === "number" &&
+          packet.viewportWidth > 0 &&
+          typeof packet.viewportHeight === "number" &&
+          packet.viewportHeight > 0
+        ) {
+          applyViewport({ width: packet.viewportWidth, height: packet.viewportHeight });
+        }
+        applyControl(
+          {
+            controller: packet.controller,
+            canOperate: packet.canOperate,
+            generation: packet.generation ?? 0,
+            dialog: null,
+          },
+          client,
+        );
+        return;
+      }
+      case "probe":
+        applyProbe({ x: packet.x, y: packet.y, editable: packet.editable });
+        return;
+      case "gone":
+        wipeCanvasFailClosed();
+        post({ type: "gone" });
+        return;
+    }
+  };
+
   const connect = () => {
+    if (isGoat2Bridge) {
+      if (client || stopped) return;
+      // GOAT 2 Pen bridge client: forwards takeover & interactive input events to React Native
+      // while reusing 100% of GOAT 1's touch/pointer/keyboard/IME/PiP handling below.
+      client = {
+        send: (message) => {
+          if (stopped) return false;
+          if (
+            message.type === "resize" ||
+            message.type === "navigate" ||
+            message.type === "stopLoading" ||
+            message.type === "dialog"
+          ) {
+            return false;
+          }
+          if (message.type === "takeControl" || message.type === "releaseControl") {
+            if (control && !control.canOperate) return false;
+            post({ type: "bridgeInput", input: message });
+            return true;
+          }
+          if (control?.controller !== "you") return false;
+          post({ type: "bridgeInput", input: message });
+          return true;
+        },
+        stop: () => {
+          wipeCanvasFailClosed();
+        },
+      };
+      return;
+    }
     if (client) reportStatus("connecting");
     client?.stop();
     control = null;
     clearInput();
-    if (!cap || stopped) return;
+    if (!cap || stopped || !configuration.access) return;
     const next = createPreviewStreamClient(
       {
         access: configuration.access,
@@ -192,44 +342,9 @@ export function start(configuration: PreviewStreamConfiguration) {
         onClipboard: (text) => post({ type: "clipboard", text }),
         onDownload: (download) => post({ type: "download", ...download }),
         onFileChooser: (chooser) => post({ type: "fileChooser", chooser }),
-        onViewport: (page) => {
-          if (viewport?.width === page.width && viewport.height === page.height) return;
-          viewport = page;
-          post({ type: "viewport", width: page.width, height: page.height });
-        },
-        onProbe: (result) => {
-          if (control?.controller !== "you") return;
-          const current = probe;
-          if (!current || current.x !== result.x || current.y !== result.y) return;
-          probeCache = {
-            clientX: current.clientX,
-            clientY: current.clientY,
-            editable: result.editable,
-            time: performance.now(),
-          };
-          if (current.end === "touching") {
-            current.editable = result.editable;
-            return;
-          }
-          probe = null;
-          if (current.end === "panned") return;
-          if (current.end === "acted" && current.editable === result.editable) return;
-          // Late answers can raise Android's keyboard; iOS needs another tap.
-          if (result.editable) input.focus({ preventScroll: true });
-          else input.blur();
-        },
-        onControl: (nextControl) => {
-          const previous = control;
-          control = nextControl;
-          post({ type: "control", ...nextControl });
-          if (nextControl.controller === "you") agentCursor.style.opacity = "0";
-          if (nextControl.controller !== "you") clearInput();
-          else {
-            input.disabled = !interactive;
-            if (interactive && size && previous?.controller !== "you")
-              next.send({ type: "resize", ...size });
-          }
-        },
+        onViewport: applyViewport,
+        onProbe: applyProbe,
+        onControl: (nextControl) => applyControl(nextControl, next),
         onConnectedChange: (connected) => {
           if (!connected) {
             control = null;
@@ -709,8 +824,10 @@ export function start(configuration: PreviewStreamConfiguration) {
     command: (message) => {
       send(message);
     },
+    receive: receiveBridgePacket,
     togglePictureInPicture,
   };
+  if (isGoat2Bridge) connect();
   window.addEventListener("pagehide", stop, { once: true });
   reportStatus("connecting");
   if (interactive) reportPictureInPicture();

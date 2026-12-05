@@ -18,7 +18,8 @@ type SubType =
   | "subscribe_memory"
   | "subscribe_storage_cleanup"
   | "subscribe_vcs_status"
-  | "subscribe_vcs_branch";
+  | "subscribe_vcs_branch"
+  | "subscribe_preview_frames";
 type SubHandler<K extends SubType> =
   | Array<WithoutSubId<HostFrame>>
   | ((frame: Extract<ClientFrame, { type: K }>) => Array<WithoutSubId<HostFrame>>);
@@ -27,6 +28,9 @@ type Options = {
   command?: (frame: Extract<ClientFrame, { clientRequestId: string }>) => Omit<Result, "reqId"> | undefined;
   queryUsage?: (
     frame: Extract<ClientFrame, { type: "query_usage" }>,
+  ) => Omit<Result, "reqId"> | { type: "error"; code: string; message: string } | undefined;
+  liveViewInput?: (
+    frame: Extract<ClientFrame, { type: "live_view_input" }>,
   ) => Omit<Result, "reqId"> | { type: "error"; code: string; message: string } | undefined;
   subscriptions?: { [K in SubType]?: SubHandler<K> };
   read?: (frame: ClientFrame) => HostFrame | undefined;
@@ -97,6 +101,10 @@ const resolveSubscription = (
       const entry = subs?.subscribe_vcs_branch;
       return typeof entry === "function" ? entry(frame) : (entry ?? []);
     }
+    case "subscribe_preview_frames": {
+      const entry = subs?.subscribe_preview_frames;
+      return typeof entry === "function" ? entry(frame) : (entry ?? []);
+    }
   }
 };
 const canonical = (value: unknown): string => JSON.stringify(value, (_key, v: unknown) => {
@@ -145,6 +153,13 @@ export function makeHostDouble(options: Options = {}) {
             message: "usage ledger not configured in host double",
           });
         }
+      } else if (frame.type === "live_view_input") {
+        if (options.liveViewInput) {
+          const answer = options.liveViewInput(frame);
+          if (answer) push({ ...answer, reqId: frame.reqId });
+        } else if (!pushedInOnSend) {
+          push({ type: "command_result", reqId: frame.reqId, ok: true, value: { liveViewInput: {} } });
+        }
       } else if (
         frame.type === "subscribe_cards" ||
         frame.type === "subscribe_fleet" ||
@@ -159,7 +174,8 @@ export function makeHostDouble(options: Options = {}) {
         frame.type === "subscribe_memory" ||
         frame.type === "subscribe_storage_cleanup" ||
         frame.type === "subscribe_vcs_status" ||
-        frame.type === "subscribe_vcs_branch"
+        frame.type === "subscribe_vcs_branch" ||
+        frame.type === "subscribe_preview_frames"
       ) {
         const items = resolveSubscription(options.subscriptions, frame);
         if (items.length > 0) {

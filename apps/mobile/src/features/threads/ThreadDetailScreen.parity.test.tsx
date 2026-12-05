@@ -119,6 +119,13 @@ vi.mock("../../state/entities", () => ({
   useThreadReportedModelSelection: () => null,
 }));
 vi.mock("../../state/device", () => ({ useThreadDevicePreviewCount: () => 0 }));
+vi.mock("../../state/goat2PhoneCapabilities", () => ({
+  GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES: "browser_preview_frames",
+  GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES: "preview_frames",
+  GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL: "live_view_control",
+  hasGoat2PhoneCapability: () => false,
+  useGoat2PhoneCapabilities: () => ({ loaded: true, capabilities: [] }),
+}));
 vi.mock("../../state/preview", () => ({ useThreadServerBrowserTabCount: () => 0 }));
 vi.mock("../../state/session", () => ({ useEnvironmentScopeDenied: () => false }));
 vi.mock("../../state/toolCallVisibility", () => ({ useToolCallVisibility: () => "all" }));

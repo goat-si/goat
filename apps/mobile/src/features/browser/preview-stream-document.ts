@@ -4,15 +4,46 @@ import type {
   PreviewStreamControl,
   PreviewStreamDownload,
   PreviewStreamFileChooser,
+  PreviewStreamInput,
 } from "@goat/client-runtime/preview/server-browser-stream";
 
 export interface PreviewStreamConfiguration {
-  readonly access: DeviceHubAccess;
+  readonly transport?: "v1-ws" | "goat2-bridge";
+  readonly access?: DeviceHubAccess;
   readonly threadId: string;
   readonly tabId: string;
   readonly interactive: boolean;
   readonly background: string;
 }
+
+export type PreviewStreamBridgePacket =
+  | {
+      readonly type: "frame";
+      readonly data: string;
+      readonly width: number;
+      readonly height: number;
+      readonly viewportWidth?: number;
+      readonly viewportHeight?: number;
+    }
+  | {
+      readonly type: "wipe";
+      readonly reason: "private" | "paused" | "stopped" | "no_tab" | "disconnected";
+    }
+  | {
+      readonly type: "control";
+      readonly controller: PreviewStreamControl["controller"];
+      readonly canOperate: boolean;
+      readonly generation?: number;
+      readonly viewportWidth?: number;
+      readonly viewportHeight?: number;
+    }
+  | {
+      readonly type: "probe";
+      readonly x: number;
+      readonly y: number;
+      readonly editable: boolean;
+    }
+  | { readonly type: "gone" };
 
 export type PreviewStreamMessage =
   | ({ readonly type: "control" } & PreviewStreamControl)
@@ -28,6 +59,7 @@ export type PreviewStreamMessage =
   | { readonly type: "clipboard"; readonly text: string }
   | ({ readonly type: "download" } & PreviewStreamDownload)
   | { readonly type: "fileChooser"; readonly chooser: PreviewStreamFileChooser | null }
+  | { readonly type: "bridgeInput"; readonly input: PreviewStreamInput }
   | {
       readonly type: "pictureInPicture";
       readonly supported: boolean;

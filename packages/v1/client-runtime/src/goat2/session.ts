@@ -70,6 +70,12 @@ import { prepareGoat2PullRequestThread } from "./prCheckout.ts";
 import { registerGoat2PrWriteMethods } from "./prMethods.writes.ts";
 import { registerGoat2ProjectMethods } from "./projectMethods.ts";
 import { registerGoat2ScheduledTaskMethods } from "./scheduledTasksMethods.ts";
+import {
+  GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES,
+  GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL,
+  GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES,
+  registerGoat2LiveViewMethods,
+} from "./liveViewMethods.ts";
 import { registerGoat2SlackChannelMethods } from "./slackChannelMethods.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
 import { subscribeGoat2ProviderUpdates } from "./providersConfig.ts";
@@ -199,11 +205,19 @@ const resolveRetryAfterMillis = (
 export const GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP = "computer_use_stop" as const;
 export const GOAT2_PHONE_CAPABILITY_HOST_MEMORY = "host_memory" as const;
 export const GOAT2_PHONE_CAPABILITY_USAGE_LEDGER = "usage_ledger" as const;
+export {
+  GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES,
+  GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES,
+  GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL,
+};
 
 export type Goat2PhoneCapability =
   | typeof GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP
   | typeof GOAT2_PHONE_CAPABILITY_HOST_MEMORY
-  | typeof GOAT2_PHONE_CAPABILITY_USAGE_LEDGER;
+  | typeof GOAT2_PHONE_CAPABILITY_USAGE_LEDGER
+  | typeof GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES
+  | typeof GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES
+  | typeof GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL;
 
 export const GOAT2_PHONE_CAPABILITIES_METHOD = "goat2.phoneCapabilities" as const;
 /** The paired host's `host_status.softDeleteReceipts` (true, false, or null before a status / from an older host). */
@@ -744,6 +758,7 @@ export const goat2Methods: Record<
   registerGoat2ProjectMethods(),
   registerGoat2ScheduledTaskMethods(),
   registerGoat2SlackChannelMethods(),
+  registerGoat2LiveViewMethods(),
 );
 
 export const makeGoat2RpcSession = (

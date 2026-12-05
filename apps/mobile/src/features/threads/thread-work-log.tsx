@@ -73,6 +73,7 @@ import {
 import { commandCodeText, ReplCodeText } from "./ReplCodeText";
 import { parseScreenCellEntry } from "./screenCellPresentation";
 import { threadComputerUseEntry } from "./threadComputerUseEntry";
+import { useThreadLiveViewContext } from "../browser/ThreadLiveViewContext";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { GoatWordmark } from "../../components/GoatWordmark";
@@ -650,10 +651,18 @@ function ThreadWorkGroupList(props: {
     onContentSizeChange(list.getState().contentLength);
     return unsubscribe;
   }, []);
-  const getFixedItemSize = (row: ThreadFeedActivity, index: number) =>
-    props.expandedRows[row.id] || row.prominent || props.rowSizing.fixedRowHeight === undefined
+  const getFixedItemSize = (row: ThreadFeedActivity, index: number) => {
+    const cell = parseScreenCellEntry(row.projectedItem.item, row.workEntry.toolLifecycleStatus);
+    const hasInlineCard =
+      cell !== null &&
+      (cell.images.length > 0 || cell.status === "running" || cell.status === "blocked");
+    return props.expandedRows[row.id] ||
+      row.prominent ||
+      hasInlineCard ||
+      props.rowSizing.fixedRowHeight === undefined
       ? undefined
       : props.rowSizing.fixedRowHeight + (index < props.activities.length - 1 ? WORK_ROW_GAP : 0);
+  };
   const renderItem = ({ item, index }: { item: ThreadFeedActivity; index: number }) => (
     <View className={index < props.activities.length - 1 ? "pb-px" : undefined}>
       {props.renderRow(item)}
@@ -966,9 +975,31 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     row.projectedItem.item.type === "notification"
       ? notificationChildThreadId(row.projectedItem.item.source)
       : undefined;
+  const liveViewCtx = useThreadLiveViewContext();
   const hasHistory = hasComputerUseHistory(row.projectedItem.item);
   const screenCell = parseScreenCellEntry(row.projectedItem.item, row.workEntry.toolLifecycleStatus);
-  const inlineScreenCell = screenCell !== null && screenCell.images.length > 0;
+  const isBrowserScreenCell =
+    screenCell !== null && (screenCell.targetKind === "site" || screenCell.targetKind === "browser");
+  const browserLiveTriggerActive =
+    isBrowserScreenCell &&
+    liveViewCtx.browserLiveEnabled &&
+    liveViewCtx.onOpenLiveView !== undefined &&
+    (row.workEntry.toolLifecycleStatus === "inProgress" ||
+      screenCell.status === "running" ||
+      screenCell.status === "blocked");
+  const screenCellLiveView =
+    isBrowserScreenCell &&
+    liveViewCtx.browserLiveEnabled &&
+    liveViewCtx.onOpenLiveView !== undefined &&
+    (browserLiveTriggerActive || expanded)
+      ? {
+          active: true,
+          kind: "browser" as const,
+          onOpenLiveView: () => liveViewCtx.onOpenLiveView?.("browser"),
+        }
+      : undefined;
+  const inlineScreenCell =
+    screenCell !== null && (screenCell.images.length > 0 || browserLiveTriggerActive);
   const canExpand =
     (inlineScreenCell ? false : row.canExpand || hasHistory || screenCell !== null) &&
     notifiedSubagentThreadId === undefined;
@@ -1224,6 +1255,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
             row.workEntry.toolLifecycleStatus,
             expanded,
             props.onPressPreview,
+            screenCellLiveView,
           )
         : null}
       {expanded &&
