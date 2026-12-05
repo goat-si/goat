@@ -125,3 +125,11 @@ async fn host_status_says_whether_a_delete_is_permanent_and_the_delete_agrees() 
     assert!(delete_keeps_receipt(&on, "on").await);
     on.shutdown().await;
 }
+
+#[tokio::test]
+async fn host_status_advertises_limit_recovery_commands() {
+    let (_dir, host) = open(None).await;
+    let status = host_status(&host).await;
+    assert_eq!(status["limitRecoveryCommands"], json!(true));
+    host.shutdown().await;
+}

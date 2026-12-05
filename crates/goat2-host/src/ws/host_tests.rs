@@ -1557,7 +1557,6 @@ async fn live_host_status_advertises_secrets_capability() {
     let status_frame = read(&mut ws).await;
     assert_eq!(status_frame["type"], "host_status", "{status_frame}");
     assert_eq!(status_frame["subId"], "sub-secrets-cap");
-    assert_eq!(status_frame["limitRecoveryCommands"], json!(true));
     assert_eq!(
         status_frame["secrets"],
         json!(true),
