@@ -1,3 +1,4 @@
+import { capabilityMetadata } from "./provider-writes.ts";
 import { prReaders } from "./pr-reads.ts";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -335,7 +336,7 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
       }
     }
     else switch (write.method) {
-      case "pr.capabilities": operation = provider.getViewerPermissions({ ...params, includeUpdateBranch: true }); break;
+      case "pr.capabilities": operation = Effect.all({ viewer: provider.getViewerPermissions({ ...params, includeUpdateBranch: true }), detail: provider.getChangeRequest(params), identity: provider.getRoutingIdentity ? provider.getRoutingIdentity(params) : Effect.succeed(undefined) }); break;
       case "pr.routing_identity": if (!provider.getRoutingIdentity) throw new ForgeError("unavailable"); operation = provider.getRoutingIdentity(params); break;
       case "pr.merge_hold": operation = provider.getChangeRequest(params); break;
       case "pr.run_action": operation = provider.runAction(args as Parameters<typeof provider.runAction>[0]); break;
@@ -363,11 +364,12 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
       if (raw) { if (containsCredential(result.success, credential.value)) throw new ForgeError("transport"); return result.success; }
       if (write) {
         if (write.method === "pr.capabilities") {
-          const viewer = result.success as Parameters<typeof failClosedPermissions>[0];
+          const { viewer, detail, identity } = result.success as { viewer: Parameters<typeof failClosedPermissions>[0]; detail: ProviderChangeRequestDetail; identity?: { accountId: string } };
+          if (!matchesPullRequestUrl(detail.url, key, credential.origin)) throw new ForgeError("transport");
           const privileged = new Set(["merge", "update-branch", "enable-auto-merge", "disable-auto-merge", "revert"]);
           return { capabilities: provider.capabilities, viewerPermissions: failClosedPermissions({ ...viewer,
             actions: viewer.actions.filter((action) => viewerCanMerge || !privileged.has(action)),
-            ...(!viewerCanMerge ? { updateMethods: [] } : {}) }) };
+            ...(!viewerCanMerge ? { updateMethods: [] } : {}) }), ...capabilityMetadata(detail, identity) };
         }
         if (write.method === "pr.merge_hold") {
           const detail = result.success as ProviderChangeRequestDetail;

@@ -268,3 +268,33 @@ test("missing CLI and failed activation remain unavailable", async (t) => {
   assert.match((await bound.status({}, signal())).detail ?? "", /unavailable/);
   await assert.rejects(bound.getPullRequest(key(f.repo), credential("synthetic-A"), signal()), code("unavailable"));
 });
+
+
+test("GitLab capabilities preserve reported and omitted auto-merge metadata", async (t) => {
+  const f = await setup(t);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+  t.after(() => runtime.dispose());
+  const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+  await f.configure({ mode: "pass", cliToken: "synthetic-cli", autoMerge: true });
+  const result = await adapter.writePullRequest!("pr.capabilities", key(f.repo), {}, credential("synthetic-A"), signal()) as Record<string, unknown>;
+  assert.equal(result.autoMergeEnabled, true);
+  assert.equal(result.autoMergeMethod, "squash");
+  assert.equal(Object.hasOwn(result, "workflowApprovalsRequired"), false);
+  assert.equal(Object.hasOwn(result, "accountId"), false);
+  await f.configure({ mode: "pass", cliToken: "synthetic-cli" });
+  const absent = await adapter.writePullRequest!("pr.capabilities", key(f.repo), {}, credential("synthetic-A"), signal()) as Record<string, unknown>;
+  assert.equal(Object.hasOwn(absent, "autoMergeEnabled"), false);
+  assert.equal(Object.hasOwn(absent, "autoMergeMethod"), false);
+});
+
+for (const [field, expected] of [["autoMergeEnabled", true], ["autoMergeMethod", "squash"]] as const) {
+  test(`GitLab capability field ${field}`, async (t) => {
+    const f = await setup(t);
+    const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+    t.after(() => runtime.dispose());
+    const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+    await f.configure({ mode: "pass", cliToken: "synthetic-cli", autoMerge: true });
+    const result = await adapter.writePullRequest!("pr.capabilities", key(f.repo), {}, credential("synthetic-A"), signal()) as Record<string, unknown>;
+    assert.equal(result[field], expected);
+  });
+}

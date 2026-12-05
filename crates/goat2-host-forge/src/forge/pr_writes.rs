@@ -208,8 +208,16 @@ impl ForgeHost {
                 "Forge credential changed.".into(),
             ));
         }
-        serde_json::from_value(result)
-            .map_err(|_| ForgeHostError::Failed("Invalid forge capability response.".into()))
+        let permissions: PullRequestPermissionsResult = serde_json::from_value(result)
+            .map_err(|_| ForgeHostError::Failed("Invalid forge capability response.".into()))?;
+        if let Some(expected) = expected_account
+            && permissions.account_id.as_deref() != Some(expected)
+        {
+            return Err(ForgeHostError::Precondition(
+                "The signed-in account could not be verified.".into(),
+            ));
+        }
+        Ok(permissions)
     }
 
     async fn pr_write_context(

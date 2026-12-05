@@ -107,6 +107,15 @@
       ],
       "type": "object"
     },
+    "PullRequestMergeMethod": {
+      "enum": [
+        "merge",
+        "squash",
+        "rebase",
+        "fast-forward"
+      ],
+      "type": "string"
+    },
     "PullRequestReviewCapabilities": {
       "properties": {
         "inlineComment": {
@@ -209,11 +218,26 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Capability data is fetched separately until host frame wiring lands.",
   "properties": {
+    "accountId": {
+      "type": "string"
+    },
+    "autoMergeEnabled": {
+      "type": "boolean"
+    },
+    "autoMergeMethod": {
+      "$ref": "#/$defs/PullRequestMergeMethod"
+    },
     "capabilities": {
       "$ref": "#/$defs/PullRequestCapabilities"
     },
     "viewerPermissions": {
       "$ref": "#/$defs/PullRequestViewerPermissions"
+    },
+    "workflowApprovalsRequired": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
     }
   },
   "required": [
