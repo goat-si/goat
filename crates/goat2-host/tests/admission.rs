@@ -383,7 +383,9 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_assets: false,
         remote_skills: false,
         checkpoint_revert_markers: false,
+        remote_preview: false,
         sub_id: "s".into(),
+        provider_routes: Vec::new(),
         pressure: value.pressure,
         disk: value.disk,
         admission: value.admission,
@@ -407,6 +409,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         secrets: false,
         slack_channel: false,
         remote_thread_context: false,
+        ssh_connect: false,
         dev_import: None,
     })
     .expect("passes the contract's checks");

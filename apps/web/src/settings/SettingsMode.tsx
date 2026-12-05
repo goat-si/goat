@@ -12,6 +12,8 @@ export const SETTINGS_ACCOUNT_PATH = "/settings/account";
 export const SETTINGS_APPEARANCE_PATH = "/settings/appearance";
 /** Settings > Computer use: helper status, macOS permissions guide/recovery, and C5-47 Allowed Apps (Lane C). */
 export const SETTINGS_COMPUTER_USE_PATH = "/settings/computer-use";
+/** Settings > Devices: simulator support, agent device access and per-project overrides (GOAT 1 Integrations › Devices). */
+export const SETTINGS_DEVICES_PATH = "/settings/devices";
 /** Settings > Shortcuts: verbatim GOAT 1 KeybindingsSettingsPanel (Wave 6-W4). */
 export const SETTINGS_KEYBINDINGS_PATH = "/settings/keybindings";
 /** Settings > Voice: local speech capability status, installed models, and dictation preferences. */

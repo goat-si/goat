@@ -87,6 +87,7 @@ import {
   type QueuedThreadMessage,
 } from "./thread-outbox-model";
 import { createThreadOutboxManager, ThreadOutboxManagerError } from "./thread-outbox-manager";
+import { PLAN_MODE_ENABLED } from "./legacy-plan-mode";
 import {
   expoThreadOutboxStorage,
   ThreadOutboxStorageError,
@@ -334,6 +335,7 @@ describe("thread outbox", () => {
     expect(decodeQueuedThreadMessage(encodeQueuedThreadMessage(selectedMessage))).toEqual(
       selectedMessage,
     );
+    // A stored plan message still decodes, but Plan mode is off (owner 2026-12-05), so it sends as default.
     expect(
       resolveQueuedThreadSettings(legacyMessage, {
         modelSelection: selectedMessage.modelSelection,
@@ -343,7 +345,7 @@ describe("thread outbox", () => {
     ).toEqual({
       modelSelection: selectedMessage.modelSelection,
       runtimeMode: selectedMessage.runtimeMode,
-      interactionMode: selectedMessage.interactionMode,
+      interactionMode: "default",
     });
   });
 
@@ -386,7 +388,7 @@ describe("thread outbox", () => {
         },
         providers,
       ).interactionMode,
-    ).toBe("plan");
+    ).toBe(PLAN_MODE_ENABLED ? "plan" : "default");
   });
 
   it("holds the mutation queue while persisted messages are loading", async () => {

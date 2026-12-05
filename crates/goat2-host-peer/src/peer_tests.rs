@@ -23,6 +23,7 @@ fn peer_host_status_roundtrips_drain_state_and_relay_telemetry() {
         work: None,
         threads: Default::default(),
         providers: Vec::new(),
+        provider_routes: Vec::new(),
         relay_telemetry: Some(Box::new(RelayTrafficCounters {
             bytes_in: 4096,
             bytes_out: 2048,

@@ -581,6 +581,19 @@ export declare const GeneralSettingsScreen: ComponentType<{
 /** Settings > Skills & MCP (W4-3): AgentToolsSettings, external McpServersSettings, and GlobalSkillsSettings. */
 export declare const SkillsMcpSettingsScreen: ComponentType;
 
+/** Which machine Settings › Devices edits: the connected host, or a notice for a machine it cannot reach yet. */
+export type V1DeviceSettingsTarget =
+  | { readonly kind: "local" }
+  | { readonly kind: "remote"; readonly label: string }
+  | { readonly kind: "loading" }
+  | { readonly kind: "unavailable"; readonly message: string };
+/** Settings > Devices: GOAT 1's Integrations › Devices section (device support, agent device access, project overrides). */
+export declare const DeviceSettingsScreen: ComponentType<{
+  readonly target: V1DeviceSettingsTarget;
+  /** Project titles by id, for the project override rows. */
+  readonly projectTitles: Readonly<Record<string, string>>;
+}>;
+
 /** Where the GOAT 2 frame is, for v1 code that reads its router location (settings paths, ?instanceId=). */
 export interface V1Location { readonly pathname: string; readonly hash?: string; readonly search?: Readonly<Record<string, unknown>> }
 export declare const setV1Location: (location: V1Location) => void;
@@ -1554,6 +1567,8 @@ export declare const V1FleetScreen: ComponentType<{
   readonly onOpenControlPlaneDetails?: (() => void) | undefined;
   /** The host's security alerts (identity alerts), drawn above the graph and under the Analysis header. */
   readonly alerts?: ReactNode;
+  /** Drawn beside the Table | Analysis tabs (Add a machine). */
+  readonly headerAction?: ReactNode;
 }>;
 /** The Machines sidebar beside Fleet: search, Overview, This machine, Your machines, Machine settings…. */
 /** v1's QR renderer (components/ui/qr-code.tsx, vendored Nayuki encoder): Settings › Machines' Pair a device. */

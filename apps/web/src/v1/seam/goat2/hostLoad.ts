@@ -86,33 +86,103 @@ export function machineSample(snapshot: FleetSnapshot | null, connected: boolean
 
 const noSubscribe = () => () => {};
 
-/** The latest fleet snapshot per client, kept by its watcher (the client replays its feed to a new watcher). */
-const latestFleet = new WeakMap<object, FleetSnapshot | null>();
+type FleetFeedLike = { readonly snapshot: FleetSnapshot | null; readonly unavailable?: string | null };
+
+/**
+ * The latest fleet feed per client and whether it is current. The client keeps its last snapshot through a dropped
+ * connection and replays it (and repeats it with a refusal); a reading from before the drop is stale (review P2), so
+ * every drop starts a new generation and only a snapshot the host sent on the open connection belongs to it.
+ * A feed replayed to a new watcher was received at an unknown time, so it counts as current only when it is the feed
+ * this module already holds as current; otherwise the next snapshot from the host makes the reading current.
+ */
+type FleetState = {
+  generation: number;
+  feed: FleetFeedLike | null;
+  feedGeneration: number;
+  watchingConnection: boolean;
+  /** The mounted views' notify callbacks: a drop hides the reading even when the connection state looks unchanged. */
+  readonly notifiers: Set<() => void>;
+};
+const fleetStates = new WeakMap<object, FleetState>();
 /** One subscribe function per client, so React keeps one subscription across renders. */
 const fleetSubscribers = new WeakMap<object, (notify: () => void) => () => void>();
 
-type FleetClient = { watchFleet: (cb: (feed: { readonly snapshot: FleetSnapshot | null }) => void) => () => void };
+type FleetClient = {
+  watchFleet: (cb: (feed: FleetFeedLike) => void) => () => void;
+  getSnapshot?: () => { readonly connection: string };
+  subscribeConnection?: (cb: () => void) => () => void;
+};
+
+function connectionOpen(client: FleetClient): boolean {
+  return typeof client.getSnapshot === "function" && client.getSnapshot().connection === "open";
+}
+
+function fleetState(client: FleetClient): FleetState {
+  let state = fleetStates.get(client);
+  if (!state) {
+    state = { generation: 0, feed: null, feedGeneration: -1, watchingConnection: false, notifiers: new Set() };
+    fleetStates.set(client, state);
+  }
+  return state;
+}
+
+/** The fleet snapshot sent on the current connection, or null (none yet, or only one from before a drop). */
+function currentFleet(client: FleetClient): FleetSnapshot | null {
+  const state = fleetStates.get(client);
+  if (!state || state.feed === null || state.feedGeneration !== state.generation) return null;
+  return state.feed.snapshot;
+}
 
 function fleetSubscribe(client: FleetClient): (notify: () => void) => () => void {
   let subscribe = fleetSubscribers.get(client);
   if (!subscribe) {
-    subscribe = (notify) =>
-      client.watchFleet((feed) => {
-        latestFleet.set(client, feed.snapshot);
+    subscribe = (notify) => {
+      const state = fleetState(client);
+      if (!state.watchingConnection && typeof client.subscribeConnection === "function") {
+        // Kept for the client's life: a drop while no view is mounted still makes the kept snapshot stale.
+        state.watchingConnection = true;
+        client.subscribeConnection(() => {
+          if (connectionOpen(client)) return;
+          state.generation += 1;
+          // A drop and reconnect within one batched client update leaves "connected" unchanged; tell the views.
+          for (const notifyView of state.notifiers) notifyView();
+        });
+      }
+      state.notifiers.add(notify);
+      let replaying = true;
+      const stop = client.watchFleet((feed) => {
+        // A replay of the feed already held changes nothing; a new snapshot on the open connection is current; a
+        // refusal, a feed while the connection is down, or another feed replayed to this new watcher is not.
+        if (feed !== state.feed) {
+          const fresh =
+            !replaying && (feed.unavailable ?? null) === null && feed.snapshot !== null && connectionOpen(client);
+          if (fresh) state.feedGeneration = state.generation;
+          else if (replaying) state.feedGeneration = -1;
+          state.feed = feed;
+        }
         notify();
       });
+      replaying = false;
+      return () => {
+        state.notifiers.delete(notify);
+        stop();
+      };
+    };
     fleetSubscribers.set(client, subscribe);
   }
   return subscribe;
 }
 
-/** The fleet snapshot and whether the host connection is open, watched while the caller is mounted. */
+/**
+ * The fleet snapshot sent on the current connection and whether that connection is open, watched while the caller is
+ * mounted. After a reconnect the snapshot is null until the host sends a new one.
+ */
 export function useFleetLoad(): { readonly snapshot: FleetSnapshot | null; readonly connected: boolean } {
   const client = useOptionalHostClient();
   const watchable = client !== null && typeof client.watchFleet === "function";
   const snapshot = useSyncExternalStore(
     watchable ? fleetSubscribe(client) : noSubscribe,
-    () => (client ? (latestFleet.get(client) ?? null) : null),
+    () => (watchable ? currentFleet(client) : null),
     () => null,
   );
   const connected = useSyncExternalStore(

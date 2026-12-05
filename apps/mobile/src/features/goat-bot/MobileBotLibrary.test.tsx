@@ -69,6 +69,17 @@ const clock = vi.hoisted(() => ({ now: 0 }));
 vi.mock("../../lib/clock", () => ({ useNowMinuteMs: () => clock.now || LIBRARY_NOW }));
 vi.mock("react-native", () => ({
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  TextInput: (props: {
+    accessibilityLabel?: string;
+    value?: string;
+    onChangeText?: (text: string) => void;
+  }) => (
+    <input
+      aria-label={props.accessibilityLabel}
+      value={props.value}
+      onChange={(event) => props.onChangeText?.(event.target.value)}
+    />
+  ),
   Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   Image: ({
     source,
@@ -374,7 +385,7 @@ const headings = () =>
     .filter((span) => span.parentElement?.firstElementChild === span && !span.closest("button"))
     .map((span) => span.textContent ?? "");
 
-it("puts the files under a heading for each day they were saved, the same date in another year apart", async () => {
+it("puts the files under Today, This week and Older, newest first", async () => {
   // Noon UTC keeps each file on the same calendar day in every test time zone.
   setup({
     data: {
@@ -393,23 +404,19 @@ it("puts the files under a heading for each day they were saved, the same date i
   const order = [
     "Today",
     "today.md",
-    "Yesterday",
+    "This week",
     "yesterday.md",
     "wednesday.md",
+    "Older",
     "last-week.md",
     "two-years-ago.md",
   ].map((part) => text.indexOf(part));
   expect(order.every((at) => at >= 0)).toBe(true);
   expect(order).toEqual([...order].sort((x, y) => x - y));
-  // Five days, five headings: the same date two years back is its own group, with its year.
-  const shown = headings();
-  expect(shown).toHaveLength(5);
-  expect(shown.slice(0, 2)).toEqual(["Today", "Yesterday"]);
-  expect(shown[4]).toContain("2024");
-  expect(shown.slice(0, 4).some((label) => label.includes("2026"))).toBe(false);
+  expect(headings()).toEqual(["Today", "This week", "Older"]);
 });
 
-it("keeps the focused row when Today becomes Yesterday at midnight", async () => {
+it("keeps the focused row when Today becomes This week at midnight", async () => {
   // Local times, so midnight is the device's midnight whatever the test time zone.
   setup({
     data: {
@@ -428,7 +435,101 @@ it("keeps the focused row when Today becomes Yesterday at midnight", async () =>
   await act(async () =>
     root?.render(<MobileBotLibrary environmentId={environmentId} connected supported />),
   );
-  expect(headings()).toEqual(["Yesterday"]);
+  expect(headings()).toEqual(["This week"]);
   expect(button("Open deck.pdf")).toBe(row);
   expect(document.activeElement).toBe(row);
+});
+
+async function search(text: string) {
+  const field = container.querySelector<HTMLInputElement>(
+    'input[aria-label="Search GOAT Bot\'s files"]',
+  );
+  expect(field).not.toBeNull();
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  await act(async () => {
+    setValue?.call(field, text);
+    field?.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+const rows = () =>
+  [...container.querySelectorAll("button")]
+    .map((item) => item.getAttribute("aria-label") ?? "")
+    .filter((label) => label.startsWith("Open "))
+    .map((label) => label.slice("Open ".length));
+
+it("searches the paths and filters All, Media and Files", async () => {
+  setup({
+    data: {
+      artifacts: [
+        file("deck.pdf", "2026-11-08T12:00:00.000Z"),
+        file("charts/chart.png", "2026-11-08T11:00:00.000Z"),
+        file("notes/plan.md", "2026-11-07T12:00:00.000Z"),
+        file("clips/demo.mov", "2026-11-01T12:00:00.000Z"),
+      ],
+      truncated: false,
+    },
+  });
+  await render();
+  expect(rows()).toEqual(["deck.pdf", "chart.png", "plan.md", "demo.mov"]);
+  await press("Media");
+  expect(rows()).toEqual(["chart.png", "demo.mov"]);
+  await press("Files");
+  expect(rows()).toEqual(["deck.pdf", "plan.md"]);
+  await search("NOTES");
+  expect(rows()).toEqual(["plan.md"]);
+  await press("All");
+  await search("chart");
+  expect(rows()).toEqual(["chart.png"]);
+  await search("budget");
+  expect(rows()).toEqual([]);
+  expect(container.textContent).toContain("No files match “budget”.");
+});
+
+it("says the Library holds every bot's files on this computer, and when the list was cut", async () => {
+  setup();
+  await render({ botName: "Scout" });
+  expect(container.textContent).toContain(
+    "Files every bot saved on this computer. They aren't kept apart per bot.",
+  );
+  expect(container.textContent).not.toContain("Showing the newest");
+  setup({
+    data: {
+      artifacts: [file("deck.pdf", "2026-11-08T12:00:00.000Z")],
+      truncated: true,
+    },
+  });
+  await render({ botName: "Scout" });
+  expect(container.textContent).toContain(
+    "Showing the newest 1 files only. Older files aren't listed.",
+  );
+  setup({ data: { artifacts: [], truncated: false } });
+  await render({ botName: "Scout" });
+  expect(container.textContent).toContain("Files Scout saves will appear here.");
+  expect(container.textContent).toContain("They aren't kept apart per bot.");
+});
+
+it("shows twenty files and Show more adds the rest", async () => {
+  setup({
+    data: {
+      artifacts: Array.from({ length: 25 }, (_, index) =>
+        file(`file-${String(index).padStart(2, "0")}.txt`, "2026-11-08T12:00:00.000Z"),
+      ),
+      truncated: false,
+    },
+  });
+  await render();
+  expect(rows()).toHaveLength(20);
+  await press("Show more (5)");
+  expect(rows()).toHaveLength(25);
+  expect(button("Show more (5)")).toBeUndefined();
+});
+
+it("reads nothing until the Library tab is open", async () => {
+  setup();
+  await render({ active: false });
+  expect(state.requested).not.toHaveBeenCalled();
+  expect(state.refresh).not.toHaveBeenCalled();
+  await render({ active: true });
+  expect(state.requested).toHaveBeenCalledWith({ environmentId, input: {} });
+  expect(state.refresh).toHaveBeenCalledTimes(1);
 });
