@@ -579,17 +579,24 @@ pub(crate) async fn scan_thread(host: &Host, rt: &Arc<SlackRuntime>, thread_id: 
             let shown = super::agent::plan(&streamed, &owned);
             let mut consumed = Vec::new();
             for ((seq, line), shown) in replies.iter().zip(shown) {
-                if let Some(record) = shown {
-                    consumed.push(record);
-                    continue;
-                }
+                let text = match shown {
+                    Some((record, super::agent::Covered::All)) => {
+                        consumed.push(record);
+                        continue;
+                    }
+                    Some((record, super::agent::Covered::Rest(rest))) => {
+                        consumed.push(record);
+                        rest
+                    }
+                    None => line.text.clone(),
+                };
                 manager.enqueue_reply(
                     &scanned.connection_id,
                     &holder,
                     lease_seq,
                     format!("notify:{}:{seq}", scanned.thread_id),
                     scanned.reply_address.clone(),
-                    line.text.clone(),
+                    text,
                     now_ms(),
                 )?;
             }

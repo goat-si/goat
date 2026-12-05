@@ -839,8 +839,10 @@ async fn a_bound_bots_reply_carries_its_name_and_falls_back_without_customize() 
     h.host.shutdown().await;
 }
 
-/// A stream recorded for its run survives a restart of the Slack runtime: the result line of that
-/// run is not posted, while the same words from another run are.
+/// A stream's record survives a restart of the Slack runtime: the result line of a run whose
+/// stream Slack fully confirmed is not posted; a run whose stream was cut short (its last chunk
+/// unconfirmed when the host went down) gets only the unconfirmed rest; another run's line is
+/// posted whole.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_streamed_answer_is_not_posted_again_after_a_restart() {
     let (h, rt, lease_seq) = connected(held()).await;
@@ -853,12 +855,24 @@ async fn a_streamed_answer_is_not_posted_again_after_a_restart() {
         .card(&thread)
         .and_then(|c| c.active_run_id)
         .expect("active run");
+    let now = super::super::now_ms();
     rt.conversations()
-        .record_streamed(
+        .begin_streamed(
             thread.as_str(),
             run.as_str(),
             "Deployed to staging.",
-            super::super::now_ms(),
+            20,
+            now,
+            60_000,
+        )
+        .unwrap();
+    rt.conversations()
+        .begin_streamed(
+            thread.as_str(),
+            "run_cut",
+            "Rolled back staging.",
+            12,
+            now,
             60_000,
         )
         .unwrap();
@@ -892,17 +906,27 @@ async fn a_streamed_answer_is_not_posted_again_after_a_restart() {
                     Some(goat2_contracts::RunId::new("run_other")),
                     "Deployed to staging.",
                 ),
+                notified(
+                    Some(goat2_contracts::RunId::new("run_cut")),
+                    "Rolled back staging.",
+                ),
             ],
         )
         .unwrap();
     scan_thread(&h.host, &rt, thread.as_str()).await;
     flush_once(&rt, DEFAULT_CONNECTION_ID, lease_seq).await;
     wait_for(|| (posts_of(&h, "Deployed to staging.") == 1).then_some(())).await;
+    wait_for(|| (posts_of(&h, "staging.") == 1).then_some(())).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(
         posts_of(&h, "Deployed to staging."),
         1,
         "only the other run's line"
+    );
+    assert_eq!(
+        posts_of(&h, "Rolled back staging."),
+        0,
+        "never what Slack confirmed"
     );
     assert!(
         rt.conversations()
@@ -1019,40 +1043,52 @@ async fn a_bound_bots_card_falls_back_to_its_name_before_the_text_without_custom
     h.host.shutdown().await;
 }
 
-/// The stream's record covers only text Slack confirmed and is on disk before chat.stopStream
-/// goes out: a stop whose outcome is unknown keeps it (the answer is not posted again); a last
-/// part Slack refused leaves no record (the outbox posts the whole answer).
+/// The stream's record says what is about to be sent before each send and what Slack confirmed
+/// after it, and is on disk before chat.stopStream goes out. A stop whose outcome is unknown
+/// still covers the confirmed answer (not posted again); a last part Slack refused is posted by
+/// the outbox, and only that part.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_stream_record_covers_only_confirmed_text_and_precedes_the_stop() {
+async fn the_stream_record_tracks_confirmed_text_and_precedes_the_stop() {
     let (h, rt, lease_seq) = connected(held()).await;
     let store = rt.conversations().clone();
     let watched: Arc<Mutex<Option<String>>> = Arc::default();
     let recorded_before_stop: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let saved_before_append: Arc<Mutex<Vec<bool>>> = Arc::default();
     let refuse_appends = Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
         let store = store.clone();
-        let (watched, seen, refuse) = (
+        let (watched, seen, saved, refuse) = (
             watched.clone(),
             recorded_before_stop.clone(),
+            saved_before_append.clone(),
             refuse_appends.clone(),
         );
-        answer_with(&h, move |method, _| match method {
-            "slack/stream_start" => Some(Ok(
-                json!({ "channelId": CHANNEL, "ts": "1700001400.000100" }),
-            )),
-            "slack/stream_append" if refuse.load(std::sync::atomic::Ordering::SeqCst) => {
-                Some(Err(slack_refusal("message_not_found")))
+        answer_with(&h, move |method, params| {
+            let thread = watched.lock().unwrap().clone().unwrap_or_default();
+            let records = store.streamed(&thread).unwrap();
+            match method {
+                "slack/stream_start" => Some(Ok(
+                    json!({ "channelId": CHANNEL, "ts": "1700001400.000100" }),
+                )),
+                "slack/stream_append" => {
+                    // The text about to go out is on disk, not yet counted as shown.
+                    let part = params["markdownText"].as_str().unwrap_or_default();
+                    saved.lock().unwrap().push(records.last().is_some_and(|r| {
+                        r.text.ends_with(part) && r.shown_len + part.len() == r.text.len()
+                    }));
+                    Some(if refuse.load(std::sync::atomic::Ordering::SeqCst) {
+                        Err(slack_refusal("message_not_found"))
+                    } else {
+                        Ok(json!({ "ok": true }))
+                    })
+                }
+                "slack/stream_stop" => {
+                    seen.lock().unwrap().push(!records.is_empty());
+                    // The helper timed out holding the stop: its outcome is unknown.
+                    Some(Err(SlackTransportError::Timeout(Duration::from_secs(20))))
+                }
+                _ => None,
             }
-            "slack/stream_append" => Some(Ok(json!({ "ok": true }))),
-            "slack/stream_stop" => {
-                let thread = watched.lock().unwrap().clone().unwrap_or_default();
-                seen.lock()
-                    .unwrap()
-                    .push(!store.streamed(&thread).unwrap().is_empty());
-                // The helper timed out holding the stop: its outcome is unknown.
-                Some(Err(SlackTransportError::Timeout(Duration::from_secs(20))))
-            }
-            _ => None,
         });
     }
 
@@ -1062,7 +1098,11 @@ async fn the_stream_record_covers_only_confirmed_text_and_precedes_the_stop() {
     let seq = stream_answer(&h, &first, "item-unknown", "Checked. ", "Unknown stop.").await;
     wait_for(|| scanned_past(&rt, &first, seq).then_some(())).await;
     flush_once(&rt, DEFAULT_CONNECTION_ID, lease_seq).await;
-    assert_eq!(posts_of(&h, full), 0, "an unknown stop counts as shown");
+    assert_eq!(
+        posts_of(&h, full),
+        0,
+        "a confirmed answer is not posted again"
+    );
     let tail = h
         .calls("slack/stream_append")
         .pop()
@@ -1073,13 +1113,16 @@ async fn the_stream_record_covers_only_confirmed_text_and_precedes_the_stop() {
     let second = ask_bot(&h, &rt, lease_seq, "EvStop2x", "1700001420.000100").await;
     *watched.lock().unwrap() = Some(second.as_str().to_owned());
     stream_answer(&h, &second, "item-refused", "Checked. ", "Refused tail.").await;
-    wait_for(|| (posts_of(&h, "Checked. Refused tail.") == 1).then_some(())).await;
-
+    wait_for(|| (posts_of(&h, "Refused tail.") == 1).then_some(())).await;
     assert_eq!(
-        *recorded_before_stop.lock().unwrap(),
-        [true, false],
-        "a record before the first stop; none for the stream Slack cut short"
+        posts_of(&h, "Checked. Refused tail."),
+        0,
+        "the confirmed head is not repeated"
     );
+
+    assert_eq!(*recorded_before_stop.lock().unwrap(), [true, true]);
+    let saved = saved_before_append.lock().unwrap().clone();
+    assert!(!saved.is_empty() && saved.iter().all(|s| *s), "{saved:?}");
     assert!(store.streamed(first.as_str()).unwrap().is_empty());
     assert!(store.streamed(second.as_str()).unwrap().is_empty());
     h.host.shutdown().await;

@@ -190,18 +190,61 @@ fn already_shown(streamed: &str, line: &ReplyLine) -> bool {
             && shown[..shown.len() - text.len()].ends_with(char::is_whitespace))
 }
 
-/// For each reply line, the streamed record of its own run that already showed it (each record
-/// matches one line at most). A line of another run, or of no run, never matches.
-pub(crate) fn plan(records: &[SlackStreamedText], lines: &[ReplyLine]) -> Vec<Option<i64>> {
+/// What a stream of the line's run already put in Slack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Covered {
+    /// Slack confirmed all of it: the outbox posts nothing.
+    All,
+    /// The stream was cut short (a refused part, or a crash before its progress was saved):
+    /// the outbox posts the line past what Slack confirmed. It may repeat the last uncertain
+    /// chunk; it never repeats what Slack confirmed and never drops what it did not.
+    Rest(String),
+}
+
+fn covered(record: &SlackStreamedText, line: &ReplyLine) -> Option<Covered> {
+    let shown = record.shown();
+    if already_shown(shown, line) {
+        return Some(Covered::All);
+    }
+    let (shown, text, attempted) = (shown.trim(), line.text.trim(), record.text.trim());
+    if text.is_empty()
+        || !text.starts_with(shown)
+        || !(attempted.starts_with(text) || text.starts_with(attempted))
+    {
+        return None;
+    }
+    let rest = text[shown.len()..].trim_start();
+    Some(if rest.is_empty() {
+        Covered::All
+    } else {
+        Covered::Rest(rest.to_owned())
+    })
+}
+
+/// For each reply line, the stream record of its own run that covers it, and how (each record
+/// covers one line at most; a full match wins over a partial one). A line of another run, or of
+/// no run, is never covered.
+pub(crate) fn plan(
+    records: &[SlackStreamedText],
+    lines: &[ReplyLine],
+) -> Vec<Option<(i64, Covered)>> {
     let mut pool: Vec<&SlackStreamedText> = records.iter().collect();
     lines
         .iter()
         .map(|line| {
             let run = line.run_id.as_deref()?;
-            let found = pool
+            let candidates: Vec<(usize, Covered)> = pool
                 .iter()
-                .position(|r| r.run_id == run && already_shown(&r.text, line))?;
-            Some(pool.remove(found).id)
+                .enumerate()
+                .filter(|(_, r)| r.run_id == run)
+                .filter_map(|(i, r)| covered(r, line).map(|c| (i, c)))
+                .collect();
+            let (index, how) = candidates
+                .iter()
+                .find(|(_, c)| *c == Covered::All)
+                .or_else(|| candidates.first())
+                .cloned()?;
+            Some((pool.remove(index).id, how))
         })
         .collect()
 }
@@ -521,6 +564,8 @@ struct LiveText {
     stream: u64,
     /// The run the item belongs to (the thread's active run when its stream started).
     run_id: Option<String>,
+    /// The stream's durable record ([SlackStreamedText]).
+    record: Option<i64>,
     /// UTF-16 units of the item received: the next delta's offset.
     units: u64,
     text: String,
@@ -543,6 +588,7 @@ impl LiveText {
             item_id,
             stream,
             run_id: None,
+            record: None,
             units: offset,
             text: String::new(),
             sent: 0,
@@ -688,6 +734,8 @@ async fn flush(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str, live: &mut 
     };
     let pending = live.text[live.sent..].to_owned();
     if let Some(ts) = live.ts.clone() {
+        // What is about to be sent is saved first, what Slack confirmed right after.
+        save_progress(rt, live.record, &live.text, live.sent).await;
         let append = json!({
             "connectionId": target.connection_id,
             "leaseSeq": lease_seq,
@@ -696,9 +744,12 @@ async fn flush(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str, live: &mut 
             "markdownText": pending,
         });
         match call(rt, "slack/stream_append", append).await {
-            Ok(_) => live.sent = live.text.len(),
+            Ok(_) => {
+                live.sent = live.text.len();
+                save_progress(rt, live.record, &live.text, live.sent).await;
+            }
             Err(err) => {
-                // The whole item goes out through the outbox once it ends ([finish]).
+                // The outbox posts what Slack did not confirm once the item ends ([finish]).
                 debug_failure("stream append", rt, &target.connection_id, &err);
                 live.broken = true;
             }
@@ -738,6 +789,26 @@ async fn flush(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str, live: &mut 
         .card(&ThreadId::new(thread_id.to_owned()))
         .and_then(|c| c.active_run_id)
         .map(|run| run.as_str().to_owned());
+    // A stream needs its durable record (run and progress) first; without one the outbox has it.
+    live.record = match live.run_id.clone() {
+        Some(run_id) => {
+            let store = rt.conversations.clone();
+            let (id, text) = (thread_id.to_owned(), live.text.clone());
+            tokio::task::spawn_blocking(move || {
+                store.begin_streamed(&id, &run_id, &text, 0, now_ms(), STREAMED_KEEP_MS)
+            })
+            .await
+            .ok()
+            .and_then(Result::ok)
+        }
+        None => None,
+    };
+    if live.record.is_none() {
+        live.skip = true;
+        rt.agent.set_stream_active(thread_id, false);
+        rescan(host, rt, thread_id);
+        return;
+    }
     let bot_name = rt
         .agent
         .lock()
@@ -783,6 +854,7 @@ async fn flush(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str, live: &mut 
                     .unwrap_or(&target.channel_id)
                     .to_owned();
                 live.sent = live.text.len();
+                save_progress(rt, live.record, &live.text, live.sent).await;
                 return;
             }
             live.skip = true;
@@ -803,31 +875,29 @@ async fn flush(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str, live: &mut 
     rescan(host, rt, thread_id);
 }
 
+/// Saves a stream's progress (best effort: a stale record only makes the outbox repeat a chunk).
+async fn save_progress(rt: &SlackRuntime, record: Option<i64>, text: &str, shown_len: usize) {
+    let Some(id) = record else {
+        return;
+    };
+    let store = rt.conversations.clone();
+    let text = text.to_owned();
+    let saved =
+        tokio::task::spawn_blocking(move || store.progress_streamed(id, &text, shown_len)).await;
+    if !matches!(saved, Ok(Ok(()))) {
+        tracing::debug!("Slack stream progress not saved");
+    }
+}
+
 /// The item ended. Its last text goes out as an append Slack confirms (never inside the stop),
-/// then the item is recorded durably for its run, then the stream stops. The record only ever
-/// covers text Slack took, so a crash after it leaves a stream that already shows the whole
-/// answer, and the outbox never posts that answer again. A tail Slack did not confirm (refused,
-/// or an unknown outcome) breaks the stream: no record, and the outbox posts the whole answer.
+/// then the stream stops. The stream's record holds what Slack confirmed (saved around every
+/// send), so the outbox posts only what Slack did not confirm, whatever happened in between.
 async fn finish(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str, mut live: LiveText) {
     let Some(ts) = live.ts.clone() else {
         return;
     };
     if !live.broken && live.sent < live.text.len() {
         flush(host, rt, thread_id, &mut live).await;
-    }
-    if !live.broken
-        && live.sent >= live.text.len()
-        && let Some(run_id) = live.run_id.clone()
-    {
-        let store = rt.conversations.clone();
-        let (id, text) = (thread_id.to_owned(), live.text.clone());
-        let recorded = tokio::task::spawn_blocking(move || {
-            store.record_streamed(&id, &run_id, &text, now_ms(), STREAMED_KEEP_MS)
-        })
-        .await;
-        if !matches!(recorded, Ok(Ok(_))) {
-            tracing::debug!(thread = %thread_id, "Slack stream not recorded; the outbox posts its text");
-        }
     }
     stop_stream(rt, thread_id, &live, &ts).await;
     rt.agent.set_stream_active(thread_id, false);
@@ -1925,11 +1995,12 @@ mod unit {
 
     #[test]
     fn a_stream_only_covers_lines_of_its_own_run_once() {
-        let record = |id: i64, run: &str, text: &str| SlackStreamedText {
+        let record = |id: i64, run: &str, text: &str, shown_len: usize| SlackStreamedText {
             id,
             thread_id: "thr".into(),
             run_id: run.into(),
             text: text.into(),
+            shown_len,
             created_at_ms: 0,
         };
         let line = |run: Option<&str>, text: &str, is_result: bool| ReplyLine {
@@ -1938,8 +2009,12 @@ mod unit {
             run_id: run.map(str::to_owned),
         };
         let records = [
-            record(1, "run_1", "Checking now. All pass."),
-            record(2, "run_1", "Checking now."),
+            record(1, "run_1", "Checking now. All pass.", 23),
+            record(2, "run_1", "Checking now.", 13),
+            // Cut short: Slack confirmed "Deploying" only.
+            record(3, "run_3", "Deploying now. Done", 9),
+            // Nothing confirmed.
+            record(4, "run_4", "Hi", 0),
         ];
         let lines = [
             // Another run says the same: posted.
@@ -1950,8 +2025,21 @@ mod unit {
             line(Some("run_1"), "All pass.", true),
             // Each record covers one line only.
             line(Some("run_1"), "Checking now.", false),
+            line(Some("run_3"), "Deploying now. Done.", true),
+            line(Some("run_4"), "Hi there.", true),
         ];
-        assert_eq!(plan(&records, &lines), [None, None, Some(2), Some(1), None]);
+        assert_eq!(
+            plan(&records, &lines),
+            [
+                None,
+                None,
+                Some((2, Covered::All)),
+                Some((1, Covered::All)),
+                None,
+                Some((3, Covered::Rest("now. Done.".into()))),
+                Some((4, Covered::Rest("Hi there.".into()))),
+            ]
+        );
     }
 
     #[test]
