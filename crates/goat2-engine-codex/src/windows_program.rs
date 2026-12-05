@@ -36,10 +36,11 @@ pub enum ProgramKind {
     Bare,
     /// `C:\...`, `C:/...` or a `\\server\share` path: started as given.
     Absolute,
-    /// A folder relative to the working folder (`bin\codex.exe`).
+    /// Relative to the child's working folder: a folder in it (`bin\codex.exe`), or rooted on its
+    /// drive (`\tools\codex.exe`), which is how Windows reads it for that folder.
     Relative,
-    /// Drive-relative (`C:codex`) or rooted on the current drive (`\codex.exe`): depends on host
-    /// state the child does not share, so it is refused.
+    /// Drive-relative (`C:codex`): depends on a per-drive current folder the child does not share,
+    /// so it is refused.
     NotFullPath,
 }
 
@@ -59,7 +60,7 @@ fn is_absolute(text: &str) -> bool {
 pub fn classify(program: &str) -> ProgramKind {
     if is_absolute(program) {
         ProgramKind::Absolute
-    } else if program.starts_with(is_separator) || program.contains(':') {
+    } else if program.contains(':') {
         ProgramKind::NotFullPath
     } else if program.contains(is_separator) {
         ProgramKind::Relative

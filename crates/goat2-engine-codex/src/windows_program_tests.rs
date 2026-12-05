@@ -277,8 +277,9 @@ fn programs_are_classified_as_windows_reads_them() {
         (r"bin\codex.exe", ProgramKind::Relative),
         ("bin/codex.exe", ProgramKind::Relative),
         ("C:codex", ProgramKind::NotFullPath),
-        (r"\codex.exe", ProgramKind::NotFullPath),
-        ("/codex.exe", ProgramKind::NotFullPath),
+        ("C:tools\\codex.exe", ProgramKind::NotFullPath),
+        (r"\tools\codex.exe", ProgramKind::Relative),
+        ("/nonexistent/codex", ProgramKind::Relative),
     ] {
         assert_eq!(classify(program), kind, "{program}");
     }
