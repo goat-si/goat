@@ -15395,7 +15395,10 @@ while True:
             }
         })
         .await;
-        assert!(old_gone.is_ok(), "recycled driver pid {old_pid} must be stopped");
+        assert!(
+            old_gone.is_ok(),
+            "recycled driver pid {old_pid} must be stopped"
+        );
 
         let press_count = std::fs::read_to_string(&log)
             .unwrap()
