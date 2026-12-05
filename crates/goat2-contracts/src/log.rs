@@ -644,6 +644,11 @@ pub struct InputAccepted {
     #[serde(default, skip_serializing_if = "is_false")]
     #[ts(type = "true", optional)]
     pub starts_run: bool,
+    /// `send_input.modelOverride`: this input's reply runs on that model, alone in its run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<crate::ReplyModelOverride>")]
+    #[schemars(with = "Option<crate::ReplyModelOverride>")]
+    pub model_override: Option<Box<crate::ReplyModelOverride>>,
 }
 
 /// `input.changed`: a person edited an input that is still queued (`edit_queued`,
@@ -806,6 +811,10 @@ pub struct EngineTurnRef {
 pub struct RunAccepted {
     pub run_id: RunId,
     pub engine_turn_ref: EngineTurnRef,
+    /// What this run's reply runs on, written by a host with the bot model policy on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub actual_execution: Option<Box<crate::ActualExecution>>,
 }
 
 /// Engine location of an item: `(turnId, itemId)` inside the engine's own record.
@@ -1119,6 +1128,10 @@ pub struct RunFinished {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub token_usage: Option<Box<crate::ThreadTokenUsageSnapshot>>,
+    /// A run that failed before anything was sent because its model cannot run: the one cause.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model_unavailable: Option<Box<crate::ModelUnavailable>>,
 }
 
 /// `child.started` (parent log).
@@ -1589,6 +1602,11 @@ pub struct QueuedInput {
     #[ts(optional)]
     #[schemars(with = "CreationSource")]
     pub creation_source: Option<CreationSource>,
+    /// Copied from `input.accepted.modelOverride` and kept with the entry like the sender note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<crate::ReplyModelOverride>")]
+    #[schemars(with = "Option<crate::ReplyModelOverride>")]
+    pub model_override: Option<Box<crate::ReplyModelOverride>>,
 }
 
 /// Inputs held by a `resend` request. `request.resolved` outcome `resend` returns them to the
