@@ -70,6 +70,33 @@ export function serverHcRelPath(platform: ReleasePlatform): string { return plat
 export function serverPenRelPath(platform: ReleasePlatform): string { return platform === "windows" ? `${GOAT2_PEN_BINARY}.exe` : GOAT2_PEN_BINARY; }
 export function serverOrtRelPath(platform: ReleasePlatform): string | null { return platform === "linux" ? "libonnxruntime.so" : platform === "windows" ? "onnxruntime.dll" : null; }
 
+/** Pinned cua-driver files shipped beside goat2-host on Linux and Windows. */
+export const GOAT2_LINUX_CUA_ENTRIES = [
+  "cua-driver",
+  "cua-cursor-theme",
+  "wayland-helper/install.sh",
+  "wayland-helper/winrects@cua/metadata.json",
+  "wayland-helper/winrects@cua/extension.js",
+] as const;
+
+export const GOAT2_WINDOWS_CUA_ENTRIES = [
+  "cua-driver.exe",
+  "cua-cursor-theme.exe",
+  "cua-driver-uia.exe",
+] as const;
+
+export function serverCuaDriverEntries(platform: ReleasePlatform): readonly string[] {
+  if (platform === "linux") return GOAT2_LINUX_CUA_ENTRIES;
+  if (platform === "windows") return GOAT2_WINDOWS_CUA_ENTRIES;
+  return [];
+}
+
+export function serverCuaDriverBinaries(platform: ReleasePlatform): readonly string[] {
+  if (platform === "linux") return ["cua-driver", "cua-cursor-theme"];
+  if (platform === "windows") return GOAT2_WINDOWS_CUA_ENTRIES;
+  return [];
+}
+
 /** Every path (relative to the archive root folder) a server archive must hold. Packager, verifier, Rust updater and installers share this exact list. */
 export function requiredServerArchiveEntries(platform: ReleasePlatform, arch: "x64" | "arm64"): readonly string[] {
   const exe = platform === "windows" ? ".exe" : "";
@@ -89,6 +116,7 @@ export function requiredServerArchiveEntries(platform: ReleasePlatform, arch: "x
   } else {
     entries.push("hc", "herdr-core/LICENSE", "herdr-core/THIRD-PARTY-NOTICES");
   }
+  entries.push(...serverCuaDriverEntries(platform));
   if (serverHelpersForTarget(platform, arch).includes("speech-helper")) {
     entries.push("speech-helper/package.json", "speech-helper/dist/main.js", "speech-helper/node_modules/");
   }

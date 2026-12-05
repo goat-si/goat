@@ -578,6 +578,12 @@ async function seedCrossPlatformRepo(
     await mkdir(join(serverRuntimeDir, "herdr-core"), { recursive: true });
     await writeFile(join(serverRuntimeDir, "herdr-core", "LICENSE"), "Apache-2.0\n");
     await writeFile(join(serverRuntimeDir, "herdr-core", "THIRD-PARTY-NOTICES"), "notices\n");
+    await writeFile(join(serverRuntimeDir, "cua-driver"), binBytes, { mode: 0o755 });
+    await writeFile(join(serverRuntimeDir, "cua-cursor-theme"), binBytes, { mode: 0o755 });
+    await mkdir(join(serverRuntimeDir, "wayland-helper", "winrects@cua"), { recursive: true });
+    await writeFile(join(serverRuntimeDir, "wayland-helper", "install.sh"), "#!/usr/bin/env sh\n", { mode: 0o755 });
+    await writeFile(join(serverRuntimeDir, "wayland-helper", "winrects@cua", "metadata.json"), '{"uuid":"winrects@cua"}\n');
+    await writeFile(join(serverRuntimeDir, "wayland-helper", "winrects@cua", "extension.js"), "// ext\n");
   } else {
     await writeFile(join(serverRuntimeDir, "hc.exe"), buildMinimalPeBuffer("x64"));
     await writeFile(join(serverRuntimeDir, "onnxruntime.dll"), binBytes);
@@ -587,6 +593,9 @@ async function seedCrossPlatformRepo(
     await mkdir(join(serverRuntimeDir, "herdr-core", "THIRD-PARTY-NOTICES"), { recursive: true });
     await writeFile(join(serverRuntimeDir, "herdr-core", "LICENSE"), "Apache-2.0\n");
     await writeFile(join(serverRuntimeDir, "herdr-core", "THIRD-PARTY-NOTICES", "herdr-core.txt"), "notices\n");
+    await writeFile(join(serverRuntimeDir, "cua-driver.exe"), binBytes);
+    await writeFile(join(serverRuntimeDir, "cua-cursor-theme.exe"), binBytes);
+    await writeFile(join(serverRuntimeDir, "cua-driver-uia.exe"), binBytes);
   }
   const { publicKey } = generateKeyPairSync("ed25519");
   const pubKeyFile = join(baseDir, "release-public-key.pem");
@@ -649,6 +658,17 @@ describe("packagePlatformRelease", () => {
       await assert.rejects(() => packagePlatformRelease(options, runner), /herdr-core hc/u);
       await writeFile(join(serverRuntimeDir, "hc"), buildMinimalElfBuffer("x64"), { mode: 0o755 });
 
+      // Missing Linux CUA driver companion (wayland-helper/winrects@cua/metadata.json) fails closed.
+      await rm(join(serverRuntimeDir, "wayland-helper", "winrects@cua", "metadata.json"));
+      await assert.rejects(
+        () => packagePlatformRelease(options, runner),
+        /wayland-helper\/winrects@cua\/metadata\.json/u,
+      );
+      await writeFile(
+        join(serverRuntimeDir, "wayland-helper", "winrects@cua", "metadata.json"),
+        '{"uuid":"winrects@cua"}\n',
+      );
+
       // The Pen 2 node ships beside goat2-host: no goat2-pen in --bin-dir (scripts/release/build-pen.sh) builds no archive,
       // and neither does one built for the wrong architecture.
       await rm(join(binDir, GOAT2_PEN_BINARY));
@@ -703,6 +723,11 @@ describe("packagePlatformRelease", () => {
             const pen = await lstat(join(root, "resources", "bin", GOAT2_PEN_BINARY));
             assert.ok(pen.isFile() && (pen.mode & 0o111) !== 0, "resources/bin/goat2-pen is an executable file beside goat2-host");
             assert.ok((await lstat(join(root, "resources", "bin", "libonnxruntime.so"))).isFile());
+            assert.ok((await lstat(join(root, "resources", "bin", "cua-driver"))).isFile());
+            assert.ok((await lstat(join(root, "resources", "bin", "cua-cursor-theme"))).isFile());
+            assert.ok((await lstat(join(root, "resources", "bin", "wayland-helper", "install.sh"))).isFile());
+            assert.ok((await lstat(join(root, "resources", "bin", "wayland-helper", "winrects@cua", "metadata.json"))).isFile());
+            assert.ok((await lstat(join(root, "resources", "bin", "wayland-helper", "winrects@cua", "extension.js"))).isFile());
             assert.ok((await lstat(join(root, "resources", "browser-helper", "dist", "main.js"))).isFile());
             try {
               await lstat(join(root, "resources", "default_app.asar"));
@@ -826,6 +851,9 @@ describe("packagePlatformRelease", () => {
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\hc\.exe"/u);
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\goat2-pen\.exe"/u);
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\onnxruntime\.dll"/u);
+      assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\cua-driver\.exe"/u);
+      assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\cua-cursor-theme\.exe"/u);
+      assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\cua-driver-uia\.exe"/u);
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\conpty\\conpty\.dll"/u);
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\browser-helper\\dist\\main\.js"/u);
       // R5-P1-1: Hoisted helper packages appear as exact Delete/RMDir targets.
@@ -888,6 +916,29 @@ describe("packagePlatformRelease", () => {
       await rm(escapeLink, { force: true });
 
       // Wrong arch (requesting x64 with arm64 PE binaries) must be rejected before packing.
+      await rm(join(serverRuntimeDir, "cua-driver-uia.exe"));
+      await assert.rejects(
+        () =>
+          packagePlatformRelease(
+            {
+              platform: "windows",
+              arch: "arm64",
+              channel: "stable",
+              version: "1.0.0",
+              sha: TEST_SHA,
+              binDir,
+              outputDir,
+              publicKeyFile: pubKeyFile,
+              repoRoot,
+              electronDist,
+              serverRuntimeDir,
+            },
+            runner,
+          ),
+        /cua-driver-uia\.exe/u,
+      );
+      await writeFile(join(serverRuntimeDir, "cua-driver-uia.exe"), buildMinimalPeBuffer("arm64"));
+
       await assert.rejects(
         () =>
           packagePlatformRelease(

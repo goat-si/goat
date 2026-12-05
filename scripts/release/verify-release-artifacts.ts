@@ -12,8 +12,8 @@ import type {
 } from "./release-types.ts";
 import {
   assertCommonReportMatch, checkBundledPenVersion, checkEntitlementsProblems, checkExpectedBundledKey,
-  checkInfoPlistProblems, extractReportBundledKeySha, inspectHostBinariesArch,
-  inspectLinuxDesktopTree, inspectMachOArch, inspectNsisInstaller, inspectWindowsStagedAppDir,
+  checkInfoPlistProblems, extractReportBundledKeySha, inspectElfArch, inspectHostBinariesArch,
+  inspectLinuxDesktopTree, inspectMachOArch, inspectNsisInstaller, inspectPeMachine, inspectWindowsStagedAppDir,
   isPlainObject, parseVerifyReport, publicKeyPemSha256, readBundledPublicKeySha256,
   validateHostVersionStdout, validateLinuxDesktopTarEntries, validateMacZipListingEntries, validateReportInputsExact,
   validateWindowsZipListingLines, verifyBundledKeysMatchSigningPolicy,
@@ -77,6 +77,55 @@ async function checkRegularFile(filePath: string, label: string, item: string, p
     problems.push(`${label}: missing ${item}`);
     return false;
   }
+}
+
+async function verifyCuaDriverFiles(params: {
+  readonly binDir: string;
+  readonly label: string;
+  readonly prefix: string;
+  readonly platform: CrossPlatform;
+  readonly arch: CrossArch;
+  readonly problems: string[];
+  readonly checks: string[];
+}): Promise<boolean> {
+  const { binDir, label, prefix, platform, arch, problems, checks } = params;
+  const binaries = new Set(rt.serverCuaDriverBinaries(platform));
+  let driverBinOk = false;
+  for (const rel of rt.serverCuaDriverEntries(platform)) {
+    const full = join(binDir, rel);
+    const display = prefix ? `${prefix}/${rel}` : rel;
+    if (!(await checkRegularFile(full, label, display, problems))) continue;
+    if (binaries.has(rel)) {
+      if (platform === "linux") {
+        const st = await lstat(full);
+        if ((st.mode & 0o111) === 0) {
+          problems.push(`${label}: ${display} is not executable`);
+          continue;
+        }
+        const elf = await inspectElfArch(full);
+        if (!elf.ok) { problems.push(`${label}: ${display}: ${elf.error}`); continue; }
+        if (elf.arch !== arch) { problems.push(`${label}: ${display}: ELF arch mismatch (expected ${arch}, got ${elf.arch})`); continue; }
+        checks.push(`${label}: ${display} ELF arch (${elf.arch})`);
+        if (rel === "cua-driver") driverBinOk = true;
+      } else {
+        const pe = await inspectPeMachine(full);
+        if (!pe.ok) { problems.push(`${label}: ${display}: ${pe.error}`); continue; }
+        if (pe.machine !== arch) { problems.push(`${label}: ${display}: PE arch mismatch (expected ${arch}, got ${pe.machine})`); continue; }
+        checks.push(`${label}: ${display} PE arch (${pe.machine})`);
+        if (rel === "cua-driver.exe") driverBinOk = true;
+      }
+    } else {
+      if (platform === "linux" && rel === "wayland-helper/install.sh") {
+        const st = await lstat(full);
+        if ((st.mode & 0o111) === 0) {
+          problems.push(`${label}: ${display} is not executable`);
+          continue;
+        }
+      }
+      checks.push(`${label}: ${display}`);
+    }
+  }
+  return driverBinOk;
 }
 
 async function readXmlDict(
@@ -532,6 +581,10 @@ export async function verifyPlatformArtifacts(
             bundledPublicKeySha256 = tree.bundledPublicKeySha256;
             const exeName = options.channel === "nightly" ? "goat2-desktop-nightly" : "goat2-desktop"; // archived exe: macOS fuse policy
             await checkDesktopFuses({ platform: "linux", appDir: appRoot, exeName, label: desktopName, problems, checks });
+            const desktopCuaOk = await verifyCuaDriverFiles({
+              binDir: join(appRoot, "resources", "bin"), label: desktopName, prefix: "resources/bin",
+              platform: "linux", arch, problems, checks,
+            });
             if (tree.smokeReady) {
               const resBin = join(appRoot, "resources", "bin");
               const hostVer = await runner(join(resBin, "goat2-host"), ["version"]);
@@ -548,6 +601,11 @@ export async function verifyPlatformArtifacts(
               if (hcVer.exitCode !== 0) problems.push(`${desktopName}: resources/bin/hc --version failed (exit ${hcVer.exitCode})`);
               else checks.push(`${desktopName}: resources/bin/hc --version`);
               if (tree.penOk) await checkBundledPenVersion({ runner, penPath: join(resBin, rt.GOAT2_PEN_BINARY), version, label: desktopName, problems, checks });
+              if (desktopCuaOk) {
+                const cuaVer = await runner(join(resBin, "cua-driver"), ["--version"]);
+                if (cuaVer.exitCode !== 0) problems.push(`${desktopName}: resources/bin/cua-driver --version failed (exit ${cuaVer.exitCode})`);
+                else checks.push(`${desktopName}: resources/bin/cua-driver --version`);
+              }
             }
           }
         } finally {
@@ -565,6 +623,10 @@ export async function verifyPlatformArtifacts(
         });
         const exeName = `${options.channel === "nightly" ? "GOAT 2 (Nightly)" : "GOAT 2"}.exe`; // installed exe: fuses + integrity
         await checkDesktopFuses({ platform: "windows", appDir: stagedAppDir, exeName, label: `${desktopName} installed ${exeName}`, problems, checks });
+        await verifyCuaDriverFiles({
+          binDir: join(stagedAppDir, "resources", "bin"), label: "staged-app-dir", prefix: "resources/bin",
+          platform: "windows", arch, problems, checks,
+        });
       }
     }
   }
@@ -623,6 +685,9 @@ export async function verifyPlatformArtifacts(
               ...(bundledPublicKeySha256 !== null ? [{ sha256: bundledPublicKeySha256, source: "the desktop bundle's key" }] : []),
               ...(expectedPubSha256 !== undefined ? [{ sha256: expectedPubSha256, source: "--expect-public-key-file" }] : []),
             ],
+          });
+          await verifyCuaDriverFiles({
+            binDir: rootDir, label: cliName, prefix: "", platform, arch, problems, checks,
           });
           if (platform === "linux") {
             await auditLinuxTreeElfFloors({ rootDir, label: cliName, arch, problems, checks });

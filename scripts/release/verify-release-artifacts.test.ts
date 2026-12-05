@@ -286,7 +286,19 @@ async function seedServerPieces(
     } else {
       await mkdir(join(rootDir, rel, ".."), { recursive: true });
       const isWinX64Hc = platform === "windows" && (rel === "hc.exe" || rel === "conpty/conpty.dll" || rel === "conpty/x64/OpenConsole.exe");
-      const isBin = rel === "hc" || rel === "node/bin/node" || rel === "node/node.exe" || rel === "libonnxruntime.so" || rel === "onnxruntime.dll" || rel === "goat2-pen" || rel === "goat2-pen.exe";
+      const isBin =
+        rel === "hc" ||
+        rel === "node/bin/node" ||
+        rel === "node/node.exe" ||
+        rel === "libonnxruntime.so" ||
+        rel === "onnxruntime.dll" ||
+        rel === "goat2-pen" ||
+        rel === "goat2-pen.exe" ||
+        rel === "cua-driver" ||
+        rel === "cua-cursor-theme" ||
+        rel === "cua-driver.exe" ||
+        rel === "cua-cursor-theme.exe" ||
+        rel === "cua-driver-uia.exe";
       const content = isWinX64Hc ? buildMinimalPeBuffer("x64") : isBin ? exeBytes : rel === "release-public-key.pem" ? keyPem : "piece\n";
       await writeFile(join(rootDir, rel), content, { mode: 0o755 });
     }
@@ -363,7 +375,13 @@ function createMockPlatformRunner(params: {
           join(appRoot, `${linuxExe}.desktop`),
           `[Desktop Entry]\nType=Application\n${params.desktopExecLine ?? `Exec=${wrapperName} %U`}\n`,
         );
-        for (const b of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, "hc", "libonnxruntime.so"]) await writeFile(join(appRoot, "resources", "bin", b), elfBytes, { mode: 0o755 });
+        for (const b of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, "hc", "libonnxruntime.so", "cua-driver", "cua-cursor-theme"]) {
+          await writeFile(join(appRoot, "resources", "bin", b), elfBytes, { mode: 0o755 });
+        }
+        await mkdir(join(appRoot, "resources", "bin", "wayland-helper", "winrects@cua"), { recursive: true });
+        await writeFile(join(appRoot, "resources", "bin", "wayland-helper", "install.sh"), "#!/usr/bin/env sh\n", { mode: 0o755 });
+        await writeFile(join(appRoot, "resources", "bin", "wayland-helper", "winrects@cua", "metadata.json"), '{"uuid":"winrects@cua"}\n');
+        await writeFile(join(appRoot, "resources", "bin", "wayland-helper", "winrects@cua", "extension.js"), "// ext\n");
         await mkdir(join(appRoot, "resources", "herdr-core"), { recursive: true });
         await writeFile(join(appRoot, "resources", "herdr-core", "LICENSE"), "Apache-2.0\n");
         await writeFile(join(appRoot, "resources", "herdr-core", "THIRD-PARTY-NOTICES"), "notices\n");
@@ -428,6 +446,9 @@ async function seedWindowsStagedApp(
   await stageDesktopAppFixture(stagedDir, "windows", `${appName}.exe`, peBytes);
   for (const bin of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY]) {
     await writeFile(join(stagedDir, "resources", "bin", `${bin}.exe`), peBytes);
+  }
+  for (const cuaBin of ["cua-driver.exe", "cua-cursor-theme.exe", "cua-driver-uia.exe"]) {
+    await writeFile(join(stagedDir, "resources", "bin", cuaBin), peBytes);
   }
   await writeFile(join(stagedDir, "resources", "bin", "onnxruntime.dll"), peBytes);
   await writeFile(join(stagedDir, "resources", "bin", "hc.exe"), buildMinimalPeBuffer("x64"));
