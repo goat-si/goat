@@ -1,0 +1,40 @@
+name: GOAT 2 Windows fleet probe (goat2_win_fleet_probe; never merged)
+
+# Probe for goat2_win_fleet_probe: goat2-fleet tests and clippy on Windows (CI has no Windows job). No secrets.
+on:
+  push:
+    branches:
+      - goat2_win_fleet_probe_ci
+
+permissions:
+  contents: read
+
+jobs:
+  fleet:
+    name: goat2-fleet on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: goat2-win-fleet-probe
+          cache-on-failure: true
+      - name: test goat2-fleet
+        run: cargo test -p goat2-fleet --locked -- --nocapture
+      - name: clippy goat2-fleet
+        if: always()
+        run: cargo clippy -p goat2-fleet --all-targets --locked -- -D warnings
