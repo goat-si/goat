@@ -721,10 +721,12 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 /// folder without its database) is never renamed, reset or reused: the store is unavailable,
 /// keyed calls are refused (no clientRequestId runs twice), and the reason is reported (the
 /// host logs it once in its diagnostics) with the only way out: a person resets the store on
-/// purpose (quit GOAT, move mcp-keys and any mcp-keys.untrusted-* out of the data folder, start
-/// again; its saved outcomes are not carried over). Restoring permissions is never offered as a
-/// fix: handles another account opened while the store was permissive survive an ACL change
-/// (decision (b) after R2). Only a missing store is made,
+/// purpose (quit GOAT, move mcp-keys, any mcp-keys.untrusted-* and mcp-keys.refused out of the
+/// data folder, start again; its saved outcomes are not carried over). Every refusal of an
+/// existing store is recorded in mcp-keys.refused, which keeps it refused even if its
+/// permissions read as exact again. Restoring permissions is never offered as a fix: handles
+/// another account opened while the store was permissive survive an ACL change (coordinator
+/// 2026-12-05: decision (b) plus the refusal marker). Only a missing store is made,
 /// and it is made whole under a staging name (mcp-keys.creating-<uuid>, folder and database with
 /// the exact descriptor) and then renamed into place, so an interrupted creation never leaves a
 /// half-made store under the real name. A store that was set aside (mcp-keys.untrusted-*) with
@@ -811,7 +813,8 @@ mod windows {
                 "",
             ));
         }
-        if !exists(&dir)? {
+        let existed = exists(&dir)?;
+        if !existed {
             if let Some(aside) = set_aside_store(data_dir)? {
                 return Err(refused(
                     format!(
@@ -823,13 +826,30 @@ mod windows {
             }
             create(data_dir, &dir)?;
         }
+        match open_checked(&dir) {
+            Ok(Ok((folder, db))) => Ok(Pins(vec![data, folder, db])),
+            // Every refusal of a store that was already there is recorded (or says it could
+            // not be): a non-exact result, and any error opening or checking it (READ_CONTROL
+            // or FILE_READ_DATA denied, an unreadable side file, ...), whose reason it names.
+            Ok(Err(why)) if existed => Err(refused(why, &record_refusal(data_dir))),
+            Err(err) if existed => Err(refused(
+                format!("the key store could not be opened or checked ({err})"),
+                &record_refusal(data_dir),
+            )),
+            // The store this call just made: no refusal of an existing store to record.
+            Ok(Err(why)) => Err(refused(why, "")),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Open and check the store folder, then secure its database and side files before
+    /// SQLite opens anything; `Ok(Err(why))` when it is not exactly owner-only.
+    fn open_checked(dir: &Path) -> std::io::Result<Result<(Pinned, Pinned), String>> {
         // A junction, symlink or file in place of the folder is refused. Only read: the folder
         // is never changed here.
-        let folder = Pinned::open_readonly(&dir, Kind::Dir)?;
-        if let Err(why) = check(&folder, &dir)? {
-            drop(folder);
-            let note = record_refusal(data_dir);
-            return Err(refused(why, &note));
+        let folder = Pinned::open_readonly(dir, Kind::Dir)?;
+        if let Err(why) = check(&folder, dir)? {
+            return Ok(Err(why));
         }
         let path = dir.join(FILE);
         let db = Pinned::open(&path, Kind::File)?;
@@ -842,7 +862,7 @@ mod windows {
                 Pinned::open(&file, Kind::File)?.make_exact()?;
             }
         }
-        Ok(Pins(vec![data, folder, db]))
+        Ok(Ok((folder, db)))
     }
 
     /// Make the store whole under a staging name, then give it its name (a rename never
@@ -2056,5 +2076,92 @@ mod windows_tests {
             store.reserve(&key("b"), &args, t0 + 1).unwrap(),
             Found::Unknown
         ));
+    }
+
+    /// Writes the exact owner-only descriptor on `path` without reading the old one (icacls and
+    /// SetNamedSecurityInfo need READ_CONTROL, which the test denies): a handle opened with
+    /// WRITE_DAC | WRITE_OWNER only, then SetKernelObjectSecurity, through PowerShell so the
+    /// test does not use the module it checks.
+    fn write_exact_acl_blind(path: &Path) {
+        let script = r#"
+param([string]$Path, [string]$Sid)
+$ErrorActionPreference = 'Stop'
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class BlindAcl {
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string s, uint r, out IntPtr sd, IntPtr n);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr sa, uint c, uint f, IntPtr t);
+  [DllImport("advapi32.dll", SetLastError = true)]
+  static extern bool SetKernelObjectSecurity(IntPtr h, uint info, IntPtr sd);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  public static int Set(string path, string sddl) {
+    IntPtr sd; if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, out sd, IntPtr.Zero)) return -1;
+    IntPtr h = CreateFileW(path, 0x00040000u | 0x00080000u, 7, IntPtr.Zero, 3, 0x02000000u | 0x00200000u, IntPtr.Zero);
+    if (h == new IntPtr(-1)) return -2;
+    bool ok = SetKernelObjectSecurity(h, 0x80000000u | 0x4u | 0x1u, sd);
+    CloseHandle(h); return ok ? 0 : Marshal.GetLastWin32Error();
+  }
+}
+'@
+exit [BlindAcl]::Set($Path, "O:${Sid}D:P(A;OICI;FA;;;${Sid})")
+"#;
+        // Closed before PowerShell reads it (an open NamedTempFile is not shared); removed on drop.
+        let file = tempfile::Builder::new()
+            .suffix(".ps1")
+            .tempfile()
+            .unwrap()
+            .into_temp_path();
+        std::fs::write(&file, script).unwrap();
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&file)
+            .arg(path)
+            .arg(user_sid())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "blind ACL write failed: {:?} {} {}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// Last reopen (marker delta check P1): an existing mcp-keys folder that cannot even be
+    /// opened or read (READ_CONTROL denied, including to the owner through OWNER RIGHTS, or
+    /// FILE_READ_DATA denied) is refused through record_refusal: the marker is written and the
+    /// reason names the underlying error. Once the ACL is exact again it stays refused.
+    #[test]
+    fn an_unreadable_store_folder_is_refused_and_recorded() {
+        let me = user_sid();
+        for (deny, owner_rights) in [("(RC)", true), ("(RD)", false)] {
+            let data = tempfile::tempdir().unwrap();
+            write_outcomes(data.path());
+            let dir = data.path().join(DIR);
+            icacls(&dir, &["/deny", &format!("*{me}:{deny}")]);
+            if owner_rights {
+                icacls(&dir, &["/deny", &format!("*S-1-3-4:{deny}")]);
+            }
+            let (handle, reason) = open_handle_explained(Some(data.path().to_path_buf()));
+            let reason = reason.unwrap_or_default();
+            // Restore an exact ACL before asserting, so a failure leaks no deny entry.
+            write_exact_acl_blind(&dir);
+            assert!(matches!(handle.0, Keys::Unavailable), "{deny}: opened");
+            assert!(
+                marker(data.path()).exists(),
+                "{deny}: refusal not recorded: {reason}"
+            );
+            assert!(
+                reason.contains("os error 5"),
+                "{deny}: no underlying error: {reason}"
+            );
+            assert!(is_owner_only(&dir).unwrap(), "{deny}: ACL not exact again");
+            let (handle, reason) = open_handle_explained(Some(data.path().to_path_buf()));
+            assert!(matches!(handle.0, Keys::Unavailable), "{deny}: reopened");
+            assert!(reason.unwrap().contains("mcp-keys.refused"));
+        }
     }
 }
