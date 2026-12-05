@@ -5,7 +5,7 @@
 // without a project sends no cwd. The host's projects (subscribe_projects) are published here by thread mode, so v1's
 // useProjects (seam state/entities) lists them with the scratch project.
 import type { EnvironmentProject } from "@goat/client-runtime/state/models";
-import { EnvironmentId, OrchestrationProjectShell, type ModelSelection, type ProjectId, type ScopedProjectRef, type ThreadId } from "@goat/contracts";
+import { EnvironmentId, OrchestrationProjectShell, repositoryGroupingKeyOf, type ModelSelection, type ProjectId, type RepositoryIdentity, type ScopedProjectRef, type ThreadId } from "@goat/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { useSyncExternalStore } from "react";
@@ -14,6 +14,7 @@ import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { resolveNewDraftStartFromOrigin } from "../../lib/chatThreadActions";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { normalizeWireProject } from "./wireProject";
+import { folderNameOf } from "./remoteProject";
 
 export const GOAT2_NEW_THREAD_DRAFT_ID = "goat2-new-thread";
 /** Last-used project key persisted across reloads (matches GOAT 1 useHandleNewThread.ts:65). */
@@ -141,22 +142,89 @@ export function __resetNewThreadDraftForTests(): void {
   draftListed = null;
   sessionCache = null;
   localProjects = []; localUnavailable = null; localDraftTarget = null;
+  carriedProject = null;
   set({ machine: null, machineRevision: 0, projectId: null, logicalProjectKey: null, hostProjects: [], remoteProviders: null, worktreeProjectIds: [], projectsUnavailable: null, workspace: LOCAL_WORKSPACE });
 }
 
 export function targetNewThreadMachine(machine: MachineRef | null) {
   if (state.machine?.nodeId === machine?.nodeId) return;
+  carriedProject = carryOf(newThreadProject(state));
   workspaceExplicit = false;
   if (!state.machine && machine) localDraftTarget = { projectId: state.projectId, logicalProjectKey: state.logicalProjectKey };
-  const next = { ...state, machine, machineRevision: state.machineRevision + 1, hostProjects: machine ? [] : localProjects, remoteProviders: null, worktreeProjectIds: [], projectsUnavailable: machine ? null : localUnavailable, projectId: machine ? GOAT2_SCRATCH_PROJECT_ID : localDraftTarget?.projectId ?? null, logicalProjectKey: machine ? null : localDraftTarget?.logicalProjectKey ?? null, workspace: LOCAL_WORKSPACE };
-  set(machine ? next : { ...next, workspace: defaultWorkspaceForProject(newThreadProject(next)) });
-  if (!machine) localDraftTarget = null;
+  // Back on this machine, the same project here wins over the one chosen before leaving (GOAT 1 keeps the logical project).
+  const localMatch = machine ? null : matchCarriedProject(carriedProject, localProjects);
+  const next = { ...state, machine, machineRevision: state.machineRevision + 1, hostProjects: machine ? [] : localProjects, remoteProviders: null, worktreeProjectIds: [], projectsUnavailable: machine ? null : localUnavailable, projectId: machine ? GOAT2_SCRATCH_PROJECT_ID : (localMatch?.id as ProjectId | undefined) ?? localDraftTarget?.projectId ?? null, logicalProjectKey: machine ? null : localMatch ? null : localDraftTarget?.logicalProjectKey ?? null, workspace: LOCAL_WORKSPACE };
+  if (machine) { set(next); return; }
+  set({ ...next, workspace: localMatch ? carriedWorkspace(carriedProject, newThreadProject(next), true) : defaultWorkspaceForProject(newThreadProject(next)) });
+  carriedProject = null;
+  localDraftTarget = null;
 }
 
 export function setRemoteNewThreadOptions(machine: MachineRef, projects: WireProject[], providers: ServerProviderEntry[], worktreeProjectIds: string[]) {
   if (state.machine?.nodeId !== machine.nodeId) return;
+  // The project the draft had before the switch, if this machine has it and no project was chosen here since.
+  const carry = carriedProject;
+  const match = state.projectId === GOAT2_SCRATCH_PROJECT_ID ? matchCarriedProject(carry, projects) : null;
+  carriedProject = null;
+  if (match) {
+    const next = { ...state, hostProjects: projects, remoteProviders: providers, worktreeProjectIds, projectsUnavailable: null, projectId: match.id as ProjectId, logicalProjectKey: null };
+    set({ ...next, workspace: carriedWorkspace(carry, newThreadProject(next), worktreeProjectIds.includes(match.id)) });
+    return;
+  }
   const workspace = state.projectId && worktreeProjectIds.includes(state.projectId) ? state.workspace : LOCAL_WORKSPACE;
   set({ ...state, hostProjects: projects, remoteProviders: providers, worktreeProjectIds, projectsUnavailable: null, workspace });
+}
+
+/**
+ * The project a machine switch carries over. GOAT 1 retargets the draft to the same logical project on the picked machine
+ * (ChatView.tsx:1148-1158, useLogicalProjectEnvironments.ts:57-64 @ 916b5ccc1b2): the same repository grouping key
+ * (repositoryGroupingKeyOf, v1 environment.ts:428-430); GOAT 2 also matches a project without an identity by its folder
+ * name, as remote threads join projects here (remoteProject.ts). An explicit workspace choice carries too
+ * (v1 retargetDraftWorkspace.ts:80-89); a new worktree's base ref does not (the refs are that machine's).
+ */
+interface CarriedProject {
+  readonly repositoryKey: string | null;
+  readonly folder: string;
+  readonly envMode: NewThreadWorkspace["envMode"];
+  readonly startFromOrigin: boolean;
+  readonly explicit: boolean;
+}
+let carriedProject: CarriedProject | null = null;
+
+function repositoryKeyOf(identity: RepositoryIdentity | WireProject["repositoryIdentity"] | null | undefined): string | null {
+  return identity ? repositoryGroupingKeyOf(identity as RepositoryIdentity) : null;
+}
+
+function carryOf(project: EnvironmentProject): CarriedProject | null {
+  if (project.id === GOAT2_SCRATCH_PROJECT_ID) return null;
+  return { repositoryKey: repositoryKeyOf(project.repositoryIdentity), folder: folderNameOf(project.workspaceRoot), envMode: state.workspace.envMode, startFromOrigin: state.workspace.startFromOrigin, explicit: workspaceExplicit };
+}
+
+/** The one active project on the target machine that is the carried project, else null (none, or two equally good). */
+export function matchCarriedProject(carry: CarriedProject | null, projects: ReadonlyArray<WireProject>): WireProject | null {
+  if (!carry) return null;
+  const active = projects.filter((p) => !p.archivedAt && !p.deletedAt);
+  const sameFolder = (p: WireProject) => carry.folder !== "" && folderNameOf(p.workspaceRoot) === carry.folder;
+  if (carry.repositoryKey !== null) {
+    const byKey = active.filter((p) => repositoryKeyOf(p.repositoryIdentity) === carry.repositoryKey);
+    if (byKey.length === 1) return byKey[0] ?? null;
+    if (byKey.length > 1) { const byFolder = byKey.filter(sameFolder); return byFolder.length === 1 ? (byFolder[0] ?? null) : null; }
+  }
+  // No identity on one side: the folder name, among projects that do not name another repository.
+  const byFolder = active.filter((p) => sameFolder(p) && (carry.repositoryKey === null || repositoryKeyOf(p.repositoryIdentity) === null));
+  return byFolder.length === 1 ? (byFolder[0] ?? null) : null;
+}
+
+function carriedWorkspace(carry: CarriedProject | null, project: EnvironmentProject, offersWorktree: boolean): NewThreadWorkspace {
+  if (carry?.explicit && carry.envMode === "worktree" && offersWorktree && project.id !== GOAT2_SCRATCH_PROJECT_ID) {
+    workspaceExplicit = true;
+    return { envMode: "worktree", branch: null, worktreePath: null, startFromOrigin: carry.startFromOrigin };
+  }
+  if (carry?.explicit) {
+    workspaceExplicit = true;
+    return LOCAL_WORKSPACE;
+  }
+  return offersWorktree ? defaultWorkspaceForProject(project) : LOCAL_WORKSPACE;
 }
 
 export function clearRemoteNewThreadOptions(machine: MachineRef) {
@@ -216,6 +284,8 @@ export function targetNewThread(projectRef: ScopedProjectRef, logicalProjectKey:
   // v1 opens the target project's own draft (DraftHeroHeadline.tsx:189-201), whose workspace starts from the project's
   // defaults: GOAT 2's one draft seeds its workspace from defaultThreadEnvMode whenever the effective project changes.
   const before = newThreadProject(state).id;
+  // A project chosen by hand replaces the one a machine switch was carrying.
+  carriedProject = null;
   if (!state.machine || !keepMachine) writePersistedLastUsedProjectId(projectRef.projectId);
   const next = { ...state, ...(!keepMachine && state.machine ? { machine: null, machineRevision: state.machineRevision + 1, hostProjects: localProjects, remoteProviders: null, worktreeProjectIds: [], projectsUnavailable: localUnavailable } : {}), projectId: projectRef.projectId, logicalProjectKey };
   const after = newThreadProject(next);

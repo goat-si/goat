@@ -55,13 +55,24 @@ Picking a remote machine loads its options (03fe494ad0) and resets the project t
   (work.attention) and "{count} waiting to start" (admission.waiting).
 - Recent: the last 5 picks (phone cap), kept in localStorage `goat2:new-thread-recent-machines:v1`, shown above the full list
   only when the list has more machines than Recent holds (with 6 or fewer machines Recent would repeat most of the list).
-- Search: name and node id (phone), case-insensitive; S2 adds project titles.
+- Search: name, node id (phone) and project titles, case-insensitive.
+- Projects per machine (S2): opening the list asks each machine that can take a thread for its projects with the existing
+  `get_machine_new_thread_options` (at most 4 at once, each answer kept for a minute; the chosen machine's answer is reused);
+  this machine's come from its projects feed. A row shows up to 3 names and "+N more", "No projects", or nothing when the
+  machine did not answer. No host change: a fleet-wide project list would save the per-machine requests and can come later.
+- Same project on another machine (S2): GOAT 1 retargets the draft to the same logical project (repository grouping key,
+  `environment.ts:428-430`). GOAT 2 matches by that key and, for projects without an identity, by folder name (as
+  `remoteProject.ts` matches remote threads); two equally good matches keep No project. An explicit workspace choice
+  carries over (`retargetDraftWorkspace.ts:80-89`), a worktree base ref does not (refs belong to the old machine). Back on this
+  machine, the same project wins over the one chosen before leaving.
 
 ## Slices
 
 | Slice | What a person sees | Tests |
 |---|---|---|
-| S1 | Run on is a composer control (icon + machine name) that Mod+Shift+H opens; a searchable list with each machine's status, Recent picks, disabled unreachable machines; hidden with one machine | `NewThreadMachinePicker.browser.test.tsx` (red-first 3/3 at 4e93ec4e9d), `e2e/composer-machine-picker.spec.ts` |
-| S2 | Each row lists that machine's projects; search finds machines by project; picking a machine keeps the same project when it has it | planned |
+| S1 | Run on is a composer control (icon + machine name) that Mod+Shift+H opens; a searchable list with each machine's status, Recent picks, disabled unreachable machines; hidden with one machine | `NewThreadMachinePicker.browser.test.tsx` (red-first 3/3 at 4e93ec4e9d), `e2e/composer-machine-picker.spec.ts`. LANDED 945caa6fb4 (light check terra xhigh APPROVE 963790f7ae; P3 composer.cycleHost open) |
+| S2 | Each row lists that machine's projects; search finds machines by project; picking a machine keeps the same project when it has it | screen test "lists each machine's projects…" (red at 9d4f911878), e2e asserts the hero stays on goat |
+
+Open (P3, no default binding in GOAT 1): `composer.cycleHost` (`ChatView.tsx:2802-2811`) is not wired.
 
 Screenshots (dev web build, `?fake=machine-picker`): `~/.cache/goat2/shots/goat2_ts_composer_machine_picker/` (before-*.png, after-*.png).

@@ -8,13 +8,13 @@ import { localizeHostError } from "../../../i18n/hostErrors";
 // adds the phone Fleet Switcher Sheet's search, status line and Recent picks (newThreadMachines.ts). Picking a machine
 // loads that machine's projects, providers and Git projects over the host (get_machine_new_thread_options), as before.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { ComposerControl, ComposerControlChevron } from "../../components/chat/ComposerControl";
 import { ComposerContextLabel } from "../../components/ComposerContextLabel";
 import { EnvironmentMachineIcon } from "../../components/EnvironmentMachineIcon";
 import { useComposerMenuProps } from "../../components/chat/composerEventScope";
-import { CheckIcon } from "../../components/solar";
+import { CheckIcon, FolderIcon } from "../../components/solar";
 import { Combobox, ComboboxEmpty, ComboboxItem, ComboboxList, ComboboxPopup, ComboboxSearchInput, ComboboxTrigger } from "../../components/ui/combobox";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { shortcutLabelForCommand } from "../../keybindings";
@@ -24,12 +24,19 @@ import { findLocalFleetMachine } from "../../../fleet/localMachine.ts";
 import { useClient } from "../../../host/HostProvider.tsx";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../../i18n/index.ts";
 import { useResolvedKeybindings } from "./keybindingsStore";
-import { clearRemoteNewThreadOptions, setRemoteNewThreadOptions, targetNewThreadMachine, useNewThreadDraft } from "./newThreadDraft";
+import { clearRemoteNewThreadOptions, GOAT2_SCRATCH_PROJECT_ID, setRemoteNewThreadOptions, targetNewThreadMachine, useListedProjects, useNewThreadDraft } from "./newThreadDraft";
 import {
+  loadMachineProjects,
   newThreadMachineGroups,
   newThreadMachineRows,
+  projectTitles,
+  readMachineProjects,
   readRecentNewThreadMachines,
   recordRecentNewThreadMachine,
+  setMachineProjects,
+  subscribeMachineProjects,
+  THIS_MACHINE_KEY,
+  type MachineProjectsEntry,
   type NewThreadMachineItem,
   type NewThreadMachineRow,
 } from "./newThreadMachines";
@@ -69,6 +76,25 @@ function statusDotClass(row: NewThreadMachineRow): string {
   return "bg-success";
 }
 
+/** At most this many project names on a row; the rest are counted. */
+const ROW_PROJECT_NAMES = 3;
+
+/** The row's project line: the machine's project names, "No projects", or nothing while unknown. */
+export function machineProjectsText(titles: ReadonlyArray<string> | null, loading: boolean, t: Translate): string | null {
+  if (titles === null) return loading ? t("newThread.machine.projectsLoading") : null;
+  if (titles.length === 0) return t("newThread.machine.noProjects");
+  const shown = titles.slice(0, ROW_PROJECT_NAMES).join(", ");
+  return titles.length > ROW_PROJECT_NAMES ? shown + " " + t("newThread.machine.moreProjects", { count: titles.length - ROW_PROJECT_NAMES }) : shown;
+}
+
+function MachineProjectsLine({ text }: { readonly text: string | null }) {
+  if (text === null) return null;
+  return <span className="flex min-w-0 items-center gap-1 text-muted-foreground text-xs" data-machine-projects="">
+    <FolderIcon aria-hidden="true" className="size-3 shrink-0" />
+    <span className="truncate">{text}</span>
+  </span>;
+}
+
 export function NewThreadMachinePicker() {
   const client = useClient();
   const draft = useNewThreadDraft();
@@ -81,6 +107,8 @@ export function NewThreadMachinePicker() {
   const [recent, setRecent] = useState(readRecentNewThreadMachines);
   const menuProps = useComposerMenuProps();
   const shortcut = shortcutLabelForCommand(useResolvedKeybindings(), "composer.host");
+  const projectsByMachine = useSyncExternalStore(subscribeMachineProjects, readMachineProjects, readMachineProjects);
+  const localTitles = useListedProjects().filter((p) => p.id !== GOAT2_SCRATCH_PROJECT_ID).map((p) => p.title);
   const machine = draft.machine;
   // ratchet-allow react-effect-hooks -- synchronize options with the selected remote host and discard stale replies
   useEffect(() => {
@@ -93,6 +121,7 @@ export function NewThreadMachinePicker() {
       const options = result.value?.machineNewThreadOptions;
       if (!result.ok || !options) { setError((result.error?.message ? localizeHostError(result.error.message) : null) ?? t("newThread.machineOptionsError")); return; }
       setRemoteNewThreadOptions(machine, options.projects, options.providers, options.worktreeProjectIds);
+      setMachineProjects(machine.nodeId, { status: "ready", at: Date.now(), titles: projectTitles(options.projects) });
     }).catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : t("newThread.machineOptionsError")); });
     return () => { active = false; };
   }, [client, machine?.nodeId, retry]);
@@ -104,8 +133,22 @@ export function NewThreadMachinePicker() {
   const listed = machine && !rows.some((row) => row.key === machine.nodeId) ? [...rows, chosen] : rows;
   // GOAT 1 shows no machine control while this is the only machine (shouldShowEnvironmentIndicator).
   if (listed.length <= 1) return null;
-  const groups = newThreadMachineGroups(listed, query, recent);
+  const entryOf = (row: NewThreadMachineRow): MachineProjectsEntry | null => (row.machine ? (projectsByMachine.get(row.machine.nodeId) ?? null) : null);
+  const titlesOf = (row: NewThreadMachineRow): ReadonlyArray<string> | null => {
+    if (row.key === THIS_MACHINE_KEY) return localTitles;
+    const entry = entryOf(row);
+    return entry?.status === "ready" ? entry.titles : null;
+  };
+  const groups = newThreadMachineGroups(listed, query, recent, (row) => titlesOf(row) ?? []);
   const allItems = newThreadMachineGroups(listed, "", recent);
+  // Opening the list asks the machines that can take a thread for their projects (cached for a minute).
+  const loadProjects = () => {
+    const remote = listed.flatMap((row) => (row.available && row.machine ? [row.machine] : []));
+    void loadMachineProjects(remote, async (target) => {
+      const result = await client.command({ type: "get_machine_new_thread_options", machine: target });
+      return result.ok ? (result.value?.machineNewThreadOptions?.projects ?? null) : null;
+    });
+  };
   const chosenItem: NewThreadMachineItem = { value: chosen.key, label: chosen.name, row: chosen };
   const pick = (row: NewThreadMachineRow) => {
     if (!row.available) return;
@@ -121,7 +164,7 @@ export function NewThreadMachinePicker() {
       filteredItems={groups}
       autoHighlight
       open={open}
-      onOpenChange={(next) => { setOpen(next); if (!next) setQuery(""); }}
+      onOpenChange={(next) => { setOpen(next); if (next) loadProjects(); else setQuery(""); }}
       value={chosenItem}
       itemToStringLabel={(item: NewThreadMachineItem) => item.label}
       isItemEqualToValue={(a: NewThreadMachineItem, b: NewThreadMachineItem) => a.row.key === b.row.key}
@@ -166,9 +209,10 @@ export function NewThreadMachinePicker() {
                       <EnvironmentMachineIcon kind={item.row.machine ? "server" : "laptop"} className="size-4" />
                       <span aria-hidden="true" className={cn("absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-1 ring-popover", statusDotClass(item.row))} />
                     </span>
-                    <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="flex min-w-0 flex-1 flex-col" data-machine-row-text="">
                       <span className="truncate">{item.row.name}</span>
                       <span className="truncate text-muted-foreground text-xs">{machineStatusText(item.row, t)}</span>
+                      {item.row.available ? <MachineProjectsLine text={machineProjectsText(titlesOf(item.row), entryOf(item.row)?.status === "loading", t)} /> : null}
                     </span>
                     {item.row.key === chosen.key ? <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" /> : null}
                   </ComboboxItem>

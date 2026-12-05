@@ -79,11 +79,16 @@ export function newThreadMachineRows(
   return [rowOf(THIS_MACHINE_KEY, local, null, thisMachineName, live), ...others];
 }
 
-/** The phone's search (fleetModel.ts filterAndSortFleetMachines): a case-insensitive match on the name or the node id. */
-export function machineMatchesQuery(row: NewThreadMachineRow, query: string): boolean {
+/** The phone's search (fleetModel.ts filterAndSortFleetMachines): a case-insensitive match on the name or the node id; also on
+ * the machine's project titles, so typing a project finds the machines that have it. */
+export function machineMatchesQuery(row: NewThreadMachineRow, query: string, projects: ReadonlyArray<string> = []): boolean {
   const normalized = query.trim().toLowerCase();
   if (normalized.length === 0) return true;
-  return row.name.toLowerCase().includes(normalized) || (row.machine?.nodeId.toLowerCase().includes(normalized) ?? false);
+  return (
+    row.name.toLowerCase().includes(normalized) ||
+    (row.machine?.nodeId.toLowerCase().includes(normalized) ?? false) ||
+    projects.some((title) => title.toLowerCase().includes(normalized))
+  );
 }
 
 // A type (not an interface) so Base UI's grouped items (Group<Item>, an index-signature type) accept it.
@@ -107,8 +112,9 @@ export function newThreadMachineGroups(
   rows: ReadonlyArray<NewThreadMachineRow>,
   query: string,
   recentKeys: ReadonlyArray<string>,
+  projectsOf: (row: NewThreadMachineRow) => ReadonlyArray<string> = () => [],
 ): NewThreadMachineGroup[] {
-  const all = rows.filter((row) => machineMatchesQuery(row, query)).map((row) => ({ value: row.key, label: row.name, row }));
+  const all = rows.filter((row) => machineMatchesQuery(row, query, projectsOf(row))).map((row) => ({ value: row.key, label: row.name, row }));
   if (query.trim().length > 0 || rows.length <= MAX_RECENT_NEW_THREAD_MACHINES + 1) return all.length > 0 ? [{ value: "all", items: all }] : [];
   const byKey = new Map(rows.map((row) => [row.key, row] as const));
   const recent = recentKeys
@@ -141,4 +147,68 @@ export function recordRecentNewThreadMachine(key: string): string[] {
     // Storage may be unavailable or full; the pick itself still applies.
   }
   return next;
+}
+
+/** A machine's projects as the picker shows them (from get_machine_new_thread_options, this machine from its own feed). */
+export type MachineProjectsEntry =
+  | { readonly status: "loading"; readonly at: number }
+  | { readonly status: "ready"; readonly at: number; readonly titles: ReadonlyArray<string> }
+  | { readonly status: "error"; readonly at: number };
+
+/** A machine's list is asked again after this long (the host answers live; a project added there shows on the next open). */
+export const MACHINE_PROJECTS_TTL_MS = 60_000;
+/** At most this many machines are asked at once when the picker opens (a 100-machine fleet is 100 peer requests). */
+export const MACHINE_PROJECTS_CONCURRENCY = 4;
+
+let machineProjects: ReadonlyMap<string, MachineProjectsEntry> = new Map();
+const machineProjectListeners = new Set<() => void>();
+export const readMachineProjects = () => machineProjects;
+export function subscribeMachineProjects(listener: () => void): () => void {
+  machineProjectListeners.add(listener);
+  return () => { machineProjectListeners.delete(listener); };
+}
+export function setMachineProjects(nodeId: string, entry: MachineProjectsEntry): void {
+  const next = new Map(machineProjects);
+  next.set(nodeId, entry);
+  machineProjects = next;
+  for (const listener of machineProjectListeners) listener();
+}
+export function __resetMachineProjectsForTests(): void {
+  machineProjects = new Map();
+  for (const listener of machineProjectListeners) listener();
+}
+
+/** Active project titles in the host's order (the remote options list, or this machine's projects feed). */
+export function projectTitles(projects: ReadonlyArray<{ readonly title: string; readonly archivedAt?: string | null; readonly deletedAt?: string | null }>): string[] {
+  return projects.filter((p) => !p.archivedAt && !p.deletedAt).map((p) => p.title);
+}
+
+/**
+ * Asks each listed machine that can take a thread for its projects, unless it answered within the TTL or is being asked,
+ * at most MACHINE_PROJECTS_CONCURRENCY at a time. A failed answer shows no project line (the row keeps its status).
+ */
+export function loadMachineProjects(
+  machines: ReadonlyArray<MachineRef>,
+  fetchProjects: (machine: MachineRef) => Promise<ReadonlyArray<{ readonly title: string; readonly archivedAt?: string | null; readonly deletedAt?: string | null }> | null>,
+  now: () => number = Date.now,
+): Promise<void> {
+  const due = machines.filter((machine) => {
+    const entry = machineProjects.get(machine.nodeId);
+    return entry === undefined || (entry.status !== "loading" && now() - entry.at >= MACHINE_PROJECTS_TTL_MS);
+  });
+  for (const machine of due) setMachineProjects(machine.nodeId, { status: "loading", at: now() });
+  let next = 0;
+  const worker = async () => {
+    while (next < due.length) {
+      const machine = due[next++];
+      if (machine === undefined) return;
+      try {
+        const projects = await fetchProjects(machine);
+        setMachineProjects(machine.nodeId, projects === null ? { status: "error", at: now() } : { status: "ready", at: now(), titles: projectTitles(projects) });
+      } catch {
+        setMachineProjects(machine.nodeId, { status: "error", at: now() });
+      }
+    }
+  };
+  return Promise.all(Array.from({ length: Math.min(MACHINE_PROJECTS_CONCURRENCY, due.length) }, worker)).then(() => undefined);
 }
