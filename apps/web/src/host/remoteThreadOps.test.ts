@@ -125,6 +125,21 @@ describe("HostClient remote thread guard", () => {
     } as unknown as HostFrame);
   }
 
+  it("forwards limit recovery only when the connected host advertises it", async () => {
+    const { transport, client } = connected();
+    const command = { type: "update_limit_recovery" as const, threadId: "t-remote", expectedRunId: "run-1", resetAt: null, action: "resume_now" as const };
+    const refused = await client.command(command);
+    expect(refused).toMatchObject({ ok: false, error: { reason: "remote_unsupported" } });
+    expect(transport.sent.some((f) => f.type === command.type)).toBe(false);
+    hostStatus(transport, { limitRecoveryCommands: true });
+    void client.command(command);
+    expect(transport.sent.find((f) => f.type === command.type)).toMatchObject({ threadId: "t-remote", machine: { nodeId: "mbp-hub" }, action: "resume_now" });
+    hostStatus(transport, {});
+    expect((await client.command(command))).toMatchObject({ ok: false, error: { reason: "remote_unsupported" } });
+    expect(transport.sent.filter((f) => f.type === command.type)).toHaveLength(1);
+    client.close();
+  });
+
   it("sends archive and delete of a thread on another machine to that machine, once the host forwards them", async () => {
     const { transport, client } = connected();
     // No host_status yet (or a host before remoteDeleteArchive): an update message, nothing sent.

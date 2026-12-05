@@ -1600,6 +1600,8 @@ export class FakeHost implements Transport {
       return this.fail("not_allowed", "interaction mode is unavailable for remote starts");
     }
     switch (frame.type) {
+      case "update_limit_recovery":
+        return this.fail("not_available", "Limit recovery is not available on the demo host.");
       case "clone_project":
         return this.projectCloneHandler?.(frame) ?? this.fail("not_available", "Project cloning is not available yet.");
       case "cancel_project_clone":
