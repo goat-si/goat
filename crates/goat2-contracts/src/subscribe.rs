@@ -38,6 +38,8 @@ pub enum ContentStreamKind {
     PlanText,
     CommandOutput,
     FileChangeOutput,
+    /// Path B: `html.render` tool argument `html` streaming fragment delta.
+    WidgetHtml,
     Unknown,
 }
 

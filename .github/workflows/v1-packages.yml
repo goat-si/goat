@@ -10,25 +10,49 @@ on:
     branches:
       - goat2
       - main
+    paths:
+      - "packages/v1/**"
+      - "packages/contracts-rs/**"
+      - "packages/usage-model/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "tsconfig.base.json"
+      - "patches/**"
+      - ".github/workflows/v1-packages.yml"
   pull_request:
     branches:
       - goat2
       - main
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+    paths:
+      - "packages/v1/**"
+      - "packages/contracts-rs/**"
+      - "packages/usage-model/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "tsconfig.base.json"
+      - "patches/**"
+      - ".github/workflows/v1-packages.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  # Same rule as ci.yml: pull requests cancel the running check, branch pushes let it finish.
+  # Dispatched runs get their own per-run group (matching ci.yml / OpenCodex #5037) so a concurrent dispatch
+  # never cancels requested evidence; PRs cancel superseded runs and branch pushes let in-flight runs finish.
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || format('{0}-{1}', github.event_name, github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Same runner rule as ci.yml: the lidge pool for pushes, manual runs and same-repository pull requests while
   # LIDGE_RUNNERS is on, ubuntu-latest otherwise (fork pull requests never reach the self-hosted box).
+  # Draft PRs skip this suite unless a maintainer applies `ci:run` or `ci:full` (runs automatically on ready_for_review).
   v1-packages:
     name: v1 packages
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:

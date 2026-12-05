@@ -10333,6 +10333,7 @@ fn cut_off_item(
         },
         ContentStreamKind::CommandOutput
         | ContentStreamKind::FileChangeOutput
+        | ContentStreamKind::WidgetHtml
         | ContentStreamKind::Unknown => return None,
     };
     Some(ItemCompleted {

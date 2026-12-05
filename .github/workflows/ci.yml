@@ -1,13 +1,22 @@
-# CI policy (owner, 2026-12-04; modelled on lidge-jun/opencodex .github/workflows/ci.yml):
-# * A push to goat2/main and a pull request run only the fast subset: Repo Hygiene, "Fast TypeScript checks"
-#   (pnpm -r typecheck, check:ratchets) and "Fast Rust check" (cargo fmt --check, cargo check). Desks gate every
-#   landing locally first (scripts/lane-merge.sh), so post-merge CI is a smoke check.
-# * The full suite (Rust lint and test shards, Pen, Web & Desktop, Web browser, Mobile) runs only on a manual
-#   workflow_dispatch with lane=full (or one narrower lane) on the SHA to check. A release needs a green lane=full
-#   run on its exact SHA: scripts/goat2-release.ts REQUIRED_CI_JOBS and goat2-release.yml prepare require those job
-#   names, which a push run does not have. Routine: docs/RELEASE.md "Full CI before a release" (scripts/ci-full.sh <sha>).
+# CI policy (owner, 2026-12-05; modelled on lidge-jun/opencodex + Rust monorepo PR compression):
+# * Owner and contributor pull requests AND pushes to goat2/main run only the fast subset by default: Repo Hygiene,
+#   plus path-filtered "Fast TypeScript checks" (pnpm -r typecheck, check:ratchets) and changed-crate-scoped
+#   "Fast Rust check" (cargo fmt --check, cargo check --locked --all-targets on affected crates + reverse dependents
+#   via scripts/ci-select-rust-crates.py; falls back fail-open to --workspace on root manifest/lockfile/toolchain/CI
+#   changes). Docs/governance-only changes skip both fast code checks; Rust-free UI/mobile/v1 changes skip Rust.
+# * Draft PRs (owner or contributor) skip expensive TS/Rust compiles (running only Repo Hygiene + Detect changed areas)
+#   until marked Ready for review (`ready_for_review`) or explicitly opted in via maintainer PR labels (`ci:run`,
+#   `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:mobile`, `ci:pen`, `ci:full`).
+# * Contributor fork PRs NEVER run on self-hosted `lidge` runners (`ubuntu-latest` only); `warm-hosted-rust-cache`
+#   refreshes the hosted `shared-key: fast-check` cache on goat2 pushes touching Rust manifests/lockfile so fork PRs
+#   restore warm dependencies instead of compiling 48 crates cold.
+# * PRs batch-squash into goat2; the full suite (Rust lint and 6 test shards, Pen, Web & Desktop, Web browser, Mobile)
+#   runs only on manual workflow_dispatch with lane=full (or one narrower lane / lane=rust-crates + crates=<csv>).
+#   A release needs a green lane=full run on its exact SHA: scripts/goat2-release.ts REQUIRED_CI_JOBS and
+#   goat2-release.yml prepare require those exact job names, which PR/push runs never emit. Routine: docs/RELEASE.md
+#   "Full CI before a release" (scripts/ci-full.sh <sha>).
 name: CI
-run-name: CI ${{ github.event_name == 'workflow_dispatch' && format('lane={0}', inputs.lane) || 'fast' }} ${{ github.ref_name }}
+run-name: CI ${{ github.event_name == 'workflow_dispatch' && format('lane={0}{1}', inputs.lane, inputs.crates != '' && format(' crates={0}', inputs.crates) || '') || (github.event_name == 'pull_request' && github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'ci:run') && !contains(github.event.pull_request.labels.*.name, 'ci:full') && 'draft-skip' || 'fast') }} ${{ github.ref_name }}
 
 on:
   push:
@@ -18,13 +27,18 @@ on:
     branches:
       - goat2
       - main
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
   workflow_dispatch:
     inputs:
       lane:
-        description: "full (every job; what a release needs), rust, web, mobile or pen"
+        description: "full (every job; what a release needs), rust, web, mobile, pen, fast, rust-crates, or warm-hosted-cache"
         type: choice
         default: full
-        options: [full, rust, web, mobile, pen]
+        options: [full, rust, web, mobile, pen, fast, rust-crates, warm-hosted-cache]
+      crates:
+        description: "Optional comma-separated Rust crates for lane=rust-crates (or lane=fast), e.g. goat2-host-ws,goat2-contracts (ignored for lane=full)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -65,6 +79,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       # Self-hosted only: see "Prepare the lidge slot" above jobs.
       - name: Prepare the lidge slot
@@ -125,6 +140,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
       # Self-hosted only: see "Prepare the lidge slot" above jobs.
@@ -540,10 +556,140 @@ jobs:
           git fetch --no-tags --depth=1 origin "$V1_LIFT_REF_FULL"
           GOAT_V1_LIFT_SOURCE="$GITHUB_WORKSPACE" python3 scripts/v1-lift.py --check
 
-  # Fast subset (every push, pull request and dispatch; see the CI policy at the top). Names differ from every
-  # REQUIRED_CI_JOBS entry on purpose: a run with only these jobs never satisfies the release gate.
+  # Lightweight change & PR-policy classifier for fast push/PR jobs (job-level filter rather than workflow-level
+  # `paths:` so Repo Hygiene and PR Fast Gate always produce explicit green evidence on docs-only and Draft PRs and
+  # required checks never stall Pending). Runs on ubuntu-latest with zero Rust toolchain download; fail-open on diff
+  # ambiguity so checks are never silently skipped.
+  changes:
+    name: Detect changed areas
+    if: ${{ github.event_name != 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.detect.outputs.mode }}
+      ts: ${{ steps.detect.outputs.ts }}
+      rust: ${{ steps.detect.outputs.rust }}
+      rust_full: ${{ steps.detect.outputs.rust_full }}
+      rust_deps_changed: ${{ steps.detect.outputs.rust_deps_changed }}
+      pr_rust_test: ${{ steps.detect.outputs.pr_rust_test }}
+      pr_rust_clippy: ${{ steps.detect.outputs.pr_rust_clippy }}
+      pr_web: ${{ steps.detect.outputs.pr_web }}
+      pr_mobile: ${{ steps.detect.outputs.pr_mobile }}
+      pr_pen: ${{ steps.detect.outputs.pr_pen }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Classify changed paths and PR opt-in labels
+        id: detect
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          IS_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft || false }}
+          HAS_CI_RUN: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:run') }}
+          HAS_CI_RUST_FULL: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:rust-full') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+          HAS_CI_RUST_TEST: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:rust-test') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+          HAS_CI_WEB: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:web') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+          HAS_CI_MOBILE: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:mobile') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+          HAS_CI_PEN: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:pen') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+          HAS_CI_FULL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+        run: |
+          set -euo pipefail
+          emit_outputs() {
+            {
+              echo "mode=$1"
+              echo "ts=$2"
+              echo "rust=$3"
+              echo "rust_full=$HAS_CI_RUST_FULL"
+              echo "rust_deps_changed=$4"
+              echo "pr_rust_test=$HAS_CI_RUST_TEST"
+              echo "pr_rust_clippy=$HAS_CI_RUST_FULL"
+              echo "pr_web=$HAS_CI_WEB"
+              echo "pr_mobile=$HAS_CI_MOBILE"
+              echo "pr_pen=$HAS_CI_PEN"
+            } >> "$GITHUB_OUTPUT"
+            echo "changes: mode=$1 ts=$2 rust=$3 rust_full=$HAS_CI_RUST_FULL rust_deps=$4 opt-in(rust_test=$HAS_CI_RUST_TEST clippy=$HAS_CI_RUST_FULL web=$HAS_CI_WEB mobile=$HAS_CI_MOBILE pen=$HAS_CI_PEN)"
+          }
+
+          fail_open() {
+            echo "changes: $1 -> running both fast checks (fail-open)"
+            emit_outputs "fail-open" "true" "true" "true"
+            exit 0
+          }
+
+          # Draft PRs skip default TS/Rust compiles unless explicitly opted in via ci:run, ci:rust-full, or ci:full.
+          # Individual slice labels (ci:rust-test, ci:web, ci:mobile, ci:pen) still work standalone on a Draft PR!
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$IS_DRAFT" = "true" ] && \
+             [ "$HAS_CI_RUN" != "true" ] && [ "$HAS_CI_FULL" != "true" ] && [ "$HAS_CI_RUST_FULL" != "true" ]; then
+            emit_outputs "draft-skip" "false" "false" "false"
+            exit 0
+          fi
+
+          diff_files=""
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+              fail_open "missing merge parent HEAD^1 on pull_request"
+            fi
+            diff_files="$(git -c core.quotepath=false diff --name-only HEAD^1 HEAD)" || fail_open "git diff failed on pull_request"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if [[ ! "${BEFORE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+              fail_open "no previous push SHA"
+            fi
+            if ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$BEFORE_SHA" 2>/dev/null || fail_open "could not fetch push base $BEFORE_SHA"
+            fi
+            diff_files="$(git -c core.quotepath=false diff --name-only "$BEFORE_SHA" HEAD)" || fail_open "git diff failed on push"
+          else
+            fail_open "unhandled event '$EVENT_NAME'"
+          fi
+
+          if [ -z "$diff_files" ]; then
+            fail_open "empty diff file list"
+          fi
+
+          # Docs/governance-only paths (never read by pnpm typecheck, ratchets, or cargo check).
+          # Nested READMEs like crates/goat2-parity/README.md are excluded because tests use include_str!.
+          docs_only_re='^(docs/|assets/|LICENSES/|\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)'
+          # Paths independent of cargo fmt / cargo check (matches scripts/lane-merge.sh RUST_FREE + docs).
+          # crates/ uses include_str! from packages/contracts-rs/, packages/secret-redaction/, apps/server/, pen/, scripts/.
+          rust_free_re='^(apps/web/|apps/mobile/|apps/desktop/src/|packages/v1/|docs/|assets/|LICENSES/|\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)'
+          rust_deps_re='^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|\.cargo/.*|crates/[^/]+/Cargo\.toml)$'
+
+          need_ts="false"
+          need_rust="false"
+          rust_deps_changed="false"
+          while IFS= read -r path; do
+            [ -n "$path" ] || continue
+            if ! [[ "$path" =~ $docs_only_re ]]; then
+              need_ts="true"
+            fi
+            if ! [[ "$path" =~ $rust_free_re ]]; then
+              need_rust="true"
+            fi
+            if [[ "$path" =~ $rust_deps_re ]]; then
+              rust_deps_changed="true"
+            fi
+          done <<< "$diff_files"
+
+          if [ "$HAS_CI_RUST_FULL" = "true" ]; then
+            need_rust="true"
+          fi
+
+          mode="fast"
+          [ "$EVENT_NAME" = "push" ] && mode="push"
+          emit_outputs "$mode" "$need_ts" "$need_rust" "$rust_deps_changed"
+
+  # Fast subset (push and pull_request, path-filtered via `changes`; see the CI policy at the top). Names differ from
+  # every REQUIRED_CI_JOBS entry on purpose: a run with only these jobs never satisfies the release gate.
+  # On workflow_dispatch: fast-typescript runs for lane=full|web|fast, while fast-rust runs only for lane=fast
+  # (lane=full|rust runs rust-lint which is a strict superset).
   fast-typescript:
     name: Fast TypeScript checks
+    needs: [changes]
+    if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'web' || inputs.lane == 'fast')) || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.ts == 'true')) }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
@@ -589,11 +735,14 @@ jobs:
 
   fast-rust:
     name: Fast Rust check
+    needs: [changes]
+    if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.lane == 'fast') || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.rust == 'true')) }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       # Self-hosted only: see "Prepare the lidge slot" above jobs.
       - name: Prepare the lidge slot
@@ -611,6 +760,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       # Matches rust-toolchain.toml (channel = "1.95", components = ["rustfmt", "clippy"]).
       - uses: dtolnay/rust-toolchain@master
@@ -622,13 +773,480 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
+      # shared-key shares the hosted dependency cache with warm-hosted-rust-cache and PR opt-in slices;
+      # save-if restricts writes to refs/heads/goat2 so PR runs never evict the 10 GB repo cache LRU.
       - uses: Swatinem/rust-cache@v2
         with:
-          key: fast-check${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
+          shared-key: fast-check${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
+          save-if: ${{ github.ref == 'refs/heads/goat2' }}
           cache-on-failure: true
+
+      - name: Select affected Rust crates
+        id: select
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          FORCE_WORKSPACE: ${{ github.event_name == 'pull_request' && needs.changes.outputs.rust_full == 'true' && '1' || '' }}
+          INPUT_CRATES: ${{ github.event_name == 'workflow_dispatch' && inputs.crates || '' }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ -n "$INPUT_CRATES" ]; then
+              out="$(python3 scripts/ci-select-rust-crates.py --crates "$INPUT_CRATES" --format github-output)"
+            else
+              out="$(printf 'rust=true\nmode=workspace\ncrates=\ntouched=\ncheck_args=--workspace\nrust_deps_changed=false\nreason=dispatch-fast\n')"
+            fi
+          else
+            args=(--git-diff --event "$EVENT_NAME" --before-sha "$BEFORE_SHA" --format github-output)
+            if [ -n "$FORCE_WORKSPACE" ]; then
+              args+=(--force-workspace)
+            fi
+            out="$(python3 scripts/ci-select-rust-crates.py "${args[@]}")"
+          fi
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
 
       - name: Check formatting
         run: cargo fmt --check
 
-      - name: Check every workspace target
+      - name: Check affected Rust targets
+        shell: bash
+        env:
+          SELECT_MODE: ${{ steps.select.outputs.mode }}
+          CHECK_ARGS: ${{ steps.select.outputs.check_args }}
+        run: |
+          set -euo pipefail
+          if [ "$SELECT_MODE" = "none" ]; then
+            echo "fast-rust: no Rust crates affected; skipping cargo check"
+            exit 0
+          fi
+          read -r -a cargo_args <<< "${CHECK_ARGS:---workspace}"
+          echo "+ cargo check --locked --all-targets ${cargo_args[*]}"
+          cargo check --locked --all-targets "${cargo_args[@]}"
+
+  # Keeps the hosted ubuntu-latest `shared-key: fast-check` cache warm when goat2 runs on self-hosted `lidge`
+  # (Ubuntu 26.04 glibc != ubuntu-latest glibc). Without this job, no goat2 push writes the hosted cache and every
+  # contributor fork PR compiles 48 crates cold on 4-vCPU ubuntu-latest. Runs only on goat2 pushes touching Rust
+  # manifests/lockfile/toolchain (or manual lane=warm-hosted-cache) and never on lane=full release runs.
+  warm-hosted-rust-cache:
+    name: Warm hosted Rust cache
+    needs: [changes]
+    if: ${{ !failure() && !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/goat2' && vars.LIDGE_RUNNERS == 'on' && needs.changes.outputs.rust_deps_changed == 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'warm-hosted-cache')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+          components: rustfmt
+
+      - name: Remove toolchains other than the pinned 1.95
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: fast-check
+          save-if: true
+          cache-on-failure: true
+
+      - name: Warm hosted workspace dependency cache
         run: cargo check --workspace --all-targets --locked
+
+  # Maintainer-controlled small opt-in PR slices (labels: ci:rust-test, ci:rust-full, ci:web, ci:mobile, ci:pen, ci:full).
+  # Distinct job names from REQUIRED_CI_JOBS so PR runs never satisfy release gates and lane=full skips them cleanly.
+  pr-rust-test:
+    name: PR Rust tests (opt-in)
+    needs: [changes]
+    if: ${{ !failure() && !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.pr_rust_test == 'true' }}
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+
+      - name: Remove toolchains other than the pinned 1.95
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: fast-check${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
+          save-if: false
+          cache-on-failure: true
+
+      - name: Select touched Rust crates for scoped PR tests
+        id: select
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$(python3 scripts/ci-select-rust-crates.py --git-diff --event pull_request --format github-output)"
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
+
+      - name: Refresh ONNX Runtime download
+        run: cargo clean -p ort-sys
+
+      - name: Run scoped PR Rust tests
+        shell: bash
+        env:
+          TOUCHED: ${{ steps.select.outputs.touched }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TOUCHED" ]; then
+            echo "pr-rust-test: no specific crate touched (e.g. Cargo.lock-only); running goat2-contracts smoke test"
+            cargo test --locked --no-fail-fast -p goat2-contracts
+            exit 0
+          fi
+          read -r -a crates <<< "$TOUCHED"
+          rc=0
+          for crate in "${crates[@]}"; do
+            if [ "$crate" = "goat2-host" ]; then
+              echo "+ cargo test --locked --no-fail-fast -p goat2-host --lib"
+              cargo test --locked --no-fail-fast -p goat2-host --lib || rc=1
+            else
+              echo "+ cargo test --locked --no-fail-fast -p $crate"
+              cargo test --locked --no-fail-fast -p "$crate" || rc=1
+            fi
+          done
+          exit "$rc"
+
+  pr-rust-clippy:
+    name: PR Rust clippy (opt-in)
+    needs: [changes]
+    if: ${{ !failure() && !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.pr_rust_clippy == 'true' }}
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+          components: rustfmt, clippy
+
+      - name: Remove toolchains other than the pinned 1.95
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: fast-check${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
+          save-if: false
+          cache-on-failure: true
+
+      - name: Check and lint workspace targets (Clippy)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  pr-web:
+    name: PR Web & Desktop (opt-in)
+    needs: [changes]
+    if: ${{ !failure() && !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.pr_web == 'true' }}
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.12.1"
+          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+
+      - name: Install dependencies
+        id: install
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck web, desktop, browser-helper
+        run: |
+          pnpm --filter @goat2/web typecheck
+          pnpm --filter @goat2/desktop typecheck
+          pnpm --filter @goat2/browser-helper typecheck
+
+      - name: Test web, desktop, browser-helper
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          pnpm --filter @goat2/web test
+          pnpm --filter @goat2/desktop test
+          pnpm --filter @goat2/browser-helper build
+          pnpm --filter @goat2/browser-helper test
+
+      - name: Build web and check ratchets
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          pnpm --filter @goat2/web build
+          pnpm check:ratchets
+
+  pr-mobile:
+    name: PR Mobile (opt-in)
+    needs: [changes]
+    if: ${{ !failure() && !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.pr_mobile == 'true' }}
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.12.1"
+          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck and test mobile
+        run: |
+          pnpm --filter @goat/mobile typecheck
+          pnpm --filter @goat/mobile test
+
+  pr-pen:
+    name: PR Pen (Go) (opt-in)
+    needs: [changes]
+    if: ${{ !failure() && !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.pr_pen == 'true' }}
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: pen
+    steps:
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: pen/go.mod
+          cache: ${{ runner.environment == 'github-hosted' }}
+          cache-dependency-path: pen/go.sum
+
+      - name: Check Go formatting, vet, and tests
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files in pen/:"
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+          go vet ./...
+          go test -count=1 ./...
+
+  # Manual small targeted Rust crate slice on any branch (workflow_dispatch lane=rust-crates, crates=a,b).
+  # Strictly fail-closed crate validation via scripts/ci-select-rust-crates.py; ignored by lane=full release runs.
+  rust-crates:
+    name: Targeted Rust crate slice
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.lane == 'rust-crates' }}
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+          components: rustfmt
+
+      - name: Remove toolchains other than the pinned 1.95
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: fast-check${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
+          save-if: false
+          cache-on-failure: true
+
+      - name: Validate requested Rust crates
+        id: select
+        shell: bash
+        env:
+          INPUT_CRATES: ${{ inputs.crates }}
+        run: |
+          set -euo pipefail
+          out="$(python3 scripts/ci-select-rust-crates.py --crates "$INPUT_CRATES" --format github-output)"
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Check targeted crates
+        shell: bash
+        env:
+          CHECK_ARGS: ${{ steps.select.outputs.check_args }}
+        run: |
+          set -euo pipefail
+          read -r -a cargo_args <<< "$CHECK_ARGS"
+          cargo check --locked --all-targets "${cargo_args[@]}"
+
+      - name: Refresh ONNX Runtime download
+        run: cargo clean -p ort-sys
+
+      - name: Test targeted crates
+        shell: bash
+        env:
+          CRATES: ${{ steps.select.outputs.crates }}
+        run: |
+          set -euo pipefail
+          read -r -a crates <<< "$CRATES"
+          rc=0
+          for crate in "${crates[@]}"; do
+            if [ "$crate" = "goat2-host" ]; then
+              echo "+ cargo test --locked --no-fail-fast -p goat2-host --lib"
+              cargo test --locked --no-fail-fast -p goat2-host --lib || rc=1
+            else
+              echo "+ cargo test --locked --no-fail-fast -p $crate"
+              cargo test --locked --no-fail-fast -p "$crate" || rc=1
+            fi
+          done
+          exit "$rc"
+
+  # Deadlock-free aggregate PR status check (runs only on pull_request; skipped on push and lane=full).
+  # Accepts success or skipped for conditional PR jobs while rejecting any failure or cancellation.
+  ci-pr-gate:
+    name: PR Fast Gate
+    needs: [hygiene, changes, fast-typescript, fast-rust, pr-rust-test, pr-rust-clippy, pr-web, pr-mobile, pr-pen]
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify PR checks
+        shell: bash
+        env:
+          PR_MODE: ${{ needs.changes.outputs.mode }}
+          R_HYGIENE: ${{ needs.hygiene.result }}
+          R_CHANGES: ${{ needs.changes.result }}
+          R_FAST_TS: ${{ needs.fast-typescript.result }}
+          R_FAST_RUST: ${{ needs.fast-rust.result }}
+          R_PR_RUST_TEST: ${{ needs.pr-rust-test.result }}
+          R_PR_RUST_CLIPPY: ${{ needs.pr-rust-clippy.result }}
+          R_PR_WEB: ${{ needs.pr-web.result }}
+          R_PR_MOBILE: ${{ needs.pr-mobile.result }}
+          R_PR_PEN: ${{ needs.pr-pen.result }}
+        run: |
+          set -euo pipefail
+          echo "PR Fast Gate (mode=${PR_MODE:-unknown}): hygiene=$R_HYGIENE changes=$R_CHANGES fast-ts=$R_FAST_TS fast-rust=$R_FAST_RUST pr-rust-test=$R_PR_RUST_TEST pr-rust-clippy=$R_PR_RUST_CLIPPY pr-web=$R_PR_WEB pr-mobile=$R_PR_MOBILE pr-pen=$R_PR_PEN"
+          if [ "$R_HYGIENE" != "success" ] || [ "$R_CHANGES" != "success" ]; then
+            echo "ERROR: mandatory PR gate job failed (hygiene=$R_HYGIENE, changes=$R_CHANGES)"
+            exit 1
+          fi
+          for res in "$R_FAST_TS" "$R_FAST_RUST" "$R_PR_RUST_TEST" "$R_PR_RUST_CLIPPY" "$R_PR_WEB" "$R_PR_MOBILE" "$R_PR_PEN"; do
+            case "$res" in
+              success|skipped) ;;
+              *)
+                echo "ERROR: conditional PR job did not succeed (result=$res)"
+                exit 1
+                ;;
+            esac
+          done
+          if [ "$PR_MODE" = "draft-skip" ]; then
+            echo "Draft PR: expensive TS/Rust compiles skipped (add label ci:run or a ci:* slice, or mark Ready for review)."
+          fi

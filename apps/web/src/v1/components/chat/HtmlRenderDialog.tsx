@@ -1,19 +1,113 @@
 import type { ScopedThreadRef } from "@goat/contracts";
 import {
+  GOAT_VIZ_HANDSHAKE_TYPE,
   HTML_RENDER_COLUMN_WIDTH,
+  buildLiveVisualShellHtml,
+  goatVizPatchMessage,
+  goatVizThemeMessage,
   htmlRenderFrameHeight,
+  readGoatVizResize,
   type HtmlRenderReference,
+  type WidgetDisplayMode,
 } from "@goat/shared/htmlRender";
 import { MinusIcon, PlusIcon, XIcon } from "~/components/solar";
-import { useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
 import { observeResize } from "~/lib/observeResize";
 
 import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 
+export interface HtmlRenderDialogLiveHtml {
+  readonly html: string;
+  readonly isFinal: boolean;
+  readonly mode?: WidgetDisplayMode | undefined;
+}
+
+function LiveDialogDocument(props: {
+  readonly title: string;
+  readonly liveHtml: HtmlRenderDialogLiveHtml;
+  readonly onContentHeight: (height: number) => void;
+}) {
+  const theme = useHtmlRenderTheme();
+  const [shellHtml] = useState(() => buildLiveVisualShellHtml(theme));
+  const frameRef = useRef<HTMLIFrameElement>(null);
+  const portRef = useRef<MessagePort | null>(null);
+  const loadCountRef = useRef(0);
+  const seqRef = useRef(0);
+
+  const onPortMessage = useEffectEvent((event: MessageEvent) => {
+    const resize = readGoatVizResize(event.data);
+    if (resize !== undefined) {
+      props.onContentHeight(resize.height);
+    }
+  });
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Syncs live HTML fragment updates into fullscreen dialog port.
+  useEffect(() => {
+    const port = portRef.current;
+    if (!port) return;
+    seqRef.current += 1;
+    port.postMessage(goatVizPatchMessage(props.liveHtml.html, props.liveHtml.isFinal, seqRef.current));
+  }, [props.liveHtml.html, props.liveHtml.isFinal]);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Syncs live theme updates into fullscreen dialog port.
+  useEffect(() => {
+    portRef.current?.postMessage(goatVizThemeMessage(theme));
+  }, [theme]);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Closes fullscreen MessagePort when dialog unmounts.
+  useEffect(() => {
+    return () => {
+      portRef.current?.close();
+      portRef.current = null;
+    };
+  }, []);
+
+  return (
+    <iframe
+      ref={frameRef}
+      srcDoc={shellHtml}
+      title={props.title}
+      // Strictly opaque origin: never grant allow-same-origin.
+      sandbox="allow-scripts allow-forms"
+      referrerPolicy="no-referrer"
+      scrolling="no"
+      className="block size-full border-0 bg-transparent"
+      style={{ colorScheme: theme.appearance }}
+      onLoad={() => {
+        const frame = frameRef.current;
+        if (!frame || typeof MessageChannel === "undefined") return;
+        if (loadCountRef.current >= 1) {
+          portRef.current?.close();
+          portRef.current = null;
+          return;
+        }
+        loadCountRef.current = 1;
+        portRef.current?.close();
+        const channel = new MessageChannel();
+        channel.port1.addEventListener("message", onPortMessage);
+        channel.port1.start();
+        portRef.current = channel.port1;
+        try {
+          frame.contentWindow?.postMessage({ type: GOAT_VIZ_HANDSHAKE_TYPE }, "*", [channel.port2]);
+        } catch {
+          frame.contentWindow?.postMessage({ type: GOAT_VIZ_HANDSHAKE_TYPE }, "*");
+        }
+        channel.port1.postMessage(goatVizThemeMessage(theme));
+        seqRef.current += 1;
+        channel.port1.postMessage(
+          goatVizPatchMessage(props.liveHtml.html, props.liveHtml.isFinal, seqRef.current),
+        );
+      }}
+    />
+  );
+}
+
 export function HtmlRenderDialog(props: {
-  readonly src: string;
+  readonly src?: string | undefined;
+  readonly liveHtml?: HtmlRenderDialogLiveHtml | undefined;
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly onClose: () => void;
@@ -57,13 +151,21 @@ export function HtmlRenderDialog(props: {
           <div className="max-h-[min(86vh,calc(100vh-160px))] overflow-y-auto overscroll-contain rounded-lg bg-background p-4 shadow-2xl ring-1 ring-border/70">
             <div ref={measureBox}>
               <div style={{ zoom, height }}>
-                <HtmlRenderDocument
-                  src={props.src}
-                  title={props.htmlRender.title}
-                  threadRef={props.threadRef}
-                  className="block size-full"
-                  onContentHeight={setContentHeight}
-                />
+                {props.liveHtml !== undefined ? (
+                  <LiveDialogDocument
+                    title={props.htmlRender.title}
+                    liveHtml={props.liveHtml}
+                    onContentHeight={setContentHeight}
+                  />
+                ) : props.src !== undefined ? (
+                  <HtmlRenderDocument
+                    src={props.src}
+                    title={props.htmlRender.title}
+                    threadRef={props.threadRef}
+                    className="block size-full"
+                    onContentHeight={setContentHeight}
+                  />
+                ) : null}
               </div>
             </div>
           </div>

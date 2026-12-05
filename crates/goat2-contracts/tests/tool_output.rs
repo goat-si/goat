@@ -491,19 +491,23 @@ fn mcp_app_reference_requires_its_fields() {
     assert_eq!(read_mcp_app_reference(Some(&blank)), None);
 }
 
-/// GOAT 2 (no v1 unit test reads the page reference directly): htmlRender.ts:60-80 trims the
-/// title (empty becomes "HTML"), clamps the height to 80..=2000 and keeps a complete, sorted
-/// measured-height list; anything without an id, title and finite height is no page.
+/// GOAT 2: Clean-slate `read_html_render_reference` trims the title (empty becomes "HTML"),
+/// supports optional `height` (clamped to 80..=2000 when present) and optional `mode`
+/// (`inline` | `wide`), and drops legacy `heights`.
 #[test]
 fn html_render_reference_bounds() {
     assert_eq!(
         read_html_render_reference(Some(&json!({
-            "attachmentId": "a", "title": "  ", "height": 12.4,
-            "heights": [[640, 3000], [320, 99.5]]
+            "attachmentId": "a", "title": "  ", "height": 12.4, "mode": "wide"
         }))),
-        Some(
-            json!({"attachmentId": "a", "title": "HTML", "height": 80, "heights": [[320, 100], [640, 2000]]})
-        )
+        Some(json!({"attachmentId": "a", "title": "HTML", "height": 80, "mode": "wide"}))
+    );
+    // Omitted height and default inline mode are valid and concise.
+    assert_eq!(
+        read_html_render_reference(Some(&json!({
+            "attachmentId": "a", "title": "Chart", "mode": "inline"
+        }))),
+        Some(json!({"attachmentId": "a", "title": "Chart"}))
     );
     let long_title = "t".repeat(300);
     assert_eq!(
@@ -513,19 +517,13 @@ fn html_render_reference_bounds() {
         .unwrap()["title"],
         json!("t".repeat(200))
     );
-    // One bad measured entry drops the list, not the page.
-    assert_eq!(
-        read_html_render_reference(Some(
-            &json!({"attachmentId": "a", "title": "T", "height": 400, "heights": [[0, 10]]})
-        )),
-        Some(json!({"attachmentId": "a", "title": "T", "height": 400}))
-    );
     for bad in [
         json!({"title": "T", "height": 400}),
         json!({"attachmentId": "", "title": "T", "height": 400}),
         json!({"attachmentId": "x".repeat(257), "title": "T", "height": 400}),
         json!({"attachmentId": "a", "height": 400}),
         json!({"attachmentId": "a", "title": "T", "height": "400"}),
+        json!({"attachmentId": "a", "title": "T", "mode": "fullscreen"}),
         json!(["a"]),
     ] {
         assert_eq!(read_html_render_reference(Some(&bad)), None, "{bad}");
@@ -600,7 +598,8 @@ fn every_compact_shape_converts_to_the_typed_field_and_back() {
         json!({"isError": true, "structuredContent": {"threadId": "t", "messageId": "m", "taskId": "k", "scheduledTaskId": "s"}}),
         json!({"threadId": "reverted", "status": "rolled_back", "linkedCount": 2, "unlinkedCount": 0}),
         json!({"thread": {"threadId": "n"}, "threads": [{"threadId": "a"}, {"threadId": "b", "status": "rolled_back"}, {"status": "rolled_back"}]}),
-        json!({"htmlRender": {"attachmentId": "p", "title": "T", "height": 2500.4, "heights": [[640, 10], [320, 99.5]]}}),
+        json!({"htmlRender": {"attachmentId": "p", "title": "T", "height": 2500.4, "mode": "wide"}}),
+        json!({"htmlRender": {"attachmentId": "p", "title": "Auto"}}),
         json!({"goatMcpApp": app}),
         json!({"content": [{"type": "text", "text": SUMMARY}]}),
         json!(json!({"status": "ok", "value": {"htmlRender": {"attachmentId": "p", "title": "", "height": 1}, "t3McpApp": app}}).to_string()),

@@ -1372,7 +1372,7 @@
     },
     "HtmlRenderReference": {
       "additionalProperties": true,
-      "description": "v1 `HtmlRenderReference`: an html-render frame stored as a thread attachment.",
+      "description": "Clean-slate `HtmlRenderReference`: an html-render widget stored as a thread attachment.",
       "properties": {
         "attachmentId": {
           "description": "The id `create_asset_url` takes.",
@@ -1382,24 +1382,8 @@
           "format": "double",
           "type": "number"
         },
-        "heights": {
-          "description": "Measured heights as `[width, height]` pairs.",
-          "items": {
-            "maxItems": 2,
-            "minItems": 2,
-            "prefixItems": [
-              {
-                "format": "double",
-                "type": "number"
-              },
-              {
-                "format": "double",
-                "type": "number"
-              }
-            ],
-            "type": "array"
-          },
-          "type": "array"
+        "mode": {
+          "$ref": "#/$defs/WidgetDisplayMode"
         },
         "title": {
           "type": "string"
@@ -1407,8 +1391,7 @@
       },
       "required": [
         "attachmentId",
-        "title",
-        "height"
+        "title"
       ],
       "type": "object"
     },
@@ -5021,6 +5004,14 @@
         }
       },
       "type": "object"
+    },
+    "WidgetDisplayMode": {
+      "description": "Display width mode for an inline HTML widget (`inline` <= 728px desktop / mobile,\n`wide` 1024px desktop).",
+      "enum": [
+        "inline",
+        "wide"
+      ],
+      "type": "string"
     },
     "WorkspaceNote": {
       "description": "Bounded display note; the runtime limit counts UTF-16 units.",

@@ -5048,17 +5048,22 @@ async fn thread(
     tx.burst_done();
     let mut tick = tokio::time::interval(coalesce.every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut widget_tick = tokio::time::interval(WIDGET_COALESCE_EVERY);
+    widget_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         // Over the connection's queue cap a frame of this subscription was dropped: once the
         // client has read most of what is queued, resume from the last line it was sent.
         let mut again = None;
         if tx.behind() {
             streams.pending.clear();
+            streams.pending_bytes = 0;
+            streams.pending_widget_bytes = 0;
             again = Some(Again::Resume);
         }
         if again.is_none() {
             tokio::select! {
-                _ = tick.tick(), if !streams.pending.is_empty() => streams.flush(host.as_ref(), &tx, &full, &sub, &id),
+                _ = tick.tick(), if streams.has_pending_non_widget() => streams.flush_non_widget(host.as_ref(), &tx, &full, &sub, &id),
+                _ = widget_tick.tick(), if streams.has_pending_widget() => streams.flush_widget(host.as_ref(), &tx, &full, &sub, &id),
                 cursor = cursor_rx.recv(), if cursor_open => match cursor {
                     Some(snapshot) => {
                         streams.flush(host.as_ref(), &tx, &full, &sub, &id);
@@ -5121,8 +5126,12 @@ async fn thread(
                             // Refresh rather than retain an incomplete or divergent buffer: the
                             // resume's snapshot (offset 0) replaces the client's text of the item.
                             again = Some(Again::Resume);
+                        } else if stream_kind == goat2_contracts::ContentStreamKind::WidgetHtml {
+                            if streams.pending_widget_bytes >= WIDGET_COALESCE_BYTES {
+                                streams.flush_widget(host.as_ref(), &tx, &full, &sub, &id);
+                            }
                         } else if streams.pending_bytes >= coalesce.bytes {
-                            streams.flush(host.as_ref(), &tx, &full, &sub, &id);
+                            streams.flush_non_widget(host.as_ref(), &tx, &full, &sub, &id);
                         }
                     }
                     Ok(ThreadLive::ItemStarted(item)) => {
@@ -5278,6 +5287,13 @@ impl Drawn {
     }
 }
 
+/// Adaptive coalescing window for `ContentStreamKind::WidgetHtml` deltas (100–150ms band).
+pub const WIDGET_COALESCE_EVERY: Duration = Duration::from_millis(120);
+/// Adaptive byte threshold for `ContentStreamKind::WidgetHtml` deltas (8 KiB).
+pub const WIDGET_COALESCE_BYTES: usize = 8 * 1024;
+/// Flag appended once when a live `WidgetHtml` stream exceeds `WIDGET_STREAM_MAX_BYTES`.
+pub const WIDGET_TRUNCATED_MARKER: &str = "[widget truncated at 256 KiB]";
+
 /// How long and how much text deltas are held before they go out together.
 #[derive(Clone, Copy)]
 struct Coalesce {
@@ -5290,7 +5306,8 @@ struct Coalesce {
 /// client sees them in order), and each item keeps its UTF-16 length as it grows. A
 /// `command_output` item keeps only its tail, as the host does; a subscriber that falls more than
 /// [goat2_contracts::limits::COMMAND_OUTPUT_BEHIND_UTF16] units behind on one gets the tail again
-/// (a `replace` append) instead of the appends (v1 CommandOutputHub.ts).
+/// (a `replace` append) instead of the appends (v1 CommandOutputHub.ts). A `widget_html` item uses
+/// adaptive 120ms / 8 KiB coalescing and caps its live buffer at `WIDGET_STREAM_MAX_BYTES` (256 KiB).
 #[derive(Default)]
 struct Streams {
     texts: HashMap<ItemId, Stream>,
@@ -5305,12 +5322,13 @@ struct Streams {
     /// Items with unsent text, in the order their first unsent delta came.
     pending: Vec<ItemId>,
     pending_bytes: usize,
+    pending_widget_bytes: usize,
 }
 struct Stream {
     /// The host's stream id ([crate::api::StreamingItem::stream]).
     stream: u64,
     kind: goat2_contracts::ContentStreamKind,
-    /// The stream from `base` on (a `command_output` item: its tail).
+    /// The stream from `base` on (a `command_output` item: its tail; a `widget_html` item: capped at 256 KiB).
     text: String,
     /// UTF-16 code units of the whole stream (wire offsets count those).
     units: u64,
@@ -5320,8 +5338,14 @@ struct Stream {
     unsent: Option<(u64, String)>,
     /// Send the tail as a replace append at the next flush instead of `unsent`.
     replace: bool,
+    /// True once a `widget_html` stream hit `WIDGET_STREAM_MAX_BYTES` and emitted its truncation flag.
+    widget_truncated: bool,
 }
 impl Stream {
+    fn is_widget(&self) -> bool {
+        self.kind == goat2_contracts::ContentStreamKind::WidgetHtml
+    }
+
     /// Cut a `command_output` tail back to the limit once it passed the limit plus the slack.
     fn keep_tail(&mut self) {
         if self.kind == goat2_contracts::ContentStreamKind::CommandOutput {
@@ -5343,7 +5367,35 @@ impl Stream {
         (self.base + dropped, &self.text[cut..])
     }
 }
+
+fn cap_widget_text(text: &str) -> (String, bool) {
+    let cap = goat2_contracts::limits::WIDGET_STREAM_MAX_BYTES;
+    if text.len() <= cap {
+        return (text.to_owned(), false);
+    }
+    let mut end = cap.saturating_sub(WIDGET_TRUNCATED_MARKER.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::with_capacity(end + WIDGET_TRUNCATED_MARKER.len());
+    out.push_str(&text[..end]);
+    out.push_str(WIDGET_TRUNCATED_MARKER);
+    (out, true)
+}
+
 impl Streams {
+    fn has_pending_non_widget(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|id| self.texts.get(id).is_some_and(|s| !s.is_widget()))
+    }
+
+    fn has_pending_widget(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|id| self.texts.get(id).is_some_and(Stream::is_widget))
+    }
+
     /// The item's stream if the host still has it live; an ended one is forgotten.
     fn live(&mut self, host: &dyn WsHost, id: &ThreadId, item_id: &ItemId) -> Option<&Stream> {
         let stream = self.texts.get(item_id)?.stream;
@@ -5358,8 +5410,14 @@ impl Streams {
     /// Drop an item's stream and its unsent text.
     fn forget(&mut self, item_id: &ItemId) {
         if let Some(stream) = self.texts.remove(item_id) {
+            let is_widget = stream.is_widget();
             if let Some((_, unsent)) = stream.unsent {
-                self.pending_bytes = self.pending_bytes.saturating_sub(unsent.len());
+                if is_widget {
+                    self.pending_widget_bytes =
+                        self.pending_widget_bytes.saturating_sub(unsent.len());
+                } else {
+                    self.pending_bytes = self.pending_bytes.saturating_sub(unsent.len());
+                }
             }
             self.pending.retain(|id| id != item_id);
         }
@@ -5379,6 +5437,13 @@ impl Streams {
         let ids: Vec<u64> = items.iter().map(|item| item.stream).collect();
         let live = host.live_streams(id, &ids);
         for item in items.into_iter().filter(|item| live.contains(&item.stream)) {
+            let raw_units = utf16_len(&item.text);
+            let (text, widget_truncated) =
+                if item.stream_kind == goat2_contracts::ContentStreamKind::WidgetHtml {
+                    cap_widget_text(&item.text)
+                } else {
+                    (item.text, false)
+                };
             send(
                 tx,
                 HostFrame::TextAppend {
@@ -5388,21 +5453,22 @@ impl Streams {
                     item_id: item.item_id.clone(),
                     offset: item.base,
                     stream_kind: wire_kind(item.stream_kind),
-                    text: item.text.clone(),
+                    text: text.clone(),
                     replace: true,
                 },
             );
-            let units = item.base + utf16_len(&item.text);
+            let units = item.base + raw_units;
             self.texts.insert(
                 item.item_id,
                 Stream {
                     stream: item.stream,
                     kind: item.stream_kind,
-                    text: item.text,
+                    text,
                     units,
                     base: item.base,
                     unsent: None,
                     replace: false,
+                    widget_truncated,
                 },
             );
         }
@@ -5433,9 +5499,72 @@ impl Streams {
             base: 0,
             unsent: None,
             replace: false,
+            widget_truncated: false,
         });
         if offset == stream.units {
             let units = utf16_len(&text);
+            if stream.is_widget() {
+                stream.units += units;
+                if stream.widget_truncated {
+                    return true;
+                }
+                let cap = goat2_contracts::limits::WIDGET_STREAM_MAX_BYTES;
+                if stream.text.len() + text.len() > cap {
+                    let max_content = cap.saturating_sub(WIDGET_TRUNCATED_MARKER.len());
+                    stream.widget_truncated = true;
+                    if stream.text.len() <= max_content {
+                        let mut cut = text.len().min(max_content - stream.text.len());
+                        while cut > 0 && !text.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        let mut emitted =
+                            String::with_capacity(cut + WIDGET_TRUNCATED_MARKER.len());
+                        emitted.push_str(&text[..cut]);
+                        emitted.push_str(WIDGET_TRUNCATED_MARKER);
+                        let wire_offset = utf16_len(&stream.text);
+                        stream.text.push_str(&emitted);
+                        if !stream.replace && stream.unsent.is_none() {
+                            self.pending.push(item_id);
+                        }
+                        if !stream.replace {
+                            self.pending_widget_bytes += emitted.len();
+                            match &mut stream.unsent {
+                                Some((_, unsent)) => unsent.push_str(&emitted),
+                                None => stream.unsent = Some((wire_offset, emitted)),
+                            }
+                        }
+                    } else {
+                        let mut cut = max_content.min(stream.text.len());
+                        while cut > 0 && !stream.text.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        stream.text.truncate(cut);
+                        stream.text.push_str(WIDGET_TRUNCATED_MARKER);
+                        if let Some((_, dropped)) = stream.unsent.take() {
+                            self.pending_widget_bytes =
+                                self.pending_widget_bytes.saturating_sub(dropped.len());
+                        }
+                        if !stream.replace {
+                            self.pending.push(item_id);
+                        }
+                        stream.replace = true;
+                    }
+                    return true;
+                }
+                let wire_offset = utf16_len(&stream.text);
+                stream.text.push_str(&text);
+                if !stream.replace && stream.unsent.is_none() {
+                    self.pending.push(item_id);
+                }
+                if !stream.replace {
+                    self.pending_widget_bytes += text.len();
+                    match &mut stream.unsent {
+                        Some((_, unsent)) => unsent.push_str(&text),
+                        None => stream.unsent = Some((wire_offset, text)),
+                    }
+                }
+                return true;
+            }
             stream.text.push_str(&text);
             stream.units += units;
             stream.keep_tail();
@@ -5481,8 +5610,29 @@ impl Streams {
             text_matches_at(&stream.text, 0, overlap)
         } else {
             // Already included in the snapshot.
-            offset < stream.units && text_matches_at(&stream.text, offset - stream.base, &text)
+            offset < stream.units
+                && (stream.widget_truncated
+                    || text_matches_at(&stream.text, offset - stream.base, &text))
         }
+    }
+
+    fn flush(&mut self, host: &dyn WsHost, tx: &Tx, full: &Tx, sub: &str, id: &ThreadId) {
+        self.flush_matching(host, tx, full, sub, id, |_| true);
+    }
+
+    fn flush_non_widget(
+        &mut self,
+        host: &dyn WsHost,
+        tx: &Tx,
+        full: &Tx,
+        sub: &str,
+        id: &ThreadId,
+    ) {
+        self.flush_matching(host, tx, full, sub, id, |s| !s.is_widget());
+    }
+
+    fn flush_widget(&mut self, host: &dyn WsHost, tx: &Tx, full: &Tx, sub: &str, id: &ThreadId) {
+        self.flush_matching(host, tx, full, sub, id, Stream::is_widget);
     }
 
     /// `full` is the subscription's whole-burst sender: an item whose unsent text is larger
@@ -5495,10 +5645,30 @@ impl Streams {
     /// Until [Streams::past_replay], only streams still live now are sent ([WsHost::live_streams],
     /// one lookup per flush, no frame sent while the host's lock is held): the others are
     /// forgotten with their unsent text, whatever was queued before the subscription's replay.
-    fn flush(&mut self, host: &dyn WsHost, tx: &Tx, full: &Tx, sub: &str, id: &ThreadId) {
+    fn flush_matching(
+        &mut self,
+        host: &dyn WsHost,
+        tx: &Tx,
+        full: &Tx,
+        sub: &str,
+        id: &ThreadId,
+        mut include: impl FnMut(&Stream) -> bool,
+    ) {
+        let mut to_flush = Vec::new();
+        let mut remaining = Vec::new();
+        for item_id in std::mem::take(&mut self.pending) {
+            if self.texts.get(&item_id).is_some_and(&mut include) {
+                to_flush.push(item_id);
+            } else if self.texts.contains_key(&item_id) {
+                remaining.push(item_id);
+            }
+        }
+        self.pending = remaining;
+        if to_flush.is_empty() {
+            return;
+        }
         let mut burst = false;
-        let ids: Vec<u64> = self
-            .pending
+        let ids: Vec<u64> = to_flush
             .iter()
             .filter_map(|item_id| self.texts.get(item_id).map(|stream| stream.stream))
             .collect();
@@ -5509,22 +5679,38 @@ impl Streams {
         } else {
             host.live_streams(id, &ids)
         };
-        for item_id in std::mem::take(&mut self.pending) {
+        for item_id in to_flush {
             if self
                 .texts
                 .get(&item_id)
                 .is_some_and(|stream| !live.contains(&stream.stream))
             {
-                self.texts.remove(&item_id);
+                if let Some(removed) = self.texts.remove(&item_id)
+                    && let Some((_, ref unsent)) = removed.unsent
+                {
+                    if removed.is_widget() {
+                        self.pending_widget_bytes =
+                            self.pending_widget_bytes.saturating_sub(unsent.len());
+                    } else {
+                        self.pending_bytes = self.pending_bytes.saturating_sub(unsent.len());
+                    }
+                }
                 continue;
             }
             let Some(stream) = self.texts.get_mut(&item_id) else {
                 continue;
             };
+            let is_widget = stream.is_widget();
             let (mut offset, text, mut replace) = if std::mem::take(&mut stream.replace) {
                 let (base, text) = stream.sendable();
                 (base, text.to_owned(), true)
             } else if let Some((offset, text)) = stream.unsent.take() {
+                if is_widget {
+                    self.pending_widget_bytes =
+                        self.pending_widget_bytes.saturating_sub(text.len());
+                } else {
+                    self.pending_bytes = self.pending_bytes.saturating_sub(text.len());
+                }
                 (offset, text, false)
             } else {
                 continue;
@@ -5566,7 +5752,6 @@ impl Streams {
                 );
             }
         }
-        self.pending_bytes = 0;
         if burst {
             tx.burst_done();
         }
@@ -9534,6 +9719,89 @@ mod tests {
         }
         assert_eq!(text, "😀".repeat(100));
         assert!(frames <= 5, "{frames} frames for 100 deltas");
+    }
+
+    #[tokio::test]
+    async fn widget_html_uses_adaptive_120ms_8kib_coalescing_and_256kib_cap() {
+        assert_eq!(WIDGET_COALESCE_EVERY, Duration::from_millis(120));
+        assert_eq!(WIDGET_COALESCE_BYTES, 8 * 1024);
+
+        let (_dir, host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        subscribe_to_snapshot(&mut ws).await;
+
+        // 1. Small widget_html deltas coalesce into a single frame on the 120ms tick.
+        let kind = goat2_contracts::ContentStreamKind::WidgetHtml;
+        let parts = ["<div class=\"card\">", "<span>Hello</span>", "</div>"];
+        let mut off = 0u64;
+        for part in parts {
+            host.lines
+                .send(ThreadLive::Text {
+                    stream: 1,
+                    item_id: ItemId::from("widget-1"),
+                    stream_kind: kind,
+                    offset: off,
+                    text: part.into(),
+                })
+                .unwrap();
+            off += part.encode_utf16().count() as u64;
+        }
+        let frame = read(&mut ws).await;
+        assert_eq!(frame["type"], "text_append");
+        assert_eq!(frame["itemId"], "widget-1");
+        assert_eq!(frame["streamKind"], "widget_html");
+        assert_eq!(frame["offset"], 0);
+        assert_eq!(frame["text"], "<div class=\"card\"><span>Hello</span></div>");
+
+        // 2. Exceeding 256 KiB caps the live widget buffer with the truncation marker
+        // and drops subsequent deltas without desyncing offsets.
+        let cap = goat2_contracts::limits::WIDGET_STREAM_MAX_BYTES;
+        let chunk = "x".repeat(64 * 1024);
+        let mut w_off = 0u64;
+        for _ in 0..5 {
+            host.lines
+                .send(ThreadLive::Text {
+                    stream: 1,
+                    item_id: ItemId::from("widget-big"),
+                    stream_kind: kind,
+                    offset: w_off,
+                    text: chunk.clone(),
+                })
+                .unwrap();
+            w_off += chunk.encode_utf16().count() as u64;
+        }
+        let mut received = String::new();
+        while !received.contains(WIDGET_TRUNCATED_MARKER) {
+            let v = read(&mut ws).await;
+            assert_eq!(v["type"], "text_append");
+            assert_eq!(v["itemId"], "widget-big");
+            assert_eq!(v["streamKind"], "widget_html");
+            if v["replace"] == true {
+                received.clear();
+            }
+            received.push_str(v["text"].as_str().unwrap());
+        }
+        assert!(
+            received.len() <= cap,
+            "capped widget stream {} must be <= {cap}",
+            received.len()
+        );
+        assert!(received.ends_with(WIDGET_TRUNCATED_MARKER));
+
+        // 3. Requesting resync_item returns a replace:true snapshot still capped at 256 KiB.
+        write(
+            &mut ws,
+            json!({"type": "resync_item", "subId": "s", "itemId": "widget-big"}),
+        )
+        .await;
+        let snap = read(&mut ws).await;
+        assert_eq!(snap["type"], "text_append");
+        assert_eq!(snap["itemId"], "widget-big");
+        assert_eq!(snap["streamKind"], "widget_html");
+        assert_eq!(snap["replace"], true);
+        let snap_text = snap["text"].as_str().unwrap();
+        assert!(snap_text.len() <= cap);
+        assert!(snap_text.ends_with(WIDGET_TRUNCATED_MARKER));
     }
 
     /// Item B (v1 CommandOutputHub.ts): the subscription snapshot is a replace append, and a
