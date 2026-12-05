@@ -1,7 +1,7 @@
 # Bot redesign lane ledger
 
 Every landing below is a squash on `origin/goat2`, checked with
-`git merge-base --is-ancestor <sha> origin/goat2` on 2026-12-05 (tip `41ecd20ce71`).
+`git merge-base --is-ancestor <sha> origin/goat2` on 2026-12-05 (tip `33a79e23426`).
 
 ## Landed on `origin/goat2`
 
@@ -56,11 +56,36 @@ Every landing below is a squash on `origin/goat2`, checked with
 | P0 mobile GOAT Bot `channel.ingest`, `channel.listTasks` and Home ready state on a GOAT 2 host | `68fbd252306` |
 | P0 web per-bot routine ownership and `boundThreadId` scoping | `9645478616e` |
 
+### Neon, Grok UX, fast reply and iOS fixes after Wave 5 (9 slices)
+
+| Change | Landing |
+| --- | --- |
+| P0 mobile GOAT Bot on GOAT 2: each sent message shows once, the provider/model chip is back on a connected host, composer with +, model chip, mic and neutral Send | `74d3902b961` |
+| Neon web bot chrome: monochrome SVG icons and neutral chips for Sidebar, Connect Hub and Inspector (Home, Library) | `f7d20d33f61` |
+| Neon web bot chat: monochrome SVG chips, Dot-style empty state, execution micro-chips | `1c96ae9a9a4` |
+| Neon mobile: SVG chips, Dot-style seeded empty state, Home, Library and Bots tab polish, `74d3902b961` P2 fixes | `ae4e47a06b5` |
+| Grok UX mobile: one-row pill composer, bare bouncing-dot live status footer, Read receipt, deduped `user.notified` multi-bubble, collapsible long bubbles | `d4d4df7fb45` |
+| Mobile `goat-thread://v1/<id>` links to a thread on another machine open it there | `0ceb61cc7fb` |
+| Grok UX web: `user.notified` multi-bubble projection and dedup, bare live status footer, long-bubble fold, Read receipt (9 locales) | `aa84793a675` |
+| Rust fast reply (redesign 4.1): fast-tier quick-reply hint on live unbriefed sessions (model untouched), mailbox order interrupt > person > `child.reported` > routines, one ack plus up to 3 result bubbles per message | `68a31b1f786` |
+| P0 iOS: the bot pill composer uses the coding composer's native `GoatComposerEditor`, so the placeholder and caret no longer bounce; dictation keeps the keyboard; Return follows Settings > Keyboard | `ed48093548c` |
+
 ## Queued at Desk A (1 slice)
 
 | Lane | Slice | Branch and head | Desk | Landing notes |
 | --- | --- | --- | --- | --- |
 | W5-Offline-Model-Safety | S5c-C1b | `goat2_w5_offline_model_safety_c1b @ ea47ed2b0fc` | A (`READY`) | Behind `GOAT2_BOT_OFFLINE_MODEL_POLICY=1`, default off. Cross-provider one-reply overrides fail closed, drivers do not report `actualExecution.model` (it stays `unknown`), and `worker_only_model` needs Pool worker catalogs. See Feature switches. |
+
+## Next (P1)
+
+### Front-end and worker model split (deferred to P1)
+
+A bot would answer the person on a fast front-end model and run its work on a worker model
+(proposed setting `worker_default_model_selection`), with the fast tier at low reasoning effort
+(proposed `fast_tier_low_reasoning`). This is deferred to P1 on purpose: the model choice in the
+bot UX is being simplified first, and a second model picker would undo that. Until then each bot
+runs one model; the 4.1 fast-tier quick-reply hint (`68a31b1f786`) changes how the bot answers
+first, never which model answers.
 
 ## Feature switches — fix before default on
 

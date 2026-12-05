@@ -458,6 +458,8 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_panels: false,
         remote_mark_read: false,
         remote_delete_archive: false,
+        remote_side_chat_fork: false,
+        remote_more_thread_commands: false,
         soft_delete_receipts: None,
         remote_settings: false,
         keybindings: false,
@@ -476,10 +478,12 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         secrets: false,
         slack_channel: false,
         remote_thread_context: false,
+        bot_stall_alerts: false,
         ssh_connect: false,
         machine_identity: false,
         dev_import: None,
         pull_request_methods: Vec::new(),
+        bot_model_policy: false,
     })
     .expect("passes the contract's checks");
     assert_eq!(frame["type"], "host_status");

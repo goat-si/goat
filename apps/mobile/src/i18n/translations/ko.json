@@ -684,5 +684,7 @@
   "cd4f72ac92156a60": "지금 전환",
   "874d3705b30da727": "로그인 안 됨",
   "42a02a4b27828027": "사용 불가",
-  "8bd4debf3479adec": "{provider}, {status}"
+  "8bd4debf3479adec": "{provider}, {status}",
+  "bdc0b4461091d084": "Tailscale로 연결하려면 이 휴대폰과 기기 모두에서 Tailscale을 켜고 같은 tailnet에 로그인해주세요.",
+  "60211092e5e19da2": "계정 없이는 이 휴대폰에서 GOAT가 열려 있을 때만 알림을 받아요."
 }

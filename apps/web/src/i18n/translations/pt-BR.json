@@ -1,4 +1,5 @@
 {
+  "workspace.conversation": "Conversa",
   "split.resize": "Redimensionar painel da conversa",
   "split.paneWidth": "Largura do painel",
   "split.narrow": "Estreito",
@@ -5568,6 +5569,9 @@
   "files.listFolderFailed": "Não foi possível listar a pasta.",
   "files.showFileFailed": "Não foi possível exibir o arquivo.",
   "sideChat.startFailed": "Não foi possível iniciar o bate-papo paralelo.",
+  "sideChat.remoteUpdateNeeded": "Atualize o GOAT 2 nesta máquina para abrir bate-papos paralelos em {machine}.",
+  "sidebar.threadActionUnavailable.title": "Ação na conversa indisponível",
+  "sidebar.threadActionUnavailable.description": "Esta conexão não pode alterar uma ou mais das conversas selecionadas.",
   "sideChat.restoreFailed": "Não foi possível restaurar o bate-papo paralelo.",
   "sideChat.closeFailed": "Não foi possível fechar o bate-papo paralelo.",
   "forge.invalidResponse": "Resposta {operation} inválida do host.",

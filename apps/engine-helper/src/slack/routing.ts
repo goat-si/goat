@@ -5,14 +5,21 @@
  * noisy-subtype filtering, rich_text fallback, fence-preserving chunking) while adding
  * `file_share` support, tracked-thread routing, and attachment policy integration.
  */
+import {
+  parseAgentSessionStopped,
+  parseAssistantThreadStarted,
+  parseMessagesTabOpened,
+} from "./agentRouting.ts";
 import { filterSlackAttachments, type SlackAttachmentPolicy } from "./attachments.ts";
 import type {
+  SlackAgentSessionStoppedNotice,
   SlackFileObject,
   SlackInboundDedupMetadata,
   SlackInboundSurface,
   SlackRejectedAttachment,
   SlackReplyAddress,
   SlackSanitizedAttachment,
+  SlackSurfaceOpenedNotice,
 } from "./types.ts";
 
 /** Same limit as the host's outbox chunks (goat2-host-channels SLACK_CHUNK_UTF16_UNITS). */
@@ -81,6 +88,8 @@ export interface SlackRevocationNotice {
 export type SlackRoutingDecision =
   | { readonly kind: "route"; readonly routed: SlackRoutedMessage }
   | { readonly kind: "revocation"; readonly revocation: SlackRevocationNotice }
+  | { readonly kind: "agent_session_stopped"; readonly notice: SlackAgentSessionStoppedNotice }
+  | { readonly kind: "surface_opened"; readonly notice: SlackSurfaceOpenedNotice }
   | { readonly kind: "ignore"; readonly reason: SlackRoutingIgnoreReason };
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -305,6 +314,21 @@ export function routeSlackEvent(
     };
   }
 
+  if (eventType === "agent_session_stopped") {
+    const notice = parseAgentSessionStopped(rawEvent, teamId, eventId);
+    return notice !== undefined ? { kind: "agent_session_stopped", notice } : ignore("malformed");
+  }
+  if (eventType === "app_home_opened") {
+    // Only the Messages tab is the agent's surface; the Home tab carries no conversation.
+    if (readString(rawEvent, "tab") !== "messages") return ignore("unsupported_event");
+    const notice = parseMessagesTabOpened(rawEvent, teamId, eventId);
+    return notice !== undefined ? { kind: "surface_opened", notice } : ignore("malformed");
+  }
+  if (eventType === "assistant_thread_started") {
+    const notice = parseAssistantThreadStarted(rawEvent, teamId, eventId);
+    return notice !== undefined ? { kind: "surface_opened", notice } : ignore("malformed");
+  }
+
   if (eventType !== "message" && eventType !== "app_mention") {
     return ignore("unsupported_event");
   }
@@ -450,6 +474,7 @@ export function routeSlackEvent(
     },
   };
 }
+
 
 interface OpenFence {
   readonly marker: string;

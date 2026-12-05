@@ -1,4 +1,5 @@
 {
+  "workspace.conversation": "Обсуждение",
   "split.resize": "Изменить размер панели треда",
   "split.paneWidth": "Ширина панели",
   "split.narrow": "Узкая",
@@ -5568,6 +5569,9 @@
   "files.listFolderFailed": "Не удалось получить список папки.",
   "files.showFileFailed": "Не удалось показать файл.",
   "sideChat.startFailed": "Не удалось начать боковой чат.",
+  "sideChat.remoteUpdateNeeded": "Обновите GOAT 2 на этом компьютере, чтобы открывать боковые чаты на {machine}.",
+  "sidebar.threadActionUnavailable.title": "Действие с веткой недоступно",
+  "sidebar.threadActionUnavailable.description": "Это подключение не может изменить одну или несколько выбранных веток.",
   "sideChat.restoreFailed": "Не удалось восстановить боковой чат.",
   "sideChat.closeFailed": "Не удалось закрыть боковой чат.",
   "forge.invalidResponse": "Недопустимый ответ {operation} от хоста.",

@@ -357,6 +357,9 @@ pub struct HostOptions {
     /// Optional override for 7-day soft-delete receipts on a person's delete and for
     /// `host_status.softDeleteReceipts` (`None` reads `GOAT2_SOFT_DELETE_RECEIPTS`, default on).
     pub soft_delete_receipts: Option<bool>,
+    /// Optional override for the bot model policy (S5c-C1b, `host_status.botModelPolicy`);
+    /// `None` reads `GOAT2_BOT_OFFLINE_MODEL_POLICY` (on only when it is `1`).
+    pub bot_model_policy: Option<bool>,
     /// The clock attachment uploads read (URL expiry, the 24 h sweep); None is the system clock.
     /// Tests set one to move time without waiting.
     pub upload_clock: Option<crate::assets::uploads::Clock>,
@@ -523,6 +526,7 @@ impl HostOptions {
             desktop_apps_provider: None,
             serves_desktop_apps: None,
             soft_delete_receipts: None,
+            bot_model_policy: None,
             upload_clock: None,
             forge: None,
             observed_check_timeout: crate::projects::scripts::OBSERVED_CHECK_TIMEOUT,
@@ -934,6 +938,7 @@ pub struct Inner {
     /// Set (under the `sessions` lock) when the host shuts down: an engine that finishes starting
     /// after that is shut down instead of registered.
     pub shutting_down: std::sync::atomic::AtomicBool,
+    worktree_adoption_started: std::sync::atomic::AtomicBool,
     /// Engine starts admitted before shutdown that are not registered or discarded yet (also
     /// those still waiting for a start slot), by start id. Changed under the `sessions` lock
     /// together with `shutting_down`: shutdown waits for them within its budget and kills the
@@ -1049,6 +1054,8 @@ pub struct Inner {
     shutdown_lock: tokio::sync::Mutex<()>,
     #[cfg(test)]
     merge_shutdown: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(crate) adoption_done: Arc<tokio::sync::Notify>,
     /// Per-thread lock held from a log write until its lines and card are broadcast, so live
     /// subscribers (whose cursor skips anything at or below the last seq they sent) see one
     /// thread's lines in seq order whichever task wrote them (actor, commands, auto-settle).
@@ -1323,6 +1330,9 @@ impl Host {
                 "workspace folder is not responding; its requests fail fast until it answers"
             );
         });
+        let bot_model_policy = opts
+            .bot_model_policy
+            .unwrap_or_else(crate::bot::model_policy::enabled_from_env);
         let providers = Arc::new(crate::providers::Providers::open(&opts.data_dir, factories));
         let projects = crate::projects::Projects::open(
             crate::projects::ProjectsOptions::for_data_dir(&opts.data_dir),
@@ -1463,6 +1473,7 @@ impl Host {
                 home,
                 Some(opts.data_dir.clone()),
             )
+            .with_process_env()
         });
         let usage_ledger = Arc::new(crate::providers::usage_ledger::UsageLedgerService::new(
             usage_ledger_config,
@@ -1687,11 +1698,12 @@ impl Host {
                 sessions: Mutex::new(HashMap::new()),
                 memory_withdrawals: Default::default(),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
+                worktree_adoption_started: std::sync::atomic::AtomicBool::new(false),
                 starting: Mutex::new(HashMap::new()),
                 start_seq: std::sync::atomic::AtomicU64::new(0),
                 starts_settled: tokio::sync::Notify::new(),
                 bots: Mutex::new(Vec::new()),
-                bot: crate::bot::BotState::default(),
+                bot: crate::bot::BotState::with_model_policy(bot_model_policy),
                 inbox_feed: inbox_feed::InboxFeed::default(),
                 dedupe: Mutex::new(commands::DedupeCache::new()),
                 held_queues: Mutex::new(held_queues),
@@ -1744,6 +1756,8 @@ impl Host {
                 shutdown_lock: tokio::sync::Mutex::new(()),
                 #[cfg(test)]
                 merge_shutdown: tokio::sync::Notify::new(),
+                #[cfg(test)]
+                adoption_done: Arc::new(tokio::sync::Notify::new()),
                 publish_order: Mutex::new(HashMap::new()),
                 keys: Mutex::new(None),
                 keys_refusal: Mutex::new(None),
@@ -1754,6 +1768,7 @@ impl Host {
             desk.attach(&host);
         }
         card_forward::spawn(&host.inner);
+        host.start_worktree_adoption();
         // Files of a thread on another machine are read from it over the peer link (H3).
         host.inner.assets.set_remote_reader(Arc::new(
             crate::mcp::remote_dispatch::PeerAssetReader {
@@ -1767,6 +1782,42 @@ impl Host {
             .screen_relay
             .set_on_change(Box::new(move || sched.touch()));
         Ok(host)
+    }
+
+    fn start_worktree_adoption(&self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if self
+            .inner
+            .worktree_adoption_started
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return;
+        }
+        let data = self.inner.opts.data_dir.clone();
+        let store = self.inner.store.clone();
+        #[cfg(test)]
+        let adoption_done = self.inner.adoption_done.clone();
+        runtime.spawn(async move {
+            let timeout = std::time::Duration::from_secs(30);
+            let deadline = std::time::Instant::now() + timeout;
+            let task = tokio::task::spawn_blocking(move || {
+                crate::worktree::managed_record::adopt_once(&data, store.cards(), deadline)
+            });
+            match tokio::time::timeout(timeout, task).await {
+                Ok(Ok(Ok(()))) => {}
+                Ok(Ok(Err(error))) => {
+                    tracing::debug!(%error, "managed worktree adoption failed")
+                }
+                Ok(Err(error)) => {
+                    tracing::debug!(%error, "managed worktree adoption worker failed")
+                }
+                Err(_) => tracing::debug!("managed worktree adoption timed out"),
+            }
+            #[cfg(test)]
+            adoption_done.notify_one();
+        });
     }
 
     /// The computer-use approval desk, when this host runs the real computer-use engine (C5-47).
@@ -2122,6 +2173,7 @@ impl Host {
     /// the memory sampler. Must run inside a tokio runtime.
     /// `settled`: threads whose runs the store settled when it opened (`StartupReport.settled`).
     pub async fn start(&self, settled: &[ThreadId]) -> StoreResult<()> {
+        self.start_worktree_adoption();
         let started = Instant::now();
         // Capture whether this data dir already held persisted threads BEFORE `load_bots` creates
         // the built-in bot thread on a brand-new host, so a fresh host never performs unnecessary
