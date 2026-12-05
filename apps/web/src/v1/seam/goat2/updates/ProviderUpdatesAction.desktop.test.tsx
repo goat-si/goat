@@ -210,8 +210,8 @@ describe("desktop update rail", () => {
       const { container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
       await flushMicrotasks();
       await act(async () => { container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]')?.click(); });
-      const button = [...document.querySelectorAll("button")].find((el) => el.textContent === "Install & restart");
-      expect(button).toBeDefined();
+      const button = document.querySelector<HTMLButtonElement>('[data-fleet-row="local:desktop"] [data-desktop-app-action="install"]');
+      expect(button?.textContent).toBe("Restart to update");
       await act(async () => { button?.click(); });
       expect(installUpdate).toHaveBeenCalledOnce();
     } finally { delete window.goat2Desktop; }
@@ -227,7 +227,7 @@ describe("desktop update rail", () => {
       await act(async () => { container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]')?.click(); });
       expect(document.body.textContent).toContain("1.0.0");
       expect(document.body.textContent).toContain("1.1.0");
-      const button = [...document.querySelectorAll("button")].find((el) => el.textContent === "Download update");
+      const button = [...document.querySelectorAll("button")].find((el) => el.textContent === "Download");
       expect(button).toBeDefined();
       await act(async () => { button?.click(); });
       expect(downloadUpdate).toHaveBeenCalledOnce();
@@ -264,7 +264,9 @@ describe("desktop update rail", () => {
       await act(async () => { container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]')?.click(); });
       expect(checkForUpdate).toHaveBeenCalledOnce();
       expect(document.querySelector('[data-fleet-update-dialog]')).not.toBeNull();
-      expect(document.querySelector('[data-desktop-update-row]')).toBeNull();
+      const app = document.querySelector('[data-fleet-row="local:desktop"]');
+      expect(app?.textContent).toContain("Up to date");
+      expect(app?.querySelector("button")).toBeNull();
     } finally { delete window.goat2Desktop; }
   });
   it("keeps the desktop rail update control visible when the fleet count falls to zero", async () => {

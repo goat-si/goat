@@ -52,6 +52,49 @@ test("automatic retry retries transient failures and confirms matching download"
   await updates.check(); assert.equal(tries, 3); assert.equal(updates.getState().status, "downloaded"); updates.dispose();
 });
 
+// GOAT 1 parity: automatic downloads are refused while installs are paused (v1 DesktopUpdates.ts:552-557 @ 916b5ccc1b2)
+// and resume when the policy is turned back on (v1 :1366-1371). The Update dialog's automatic switch maps on/off to
+// restart-when-idle/paused, so "off" means the app neither downloads nor installs on its own.
+test("automatic download waits while installs are paused and starts when they are turned back on", async () => {
+  const feed = new FakeUpdateFeed(); const work = new Work();
+  const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: feed, runningWork: work, storage: new FakeUpdateStorage(), askInstall: async () => "now", installPolicy: "paused", autoDownload: true, idleInstallDelayMs: 60_000, sleep: async () => {} });
+  updates.configure();
+  feed.check = async () => { feed.emit("update-available", { version: "1.1.0" }); };
+  feed.download = async () => { feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" }); };
+  await updates.check();
+  assert.equal(updates.getState().status, "available");
+  assert.equal(feed.calls.includes("download"), false);
+  const downloaded = new Promise<void>((resolve) => { updates.subscribe((state) => { if (state.status === "downloaded") resolve(); }); });
+  updates.setInstallPolicy("restart-when-idle");
+  await downloaded;
+  assert.equal(updates.getState().downloadedVersion, "1.1.0");
+  assert.equal(feed.calls.filter((call) => call === "download").length, 1);
+  updates.dispose();
+});
+
+test("pausing again right after resuming keeps the automatic download from starting", async () => {
+  const feed = new FakeUpdateFeed(); const work = new Work();
+  const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: feed, runningWork: work, storage: new FakeUpdateStorage(), askInstall: async () => "now", installPolicy: "paused", autoDownload: true, sleep: async () => {} });
+  updates.configure();
+  feed.check = async () => { feed.emit("update-available", { version: "1.1.0" }); };
+  feed.download = async () => { feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" }); };
+  await updates.check();
+  updates.setInstallPolicy("restart-when-idle");
+  updates.setInstallPolicy("paused");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(updates.getState().status, "available");
+  assert.equal(feed.calls.includes("download"), false);
+  updates.dispose();
+});
+
+test("automatic download starts on its own when installs are on (GOAT 1 autoDownload)", async () => {
+  const { feed, updates } = setup("now", true);
+  await updates.check();
+  assert.equal(updates.getState().status, "downloaded");
+  assert.equal(feed.calls.filter((call) => call === "download").length, 1);
+  updates.dispose();
+});
+
 test("download rejects missing or mismatched downloaded event", async () => {
   const { feed, updates } = setup(); await updates.check();
   feed.download = async () => { feed.emit("update-downloaded", { version: "1.2.0", downloadedFile: "/update.zip" }); };
