@@ -11879,6 +11879,32 @@
     },
     {
       "additionalProperties": false,
+      "description": "The online devices on this machine's tailnet that are not in this fleet yet, each with whether GOAT 2 answers\nthere (Add a machine, first run J2). Never replayed: a repeat reads Tailscale and asks the devices again. Local\nUI socket only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "tailnet_peers_list",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Read this machine's owner name, machine name and how it reaches its other machines (first run, account\nmenu). Never replayed: a repeat reads Pen and Tailscale again. Local UI socket only.",
       "properties": {
         "clientRequestId": {

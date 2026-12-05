@@ -268,6 +268,11 @@ remoteThreadContext?: boolean,
  */
 sshConnect?: boolean,
 /**
+ * True when this host answers `tailnet_peers_list` (this tailnet's machines not in this fleet yet). Omitted
+ * when false, as a host before this field sends.
+ */
+tailnetPeers?: boolean,
+/**
  * True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).
  * Omitted when false, as a host before this field sends.
  */

@@ -86,6 +86,7 @@ import type { StopAgentResult } from "./StopAgentResult.ts";
 import type { StopHeldTurnOutcome } from "./StopHeldTurnOutcome.ts";
 import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
 import type { SubagentActivity } from "./SubagentActivity.ts";
+import type { TailnetPeerList } from "./TailnetPeerList.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
 import type { ThreadDeleteReceipt } from "./ThreadDeleteReceipt.ts";
 import type { ThreadId } from "./ThreadId.ts";
@@ -412,6 +413,10 @@ slackChannel?: SlackChannelResult,
  * Result of `ssh_host_prepare`.
  */
 sshHostPrepare?: SshHostPrepareResult,
+/**
+ * Result of `tailnet_peers_list`.
+ */
+tailnetPeers?: TailnetPeerList,
 /**
  * Result of `ssh_hosts_list`.
  */

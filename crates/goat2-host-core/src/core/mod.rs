@@ -869,6 +869,8 @@ pub struct Inner {
     pub ssh_connector: OnceLock<Arc<crate::ssh::connect::SshConnector>>,
     /// Tailscale and OS reads behind `identity_read` (tests install fakes; first call wins).
     pub identity_probes: OnceLock<Arc<dyn crate::identity::IdentityProbes>>,
+    /// Whether GOAT 2 answers at a tailnet address, behind `tailnet_peers_list` (tests install fakes; first call wins).
+    pub goat_probe: OnceLock<Arc<dyn crate::tailnet::GoatProbe>>,
     /// Fleet-wide auto-updater coordinator (`fleet_update_check`, `fleet_update_apply`, `opencodex_sync`).
     pub fleet_updater: Mutex<Arc<crate::service::fleet_updater::FleetUpdater>>,
     /// This machine's paired phones (R-D phones slice 3b): set by the server from the data folder.
@@ -1617,6 +1619,7 @@ impl Host {
                 )),
                 ssh_connector: OnceLock::new(),
                 identity_probes: OnceLock::new(),
+                goat_probe: OnceLock::new(),
                 fleet_updater: Mutex::new(default_fleet_updater),
                 phones: OnceLock::new(),
                 auto_update: OnceLock::new(),
@@ -1910,6 +1913,19 @@ impl Host {
     /// Installs the identity probes (tests: a fixed Tailscale answer). First call wins.
     pub fn set_identity_probes(&self, probes: Arc<dyn crate::identity::IdentityProbes>) {
         let _ = self.inner.identity_probes.set(probes);
+    }
+
+    /// What `tailnet_peers_list` asks each device: Pen's direct listener unless a test installed a fake.
+    pub fn goat_probe(&self) -> Arc<dyn crate::tailnet::GoatProbe> {
+        self.inner
+            .goat_probe
+            .get_or_init(|| Arc::new(crate::tailnet::HealthzProbe))
+            .clone()
+    }
+
+    /// Installs the probe behind `tailnet_peers_list` (tests: fixed answers). First call wins.
+    pub fn set_goat_probe(&self, probe: Arc<dyn crate::tailnet::GoatProbe>) {
+        let _ = self.inner.goat_probe.set(probe);
     }
 
     /// Configured fleet auto-updater coordinator.

@@ -493,6 +493,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_ssh_connect(&self) -> bool {
         false
     }
+    /// This host answers `tailnet_peers_list`: sent as `host_status.tailnetPeers`.
+    fn serves_tailnet_peers(&self) -> bool {
+        false
+    }
     /// This host answers `identity_read` and `identity_set` (owner and machine name, first run): sent as
     /// `host_status.machineIdentity`.
     fn serves_machine_identity(&self) -> bool {

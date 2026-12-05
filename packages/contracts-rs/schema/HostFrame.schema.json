@@ -2212,6 +2212,10 @@
           "$ref": "#/$defs/SubagentActivity",
           "description": "Reply-only get_turn_item detail; absent unless a subagent transcript can be read. Never logged or live."
         },
+        "tailnetPeers": {
+          "$ref": "#/$defs/TailnetPeerList",
+          "description": "Result of `tailnet_peers_list`."
+        },
         "terminal": {
           "anyOf": [
             {
@@ -19199,6 +19203,59 @@
         }
       ]
     },
+    "TailnetPeer": {
+      "additionalProperties": false,
+      "description": "One online tailnet device that is not a member of this fleet.",
+      "properties": {
+        "address": {
+          "description": "Its tailnet address, IPv4 when it has one, in canonical form: what `ssh_connect.target` takes for it.",
+          "maxLength": 45,
+          "minLength": 2,
+          "pattern": "^[0-9A-Fa-f:.]+$",
+          "type": "string"
+        },
+        "goat": {
+          "description": "GOAT 2 answers there: its Pen node's direct listener on this channel's port says it is one.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Its Tailscale host name.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "address",
+        "goat"
+      ],
+      "type": "object"
+    },
+    "TailnetPeerList": {
+      "additionalProperties": false,
+      "description": "Result of `tailnet_peers_list`.",
+      "properties": {
+        "peers": {
+          "description": "Online peers that are not members of this fleet: GOAT machines first, then by name, then by address.",
+          "items": {
+            "$ref": "#/$defs/TailnetPeer"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "tailscale": {
+          "$ref": "#/$defs/TailscaleState",
+          "description": "Tailscale on this machine; `peers` is empty unless it is running."
+        }
+      },
+      "required": [
+        "tailscale",
+        "peers"
+      ],
+      "type": "object"
+    },
     "TailscaleState": {
       "description": "Tailscale on this machine, as \"tailscale status --json\" says.",
       "oneOf": [
@@ -24443,6 +24500,10 @@
         },
         "subId": {
           "type": "string"
+        },
+        "tailnetPeers": {
+          "description": "True when this host answers `tailnet_peers_list` (this tailnet's machines not in this fleet yet). Omitted\nwhen false, as a host before this field sends.",
+          "type": "boolean"
         },
         "threadPrTracking": {
           "description": "True when this host supports host-side unlink tombstones, `watch_thread_pull_request`,\n`subscribe_pull_request_refreshes`, and card PR/watch state projection. Omitted when false.",
