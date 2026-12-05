@@ -5826,7 +5826,7 @@ impl McpHost for Host {
         let id = args.thread_id.clone();
         let input = crate::api::InterruptArgs {
             thread_id: args.thread_id,
-            run_id: Some(args.run_id),
+            run_id: args.run_id,
             reason: args.reason,
             stopped_by: None,
             stop_cascade: false,
@@ -7617,6 +7617,17 @@ impl McpHost for Host {
         _caller: &Caller,
         args: crate::api::HostDiagnosticsArgs,
     ) -> SurfaceResult {
+        match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+            Ok(Some(peer_host)) => {
+                return err(
+                    ErrorCode::Unavailable,
+                    "not_supported",
+                    format!("Remote host.diagnostics on host '{peer_host}' is not available yet"),
+                );
+            }
+            Ok(None) => {}
+            Err(e) => return e,
+        }
         let log_limit = match args.log_limit {
             Some(limit) if !(1..=crate::diagnostics::DEFAULT_RING_CAPACITY).contains(&limit) => {
                 return SurfaceResult::err(
@@ -9170,6 +9181,17 @@ impl McpHost for Host {
     }
 
     async fn task_cancel(&self, caller: &Caller, args: TaskCancelArgs) -> SurfaceResult {
+        match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+            Ok(Some(peer_host)) => {
+                return err(
+                    ErrorCode::Unavailable,
+                    "not_supported",
+                    format!("Remote task.cancel on host '{peer_host}' is not available yet"),
+                );
+            }
+            Ok(None) => {}
+            Err(e) => return e,
+        }
         let reason = match args.reason.as_deref() {
             Some(raw) => {
                 let trimmed = raw.trim();
@@ -9306,6 +9328,17 @@ impl McpHost for Host {
     }
 
     async fn thread_search(&self, caller: &Caller, args: ThreadSearchArgs) -> SurfaceResult {
+        match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+            Ok(Some(peer_host)) => {
+                return err(
+                    ErrorCode::Unavailable,
+                    "not_supported",
+                    format!("Remote thread.search on host '{peer_host}' is not available yet"),
+                );
+            }
+            Ok(None) => {}
+            Err(e) => return e,
+        }
         let query = args.query.trim();
         if query.is_empty() {
             return err(
@@ -13176,6 +13209,7 @@ mod mcp3b_contract_tests {
                     task_id: child_id.clone(),
                     reason: Some("   ".into()),
                     client_request_id: Some("cancel-blank".into()),
+                    host: None,
                 },
             )
             .await
@@ -13192,6 +13226,7 @@ mod mcp3b_contract_tests {
                     task_id: child_id.clone(),
                     reason: Some("Superseded".into()),
                     client_request_id: Some("cancel-key-1".into()),
+                    host: None,
                 },
             )
             .await;
@@ -13203,6 +13238,7 @@ mod mcp3b_contract_tests {
                     task_id: child_id.clone(),
                     reason: Some("Superseded".into()),
                     client_request_id: Some("cancel-key-1".into()),
+                    host: None,
                 },
             )
             .await;
@@ -13215,6 +13251,7 @@ mod mcp3b_contract_tests {
                     task_id: child_id.clone(),
                     reason: Some("Different reason".into()),
                     client_request_id: Some("cancel-key-1".into()),
+                    host: None,
                 },
             )
             .await
@@ -13291,6 +13328,7 @@ mod mcp3b_contract_tests {
                     task_id: child_id.clone(),
                     reason: Some("No longer needed".into()),
                     client_request_id: Some("cancel-1".into()),
+                    host: None,
                 },
             )
             .await
@@ -13427,6 +13465,7 @@ mod mcp3b_contract_tests {
                     task_id: child_b.clone(),
                     reason: Some("Slot no longer needed".into()),
                     client_request_id: Some("cancel-slot-wait-b".into()),
+                    host: None,
                 },
             )
             .await
