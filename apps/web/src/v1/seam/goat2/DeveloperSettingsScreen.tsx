@@ -15,6 +15,7 @@ import { ScrollArea } from "../../components/ui/scroll-area";
 import { toastManager } from "../../components/ui/toast";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { cn } from "../../lib/utils";
+import { useWebLocale, useWebT, type WebTranslationKey } from "../../../i18n/index.ts";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import {
   resolveConnectionStatus,
@@ -24,26 +25,20 @@ import {
   type DeveloperDiagnosticsData,
 } from "./developerDiagnostics";
 
-const NUMBER_FORMAT = new Intl.NumberFormat();
-
-function formatCount(value: number): string {
-  return NUMBER_FORMAT.format(value);
-}
-
 const CONNECTION_META: Readonly<
   Record<
     DeveloperConnectionStatus,
     {
-      readonly label: string;
+      readonly labelKey: WebTranslationKey;
       readonly badgeVariant: "success" | "info" | "warning" | "error";
       readonly tone: "default" | "warning" | "danger";
     }
   >
 > = {
-  connected: { label: "Connected", badgeVariant: "success", tone: "default" },
-  demo: { label: "Demo", badgeVariant: "info", tone: "default" },
-  connecting: { label: "Connecting", badgeVariant: "warning", tone: "warning" },
-  disconnected: { label: "Disconnected", badgeVariant: "error", tone: "danger" },
+  connected: { labelKey: "settings.developer.status.connected", badgeVariant: "success", tone: "default" },
+  demo: { labelKey: "settings.developer.status.demo", badgeVariant: "info", tone: "default" },
+  connecting: { labelKey: "settings.developer.status.connecting", badgeVariant: "warning", tone: "warning" },
+  disconnected: { labelKey: "settings.developer.status.disconnected", badgeVariant: "error", tone: "danger" },
 };
 
 const DRIVER_LABELS: Readonly<Record<string, string>> = Object.fromEntries(
@@ -101,6 +96,10 @@ export interface DeveloperSettingsScreenProps {
 }
 
 export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSettingsScreenProps) {
+  const webT = useWebT();
+  const locale = useWebLocale();
+  const numberFormat = new Intl.NumberFormat(locale);
+  const formatCount = (value: number): string => numberFormat.format(value);
   const [mountedAt] = useState(() => Date.now());
   const [elapsedMs, setElapsedMs] = useState(0);
 
@@ -116,6 +115,7 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
     demoMode: data.demoMode,
   });
   const connectionMeta = CONNECTION_META[connectionStatus];
+  const connectionLabel = webT(connectionMeta.labelKey);
 
   const providerSummary = useMemo(
     () => summarizeProvidersByDriver(data.providers, data.providersUnavailable),
@@ -131,8 +131,8 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
     onError: (error) => {
       toastManager.add({
         type: "error",
-        title: "Could not copy diagnostic JSON",
-        description: error.message || "Clipboard access is unavailable.",
+        title: webT("settings.developer.copyFailedTitle"),
+        description: error.message || webT("settings.developer.clipboardUnavailable"),
       });
     },
   });
@@ -154,11 +154,11 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
       <SettingsPageContainer>
         <SettingsSection
           id="developer-connection"
-          title="Connection & runtime"
+          title={webT("settings.developer.connectionTitle")}
           headerAction={
             <div className="flex items-center gap-2">
               <Badge variant={connectionMeta.badgeVariant} size="sm" data-testid="developer-connection-badge">
-                {connectionMeta.label}
+                {connectionLabel}
               </Badge>
               <Button
                 variant="outline"
@@ -167,116 +167,134 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
                 onClick={handleCopySnapshot}
               >
                 {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
-                {isCopied ? "Copied diagnostic JSON" : "Copy diagnostic JSON"}
+                {isCopied ? webT("settings.developer.copiedDiagnosticJson") : webT("settings.developer.copyDiagnosticJson")}
               </Button>
             </div>
           }
         >
           <StatsGrid>
             <StatCell
-              label="Host status"
-              value={connectionMeta.label}
-              hint={data.desktop ? "Desktop host" : data.demoMode ? "In-page demo host" : "Web transport"}
+              label={webT("settings.developer.hostStatus")}
+              value={connectionLabel}
+              hint={
+                data.desktop
+                  ? webT("settings.developer.hostDesktop")
+                  : data.demoMode
+                    ? webT("settings.developer.hostDemo")
+                    : webT("settings.developer.hostWeb")
+              }
               tone={connectionMeta.tone}
               testId="stat-host-status"
             />
             <StatCell
-              label="Disconnects"
+              label={webT("settings.developer.disconnects")}
               value={formatCount(data.disconnectCount)}
-              hint={data.everConnected ? "Session drops" : "Never opened"}
+              hint={data.everConnected ? webT("settings.developer.sessionDrops") : webT("settings.developer.neverOpened")}
               tone={data.disconnectCount > 0 ? "warning" : "default"}
               testId="stat-disconnect-count"
             />
             <StatCell
-              label="Outbox queue"
+              label={webT("settings.developer.outboxQueue")}
               value={formatCount(data.outboxLength)}
-              hint={data.outboxLength > 0 ? "Waiting to send" : "Queue clear"}
+              hint={data.outboxLength > 0 ? webT("settings.developer.waitingToSend") : webT("settings.developer.queueClear")}
               tone={data.outboxLength > 0 ? "warning" : "default"}
               testId="stat-outbox-length"
             />
             <StatCell
-              label="View uptime"
+              label={webT("settings.developer.viewUptime")}
               value={formatDuration(data.sessionUptimeMs ?? elapsedMs)}
-              hint={data.fromCache ? "Showing cached cards" : data.cardsCaughtUp ? "Cards caught up" : "Syncing cards"}
+              hint={
+                data.fromCache
+                  ? webT("settings.developer.showingCachedCards")
+                  : data.cardsCaughtUp
+                    ? webT("settings.developer.cardsCaughtUp")
+                    : webT("settings.developer.syncingCards")
+              }
               testId="stat-view-uptime"
             />
           </StatsGrid>
           <SettingsRow
             id="developer-snapshot"
-            title="Redacted diagnostic snapshot"
-            description="Copies build metadata, connection metrics, store counts, provider health, and recent send timing with hashed request IDs. Never includes prompts, messages, tokens, credentials, account emails, or file paths."
+            title={webT("settings.developer.snapshotTitle")}
+            description={webT("settings.developer.snapshotDescription")}
             control={
               <Button variant="outline" size="sm" onClick={handleCopySnapshot}>
                 {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
-                {isCopied ? "Copied" : "Copy JSON"}
+                {isCopied ? webT("settings.developer.copied") : webT("settings.developer.copyJson")}
               </Button>
             }
           />
         </SettingsSection>
 
-        <SettingsSection id="developer-store" title="Live store counts">
+        <SettingsSection id="developer-store" title={webT("settings.developer.storeTitle")}>
           <StatsGrid>
             <StatCell
-              label="Threads"
+              label={webT("settings.developer.threads")}
               value={formatCount(data.store.threads)}
               hint={
                 data.store.needsYouThreads > 0
-                  ? `${formatCount(data.store.needsYouThreads)} waiting on you`
-                  : "Loaded thread cards"
+                  ? webT("settings.developer.waitingOnYou", { count: formatCount(data.store.needsYouThreads) })
+                  : webT("settings.developer.loadedThreadCards")
               }
               testId="stat-store-threads"
             />
             <StatCell
-              label="Active running"
+              label={webT("settings.developer.activeRunning")}
               value={formatCount(data.store.activeRunningThreads)}
               hint={
                 data.store.queuedThreads > 0
-                  ? `${formatCount(data.store.queuedThreads)} queued`
+                  ? webT("settings.developer.queuedCount", { count: formatCount(data.store.queuedThreads) })
                   : data.store.failedThreads > 0
-                    ? `${formatCount(data.store.failedThreads)} failed`
-                    : "Running now"
+                    ? webT("settings.developer.failedCount", { count: formatCount(data.store.failedThreads) })
+                    : webT("settings.developer.runningNow")
               }
               testId="stat-store-running"
             />
             <StatCell
-              label="Bots"
+              label={webT("settings.developer.bots")}
               value={formatCount(data.store.bots)}
-              hint="Configured bots"
+              hint={webT("settings.developer.configuredBots")}
               testId="stat-store-bots"
             />
             <StatCell
-              label="Projects"
+              label={webT("settings.developer.projects")}
               value={data.store.projectsAvailable ? formatCount(data.store.projects) : "—"}
-              hint={data.store.projectsAvailable ? "Workspace roots" : "Feed unavailable"}
+              hint={data.store.projectsAvailable ? webT("settings.developer.workspaceRoots") : webT("settings.developer.feedUnavailable")}
               testId="stat-store-projects"
             />
           </StatsGrid>
         </SettingsSection>
 
-        <SettingsSection id="developer-build" title="Build metadata">
+        <SettingsSection id="developer-build" title={webT("settings.developer.buildTitle")}>
           <StatsGrid>
             <StatCell
-              label="Commit"
+              label={webT("settings.developer.commit")}
               value={commitShort ?? "—"}
-              hint={data.build?.commit ? data.build.commit.slice(0, 12) : "No host build stamp"}
+              hint={data.build?.commit ? data.build.commit.slice(0, 12) : webT("settings.developer.noBuildStamp")}
               testId="stat-build-commit"
             />
             <StatCell
-              label="Branch"
+              label={webT("settings.developer.branch")}
               value={data.build?.branch ?? "—"}
-              hint={data.build ? "Host build branch" : "Web prototype"}
+              hint={data.build ? webT("settings.developer.hostBuildBranch") : webT("settings.developer.webPrototype")}
               testId="stat-build-branch"
             />
             <StatCell
-              label="Built at"
+              label={webT("settings.developer.builtAt")}
               value={data.build?.builtAt ? formatBuildTimestamp(data.build.builtAt) : "—"}
-              hint={data.build?.builtAt ? "UTC timestamp" : "Not reported"}
+              hint={data.build?.builtAt ? webT("settings.developer.utcTimestamp") : webT("settings.developer.notReported")}
               testId="stat-build-at"
             />
             <StatCell
-              label="Working tree"
-              value={data.build ? (data.build.dirty ? "Dirty" : "Clean") : "—"}
-              hint={data.build?.dirty ? "Uncommitted host changes" : data.build ? "Matches commit" : "Not reported"}
+              label={webT("settings.developer.workingTree")}
+              value={data.build ? (data.build.dirty ? webT("settings.developer.dirty") : webT("settings.developer.clean")) : "—"}
+              hint={
+                data.build?.dirty
+                  ? webT("settings.developer.uncommittedChanges")
+                  : data.build
+                    ? webT("settings.developer.matchesCommit")
+                    : webT("settings.developer.notReported")
+              }
               tone={data.build?.dirty ? "warning" : "default"}
               testId="stat-build-dirty"
             />
@@ -285,43 +303,46 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
 
         <SettingsSection
           id="developer-providers"
-          title="Provider health"
+          title={webT("settings.developer.providersTitle")}
           headerAction={
             providerSummary.status === "loaded" ? (
               <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                {formatCount(providerSummary.totals.enabled)} enabled / {formatCount(providerSummary.totals.total)} total
+                {webT("settings.developer.providerTotals", {
+                  enabled: formatCount(providerSummary.totals.enabled),
+                  total: formatCount(providerSummary.totals.total),
+                })}
               </span>
             ) : null
           }
         >
           <StatsGrid>
             <StatCell
-              label="Ready"
+              label={webT("settings.developer.ready")}
               value={providerSummary.status === "loaded" ? formatCount(providerSummary.totals.ready) : "—"}
-              hint="Authenticated & healthy"
+              hint={webT("settings.developer.readyHint")}
               testId="stat-providers-ready"
             />
             <StatCell
-              label="Needs sign-in"
+              label={webT("settings.developer.needsSignIn")}
               value={providerSummary.status === "loaded" ? formatCount(providerSummary.totals.needsSignIn) : "—"}
-              hint="Unauthenticated"
+              hint={webT("settings.developer.unauthenticated")}
               tone={providerSummary.totals.needsSignIn > 0 ? "warning" : "default"}
               testId="stat-providers-signin"
             />
             <StatCell
-              label="Errors"
+              label={webT("settings.developer.errors")}
               value={providerSummary.status === "loaded" ? formatCount(providerSummary.totals.error) : "—"}
-              hint="Probe error or missing CLI"
+              hint={webT("settings.developer.errorsHint")}
               tone={providerSummary.totals.error > 0 ? "danger" : "default"}
               testId="stat-providers-error"
             />
             <StatCell
-              label="Disabled"
+              label={webT("settings.developer.disabled")}
               value={providerSummary.status === "loaded" ? formatCount(providerSummary.totals.disabled) : "—"}
               hint={
                 providerSummary.totals.warning > 0
-                  ? `${formatCount(providerSummary.totals.warning)} warning`
-                  : "Off for new threads"
+                  ? webT("settings.developer.warningCount", { count: formatCount(providerSummary.totals.warning) })
+                  : webT("settings.developer.offForNewThreads")
               }
               testId="stat-providers-disabled"
             />
@@ -329,15 +350,15 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
 
           {providerSummary.status === "unavailable" ? (
             <div className="px-4 py-4 text-xs text-muted-foreground sm:px-5" data-testid="developer-providers-unavailable">
-              Provider health is unavailable on this host connection.
+              {webT("settings.developer.providersUnavailable")}
             </div>
           ) : providerSummary.status === "loading" ? (
             <div className="px-4 py-4 text-xs text-muted-foreground sm:px-5" data-testid="developer-providers-loading">
-              Waiting for the host to report provider probes…
+              {webT("settings.developer.providersLoading")}
             </div>
           ) : providerSummary.byDriver.length === 0 ? (
             <div className="px-4 py-4 text-xs text-muted-foreground sm:px-5">
-              No provider instances reported yet.
+              {webT("settings.developer.providersEmpty")}
             </div>
           ) : (
             <ScrollArea
@@ -350,13 +371,13 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
               <table className="w-full min-w-[580px] text-left text-xs" data-testid="developer-provider-table">
                 <thead className="border-b border-border/60 text-2xs uppercase tracking-widest text-muted-foreground/70">
                   <tr>
-                    <th className="whitespace-nowrap px-4 py-2.5 font-semibold sm:pl-5">Driver</th>
-                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">Ready</th>
-                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">Needs sign-in</th>
-                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">Warning</th>
-                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">Error</th>
-                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">Disabled</th>
-                    <th className="whitespace-nowrap px-4 py-2.5 text-right font-semibold sm:pr-5">Total</th>
+                    <th className="whitespace-nowrap px-4 py-2.5 font-semibold sm:pl-5">{webT("settings.developer.table.driver")}</th>
+                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">{webT("settings.developer.ready")}</th>
+                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">{webT("settings.developer.needsSignIn")}</th>
+                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">{webT("settings.developer.table.warning")}</th>
+                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">{webT("settings.developer.table.error")}</th>
+                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">{webT("settings.developer.disabled")}</th>
+                    <th className="whitespace-nowrap px-4 py-2.5 text-right font-semibold sm:pr-5">{webT("settings.developer.table.total")}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60">

@@ -20,25 +20,21 @@ export interface SettingsSection {
   path: string;
   label: string;
   labelKey?: WebTranslationKey;
-  labelKo?: string;
   icon: ComponentType<{ size?: number }>;
   live: boolean;
 }
 export interface SettingsGroup {
   label: string;
   labelKey?: WebTranslationKey;
-  labelKo?: string;
   sections: ReadonlyArray<SettingsSection>;
 }
 
 export function settingsSectionDisplayLabel(
-  item: { readonly label: string; readonly labelKey?: WebTranslationKey; readonly labelKo?: string },
-  locale: WebLocale,
+  item: { readonly label: string; readonly labelKey?: WebTranslationKey },
+  _locale: WebLocale,
   translate: (key: WebTranslationKey) => string,
 ): string {
-  if (item.labelKey) return translate(item.labelKey);
-  if (locale === "ko" && item.labelKo) return item.labelKo;
-  return item.label;
+  return item.labelKey ? translate(item.labelKey) : item.label;
 }
 
 export const SETTINGS_GROUPS: ReadonlyArray<SettingsGroup> = [

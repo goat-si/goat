@@ -28,8 +28,13 @@ const LOADERS: Readonly<Record<LoadedLocale, () => Promise<{ readonly default: u
   zh: () => import("./translations/zh.json"),
 };
 
+const loaders: Partial<Record<LoadedLocale, () => Promise<{ readonly default: unknown }>>> = { ...LOADERS };
 const catalogs: Partial<Record<WebLocale, WebCatalog>> = { en };
 const pendingLoads = new Map<WebLocale, Promise<void>>();
+// A failed load (a missing chunk after an update, a transient read error) retries on its own after these delays,
+// then waits for the next explicit request (a language change), so a broken chunk never loops.
+const RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 30_000];
+const failedAttempts = new Map<WebLocale, number>();
 
 let localeOverride: WebLocale | null = null;
 const listeners = new Set<() => void>();
@@ -55,25 +60,63 @@ export function normalizeWebLocale(raw: string | null | undefined): WebLocale {
   return SUPPORTED_WEB_LOCALES.find((locale) => locale.toLowerCase() === language) ?? DEFAULT_WEB_LOCALE;
 }
 
-/** Loads a language's catalog once; resolves when it is ready. A failed load leaves English and retries next time. */
+/** Loads a language's catalog once; resolves when it is ready or the attempt failed (English stays until it loads). */
 export function loadWebLocale(locale: WebLocale): Promise<void> {
+  failedAttempts.delete(locale);
+  return ensureWebLocale(locale);
+}
+
+function ensureWebLocale(locale: WebLocale): Promise<void> {
   if (catalogs[locale]) return Promise.resolve();
+  if ((failedAttempts.get(locale) ?? 0) > RETRY_DELAYS_MS.length) return Promise.resolve();
   let load = pendingLoads.get(locale);
-  if (!load) {
-    load = LOADERS[locale as LoadedLocale]().then(
+  const loader = loaders[locale as LoadedLocale];
+  if (!load && loader) {
+    load = loader().then(
       (module) => {
         pendingLoads.delete(locale);
+        failedAttempts.delete(locale);
         catalogs[locale] = module.default as WebCatalog;
         notifyListeners();
       },
       (error: unknown) => {
         pendingLoads.delete(locale);
-        console.error("GOAT 2 web i18n: the " + locale + " catalog did not load; showing English", error);
+        const attempt = (failedAttempts.get(locale) ?? 0) + 1;
+        failedAttempts.set(locale, attempt);
+        const delay = RETRY_DELAYS_MS[attempt - 1];
+        if (delay === undefined) {
+          console.error("GOAT 2 web i18n: the " + locale + " catalog did not load; showing English", error);
+          return;
+        }
+        console.error(
+          "GOAT 2 web i18n: the " + locale + " catalog did not load; showing English, retrying in " + delay + " ms",
+          error,
+        );
+        setTimeout(() => {
+          if (requestedWebLocale() === locale) void ensureWebLocale(locale);
+        }, delay);
       },
     );
     pendingLoads.set(locale, load);
   }
-  return load;
+  return load ?? Promise.resolve();
+}
+
+/** Test seam: replace one language's catalog import (null restores the bundled one). */
+export function setWebLocaleLoaderForTest(
+  locale: LoadedLocale,
+  loader: (() => Promise<{ readonly default: unknown }>) | null,
+): void {
+  loaders[locale] = loader ?? LOADERS[locale];
+}
+
+/** Test seam: forget every loaded catalog but English, so a test sees a cold first load. */
+export function resetWebCatalogsForTest(): void {
+  for (const locale of SUPPORTED_WEB_LOCALES) {
+    if (locale !== DEFAULT_WEB_LOCALE) delete catalogs[locale];
+  }
+  pendingLoads.clear();
+  failedAttempts.clear();
 }
 
 function requestedWebLocale(): WebLocale {
@@ -88,7 +131,7 @@ function requestedWebLocale(): WebLocale {
 export function getWebLocale(): WebLocale {
   const requested = requestedWebLocale();
   if (catalogs[requested]) return requested;
-  void loadWebLocale(requested);
+  void ensureWebLocale(requested);
   return DEFAULT_WEB_LOCALE;
 }
 
@@ -144,7 +187,7 @@ export function t(
 ): string {
   const activeLocale = locale ?? getWebLocale();
   const catalog = catalogs[activeLocale];
-  if (!catalog) void loadWebLocale(activeLocale);
+  if (!catalog) void ensureWebLocale(activeLocale);
   const template = catalog?.[key] ?? en[key];
   return formatWebMessage(template, vars);
 }

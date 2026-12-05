@@ -15,7 +15,7 @@ import { useClient } from "../host/HostProvider.tsx";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { updateAgentCursorSettings } from "../v1/seam/goat2/browser/agentCursorSettings.ts";
 import { syncHostAgentCursorSettings } from "../v1/seam/goat2/browser/agentCursorSettings.ts";
-import { getCuaCopy, type CuaLocale } from "../v1/seam/goat2/cua/cuaCopy.ts";
+import { useCuaCopy, type CuaLocale } from "../v1/seam/goat2/cua/cuaCopy.ts";
 import type { HostSettingsUpdatePatch, ScopedHostSettingsSaveOutcome } from "./scopedHostSettings.ts";
 
 export type CursorSettingsFeedStatus = "loading" | "live" | "unavailable";
@@ -120,7 +120,7 @@ export function ComputerUseCursorSettingsCard({
   locale,
 }: ComputerUseCursorSettingsCardProps) {
   const client = useClient();
-  const copy = getCuaCopy(locale);
+  const copy = useCuaCopy(locale);
   const osReducedMotion = useSyncExternalStore(
     subscribeReducedMotion,
     getReducedMotionSnapshot,

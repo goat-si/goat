@@ -6,6 +6,7 @@ import { createContext, useContext, useState, type CSSProperties, type ReactNode
 import { useClient } from "../../host/HostProvider.tsx";
 import type { CommandBody, CommandResult } from "../../host/wire.ts";
 import { FAINT, FONT, INK, MUTED, text } from "../../providers/ui.tsx";
+import { webT } from "../../i18n/index.ts";
 
 export const BORDER = "var(--goat2-border, #ECECEE)";
 export const SURFACE = "var(--goat2-canvas, #FFFFFF)";
@@ -93,7 +94,7 @@ export function useCardCommand(key: string) {
   return {
     busy: op.busy,
     error: op.error,
-    run: (body: CommandBody, failure = "The host did not take this change.") => ctx.run(key, body, failure),
+    run: (body: CommandBody, failure = webT("settings.bot.commandFailed")) => ctx.run(key, body, failure),
     setError: (error: string | null) => ctx.setError(key, error),
   };
 }

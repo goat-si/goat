@@ -7,7 +7,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatAttachment, LogLine } from "@goat2/contracts-rs";
 import { item, line } from "../host/fakeHost.ts";
-import { setWebLocaleForTest } from "../i18n/index.ts";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import { BotLibraryView, type BotLibraryViewProps } from "./BotLibrary.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -110,6 +110,17 @@ describe("BotLibraryView", () => {
     expect(host.querySelector("[data-library-list] [data-library-memory]")).toBeNull();
     act(() => memory.querySelector<HTMLButtonElement>("[data-library-open-memory]")!.click());
     expect(onOpenMemory).toHaveBeenCalledTimes(1);
+  });
+
+  it("switches its copy to Korean from the web catalog when the language changes", async () => {
+    await loadWebLocale("ko");
+    const host = render({ view: { lines: [], hasOlder: false, caughtUp: true } });
+    expect(host.querySelector('[data-library-state="empty"]')?.textContent).toContain("No files in this chat yet.");
+    act(() => setWebLocaleForTest("ko"));
+    const empty = host.querySelector('[data-library-state="empty"]')?.textContent;
+    expect(empty).toContain("이 채팅에는 아직 파일이 없어요.");
+    expect(empty).toContain("나 또는 Reviewer이(가) 메시지에 첨부한 파일이 여기에 표시돼요.");
+    expect(host.querySelector("[data-library-memory] h3")?.textContent).toBe("메모리");
   });
 
   it("never shows loading as empty: loading, offline and a chat with no files each say so", () => {

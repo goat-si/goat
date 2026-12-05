@@ -1,5 +1,6 @@
 import type { HostClient } from "../../host/client.ts";
 import type { CommandBody, CommandResult } from "../../host/wire.ts";
+import { webT } from "../../i18n/index.ts";
 import {
   SECRET_SCOPES,
   type CreateSecretInput,
@@ -184,12 +185,12 @@ export function createHostSecretsStore(client: HostClient | null): SecretsStoreP
 
     async createSecret(input: CreateSecretInput): Promise<SecretsMutationResult<SecretEntry>> {
       if (!client || client.getSnapshot().connection !== "open") {
-        return { ok: false, message: "Not connected to the host.", code: "unavailable" };
+        return { ok: false, message: webT("settings.secrets.error.notConnected"), code: "unavailable" };
       }
       if (!(await probeHostSecretsSupport(client))) {
         return {
           ok: false,
-          message: "Secrets management is unavailable on this host.",
+          message: webT("settings.secrets.error.unavailable"),
           code: "unavailable",
         };
       }
@@ -209,26 +210,26 @@ export function createHostSecretsStore(client: HostClient | null): SecretsStoreP
             : "error";
         return {
           ok: false,
-          message: result.error?.message ?? "Could not save secret.",
+          message: result.error?.message ?? webT("settings.secrets.error.saveFailed"),
           code,
         };
       }
       const valueRecord = asCommandPayload(result.value);
       const parsed = valueRecord ? parseSecretEntry(valueRecord.secret) : null;
       if (!parsed) {
-        return { ok: false, message: "Host returned an unexpected secret payload.", code: "error" };
+        return { ok: false, message: webT("settings.secrets.error.unexpectedPayload"), code: "error" };
       }
       return { ok: true, entry: parsed };
     },
 
     async rotateSecret(input: RotateSecretInput): Promise<SecretsMutationResult<SecretEntry>> {
       if (!client || client.getSnapshot().connection !== "open") {
-        return { ok: false, message: "Not connected to the host.", code: "unavailable" };
+        return { ok: false, message: webT("settings.secrets.error.notConnected"), code: "unavailable" };
       }
       if (!(await probeHostSecretsSupport(client))) {
         return {
           ok: false,
-          message: "Secrets management is unavailable on this host.",
+          message: webT("settings.secrets.error.unavailable"),
           code: "unavailable",
         };
       }
@@ -240,7 +241,7 @@ export function createHostSecretsStore(client: HostClient | null): SecretsStoreP
       if (!result.ok) {
         return {
           ok: false,
-          message: result.error?.message ?? "Could not rotate secret.",
+          message: result.error?.message ?? webT("settings.secrets.error.rotateFailed"),
           code: isUnsupportedCommand(result) ? "unavailable" : "error",
         };
       }
@@ -251,12 +252,12 @@ export function createHostSecretsStore(client: HostClient | null): SecretsStoreP
 
     async revokeSecret(id: string): Promise<SecretsMutationResult> {
       if (!client || client.getSnapshot().connection !== "open") {
-        return { ok: false, message: "Not connected to the host.", code: "unavailable" };
+        return { ok: false, message: webT("settings.secrets.error.notConnected"), code: "unavailable" };
       }
       if (!(await probeHostSecretsSupport(client))) {
         return {
           ok: false,
-          message: "Secrets management is unavailable on this host.",
+          message: webT("settings.secrets.error.unavailable"),
           code: "unavailable",
         };
       }
@@ -267,7 +268,7 @@ export function createHostSecretsStore(client: HostClient | null): SecretsStoreP
       if (!result.ok) {
         return {
           ok: false,
-          message: result.error?.message ?? "Could not revoke secret.",
+          message: result.error?.message ?? webT("settings.secrets.error.revokeFailed"),
           code: isUnsupportedCommand(result) ? "unavailable" : "error",
         };
       }

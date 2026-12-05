@@ -3,6 +3,7 @@
 // (hostLoad.ts) and colors a row by that machine's pressure reasons; GOAT 1 916b5ccc1b2 has no such section).
 import { useGT } from "gt-react";
 
+import { useWebT } from "../../../../i18n/index.ts";
 import { cn } from "../../../lib/utils";
 import { ThreadDetailsSection } from "../../../components/chat/ThreadDetailsSection";
 import { formatBytes } from "../../../lib/formatBytes";
@@ -14,6 +15,7 @@ const toneClass = (tone: LoadTone) =>
 /** `nodeId`: the thread card's machine (a remote thread); null for a thread on this machine. */
 export function ThreadDetailsMachineLoad({ nodeId }: { readonly nodeId: string | null }) {
   const gt = useGT();
+  const t = useWebT();
   const { snapshot, connected } = useFleetLoad();
   const sample = machineSample(snapshot, connected, nodeId);
   if (sample === null) return null;
@@ -22,7 +24,7 @@ export function ThreadDetailsMachineLoad({ nodeId }: { readonly nodeId: string |
   const rows = [
     {
       id: "cpu",
-      label: gt("CPU", { $context: "machine load row label" }),
+      label: t("thread.machineLoad.cpu"),
       value: `${Math.round(sample.cpuPercent)}%`,
       tone: kindTone(sample, "cpu"),
     },
@@ -40,8 +42,8 @@ export function ThreadDetailsMachineLoad({ nodeId }: { readonly nodeId: string |
       ? [
           {
             id: "disk",
-            label: gt("Disk", { $context: "machine load row label" }),
-            value: gt("{free} free", { free: formatBytes(sample.disk.availableBytes) }),
+            label: t("thread.machineLoad.disk"),
+            value: t("thread.machineLoad.diskFree", { free: formatBytes(sample.disk.availableBytes) }),
             tone: kindTone(sample, "disk"),
           },
         ]
@@ -50,7 +52,7 @@ export function ThreadDetailsMachineLoad({ nodeId }: { readonly nodeId: string |
   return (
     <ThreadDetailsSection
       headingId="thread-details-machine-load-heading"
-      title={gt("Machine load")}
+      title={t("thread.machineLoad.title")}
       showHeading={false}
     >
       <div className="flex flex-col gap-1 px-2.5 py-1 text-xs" data-machine-load={nodeId ?? "local"}>

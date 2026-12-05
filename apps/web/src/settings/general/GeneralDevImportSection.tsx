@@ -32,7 +32,7 @@ export function GeneralDevImportSection() {
         setError(outcome.message);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not import settings from GOAT 2 (Dev).");
+      setError(err instanceof Error ? err.message : webT("settings.general.devImportError"));
     } finally {
       setImporting(false);
     }

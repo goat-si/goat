@@ -2,6 +2,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import {
   DEFAULT_SLACK_AUTH_MODE,
   DEFAULT_SLACK_UNLINKED_RUNTIME_MODE,
@@ -747,5 +748,24 @@ describe("SlackSettingsPage", () => {
     expect(container.querySelector('button[role="switch"][aria-label="Enable Slack connection"]')).not.toBeNull();
     expect(container.querySelector('[role="radiogroup"][aria-label="Identity and access policy"]')).not.toBeNull();
     expect(container.querySelector('[role="radiogroup"][aria-label="Slack channel scope"]')).not.toBeNull();
+  });
+});
+
+describe("SlackSettingsPage in Korean", () => {
+  it("switches the page and its model messages to the ko catalog while mounted", async () => {
+    const { container } = await mount(<SlackSettingsPage config={null} />);
+    expect(container.textContent).toContain("Connect a Slack app with Socket Mode");
+    try {
+      await act(async () => { setWebLocaleForTest("ko"); await loadWebLocale("ko"); });
+      expect(container.textContent).toContain("Socket Mode로 Slack 앱 연결하기");
+      expect(container.textContent).toContain("연결 상태");
+      expect(container.querySelector("[data-slack-status-label]")?.textContent).toBe("꺼짐");
+      expect(container.querySelector('[role="radiogroup"][aria-label="Slack 채널 범위"]')).not.toBeNull();
+      expect(container.textContent).toContain("연결된 계정만 (기본값)");
+      expect(formatSlackDeliveryError({ code: "not_in_channel", at: "2026-12-01T00:00:00Z", channelId: "C0123456789" }))
+        .toBe("봇이 답장을 올릴 수 있도록 C0123456789에 봇을 초대해 주세요.");
+    } finally {
+      await act(async () => { setWebLocaleForTest(null); });
+    }
   });
 });

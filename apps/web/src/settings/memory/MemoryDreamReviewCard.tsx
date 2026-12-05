@@ -6,7 +6,7 @@ export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDream
   const webT = useWebT();
   const locale = useWebLocale();
   const proposalTime = review.proposal
-    ? new Date(review.proposal.at).toLocaleString(locale === "ko" ? "ko-KR" : "en-US", { dateStyle: "medium", timeStyle: "short" })
+    ? new Date(review.proposal.at).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" })
     : null;
   if (review.loading && !review.proposal) {
     return <div role="status" style={{ ...text(12, MUTED) }}>{webT("settings.memory.dreamReview.loading")}</div>;

@@ -7,6 +7,7 @@ import type {
   HostSettings,
 } from "@goat2/contracts-rs";
 import type { DesktopPermissionGuideTarget } from "../env.d.ts";
+import { getWebLocale, webT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
 import type { CommandBody, CommandResult } from "./wire.ts";
 
 export type ComputerUsePlatformKind = "macos" | "linux" | "windows" | "unknown";
@@ -187,33 +188,33 @@ export function resolveComputerUsePlatform(
 
 function classifySourceFromContract(
   rawSource: ContractComputerUseHelperSource | undefined,
-): { source: ComputerUseHelperSource; badge: string; isHelperApp: boolean; isSharedHelper: boolean } | null {
+): { source: ComputerUseHelperSource; badge: WebTranslationKey; isHelperApp: boolean; isSharedHelper: boolean } | null {
   switch (rawSource) {
     case "shared_goat1_nightly":
       return {
         source: "shared_goat1_nightly",
-        badge: "Shared helper (Nightly)",
+        badge: "settings.computerUse.source.sharedNightly",
         isHelperApp: true,
         isSharedHelper: true,
       };
     case "shared_goat1":
       return {
         source: "shared_goat1",
-        badge: "Shared helper",
+        badge: "settings.computerUse.source.shared",
         isHelperApp: true,
         isSharedHelper: true,
       };
     case "installed":
       return {
         source: "installed",
-        badge: "Installed helper",
+        badge: "settings.computerUse.source.installed",
         isHelperApp: true,
         isSharedHelper: false,
       };
     case "bundled":
       return {
         source: "bundled",
-        badge: "Bundled helper",
+        badge: "settings.computerUse.source.bundled",
         isHelperApp: true,
         isSharedHelper: false,
       };
@@ -225,7 +226,7 @@ function classifySourceFromContract(
 function classifySourceFromGrantee(
   name: string | null,
   bundleId: string | null,
-): { source: ComputerUseHelperSource; badge: string; isHelperApp: boolean; isSharedHelper: boolean } {
+): { source: ComputerUseHelperSource; badge: WebTranslationKey; isHelperApp: boolean; isSharedHelper: boolean } {
   const lowerId = bundleId?.toLowerCase() ?? "";
   const lowerName = name?.toLowerCase() ?? "";
   const isHelperApp =
@@ -235,12 +236,12 @@ function classifySourceFromGrantee(
     lowerName.includes("helper");
 
   if (!bundleId && !name) {
-    return { source: "unknown", badge: "Helper not detected", isHelperApp: false, isSharedHelper: false };
+    return { source: "unknown", badge: "settings.computerUse.source.notDetected", isHelperApp: false, isSharedHelper: false };
   }
   if (lowerId === "si.goat.desktop.nightly.computer-use") {
     return {
       source: "shared_goat1_nightly",
-      badge: "Shared helper (Nightly)",
+      badge: "settings.computerUse.source.sharedNightly",
       isHelperApp: true,
       isSharedHelper: true,
     };
@@ -248,18 +249,18 @@ function classifySourceFromGrantee(
   if (lowerId === "si.goat.desktop.computer-use") {
     return {
       source: "shared_goat1",
-      badge: "Shared helper",
+      badge: "settings.computerUse.source.shared",
       isHelperApp: true,
       isSharedHelper: true,
     };
   }
   if (isHelperApp && lowerId.includes(".dev.")) {
-    return { source: "bundled", badge: "Bundled helper", isHelperApp: true, isSharedHelper: false };
+    return { source: "bundled", badge: "settings.computerUse.source.bundled", isHelperApp: true, isSharedHelper: false };
   }
   if (isHelperApp) {
-    return { source: "installed", badge: "Installed helper", isHelperApp: true, isSharedHelper: false };
+    return { source: "installed", badge: "settings.computerUse.source.installed", isHelperApp: true, isSharedHelper: false };
   }
-  return { source: "app", badge: "Host app", isHelperApp: false, isSharedHelper: false };
+  return { source: "app", badge: "settings.computerUse.source.hostApp", isHelperApp: false, isSharedHelper: false };
 }
 
 function deriveReadinessKind(
@@ -289,26 +290,33 @@ function deriveHealth(
   readinessKind: ComputerUseReadinessKind,
   permissions: ComputerUsePermissions | null,
   capability: boolean | null | undefined,
+  locale: WebLocale,
 ): { label: string; tone: ComputerUseHealthTone } {
   switch (readinessKind) {
     case "disabled":
-      return { label: "Disabled", tone: "muted" };
+      return { label: webT("settings.computerUse.health.disabled", undefined, locale), tone: "muted" };
     case "unavailable":
-      return { label: "Not reported by host", tone: "muted" };
+      return { label: webT("settings.computerUse.health.notReported", undefined, locale), tone: "muted" };
     case "ready":
-      return { label: "Ready", tone: "ready" };
+      return { label: webT("settings.computerUse.health.ready", undefined, locale), tone: "ready" };
     case "helper_unreachable":
-      return { label: "Helper did not answer", tone: "warn" };
+      return { label: webT("settings.computerUse.health.unreachable", undefined, locale), tone: "warn" };
     case "permission_missing":
-      return { label: "Permission needed", tone: "warn" };
+      return { label: webT("settings.computerUse.health.permissionNeeded", undefined, locale), tone: "warn" };
     case "identity_unverified":
-      return { label: "Identity unverified", tone: "warn" };
+      return { label: webT("settings.computerUse.health.identityUnverified", undefined, locale), tone: "warn" };
     case "driver_unavailable":
-      return { label: "Driver unavailable", tone: "danger" };
+      return { label: webT("settings.computerUse.health.driverUnavailable", undefined, locale), tone: "danger" };
     default:
       return permissions === null
-        ? { label: capability === true ? "Checking…" : "Not checked yet", tone: "muted" }
-        : { label: "Status unknown", tone: "muted" };
+        ? {
+            label:
+              capability === true
+                ? webT("settings.computerUse.health.checking", undefined, locale)
+                : webT("settings.computerUse.health.notChecked", undefined, locale),
+            tone: "muted",
+          }
+        : { label: webT("settings.computerUse.health.unknown", undefined, locale), tone: "muted" };
   }
 }
 
@@ -316,31 +324,33 @@ function deriveStatusSummary(input: {
   readonly readinessKind: ComputerUseReadinessKind;
   readonly isSharedHelper: boolean;
   readonly needsRestart: boolean;
+  readonly locale: WebLocale;
 }): string {
+  const { locale } = input;
   if (input.readinessKind === "disabled") {
-    return "Computer use is turned off on this host";
+    return webT("settings.computerUse.summary.disabled", undefined, locale);
   }
   if (input.readinessKind === "helper_unreachable") {
-    return "Helper did not answer. Existing macOS permissions do not need to be re-granted.";
+    return webT("settings.computerUse.summary.unreachable", undefined, locale);
   }
   if (input.needsRestart) {
-    return "Restart required after granting Screen Recording";
+    return webT("settings.computerUse.summary.restart", undefined, locale);
   }
   if (input.readinessKind === "ready") {
     return input.isSharedHelper
-      ? "Permissions verified via shared helper (no re-grant needed)"
-      : "Permissions verified; ready for agent turns";
+      ? webT("settings.computerUse.summary.readyShared", undefined, locale)
+      : webT("settings.computerUse.summary.ready", undefined, locale);
   }
   if (input.readinessKind === "permission_missing") {
-    return "Waiting for macOS permission grants";
+    return webT("settings.computerUse.summary.permissionMissing", undefined, locale);
   }
   if (input.readinessKind === "identity_unverified") {
-    return "App identity could not be verified";
+    return webT("settings.computerUse.summary.identityUnverified", undefined, locale);
   }
   if (input.readinessKind === "driver_unavailable") {
-    return "Computer use driver unavailable";
+    return webT("settings.computerUse.summary.driverUnavailable", undefined, locale);
   }
-  return "Waiting for host permissions check";
+  return webT("settings.computerUse.summary.waiting", undefined, locale);
 }
 
 /**
@@ -352,8 +362,11 @@ export function deriveComputerUseHelperStatus(
     readonly capability?: boolean | null;
     /** Authoritative master toggle override (from HostSettings.computerUseEnabled) when available. */
     readonly enabled?: boolean | null;
+    /** Language of the labels; defaults to the active web language. */
+    readonly locale?: WebLocale;
   },
 ): ComputerUseHelperStatusView {
+  const locale = options?.locale ?? getWebLocale();
   const name = readTrimmedString(permissions?.grantee?.name);
   const bundleId = readTrimmedString(permissions?.grantee?.bundleId);
 
@@ -375,21 +388,22 @@ export function deriveComputerUseHelperStatus(
   const fromGrantee = classifySourceFromGrantee(name, bundleId);
   const source = fromContract ? fromContract.source : fromGrantee.source;
   const sourceBadge = fromContract
-    ? fromContract.badge
+    ? webT(fromContract.badge, undefined, locale)
     : permissions === null && options?.capability !== false
-      ? "Checking helper…"
-      : fromGrantee.badge;
+      ? webT("settings.computerUse.source.checking", undefined, locale)
+      : webT(fromGrantee.badge, undefined, locale);
   const isSharedHelper = fromContract ? fromContract.isSharedHelper : fromGrantee.isSharedHelper;
   const isHelperApp = fromContract ? fromContract.isHelperApp : helperPath !== null || fromGrantee.isHelperApp;
 
   const readinessKind = deriveReadinessKind(permissions, options?.capability, effectiveEnabled);
   const helperUnreachable = readinessKind === "helper_unreachable";
   const permissionMissing = readinessKind === "permission_missing";
-  const health = deriveHealth(readinessKind, permissions, options?.capability);
+  const health = deriveHealth(readinessKind, permissions, options?.capability, locale);
   const statusSummary = deriveStatusSummary({
     readinessKind,
     isSharedHelper,
     needsRestart,
+    locale,
   });
 
   return {
@@ -424,76 +438,79 @@ export function cuaTroubleshootingTips(input: {
   readonly bundleId: string | null;
   readonly isHelperApp: boolean;
   readonly source: ComputerUseHelperSource;
+  /** Language of the tips; defaults to the active web language. */
+  readonly locale?: WebLocale;
 }): readonly string[] {
   const { name, bundleId, isHelperApp, source } = input;
-  const sharedHint =
+  const locale = input.locale ?? getWebLocale();
+  const firstTip =
     source === "shared_goat1_nightly"
-      ? ` GOAT 2 is sharing ${name} with GOAT (Nightly); make sure that exact copy is toggled on.`
+      ? webT("settings.computerUse.tips.notAllowedSharedNightly", { name }, locale)
       : source === "shared_goat1"
-        ? ` GOAT 2 is sharing ${name} with another GOAT install; make sure that exact copy is toggled on.`
+        ? webT("settings.computerUse.tips.notAllowedShared", { name }, locale)
         : isHelperApp
-          ? ` GOAT, GOAT Nightly, and GOAT 2 (Dev) can each list their own ${name}, and only the copy checked below counts.`
-          : "";
+          ? webT("settings.computerUse.tips.notAllowedHelperApp", { name }, locale)
+          : webT("settings.computerUse.tips.notAllowed", { name }, locale);
 
-  const tips: string[] = [
-    `${name} is already on in the list but still shows Not allowed: macOS lists each copy as its own row under the same name, so the switch that is on may belong to another copy.${sharedHint} Try toggling the switch off and back on, or verify the path below.`,
-  ];
+  const tips: string[] = [firstTip];
   if (isHelperApp) {
-    tips.push(
-      `Only the switch for ${name} counts. Turning on GOAT, Terminal, or another app does not grant computer use permission.`,
-    );
+    tips.push(webT("settings.computerUse.tips.onlyThisSwitch", { name }, locale));
   }
   tips.push(
-    `If you cannot tell which row is for this copy, or ${name} is missing from the list, click "Open guide" and drag it from the panel into System Settings, or show it in Finder and drag it in, then turn its switch on.`,
-    `After an update or a new development build, macOS can treat ${name} as a new app and list it twice. You can remove a stale row with the minus button, but removing another GOAT app's row revokes that app's permission until allowed again.`,
+    webT("settings.computerUse.tips.cannotTell", { name }, locale),
+    webT("settings.computerUse.tips.listedTwice", { name }, locale),
   );
   if (bundleId) {
-    tips.push(
-      `To clear only the entries for the copy GOAT 2 is checking, run these in Terminal, then allow it again: tccutil reset Accessibility ${bundleId} and tccutil reset ScreenCapture ${bundleId}`,
-    );
+    tips.push(webT("settings.computerUse.tips.tccutilReset", { bundleId }, locale));
   }
   return tips;
 }
 
 /** Waiting hint shown after clicking Open guide while macOS permission grant is pending. */
-export function cuaWaitingHint(input: { readonly name: string; readonly isHelperApp: boolean }): string {
-  const copyNote = input.isHelperApp
-    ? `: GOAT, GOAT Nightly, and GOAT 2 (Dev) can each list their own ${input.name}, and only the copy for the app you are using counts.`
-    : ".";
-  return `Drag ${input.name} from the panel into the list, then turn on its switch. Already on but still waiting? The row that is on may be for another copy${copyNote} "Still not allowed?" below shows which copy GOAT 2 is checking.`;
+export function cuaWaitingHint(input: {
+  readonly name: string;
+  readonly isHelperApp: boolean;
+  /** Language of the hint; defaults to the active web language. */
+  readonly locale?: WebLocale;
+}): string {
+  const locale = input.locale ?? getWebLocale();
+  return input.isHelperApp
+    ? webT("settings.computerUse.waitingHint.helperApp", { name: input.name }, locale)
+    : webT("settings.computerUse.waitingHint.app", { name: input.name }, locale);
 }
 
 /** Non-macOS platform guidance for Linux, Windows, and browser sessions. */
-export function nonMacPlatformGuidance(platform: Exclude<ComputerUsePlatformKind, "macos">): {
+export function nonMacPlatformGuidance(
+  platform: Exclude<ComputerUsePlatformKind, "macos">,
+  locale: WebLocale = getWebLocale(),
+): {
   readonly title: string;
   readonly detail: string;
 } {
   switch (platform) {
     case "linux":
       return {
-        title: "Linux desktop session",
-        detail:
-          "Computer use on Linux needs a signed-in desktop session or a virtual display such as Xvfb. macOS Accessibility and Screen Recording permissions are not required.",
+        title: webT("settings.computerUse.guidance.linuxTitle", undefined, locale),
+        detail: webT("settings.computerUse.guidance.linuxDetail", undefined, locale),
       };
     case "windows":
       return {
-        title: "Windows desktop session",
-        detail:
-          "Computer use on Windows needs a signed-in desktop session. If Windows asks about Cua Driver, approve the prompt at this computer. macOS permissions are not required.",
+        title: webT("settings.computerUse.guidance.windowsTitle", undefined, locale),
+        detail: webT("settings.computerUse.guidance.windowsDetail", undefined, locale),
       };
     default:
       return {
-        title: "Desktop permissions",
-        detail:
-          "macOS Accessibility and Screen Recording controls appear when running the GOAT 2 desktop app on macOS.",
+        title: webT("settings.computerUse.guidance.otherTitle", undefined, locale),
+        detail: webT("settings.computerUse.guidance.otherDetail", undefined, locale),
       };
   }
 }
 
-export function formatCheckedAt(checkedAt: number | null): string | null {
+/** Clock time of the last helper check, formatted for the active web language (or `locale`). */
+export function formatCheckedAt(checkedAt: number | null, locale: WebLocale = getWebLocale()): string | null {
   if (checkedAt === null || !Number.isFinite(checkedAt) || checkedAt <= 0) return null;
   try {
-    return new Date(checkedAt).toLocaleTimeString([], {
+    return new Date(checkedAt).toLocaleTimeString(locale, {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",

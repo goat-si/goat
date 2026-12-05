@@ -2,18 +2,18 @@
 // shows it in the rail footer beside ProviderUpdatesAction, reads the fleet feed (hostLoad.ts), and lists no agents:
 // the host does not send per-agent memory or CPU, so the upstream "heaviest agents" list and its Force stop are not
 // here). One notice however many machines are strained, so the rail never fills with warnings.
-import { useGT } from "gt-react";
 import { memo } from "react";
 
+import { useWebT } from "../../../i18n/index.ts";
 import { TriangleAlertIcon } from "../../components/solar";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../../components/ui/popover";
 import { formatBytes } from "../../lib/formatBytes";
 import { type StrainKind, type StrainedMachine, strainedMachines, useFleetLoad } from "./hostLoad";
 
-type GT = ReturnType<typeof useGT>;
+type WebT = ReturnType<typeof useWebT>;
 
 export const RailHostPressureWarning = memo(function RailHostPressureWarning() {
-  const gt = useGT();
+  const t = useWebT();
   const { snapshot, connected } = useFleetLoad();
   const strained = strainedMachines(snapshot, connected);
   const first = strained[0];
@@ -21,7 +21,7 @@ export const RailHostPressureWarning = memo(function RailHostPressureWarning() {
   const several = (snapshot?.machines.length ?? 0) > 1;
   const only = strained.length === 1 ? first : null;
   const title =
-    only === null ? machinesTitle(gt, strained) : kindTitle(gt, only.kinds[0] ?? "cpu", several ? only.name : null);
+    only === null ? machinesTitle(t, strained) : kindTitle(t, only.kinds[0] ?? "cpu", several ? only.name : null);
   return (
     <Popover>
       <PopoverTrigger
@@ -48,47 +48,45 @@ export const RailHostPressureWarning = memo(function RailHostPressureWarning() {
   );
 });
 
-function machinesTitle(gt: GT, strained: ReadonlyArray<StrainedMachine>): string {
+function machinesTitle(t: WebT, strained: ReadonlyArray<StrainedMachine>): string {
   const count = strained.length;
   const groups = new Set(strained.map((entry) => entry.kinds[0] ?? "cpu"));
-  if (groups.size > 1) return gt("{count} machines need attention", { count });
+  if (groups.size > 1) return t("rail.hostPressure.machinesNeedAttention", { count });
   switch ([...groups][0]) {
     case "memory":
-      return gt("Memory is slowing agents on {count} machines", { count });
+      return t("rail.hostPressure.memoryMachines", { count });
     case "disk":
-      return gt("{count} machines are almost out of disk space", { count });
+      return t("rail.hostPressure.diskMachines", { count });
     default:
-      return gt("{count} machines are overloaded", { count });
+      return t("rail.hostPressure.cpuMachines", { count });
   }
 }
 
-function kindTitle(gt: GT, kind: StrainKind, name: string | null): string {
+function kindTitle(t: WebT, kind: StrainKind, name: string | null): string {
   switch (kind) {
     case "memory":
-      return name === null ? gt("Memory is slowing agents down") : gt("Memory is slowing agents on {name}", { name });
+      return name === null ? t("rail.hostPressure.memoryTitle") : t("rail.hostPressure.memoryTitleNamed", { name });
     case "disk":
-      return name === null ? gt("Almost out of disk space") : gt("{name} is almost out of disk space", { name });
+      return name === null ? t("rail.hostPressure.diskTitle") : t("rail.hostPressure.diskTitleNamed", { name });
     case "cpu":
-      return name === null ? gt("Machine overloaded") : gt("{name} is overloaded", { name });
+      return name === null ? t("rail.hostPressure.cpuTitle") : t("rail.hostPressure.cpuTitleNamed", { name });
   }
 }
 
 /** Without a single machine's reading, the disk explanation leaves out the free space. */
-function kindExplanation(gt: GT, kind: StrainKind, machine: StrainedMachine | null): string {
+function kindExplanation(t: WebT, kind: StrainKind, machine: StrainedMachine | null): string {
   switch (kind) {
     case "memory":
-      return gt(
-        "Agents keep waiting while the system frees up memory, so they may stop responding. Stopping an agent helps the rest.",
+      return t("rail.hostPressure.memoryExplanation",
       );
     case "disk":
       return machine === null
-        ? gt("Agents fail once the disk is full. Remove worktrees you no longer need.")
-        : gt(
-            "{free} left where GOAT keeps its data and worktrees. Agents fail once it is full. Remove worktrees you no longer need.",
+        ? t("rail.hostPressure.diskExplanation")
+        : t("rail.hostPressure.diskExplanationFree",
             { free: formatBytes(machine.diskFreeBytes) },
           );
     case "cpu":
-      return gt("The machine cannot keep up with its work, so agents and builds run slowly.");
+      return t("rail.hostPressure.cpuExplanation");
   }
 }
 
@@ -97,18 +95,18 @@ function KindExplanations(props: {
   readonly machine: StrainedMachine | null;
   readonly machineName: string | null;
 }) {
-  const gt = useGT();
+  const t = useWebT();
   return props.kinds.map((kind, index) => (
     <div key={kind} className={index === 0 ? undefined : "mt-3"}>
-      <PopoverTitle>{kindTitle(gt, kind, props.machineName)}</PopoverTitle>
-      <p className="mt-1 max-w-64 text-xs text-muted-foreground">{kindExplanation(gt, kind, props.machine)}</p>
+      <PopoverTitle>{kindTitle(t, kind, props.machineName)}</PopoverTitle>
+      <p className="mt-1 max-w-64 text-xs text-muted-foreground">{kindExplanation(t, kind, props.machine)}</p>
     </div>
   ));
 }
 
 /** Each problem is explained once; each machine then lists its own problems. */
 function MachinesDetails(props: { readonly strained: ReadonlyArray<StrainedMachine> }) {
-  const gt = useGT();
+  const t = useWebT();
   const kinds = (["memory", "disk", "cpu"] as const).filter((kind) =>
     props.strained.some((entry) => entry.kinds.includes(kind)),
   );
@@ -119,7 +117,7 @@ function MachinesDetails(props: { readonly strained: ReadonlyArray<StrainedMachi
         <section key={entry.nodeId} className="mt-3 border-t border-border/60 pt-2">
           <p className="truncate text-xs font-medium">{entry.name}</p>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {entry.kinds.map((kind) => kindTitle(gt, kind, null)).join(" · ")}
+            {entry.kinds.map((kind) => kindTitle(t, kind, null)).join(" · ")}
           </p>
         </section>
       ))}

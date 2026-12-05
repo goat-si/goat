@@ -15,6 +15,7 @@ import {
   updateDesktopSnapShotSettings,
   useSnapShotUiState,
 } from "../desktop/snapShot.ts";
+import { getWebLocale, useWebLocale, useWebT, webT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { SETTINGS_SNAP_SHOT_PATH } from "./SettingsMode.tsx";
 import {
@@ -72,18 +73,18 @@ const RESERVED_MAC_SCREENSHOT_KEYS = new Set(["3", "4", "5"]);
 export function validateSnapShotShortcut(raw: string): string | null {
   const trimmed = raw.trim();
   const parts = trimmed.split("+").map((part) => part.trim()).filter((part) => part.length > 0);
-  if (parts.length === 0) return "Enter a shortcut such as CommandOrControl+Shift+2.";
+  if (parts.length === 0) return webT("settings.snapshots.shortcut.empty");
 
   const modifiers = new Set<string>();
   const keys: string[] = [];
   for (const part of parts) {
     const lower = part.toLowerCase();
     if (RESERVED_SINGLE_KEYS.has(lower)) {
-      return "Escape is reserved for stopping Computer Use and cancelling snapshots. Choose a modifier + key such as CommandOrControl+Shift+2.";
+      return webT("settings.snapshots.shortcut.escapeReserved");
     }
     const mod = MODIFIER_ALIASES.get(lower);
     if (mod !== undefined) {
-      if (modifiers.has(mod)) return `Duplicate modifier in shortcut: ${mod}.`;
+      if (modifiers.has(mod)) return webT("settings.snapshots.shortcut.duplicateModifier", { modifier: mod });
       modifiers.add(mod);
     } else {
       const normalizedKey =
@@ -98,39 +99,39 @@ export function validateSnapShotShortcut(raw: string): string | null {
     }
   }
   if (modifiers.size === 0) {
-    return "Include at least one modifier key (CommandOrControl, Shift, Alt, or Control).";
+    return webT("settings.snapshots.shortcut.needModifier");
   }
   if (keys.length !== 1) {
-    return "Include exactly one main key after the modifier keys (for example, CommandOrControl+Shift+2).";
+    return webT("settings.snapshots.shortcut.needOneKey");
   }
   const mainKey = keys[0] ?? "";
   if (modifiers.size === 1) {
     const [onlyMod] = modifiers;
     if (onlyMod === "Shift" && (/^[A-Z0-9]$/u.test(mainKey) || /^[-=[\]\\;',./`]$/u.test(mainKey))) {
-      return `"${trimmed}" conflicts with normal typing. Add Command, Control, or Alt.`;
+      return webT("settings.snapshots.shortcut.typingConflict", { shortcut: trimmed });
     }
     if (
       (onlyMod === "CommandOrControl" || onlyMod === "Command" || onlyMod === "Control" || onlyMod === "Super") &&
       RESERVED_PRIMARY_KEYS.has(mainKey)
     ) {
-      return `"${trimmed}" conflicts with a standard system or app shortcut. Choose another combination.`;
+      return webT("settings.snapshots.shortcut.appConflict", { shortcut: trimmed });
     }
     if (
       (onlyMod === "CommandOrControl" || onlyMod === "Command" || onlyMod === "Super") &&
       RESERVED_COMMAND_SYSTEM_KEYS.has(mainKey)
     ) {
-      return `"${trimmed}" is reserved by the operating system. Choose another combination.`;
+      return webT("settings.snapshots.shortcut.osReserved", { shortcut: trimmed });
     }
     if ((onlyMod === "Control" && mainKey === "Space") || (onlyMod === "Alt" && mainKey === "Tab") || (onlyMod === "Super" && mainKey === "L")) {
-      return `"${trimmed}" is reserved by the operating system. Choose another combination.`;
+      return webT("settings.snapshots.shortcut.osReserved", { shortcut: trimmed });
     }
   }
   const hasCommandLike = modifiers.has("CommandOrControl") || modifiers.has("Command") || modifiers.has("Super");
   if (modifiers.size === 2 && hasCommandLike && modifiers.has("Shift") && mainKey === "Q") {
-    return `"${trimmed}" is reserved by macOS for logging out.`;
+    return webT("settings.snapshots.shortcut.logoutReserved", { shortcut: trimmed });
   }
   if (modifiers.size === 2 && hasCommandLike && modifiers.has("Control") && mainKey === "Q") {
-    return `"${trimmed}" is reserved by macOS for locking the screen.`;
+    return webT("settings.snapshots.shortcut.lockReserved", { shortcut: trimmed });
   }
   if (
     hasCommandLike &&
@@ -139,26 +140,29 @@ export function validateSnapShotShortcut(raw: string): string | null {
     (modifiers.size === 2 || (modifiers.size === 3 && modifiers.has("Control"))) &&
     RESERVED_MAC_SCREENSHOT_KEYS.has(mainKey)
   ) {
-    return `"${trimmed}" conflicts with macOS built-in screenshot shortcuts.`;
+    return webT("settings.snapshots.shortcut.screenshotConflict", { shortcut: trimmed });
   }
   return null;
 }
 
-function formatByteSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+function formatByteSize(bytes: number, locale: WebLocale = getWebLocale()): string {
+  // No grouping, fixed decimals: English stays "1.5 KB" / "1234.56 MB"; other languages get their decimal mark.
+  const number = (value: number, digits: number) =>
+    new Intl.NumberFormat(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false }).format(value);
+  if (bytes < 1024) return webT("settings.snapshots.size.bytes", { value: number(bytes, 0) }, locale);
+  if (bytes < 1024 * 1024) return webT("settings.snapshots.size.kilobytes", { value: number(bytes / 1024, 1) }, locale);
+  return webT("settings.snapshots.size.megabytes", { value: number(bytes / (1024 * 1024), 2) }, locale);
 }
 
 function screenRecordingBadge(
   status: DesktopScreenRecordingAccessStatus,
-): { readonly label: string; readonly tone: PillTone } {
+): { readonly labelKey: WebTranslationKey; readonly tone: PillTone } {
   switch (status) {
-    case "granted": return { label: "Granted", tone: "ready" };
-    case "denied": return { label: "Denied", tone: "danger" };
-    case "restricted": return { label: "Restricted", tone: "danger" };
-    case "not-determined": return { label: "Not granted", tone: "warn" };
-    default: return { label: "Unknown", tone: "muted" };
+    case "granted": return { labelKey: "settings.snapshots.access.granted", tone: "ready" };
+    case "denied": return { labelKey: "settings.snapshots.access.denied", tone: "danger" };
+    case "restricted": return { labelKey: "settings.snapshots.access.restricted", tone: "danger" };
+    case "not-determined": return { labelKey: "settings.snapshots.access.notGranted", tone: "warn" };
+    default: return { labelKey: "settings.snapshots.access.unknown", tone: "muted" };
   }
 }
 
@@ -179,6 +183,7 @@ function ToggleSwitch({
   readonly testAttr: "enabled" | "accessibility" | "sound";
   readonly onToggle: () => void;
 }) {
+  const t = useWebT();
   const dataProps =
     testAttr === "enabled"
       ? { "data-snapshot-enabled-toggle": "" }
@@ -206,7 +211,7 @@ function ToggleSwitch({
         ...disabledStyle(disabled),
       }}
     >
-      <span style={text(12, checked ? INK : MUTED)}>{checked ? "On" : "Off"}</span>
+      <span style={text(12, checked ? INK : MUTED)}>{checked ? t("settings.snapshots.toggle.on") : t("settings.snapshots.toggle.off")}</span>
       <span
         aria-hidden="true"
         style={{
@@ -237,6 +242,8 @@ function ToggleSwitch({
 }
 
 export function SnapShotSettingsMain() {
+  const locale = useWebLocale();
+  const t = useWebT();
   const ui = useSnapShotUiState();
   const platformInfo = getDesktopSnapShotPlatformInfo();
   const [shortcutDraft, setShortcutDraft] = useState<string | null>(null);
@@ -251,14 +258,14 @@ export function SnapShotSettingsMain() {
   const isBusy = savingSettings || (ui.loadingState && ui.state === null);
   const isCapturing = ui.status === "capturing" || (ui.state?.capturing ?? false);
 
-  const platformBadge: { readonly label: string; readonly tone: PillTone } = (() => {
-    if (!platformInfo.isDesktop) return { label: "Desktop required", tone: "muted" };
-    if (!platformInfo.isMac) return { label: "macOS only", tone: "muted" };
-    if (!platformInfo.supported) return { label: "Unavailable", tone: "muted" };
-    if (ui.loadingState && ui.state === null) return { label: "Checking...", tone: "info" };
-    if (!settings.enabled) return { label: "Disabled", tone: "muted" };
-    if (screenRecordingStatus !== "granted") return { label: "Permission needed", tone: "warn" };
-    return { label: "Ready", tone: "ready" };
+  const platformBadge: { readonly labelKey: WebTranslationKey; readonly tone: PillTone } = (() => {
+    if (!platformInfo.isDesktop) return { labelKey: "settings.snapshots.badge.desktopRequired", tone: "muted" };
+    if (!platformInfo.isMac) return { labelKey: "settings.snapshots.badge.macOnly", tone: "muted" };
+    if (!platformInfo.supported) return { labelKey: "settings.snapshots.badge.unavailable", tone: "muted" };
+    if (ui.loadingState && ui.state === null) return { labelKey: "settings.snapshots.badge.checking", tone: "info" };
+    if (!settings.enabled) return { labelKey: "settings.snapshots.badge.disabled", tone: "muted" };
+    if (screenRecordingStatus !== "granted") return { labelKey: "settings.snapshots.badge.permissionNeeded", tone: "warn" };
+    return { labelKey: "settings.snapshots.badge.ready", tone: "ready" };
   })();
 
   const applySettingsPatch = async (patch: Parameters<typeof updateDesktopSnapShotSettings>[0]) => {
@@ -302,30 +309,30 @@ export function SnapShotSettingsMain() {
   const effectiveShortcutError = shortcutValidationError ?? ui.state?.shortcutError ?? null;
   const screenRecordingPill = screenRecordingBadge(screenRecordingStatus);
   const shortcutInputValue = shortcutDraft ?? settings.shortcut;
-  const shortcutStatusPill: { readonly label: string; readonly tone: PillTone } = !settings.enabled
-    ? { label: "Disabled", tone: "muted" }
+  const shortcutStatusPill: { readonly labelKey: WebTranslationKey; readonly tone: PillTone } = !settings.enabled
+    ? { labelKey: "settings.snapshots.badge.disabled", tone: "muted" }
     : ui.state?.shortcutRegistered
-      ? { label: "Registered", tone: "ready" }
-      : { label: "Not registered", tone: "warn" };
+      ? { labelKey: "settings.snapshots.shortcutStatus.registered", tone: "ready" }
+      : { labelKey: "settings.snapshots.shortcutStatus.notRegistered", tone: "warn" };
 
   return (
     <div data-settings-page="snap-shot" style={PAGE_SHELL}>
       <div style={PAGE_COLUMN}>
         <header style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          <h1 style={{ ...text(20, INK, 600), margin: 0 }}>SnapShots</h1>
+          <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{t("settings.snapshots.title")}</h1>
           <p style={{ ...text(13, MUTED), margin: 0 }}>
-            Capture screen regions or windows with optional active-window context and attach them straight to your thread.
+            {t("settings.snapshots.description")}
           </p>
         </header>
 
-        <section aria-label="SnapShots Status and Permissions" data-snapshot-status-card="" style={CARD_STYLE}>
+        <section aria-label={t("settings.snapshots.status.aria")} data-snapshot-status-card="" style={CARD_STYLE}>
           <CardHeader
-            title="Status & Permissions"
-            description="macOS Screen Recording access is required to capture screenshots; Accessibility adds active window context."
+            title={t("settings.snapshots.status.title")}
+            description={t("settings.snapshots.status.description")}
             action={
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <span data-snapshot-status-badge="">
-                  <StatusPill label={platformBadge.label} tone={platformBadge.tone} dot />
+                  <StatusPill label={t(platformBadge.labelKey)} tone={platformBadge.tone} dot />
                 </span>
                 {platformInfo.isDesktop && (
                   <button
@@ -335,7 +342,7 @@ export function SnapShotSettingsMain() {
                     onClick={() => void refreshSnapShotState()}
                     style={{ ...SECONDARY_BUTTON, ...disabledStyle(ui.loadingState) }}
                   >
-                    {ui.loadingState ? "Refreshing..." : "Refresh status"}
+                    {ui.loadingState ? t("settings.snapshots.status.refreshing") : t("settings.snapshots.status.refresh")}
                   </button>
                 )}
               </div>
@@ -346,14 +353,14 @@ export function SnapShotSettingsMain() {
             <div role="status" data-snapshot-unsupported-notice="" style={SUBTLE_BOX_STYLE}>
               <span style={text(12, INK)}>
                 {platformInfo.unsupportedReason ??
-                  "Screen SnapShots are currently supported on macOS. You can still paste or attach screenshots directly."}
+                  t("settings.snapshots.unsupported")}
               </span>
             </div>
           ) : (
             <>
-              <SettingRow first label="Screen Recording" description="Required by macOS to capture regions and windows.">
+              <SettingRow first label={t("settings.snapshots.screenRecording.label")} description={t("settings.snapshots.screenRecording.description")}>
                 <span data-snapshot-screen-recording-status="">
-                  <StatusPill label={screenRecordingPill.label} tone={screenRecordingPill.tone} dot />
+                  <StatusPill label={t(screenRecordingPill.labelKey)} tone={screenRecordingPill.tone} dot />
                 </span>
                 <button
                   type="button"
@@ -362,17 +369,17 @@ export function SnapShotSettingsMain() {
                   onClick={() => void handleOpenPane("screen-recording")}
                   style={{ ...SECONDARY_BUTTON, ...disabledStyle(openingPane === "screen-recording") }}
                 >
-                  Open Screen Recording Settings
+                  {t("settings.snapshots.screenRecording.open")}
                 </button>
               </SettingRow>
 
               <SettingRow
-                label="Accessibility"
-                description="Optional. Allows SnapShots to read the active window title and UI context."
+                label={t("settings.snapshots.accessibility.label")}
+                description={t("settings.snapshots.accessibility.description")}
               >
                 <span data-snapshot-accessibility-status="">
                   <StatusPill
-                    label={accessibilityGranted ? "Granted" : "Not granted"}
+                    label={accessibilityGranted ? t("settings.snapshots.access.granted") : t("settings.snapshots.access.notGranted")}
                     tone={accessibilityGranted ? "ready" : "muted"}
                     dot
                   />
@@ -384,7 +391,7 @@ export function SnapShotSettingsMain() {
                   onClick={() => void handleOpenPane("accessibility")}
                   style={{ ...SECONDARY_BUTTON, ...disabledStyle(openingPane === "accessibility") }}
                 >
-                  Open Accessibility Settings
+                  {t("settings.snapshots.accessibility.open")}
                 </button>
               </SettingRow>
             </>
@@ -392,38 +399,41 @@ export function SnapShotSettingsMain() {
         </section>
 
         {platformInfo.supported && (
-          <section aria-label="Capture and Global Shortcut" data-snapshot-config-card="" style={CARD_STYLE}>
+          <section aria-label={t("settings.snapshots.config.aria")} data-snapshot-config-card="" style={CARD_STYLE}>
             <CardHeader
-              title="Capture & Global Shortcut"
-              description="Configure the global hotkey, default capture mode, and optional window context."
+              title={t("settings.snapshots.config.title")}
+              description={t("settings.snapshots.config.description")}
             />
 
             <SettingRow
               first
-              label="Enable SnapShots"
-              description="Register the global shortcut and allow screen snapshots from any app."
+              label={t("settings.snapshots.enable.label")}
+              description={t("settings.snapshots.enable.description")}
             >
               <ToggleSwitch
                 checked={settings.enabled}
                 disabled={isBusy}
-                label="Enable SnapShots"
+                label={t("settings.snapshots.enable.label")}
                 testAttr="enabled"
                 onToggle={() => void applySettingsPatch({ enabled: !settings.enabled })}
               />
             </SettingRow>
 
             <SettingRow
-              label="Global shortcut"
-              description={`Active shortcut: ${formatSnapShotShortcutLabel(settings.shortcut, platformInfo.isMac)} (${settings.shortcut})`}
+              label={t("settings.snapshots.shortcut.label")}
+              description={t("settings.snapshots.shortcut.active", {
+                label: formatSnapShotShortcutLabel(settings.shortcut, platformInfo.isMac),
+                shortcut: settings.shortcut,
+              })}
             >
               <span data-snapshot-shortcut-status="">
-                <StatusPill label={shortcutStatusPill.label} tone={shortcutStatusPill.tone} dot />
+                <StatusPill label={t(shortcutStatusPill.labelKey)} tone={shortcutStatusPill.tone} dot />
               </span>
             </SettingRow>
 
             <div style={SUBTLE_BOX_STYLE}>
               <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                <span style={text(12, MUTED)}>Presets:</span>
+                <span style={text(12, MUTED)}>{t("settings.snapshots.shortcut.presets")}</span>
                 {SNAPSHOT_SHORTCUT_PRESETS.map((preset) => {
                   const active = settings.shortcut === preset;
                   return (
@@ -459,7 +469,7 @@ export function SnapShotSettingsMain() {
                 <input
                   type="text"
                   data-snapshot-shortcut-input=""
-                  aria-label="Custom global shortcut"
+                  aria-label={t("settings.snapshots.shortcut.inputAria")}
                   placeholder="CommandOrControl+Shift+2"
                   value={shortcutInputValue}
                   disabled={isBusy}
@@ -475,7 +485,7 @@ export function SnapShotSettingsMain() {
                   disabled={isBusy}
                   style={{ ...SECONDARY_BUTTON, ...disabledStyle(isBusy) }}
                 >
-                  Apply
+                  {t("settings.snapshots.shortcut.apply")}
                 </button>
               </form>
 
@@ -487,12 +497,12 @@ export function SnapShotSettingsMain() {
             </div>
 
             <SettingRow
-              label="Default capture mode"
-              description="Choose whether snapshots open the region/window crosshair or go straight to window picking."
+              label={t("settings.snapshots.mode.label")}
+              description={t("settings.snapshots.mode.description")}
             >
               <select
                 data-snapshot-mode-select=""
-                aria-label="Default capture mode"
+                aria-label={t("settings.snapshots.mode.label")}
                 value={settings.defaultMode}
                 disabled={isBusy}
                 onChange={(event) => {
@@ -501,32 +511,32 @@ export function SnapShotSettingsMain() {
                 }}
                 style={{ ...SELECT_STYLE, ...disabledStyle(isBusy) }}
               >
-                <option value="interactive">Interactive region / window</option>
-                <option value="window">Interactive window picker</option>
+                <option value="interactive">{t("settings.snapshots.mode.interactive")}</option>
+                <option value="window">{t("settings.snapshots.mode.window")}</option>
               </select>
             </SettingRow>
 
             <SettingRow
-              label="Include active window & accessibility context"
-              description="When triggered via the global shortcut from another app, attach that app's name, window title, and best-effort macOS Accessibility text."
+              label={t("settings.snapshots.context.label")}
+              description={t("settings.snapshots.context.description")}
             >
               <ToggleSwitch
                 checked={settings.includeAccessibility}
                 disabled={isBusy}
-                label="Include active window and accessibility context"
+                label={t("settings.snapshots.context.toggleAria")}
                 testAttr="accessibility"
                 onToggle={() => void applySettingsPatch({ includeAccessibility: !settings.includeAccessibility })}
               />
             </SettingRow>
 
             <SettingRow
-              label="Play capture feedback sound"
-              description="Play a subtle confirmation sound when a screen snapshot completes."
+              label={t("settings.snapshots.sound.label")}
+              description={t("settings.snapshots.sound.description")}
             >
               <ToggleSwitch
                 checked={settings.playSound}
                 disabled={isBusy}
-                label="Play capture feedback sound"
+                label={t("settings.snapshots.sound.label")}
                 testAttr="sound"
                 onToggle={() => void applySettingsPatch({ playSound: !settings.playSound })}
               />
@@ -535,10 +545,10 @@ export function SnapShotSettingsMain() {
         )}
 
         {platformInfo.supported && (
-          <section aria-label="Test Capture" data-snapshot-test-card="" style={CARD_STYLE}>
+          <section aria-label={t("settings.snapshots.test.aria")} data-snapshot-test-card="" style={CARD_STYLE}>
             <CardHeader
-              title="Test Capture"
-              description="Take a test snapshot to confirm Screen Recording permissions and active-window metadata."
+              title={t("settings.snapshots.test.title")}
+              description={t("settings.snapshots.test.description")}
               action={
                 <button
                   type="button"
@@ -552,7 +562,7 @@ export function SnapShotSettingsMain() {
                   }
                   style={{ ...PRIMARY_BUTTON, ...disabledStyle(isCapturing) }}
                 >
-                  {isCapturing ? "Capturing..." : "Take test snapshot"}
+                  {isCapturing ? t("settings.snapshots.test.capturing") : t("settings.snapshots.test.take")}
                 </button>
               }
             />
@@ -572,12 +582,12 @@ export function SnapShotSettingsMain() {
                   </span>
                   <button
                     type="button"
-                    aria-label="Dismiss snapshot status"
+                    aria-label={t("settings.snapshots.feedback.dismissAria")}
                     data-snapshot-dismiss-feedback=""
                     onClick={dismissSnapShotFeedback}
                     style={SECONDARY_BUTTON}
                   >
-                    Dismiss
+                    {t("settings.snapshots.feedback.dismiss")}
                   </button>
                 </div>
 
@@ -589,7 +599,7 @@ export function SnapShotSettingsMain() {
                       onClick={() => void handleOpenPane("screen-recording")}
                       style={SECONDARY_BUTTON}
                     >
-                      Open Screen Recording Settings
+                      {t("settings.snapshots.screenRecording.open")}
                     </button>
                   </div>
                 )}
@@ -600,26 +610,26 @@ export function SnapShotSettingsMain() {
               <div data-snapshot-last-capture="" style={SUBTLE_BOX_STYLE}>
                 <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
                   <span style={{ ...text(12, INK, 500), ...MONO_TEXT }}>{ui.lastCapture.filename}</span>
-                  <StatusPill label={formatByteSize(ui.lastCapture.byteLength)} tone="info" />
+                  <StatusPill label={formatByteSize(ui.lastCapture.byteLength, locale)} tone="info" />
                   <StatusPill label={ui.lastCapture.mode} tone="muted" />
                 </div>
                 {ui.lastCapture.context && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 3, borderTop: `1px solid ${LINE}`, paddingTop: 8 }}>
                     {ui.lastCapture.context.appName && (
                       <span style={text(12, INK)}>
-                        <span style={text(12, FAINT)}>App: </span>
+                        <span style={text(12, FAINT)}>{t("settings.snapshots.lastCapture.app")}</span>
                         {ui.lastCapture.context.appName}
                       </span>
                     )}
                     {ui.lastCapture.context.windowTitle && (
                       <span style={text(12, INK)}>
-                        <span style={text(12, FAINT)}>Window: </span>
+                        <span style={text(12, FAINT)}>{t("settings.snapshots.lastCapture.window")}</span>
                         {ui.lastCapture.context.windowTitle}
                       </span>
                     )}
                     {ui.lastCapture.context.accessibilitySummary && (
                       <span style={text(12, MUTED)}>
-                        <span style={text(12, FAINT)}>Context: </span>
+                        <span style={text(12, FAINT)}>{t("settings.snapshots.lastCapture.context")}</span>
                         {ui.lastCapture.context.accessibilitySummary}
                       </span>
                     )}

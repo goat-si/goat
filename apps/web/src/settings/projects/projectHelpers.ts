@@ -7,6 +7,7 @@ import type {
   ProjectScriptIcon,
 } from "@goat2/contracts-rs";
 import type { CommandBody } from "../../host/wire.ts";
+import { webT } from "../../i18n/index.ts";
 
 export const MAX_SCRIPT_ID_LENGTH = 24;
 const SCRIPT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,23}$/;
@@ -14,7 +15,7 @@ const LUCIDE_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MONOGRAM_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N}\p{M}\u200c\u200d]*$/u;
 
 export function projectRemovalQuestion(name: string): string {
-  return `Remove project "${name}" and delete its threads?\n\nAny archived threads are deleted from GOAT. Provider sessions are kept.\n\nThis removes only the project entries, not the files on disk.\n\nThis action cannot be undone.`;
+  return webT("settings.projects.removeQuestion", { name });
 }
 
 export function sortProjectsForPicker(projects: ReadonlyArray<Project>): ReadonlyArray<Project> {
@@ -30,10 +31,11 @@ export function sortProjectsForPicker(projects: ReadonlyArray<Project>): Readonl
 }
 
 export function projectOptionLabel(project: Pick<Project, "title" | "pinnedAt" | "archivedAt">): string {
-  const tags: string[] = [];
-  if (project.pinnedAt) tags.push("Pinned");
-  if (project.archivedAt) tags.push("Archived");
-  return tags.length > 0 ? `${project.title} (${tags.join(", ")})` : project.title;
+  const title = project.title;
+  if (project.pinnedAt && project.archivedAt) return webT("settings.projects.optionPinnedArchived", { title });
+  if (project.pinnedAt) return webT("settings.projects.optionPinned", { title });
+  if (project.archivedAt) return webT("settings.projects.optionArchived", { title });
+  return title;
 }
 
 export function inferProjectTitleFromPath(rawPath: string): string {
@@ -64,12 +66,12 @@ export type CreateProjectCommandResult =
 export function buildCreateProjectCommand(draft: CreateProjectDraft): CreateProjectCommandResult {
   if (draft.mode === "title") {
     const title = draft.title.trim();
-    if (!title) return { ok: false, error: "Enter a project title." };
+    if (!title) return { ok: false, error: webT("settings.projects.errTitleRequired") };
     return { ok: true, command: { type: "create_project", title } };
   }
 
   const workspaceRoot = draft.workspaceRoot.trim();
-  if (!workspaceRoot) return { ok: false, error: "Enter or browse to a folder path." };
+  if (!workspaceRoot) return { ok: false, error: webT("settings.projects.errFolderRequired") };
 
   const customTitle = draft.title.trim();
   if (!customTitle && !draft.createWorkspaceRootIfMissing) {
@@ -77,7 +79,7 @@ export function buildCreateProjectCommand(draft: CreateProjectDraft): CreateProj
   }
 
   const inferredTitle = customTitle || inferProjectTitleFromPath(workspaceRoot);
-  if (!inferredTitle) return { ok: false, error: "Enter a project title for this folder." };
+  if (!inferredTitle) return { ok: false, error: webT("settings.projects.errFolderTitleRequired") };
 
   return {
     ok: true,
@@ -235,24 +237,24 @@ export interface ProjectIconColorSpec {
 }
 
 export const PROJECT_ICON_COLORS: ReadonlyArray<ProjectIconColorSpec> = [
-  { value: "gray", label: "Gray", swatch: "hsl(220 9% 46%)", tint: "hsla(220, 9%, 46%, 0.14)", fg: "hsl(220 12% 38%)" },
-  { value: "red", label: "Red", swatch: "hsl(0 72% 51%)", tint: "hsla(0, 72%, 51%, 0.14)", fg: "hsl(0 72% 44%)" },
-  { value: "orange", label: "Orange", swatch: "hsl(25 95% 53%)", tint: "hsla(25, 95%, 53%, 0.14)", fg: "hsl(24 90% 42%)" },
-  { value: "amber", label: "Amber", swatch: "hsl(38 92% 50%)", tint: "hsla(38, 92%, 50%, 0.15)", fg: "hsl(34 88% 38%)" },
-  { value: "yellow", label: "Yellow", swatch: "hsl(48 92% 48%)", tint: "hsla(48, 92%, 48%, 0.16)", fg: "hsl(42 86% 34%)" },
-  { value: "lime", label: "Lime", swatch: "hsl(84 78% 42%)", tint: "hsla(84, 78%, 42%, 0.15)", fg: "hsl(84 74% 33%)" },
-  { value: "green", label: "Green", swatch: "hsl(142 71% 45%)", tint: "hsla(142, 71%, 45%, 0.14)", fg: "hsl(142 71% 34%)" },
-  { value: "emerald", label: "Emerald", swatch: "hsl(160 84% 39%)", tint: "hsla(160, 84%, 39%, 0.14)", fg: "hsl(160 84% 31%)" },
-  { value: "teal", label: "Teal", swatch: "hsl(173 80% 40%)", tint: "hsla(173, 80%, 40%, 0.14)", fg: "hsl(173 80% 31%)" },
-  { value: "cyan", label: "Cyan", swatch: "hsl(189 94% 43%)", tint: "hsla(189, 94%, 43%, 0.14)", fg: "hsl(191 88% 33%)" },
-  { value: "sky", label: "Sky", swatch: "hsl(199 89% 48%)", tint: "hsla(199, 89%, 48%, 0.14)", fg: "hsl(200 88% 38%)" },
-  { value: "blue", label: "Blue", swatch: "hsl(217 91% 60%)", tint: "hsla(217, 91%, 60%, 0.14)", fg: "hsl(221 83% 48%)" },
-  { value: "indigo", label: "Indigo", swatch: "hsl(239 84% 67%)", tint: "hsla(239, 84%, 67%, 0.14)", fg: "hsl(243 75% 52%)" },
-  { value: "violet", label: "Violet", swatch: "hsl(258 90% 66%)", tint: "hsla(258, 90%, 66%, 0.14)", fg: "hsl(262 80% 52%)" },
-  { value: "purple", label: "Purple", swatch: "hsl(271 81% 56%)", tint: "hsla(271, 81%, 56%, 0.14)", fg: "hsl(271 76% 47%)" },
-  { value: "fuchsia", label: "Fuchsia", swatch: "hsl(292 84% 61%)", tint: "hsla(292, 84%, 61%, 0.14)", fg: "hsl(292 78% 46%)" },
-  { value: "pink", label: "Pink", swatch: "hsl(330 81% 60%)", tint: "hsla(330, 81%, 60%, 0.14)", fg: "hsl(330 78% 46%)" },
-  { value: "rose", label: "Rose", swatch: "hsl(350 89% 60%)", tint: "hsla(350, 89%, 60%, 0.14)", fg: "hsl(347 77% 48%)" },
+  { value: "gray", get label() { return webT("settings.projects.color.gray"); }, swatch: "hsl(220 9% 46%)", tint: "hsla(220, 9%, 46%, 0.14)", fg: "hsl(220 12% 38%)" },
+  { value: "red", get label() { return webT("settings.projects.color.red"); }, swatch: "hsl(0 72% 51%)", tint: "hsla(0, 72%, 51%, 0.14)", fg: "hsl(0 72% 44%)" },
+  { value: "orange", get label() { return webT("settings.projects.color.orange"); }, swatch: "hsl(25 95% 53%)", tint: "hsla(25, 95%, 53%, 0.14)", fg: "hsl(24 90% 42%)" },
+  { value: "amber", get label() { return webT("settings.projects.color.amber"); }, swatch: "hsl(38 92% 50%)", tint: "hsla(38, 92%, 50%, 0.15)", fg: "hsl(34 88% 38%)" },
+  { value: "yellow", get label() { return webT("settings.projects.color.yellow"); }, swatch: "hsl(48 92% 48%)", tint: "hsla(48, 92%, 48%, 0.16)", fg: "hsl(42 86% 34%)" },
+  { value: "lime", get label() { return webT("settings.projects.color.lime"); }, swatch: "hsl(84 78% 42%)", tint: "hsla(84, 78%, 42%, 0.15)", fg: "hsl(84 74% 33%)" },
+  { value: "green", get label() { return webT("settings.projects.color.green"); }, swatch: "hsl(142 71% 45%)", tint: "hsla(142, 71%, 45%, 0.14)", fg: "hsl(142 71% 34%)" },
+  { value: "emerald", get label() { return webT("settings.projects.color.emerald"); }, swatch: "hsl(160 84% 39%)", tint: "hsla(160, 84%, 39%, 0.14)", fg: "hsl(160 84% 31%)" },
+  { value: "teal", get label() { return webT("settings.projects.color.teal"); }, swatch: "hsl(173 80% 40%)", tint: "hsla(173, 80%, 40%, 0.14)", fg: "hsl(173 80% 31%)" },
+  { value: "cyan", get label() { return webT("settings.projects.color.cyan"); }, swatch: "hsl(189 94% 43%)", tint: "hsla(189, 94%, 43%, 0.14)", fg: "hsl(191 88% 33%)" },
+  { value: "sky", get label() { return webT("settings.projects.color.sky"); }, swatch: "hsl(199 89% 48%)", tint: "hsla(199, 89%, 48%, 0.14)", fg: "hsl(200 88% 38%)" },
+  { value: "blue", get label() { return webT("settings.projects.color.blue"); }, swatch: "hsl(217 91% 60%)", tint: "hsla(217, 91%, 60%, 0.14)", fg: "hsl(221 83% 48%)" },
+  { value: "indigo", get label() { return webT("settings.projects.color.indigo"); }, swatch: "hsl(239 84% 67%)", tint: "hsla(239, 84%, 67%, 0.14)", fg: "hsl(243 75% 52%)" },
+  { value: "violet", get label() { return webT("settings.projects.color.violet"); }, swatch: "hsl(258 90% 66%)", tint: "hsla(258, 90%, 66%, 0.14)", fg: "hsl(262 80% 52%)" },
+  { value: "purple", get label() { return webT("settings.projects.color.purple"); }, swatch: "hsl(271 81% 56%)", tint: "hsla(271, 81%, 56%, 0.14)", fg: "hsl(271 76% 47%)" },
+  { value: "fuchsia", get label() { return webT("settings.projects.color.fuchsia"); }, swatch: "hsl(292 84% 61%)", tint: "hsla(292, 84%, 61%, 0.14)", fg: "hsl(292 78% 46%)" },
+  { value: "pink", get label() { return webT("settings.projects.color.pink"); }, swatch: "hsl(330 81% 60%)", tint: "hsla(330, 81%, 60%, 0.14)", fg: "hsl(330 78% 46%)" },
+  { value: "rose", get label() { return webT("settings.projects.color.rose"); }, swatch: "hsl(350 89% 60%)", tint: "hsla(350, 89%, 60%, 0.14)", fg: "hsl(347 77% 48%)" },
 ];
 
 export function projectIconColorSpec(color: ProjectIconColor): ProjectIconColorSpec {
@@ -260,18 +262,18 @@ export function projectIconColorSpec(color: ProjectIconColor): ProjectIconColorS
 }
 
 export const CURATED_LUCIDE_ICONS: ReadonlyArray<{ readonly name: string; readonly label: string }> = [
-  { name: "folder", label: "Folder" },
-  { name: "code", label: "Code" },
-  { name: "terminal", label: "Terminal" },
-  { name: "rocket", label: "Rocket" },
-  { name: "globe", label: "Globe" },
-  { name: "database", label: "Database" },
-  { name: "cpu", label: "CPU" },
-  { name: "box", label: "Package" },
-  { name: "layers", label: "Layers" },
-  { name: "wrench", label: "Tools" },
-  { name: "book", label: "Docs" },
-  { name: "sparkles", label: "Sparkles" },
+  { name: "folder", get label() { return webT("settings.projects.symbol.folder"); } },
+  { name: "code", get label() { return webT("settings.projects.symbol.code"); } },
+  { name: "terminal", get label() { return webT("settings.projects.symbol.terminal"); } },
+  { name: "rocket", get label() { return webT("settings.projects.symbol.rocket"); } },
+  { name: "globe", get label() { return webT("settings.projects.symbol.globe"); } },
+  { name: "database", get label() { return webT("settings.projects.symbol.database"); } },
+  { name: "cpu", get label() { return webT("settings.projects.symbol.cpu"); } },
+  { name: "box", get label() { return webT("settings.projects.symbol.box"); } },
+  { name: "layers", get label() { return webT("settings.projects.symbol.layers"); } },
+  { name: "wrench", get label() { return webT("settings.projects.symbol.wrench"); } },
+  { name: "book", get label() { return webT("settings.projects.symbol.book"); } },
+  { name: "sparkles", get label() { return webT("settings.projects.symbol.sparkles"); } },
 ];
 
 export function countGraphemes(value: string): number {
@@ -304,22 +306,22 @@ export function validateProjectIcon(icon: KnownProjectIcon): string | null {
   switch (icon.kind) {
     case "monogram": {
       const text = icon.text.trim();
-      if (!text) return "Enter 1 or 2 characters for the monogram.";
-      if (text.length > 32 || countGraphemes(text) > 2) return "Monogram must be at most 2 characters.";
-      if (!MONOGRAM_PATTERN.test(text)) return "Monogram must start with a letter or number.";
+      if (!text) return webT("settings.projects.iconErr.monogramEmpty");
+      if (text.length > 32 || countGraphemes(text) > 2) return webT("settings.projects.iconErr.monogramTooLong");
+      if (!MONOGRAM_PATTERN.test(text)) return webT("settings.projects.iconErr.monogramStart");
       return null;
     }
     case "emoji": {
       const emoji = icon.emoji.trim();
-      if (!emoji) return "Enter an emoji.";
-      if (emoji.length > 32) return "Emoji is too long.";
+      if (!emoji) return webT("settings.projects.iconErr.emojiEmpty");
+      if (emoji.length > 32) return webT("settings.projects.iconErr.emojiTooLong");
       return null;
     }
     case "lucide": {
       const name = icon.name.trim();
-      if (!name) return "Choose or enter an icon name.";
+      if (!name) return webT("settings.projects.iconErr.symbolEmpty");
       if (name.length > 64 || !LUCIDE_NAME_PATTERN.test(name)) {
-        return "Icon name must use lowercase letters, numbers, and hyphens (for example, code or folder-git).";
+        return webT("settings.projects.iconErr.symbolInvalid");
       }
       return null;
     }
@@ -338,12 +340,12 @@ export function normalizeProjectIcon(icon: KnownProjectIcon): KnownProjectIcon {
 }
 
 export const PROJECT_SCRIPT_ICONS: ReadonlyArray<{ readonly value: ProjectScriptIcon; readonly label: string }> = [
-  { value: "play", label: "Play" },
-  { value: "test", label: "Test" },
-  { value: "lint", label: "Lint" },
-  { value: "configure", label: "Configure" },
-  { value: "build", label: "Build" },
-  { value: "debug", label: "Debug" },
+  { value: "play", get label() { return webT("settings.projects.scriptIcon.play"); } },
+  { value: "test", get label() { return webT("settings.projects.scriptIcon.test"); } },
+  { value: "lint", get label() { return webT("settings.projects.scriptIcon.lint"); } },
+  { value: "configure", get label() { return webT("settings.projects.scriptIcon.configure"); } },
+  { value: "build", get label() { return webT("settings.projects.scriptIcon.build"); } },
+  { value: "debug", get label() { return webT("settings.projects.scriptIcon.debug"); } },
 ];
 
 export interface ScriptDraft {
@@ -394,8 +396,8 @@ export function draftFromProjectScript(script: ProjectScript): ScriptDraft {
 }
 
 export function validateScriptDraft(draft: ScriptDraft): string | null {
-  if (!draft.name.trim()) return "Enter a script name.";
-  if (!draft.command.trim()) return "Enter a shell command to run.";
+  if (!draft.name.trim()) return webT("settings.projects.scripts.errNameRequired");
+  if (!draft.command.trim()) return webT("settings.projects.scripts.errCommandRequired");
   return null;
 }
 
@@ -513,15 +515,15 @@ export function upsertProjectScript(
 export function scriptBadgeLabels(script: ProjectScript): ReadonlyArray<string> {
   const labels: string[] = [];
   if (script.runOnWorktreeCreate) {
-    labels.push(script.async === false ? "Worktree setup (waits)" : "Worktree setup");
+    labels.push(script.async === false ? webT("settings.projects.badge.setupWaits") : webT("settings.projects.badge.setup"));
   }
-  if (script.runOnSettle) labels.push("On settle");
-  if (script.stopOnSettle) labels.push("Stop on settle");
+  if (script.runOnSettle) labels.push(webT("settings.projects.badge.onSettle"));
+  if (script.stopOnSettle) labels.push(webT("settings.projects.badge.stopOnSettle"));
   if (script.runAsCheck) {
-    labels.push(script.checkInSharedCheckout ? "Check (shared + worktree)" : "Check");
+    labels.push(script.checkInSharedCheckout ? webT("settings.projects.badge.checkShared") : webT("settings.projects.badge.check"));
   }
   if (script.previewUrl) {
-    labels.push(script.autoOpenPreview ? "Preview (auto-open)" : "Preview");
+    labels.push(script.autoOpenPreview ? webT("settings.projects.badge.previewAutoOpen") : webT("settings.projects.badge.preview"));
   }
   return labels;
 }

@@ -9,6 +9,7 @@ import { HostProvider, type HostContextValue } from "../../../host/HostProvider.
 import { memoryStorage } from "../../../host/outbox.ts";
 import type { ConnectionState, Transport } from "../../../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../../../host/wire.ts";
+import { loadWebLocale, setWebLocaleForTest } from "../../../i18n/index.ts";
 import { SETTINGS_STORAGE_PATH } from "../../../settings/SettingsMode.tsx";
 import { SETTINGS_GROUPS, settingsSection } from "../../../settings/SettingsNav.tsx";
 import { DiskUsageSection } from "../../../settings/storage/DiskUsageSection.tsx";
@@ -174,6 +175,7 @@ afterEach(() => {
   activeClient = null;
   vi.restoreAllMocks();
   document.body.innerHTML = "";
+  setWebLocaleForTest(null);
 });
 
 describe("Settings › Storage (Neon W8)", () => {
@@ -388,6 +390,24 @@ describe("Settings › Storage (Neon W8)", () => {
     expect(container.querySelector("#storage-worktrees")).toBeNull();
     expect(container.querySelector("#storage-worktrees-location")).toBeNull();
     expect(container.querySelectorAll('[role="switch"]')).toHaveLength(0);
+  });
+
+  it("shows GOAT 2's own Storage strings in Korean", async () => {
+    setWebLocaleForTest("ko");
+    await loadWebLocale("ko");
+    const fake = new FakeHost(demoWorld(), { now: () => "2026-11-30T12:00:00.000Z" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    activeClient = client;
+    wireCleanupPort(client);
+
+    const container = await renderStorageScreen(client);
+
+    expect(container.querySelector("#storage-disk-usage")?.textContent).toContain(
+      "이 호스트에서는 아직 디스크 여유 공간을 확인할 수 없어요.",
+    );
+    expect(container.querySelector("#storage-database")?.textContent).toContain(
+      "이 호스트에서는 아직 데이터베이스 저장 공간을 확인할 수 없어요.",
+    );
   });
 
   it("renders calm unavailable state when mounted without a HostProvider", async () => {

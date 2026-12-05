@@ -15,7 +15,7 @@
 // - Not carried: the mobile app and nightly beta rows (no GOAT 2 mobile release yet), the privacy policy row (no GOAT 2
 //   policy page yet) and Diagnostics (no GOAT 2 diagnostics page yet).
 import { useRef, useState, type KeyboardEvent } from "react";
-import { useWebLocale, useWebT, webT, type WebLocale, type WebTranslationKey } from "../../../i18n/index.ts";
+import { getWebLocale, useWebLocale, useWebT, webT, type WebLocale, type WebTranslationKey } from "../../../i18n/index.ts";
 import { AboutVersionTitle } from "../../components/settings/AboutVersionTitle";
 import { OpenSourceLicensesPanel } from "../../components/settings/OpenSourceLicenses";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "../../components/settings/settingsLayout";
@@ -41,8 +41,7 @@ export function buildDescription(build: Goat2BuildStamp | null, locale?: WebLoca
   if (!build) return webT("settings.about.noBuildStamp", undefined, locale);
   const built = build.builtAt ? new Date(build.builtAt) : null;
   if (built && !Number.isNaN(built.getTime())) {
-    const dateLocale = locale === "ko" ? "ko-KR" : locale === "en" ? "en-US" : undefined;
-    const when = built.toLocaleString(dateLocale, { dateStyle: "medium", timeStyle: "short" });
+    const when = built.toLocaleString(locale ?? getWebLocale(), { dateStyle: "medium", timeStyle: "short" });
     return webT("settings.about.branchBuilt", { branch: build.branch, when }, locale);
   }
   return webT("settings.about.branchFromSource", { branch: build.branch }, locale);

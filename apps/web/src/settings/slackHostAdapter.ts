@@ -3,6 +3,7 @@
 // never come back; every answer carries the connection without them.
 import type { HostClient } from "../host/client.ts";
 import type { CommandResult } from "../host/wire.ts";
+import { webT } from "../i18n/index.ts";
 import type {
   SlackChannelOp,
   SlackChannelResult,
@@ -80,11 +81,11 @@ function resultOf(result: CommandResult): SlackChannelResult {
     const reason = result.error?.reason ?? "";
     const unavailable =
       reason === "not_available" || reason === "not_connected" || reason === "bad_frame" || reason === "unsupported";
-    throw new SlackCommandError(result.error?.message || "Slack request failed.", unavailable);
+    throw new SlackCommandError(result.error?.message || webT("settings.slack.host.requestFailed"), unavailable);
   }
   const value = result.value?.slackChannel;
   if (value === undefined) {
-    throw new SlackCommandError("The host did not answer the Slack request.", true);
+    throw new SlackCommandError(webT("settings.slack.host.noAnswer"), true);
   }
   return value;
 }
@@ -113,7 +114,7 @@ export function createSlackHostPort(client: HostClient): SlackHostPort {
         if (error instanceof SlackCommandError && error.unavailable) {
           return { kind: "unavailable", message: error.message };
         }
-        return { kind: "error", message: error instanceof Error ? error.message : "Slack settings did not load." };
+        return { kind: "error", message: error instanceof Error ? error.message : webT("settings.slack.host.loadFailed") };
       }
     },
     async save(payload) {
@@ -148,7 +149,7 @@ export function createSlackHostPort(client: HostClient): SlackHostPort {
         snapshot: snapshotOf(result),
         ping:
           ping === undefined
-            ? { ok: false, message: "The host did not report a Slack check." }
+            ? { ok: false, message: webT("settings.slack.host.noPing") }
             : {
                 ok: ping.ok,
                 ready: ping.ready,
@@ -170,7 +171,7 @@ export function createSlackHostPort(client: HostClient): SlackHostPort {
     },
     async generateLinkCode(connectionId) {
       const result = await send({ op: "issue_link_code", connectionId });
-      if (result.linkCode === undefined) throw new Error("The host did not return a link code.");
+      if (result.linkCode === undefined) throw new Error(webT("settings.slack.host.noLinkCode"));
       return { code: { code: result.linkCode.code, expiresAt: result.linkCode.expiresAt }, snapshot: snapshotOf(result) };
     },
     async unlinkUser(connectionId, slackUserId) {

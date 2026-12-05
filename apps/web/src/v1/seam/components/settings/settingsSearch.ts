@@ -3,6 +3,7 @@
 import type { KeybindingCommand } from "@goat/contracts";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react";
+import { webT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../../appearanceFonts";
 import { writeLocalStorageValue } from "../../../hooks/useLocalStorage";
 import { isMacPlatform, normalizeSearchText } from "../../../lib/utils";
@@ -82,9 +83,10 @@ export interface SettingsSearchAvailability {
   readonly managedTunnelActive?: boolean;
 }
 
-export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
+// English section names; search matches them in every language.
+const SETTINGS_SECTION_LABELS_EN: Readonly<Record<SettingsPath, string>> = {
   "/settings/diagnostics": msg("Diagnostics"),
-  "/settings/developer": msg("Developer"),
+  "/settings/developer": "Developer",
   "/settings/projects": msg("Project"),
   "/settings/general": msg("General"),
   "/settings/appearance": msg("Appearance"),
@@ -108,6 +110,61 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/archived": msg("Archived Threads"),
   "/settings/about": msg("About"),
 };
+
+// Section names as gt-react's m() shows them. GOAT 1's catalog has no "Developer", so that one comes from GOAT 2's
+// catalog, read on each access so a language switch shows it (m() passes a plain string through unchanged).
+export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = Object.defineProperty(
+  { ...SETTINGS_SECTION_LABELS_EN },
+  "/settings/developer",
+  { enumerable: true, get: () => webT("settings.section.developer") },
+);
+
+// Plain registry titles GOAT 1's catalog lacks, by their English text. They show from GOAT 2's catalog, read on each
+// access (m() passes the shown text through), and search keeps matching the English.
+const CATALOG_TITLE_KEYS: Readonly<Record<string, WebTranslationKey>> = {
+  "Provider health checks": "settings.search.providerHealthChecks.title",
+  "Math rendering": "settings.general.reading.mathTitle",
+  "Panel animation speed": "settings.general.reading.animationTitle",
+  "Collapse diff files by default": "settings.general.diff.collapsedTitle",
+  "Ignore whitespace in diffs": "settings.general.diff.whitespaceTitle",
+  "Hide test files in diffs": "settings.general.diff.hideTestsTitle",
+  "Project sort order": "settings.general.sidebar.projectSortTitle",
+  "Thread sort order": "settings.general.sidebar.threadSortTitle",
+  "Address bar search engine": "settings.general.browser.searchEngineTitle",
+  "Browser recording": "settings.search.browserRecording.title",
+  "Source Control": "settings.section.sourceControl",
+  "Skills & MCP": "settings.section.skillsMcp",
+  Shortcuts: "settings.section.shortcuts",
+  Developer: "settings.section.developer",
+  Updates: "settings.about.updatesTitle",
+};
+
+const ENGLISH_TITLES = new WeakMap<object, string>();
+
+/** The English title search matches, also while the entry shows another language. */
+function englishTitle(item: { readonly title: string }): string {
+  return ENGLISH_TITLES.get(item) ?? item.title;
+}
+
+/** An entry whose title (and, outside English, its English title as a search term) is read from GOAT 2's catalog. */
+function withCatalogTitle<Item extends { readonly title: string; readonly searchTerms?: ReadonlyArray<string> }>(
+  item: Item,
+): Item {
+  if (ENGLISH_TITLES.has(item)) return item;
+  const key = CATALOG_TITLE_KEYS[item.title];
+  if (key === undefined) return item;
+  const english = item.title;
+  const terms = item.searchTerms;
+  const shown = Object.defineProperties({ ...item }, {
+    title: { enumerable: true, get: () => webT(key) },
+    searchTerms: {
+      enumerable: true,
+      get: () => (webT(key) === english ? terms : [english, ...(terms ?? [])]),
+    },
+  });
+  ENGLISH_TITLES.set(shown, english);
+  return shown;
+}
 
 const PROVIDER_ROWS = {
   providers: { id: "providers", title: "Providers" },
@@ -173,12 +230,12 @@ export function searchableSetting(id: SettingsSearchItemId): { readonly id: stri
     ...KEYBINDINGS_ROWS,
     ...STORAGE_ROWS,
   } as Record<string, { id: string; title: string }>)[id];
-  return row ?? { id, title: id };
+  return row === undefined ? { id, title: id } : withCatalogTitle(row);
 }
 
 // The seam indexes the two rows exposed to the provider settings page.
 export const PROVIDER_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = Object.values(PROVIDER_ROWS).map(
-  (row) => ({
+  (row) => withCatalogTitle({
     ...row,
     to: "/settings/providers" as const,
     searchTerms: row.id === "providers"
@@ -188,7 +245,7 @@ export const PROVIDER_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = Object.v
 );
 
 // Live GOAT 2 settings pages indexed for CommandPalette settings search (G20).
-export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = [
+export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = ([
   ...PROVIDER_SEARCH_ITEMS,
   // v1 settingsSearchUpdatesItems.ts:29 @ 916b5ccc1b2.
   { id: "keep-awake-while-agents-work", title: "Keep awake while agents work", to: "/settings/general", targetId: "keep-awake-while-agents-work", searchTerms: ["sleep", "inhibit", "caffeinate", "idle"] },
@@ -433,7 +490,7 @@ export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = [
     targetId: "open-source-licenses",
     searchTerms: ["about", "licenses", "open source", "notices", "credits", "dependencies"],
   },
-];
+] satisfies ReadonlyArray<SettingsSearchItem>).map((item) => withCatalogTitle(item));
 
 export function isSettingsOverviewVisible(search: SettingsScopeSearch): boolean {
   const target = validateSettingsScopeSearch({ ...search });
@@ -462,11 +519,11 @@ export function searchSettings(
   const queryTokens = normalizedQuery.split(" ");
   return settingsForThisPlatform(items)
     .flatMap((item, index) => {
-      const title = normalizeSearchText(item.title);
+      const title = normalizeSearchText(englishTitle(item));
       const displayedTitle = normalizeSearchText(translate(item.title));
       const fields = [
         title,
-        normalizeSearchText(SETTINGS_SECTION_LABELS[item.to]),
+        normalizeSearchText(SETTINGS_SECTION_LABELS_EN[item.to]),
         displayedTitle,
         normalizeSearchText(translate(SETTINGS_SECTION_LABELS[item.to])),
         ...(item.searchTerms ?? []).map(normalizeSearchText),

@@ -120,13 +120,13 @@ function ProjectDetails({
     try {
       const result = await client.command(body);
       if (!result.ok) {
-        const message = result.error?.message ?? "An error occurred.";
+        const message = result.error?.message ?? webT("settings.projects.errorGeneric");
         projectSettingsToast("error", errorTitle, message);
         return { ok: false, errorMessage: message };
       }
       return { ok: true };
     } catch (error) {
-      const message = error instanceof Error ? error.message : "An error occurred.";
+      const message = error instanceof Error ? error.message : webT("settings.projects.errorGeneric");
       projectSettingsToast("error", errorTitle, message);
       return { ok: false, errorMessage: message };
     } finally {
@@ -140,11 +140,11 @@ function ProjectDetails({
     nameEdited.current = false;
     if (!title) {
       setName(project.title);
-      projectSettingsToast("warning", "Project title cannot be empty");
+      projectSettingsToast("warning", webT("settings.projects.titleEmptyWarning"));
       return;
     }
     if (!projectTitleNeedsUpdate(project.title, project.hasCustomTitle ?? false, title, edited)) return;
-    const res = await run({ type: "update_project", projectId: project.id, title }, "Failed to rename project");
+    const res = await run({ type: "update_project", projectId: project.id, title }, webT("settings.projects.renameFailed"));
     if (!res.ok) setName(project.title);
   };
 
@@ -167,16 +167,16 @@ function ProjectDetails({
         setFolderSuggestions([]);
       }
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : "Could not open folder picker.";
+      const message = error instanceof Error ? error.message : webT("settings.projects.pickFolderError");
       setFolderError(message);
-      projectSettingsToast("error", "Failed to pick folder", message);
+      projectSettingsToast("error", webT("settings.projects.pickFolderFailed"), message);
     }
   };
 
   const saveFolder = async () => {
     const nextRoot = folderDraft.trim();
     if (!nextRoot) {
-      setFolderError("Enter an existing folder path.");
+      setFolderError(webT("settings.projects.folderRequired"));
       return;
     }
     if (nextRoot === project.workspaceRoot) {
@@ -187,7 +187,7 @@ function ProjectDetails({
     setFolderError(null);
     const res = await run(
       { type: "update_project", projectId: project.id, workspaceRoot: nextRoot },
-      "Failed to update workspace folder",
+      webT("settings.projects.updateFolderFailed"),
     );
     if (res.ok) {
       setEditingFolder(false);
@@ -199,7 +199,7 @@ function ProjectDetails({
   const saveIcon = async (projectIcon: KnownProjectIcon | null): Promise<boolean> => {
     const res = await run(
       { type: "update_project", projectId: project.id, projectIcon },
-      "Failed to update project icon",
+      webT("settings.projects.updateIconFailed"),
     );
     return res.ok;
   };
@@ -213,13 +213,13 @@ function ProjectDetails({
     const reveal = window.goat2Desktop?.revealInFinder;
     if (!reveal) return;
     void reveal(project.workspaceRoot).catch((error: unknown) =>
-      projectSettingsToast("error", "Failed to open folder", error instanceof Error ? error.message : "An error occurred."),
+      projectSettingsToast("error", webT("settings.projects.openFolderFailed"), error instanceof Error ? error.message : webT("settings.projects.errorGeneric")),
     );
   };
 
   const handleOpenInEditor = () => {
     void openPathInFavoriteEditor(project.workspaceRoot, project.workspaceRoot).catch((error: unknown) =>
-      projectSettingsToast("error", "Failed to open editor", error instanceof Error ? error.message : "An error occurred."),
+      projectSettingsToast("error", webT("settings.projects.openEditorFailed"), error instanceof Error ? error.message : webT("settings.projects.errorGeneric")),
     );
   };
 
@@ -228,7 +228,7 @@ function ProjectDetails({
     if (!confirmed) return;
     const res = await run(
       { type: "delete_project", projectId: project.id, force: true },
-      `Failed to remove "${project.title}"`,
+      webT("settings.projects.removeFailed", { title: project.title }),
     );
     if (res.ok) onRemoved(project.id);
   };
@@ -248,7 +248,7 @@ function ProjectDetails({
 
   return (
     <section
-      aria-label={`${project.title} settings`}
+      aria-label={webT("settings.projects.sectionAria", { title: project.title })}
       style={{ display: "flex", flexDirection: "column", gap: 16 }}
     >
       {/* General & Identity */}
@@ -258,21 +258,21 @@ function ProjectDetails({
             <ProjectIconBadge title={project.title} icon={project.projectIcon} size={36} />
             <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
               <h2 style={{ ...text(15, INK, 600), margin: 0, overflowWrap: "anywhere" }}>{project.title}</h2>
-              <span style={text(12, MUTED)}>General project identity and workspace location.</span>
+              <span style={text(12, MUTED)}>{webT("settings.projects.generalDescription")}</span>
             </div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-            {isPinned && <StatusPill label="Pinned" tone="info" dot />}
-            {isArchived && <StatusPill label="Archived" tone="warn" dot />}
+            {isPinned && <StatusPill label={webT("settings.projects.pinned")} tone="info" dot />}
+            {isArchived && <StatusPill label={webT("settings.projects.archived")} tone="warn" dot />}
           </div>
         </div>
 
         <SettingRow
-          label="Name"
-          description="The shared name for this project in the sidebar and thread lists."
+          label={webT("settings.projects.nameLabel")}
+          description={webT("settings.projects.nameDescription")}
         >
           <input
-            aria-label="Project name"
+            aria-label={webT("settings.projects.nameAria")}
             value={name}
             disabled={busy}
             onChange={(e) => {
@@ -290,7 +290,7 @@ function ProjectDetails({
 
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <SettingRow
-            label="Workspace folder"
+            label={webT("settings.projects.folderLabel")}
             description={project.workspaceRoot}
             monoDescription
           >
@@ -300,7 +300,7 @@ function ProjectDetails({
               onClick={() => (editingFolder ? setEditingFolder(false) : openFolderEdit())}
               style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
             >
-              {editingFolder ? "Close" : "Change folder"}
+              {editingFolder ? webT("settings.projects.close") : webT("settings.projects.changeFolder")}
             </button>
             {canReveal && (
               <button
@@ -309,7 +309,7 @@ function ProjectDetails({
                 onClick={handleRevealInFinder}
                 style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
               >
-                Open in Finder
+                {webT("settings.projects.openInFinder")}
               </button>
             )}
             {canOpenEditor && (
@@ -319,17 +319,17 @@ function ProjectDetails({
                 onClick={handleOpenInEditor}
                 style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
               >
-                Open in Editor
+                {webT("settings.projects.openInEditor")}
               </button>
             )}
-            {!canReveal && !canOpenEditor && <span style={text(12, FAINT)}>Folder actions in desktop app</span>}
+            {!canReveal && !canOpenEditor && <span style={text(12, FAINT)}>{webT("settings.projects.folderActionsDesktop")}</span>}
           </SettingRow>
 
           {editingFolder && (
             <div data-workspace-root-editor="" style={SUBTLE_BOX_STYLE}>
               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                 <input
-                  aria-label="Workspace folder path"
+                  aria-label={webT("settings.projects.folderPathAria")}
                   value={folderDraft}
                   disabled={busy}
                   onChange={(e) => {
@@ -350,7 +350,7 @@ function ProjectDetails({
                     onClick={() => void pickReplacementFolder()}
                     style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
                   >
-                    Browse…
+                    {webT("settings.projects.add.browse")}
                   </button>
                 )}
               </div>
@@ -400,7 +400,7 @@ function ProjectDetails({
                   }}
                   style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
                 >
-                  Cancel
+                  {webT("settings.projects.add.cancel")}
                 </button>
                 <button
                   type="button"
@@ -408,7 +408,7 @@ function ProjectDetails({
                   onClick={() => void saveFolder()}
                   style={{ ...PRIMARY_BUTTON, ...disabledStyle(busy) }}
                 >
-                  Save folder
+                  {webT("settings.projects.saveFolder")}
                 </button>
               </div>
             </div>
@@ -421,16 +421,16 @@ function ProjectDetails({
       {/* Workspace & Thread Defaults */}
       <div data-project-defaults-card="" style={CARD_STYLE}>
         <CardHeader
-          title="Workspace & thread defaults"
-          description="Defaults applied when starting new threads in this project."
+          title={webT("settings.projects.defaultsTitle")}
+          description={webT("settings.projects.defaultsDescription")}
         />
 
-        <SettingRow label="Model" description="Default model for new threads in this project." first>
+        <SettingRow label={webT("settings.projects.modelLabel")} description={webT("settings.projects.modelDescription")} first>
           {selection ? (
             <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-              {!project.defaultModelSelection && <span style={text(12, FAINT)}>Automatic</span>}
+              {!project.defaultModelSelection && <span style={text(12, FAINT)}>{webT("settings.projects.automatic")}</span>}
               <ModelChip
-                label="Project"
+                label={webT("settings.projects.projectLabel")}
                 variant="field"
                 disabled={busy}
                 selection={selection}
@@ -441,7 +441,7 @@ function ProjectDetails({
                       projectId: project.id,
                       defaultModelSelection: toClosedModelSelection(value),
                     },
-                    "Default model not saved",
+                    webT("settings.projects.modelNotSaved"),
                   )
                 }
               />
@@ -452,26 +452,26 @@ function ProjectDetails({
                   onClick={() =>
                     void run(
                       { type: "update_project", projectId: project.id, defaultModelSelection: null },
-                      "Default model not saved",
+                      webT("settings.projects.modelNotSaved"),
                     )
                   }
                   style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
                 >
-                  Reset
+                  {webT("settings.projects.reset")}
                 </button>
               )}
             </div>
           ) : (
-            <span style={text(12, FAINT)}>No providers available</span>
+            <span style={text(12, FAINT)}>{webT("settings.projects.noProviders")}</span>
           )}
         </SettingRow>
 
         <SettingRow
-          label="Default workspace mode"
-          description="Saved on this project for future thread defaults (new threads still follow the composer workspace selector until draft defaults are wired)."
+          label={webT("settings.projects.envModeLabel")}
+          description={webT("settings.projects.envModeDescription")}
         >
           <select
-            aria-label="Default workspace mode"
+            aria-label={webT("settings.projects.envModeLabel")}
             value={envModeValue}
             disabled={busy}
             onChange={(e) => {
@@ -479,29 +479,29 @@ function ProjectDetails({
               const next: ThreadEnvModeKnown | null = raw === "local" || raw === "worktree" ? raw : null;
               void run(
                 { type: "update_project", projectId: project.id, defaultThreadEnvMode: next },
-                "Default workspace mode not saved",
+                webT("settings.projects.envModeNotSaved"),
               );
             }}
             style={SELECT_STYLE}
           >
-            <option value="">Automatic (host default)</option>
-            <option value="local">Local checkout</option>
-            <option value="worktree">Isolated worktree</option>
+            <option value="">{webT("settings.projects.envAutomatic")}</option>
+            <option value="local">{webT("settings.projects.envLocal")}</option>
+            <option value="worktree">{webT("settings.projects.envWorktree")}</option>
           </select>
         </SettingRow>
 
         <SettingRow
-          label="Auto-pull updates"
-          description="Saved on this project for future repository sync (automatic background pulling is not yet active on this host)."
+          label={webT("settings.projects.autoPullLabel")}
+          description={webT("settings.projects.autoPullDescription")}
         >
           <Toggle
-            label="Auto-pull updates"
+            label={webT("settings.projects.autoPullLabel")}
             on={Boolean(project.autoPull)}
             disabled={busy}
             onChange={(next) =>
               void run(
                 { type: "update_project", projectId: project.id, autoPull: next },
-                "Auto-pull setting not saved",
+                webT("settings.projects.autoPullNotSaved"),
               )
             }
           />
@@ -516,32 +516,32 @@ function ProjectDetails({
 
       {/* Organization */}
       <div data-project-organization-card="" style={CARD_STYLE}>
-        <CardHeader title="Organization" description="Control how this project is organized and archived." />
+        <CardHeader title={webT("settings.projects.organizationTitle")} description={webT("settings.projects.organizationDescription")} />
 
         <SettingRow
-          label="Pin project"
-          description="Pins this project to the top of the Projects settings picker and saves the pinned preference on the host."
+          label={webT("settings.projects.pinLabel")}
+          description={webT("settings.projects.pinDescription")}
           first
         >
           <Toggle
-            label="Pin project"
+            label={webT("settings.projects.pinLabel")}
             on={isPinned}
             disabled={busy}
             onChange={(next) =>
               void run(
                 { type: "update_project", projectId: project.id, pinned: next },
-                "Failed to update pin status",
+                webT("settings.projects.pinFailed"),
               )
             }
           />
         </SettingRow>
 
         <SettingRow
-          label="Archive"
+          label={webT("settings.projects.archive")}
           description={
             isArchived
-              ? "Hidden from project pickers. Threads and files are kept."
-              : "Hides the project from project pickers. Threads and files are kept."
+              ? webT("settings.projects.archivedDescription")
+              : webT("settings.projects.archiveDescription")
           }
         >
           <button
@@ -550,7 +550,7 @@ function ProjectDetails({
             onClick={() =>
               void run(
                 { type: "update_project", projectId: project.id, archived: !isArchived },
-                "Failed to update project",
+                webT("settings.projects.updateFailed"),
               )
             }
             style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}

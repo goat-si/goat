@@ -2,7 +2,7 @@
 import { useEffect } from "react";
 import { useDesktopUpdates } from "../../../../desktop/desktopUpdates.ts";
 import type { FleetAutoUpdateState } from "../../../../host/fleetUpdateRpc.ts";
-import { useWebT } from "../../../../i18n/index.ts";
+import { getWebLocale, useWebT } from "../../../../i18n/index.ts";
 import { Switch } from "../../../components/ui/switch";
 import { cn } from "../../../lib/utils";
 import { useHostGeneralSettings } from "../generalSettingsHost.ts";
@@ -11,7 +11,8 @@ function clock(iso: string | undefined): string | null {
   if (!iso) return null;
   const at = new Date(iso);
   if (Number.isNaN(at.getTime())) return null;
-  return at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  // In the language GOAT shows, as the rest of the update copy (the browser's own language may differ).
+  return at.toLocaleTimeString(getWebLocale(), { hour: "2-digit", minute: "2-digit" });
 }
 
 /** One line under a machine's name: what its automatic updates did last. */

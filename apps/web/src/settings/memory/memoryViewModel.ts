@@ -570,11 +570,13 @@ export function containsForbiddenJargon(text: string): boolean {
   return FORBIDDEN_JARGON_PATTERN.test(text);
 }
 
-const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
-const MONTH_NAMES_KO = ["1월", "2월", "3월", "4월", "5월", "6월", "7월", "8월", "9월", "10월", "11월", "12월"] as const;
-
-function monthName(index: number): string | undefined {
-  return getWebLocale() === "ko" ? MONTH_NAMES_KO[index] : MONTH_NAMES[index];
+// Month and day labels in the active language ("Dec 2026", "2026년 12월", "Dez. 2026"). UTC so a date key never shifts.
+function formatUtcDate(year: number, monthIndex: number, day: number | null): string {
+  const options: Intl.DateTimeFormatOptions =
+    day === null
+      ? { year: "numeric", month: "short", timeZone: "UTC" }
+      : { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" };
+  return new Intl.DateTimeFormat(getWebLocale(), options).format(new Date(Date.UTC(year, monthIndex, day ?? 1)));
 }
 
 export function groupEpisodicByMonth(
@@ -601,8 +603,7 @@ export function groupEpisodicByMonth(
     const parts = /^(\d{4})-(\d{2})$/.exec(monthKey);
     if (parts) {
       const monthIdx = Number(parts[2]) - 1;
-      const name = monthName(monthIdx);
-      if (name) label = getWebLocale() === "ko" ? `${parts[1]}년 ${name}` : `${name} ${parts[1]}`;
+      if (monthIdx >= 0 && monthIdx < 12) label = formatUtcDate(Number(parts[1]), monthIdx, null);
     }
     return { monthKey, label, files: bucket };
   });
@@ -809,9 +810,8 @@ function formatCalendarDay(dayKey: string): string {
   if (!match) return dayKey;
   const month = Number(match[2]);
   const dayNum = Number(match[3]);
-  const name = monthName(month - 1);
-  if (!name) return dayKey;
-  return getWebLocale() === "ko" ? `${match[1]}년 ${month}월 ${dayNum}일` : `${name} ${dayNum}, ${match[1]}`;
+  if (month < 1 || month > 12) return dayKey;
+  return formatUtcDate(Number(match[1]), month - 1, dayNum);
 }
 
 export function groupHistoryRunsByDay(

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Project, WorktreeInventoryRow } from "@goat2/contracts-rs";
 import { useClient } from "../../host/HostProvider.tsx";
+import { useWebT, webT as translate } from "../../i18n/index.ts";
 import { INK, MUTED, text } from "../../providers/ui.tsx";
 import { projectSettingsToast } from "@v1/surfaces";
 import {
@@ -34,6 +35,7 @@ function isNotGitRepoError(code: string | undefined, message: string | undefined
 }
 
 export function ProjectCheckoutsCard({ project }: { readonly project: Project }) {
+  const webT = useWebT();
   const client = useClient();
   const [rows, setRows] = useState<ReadonlyArray<WorktreeInventoryRow>>([]);
   const [truncated, setTruncated] = useState(false);
@@ -63,7 +65,7 @@ export function ProjectCheckoutsCard({ project }: { readonly project: Project })
           if (isNotGitRepoError(res.error?.code, res.error?.message)) {
             setNotGitRepo(true);
           } else {
-            setError(res.error?.message ?? "Could not load worktrees.");
+            setError(res.error?.message ?? translate("settings.projects.checkouts.loadFailed"));
           }
           return;
         }
@@ -78,7 +80,7 @@ export function ProjectCheckoutsCard({ project }: { readonly project: Project })
         if (!active || requestSeq.current !== seq) return;
         setRows([]);
         setTruncated(false);
-        setError(err instanceof Error ? err.message : "Could not load worktrees.");
+        setError(err instanceof Error ? err.message : translate("settings.projects.checkouts.loadFailed"));
       })
       .finally(() => {
         if (active && requestSeq.current === seq) setLoading(false);
@@ -93,7 +95,7 @@ export function ProjectCheckoutsCard({ project }: { readonly project: Project })
     const fn = window.goat2Desktop?.revealInFinder;
     if (!fn) return;
     void fn(targetPath).catch((err: unknown) => {
-      projectSettingsToast("error", "Failed to open folder", err instanceof Error ? err.message : "An error occurred.");
+      projectSettingsToast("error", webT("settings.projects.openFolderFailed"), err instanceof Error ? err.message : webT("settings.projects.errorGeneric"));
     });
   };
 
@@ -102,8 +104,8 @@ export function ProjectCheckoutsCard({ project }: { readonly project: Project })
   return (
     <div data-project-checkouts-card="" style={CARD_STYLE}>
       <CardHeader
-        title="Checkouts & worktrees"
-        description="Live git checkouts reported by this host for the project repository."
+        title={webT("settings.projects.checkouts.title")}
+        description={webT("settings.projects.checkouts.description")}
         action={
           <button
             type="button"
@@ -111,7 +113,7 @@ export function ProjectCheckoutsCard({ project }: { readonly project: Project })
             onClick={() => setRefreshTick((n) => n + 1)}
             style={{ ...SECONDARY_BUTTON, ...disabledStyle(loading) }}
           >
-            {loading ? "Refreshing…" : "Refresh"}
+            {loading ? webT("settings.projects.checkouts.refreshing") : webT("settings.projects.checkouts.refresh")}
           </button>
         }
       />
@@ -122,13 +124,13 @@ export function ProjectCheckoutsCard({ project }: { readonly project: Project })
         </p>
       ) : notGitRepo ? (
         <p style={{ ...text(12, MUTED), margin: 0 }}>
-          This workspace folder is not a git repository.
+          {webT("settings.projects.checkouts.notGitRepo")}
         </p>
       ) : loading && rows.length === 0 ? (
-        <p style={{ ...text(12, MUTED), margin: 0 }}>Loading checkouts…</p>
+        <p style={{ ...text(12, MUTED), margin: 0 }}>{webT("settings.projects.checkouts.loading")}</p>
       ) : rows.length === 0 ? (
         <p style={{ ...text(12, MUTED), margin: 0 }}>
-          No git worktrees reported for this workspace folder yet.
+          {webT("settings.projects.checkouts.empty")}
         </p>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -136,33 +138,33 @@ export function ProjectCheckoutsCard({ project }: { readonly project: Project })
             <div key={row.path} data-checkout-row={row.path} style={{ ...SUBTLE_BOX_STYLE, gap: 6 }}>
               <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 10 }}>
                 <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
-                  <div style={text(13, INK, 500)}>{row.branch ?? "Detached HEAD"}</div>
+                  <div style={text(13, INK, 500)}>{row.branch ?? webT("settings.projects.checkouts.detachedHead")}</div>
                   <div style={{ ...text(12, MUTED), ...MONO_TEXT }}>{row.path}</div>
                 </div>
                 {canReveal && !row.missing && (
                   <button
                     type="button"
-                    aria-label={`Reveal ${row.branch ?? row.path}`}
+                    aria-label={webT("settings.projects.checkouts.revealAria", { name: row.branch ?? row.path })}
                     onClick={() => reveal(row.path)}
                     style={SECONDARY_BUTTON}
                   >
-                    Reveal
+                    {webT("settings.projects.checkouts.reveal")}
                   </button>
                 )}
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                {row.main && <StatusPill label="Main" tone="ready" dot />}
-                <StatusPill label={row.managed ? "Managed" : "Manual"} tone="muted" />
-                {row.missing && <StatusPill label="Missing on disk" tone="warn" dot />}
+                {row.main && <StatusPill label={webT("settings.projects.checkouts.main")} tone="ready" dot />}
+                <StatusPill label={row.managed ? webT("settings.projects.checkouts.managed") : webT("settings.projects.checkouts.manual")} tone="muted" />
+                {row.missing && <StatusPill label={webT("settings.projects.checkouts.missing")} tone="warn" dot />}
                 {row.dirtyCount !== null && row.dirtyCount > 0 && (
-                  <StatusPill label={`${row.dirtyCount} dirty`} tone="warn" />
+                  <StatusPill label={webT("settings.projects.checkouts.dirty", { count: row.dirtyCount })} tone="warn" />
                 )}
                 {row.aheadCount !== null && row.aheadCount > 0 && (
-                  <StatusPill label={`+${row.aheadCount} ahead`} tone="info" />
+                  <StatusPill label={webT("settings.projects.checkouts.ahead", { count: row.aheadCount })} tone="info" />
                 )}
                 {row.threads.length > 0 && (
                   <StatusPill
-                    label={`${row.threads.length} ${row.threads.length === 1 ? "thread" : "threads"}`}
+                    label={webT(row.threads.length === 1 ? "settings.projects.checkouts.threadsOne" : "settings.projects.checkouts.threadsOther", { count: row.threads.length })}
                     tone="muted"
                   />
                 )}
@@ -171,7 +173,7 @@ export function ProjectCheckoutsCard({ project }: { readonly project: Project })
           ))}
           {truncated && (
             <p style={{ ...text(11, MUTED), margin: 0 }}>
-              Showing a subset of worktrees; manage full storage and cleanup in Settings › Storage.
+              {webT("settings.projects.checkouts.truncated")}
             </p>
           )}
         </div>

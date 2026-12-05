@@ -7,6 +7,7 @@ import type { EngineDriver } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../host/wire.ts";
 import { useProviderEntries, useProviderHandoff } from "./context.tsx";
 import { title } from "./view.ts";
+import { webT } from "../i18n/index.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 export interface ProviderLock {
@@ -115,8 +116,8 @@ export function matchesProviderLock(
 /** Tooltip for a provider ruled out by the thread lock. */
 export const lockedProviderReason = (entry: ServerProviderEntry, lock?: ProviderLock | null) =>
   lock?.handoff === true
-    ? `${title(entry)} does not support switching mid-thread. Start a new thread to use it.`
-    : `${title(entry)} is unavailable in this thread. Start a new thread to switch providers.`;
+    ? webT("providers.lock.noHandoff", { name: title(entry) })
+    : webT("providers.lock.unavailable", { name: title(entry) });
 
 /** The lock for a thread card with the live provider list and host handoff capability (bot threads are always unlocked). */
 export function useProviderLock(card: LockCard | null | undefined): ProviderLock | null {

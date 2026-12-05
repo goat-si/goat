@@ -156,7 +156,7 @@ export function deriveStatusBanners(input: {
           "status.usageLimit.detailWithReset",
           {
             label,
-            resetTime: new Date(parsedReset).toLocaleString(locale === "ko" ? "ko-KR" : undefined),
+            resetTime: new Date(parsedReset).toLocaleString(locale),
           },
           locale,
         )

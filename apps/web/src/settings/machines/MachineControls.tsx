@@ -4,7 +4,7 @@ import type { FleetMachine } from "@goat2/contracts-rs";
 import { hostHttpBase } from "../../host/hostHttpBase.ts";
 import { Planned, plannedProps } from "../../planned/Planned.tsx";
 import type { PlannedId } from "../../planned/registry.ts";
-import { useWebT } from "../../i18n/index.ts";
+import { useWebLocale, useWebT } from "../../i18n/index.ts";
 
 export const FONT = '"SF Pro", system-ui, sans-serif';
 export const INK = "var(--goat2-ink, #0D0D0D)";
@@ -335,6 +335,7 @@ export function MachineDetailsDisclosure({
   readonly current: boolean;
 }) {
   const webT = useWebT();
+  const locale = useWebLocale();
   const [open, setOpen] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
@@ -471,7 +472,7 @@ export function MachineDetailsDisclosure({
                 const parsed = Date.parse(raw);
                 return Number.isNaN(parsed)
                   ? raw
-                  : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(parsed);
+                  : new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(parsed);
               }
               return current && machine.status.state === "online" ? webT("settings.machines.detailsNow") : "—";
             })()}

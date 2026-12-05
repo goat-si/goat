@@ -7,6 +7,7 @@ import { readHostHomeMetadata } from "../../fleet/fleetControlMeta.ts";
 import { Button, INK, MUTED, text, Toggle } from "../../providers/ui.tsx";
 import { useShowBotConversationsInThreads, writeShowBotConversationsInThreads } from "./botThreadsVisibility.ts";
 import { BotCard, InlineError, Note, useCardCommand } from "./ui.tsx";
+import { useWebT } from "../../i18n/index.ts";
 
 export const SETTINGS_PATHS = {
   memory: "/settings/memory",
@@ -28,6 +29,7 @@ function SwitchRow({ label, description, on, disabled, onChange }: { label: stri
 }
 
 export function MemoryCard({ bot, editable, onOpenSettings }: { bot: BotProfile; editable: boolean; onOpenSettings: (path: string) => void }) {
+  const tr = useWebT();
   const cmd = useCardCommand(bot.botId + ":memory");
   const on = bot.excludeSharedMemory === true;
   const change = (next: boolean) => {
@@ -35,37 +37,38 @@ export function MemoryCard({ bot, editable, onOpenSettings }: { bot: BotProfile;
     void cmd.run({ type: "update_bot", botId: bot.botId, excludeSharedMemory: next });
   };
   return (
-    <BotCard title="Memory and isolation" data="memory" busy={cmd.busy}
+    <BotCard title={tr("settings.bot.memory.title")} data="memory" busy={cmd.busy}
       footer={<>
         {cmd.error ? <InlineError>{cmd.error}</InlineError> : null}
-        <Button onClick={() => onOpenSettings(SETTINGS_PATHS.memory)}>Open Memory settings</Button>
+        <Button onClick={() => onOpenSettings(SETTINGS_PATHS.memory)}>{tr("settings.bot.memory.open")}</Button>
       </>}>
-      <SwitchRow label="Keep memory separate" on={on} disabled={!editable || cmd.busy} onChange={change}
-        description={"When on, " + bot.name + " neither reads nor adds to your shared memory (USER.md, the shared MEMORY.md and shared topic pages) and keeps only its own. Its session picks this up with the next message."} />
+      <SwitchRow label={tr("settings.bot.memory.separate")} on={on} disabled={!editable || cmd.busy} onChange={change}
+        description={tr("settings.bot.memory.separateDescription", { name: bot.name })} />
     </BotCard>
   );
 }
 
 export function ComputersCard({ onOpenSettings }: { onOpenSettings: (path: string) => void }) {
+  const tr = useWebT();
   const fleet = useFleetFeed();
   const machines = fleet.snapshot?.machines ?? null;
   const home = readHostHomeMetadata(fleet.snapshot);
   const online = machines?.filter((m) => m.status.state === "online").length ?? 0;
   const summary = machines !== null
-    ? (machines.length === 1 ? "1 machine" : machines.length + " machines") + ", " + online + " online"
-    : fleet.unavailable ?? (fleet.live ? "Loading machines…" : "Connect to the host to see its machines.");
+    ? (machines.length === 1 ? tr("settings.bot.computers.machinesOne", { online }) : tr("settings.bot.computers.machinesOther", { count: machines.length, online }))
+    : fleet.unavailable ?? (fleet.live ? tr("settings.bot.computers.loading") : tr("settings.bot.computers.connect"));
   return (
-    <BotCard title="Computers and channels" data="computers"
-      description="Machines and chat channels are shared by all your bots. Manage them on their own pages."
+    <BotCard title={tr("settings.bot.computers.title")} data="computers"
+      description={tr("settings.bot.computers.description")}
       footer={<>
-        <Button onClick={() => onOpenSettings(SETTINGS_PATHS.machines)}>Manage machines</Button>
-        <Button onClick={() => onOpenSettings(SETTINGS_PATHS.channels)}>Manage channels</Button>
+        <Button onClick={() => onOpenSettings(SETTINGS_PATHS.machines)}>{tr("settings.bot.computers.manageMachines")}</Button>
+        <Button onClick={() => onOpenSettings(SETTINGS_PATHS.channels)}>{tr("settings.bot.computers.manageChannels")}</Button>
       </>}>
       <dl style={{ display: "grid", gap: "6px 16px", gridTemplateColumns: "max-content 1fr", margin: 0 }}>
-        <dt style={text(13, MUTED)}>Machines</dt>
+        <dt style={text(13, MUTED)}>{tr("settings.bot.computers.machines")}</dt>
         <dd data-bot-machines="" style={{ margin: 0, ...text(13), fontVariantNumeric: "tabular-nums" }}>{summary}</dd>
         {home ? <>
-          <dt style={text(13, MUTED)}>Home</dt>
+          <dt style={text(13, MUTED)}>{tr("settings.bot.computers.home")}</dt>
           <dd style={{ margin: 0, ...text(13) }}>{home.name}</dd>
         </> : null}
       </dl>
@@ -74,13 +77,14 @@ export function ComputersCard({ onOpenSettings }: { onOpenSettings: (path: strin
 }
 
 export function VisibilityCard({ onOpenSettings }: { onOpenSettings: (path: string) => void }) {
+  const tr = useWebT();
   const show = useShowBotConversationsInThreads();
   return (
-    <BotCard title="Visibility and notifications" data="visibility"
-      footer={<Button onClick={() => onOpenSettings(SETTINGS_PATHS.notifications)}>Bot notifications</Button>}>
-      <SwitchRow label="Show bot conversations in Threads" on={show} disabled={false} onChange={(next) => { writeShowBotConversationsInThreads(next); }}
-        description="Off keeps bot conversations in Bots only. On also lists them in Threads. Saved on this device only." />
-      <Note>Notifications for bot replies and requests are set in Notifications.</Note>
+    <BotCard title={tr("settings.bot.visibility.title")} data="visibility"
+      footer={<Button onClick={() => onOpenSettings(SETTINGS_PATHS.notifications)}>{tr("settings.bot.visibility.notifications")}</Button>}>
+      <SwitchRow label={tr("settings.bot.visibility.showInThreads")} on={show} disabled={false} onChange={(next) => { writeShowBotConversationsInThreads(next); }}
+        description={tr("settings.bot.visibility.showDescription")} />
+      <Note>{tr("settings.bot.visibility.note")}</Note>
     </BotCard>
   );
 }

@@ -2,13 +2,12 @@
 import type { ProviderCodeMode, ServerProviderEntry } from "./wire.ts";
 import { useAction, useProviderCall } from "./context.tsx";
 import { ErrorLine, FAINT, INK, MUTED, Row, Section, text } from "./ui.tsx";
+import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 
-const CODE_MODE_OPTIONS: ReadonlyArray<{ readonly value: ProviderCodeMode; readonly label: string }> = [
-  { value: "auto", label: "Auto" },
-  { value: "off", label: "Off" },
+const CODE_MODE_OPTIONS: ReadonlyArray<{ readonly value: ProviderCodeMode; readonly labelKey: WebTranslationKey }> = [
+  { value: "auto", labelKey: "providers.codeMode.auto" },
+  { value: "off", labelKey: "providers.state.off" },
 ];
-
-const CODE_MODE_DESCRIPTION = "Auto enables GOAT Code Mode when this provider has no native Code Mode.";
 
 function baseWireInstance(e: ServerProviderEntry) {
   return {
@@ -21,6 +20,7 @@ function baseWireInstance(e: ServerProviderEntry) {
 }
 
 export function CodeModeSection({ e }: { e: ServerProviderEntry }) {
+  const tr = useWebT();
   const call = useProviderCall();
   const act = useAction();
   const currentMode: ProviderCodeMode = e.codeMode === "off" ? "off" : "auto";
@@ -37,13 +37,13 @@ export function CodeModeSection({ e }: { e: ServerProviderEntry }) {
   };
 
   return (
-    <Section title="Code Mode">
+    <Section title={tr("providers.codeMode.title")}>
       <Row
-        label="Code Mode"
+        label={tr("providers.codeMode.title")}
         actions={(
           <div
             role="group"
-            aria-label="Code Mode"
+            aria-label={tr("providers.codeMode.title")}
             data-code-mode-control=""
             style={{
               display: "inline-flex",
@@ -82,7 +82,7 @@ export function CodeModeSection({ e }: { e: ServerProviderEntry }) {
                     ...text(12, fg, selected ? 600 : 500),
                   }}
                 >
-                  {option.label}
+                  {tr(option.labelKey)}
                 </button>
               );
             })}
@@ -90,7 +90,7 @@ export function CodeModeSection({ e }: { e: ServerProviderEntry }) {
         )}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          <span style={text(12, FAINT)}>{CODE_MODE_DESCRIPTION}</span>
+          <span style={text(12, FAINT)}>{tr("providers.codeMode.description")}</span>
           {e.codeModeNote ? (
             <span data-code-mode-note="" style={text(12, MUTED)}>
               {e.codeModeNote}

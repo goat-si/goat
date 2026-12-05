@@ -9,6 +9,7 @@ import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
 import { FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import {
   deriveComputerUseHelperStatus,
@@ -19,6 +20,7 @@ import { SETTINGS_COMPUTER_USE_PATH } from "./SettingsMode.tsx";
 import { SETTINGS_GROUPS, settingsSection } from "./SettingsNav.tsx";
 import { PermissionsSettingsMain } from "./PermissionsPage.tsx";
 import { ComputerUseSettingsMain } from "./ComputerUseSettingsPage.tsx";
+import { ComputerUseRemoteNoticeCard } from "./ComputerUseRemoteNoticeCard.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -100,6 +102,23 @@ async function renderWithHost(
 }
 
 describe("Settings > Computer use", () => {
+  it("switches the page, its Allowed apps card and the remote notice to the ko catalog while mounted", async () => {
+    Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { platform: "darwin" } });
+    const { client } = makeFakeClient();
+    const { container } = await renderWithHost(client, <ComputerUseSettingsMain />);
+    const remote = await renderWithHost(client, <ComputerUseRemoteNoticeCard targetLabel="mac-mini" />);
+    expect(container.querySelector("h1")?.textContent).toBe("Computer use");
+    try {
+      await act(async () => { setWebLocaleForTest("ko"); await loadWebLocale("ko"); });
+      expect(container.querySelector("h1")?.textContent).toBe("컴퓨터 조작");
+      expect(container.querySelector('section[aria-label="컴퓨터 조작 켜기"]')).not.toBeNull();
+      expect(container.querySelector('section[data-cua-allowed-apps] h2')?.textContent).toBe("허용된 앱");
+      expect(remote.container.textContent).toContain("헬퍼 진단, OS 권한, 스레드별 허용된 앱은 mac-mini에서 직접 관리해요.");
+    } finally {
+      await act(async () => { setWebLocaleForTest(null); });
+    }
+  });
+
   it("registers Settings > Computer use in SettingsNav and cross-links from PermissionsPage", async () => {
     const section = settingsSection(SETTINGS_COMPUTER_USE_PATH);
     expect(section).not.toBeNull();

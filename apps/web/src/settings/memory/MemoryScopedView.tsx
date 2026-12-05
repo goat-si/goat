@@ -5,6 +5,7 @@ import { useRef, useState } from "react";
 import type { MemoryEpisodicRetention } from "@goat2/contracts-rs";
 import { V1Boundary } from "@v1/surfaces";
 import type { HostClient } from "../../host/client.ts";
+import { useWebT, webT as translate } from "../../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../../providers/ui.tsx";
 import {
   formatAllEnvironmentsToast,
@@ -81,7 +82,7 @@ export async function fanOutRemoteMemorySettings(
         return {
           ok: false as const,
           label: remote.name,
-          message: res.error?.message || "The host did not save this setting.",
+          message: res.error?.message || translate("settings.memory.scoped.hostDidNotSave"),
         };
       } catch (error) {
         return {
@@ -108,9 +109,9 @@ const RETENTION_OPTIONS: ReadonlyArray<{
   readonly value: MemoryEpisodicRetention;
   readonly label: string;
 }> = [
-  { value: "never", label: "Never delete" },
-  { value: "30d", label: "30 days" },
-  { value: "90d", label: "90 days" },
+  { value: "never", get label() { return translate("settings.memory.scoped.retentionNever"); } },
+  { value: "30d", get label() { return translate("settings.memory.scoped.retention30d"); } },
+  { value: "90d", get label() { return translate("settings.memory.scoped.retention90d"); } },
 ];
 
 const CARD_STYLE = {
@@ -133,6 +134,7 @@ const ROW_STYLE = {
 };
 
 export function MemoryRemoteScopeView() {
+  const webT = useWebT();
   const {
     liveSettings,
     setLiveSettings,
@@ -181,13 +183,13 @@ export function MemoryRemoteScopeView() {
         if (outcome.ok) {
           setLiveSettings((prev) => (prev ? { ...prev, ...patch } : prev));
         } else {
-          setSaveError(outcome.error || "Could not save memory settings.");
+          setSaveError(outcome.error || webT("settings.memory.scoped.saveFailed"));
         }
       })
       .catch((error: unknown) => {
         if (scopeGenRef.current !== startGen || latestSaveIdRef.current !== reqSeq) return;
         setSaving(false);
-        setSaveError(error instanceof Error ? error.message : "Could not save memory settings.");
+        setSaveError(error instanceof Error ? error.message : webT("settings.memory.scoped.saveFailed"));
       });
   };
 
@@ -218,35 +220,35 @@ export function MemoryRemoteScopeView() {
         }}
       >
         <header style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          <h1 style={{ ...text(20, INK, 600), margin: 0 }}>Memory</h1>
+          <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{webT("settings.memory.scoped.title")}</h1>
           <p style={{ ...text(13, MUTED), margin: 0 }}>
-            {`Configure memory settings on ${targetLabel}.`}
+            {webT("settings.memory.scoped.subtitle", { target: targetLabel })}
           </p>
         </header>
         <SettingsScopeSentence compact />
 
         {status === "loading" ? (
           <div role="status" data-memory-remote-loading="" style={text(13, MUTED)}>
-            {`Loading memory settings for ${targetLabel}…`}
+            {webT("settings.memory.scoped.loading", { target: targetLabel })}
           </div>
         ) : status === "unavailable" ? (
           <div role="status" data-memory-remote-unavailable="" style={CARD_STYLE}>
             <span style={text(13, MUTED)}>
-              {unavailableReason ?? `Memory settings are not available on ${targetLabel}.`}
+              {unavailableReason ?? webT("settings.memory.scoped.unavailable", { target: targetLabel })}
             </span>
           </div>
         ) : (
           <>
-            <section aria-label="Remote memory settings" data-memory-remote-settings="" style={CARD_STYLE}>
+            <section aria-label={webT("settings.memory.scoped.sectionAria")} data-memory-remote-settings="" style={CARD_STYLE}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
                 <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                  <span style={text(13, INK, 500)}>Use memory in conversations</span>
+                  <span style={text(13, INK, 500)}>{webT("settings.memory.scoped.enabledLabel")}</span>
                   <span style={text(12, MUTED)}>
-                    {`Enable or disable memory on ${targetLabel}.`}
+                    {webT("settings.memory.scoped.enabledDescription", { target: targetLabel })}
                   </span>
                 </div>
                 <Toggle
-                  label="Use memory in conversations"
+                  label={webT("settings.memory.scoped.enabledLabel")}
                   on={memoryEnabled}
                   disabled={saving}
                   onChange={(next) => commit({ memoryEnabled: next })}
@@ -255,13 +257,13 @@ export function MemoryRemoteScopeView() {
 
               <div style={ROW_STYLE}>
                 <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                  <span style={text(13, INK, 500)}>Multi-device sync</span>
+                  <span style={text(13, INK, 500)}>{webT("settings.memory.scoped.syncLabel")}</span>
                   <span style={text(12, MUTED)}>
-                    Sync memory files across connected machines over Pen.
+                    {webT("settings.memory.scoped.syncDescription")}
                   </span>
                 </div>
                 <Toggle
-                  label="Multi-device sync"
+                  label={webT("settings.memory.scoped.syncLabel")}
                   on={memorySyncEnabled}
                   disabled={saving}
                   onChange={(next) => commit({ memorySyncEnabled: next })}
@@ -270,13 +272,13 @@ export function MemoryRemoteScopeView() {
 
               <div style={ROW_STYLE}>
                 <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                  <span style={text(13, INK, 500)}>Episodic retention</span>
+                  <span style={text(13, INK, 500)}>{webT("settings.memory.scoped.retentionLabel")}</span>
                   <span style={text(12, MUTED)}>
-                    How long daily episodic memory shards stay before expiring.
+                    {webT("settings.memory.scoped.retentionDescription")}
                   </span>
                 </div>
                 <select
-                  aria-label="Episodic retention"
+                  aria-label={webT("settings.memory.scoped.retentionLabel")}
                   value={episodicRetention}
                   disabled={saving}
                   onChange={(event) =>
@@ -300,13 +302,13 @@ export function MemoryRemoteScopeView() {
 
               <div style={ROW_STYLE}>
                 <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                  <span style={text(13, INK, 500)}>Memory dreaming</span>
+                  <span style={text(13, INK, 500)}>{webT("settings.memory.scoped.dreamLabel")}</span>
                   <span style={text(12, MUTED)}>
-                    Consolidate episodic notes into durable memory in the background.
+                    {webT("settings.memory.scoped.dreamDescription")}
                   </span>
                 </div>
                 <Toggle
-                  label="Memory dreaming"
+                  label={webT("settings.memory.scoped.dreamLabel")}
                   on={dreamEnabled}
                   disabled={saving}
                   onChange={(next) => commit({ memoryDreamEnabled: next })}
@@ -315,13 +317,13 @@ export function MemoryRemoteScopeView() {
 
               <div style={ROW_STYLE}>
                 <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                  <span style={text(13, INK, 500)}>Require approval for L1 proposals</span>
+                  <span style={text(13, INK, 500)}>{webT("settings.memory.scoped.l1ApprovalLabel")}</span>
                   <span style={text(12, MUTED)}>
-                    Ask before dreaming modifies core L1 memory files.
+                    {webT("settings.memory.scoped.l1ApprovalDescription")}
                   </span>
                 </div>
                 <Toggle
-                  label="Require approval for L1 proposals"
+                  label={webT("settings.memory.scoped.l1ApprovalLabel")}
                   on={dreamRequireL1Approval}
                   disabled={saving}
                   onChange={(next) => commit({ memoryDreamRequireL1Approval: next })}
@@ -330,13 +332,13 @@ export function MemoryRemoteScopeView() {
 
               <div style={ROW_STYLE}>
                 <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                  <span style={text(13, INK, 500)}>Semantic search embeddings</span>
+                  <span style={text(13, INK, 500)}>{webT("settings.memory.scoped.semanticLabel")}</span>
                   <span style={text(12, MUTED)}>
-                    Index memory files with local semantic embeddings.
+                    {webT("settings.memory.scoped.semanticDescription")}
                   </span>
                 </div>
                 <Toggle
-                  label="Semantic search embeddings"
+                  label={webT("settings.memory.scoped.semanticLabel")}
                   on={semanticEnabled}
                   disabled={saving}
                   onChange={(next) => commit({ memorySemanticEnabled: next })}
@@ -351,7 +353,7 @@ export function MemoryRemoteScopeView() {
             </section>
 
             <p data-memory-remote-only="" style={{ ...text(12, FAINT), margin: 0 }}>
-              {`Memory files, history, and manual maintenance run directly on ${targetLabel}. Settings above apply to ${targetLabel}.`}
+              {webT("settings.memory.scoped.remoteOnly", { target: targetLabel })}
             </p>
           </>
         )}

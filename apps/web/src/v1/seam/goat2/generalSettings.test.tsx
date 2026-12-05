@@ -785,10 +785,15 @@ describe("GeneralSettingsScreen component integration", () => {
       "확인 창",
     ]);
     expect(container.textContent).toContain("시간 표시 형식");
+    expect(container.textContent).toContain(
+      "이 머신에서 실행 중인 작업이 있으면 유휴 절전 모드로 들어가지 않아요. 노트북 덮개를 닫으면 잠자기 모드로 들어갈 수 있어요.",
+    );
     expect(container.textContent).toContain("슬래시 메뉴에 스킬 표시");
     expect(container.textContent).toContain("항목 추가");
     expect(container.textContent).toContain("이 기기에 저장돼요. 종료 단축키 동작은 데스크톱 앱에서 적용돼요.");
     expect(container.querySelector('textarea[aria-label="스레드 제목 지침"]')).not.toBeNull();
+    expect(container.textContent).toContain("커밋과 Pull Request 작성");
+    expect(container.textContent).toContain("Pull Request 템플릿 따르기");
     client.close();
   }, 15_000);
 

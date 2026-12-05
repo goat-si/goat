@@ -1,6 +1,7 @@
 // Extracts concise single-line Computer Use approval receipts and Esc emergency-stop
 // history entries from a thread's log lines (zero inline approval cards in chat).
 import type { LogLine, RequestOpened, RequestOutcome } from "../../../../host/wire.ts";
+import { webT } from "../../../../i18n/index.ts";
 import type { ComputerUseReceiptDecision } from "../cua/cuaCopy.ts";
 
 export type ComputerUseHistoryEntry =
@@ -95,13 +96,13 @@ function extractTargetFromRequest(request: RequestOpened): string {
   const explicitApp = request.computerUseApp?.app?.trim();
   if (explicitApp) return explicitApp;
   const firstLine = (request.summary.split("\n")[0] ?? "").trim();
-  if (HUMAN_PAUSED_PATTERN.test(firstLine)) return "Screen";
+  if (HUMAN_PAUSED_PATTERN.test(firstLine)) return webT("cua.target.screen");
   const allowMatch = ALLOW_TARGET_PATTERN.exec(firstLine);
   if (allowMatch && allowMatch[1]) {
     const candidate = allowMatch[1].trim();
     if (candidate.length > 0) return candidate;
   }
-  return firstLine.length > 0 ? firstLine : "Desktop";
+  return firstLine.length > 0 ? firstLine : webT("cua.target.desktop");
 }
 
 function extractEscStopTargetSummary(request: RequestOpened | undefined): string | null {
@@ -190,7 +191,7 @@ export function createComputerUseHistoryTracker(): ComputerUseHistoryTracker {
         id: `cua-receipt:${line.requestId}`,
         requestId: line.requestId,
         decision: mapOutcomeToReceiptDecision(line.outcome),
-        target: opened ? extractTargetFromRequest(opened) : "Desktop",
+        target: opened ? extractTargetFromRequest(opened) : webT("cua.target.desktop"),
         at: line.at,
         timestampLabel: formatReceiptTime(line.at),
       };

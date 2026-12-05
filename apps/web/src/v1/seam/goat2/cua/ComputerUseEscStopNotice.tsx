@@ -1,7 +1,7 @@
 // Physical Esc emergency-stop frontend banner, concise single-line thread history record,
 // and keyboard/host listener helper with explicit-only resume (never auto-resumes).
 import { useEffect, useRef, type CSSProperties } from "react";
-import { getCuaCopy, type CuaLocale } from "./cuaCopy.ts";
+import { useCuaCopy, type CuaLocale } from "./cuaCopy.ts";
 import { StopSquareGlyph } from "./cuaIcons.tsx";
 
 export const CUA_EMERGENCY_STOP_EVENT = "goat2:cua-emergency-stop";
@@ -149,7 +149,7 @@ export function ComputerUseEscStopNotice({
   locale,
   className,
 }: ComputerUseEscStopNoticeProps) {
-  const copy = getCuaCopy(locale);
+  const copy = useCuaCopy(locale);
 
   return (
     <div
@@ -255,7 +255,7 @@ export function ComputerUseEscStopHistoryLine({
   locale,
   className,
 }: ComputerUseEscStopHistoryLineProps) {
-  const copy = getCuaCopy(locale);
+  const copy = useCuaCopy(locale);
 
   return (
     <div

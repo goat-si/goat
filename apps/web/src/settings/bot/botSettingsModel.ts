@@ -1,10 +1,11 @@
 // Settings > Bots (S2e): pure rules for the bot picker and the edit cards. The host enforces the same limits
 // (goat2-host-core bot/commands.rs update_bot_with_memory_isolation, delete_bot); these only say so before sending.
 import type { BotFace, BotProfile } from "@goat2/contracts-rs";
+import { getWebLocale, webT } from "../../i18n/index.ts";
 
 /** v1 BotInstructions: at most 16,384 characters (contract) and 16,384 UTF-8 bytes (host bot store). */
 export const INSTRUCTIONS_MAX = 16384;
-export const formatCount = (n: number): string => new Intl.NumberFormat("en-US").format(n);
+export const formatCount = (n: number): string => new Intl.NumberFormat(getWebLocale()).format(n);
 
 export interface OrderedBots {
   readonly main: BotProfile | null;
@@ -40,9 +41,9 @@ export const utf8Bytes = (text: string): number => new TextEncoder().encode(text
 /** Why these instructions cannot be saved, or null when they fit. */
 export function instructionsProblem(text: string): string | null {
   const chars = characterCount(text);
-  if (chars > INSTRUCTIONS_MAX) return "Too long: " + formatCount(chars) + " of " + formatCount(INSTRUCTIONS_MAX) + " characters. Shorten them to save.";
+  if (chars > INSTRUCTIONS_MAX) return webT("settings.bot.instructions.tooLongChars", { count: formatCount(chars), max: formatCount(INSTRUCTIONS_MAX) });
   const bytes = utf8Bytes(text);
-  if (bytes > INSTRUCTIONS_MAX) return "Too long: " + formatCount(bytes) + " of " + formatCount(INSTRUCTIONS_MAX) + " bytes once encoded (UTF-8). Shorten them to save.";
+  if (bytes > INSTRUCTIONS_MAX) return webT("settings.bot.instructions.tooLongBytes", { count: formatCount(bytes), max: formatCount(INSTRUCTIONS_MAX) });
   return null;
 }
 

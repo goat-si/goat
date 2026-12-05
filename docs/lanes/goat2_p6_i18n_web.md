@@ -29,7 +29,7 @@ Per surface (GOAT 2 keys in brackets):
 | Settings | `SettingsNav` (`settings.nav.*`, `settings.section.*`), most GOAT 2 pages (`settings.*`) | General screen rows (`GeneralSettingsScreen`), lifted settings rows | routines and secrets copy objects (en/ko), English literals in GOAT 2 pages (below) |
 | Decision dock | `v1/seam/goat2/dock/useRequestDock.tsx`, `requests.ts` (`dock.*`) | v1 `ComposerPending*` panels | Computer Use dock copy `v1/seam/goat2/cua/cuaCopy.ts` (en/ko objects) |
 
-## Cycle 1 (this branch)
+## Cycle 1
 
 - Catalogs: de, es, fr, ja, pt-BR, ru, zh added with every one of the 2447 keys. 581 strings per language were taken
   from GOAT 1's catalog where the English text is identical; the rest were translated, then one consistency pass
@@ -54,19 +54,43 @@ Add the key to `en.json` and to the 8 other catalogs in `apps/web/src/i18n/trans
 register; for the others reuse GOAT 1's term from `apps/web/src/v1/i18n/translations/<locale>.json`), then run
 `pnpm check:i18n`. A key missing from any language fails `pnpm check:ratchets`.
 
-## Cycle 2 (next): GOAT 2 copy outside the catalog
+## Cycle 1 landed
 
-Strings GOAT 2 renders without the catalog stay English in de/es/fr/ja/pt-BR/ru/zh (Korean ones have their own copy):
+99e7bf20e71 (light check APPROVE c7c400dc64b). Its P2/P3 notes were fixed forward in cycle 2: the key scanner reads
+single-quoted and backtick imports and keys; a failed catalog load retries after 1 s, 5 s and 30 s and then waits for
+the next language change; `apps/web/src/i18n/runtime.test.ts` covers a cold first load, the retry and the give-up.
 
-- en/ko copy objects: `bot-home/copy.ts`, `bot-home/sidebarCopy.ts`, `settings/routines/copy.ts` + `types.ts`,
-  `settings/secrets/copy.ts` + `types.ts`, `v1/seam/goat2/cua/cuaCopy.ts` (these fall back to English for the 7
-  languages today, marked in code); inline `locale === "ko"` branches in `PasskeysStatusRow`,
-  `ComposerQueuedMessages`, `memoryViewModel` month names, date formats that pick ko-KR or en-US.
-- English literals in GOAT 2 settings pages and Providers (largest: `SlackSettingsPage`, `providers/ProviderDetail`,
-  `SnapShotSettingsPage`, `ComputerUseSettingsPage`, `settings/general/*Section`, `ProjectsSettingsPage` and
-  `projects/*`, `PermissionsPage`, `memory/MemoryScopedView`, `settings/bot/*`, `DeveloperSettingsScreen`,
-  `settingsSearch.ts` labels). Visible in the screenshots: the General page header, its section chips and the
-  Reading & accessibility rows.
+## Cycle 2: GOAT 2 copy outside the catalog
 
-Plan: move each into catalog keys (Korean from the existing ko copy, the 7 others translated as in cycle 1), so
-`pnpm check:i18n` covers them, one slice per area.
+Cycle 1 left GOAT 2 text that never went through the catalog English in the 7 new languages: en/ko copy objects
+(bot home and sidebar, Routines, Secrets, Computer Use dock), inline `locale === "ko"` branches and ko-KR/en-US date
+choices, and English literals in Settings and Providers. Seven slices moved it into the catalog, each in its own
+GOAT worktree, English byte-identical and the Korean moved or written in the owner's register, with a Korean screen
+test per area:
+
+| Slice | Area | New keys |
+|---|---|---|
+| S1 | bot home, bot sidebar, Routines, Secrets copy objects | 393 |
+| S2 | Computer Use copy, queued messages, dock options, source control rows, settings dates | 112 |
+| S3 | Settings > General sections, settings search, machine scope, Developer | 255 |
+| S4 | Slack, SnapShots, Computer use, Permissions | 362 |
+| S5 | Providers, Settings > Bots | 415 |
+| S6 | Projects, remote Memory view, remaining Settings pages | 217 |
+| S7 | Computer use status and guidance, SnapShot messages, CUA receipt fallbacks | 67 |
+| lane | Settings page leads (GOAT 1 translated them with msg()) | 9 |
+| S8 | GOAT 2 seam text sent to GOAT 1's gt-react that GOAT 1's catalog lacks: rail machine-pressure warning, Storage and its worktree table, keep-awake row, settings search titles, thread machine load | 66 |
+
+Dates, weekdays, months, byte sizes and relative times now use Intl with the active language. The 7 other catalogs
+were translated per batch (reusing GOAT 2's and GOAT 1's text where the English is identical), then one final pass
+per language aligned the new strings with the reviewed cycle 1 terms, including one name for the Computer use feature
+(the Settings section title) except where "Computer Use" is a proper name.
+
+Two more fixes found while checking the screenshots: settings row titles from the search registry translate again
+(`useTranslatedSearchableSetting` returns `m(title)` as GOAT 1 does; the seam had kept them English under an older
+English-first rule), and `pnpm check:i18n` now also counts GOAT 2 seam text handed to gt-react that GOAT 1's catalog
+lacks (it stays English in every language). `scripts/lib/web-i18n.test.ts` caps that count at 0, so new GOAT 2 text goes
+to the GOAT 2 catalog. `providers/ModelChip.tsx` stays under the 1000-line budget by moving the selection type and the
+start checks to `providers/defaultSelection.ts`.
+
+Left English on purpose: product, provider, model and tool names, code and example values, keyboard key names, text
+the host or an engine sends, and the SnapShot context block written into the message for the agent.

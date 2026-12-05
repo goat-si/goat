@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import type { KnownProjectIcon, Project, ProjectIcon, ProjectIconColor } from "@goat2/contracts-rs";
+import { useWebT } from "../../i18n/index.ts";
 import { INK, MUTED, text } from "../../providers/ui.tsx";
 import {
   CURATED_LUCIDE_ICONS,
@@ -157,6 +158,7 @@ export function ProjectIconEditorRow({
   readonly busy: boolean;
   readonly onSave: (icon: KnownProjectIcon | null) => Promise<boolean>;
 }) {
+  const webT = useWebT();
   const [editing, setEditing] = useState(false);
   const initial = initialDraftIcon(project);
   const [kind, setKind] = useState<IconKind>(initial.kind);
@@ -212,11 +214,11 @@ export function ProjectIconEditorRow({
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       <SettingRow
-        label="Project icon"
+        label={webT("settings.projects.icon.label")}
         description={
           hasCustomIcon
-            ? "Custom icon shown in project lists and headers."
-            : "Automatic monogram derived from the project name."
+            ? webT("settings.projects.icon.customDescription")
+            : webT("settings.projects.icon.autoDescription")
         }
       >
         <ProjectIconBadge title={project.title} icon={project.projectIcon} size={28} />
@@ -226,7 +228,7 @@ export function ProjectIconEditorRow({
           onClick={() => (editing ? setEditing(false) : openEditor())}
           style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
         >
-          {editing ? "Close" : "Customize"}
+          {editing ? webT("settings.projects.close") : webT("settings.projects.icon.customize")}
         </button>
         {hasCustomIcon && (
           <button
@@ -235,7 +237,7 @@ export function ProjectIconEditorRow({
             onClick={() => void handleReset()}
             style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
           >
-            Reset
+            {webT("settings.projects.reset")}
           </button>
         )}
       </SettingRow>
@@ -243,7 +245,7 @@ export function ProjectIconEditorRow({
       {editing && (
         <div data-project-icon-editor="" style={SUBTLE_BOX_STYLE}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-            <div style={SEGMENT_TRACK} role="group" aria-label="Icon style">
+            <div style={SEGMENT_TRACK} role="group" aria-label={webT("settings.projects.icon.styleAria")}>
               {(["monogram", "emoji", "lucide"] as const).map((option) => (
                 <button
                   key={option}
@@ -256,21 +258,21 @@ export function ProjectIconEditorRow({
                   }}
                   style={segmentButtonStyle(kind === option)}
                 >
-                  {option === "monogram" ? "Monogram" : option === "emoji" ? "Emoji" : "Symbol"}
+                  {option === "monogram" ? webT("settings.projects.icon.monogram") : option === "emoji" ? webT("settings.projects.icon.emoji") : webT("settings.projects.icon.symbol")}
                 </button>
               ))}
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span style={text(11, MUTED)}>Preview</span>
+              <span style={text(11, MUTED)}>{webT("settings.projects.icon.preview")}</span>
               <ProjectIconBadge title={project.title} icon={previewIcon} size={32} />
             </div>
           </div>
 
           {kind === "monogram" && (
             <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <span style={text(12, INK, 500)}>Monogram (up to 2 characters)</span>
+              <span style={text(12, INK, 500)}>{webT("settings.projects.icon.monogramLabel")}</span>
               <input
-                aria-label="Monogram text"
+                aria-label={webT("settings.projects.icon.monogramAria")}
                 value={monogram}
                 disabled={busy}
                 maxLength={8}
@@ -286,9 +288,9 @@ export function ProjectIconEditorRow({
 
           {kind === "emoji" && (
             <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <span style={text(12, INK, 500)}>Emoji</span>
+              <span style={text(12, INK, 500)}>{webT("settings.projects.icon.emoji")}</span>
               <input
-                aria-label="Icon emoji"
+                aria-label={webT("settings.projects.icon.emojiAria")}
                 value={emoji}
                 disabled={busy}
                 maxLength={32}
@@ -311,7 +313,7 @@ export function ProjectIconEditorRow({
                     <button
                       key={preset.name}
                       type="button"
-                      aria-label={`Symbol ${preset.label}`}
+                      aria-label={webT("settings.projects.icon.symbolAria", { name: preset.label })}
                       aria-pressed={active}
                       disabled={busy}
                       onClick={() => {
@@ -339,9 +341,9 @@ export function ProjectIconEditorRow({
                 })}
               </div>
               <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                <span style={text(12, MUTED)}>Or custom kebab-case symbol name</span>
+                <span style={text(12, MUTED)}>{webT("settings.projects.icon.customSymbolLabel")}</span>
                 <input
-                  aria-label="Symbol name"
+                  aria-label={webT("settings.projects.icon.symbolNameAria")}
                   value={lucideName}
                   disabled={busy}
                   placeholder="folder"
@@ -357,15 +359,15 @@ export function ProjectIconEditorRow({
 
           {kind !== "emoji" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <span style={text(12, INK, 500)}>Color</span>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }} role="group" aria-label="Icon color">
+              <span style={text(12, INK, 500)}>{webT("settings.projects.icon.color")}</span>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }} role="group" aria-label={webT("settings.projects.icon.colorGroupAria")}>
                 {PROJECT_ICON_COLORS.map((swatch) => {
                   const active = color === swatch.value;
                   return (
                     <button
                       key={swatch.value}
                       type="button"
-                      aria-label={`Color ${swatch.label}`}
+                      aria-label={webT("settings.projects.icon.colorAria", { name: swatch.label })}
                       aria-pressed={active}
                       disabled={busy}
                       onClick={() => setColor(swatch.value)}
@@ -399,7 +401,7 @@ export function ProjectIconEditorRow({
               onClick={() => setEditing(false)}
               style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
             >
-              Cancel
+              {webT("settings.projects.add.cancel")}
             </button>
             <button
               type="button"
@@ -407,7 +409,7 @@ export function ProjectIconEditorRow({
               onClick={() => void handleApply()}
               style={{ ...PRIMARY_BUTTON, ...disabledStyle(busy) }}
             >
-              Save icon
+              {webT("settings.projects.icon.save")}
             </button>
           </div>
         </div>

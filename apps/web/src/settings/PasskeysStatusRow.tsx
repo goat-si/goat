@@ -254,7 +254,8 @@ function resolveLocalizedUnavailableReason(
   if (canonicalKey !== null) {
     return webT(canonicalKey);
   }
-  if (locale === "ko") {
+  // The host's raw reason is English: other languages show the translated fallback.
+  if (locale !== "en") {
     return webT(unavailableFallbackKey(platform));
   }
   return trimmed;
@@ -272,7 +273,7 @@ function resolveLocalizedPromptDetail(
   if (canonicalKey !== null) {
     return webT(canonicalKey);
   }
-  if (locale === "ko") {
+  if (locale !== "en") {
     return webT(fallbackDetailKeyForPhase(phase));
   }
   return trimmed;

@@ -33,6 +33,7 @@ import {
   type SettingsMachineScopeContextValue,
 } from "./settingsScope.tsx";
 import { registerSettingsScopeToast } from "./settingsScopeToast.ts";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -625,6 +626,37 @@ describe("Settings machine scope across all host-backed pages", () => {
         ),
       ).toBe(true);
     });
+  });
+
+  it("renders the remote Memory and Source Control views from the ko catalog", async () => {
+    setWebLocaleForTest("ko");
+    await loadWebLocale("ko");
+    try {
+      const memory = mountScopedPage({
+        pathname: "/settings/memory",
+        initialScopeMachine: MAC_B.nodeId,
+        transportOpts: { remoteSettingsData: { memoryEnabled: false } },
+        children: <MemorySettingsMain />,
+      });
+      await waitForUi(() => {
+        expect(memory.container.querySelector("[data-memory-remote-settings]")?.textContent).toContain("대화에서 메모리 사용");
+        expect(memory.container.querySelector("[data-memory-remote-only]")?.textContent).toContain("위 설정은 Mac B에 적용돼요.");
+      });
+
+      const sourceControl = mountScopedPage({
+        pathname: "/settings/source-control",
+        initialScopeMachine: MAC_B.nodeId,
+        transportOpts: { remoteSettingsData: { newWorktreesStartFromOrigin: false } },
+        children: <SourceControlSettingsMain />,
+      });
+      await waitForUi(() => {
+        expect(sourceControl.container.querySelector("[data-forge-providers-remote-only]")?.textContent).toBe(
+          "Git CLI 감지는 Mac B에서 직접 해요. 아래 워크트리 기본값은 Mac B에 적용돼요.",
+        );
+      });
+    } finally {
+      setWebLocaleForTest(null);
+    }
   });
 
   it("Memory: switching to Mac B edits all remote HostSettings memory toggles on Mac B only", async () => {
