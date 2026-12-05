@@ -433,6 +433,7 @@ describe("Settings › Machines", () => {
       machines: [
         makeMachine("local-0", "Studio Box"),
         makeMachine("remote-mesh", "Mesh Peer", { path: "direct", directRoute: "tailscale" }),
+        makeMachine("remote-guess", "Guess Peer", { path: "direct" }),
         makeMachine("remote-offline", "Unreachable Box", { state: "offline", sample: null }),
       ],
       home: {
@@ -467,6 +468,17 @@ describe("Settings › Machines", () => {
     expect(remotePanel.textContent).toContain("Direct mesh");
     expect(remotePanel.textContent).not.toContain("tailscale");
     expect(remotePanel.textContent).not.toContain("Now");
+
+    // A peer whose path the host only assumed (path "direct", no route) reads Connected, never Direct.
+    const guessBtn = [...(container.querySelector('nav[aria-label="Machines"]')?.querySelectorAll("button") ?? [])].find(
+      (b) => b.textContent?.includes("Guess Peer"),
+    );
+    act(() => {
+      guessBtn?.click();
+    });
+    const guessPanel = container.querySelector("[data-machine-details-panel]")!;
+    expect(guessPanel.textContent).toContain("Connected");
+    expect(guessPanel.textContent).not.toContain("Direct");
 
     // Offline peer keeps distinct "Offline" copy (not collapsed into "Switched off").
     const offlineBtn = [...(container.querySelector('nav[aria-label="Machines"]')?.querySelectorAll("button") ?? [])].find(

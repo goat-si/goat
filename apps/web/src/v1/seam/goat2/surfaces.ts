@@ -57,6 +57,7 @@ import {
   isDefaultKeybindingCommand as isDefaultKeybindingCommandFn,
   resolveCommandForKeyboardEvent as resolveKeybindingCommandFn,
 } from "./keybindingsStore";
+import { connectKeybindingsHost as connectKeybindingsHostFn } from "./keybindingsHostSync";
 import { setTheme as setThemeFn, useTheme as useThemeFn } from "../hooks/useTheme";
 import {
   connectAppearanceHost as connectAppearanceHostFn,
@@ -299,6 +300,7 @@ export const onOpenCommandPalette: typeof Api.onOpenCommandPalette = (listener) 
   });
 export const initializeAppearance: typeof Api.initializeAppearance = initializeAppearanceFn;
 export const connectAppearanceHost: typeof Api.connectAppearanceHost = connectAppearanceHostFn;
+export const connectKeybindingsHost: typeof Api.connectKeybindingsHost = connectKeybindingsHostFn;
 export const V1I18n: typeof Api.V1I18n = I18n;
 export const DEFAULT_GENERAL_CLIENT_SETTINGS: typeof Api.DEFAULT_GENERAL_CLIENT_SETTINGS = { ...GENERAL_CLIENT_DEFAULTS, projectsSidebarEnabled: DEFAULT_CLIENT_SETTINGS.projectsSidebarEnabled };
 export const useGeneralClientSettings: typeof Api.useGeneralClientSettings = () => {

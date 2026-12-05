@@ -42,14 +42,23 @@ lacks (new hard-coded English) and on any baseline entry that is no longer there
 
 ## Slices
 
-| Slice | Area | Branch |
+| Slice | Area | Landed |
 |---|---|---|
-| gate | hard-coded text scanner, baseline, keep list | goat2_ts_p6_i18n_sweep (d78c574460) |
-| S1a | thread view, sidebar, rail More, agents and lineage, timeline banners, new-thread controls | goat2_ts_p6_i18n_sweep |
-| S1b | composer, chat timeline items, code-cell approval, details, terminals, fork/copy/rollback toasts | goat2_ts_p6_i18n_sweep_s1b |
-| S2 | right panel: pull requests, git actions, changes, browser preview, files, search, side chat | goat2_ts_p6_i18n_sweep_s2 |
-| S3 | usage, settings leftovers, fleet, planned | goat2_ts_p6_i18n_sweep_s3 |
-| S4 | desktop menus, tray, dialogs, notifications | goat2_ts_p6_i18n_sweep_s4 |
+| gate + S3 | hard-coded text scanner, baseline, keep list; usage, settings leftovers, fleet, planned | 3d16207fcb1 |
+| S1b | composer, chat timeline items, code-cell approval, details, terminals, fork/copy/rollback toasts | f689e9235cc |
+| S1a | thread view, sidebar, rail More, agents and lineage, timeline banners, new-thread controls | 4e93ec4e9d2 |
+| S2 | right panel: pull requests, git actions, changes, browser preview, files, search, side chat | b5e2371c8b8 |
+| S4 | desktop menus, tray, context menus, dialogs, notifications, updater messages; desktop gate | d2b8f95fbc5 |
+| S5 | fix-forward: gate follows const strings; chart card, quota warnings, mention categories, host errors, relative times | cc134f841a7 |
+| S6 | S5's Korean/Japanese/Chinese term fixes the S5 merge dropped; Korean one-word-per-concept test | this branch |
+
+The baseline holds 27 texts, all on bot surfaces (Part 7). Light checks and the S4 independent review are cited in each
+squash message.
+
+Left for later (not in this lane): GOAT 1's lifted timeline labels its pasted-text attachment 'Pasted text' in English
+(lifted `TimelineUserMessageRow.logic.ts:40`, a byte-frozen file; GOAT 1 does the same); OS, host and third-party error
+text is shown as sent; non-Korean wording from the early rounds of S2/S3 was partly machine translated and then
+corrected by hand, so a native review of de/es/fr/ja/pt-BR/ru/zh would still help.
 
 ## Desktop native UI (S4)
 

@@ -23,7 +23,7 @@ function makeProvider(
       auth: {
         status: "authenticated",
         label: `${driver} Pro`,
-        email: `${driver}@example.com`,
+        email: `${instanceId}@example.com`,
       },
       models: [],
       checkedAt: CHECKED_AT,
@@ -688,5 +688,80 @@ describe("conciseDetail and signInDetail", () => {
     expect(signInDetail("OAuth refresh failed: revoked token")).toBe(
       "OAuth refresh failed: revoked token",
     );
+  });
+});
+
+describe("buildQuotaView reconciles accounts and reading age like GOAT 1 (goat2_ts_p6_usage_reconcile U5/U6)", () => {
+  const usage = (instanceId: string, checkedAt: string, usedPercent: number, extra: Record<string, unknown> = {}) => ({
+    providerInstanceId: instanceId,
+    checkedAt,
+    windows: [{ id: "weekly", kind: "weekly" as const, label: "Weekly", usedPercent, ...extra }],
+  });
+  const signedIn = (email: string, workspaceId?: string) => ({
+    installed: true,
+    version: "1.0.0",
+    status: "ready" as const,
+    auth: { status: "authenticated" as const, email, ...(workspaceId ? { workspaceId } : {}) },
+    models: [],
+    checkedAt: CHECKED_AT,
+  });
+
+  it("shows one section per account with the fresher reading and names the other instance", () => {
+    const view = buildQuotaView(
+      [
+        makeProvider("codex", "codex", { probe: signedIn("Dev@Example.com"), usage: usage("codex", "2026-12-01T11:56:00.000Z", 40) }),
+        makeProvider("codex-work", "codex", {
+          displayName: "Work",
+          probe: signedIn("dev@example.com"),
+          usage: usage("codex-work", "2026-12-01T11:59:00.000Z", 55),
+        }),
+      ],
+      NOW,
+    );
+    expect(view.sections).toHaveLength(1);
+    expect(view.sections[0]).toMatchObject({ instanceId: "codex-work", title: "Codex · Work", alsoVia: ["Codex"] });
+    expect(view.sections[0]?.windows[0]?.remainingPercent).toBe(45);
+    expect(view.reportingCount).toBe(1);
+  });
+
+  it("keeps different accounts, and the same e-mail in two workspaces, apart", () => {
+    const view = buildQuotaView(
+      [
+        makeProvider("codex", "codex", { probe: signedIn("a@example.com"), usage: usage("codex", CHECKED_AT, 10) }),
+        makeProvider("codex-2", "codex", { probe: signedIn("b@example.com"), usage: usage("codex-2", CHECKED_AT, 20) }),
+        makeProvider("codex-3", "codex", { probe: signedIn("a@example.com", "ws-2"), usage: usage("codex-3", CHECKED_AT, 30) }),
+        makeProvider("codex-4", "codex", { probe: signedIn("a@example.com", "ws-3"), usage: usage("codex-4", CHECKED_AT, 40) }),
+      ],
+      NOW,
+    );
+    expect(view.sections.map((s) => s.instanceId).sort()).toEqual(["codex", "codex-2", "codex-3", "codex-4"]);
+  });
+
+  it("lists a login without a reading only once, under the account that has one", () => {
+    const view = buildQuotaView(
+      [
+        makeProvider("claudeAgent", "claudeAgent", { probe: signedIn("dev@example.com"), usage: usage("claudeAgent", CHECKED_AT, 30) }),
+        makeProvider("claude-2", "claudeAgent", { displayName: "Second", probe: signedIn("dev@example.com") }),
+      ],
+      NOW,
+    );
+    expect(view.sections.map((s) => s.instanceId)).toEqual(["claudeAgent"]);
+    expect(view.sections[0]?.alsoVia).toEqual(["Claude Code · Second"]);
+    expect(view.quiet).toHaveLength(0);
+  });
+
+  it("counts a reading older than 5 minutes as no current reading unless it proves exhaustion", () => {
+    const old = "2026-12-01T11:54:00.000Z";
+    const view = buildQuotaView(
+      [
+        makeProvider("codex", "codex", { usage: usage("codex", old, 40) }),
+        makeProvider("claudeAgent", "claudeAgent", { usage: usage("claudeAgent", old, 100) }),
+        // A window's own observation time wins over when the snapshot was assembled.
+        makeProvider("grok", "grok", { usage: usage("grok", old, 10, { observedAt: "2026-12-01T11:59:00.000Z" }) }),
+      ],
+      NOW,
+    );
+    const status = Object.fromEntries(view.sections.map((s) => [s.instanceId, s.status]));
+    expect(status).toEqual({ codex: "stale", claudeAgent: "exhausted", grok: "live" });
   });
 });

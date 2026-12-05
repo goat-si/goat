@@ -468,6 +468,8 @@ export declare function onOpenCommandPalette(listener: (detail: CommandPaletteBu
 export declare function initializeAppearance(): void;
 /** Connects appearance palette and mode state to a live HostClient (with localStorage cache fallback). */
 export declare function connectAppearanceHost(client: import("../../../host/client.ts").HostClient): () => void;
+/** P6-K: Settings > Shortcuts saves to the host's keybindings file while host_status.keybindings is on. */
+export declare function connectKeybindingsHost(client: import("../../../host/client.ts").HostClient): () => void;
 
 /** GOAT 1's i18n provider (v1 I18nProvider + startI18n): the UI language follows Settings > General > Language.
  * Mounted once at the app root; every V1Boundary also carries it. */
@@ -1602,7 +1604,7 @@ export declare const V1FleetSidebar: ComponentType<{
   readonly onOpenSettings: () => void;
 }>;
 
-/** P6-U (#6E) + Wave A-3: Live Usage Dashboard over GOAT 2 W4-1 ProviderUsage + local CLI usage ledger + active thread token snapshots. */
+/** P6-U (#6E) + Wave A-3: Live Usage Dashboard over GOAT 2 W4-1 ProviderUsage + the local CLI usage ledger (the only source of token/cost totals; cards only name the GOAT threads behind CLI sessions). */
 export declare const V1UsageScreen: ComponentType<{
   readonly entries: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
   readonly providersRefused: string | null;
@@ -1611,6 +1613,7 @@ export declare const V1UsageScreen: ComponentType<{
   readonly onOpenThread: (threadId: string) => void;
   readonly onOpenProviderSettings?: (instanceId?: string) => void;
   readonly usageLedger?: import("@goat2/usage-model").UsageLedgerSnapshot | null;
+  readonly usageLedgerUnavailable?: boolean;
   readonly onRefreshUsage?: () => Promise<void>;
   readonly now?: number;
 }>;

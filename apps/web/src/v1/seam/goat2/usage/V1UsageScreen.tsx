@@ -1,6 +1,7 @@
 // GOAT 2 Usage Dashboard: calm, focused Remaining (live rate limits) and Tokens & cost views
 // backed by @goat2/usage-model over live W4-1 ProviderUsage + local CLI usage ledger + hostState.cards[*].contextUsage.
-import { useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
+import { useWebT } from "../../../../i18n/index.ts";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { UsageModelPriceOverride, UsageProviderKind } from "@goat/contracts";
 import type { UsageLedgerRange, UsageLedgerSnapshot } from "@goat2/usage-model";
@@ -13,9 +14,9 @@ import { usePrimarySettings } from "../../../hooks/useSettings";
 import { RemainingView } from "./RemainingView";
 import { TokensCostView, type TokensMetric } from "./TokensCostView";
 import { UsageHeader, type UsageTab } from "./UsageHeader";
+import { refreshUsageLimits } from "./limitsRefresh";
 import {
   aggregateLedgerBucket,
-  aggregateThreadTokenUsage,
   availableUsageProvidersWithLedger,
   buildLedgerDailyChartSeries,
   buildQuotaView,
@@ -34,10 +35,15 @@ export interface V1UsageScreenProps {
   readonly onOpenThread: (threadId: string) => void;
   readonly onOpenProviderSettings?: (instanceId?: string) => void;
   readonly usageLedger?: UsageLedgerSnapshot | null;
+  /** The host refused or failed the usage ledger feed; the page says so instead of showing other numbers. */
+  readonly usageLedgerUnavailable?: boolean;
   readonly onRefreshUsage?: () => Promise<void>;
   /** Optional deterministic clock (tests & screenshot specs). */
   readonly now?: number;
 }
+
+/** The Usage page reads the limits of the host it is connected to (one refresh gate for it). */
+const LIMITS_HOST_KEY = "local";
 
 function resolveBrowserTimeZone(): string {
   try {
@@ -68,9 +74,11 @@ export function V1UsageScreen({
   onOpenThread,
   onOpenProviderSettings,
   usageLedger = null,
+  usageLedgerUnavailable = false,
   onRefreshUsage,
   now: fixedNow,
 }: V1UsageScreenProps) {
+  const t = useWebT();
   const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
   const [refreshTickNow, setRefreshTickNow] = useState<number>(() => fixedNow ?? Date.now());
   const now = fixedNow ?? refreshTickNow;
@@ -122,7 +130,7 @@ export function V1UsageScreen({
     setRefreshing(true);
     setRefreshError(null);
     try {
-      const tasks: Array<Promise<unknown>> = [onRefreshProviders()];
+      const tasks: Array<Promise<unknown>> = [refreshUsageLimits(LIMITS_HOST_KEY, onRefreshProviders)];
       if (onRefreshUsage) tasks.push(onRefreshUsage());
       const results = await Promise.allSettled(tasks);
       const firstRejected = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
@@ -138,6 +146,20 @@ export function V1UsageScreen({
       setRefreshing(false);
     }
   };
+
+  // Opening Remaining checks limits by itself, at most every 5 minutes (v1 UsagePage.tsx:252-270, :324-331 @
+  // 916b5ccc1b2), so a reading older than 5 minutes, which counts as no reading, is replaced by a fresh one.
+  const autoRefreshLimits = useEffectEvent(() => {
+    void refreshUsageLimits(LIMITS_HOST_KEY, onRefreshProviders, true).then(
+      () => {
+        if (fixedNow === undefined) setRefreshTickNow(Date.now());
+      },
+      () => {},
+    );
+  });
+  useEffect(() => {
+    if (tab === "remaining") autoRefreshLimits();
+  }, [tab]);
 
   const handleSaveOverride = (model: string, price: UsageModelPriceOverride) => {
     const trimmed = model.trim();
@@ -178,6 +200,10 @@ export function V1UsageScreen({
   const hasActiveFilter = presentProviders.some((kind) => hiddenProviders.has(kind));
   const quotaView = buildQuotaView(entries ?? [], now, hiddenProviders);
   const ledgerBucket = hasLedger ? selectLedgerBucket(usageLedger, range) : null;
+  // Tokens and cost come from the CLI history only (GOAT 1 apps/server/src/usage/UsageService.ts:96-102 @
+  // 916b5ccc1b2): GOAT-run turns are in that history already, so the cards' contextUsage is never summed as a
+  // stand-in while the history loads (v1 apps/web/src/state/usage.ts:216, :243-254) or when it fails (:79).
+  const tokenStatus = hasLedger ? "ready" : usageLedgerUnavailable ? "unavailable" : "loading";
   const breakdown = ledgerBucket
     ? aggregateLedgerBucket({
         bucket: ledgerBucket,
@@ -185,7 +211,7 @@ export function V1UsageScreen({
         priceOverrides,
         hiddenProviders,
       })
-    : aggregateThreadTokenUsage(cards, entries, priceOverrides, hiddenProviders);
+    : null;
   const chartSeries = ledgerBucket
     ? buildLedgerDailyChartSeries(
         ledgerBucket,
@@ -205,9 +231,10 @@ export function V1UsageScreen({
         loading={entries === null}
         reportingCount={quotaView.reportingCount}
         eligibleCount={quotaView.eligibleCount}
-        totalTokens={breakdown.totalTokens}
-        threadCount={breakdown.threadCount}
-        countUnit={hasLedger ? "session" : "thread"}
+        totalTokens={breakdown?.totalTokens ?? 0}
+        threadCount={breakdown?.threadCount ?? 0}
+        countUnit="session"
+        tokenStatus={tokenStatus}
         tab={tab}
         onTabChange={handleTabChange}
         presentProviders={presentProviders}
@@ -242,7 +269,18 @@ export function V1UsageScreen({
               onClearProviderFilters={handleClearProviderFilters}
               onOpenProviderSettings={onOpenProviderSettings}
             />
+          ) : breakdown === null ? (
+            <div role="status" data-usage-ledger-status={tokenStatus} className="py-6 text-sm text-muted-foreground">
+              {tokenStatus === "unavailable" ? t("usage.tokens.unavailable") : t("usage.tokens.reading")}
+            </div>
           ) : (
+            <>
+            {usageLedgerUnavailable ? (
+              // The last history answer stays on screen, marked as no longer current (v1 state/usage.ts:73-80, :218-246).
+              <div role="status" data-usage-ledger-status="unavailable" className="text-xs text-muted-foreground">
+                {t("usage.tokens.unavailable")}
+              </div>
+            ) : null}
             <TokensCostView
               breakdown={breakdown}
               metric={tokensMetric}
@@ -261,6 +299,7 @@ export function V1UsageScreen({
               onResetOverrides={handleResetOverrides}
               onOpenThread={onOpenThread}
             />
+            </>
           )}
         </WorkspacePageContainer>
       </main>

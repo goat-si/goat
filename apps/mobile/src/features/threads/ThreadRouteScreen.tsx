@@ -126,6 +126,7 @@ import { openSettings } from "../settings/settings-navigation";
 import { ThreadInspectorHeader, ThreadInspectorPreview } from "./thread-inspector-preview";
 import { routeThreadIdentity } from "./thread-inspector-navigation";
 import { useOpenThreadStatusAnnouncements } from "./useOpenThreadStatusAnnouncements";
+import { useRelayedThreadMachineInterest } from "./useRelayedThreadMachineInterest";
 import { shouldLoadThreadAuxiliaryQueries } from "./threadStreamingPerf";
 import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail";
 
@@ -165,6 +166,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
       recordMachineFocus(appAtomRegistry, environmentId);
     }
   }, [environmentId]);
+  useRelayedThreadMachineInterest(environmentId, threadIdRaw);
   const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
   const routeEnvironmentShellState = useEnvironmentShellReadiness(environmentId);
   const onReconnectEnvironment = useReconnectEnvironment();
@@ -343,6 +345,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     threadRouteOpensDraft({
       connectionState: routeConnectionState,
       detailStatus: selectedThreadDetailState.status,
+      threadId: threadIdRaw,
     })
   ) {
     return <UnavailableThreadDraftRedirect environmentId={environmentId} />;
