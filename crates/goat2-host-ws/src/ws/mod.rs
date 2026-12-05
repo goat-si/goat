@@ -14009,7 +14009,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn browser_owner_metadata_is_forwarded_only_for_agent() {
+    async fn browser_owner_metadata_is_never_forwarded() {
         let (_dir, host, url) = setup().await;
         host.screen_relay.set_environment("env".into());
         let credential = host.screen_relay.credential_for_host_json().to_owned();
@@ -14047,13 +14047,8 @@ mod tests {
             );
             let received = received.unwrap();
             assert_eq!(received["owner"], owner);
-            if controller == "agent" {
-                assert_eq!(received["title"], "Example");
-                assert_eq!(received["url"], "https://example.test/");
-            } else {
-                assert!(received.get("title").is_none());
-                assert!(received.get("url").is_none());
-            }
+            assert!(received.get("title").is_none(), "live owner must omit title");
+            assert!(received.get("url").is_none(), "live owner must omit URL");
         }
     }
 
