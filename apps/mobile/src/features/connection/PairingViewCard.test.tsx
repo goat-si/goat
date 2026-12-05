@@ -328,4 +328,18 @@ describe("PairedPenMachinesSection", () => {
     act(() => retryButton?.click());
     expect(onRetryIdentity).toHaveBeenCalledOnce();
   });
+
+  it("says a machine paired without a relay is reached over Tailscale or the same network", () => {
+    const relayless: PenMachine = {
+      ...readyMachine,
+      nodeId: "node-relayless-44444444444",
+      relays: [],
+      direct: ["100.101.1.2:47021", "192.168.1.10:47021"],
+      label: "Home Mac",
+    };
+    using rendered = render(<PairedPenMachinesSection machines={[readyMachine, relayless]} />);
+    expect(rendered.container.textContent).toContain("Paired · 1 relay");
+    expect(rendered.container.textContent).toContain("Paired · Tailscale or same network");
+    expect(rendered.container.textContent).not.toContain("0 relays");
+  });
 });

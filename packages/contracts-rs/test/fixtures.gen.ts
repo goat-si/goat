@@ -3077,6 +3077,15 @@ export const client_frame__watch_thread_pull_request = {
   "watching": true
 } satisfies ClientFrame;
 
+export const client_frame__work_stall_wait = {
+  "clientRequestId": "c",
+  "lastActivityAt": "2027-01-15T08:00:00.000Z",
+  "reqId": "r",
+  "runId": "run-1",
+  "threadId": "thr-worker",
+  "type": "work_stall_wait"
+} satisfies ClientFrame;
+
 export const client_frame__workspace_asset_url = {
   "clientRequestId": "c",
   "cwd": "/work/repo",
