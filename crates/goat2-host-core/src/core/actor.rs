@@ -7213,6 +7213,7 @@ impl Actor {
             | EngineEvent::ContinuationWithdrawn { .. }
             | EngineEvent::NativeCodeModeDetected { .. }
             | EngineEvent::StartHoldChanged { .. }
+            | EngineEvent::ToolWait { .. }
             // Session-level, never a sign of the run's model output.
             | EngineEvent::GoalUpdated { .. }
             | EngineEvent::Exited { .. } => return,
@@ -7717,7 +7718,7 @@ impl Actor {
             // start_turn answer, while this actor still awaits it); see Host::bind_start_gate.
             EngineEvent::TurnStarted { .. } => {}
             // Shown and timed by [Self::watch_engine_event].
-            EngineEvent::ProviderRetry { .. } => {}
+            EngineEvent::ProviderRetry { .. } | EngineEvent::ToolWait { .. } => {}
             EngineEvent::TokenUsage { turn_id, usage } => {
                 if let Phase::Running(run) = &mut self.phase
                     && turn_id.as_ref().is_none_or(|id| id == &run.turn_id)

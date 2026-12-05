@@ -619,7 +619,8 @@ fn turn_scoped(event: &EngineEvent) -> Option<&str> {
         | EngineEvent::ItemStarted { turn_id, .. }
         | EngineEvent::ItemCompleted { turn_id, .. }
         | EngineEvent::RequestOpened { turn_id, .. }
-        | EngineEvent::ProviderRetry { turn_id, .. } => Some(turn_id),
+        | EngineEvent::ProviderRetry { turn_id, .. }
+        | EngineEvent::ToolWait { turn_id, .. } => Some(turn_id),
         EngineEvent::SubagentUpdate { turn_id, .. } => turn_id.as_deref(),
         // Not proof the turn ran (a turn that failed before it started also finishes), or not
         // turn content.
@@ -670,6 +671,7 @@ fn retarget_turn(event: &mut EngineEvent, host_turn: &dyn Fn(&str) -> Option<Str
         | EngineEvent::RequestOpened { turn_id, .. }
         | EngineEvent::SteerUpdated { turn_id, .. }
         | EngineEvent::ProviderRetry { turn_id, .. }
+        | EngineEvent::ToolWait { turn_id, .. }
         | EngineEvent::TurnFinished { turn_id, .. } => fix(turn_id),
         EngineEvent::AuthRequired { turn_id, .. }
         | EngineEvent::TokenUsage { turn_id, .. }
@@ -840,6 +842,7 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
         EngineEvent::StartHoldChanged { run_id, hold } => {
             EngineEvent::StartHoldChanged { run_id, hold }
         }
+        e @ EngineEvent::ToolWait { .. } => e,
         EngineEvent::Exited { reason } => EngineEvent::Exited {
             reason: diagnostic(reason),
         },
