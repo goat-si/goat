@@ -15,7 +15,7 @@ use goat2_contracts::{
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
     Instructions, LaunchSpec, McpEndpoint, RequestAnswer, SEND_REFUSED_MEMORY_WITHDRAWN,
-    SessionSpec, TurnSettings, TurnStartResult,
+    SessionSpec, SteerResult, TurnSettings, TurnStartResult,
 };
 use goat2_engine_sdk::pi::{PiFactory, PiProfile};
 use send_gate_support::{TestGate, received, record_file, until};
@@ -371,4 +371,78 @@ async fn a_stop_while_a_gated_turn_waits_does_not_hang_and_writes_nothing() {
     );
     turn_gate.release(1);
     assert!(prompts(&record).is_empty(), "{:?}", received(&record));
+}
+/// P0-01.8 review P2-1: a Pi steer is a `prompt` (streamingBehavior 'steer') and Pi sends its
+/// system prompt (`--append-system-prompt`) with every model call, so a steer accepted after the
+/// agent went idle starts a new memory-bearing call. A steer the session gate refuses writes
+/// nothing and is declined (the host requeues it as a followup).
+#[tokio::test]
+async fn a_refused_steer_writes_nothing_and_declines() {
+    let (dir, record) = record_file("pi-refused-steer");
+    let session_gate = TestGate::open();
+    let h = start_gated_in(
+        dir.path(),
+        "pi-refused-steer",
+        &record,
+        None,
+        Some(&session_gate),
+    )
+    .await;
+    let turn = match h.session.start_turn(input("hang"), &settings()).await {
+        TurnStartResult::Accepted { turn_id } => turn_id,
+        other => panic!("expected Accepted, got {other:?}"),
+    };
+    session_gate.set_refuse(true);
+    assert_eq!(
+        h.session.steer(&turn, input("steered")).await,
+        SteerResult::Declined {
+            reason: SEND_REFUSED_MEMORY_WITHDRAWN.into()
+        }
+    );
+    h.session.shutdown().await;
+    assert_eq!(
+        prompts(&record),
+        ["hang"],
+        "the refused steer was never written"
+    );
+}
+
+/// An allowed steer waits for its permit of the session gate and is written under it (the writer
+/// holds the permit across the write and its flush); the permit goes with the write.
+#[tokio::test]
+async fn an_allowed_steer_is_written_under_a_permit_of_the_session_gate() {
+    let (dir, record) = record_file("pi-allowed-steer");
+    let session_gate = TestGate::held();
+    // The spawn and the turn start.
+    session_gate.release(2);
+    let h = start_gated_in(
+        dir.path(),
+        "pi-allowed-steer",
+        &record,
+        None,
+        Some(&session_gate),
+    )
+    .await;
+    let session: Arc<dyn EngineSession> = Arc::from(h.session);
+    let turn = match session.start_turn(input("hang"), &settings()).await {
+        TurnStartResult::Accepted { turn_id } => turn_id,
+        other => panic!("expected Accepted, got {other:?}"),
+    };
+    assert_eq!(session_gate.acquired(), 2);
+    let steer = tokio::spawn({
+        let session = Arc::clone(&session);
+        async move { session.steer(&turn, input("steered")).await }
+    });
+    session_gate.until_waiting(1).await;
+    assert_eq!(prompts(&record), ["hang"], "the steer waits for its permit");
+    session_gate.release(1);
+    let result = tokio::time::timeout(Duration::from_secs(10), steer)
+        .await
+        .expect("the steer answers once permitted")
+        .unwrap();
+    assert_eq!(result, SteerResult::Accepted);
+    assert_eq!(prompts(&record), ["hang", "steered"]);
+    assert_eq!(session_gate.acquired(), 3, "one permit for the steer");
+    assert_eq!(session_gate.live(), 0, "the permit went with the write");
+    session.shutdown().await;
 }

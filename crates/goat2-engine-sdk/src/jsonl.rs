@@ -718,4 +718,69 @@ mod tests {
             Ok(Value::Bool(true))
         );
     }
+
+    /// P0-01.8 review P3: a permit sent with a plain record ([Connection::send_with_permit]) is
+    /// held by the writer across that record's write and flush, also when its caller goes away
+    /// while the write is under way: a pause waits for the whole record.
+    #[tokio::test]
+    async fn a_permit_sent_with_a_record_is_held_across_its_whole_write() {
+        let (connection, mut child_in, _child_out) = connection(64);
+        let (gate, fence) = gate(1);
+        let permit = gate.acquire().await.expect("permitted");
+        let record = json!({"type": "prompt", "pad": "x".repeat(8192)});
+        let caller = tokio::spawn({
+            let connection = Arc::clone(&connection);
+            let record = record.clone();
+            async move { connection.send_with_permit(&record, permit).await }
+        });
+        let mut first = [0u8; 16];
+        let read = bounded("the write to begin", child_in.read(&mut first))
+            .await
+            .unwrap();
+        assert!(read > 0);
+        // The caller goes away mid-write (its turn start was dropped).
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        assert!(
+            fence.try_write().is_err(),
+            "the permit stays with the write under way"
+        );
+        let mut rest = Vec::new();
+        let mut reader = tokio::io::BufReader::new(child_in);
+        bounded(
+            "the rest of the record",
+            reader.read_until(b'\n', &mut rest),
+        )
+        .await
+        .unwrap();
+        let mut whole = first[..read].to_vec();
+        whole.extend_from_slice(&rest);
+        assert_eq!(serde_json::from_slice::<Value>(&whole).unwrap(), record);
+        bounded("the permit to go after the write", async {
+            drop(fence.write().await);
+        })
+        .await;
+    }
+
+    /// P0-01.8 review P3: closing the input while a write is stuck (the child stopped reading
+    /// its stdin) gives up after a bound, so a stop goes on to the kill.
+    #[tokio::test(start_paused = true)]
+    async fn closing_the_input_gives_up_on_a_stuck_write() {
+        let (connection, mut child_in, _child_out) = connection(64);
+        let stuck = tokio::spawn({
+            let connection = Arc::clone(&connection);
+            async move {
+                connection
+                    .send(&json!({"type": "prompt", "pad": "x".repeat(8192)}))
+                    .await
+            }
+        });
+        // The write began; the child reads no more of it.
+        let mut first = [0u8; 16];
+        assert!(child_in.read(&mut first).await.unwrap() > 0);
+        tokio::time::timeout(Duration::from_secs(60), connection.close_input())
+            .await
+            .expect("close_input is bounded");
+        stuck.abort();
+    }
 }

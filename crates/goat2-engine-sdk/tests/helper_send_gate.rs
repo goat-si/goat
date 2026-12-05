@@ -14,8 +14,8 @@ use goat2_contracts::{
 };
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
-    Instructions, McpEndpoint, SEND_REFUSED_MEMORY_WITHDRAWN, SessionSpec, TurnSettings,
-    TurnStartResult,
+    Instructions, McpEndpoint, SEND_REFUSED_MEMORY_WITHDRAWN, SessionSpec, SteerResult,
+    TurnSettings, TurnStartResult,
 };
 use goat2_engine_sdk::{HelperFactory, HelperLaunch};
 use send_gate_support::{TestGate, received, record_file, until};
@@ -322,4 +322,103 @@ async fn a_stop_while_a_gated_turn_waits_does_not_hang_and_writes_nothing() {
     );
     turn_gate.release(1);
     assert!(turn_texts(&record).is_empty(), "{:?}", methods(&record));
+}
+/// P0-01.8 coordinator (A): OpenCode is not gated in this slice (a restarted OpenCode 2 session
+/// rewrites the server's 'goat' instructions entry only at its first prompt, and server work in
+/// between can still read the old entry), so the host keeps its own check for it; Cursor and Muse
+/// stay gated. Pinned per engine, for the factory and for a session it starts.
+#[tokio::test]
+async fn opencode_alone_of_the_helper_engines_declares_no_send_gate_support() {
+    let (_dir, record) = record_file("helper-support");
+    for (driver, gated) in [
+        (EngineDriver::Cursor, true),
+        (EngineDriver::Muse, true),
+        (EngineDriver::Opencode, false),
+    ] {
+        let factory = HelperFactory::new(driver.clone(), launch(&record)).expect("a helper engine");
+        assert_eq!(factory.send_gate_support(), gated, "{driver:?}");
+    }
+    // A session follows its driver: the scripted engine reporting as OpenCode is ungated.
+    let opencode = HelperFactory::fake(EngineDriver::Opencode, launch(&record));
+    assert!(!opencode.send_gate_support());
+    let handle = opencode
+        .start(spec("helper-support"))
+        .await
+        .expect("the fake helper starts");
+    assert!(!handle.session.send_gate_support());
+    handle.session.shutdown().await;
+}
+
+/// The helper's steers that reached it, by text.
+fn steer_texts(record: &Path) -> Vec<String> {
+    received(record)
+        .unwrap_or_default()
+        .iter()
+        .filter(|line| line.get("method").and_then(Value::as_str) == Some("turn.steer"))
+        .filter_map(|line| {
+            line.pointer("/params/inputs/0/text")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+/// P0-01.8 review P2-1: OpenCode 1.x sends the session's instructions as `system` with every
+/// prompt, steers included, so a steer accepted after the agent went idle starts a new
+/// memory-bearing provider call. A steer the session gate refuses writes nothing and is declined
+/// (the host requeues it as a followup).
+#[tokio::test]
+async fn a_refused_steer_writes_nothing_and_declines() {
+    let (_dir, record) = record_file("helper-refused-steer");
+    let session_gate = TestGate::open();
+    let handle = start_gated(&record, "helper-refused-steer", Some(&session_gate)).await;
+    let turn = match handle.session.start_turn(input("hang"), &settings()).await {
+        TurnStartResult::Accepted { turn_id } => turn_id,
+        other => panic!("expected Accepted, got {other:?}"),
+    };
+    session_gate.set_refuse(true);
+    assert_eq!(
+        handle.session.steer(&turn, input("steered")).await,
+        SteerResult::Declined {
+            reason: SEND_REFUSED_MEMORY_WITHDRAWN.into()
+        }
+    );
+    handle.session.shutdown().await;
+    assert!(steer_texts(&record).is_empty(), "{:?}", methods(&record));
+}
+
+/// An allowed steer waits for its permit of the session gate and is written under it; the permit
+/// goes with the write.
+#[tokio::test]
+async fn an_allowed_steer_is_written_under_a_permit_of_the_session_gate() {
+    let (_dir, record) = record_file("helper-allowed-steer");
+    let session_gate = TestGate::held();
+    // The start's check, its initialize and the turn start.
+    session_gate.release(3);
+    let handle = start_gated(&record, "helper-allowed-steer", Some(&session_gate)).await;
+    let session: Arc<dyn EngineSession> = Arc::from(handle.session);
+    let turn = match session.start_turn(input("hang"), &settings()).await {
+        TurnStartResult::Accepted { turn_id } => turn_id,
+        other => panic!("expected Accepted, got {other:?}"),
+    };
+    assert_eq!(session_gate.acquired(), 3);
+    let steer = tokio::spawn({
+        let session = Arc::clone(&session);
+        async move { session.steer(&turn, input("steered")).await }
+    });
+    session_gate.until_waiting(1).await;
+    assert!(
+        steer_texts(&record).is_empty(),
+        "the steer waits for its permit"
+    );
+    session_gate.release(1);
+    let result = tokio::time::timeout(Duration::from_secs(10), steer)
+        .await
+        .expect("the steer answers once permitted")
+        .unwrap();
+    assert_eq!(result, SteerResult::Accepted);
+    assert_eq!(steer_texts(&record), ["steered"]);
+    assert_eq!(session_gate.acquired(), 4, "one permit for the steer");
+    assert_eq!(session_gate.live(), 0, "the permit went with the write");
+    session.shutdown().await;
 }
