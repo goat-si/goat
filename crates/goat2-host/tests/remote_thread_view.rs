@@ -1022,6 +1022,23 @@ async fn remote_thread_commands_run_on_the_owner() {
     mesh.close().await;
 }
 
+#[tokio::test]
+async fn worker_cannot_update_remote_limit_recovery() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let before = mesh.b.host.store().card(&id).unwrap();
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"update_limit_recovery","reqId":"limit-worker","clientRequestId":"limit-worker","threadId":id,"expectedRunId":"run","resetAt":null,"action":"resume_now","machine":remote()})).await;
+    let refused = command_result(&mut ws, "limit-worker").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"]["reason"], "not_allowed", "{refused}");
+    assert_eq!(mesh.b.host.store().card(&id).unwrap(), before);
+    assert!(mesh.a.host.store().card(&id).is_none());
+    drop(ws);
+    mesh.close().await;
+}
+
 fn runtime_mode(host: &Host, id: &ThreadId) -> Value {
     serde_json::to_value(host.store().card(id).unwrap()).unwrap()["engine"]["runtimeMode"].clone()
 }
@@ -1815,6 +1832,11 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     assert_eq!(refused["ok"], false, "{refused}");
     assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
     tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    // Usage-limit recovery has its own negotiated capability, independent of thread control.
+    send(&mut ws, json!({"type":"update_limit_recovery","reqId":"limit","clientRequestId":"limit-key","threadId":"t-remote","expectedRunId":"run","resetAt":null,"action":"resume_now","machine":remote()})).await;
+    let refused = command_result(&mut ws, "limit").await;
+    assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
     assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
     // Nor its live preview (ui_remote_panels.preview/1 is missing).
     send(&mut ws, json!({"type":"subscribe_preview_frames","subId":"pf","threadId":"t-remote","machine":remote()})).await;
