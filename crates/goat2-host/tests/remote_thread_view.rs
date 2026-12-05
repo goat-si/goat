@@ -253,7 +253,11 @@ async fn host_with(device: &str, preview: Option<&FakePreview>) -> TestHost {
     host_with_git(device, preview, None).await
 }
 
-async fn host_with_git(device: &str, preview: Option<&FakePreview>, git: Option<std::path::PathBuf>) -> TestHost {
+async fn host_with_git(
+    device: &str,
+    preview: Option<&FakePreview>,
+    git: Option<std::path::PathBuf>,
+) -> TestHost {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
@@ -734,26 +738,43 @@ async fn remote_clone_subscription_replays_owner_snapshot_and_project() {
     send(&mut ws, json!({"type":"get_machine_new_thread_options","reqId":"clone-options","clientRequestId":"clone-options","machine":remote()})).await;
     let options = command_result(&mut ws, "clone-options").await;
     assert_eq!(options["ok"], true, "{options}");
-    assert!(options["value"]["machineNewThreadOptions"]["projects"]
-        .as_array().unwrap().iter().any(|project| project["id"] == project_id
-            && project["workspaceRoot"] == dest.display().to_string()), "{options}");
+    assert!(
+        options["value"]["machineNewThreadOptions"]["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|project| project["id"] == project_id
+                && project["workspaceRoot"] == dest.display().to_string()),
+        "{options}"
+    );
     send(&mut ws, json!({"type":"cancel_project_clone","reqId":"cancel-done","clientRequestId":"cancel-done","cloneId":id,"machine":remote()})).await;
     let cancelled = command_result(&mut ws, "cancel-done").await;
     assert_eq!(cancelled["ok"], true, "{cancelled}");
-    assert_eq!(cancelled["value"]["projectCloneAction"]["applied"], false, "{cancelled}");
+    assert_eq!(
+        cancelled["value"]["projectCloneAction"]["applied"], false,
+        "{cancelled}"
+    );
     let mut owner_clones = mesh.b.host.watch_project_clones();
     tokio::time::timeout(Duration::from_secs(40), async {
         loop {
-            if !owner_clones.borrow_and_update().iter().any(|clone| clone.clone_id == id) {
+            if !owner_clones
+                .borrow_and_update()
+                .iter()
+                .any(|clone| clone.clone_id == id)
+            {
                 break;
             }
             owner_clones.changed().await.expect("clone tracker alive");
         }
-    }).await.expect("completed clone should be evicted");
+    })
+    .await
+    .expect("completed clone should be evicted");
     send(&mut ws, json!({"type":"subscribe_project_clones","subId":"evicted","machine":remote(),"cloneId":id})).await;
     let evicted = loop {
         let frame = receive(&mut ws).await;
-        if frame["subId"] == "evicted" { break frame; }
+        if frame["subId"] == "evicted" {
+            break frame;
+        }
     };
     assert_eq!(evicted["type"], "error", "{evicted}");
     assert_eq!(evicted["code"], "project_clone_not_found", "{evicted}");
@@ -779,17 +800,28 @@ async fn remote_clone_failure_is_replayed_from_owner() {
     send(&mut ws, json!({"type":"clone_project","reqId":"fail-clone","clientRequestId":"fail-clone","remoteUrl":url,"destinationPath":dir.path().join("destination").display().to_string(),"machine":remote()})).await;
     let started = command_result(&mut ws, "fail-clone").await;
     assert_eq!(started["ok"], true, "{started}");
-    let id = started["value"]["projectCloneStarted"]["cloneId"].as_str().unwrap();
-    send(&mut ws, json!({"type":"subscribe_project_clones","subId":"failed","cloneId":id,"machine":remote()})).await;
+    let id = started["value"]["projectCloneStarted"]["cloneId"]
+        .as_str()
+        .unwrap();
+    send(
+        &mut ws,
+        json!({"type":"subscribe_project_clones","subId":"failed","cloneId":id,"machine":remote()}),
+    )
+    .await;
     let failed = loop {
         let frame = receive(&mut ws).await;
-        if frame["subId"] == "failed" && frame["clones"][0]["phase"] != "running" { break frame; }
+        if frame["subId"] == "failed" && frame["clones"][0]["phase"] != "running" {
+            break frame;
+        }
     };
     assert_eq!(failed["clones"][0]["phase"], "failed", "{failed}");
     assert!(failed["clones"][0]["projectId"].is_null(), "{failed}");
     send(&mut ws, json!({"type":"get_project_clone","reqId":"failed-get","clientRequestId":"failed-get","cloneId":id,"machine":remote()})).await;
     let replay = command_result(&mut ws, "failed-get").await;
-    assert_eq!(replay["value"]["projectCloneSnapshot"]["phase"], "failed", "{replay}");
+    assert_eq!(
+        replay["value"]["projectCloneSnapshot"]["phase"], "failed",
+        "{replay}"
+    );
     drop(ws);
     mesh.close().await;
 }
@@ -801,24 +833,43 @@ async fn remote_clone_cancel_reaches_owner() {
     let dir = tempfile::tempdir().unwrap();
     let ready = dir.path().join("ready");
     let git = dir.path().join("git");
-    std::fs::write(&git, format!("#!/bin/sh\ntouch '{}'
-exec sleep 1000\n", ready.display())).unwrap();
+    std::fs::write(
+        &git,
+        format!(
+            "#!/bin/sh\ntouch '{}'
+exec sleep 1000\n",
+            ready.display()
+        ),
+    )
+    .unwrap();
     std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mesh = Mesh::new_with_git(false, goat2_mesh::remote::MAX_HOT_CARDS, Some(git)).await;
     let mut ws = mesh.connect().await;
     send(&mut ws, json!({"type":"clone_project","reqId":"start-cancel","clientRequestId":"start-cancel","remoteUrl":"owner/repo","destinationPath":dir.path().join("destination").display().to_string(),"machine":remote()})).await;
     let started = command_result(&mut ws, "start-cancel").await;
     assert_eq!(started["ok"], true, "{started}");
-    let id = started["value"]["projectCloneStarted"]["cloneId"].as_str().unwrap();
+    let id = started["value"]["projectCloneStarted"]["cloneId"]
+        .as_str()
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !ready.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
-    }).await.expect("fake git ready");
+        while !ready.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("fake git ready");
     send(&mut ws, json!({"type":"cancel_project_clone","reqId":"cancel-running","clientRequestId":"cancel-running","cloneId":id,"machine":remote()})).await;
     let result = command_result(&mut ws, "cancel-running").await;
-    assert_eq!(result["value"]["projectCloneAction"]["applied"], true, "{result}");
+    assert_eq!(
+        result["value"]["projectCloneAction"]["applied"], true,
+        "{result}"
+    );
     send(&mut ws, json!({"type":"get_project_clone","reqId":"cancel-get","clientRequestId":"cancel-get","cloneId":id,"machine":remote()})).await;
     let snapshot = command_result(&mut ws, "cancel-get").await;
-    assert_eq!(snapshot["value"]["projectCloneSnapshot"]["phase"], "cancelled", "{snapshot}");
+    assert_eq!(
+        snapshot["value"]["projectCloneSnapshot"]["phase"], "cancelled",
+        "{snapshot}"
+    );
     drop(ws);
     mesh.close().await;
 }

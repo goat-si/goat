@@ -1991,23 +1991,43 @@ async fn handle_merge_back_inner(
     restrict_workspace: bool,
 ) -> CommandReply {
     let project_target = match &frame {
-        Command::OpenProjectFolder { machine: Some(machine), .. }
-        | Command::BrowseDirectory { machine: Some(machine), .. }
-        | Command::CloneProject { machine: Some(machine), .. }
-        | Command::CancelProjectClone { machine: Some(machine), .. }
-        | Command::GetProjectClone { machine: Some(machine), .. } => Some(machine.clone()),
+        Command::OpenProjectFolder {
+            machine: Some(machine),
+            ..
+        }
+        | Command::BrowseDirectory {
+            machine: Some(machine),
+            ..
+        }
+        | Command::CloneProject {
+            machine: Some(machine),
+            ..
+        }
+        | Command::CancelProjectClone {
+            machine: Some(machine),
+            ..
+        }
+        | Command::GetProjectClone {
+            machine: Some(machine),
+            ..
+        } => Some(machine.clone()),
         _ => None,
     };
     if let Some(machine) = project_target {
         if caller_run.is_some() {
-            return Err(command_error(Reason::NotAllowed, "Agents cannot send remote project commands"));
+            return Err(command_error(
+                Reason::NotAllowed,
+                "Agents cannot send remote project commands",
+            ));
         }
         if crate::mcp::remote_dispatch::resolve_target_machine(host, &machine).is_some() {
             return crate::mcp::remote_dispatch::ui_project_add(host, &machine, frame).await;
         }
         match &mut frame {
-            Command::OpenProjectFolder { machine, .. } | Command::BrowseDirectory { machine, .. }
-            | Command::CloneProject { machine, .. } | Command::CancelProjectClone { machine, .. }
+            Command::OpenProjectFolder { machine, .. }
+            | Command::BrowseDirectory { machine, .. }
+            | Command::CloneProject { machine, .. }
+            | Command::CancelProjectClone { machine, .. }
             | Command::GetProjectClone { machine, .. } => *machine = None,
             _ => unreachable!(),
         }
@@ -7500,7 +7520,11 @@ async fn execute_8(
         }
         Command::GetProjectClone { clone_id, .. } => {
             let rx = host.watch_project_clones();
-            let snapshot = rx.borrow().iter().find(|clone| clone.clone_id == clone_id).cloned();
+            let snapshot = rx
+                .borrow()
+                .iter()
+                .find(|clone| clone.clone_id == clone_id)
+                .cloned();
             match snapshot {
                 Some(snapshot) => Ok(CommandValue {
                     project_clone_snapshot: Some(Box::new(snapshot)),
@@ -10272,7 +10296,11 @@ impl WsHost for Host {
         handle(self, command).await
     }
 
-    async fn remote_project_command(&self, machine: &goat2_contracts::MachineRef, command: Command) -> CommandReply {
+    async fn remote_project_command(
+        &self,
+        machine: &goat2_contracts::MachineRef,
+        command: Command,
+    ) -> CommandReply {
         crate::mcp::remote_dispatch::ui_project_add(self, machine, command).await
     }
 

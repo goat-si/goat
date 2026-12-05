@@ -105,13 +105,21 @@ fn project_add_capability_preserves_unknown_and_old_peer() {
     let base = json!({"machine":{"nodeId":"n1","name":"Studio"},"state":"online"});
     let unknown: MachineStatus = serde_json::from_value(base.clone()).unwrap();
     assert_eq!(unknown.remote_project_add, None);
-    assert!(serde_json::to_value(&unknown).unwrap().get("remoteProjectAdd").is_none());
+    assert!(
+        serde_json::to_value(&unknown)
+            .unwrap()
+            .get("remoteProjectAdd")
+            .is_none()
+    );
     for supported in [true, false] {
         let mut value = base.clone();
         value["remoteProjectAdd"] = json!(supported);
         let parsed: MachineStatus = serde_json::from_value(value).unwrap();
         assert_eq!(parsed.remote_project_add, Some(supported));
-        assert_eq!(serde_json::to_value(parsed).unwrap()["remoteProjectAdd"], supported);
+        assert_eq!(
+            serde_json::to_value(parsed).unwrap()["remoteProjectAdd"],
+            supported
+        );
     }
 }
 

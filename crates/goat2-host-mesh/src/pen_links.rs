@@ -4045,9 +4045,11 @@ impl PenLinks {
             m.version_mismatch = false;
             m.host_unreachable = false;
             m.reachability_seq = self.next_gen();
-            m.link_remote_project_add = hello.hello.capabilities.iter().any(|c| {
-                c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROJECT_ADD
-            });
+            m.link_remote_project_add = hello
+                .hello
+                .capabilities
+                .iter()
+                .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROJECT_ADD);
             m.last_hello = Some(hello);
             m.last_seen_at = Some(now);
             m.last_activity_at = std::time::Instant::now();

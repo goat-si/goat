@@ -1013,11 +1013,19 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
         #[ts(optional)]
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
-        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_client_frame_id")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_client_frame_id"
+        )]
         #[ts(optional)]
         #[schemars(length(min = 1, max = 256), with = "String")]
         clone_id: Option<String>,
@@ -1041,7 +1049,11 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::SourceControlCloneProtocol")]
         protocol: Option<crate::SourceControlCloneProtocol>,
-        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
         #[ts(optional)]
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
@@ -1058,7 +1070,11 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         clone_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
         #[ts(optional)]
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
@@ -1076,7 +1092,11 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         clone_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
         #[ts(optional)]
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
@@ -1252,7 +1272,11 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         workspace_root: crate::ProjectText,
-        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
         #[ts(optional)]
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
@@ -3621,7 +3645,11 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "String", length(min = 1, max = 512), regex(pattern = r"\S"))]
         cwd: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
         #[ts(optional)]
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
@@ -11671,7 +11699,16 @@ fn browse_path(raw: String) -> Option<String> {
 /// `browse_directory` is closed; both paths are trimmed and bounded (no value is echoed on refusal).
 fn closed_browse_directory<'de, D: serde::Deserializer<'de>>(
     d: D,
-) -> Result<(String, String, String, Option<String>, Option<crate::MachineRef>), D::Error> {
+) -> Result<
+    (
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<crate::MachineRef>,
+    ),
+    D::Error,
+> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Raw {

@@ -802,7 +802,9 @@ mod tests {
             crate::peer::MESH_CAPABILITIES
                 .contains(&crate::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND)
         );
-        assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_REMOTE_PROJECT_ADD));
+        assert!(
+            crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_REMOTE_PROJECT_ADD)
+        );
     }
 
     /// S1 reply wait: `wait_thread` round-trips with the reply arguments, refuses unknown fields,
