@@ -4793,6 +4793,109 @@ mod removal_tests {
         sh(&f.root, &["worktree", "list", "--porcelain"]).contains(&name)
     }
 
+    #[tokio::test]
+    async fn checked_quarantine_rejects_ignored_and_final_check_failure() {
+        let f = fixture().await;
+        let wt = worktree(&f, "r/checked").await;
+        let input = removal(&f, &wt);
+        let quarantine = f.data.join("storage-cleanup-retained");
+        let invalid = quarantine_checked(
+            &f.git,
+            &f.store,
+            &input,
+            &input.trash_root,
+            Some(&complete()),
+            async || None,
+        )
+        .await;
+        assert!(matches!(invalid, Err(RemovalOutcome::Kept { .. })));
+        assert!(wt.exists());
+        std::fs::write(wt.join(".gitignore"), "ignored\n").unwrap();
+        std::fs::write(wt.join("ignored"), "keep").unwrap();
+        let result = quarantine_checked(
+            &f.git,
+            &f.store,
+            &input,
+            &quarantine,
+            Some(&complete()),
+            async || None,
+        )
+        .await;
+        assert!(matches!(result, Err(RemovalOutcome::Kept { .. })));
+        assert_eq!(std::fs::read_to_string(wt.join("ignored")).unwrap(), "keep");
+        std::fs::remove_file(wt.join("ignored")).unwrap();
+        let result = quarantine_checked(
+            &f.git,
+            &f.store,
+            &input,
+            &quarantine,
+            Some(&complete()),
+            async || Some("stale stamp".into()),
+        )
+        .await;
+        assert!(matches!(result, Err(RemovalOutcome::Kept { reason }) if reason == "stale stamp"));
+        assert!(wt.exists());
+    }
+
+    #[tokio::test]
+    async fn checked_quarantine_keeps_late_ignored_and_snapshots_approved_changes() {
+        let f = fixture().await;
+        let wt = worktree(&f, "r/checked-late").await;
+        let input = removal(&f, &wt);
+        let quarantine = f.data.join("storage-cleanup-retained");
+        std::fs::write(wt.join(".gitignore"), "ignored\n").unwrap();
+        std::fs::write(wt.join("new.txt"), "saved").unwrap();
+        let late = wt.join("ignored");
+        let result = quarantine_checked(
+            &f.git,
+            &f.store,
+            &input,
+            &quarantine,
+            Some(&complete()),
+            async || {
+                std::fs::write(&late, "keep late").unwrap();
+                None
+            },
+        )
+        .await;
+        let Err(RemovalOutcome::Retained {
+            recoverable_path,
+            snapshot_ref,
+            ..
+        }) = result
+        else {
+            panic!("{result:?}")
+        };
+        assert_eq!(
+            std::fs::read_to_string(recoverable_path.join("ignored")).unwrap(),
+            "keep late"
+        );
+        assert_eq!(
+            sh(&f.root, &["show", &format!("{snapshot_ref}:new.txt")]),
+            "saved"
+        );
+        assert!(f.store.expire(&f.git, i64::MAX, 0).await > 0);
+        assert_eq!(
+            sh(&f.root, &["show", &format!("{snapshot_ref}:new.txt")]),
+            "saved"
+        );
+        assert!(recoverable_path.starts_with(&quarantine));
+
+        let clean = worktree(&f, "r/checked-clean").await;
+        let result = quarantine_checked(
+            &f.git,
+            &f.store,
+            &removal(&f, &clean),
+            &quarantine,
+            Some(&complete()),
+            async || None,
+        )
+        .await;
+        let (prepared, moved) = result.unwrap();
+        assert!(moved.exists() && !clean.exists());
+        assert!(!prepared.snapshot_ref.is_empty());
+    }
+
     // Owner decision (2026-12-01): snapshot, atomic rename to trash, prune, re-hash, delete.
     #[tokio::test]
     async fn a_dirty_worktree_is_snapshotted_moved_pruned_and_deleted() {

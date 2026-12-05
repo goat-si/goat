@@ -380,6 +380,176 @@ pub fn removal_scratch(trash_root: &Path) -> PathBuf {
     trash_root.parent().unwrap_or(trash_root).join(".scratch")
 }
 
+/// Snapshot and move a consent-checked worktree into a non-expiring quarantine.
+///
+/// Success only means that the moved tree still matched the snapshot at the check; it does
+/// not authorize deletion. The caller must revalidate before any subsequent operation.
+/// A retained outcome always names the quarantined folder, which this function never purges.
+/// The caller must establish ownership and bind `input` to its consent record; neither the
+/// quarantine location nor this function authorizes selecting an arbitrary worktree.
+pub async fn quarantine_checked(
+    git: &Git,
+    store: &SnapshotStore,
+    input: &RemovalInput,
+    quarantine_root: &Path,
+    handles: Option<&OpenHandles>,
+    final_check: impl AsyncFnOnce() -> Option<String>,
+) -> Result<(Prepared, PathBuf), RemovalOutcome> {
+    let fail = |reason: &str| RemovalOutcome::Kept {
+        reason: reason.into(),
+    };
+    // The only accepted location is the dedicated sibling of <data>/trash, never the
+    // expiring worktree trash or a caller-selected arbitrary folder.
+    let Some(data) = input.trash_root.parent().and_then(Path::parent) else {
+        return Err(fail("invalid trash root"));
+    };
+    if input
+        .trash_root
+        .file_name()
+        .is_none_or(|n| n != "worktrees")
+        || input
+            .trash_root
+            .parent()
+            .and_then(Path::file_name)
+            .is_none_or(|n| n != "trash")
+        || quarantine_root != data.join("storage-cleanup-retained")
+    {
+        return Err(fail("invalid quarantine root"));
+    }
+    let Some(_lease) = super::lease::try_lease(&input.worktree_path) else {
+        return Err(fail("worktree is in use"));
+    };
+    let mut prepared = prepare(git, store, input, handles).await?;
+    if std::fs::create_dir_all(quarantine_root).is_err() {
+        return Err(fail("could not create quarantine"));
+    }
+    let (Ok(data_real), Ok(quarantine_real)) = (
+        std::fs::canonicalize(data),
+        std::fs::canonicalize(quarantine_root),
+    ) else {
+        return Err(fail("could not identify quarantine"));
+    };
+    if quarantine_real != data_real.join("storage-cleanup-retained")
+        || quarantine_real.starts_with(&prepared.real_path)
+    {
+        return Err(fail("quarantine is not a protected folder"));
+    }
+    async fn ignored(git: &Git, path: &Path, admin: &Path) -> Option<bool> {
+        let git_dir = format!("--git-dir={}", admin.display());
+        let work_tree = format!("--work-tree={}", path.display());
+        read(
+            git,
+            path,
+            &[
+                &git_dir,
+                &work_tree,
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+                "-z",
+            ],
+        )
+        .await
+        .map(|s| !s.is_empty())
+    }
+    match ignored(git, &input.worktree_path, &prepared.admin_dir).await {
+        Some(false) => {}
+        Some(true) => return Err(fail("worktree has ignored files")),
+        None => return Err(fail("could not check ignored files")),
+    }
+    // The ordinary snapshot ledger expires. Keep a separate ref for this non-expiring
+    // quarantine.
+    let Some(snapshot_sha) = read(
+        git,
+        &input.worktree_path,
+        &["rev-parse", "--verify", &prepared.snapshot_ref],
+    )
+    .await
+    else {
+        return Err(fail("snapshot could not be pinned"));
+    };
+    let pinned_ref = format!(
+        "refs/goat2/storage-cleanup-retained/{}",
+        uuid::Uuid::new_v4().simple()
+    );
+    if read(
+        git,
+        &input.worktree_path,
+        &["update-ref", &pinned_ref, &snapshot_sha, ""],
+    )
+    .await
+    .is_none()
+    {
+        return Err(fail("snapshot could not be pinned"));
+    }
+    prepared.snapshot_ref = pinned_ref;
+    if let Some(reason) = final_check().await {
+        let _ = read(
+            git,
+            &input.worktree_path,
+            &["update-ref", "-d", &prepared.snapshot_ref, &snapshot_sha],
+        )
+        .await;
+        return Err(RemovalOutcome::Kept { reason });
+    }
+    let mut quarantined_input = input.clone();
+    quarantined_input.trash_root = quarantine_real;
+    let moved = match move_aside(&quarantined_input) {
+        Ok(moved) => moved,
+        Err(reason) => {
+            let _ = read(
+                git,
+                &input.worktree_path,
+                &["update-ref", "-d", &prepared.snapshot_ref, &snapshot_sha],
+            )
+            .await;
+            return Err(RemovalOutcome::Kept { reason });
+        }
+    };
+    let retained = |why, reason: &str| RemovalOutcome::Retained {
+        snapshot_ref: prepared.snapshot_ref.clone(),
+        recoverable_path: moved.clone(),
+        why,
+        reason: reason.into(),
+    };
+    match ignored(git, &moved, &prepared.admin_dir).await {
+        Some(false) => {}
+        Some(true) => {
+            return Err(retained(
+                RetainedWhy::Changed,
+                "ignored files appeared; quarantine retained",
+            ));
+        }
+        None => {
+            return Err(retained(
+                RetainedWhy::Unverifiable,
+                "ignored files could not be checked; quarantine retained",
+            ));
+        }
+    }
+    match tree_of(
+        git,
+        &prepared.common_dir,
+        &moved,
+        &prepared.snapshot_tree,
+        &removal_scratch(&input.trash_root),
+    )
+    .await
+    {
+        Some(tree) if tree == prepared.snapshot_tree => Ok((prepared, moved)),
+        Some(_) => Err(retained(
+            RetainedWhy::Changed,
+            "worktree changed; quarantine retained",
+        )),
+        None => Err(retained(
+            RetainedWhy::Unverifiable,
+            "worktree could not be checked; quarantine retained",
+        )),
+    }
+}
+
 /// Steps 2-3 after `move_aside`: prune the admin entry, re-hash, delete or keep.
 pub async fn finish(
     git: &Git,
