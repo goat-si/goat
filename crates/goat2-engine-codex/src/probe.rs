@@ -1883,23 +1883,29 @@ fn failed(
 }
 
 /// The executable the probe runs: the path as given when it has a directory, else the first
-/// match on PATH (the factory's PATH override first); on Windows the file
-/// [crate::process::resolve_program] starts (PATHEXT, npm shim -> native codex.exe).
+/// match on PATH (the factory's PATH override first). On Windows it is exactly the file
+/// [crate::process::resolve_program] starts (PATHEXT, npm shim -> native codex.exe), and None
+/// where the spawn refuses (a miss, a script, a drive-relative `C:codex`).
 pub(crate) fn resolve_binary(program: &Path, options: &CodexEngineOptions) -> Option<String> {
+    let path_setting = || {
+        options
+            .env_set
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "PATH")
+            .map(|(_, v)| v.clone())
+            .or_else(|| std::env::var_os("PATH"))
+    };
+    if cfg!(windows) {
+        return crate::process::resolve_program(program, path_setting().as_deref(), None)
+            .ok()
+            .filter(|p| p.is_file())
+            .map(|p| p.display().to_string());
+    }
     if program.components().count() > 1 {
         return program.is_file().then(|| program.display().to_string());
     }
-    let path = options
-        .env_set
-        .iter()
-        .rev()
-        .find(|(k, _)| k == "PATH")
-        .map(|(_, v)| v.clone())
-        .or_else(|| std::env::var_os("PATH"))?;
-    if cfg!(windows) {
-        return crate::windows_program::resolve_on_host(program, Some(path.as_os_str()))
-            .map(|p| p.display().to_string());
-    }
+    let path = path_setting()?;
     std::env::split_paths(&path)
         .map(|dir| dir.join(program))
         .find(|candidate| is_executable(candidate))
