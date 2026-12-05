@@ -13,6 +13,9 @@
 //!   running (v1 `ChildNeedsStop.ts`, `orchestrationV2.ts:3231-3242`). The next user input or
 //!   `resume_queue` releases the hold.
 
+#[path = "actor/limit_continuation.rs"]
+mod limit_continuation;
+
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -787,6 +790,7 @@ pub enum Msg {
         id: String,
     },
     Input(NewInput, Reply<InputAck>),
+    LimitContinuation(goat2_contracts::LimitRecovery, bool, String, Reply<()>),
     /// Like [`Msg::Input`], enforcing `runtime_mode_ceiling` atomically against the target card's
     /// live `runtime_mode` under the card's write lock at admission time.
     InputWithCeiling(NewInput, goat2_contracts::RuntimeMode, Reply<InputAck>),
@@ -988,6 +992,7 @@ impl std::fmt::Debug for Msg {
             Msg::AcquireForkHead { .. } => "acquire_fork_head",
             Msg::ReleaseForkHead { .. } => "release_fork_head",
             Msg::Input(..) | Msg::InputWithCeiling(..) | Msg::TracedInput(..) => "input",
+            Msg::LimitContinuation(..) => "limit_continuation",
             Msg::Wake(..) => "wake",
             Msg::CancelWatchWakes(..) => "cancel_watch_wakes",
             Msg::OpenTui(..) => "open_tui",
@@ -1882,6 +1887,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
 fn refuse_deleted(msg: Msg) {
     let gone = || Refusal::new(Reason::ThreadNotFound, "thread not found");
     match msg {
+        Msg::LimitContinuation(_, _, _, reply) => drop(reply.send(Err(gone()))),
         Msg::Input(_, reply)
         | Msg::InputWithCeiling(_, _, reply)
         | Msg::TracedInput(_, reply, _) => drop(reply.send(Err(gone()))),
@@ -2583,11 +2589,15 @@ impl Actor {
             Msg::InputWithCeiling(input, ceiling, reply) => {
                 let result = match self.check_tui_free().await {
                     Ok(()) => {
-                        self.accept_with_ceiling(input, Vec::new(), false, Some(ceiling))
+                        self.accept_with_ceiling(input, Vec::new(), false, Some(ceiling), None)
                             .await
                     }
                     Err(refusal) => Err(refusal),
                 };
+                let _ = reply.send(result);
+            }
+            Msg::LimitContinuation(recovery, due_only, request_id, reply) => {
+                let result = self.admit_limit_continuation(recovery, due_only, request_id).await;
                 let _ = reply.send(result);
             }
             Msg::Wake(input, reply) => {
@@ -3286,6 +3296,7 @@ impl Actor {
         title_candidate: bool,
         runtime_mode_ceiling: Option<&goat2_contracts::RuntimeMode>,
         on_refused: OnRefused,
+        recovery_guard: Option<&limit_continuation::RecoveryGuard>,
     ) -> Result<(), Refusal> {
         // No await while holding this lock. Contention leaves the persisted wake pending for a
         // later sweep; successful admission and unwatch are serialized around the log append.
@@ -3319,6 +3330,7 @@ impl Actor {
             .map(|_| self.host.inner.title_running.lock().expect("title jobs"))
             .filter(|running| !running.contains(&self.id));
         let title_started: std::cell::RefCell<Option<String>> = Default::default();
+        let refused_recovery = std::cell::Cell::new(false);
         let refused_watch = std::cell::Cell::new(false);
         let refused_archived = std::cell::Cell::new(false);
         let refused_ceiling: std::cell::RefCell<Option<goat2_contracts::RuntimeMode>> =
@@ -3348,7 +3360,14 @@ impl Actor {
                         refused_watch.set(true);
                         return Vec::new();
                     }
+                    if recovery_guard.is_some_and(|guard| !guard.eligible(card)) {
+                        refused_recovery.set(true);
+                        return Vec::new();
+                    }
                     let mut events = pre.to_vec();
+                    if let Some(guard) = recovery_guard {
+                        events.push(guard.clear_event());
+                    }
                     if let Some(change) = crate::thread_actions::on_input_accepted(
                         card,
                         automatic,
@@ -3387,6 +3406,8 @@ impl Actor {
                     )
                 } else if refused_archived.get() {
                     Refusal::new(Reason::NotAllowed, "the thread is archived")
+                } else if refused_recovery.get() {
+                    Refusal::passing(Reason::NotAllowed, "usage-limit recovery is no longer eligible")
                 } else if refused_watch.get() {
                     Refusal::new(
                         Reason::NotAllowed,
@@ -3423,7 +3444,7 @@ impl Actor {
         pre: Vec<LogEvent>,
         automatic: bool,
     ) -> Result<InputAck, Refusal> {
-        self.accept_with_ceiling(input, pre, automatic, None).await
+        self.accept_with_ceiling(input, pre, automatic, None, None).await
     }
 
     async fn accept_with_ceiling(
@@ -3432,6 +3453,7 @@ impl Actor {
         pre: Vec<LogEvent>,
         automatic: bool,
         runtime_mode_ceiling: Option<goat2_contracts::RuntimeMode>,
+        recovery_guard: Option<limit_continuation::RecoveryGuard>,
     ) -> Result<InputAck, Refusal> {
         // A mode this build does not know never reaches the log, from any sender.
         if matches!(input.mode, Some(InputMode::Unknown(_))) {
@@ -3768,6 +3790,7 @@ impl Actor {
                 title_candidate,
                 runtime_mode_ceiling.as_ref(),
                 on_refused,
+                recovery_guard.as_ref(),
             )?;
             crate::send_trace::mark("write_accepted_done");
         }
