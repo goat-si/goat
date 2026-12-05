@@ -169,6 +169,8 @@ use sched::Scheduler;
 /// Tunables; [HostOptions::new] uses the Part 1 values, tests shrink the timers.
 #[derive(Clone)]
 pub struct HostOptions {
+    /// Enable bot proposal review while the corresponding UI is available.
+    pub bot_proposals_enabled: bool,
     /// Clock used for proposal expiry, injectable by tests.
     pub proposal_clock: Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
     /// The one host switch for Plan interaction mode. Off by default (owner 2026-12-05: Plan mode is disabled and
@@ -396,6 +398,7 @@ impl HostOptions {
         default_cwd: String,
     ) -> Self {
         Self {
+            bot_proposals_enabled: std::env::var("GOAT2_BOT_PROPOSALS").as_deref() == Ok("1"),
             data_dir,
             clone_allowed_roots: None,
             clone_git_bin: None,
@@ -1929,6 +1932,9 @@ impl Host {
         self.spawn_flusher();
         self.spawn_cursor_flusher();
         crate::bot::registry::load_bots(self)?;
+        crate::bot::proposals::reconcile_startup(self)
+            .await
+            .map_err(std::io::Error::other)?;
         crate::bot::start(self);
         crate::channels::slack_runtime::start(self);
         inbox_feed::start(self).await;

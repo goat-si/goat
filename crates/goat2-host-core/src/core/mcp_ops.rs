@@ -7335,6 +7335,14 @@ impl McpHost for Host {
         caller: &Caller,
         args: crate::api::BotProposeArgs,
     ) -> SurfaceResult {
+        if !self.options().bot_proposals_enabled {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "not_available",
+                "bot proposals are disabled",
+                false,
+            );
+        }
         let _fenced = match self.fence(caller).await {
             Ok(guard) => guard,
             Err(e) => return *e,

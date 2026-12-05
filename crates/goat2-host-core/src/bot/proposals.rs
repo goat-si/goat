@@ -7,6 +7,7 @@ use goat2_contracts::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::io::Write;
 use std::sync::Arc;
 
 #[derive(Serialize, Deserialize)]
@@ -31,14 +32,34 @@ fn save(host: &Host, entries: &[Entry]) -> Result<(), String> {
     let path = path(host);
     std::fs::create_dir_all(path.parent().expect("proposal directory"))
         .map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    std::fs::File::open(
+        path.parent()
+            .expect("proposal directory")
+            .parent()
+            .expect("bots directory"),
+    )
+    .and_then(|dir| dir.sync_all())
+    .map_err(|e| e.to_string())?;
     let tmp = path.with_extension(format!("{}.tmp", crate::util::new_id("w")));
     let bytes = serde_json::to_vec_pretty(entries).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, bytes)
-        .and_then(|()| std::fs::rename(&tmp, &path))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&tmp);
-        })
-        .map_err(|e| e.to_string())
+    (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, &path)?;
+        #[cfg(unix)]
+        std::fs::File::open(path.parent().expect("proposal directory"))?.sync_all()?;
+        Ok(())
+    })()
+    .inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+    .map_err(|e| e.to_string())
 }
 fn publish(host: &Host, proposal: &BotProposal) {
     let _ = host
@@ -81,6 +102,57 @@ fn internal(e: String) -> CommandError {
     command_err(ErrorCode::Internal, "internal", e)
 }
 
+fn disabled() -> CommandError {
+    command_err(
+        ErrorCode::Unavailable,
+        "not_available",
+        "bot proposals are disabled",
+    )
+}
+
+fn create_accepted(
+    host: &Host,
+    proposal: &BotProposal,
+) -> Result<goat2_contracts::BotProfile, String> {
+    let id = proposal
+        .bot_id
+        .clone()
+        .ok_or_else(|| "accepted proposal has no bot ID".to_owned())?;
+    super::registry::create_bot_with_id(
+        host,
+        id,
+        proposal.name.clone(),
+        proposal.purpose.clone(),
+        proposal.face.clone(),
+        super::registry::initial_main_bot_selection(host),
+        BotRole::Member,
+        proposal.instructions.clone(),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn reconcile(host: &Host, entries: &[Entry]) -> Result<(), String> {
+    for entry in entries {
+        if entry.proposal.status == BotProposalStatus::Accepted {
+            let id = entry
+                .proposal
+                .bot_id
+                .as_ref()
+                .ok_or_else(|| "accepted proposal has no bot ID".to_owned())?;
+            if host.bot(id).is_none() {
+                create_accepted(host, &entry.proposal)?;
+                super::models::request(host);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn reconcile_startup(host: &Host) -> Result<(), String> {
+    let _guard = host.inner.bot.proposals_lock.lock().await;
+    reconcile(host, &read(host)?)
+}
+
 pub(crate) async fn expire(host: &Host) -> Result<(), String> {
     let _guard = host.inner.bot.proposals_lock.lock().await;
     let mut entries = read(host)?;
@@ -89,6 +161,14 @@ pub(crate) async fn expire(host: &Host) -> Result<(), String> {
 
 #[allow(clippy::result_large_err)]
 pub(crate) async fn propose(host: &Host, caller: &Caller, args: BotProposeArgs) -> SurfaceResult {
+    if !host.options().bot_proposals_enabled {
+        return SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_available",
+            "bot proposals are disabled",
+            false,
+        );
+    }
     if caller.kind != ThreadKind::Bot
         || super::registry::bot_of_thread(host, &caller.thread_id)
             .is_none_or(|b| b.archived_at.is_some())
@@ -130,6 +210,7 @@ pub(crate) async fn propose(host: &Host, caller: &Caller, args: BotProposeArgs) 
     let _guard = host.inner.bot.proposals_lock.lock().await;
     let result = (|| -> Result<String, CommandError> {
         let mut entries = read(host).map_err(internal)?;
+        reconcile(host, &entries).map_err(internal)?;
         sweep(host, &mut entries).map_err(internal)?;
         let now = (host.options().proposal_clock)();
         let previous_len = entries.len();
@@ -195,8 +276,12 @@ pub(crate) async fn propose(host: &Host, caller: &Caller, args: BotProposeArgs) 
 }
 
 pub(crate) async fn list(host: &Host) -> Result<CommandValue, CommandError> {
+    if !host.options().bot_proposals_enabled {
+        return Err(disabled());
+    }
     let _guard = host.inner.bot.proposals_lock.lock().await;
     let mut entries = read(host).map_err(internal)?;
+    reconcile(host, &entries).map_err(internal)?;
     sweep(host, &mut entries).map_err(internal)?;
     Ok(CommandValue {
         bot_proposals: Some(
@@ -223,6 +308,9 @@ pub(crate) async fn list_for_bot(
     caller: &Caller,
     key: &str,
 ) -> Result<Vec<BotProposal>, CommandError> {
+    if !host.options().bot_proposals_enabled {
+        return Err(disabled());
+    }
     if !goat2_host_ports::mcp::control_extended::valid_id(key) {
         return Err(command_err(
             ErrorCode::InvalidRequest,
@@ -233,6 +321,7 @@ pub(crate) async fn list_for_bot(
     let wanted = request_hash(caller, key);
     let _guard = host.inner.bot.proposals_lock.lock().await;
     let mut entries = read(host).map_err(internal)?;
+    reconcile(host, &entries).map_err(internal)?;
     sweep(host, &mut entries).map_err(internal)?;
     let now = (host.options().proposal_clock)();
     let mut proposals = Vec::new();
@@ -251,8 +340,12 @@ pub(crate) async fn resolve(
     id: &str,
     accept: bool,
 ) -> Result<CommandValue, CommandError> {
+    if !host.options().bot_proposals_enabled {
+        return Err(disabled());
+    }
     let _guard = host.inner.bot.proposals_lock.lock().await;
     let mut entries = read(host).map_err(internal)?;
+    reconcile(host, &entries).map_err(internal)?;
     sweep(host, &mut entries).map_err(internal)?;
     let entry = entries
         .iter_mut()
@@ -271,38 +364,31 @@ pub(crate) async fn resolve(
             "proposal not found",
         ));
     }
+    let changed = p.status != wanted;
+    if changed {
+        // v1 commits the decision with bot creation (channelBotProposals.ts:141-153).
+        // Persist first here so recovery must finish an accepted decision after interruption.
+        if accept {
+            p.bot_id = Some(BotId::new(format!("bot_proposal_{}", p.proposal_id)));
+        }
+        p.status = wanted;
+        let updated = p.clone();
+        save(host, &entries).map_err(internal)?;
+        publish(host, &updated);
+    }
     let mut value = CommandValue::default();
     if accept {
-        let bot_id = p
-            .bot_id
-            .clone()
-            .unwrap_or_else(|| BotId::new(format!("bot_proposal_{}", p.proposal_id)));
-        let profile = super::registry::create_bot_with_id(
-            host,
-            bot_id,
-            p.name.clone(),
-            p.purpose.clone(),
-            p.face.clone(),
-            super::registry::initial_main_bot_selection(host),
-            BotRole::Member,
-            p.instructions.clone(),
-        )
-        .map_err(|e| internal(e.to_string()))?;
-        if p.status == BotProposalStatus::Pending {
+        let proposal = entries
+            .iter()
+            .find(|e| e.proposal.proposal_id == id)
+            .expect("proposal retained");
+        let profile = create_accepted(host, &proposal.proposal).map_err(internal)?;
+        if changed {
             super::models::request(host);
         }
-        p.bot_id = Some(profile.bot_id.clone());
         value.bot_id = Some(profile.bot_id.clone());
         value.thread_id = Some(profile.session_thread_id.clone());
         value.bot = Some(profile);
     }
-    let changed = p.status != wanted;
-    if !changed {
-        return Ok(value);
-    }
-    p.status = wanted;
-    let updated = p.clone();
-    save(host, &entries).map_err(internal)?;
-    publish(host, &updated);
     Ok(value)
 }

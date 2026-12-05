@@ -8980,7 +8980,7 @@ impl WsHost for Host {
         true
     }
     fn serves_bot_proposals(&self) -> bool {
-        true
+        self.options().bot_proposals_enabled
     }
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
         Some(self.inner.memory.clone())
