@@ -237,3 +237,15 @@ fn cgroup_levels_are_read_from_the_own_cgroup_up_to_the_mount_root() {
     // No cgroup file at all (cgroup v1, or not Linux): no levels.
     assert!(cgroup_levels(&host.path().join("missing"), "/x").is_empty());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cgroup_mount_root_resolves_membership_without_traversal() {
+    let mounts = "29 23 0:26 /tenant /sys/fs/cgroup rw - cgroup2 cgroup rw\n";
+    assert_eq!(
+        resolve_cgroup_mount(mounts, "/tenant/work"),
+        Some((std::path::PathBuf::from("/sys/fs/cgroup"), "work".into()))
+    );
+    assert_eq!(resolve_cgroup_mount(mounts, "/tenant/../escape"), None);
+    assert_eq!(resolve_cgroup_mount(mounts, "/other/work"), None);
+}

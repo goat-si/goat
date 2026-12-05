@@ -12,6 +12,8 @@ pub mod net;
 pub mod owner_acl;
 pub mod power;
 pub mod pressure;
+#[cfg(target_os = "linux")]
+pub mod pressure_events;
 pub mod settings;
 pub mod staging;
 pub mod stall;

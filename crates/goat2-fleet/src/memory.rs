@@ -371,6 +371,88 @@ pub fn cgroup_levels(root: &std::path::Path, own: &str) -> Vec<(CgroupLevel, std
     levels
 }
 
+/// Resolve a cgroup v2 mount and membership, including non-root mount roots.
+/// Reject traversal and malformed mount escapes instead of escaping the mount.
+#[cfg(target_os = "linux")]
+pub fn resolve_cgroup_mount(mountinfo: &str, own: &str) -> Option<(std::path::PathBuf, String)> {
+    use std::path::{Component, Path, PathBuf};
+    fn unescape(s: &str) -> Option<String> {
+        let mut out = Vec::new();
+        let b = s.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'\\' {
+                let digits = b.get(i + 1..i + 4)?;
+                if !digits.iter().all(|c| (b'0'..=b'7').contains(c)) {
+                    return None;
+                }
+                let n = (digits[0] - b'0') as u32 * 64
+                    + (digits[1] - b'0') as u32 * 8
+                    + (digits[2] - b'0') as u32;
+                out.push(u8::try_from(n).ok()?);
+                i += 4;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(out).ok()
+    }
+    let own = Path::new(own.trim());
+    if !own.is_absolute()
+        || own
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return None;
+    }
+    mountinfo
+        .lines()
+        .filter_map(|line| {
+            let (before, after) = line.split_once(" - ")?;
+            if after.split_whitespace().next()? != "cgroup2" {
+                return None;
+            }
+            let mut fields = before.split_whitespace();
+            let root = unescape(fields.nth(3)?)?;
+            let mount = PathBuf::from(unescape(fields.next()?)?);
+            let root = Path::new(&root);
+            if !root.is_absolute()
+                || !mount.is_absolute()
+                || root
+                    .components()
+                    .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+                || mount
+                    .components()
+                    .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+            {
+                return None;
+            }
+            let relative = own.strip_prefix(root).ok()?.to_str()?.to_owned();
+            Some((root.components().count(), mount, relative))
+        })
+        .max_by_key(|(depth, _, _)| *depth)
+        .map(|(_, mount, relative)| (mount, relative))
+}
+
+/// Limited levels visible through this process's current cgroup v2 mount.
+#[cfg(target_os = "linux")]
+pub fn current_cgroup_levels() -> Vec<(CgroupLevel, std::path::PathBuf)> {
+    let Some((mount, own)) = std::fs::read_to_string("/proc/self/cgroup")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|line| line.strip_prefix("0::").map(str::to_owned))
+        })
+        .and_then(|own| {
+            resolve_cgroup_mount(&std::fs::read_to_string("/proc/self/mountinfo").ok()?, &own)
+        })
+    else {
+        return Vec::new();
+    };
+    cgroup_levels(&mount, &own)
+}
+
 impl Psi {
     /// The worse of two readings, field by field (the machine's and a limited cgroup's).
     pub fn worst(self, other: Psi) -> Psi {
