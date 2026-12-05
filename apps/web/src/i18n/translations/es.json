@@ -4728,5 +4728,6 @@
   "forge.behindCreate": "La rama está atrasada. Haz pull o rebase antes de crear {kind}.",
   "forge.createUnavailable": "Crear {kind} no está disponible actualmente.",
   "forge.prSingular": "pull request",
-  "forge.mrSingular": "merge request"
+  "forge.mrSingular": "merge request",
+  "forge.actionWithReason": "{action}: {reason}"
 }

@@ -4728,5 +4728,6 @@
   "forge.behindCreate": "La branche est en retard. Faites un pull ou rebase avant de créer {kind}.",
   "forge.createUnavailable": "La création de {kind} est actuellement indisponible.",
   "forge.prSingular": "pull request",
-  "forge.mrSingular": "merge request"
+  "forge.mrSingular": "merge request",
+  "forge.actionWithReason": "{action} : {reason}"
 }

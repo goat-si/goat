@@ -4728,5 +4728,6 @@
   "forge.behindCreate": "ブランチが上流より遅れています。{kind} を作成する前に pull または rebase してください。",
   "forge.createUnavailable": "現在 {kind} を作成できません。",
   "forge.prSingular": "プルリクエスト",
-  "forge.mrSingular": "マージリクエスト"
+  "forge.mrSingular": "マージリクエスト",
+  "forge.actionWithReason": "{action}: {reason}"
 }

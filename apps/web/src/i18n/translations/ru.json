@@ -4728,5 +4728,6 @@
   "forge.behindCreate": "Ветка отстаёт. Выполните pull или rebase перед созданием {kind}.",
   "forge.createUnavailable": "Создание {kind} сейчас недоступно.",
   "forge.prSingular": "pull request",
-  "forge.mrSingular": "merge request"
+  "forge.mrSingular": "merge request",
+  "forge.actionWithReason": "{action}: {reason}"
 }

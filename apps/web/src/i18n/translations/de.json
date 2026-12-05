@@ -4728,5 +4728,6 @@
   "forge.behindCreate": "Branch ist hinter dem Upstream. Vor dem Erstellen von {kind} pullen oder rebasen.",
   "forge.createUnavailable": "{kind} kann derzeit nicht erstellt werden.",
   "forge.prSingular": "Pull Request",
-  "forge.mrSingular": "Merge Request"
+  "forge.mrSingular": "Merge Request",
+  "forge.actionWithReason": "{action}: {reason}"
 }

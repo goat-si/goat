@@ -4728,5 +4728,6 @@
   "forge.behindCreate": "分支落后于上游。创建 {kind} 之前请拉取或变基。",
   "forge.createUnavailable": "当前无法创建 {kind}。",
   "forge.prSingular": "拉取请求",
-  "forge.mrSingular": "合并请求"
+  "forge.mrSingular": "合并请求",
+  "forge.actionWithReason": "{action}：{reason}"
 }

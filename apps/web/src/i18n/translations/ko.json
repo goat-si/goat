@@ -4728,5 +4728,6 @@
   "forge.behindCreate": "브랜치가 업스트림보다 뒤처져 있어요. {kind}을(를) 만들기 전에 pull 또는 rebase해 주세요.",
   "forge.createUnavailable": "지금은 {kind}을(를) 만들 수 없어요.",
   "forge.prSingular": "풀 리퀘스트",
-  "forge.mrSingular": "머지 리퀘스트"
+  "forge.mrSingular": "머지 리퀘스트",
+  "forge.actionWithReason": "{action}: {reason}"
 }

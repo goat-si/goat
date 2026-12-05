@@ -368,7 +368,7 @@ function LocalGitActionsControl({
   const gitActionProgress = resolveGitActionProgressPresentation({
     isRunning: isBusy && activeActionProgress !== null,
     operation: activeActionProgress ? "run_change_request" : null,
-    currentLabel: activeActionProgress?.currentLabel ?? null,
+    currentLabel: activeActionProgress?.hookName ? t("forge.hookRunning", { hook: activeActionProgress.hookName }) : activeActionProgress?.currentLabel ?? null,
     lastOutputLine: activeActionProgress?.lastOutputLine ?? null,
     phaseStartedAtMs: activeActionProgress?.phaseStartedAtMs ?? null,
     hookStartedAtMs: activeActionProgress?.hookStartedAtMs ?? null,
@@ -593,7 +593,7 @@ function LocalGitActionsControl({
               render={
                 <ThreadDetailsControl
                   aria-disabled="true"
-                  aria-label={`${quickAction.label}: ${quickDisabledReason}`}
+                  aria-label={t("forge.actionWithReason", { action: quickAction.label, reason: quickDisabledReason })}
                   part="primary"
                   panel={isPanel}
                   size="xs"
@@ -703,7 +703,7 @@ function LocalGitActionsControl({
                           nativeButton={false}
                           render={<span className="block w-full cursor-not-allowed" />}
                         >
-                          <MenuItem className="w-full" disabled aria-label={`${item.label}: ${disabledReason}`}>
+                          <MenuItem className="w-full" disabled aria-label={t("forge.actionWithReason", { action: item.label, reason: disabledReason })}>
                             <ActionIcon icon={item.icon} />
                             <MenuItemLabel>{item.label}</MenuItemLabel>
                           </MenuItem>
