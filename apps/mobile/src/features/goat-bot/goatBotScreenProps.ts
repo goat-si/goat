@@ -24,6 +24,8 @@ export interface GoatBotScreenProps {
   /** The main bot's profile, which names its chat; absent before the server keeps profiles. */
   readonly main?: BotProfile | null;
   readonly templateRetry?: ReactNode;
+  /** Stops the bot's running turn, for Switch now on a provider switch that waits for it. */
+  readonly onStopBotTurn?: import("./GoatBotDeferredSwitch").StopBotTurn;
   /** Restores a deleted member, or why not now; absent when this person may not manage bots. */
   readonly onRestoreMember?: MobileRestoreMember | undefined;
   readonly onSelectThread?: (thread: ThreadSelection) => void;

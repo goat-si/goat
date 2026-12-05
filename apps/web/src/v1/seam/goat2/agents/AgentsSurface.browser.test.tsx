@@ -220,11 +220,14 @@ it('shows the full recorded task and the agent source in detail', async () => {
     if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: 'Back' }))
     await userEvent.click(page.getByRole('button', { name: 'Details for Agent 001' }))
     await expect.element(page.getByText('Name the prime 5.', { exact: false })).toBeVisible()
-    await expect.element(page.getByText('Provider subagent · Inspect task 1')).toBeVisible()
+    // The task title and what the agent is, on two lines (goat2_ts_agents_panel_render, GOAT 1 SubagentRow layout).
+    await expect.poll(() => host.querySelector('[data-agent-detail-task]')?.textContent).toBe('Inspect task 1')
+    await expect.poll(() => host.querySelector('[data-agent-detail-meta]')?.textContent).toContain("Provider subagent · Model")
     await userEvent.click(page.getByRole('button', { name: 'Back' }))
     if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: 'Back' }))
     await userEvent.click(page.getByRole('button', { name: 'Details for Agent 000' }))
-    await expect.element(page.getByLabelText('Agent detail').getByText('GOAT thread · Inspect task 0')).toBeVisible()
+    await expect.poll(() => host.querySelector('[data-agent-detail-task]')?.textContent).toBe('Inspect task 0')
+    await expect.poll(() => host.querySelector('[data-agent-detail-meta]')?.textContent).toContain("GOAT thread")
   } finally { root.unmount(); host.remove() }
 })
 

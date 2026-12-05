@@ -23,6 +23,7 @@ import { toastManager } from "../../../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { formatShortTimestamp } from "../../../timestampFormat";
 import { useSnoozeSettings } from "../../goat2/generalSnoozePrefs";
+import { useWebT } from "../../../../i18n/index.ts";
 
 /** A thread row's snooze button: resolves persisted presets lazily when the menu opens. */
 export function SnoozeMenuButton(props: {
@@ -34,6 +35,7 @@ export function SnoozeMenuButton(props: {
 }) {
   const { open, onOpenChange, onSnooze, timestampFormat } = props;
   const { snoozePresets } = useSnoozeSettings();
+  const t = useWebT();
   const formatTime = (date: Date) => formatShortTimestamp(date.toISOString(), timestampFormat);
   const presets = open
     ? resolveSnoozePresets(new Date(), { presets: snoozePresets, formatTime })
@@ -47,7 +49,7 @@ export function SnoozeMenuButton(props: {
               render={
                 <button
                   type="button"
-                  aria-label="Snooze thread"
+                  aria-label={t("sidebar.snooze.button")}
                   onClick={(event) => event.stopPropagation()}
                   onDoubleClick={(event) => event.stopPropagation()}
                   className="inline-flex size-5 cursor-pointer items-center justify-center rounded-md bg-transparent text-muted-foreground hover:text-foreground"
@@ -58,7 +60,7 @@ export function SnoozeMenuButton(props: {
         >
           <ClockIcon className="size-3.5" />
         </TooltipTrigger>
-        <TooltipPopup>Snooze thread</TooltipPopup>
+        <TooltipPopup>{t("sidebar.snooze.button")}</TooltipPopup>
       </Tooltip>
       <MenuPopup side="bottom" align="end">
         {presets.map((preset) => (
@@ -78,8 +80,8 @@ export function SnoozeMenuButton(props: {
               } else {
                 toastManager.add({
                   type: "warning",
-                  title: "Could not snooze thread",
-                  description: "That snooze time has passed. Choose another time.",
+                  title: t("sidebar.snooze.failedTitle"),
+                  description: t("sidebar.snooze.passedDescription"),
                 });
               }
             }}
@@ -96,7 +98,7 @@ export function SnoozeMenuButton(props: {
             if (choice) onSnooze(choice);
           }}
         >
-          Custom…
+          {t("sidebar.snooze.custom")}
         </MenuItem>
       </MenuPopup>
     </Menu>

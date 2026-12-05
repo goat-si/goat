@@ -55,6 +55,12 @@ fn writes_a_private_pin_conf_and_one_include_first_in_config() {
     assert_eq!(pin, format!("{alias} ssh-ed25519 {KEY}\n"));
     let conf =
         std::fs::read_to_string(hosts_dir(home.path()).join(format!("{alias}.conf"))).unwrap();
+    // The platform's null device: ssh on Windows reads NUL as "no known hosts".
+    let global = if cfg!(windows) {
+        "  GlobalKnownHostsFile NUL"
+    } else {
+        "  GlobalKnownHostsFile /dev/null"
+    };
     for line in [
         "Host goat2-10-0-0-5-1a2b3c4d",
         "  HostName 10.0.0.5",
@@ -62,7 +68,7 @@ fn writes_a_private_pin_conf_and_one_include_first_in_config() {
         "  User jun",
         "  ProxyJump bastion",
         "  HostKeyAlias goat2-10-0-0-5-1a2b3c4d",
-        "  GlobalKnownHostsFile /dev/null",
+        global,
         "  StrictHostKeyChecking yes",
         "  UpdateHostKeys no",
         "  HostKeyAlgorithms ssh-ed25519",

@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 // P0 "A running thread looks finished" (docs/backlog/P0.md): the thread card and sidebar say running while the
 // timeline shows the turn as finished. The timeline and the composer read the card's run state when the card is at
-// least as new as the loaded log, and pending background work keeps the working row (GOAT 1 WorkingTimelineRow,
-// TimelineWorkGroupRows.tsx:344; listedThreadStatus waits on background work, threadListView.ts:238 @ 916b5ccc1b2).
+// least as new as the loaded log (GOAT 1 WorkingTimelineRow, TimelineWorkGroupRows.tsx:344 @ 916b5ccc1b2).
+// Owner report 2026-12-05: a finished turn left "Working..." and "Thinking" rows on an idle thread whose children kept
+// sending reports. Pending background work parks the turn at idle in GOAT 1 (models.ts:252-266, threadExecution.ts:457-480
+// @ 916b5ccc1b2): ChatView's isWorking reads only that phase (ChatView.tsx:1317, :1458-1464), so the timeline shows the
+// last answer and the background-work banner, never a live row.
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -196,8 +199,57 @@ function openThread(cards: ReadonlyArray<ThreadCard>, lines: ReadonlyArray<LogLi
 }
 
 const workingRow = () => [...host.querySelectorAll("span")].find((s) => /^Working( for|\.\.\.)/.test(s.textContent ?? "")) ?? null;
+/** The live "Thinking" row (brain icon + Thinking) or an in-progress reasoning row. */
+const thinkingRow = () => [...host.querySelectorAll("span, div")].find((el) => el.children.length === 0 && el.textContent?.trim() === "Thinking") ?? null;
 /** The composer's Stop for the running turn (Paper ComposerStop). */
 const stopButton = () => host.querySelector<HTMLElement>('div[role="button"][aria-label="Stop"]');
+/** The background-work banner's Stop (not the composer's). */
+const bannerStop = () => [...host.querySelectorAll("button")].find((b) => b.textContent === "Stop") ?? null;
+
+const runningChild = () =>
+  makeCard("t-child", {
+    title: "Review the patch",
+    status: "running",
+    activeRunId: "run-c",
+    parent: { threadId: "t-long" },
+    updatedAt: "2026-11-30T10:02:00Z",
+  } as Partial<ThreadCard>);
+
+const reasoning = (runId: string, id: string, at: string) => ({
+  id, threadId: "t-long", runId, providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null,
+  ordinal: 0, status: "running", title: null, startedAt: at, completedAt: null, updatedAt: at,
+  type: "reasoning", text: "", streaming: true,
+});
+const answer = (seq: number, runId: string, id: string, at: string, text: string) =>
+  line(seq, at, {
+    type: "item.completed", runId, engineLocator: null,
+    item: {
+      id, threadId: "t-long", runId, providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null,
+      ordinal: 0, status: "completed", title: null, startedAt: at, completedAt: at, updatedAt: at,
+      type: "assistant_message", messageId: `m-${id}`, text, streaming: false,
+    },
+  });
+
+/** Opens t-long and plays these frames in order (log lines as thread_event, live frames as they are), then catches up. */
+function openThreadFrames(cards: ReadonlyArray<ThreadCard>, frames: ReadonlyArray<LogLine | Record<string, unknown>>, seq: number) {
+  const transport = new TestTransport();
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  const cardsSub = transport.sent.find((f) => f.type === "subscribe_cards");
+  const cardsSubId = cardsSub?.type === "subscribe_cards" ? cardsSub.subId : "";
+  for (const card of cards) transport.emit({ type: "card_changed", subId: cardsSubId, card });
+  transport.emit({ type: "cards_caught_up", subId: cardsSubId, cursor: { epoch: "e1", cardSeq: cards.length } });
+  renderWithHost(client, <ThreadMode ui={BASE_UI} setUi={vi.fn()} rail={null} lights={null} stamp={null} toggleSidebar={vi.fn()} />);
+  const threadSub = transport.sent.find((f) => f.type === "subscribe_thread" && f.threadId === "t-long");
+  const subId = threadSub?.type === "subscribe_thread" ? threadSub.subId : "";
+  act(() => {
+    for (const f of frames) {
+      const frame = "v" in f ? { type: "thread_event", line: f } : f;
+      transport.emit({ ...frame, subId, threadId: "t-long" } as HostFrame);
+    }
+    transport.emit({ type: "thread_caught_up", subId, threadId: "t-long", cursor: { epoch: "e1", seq } } as HostFrame);
+  });
+  return { transport, client };
+}
 
 describe("a running thread never looks finished (P0)", () => {
   it("shows the working row and Stop when the card says running and the log has no line of that run yet", async () => {
@@ -234,20 +286,14 @@ describe("a running thread never looks finished (P0)", () => {
     client.close();
   });
 
-  it("keeps the working row while a subagent the turn started still runs, with Stop in the background-work banner", () => {
+  it("an idle turn whose subagent still runs shows no working or Thinking row; Stop stays in the background-work banner", () => {
     const parent = makeCard("t-long", { status: "idle", appliedSeq: 3, children: { running: 1, total: 1 } });
-    const child = makeCard("t-child", {
-      title: "Review the patch",
-      status: "running",
-      activeRunId: "run-c",
-      parent: { threadId: "t-long" },
-      updatedAt: "2026-11-30T10:02:00Z",
-    } as Partial<ThreadCard>);
-    const { client } = openThread([parent, child], FINISHED_FIRST_TURN);
+    const { client } = openThread([parent, runningChild()], FINISHED_FIRST_TURN);
 
-    expect(workingRow()).not.toBeNull();
-    const banner = [...host.querySelectorAll("button")].find((b) => b.textContent === "Stop");
-    expect(banner).toBeDefined();
+    expect(host.textContent).toContain("Build it");
+    expect(workingRow()).toBeNull();
+    expect(thinkingRow()).toBeNull();
+    expect(bannerStop()).not.toBeNull();
     expect(stopButton()).toBeNull();
     client.close();
   });
@@ -289,6 +335,63 @@ describe("a running thread never looks finished (P0)", () => {
     expect(transport.sent.filter((f) => f.type === "stop_thread")).toEqual([
       expect.objectContaining({ type: "stop_thread", threadId: "t-bot" }),
     ]);
+    client.close();
+  });
+});
+
+describe("a finished turn leaves no live row on an idle thread (owner report 2026-12-05)", () => {
+  // Run 1 answers, a child's report wakes run 2 right after, run 2 answers; each run started a reasoning item that
+  // never got its item.completed, and run 1's reasoning start reaches the client only after run 1 finished.
+  const TWO_TURNS = [
+    line(1, "2026-11-30T10:00:00Z", { type: "input.accepted", inputId: "in-1", from: { kind: "user" }, mode: "steer", text: "Build it", clientRequestId: "c-1" }),
+    line(2, "2026-11-30T10:00:01Z", { type: "run.started", runId: "run-1", inputIds: ["in-1"], generation: 1, engineRef: null }),
+    answer(3, "run-1", "a-1", "2026-11-30T10:00:30Z", "First answer"),
+    line(4, "2026-11-30T10:01:00Z", { type: "run.finished", runId: "run-1", outcome: "completed" }),
+    { type: "item_started", item: reasoning("run-1", "r-1", "2026-11-30T10:00:02Z") },
+    line(5, "2026-11-30T10:01:01Z", { type: "input.accepted", inputId: "in-2", from: { kind: "child", threadId: "t-child" }, mode: "followup", text: "<remote_reports>child finished step 1</remote_reports>" }),
+    line(6, "2026-11-30T10:01:02Z", { type: "run.started", runId: "run-2", inputIds: ["in-2"], generation: 1, engineRef: null }),
+    { type: "item_started", item: reasoning("run-2", "r-2", "2026-11-30T10:01:03Z") },
+    { type: "text_append", itemId: "r-2", offset: 0, streamKind: "reasoning_text", text: "" },
+    answer(7, "run-2", "a-2", "2026-11-30T10:01:20Z", "Second answer"),
+    line(8, "2026-11-30T10:01:21Z", { type: "run.finished", runId: "run-2", outcome: "completed" }),
+  ];
+
+  it("after a woken second turn ends, the thread shows the last answer and no Working or Thinking row", () => {
+    const parent = makeCard("t-long", { status: "idle", appliedSeq: 8 });
+    const { client } = openThreadFrames([parent], TWO_TURNS, 8);
+
+    expect(host.textContent).toContain("Second answer");
+    expect(workingRow()).toBeNull();
+    expect(thinkingRow()).toBeNull();
+    expect(stopButton()).toBeNull();
+    client.close();
+  });
+
+  it("the same, while the child that sent the report keeps running: only its banner remains", () => {
+    const parent = makeCard("t-long", { status: "idle", appliedSeq: 8, children: { running: 1, total: 1 } });
+    const { client } = openThreadFrames([parent, runningChild()], TWO_TURNS, 8);
+
+    expect(host.textContent).toContain("Second answer");
+    expect(workingRow()).toBeNull();
+    expect(thinkingRow()).toBeNull();
+    expect(bannerStop()).not.toBeNull();
+    client.close();
+  });
+
+  it("a run that is still active keeps its live row", () => {
+    const parent = makeCard("t-long", {
+      status: "running",
+      activeRunId: "run-2",
+      activeRunStartedAt: "2026-11-30T10:01:02Z",
+      appliedSeq: 6,
+      children: { running: 1, total: 1 },
+    } as Partial<ThreadCard>);
+    const { client } = openThreadFrames([parent, runningChild()], TWO_TURNS.slice(0, 9), 6);
+
+    expect(host.textContent).toContain("First answer");
+    expect(workingRow()).not.toBeNull();
+    expect(thinkingRow()).not.toBeNull();
+    expect(stopButton()).not.toBeNull();
     client.close();
   });
 });

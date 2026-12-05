@@ -837,11 +837,14 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::VcsDiffFileContents { .. }
         | ClientFrame::ListRefs { .. }
         | ClientFrame::GitStatus { .. }
+        | ClientFrame::VcsRefreshUpstream { .. }
         | ClientFrame::ForgeProviders { .. }
         | ClientFrame::PullRequestList { .. }
         | ClientFrame::PullRequestGet { .. }
         | ClientFrame::ThreadPullRequest { .. }
         | ClientFrame::SubscribePullRequest { .. }
+        | ClientFrame::SubscribeVcsStatus { .. }
+        | ClientFrame::SubscribeVcsBranch { .. }
         | ClientFrame::SearchThreads { .. }
         | ClientFrame::ListWorktrees { .. }
         | ClientFrame::GetThreadWorkspaceStatus { .. }
@@ -1069,6 +1072,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::SshHostsList { .. }
         | ClientFrame::SshConnect { .. }
         | ClientFrame::SshForget { .. }
+        // The owner name and this machine's name are set at this computer (first run, Settings).
+        | ClientFrame::IdentityRead { .. }
+        | ClientFrame::IdentitySet { .. }
         | ClientFrame::FleetUpdateCheck { .. }
         | ClientFrame::FleetUpdateApply { .. }
         | ClientFrame::SubscribeProjectClones { .. }

@@ -1,5 +1,5 @@
 import type { BotProfile, EnvironmentId } from "@goat/contracts";
-import { goatBotAvatarEmoji } from "@goat/client-runtime/goatBot";
+import { goatBotPicture } from "./goatBotAvatarPicture";
 
 /**
  * A member's picture: its emoji, else its name's first letter, so members are told apart from
@@ -9,7 +9,7 @@ export function mobileGoatBotMemberPicture(
   bot: Pick<BotProfile, "avatar" | "name">,
 ): string | null {
   return (
-    goatBotAvatarEmoji(bot.avatar) ?? Array.from(bot.name.trim())[0]?.toLocaleUpperCase() ?? null
+    goatBotPicture(bot.avatar) ?? Array.from(bot.name.trim())[0]?.toLocaleUpperCase() ?? null
   );
 }
 

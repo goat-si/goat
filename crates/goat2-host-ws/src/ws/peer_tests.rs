@@ -66,6 +66,13 @@ struct ThreadPeerHost {
 
 #[async_trait::async_trait]
 impl WsHost for ThreadPeerHost {
+    fn thread_child_machines(&self, _thread_id: &ThreadId, devices: &[String]) -> Vec<Value> {
+        devices
+            .iter()
+            .filter(|d| *d == "device-c")
+            .map(|_| json!({"machine": {"nodeId": "device-c", "name": "cc-02"}, "at": "2026-12-05T00:00:00Z"}))
+            .collect()
+    }
     fn ui_token(&self) -> String {
         self.inner.ui_token()
     }
@@ -274,6 +281,101 @@ async fn peer_thread_requires_bound_membership_and_serves_local_replay_and_pages
     *host.binding.lock().unwrap() = Some("different-device".into());
     access.set_members(members(&["p"]));
     assert_eq!(next_frame(&mut changed).await, None);
+}
+
+/// P0 remote dispatch visible 2, final review P1: child_machines asks are answered only for a live
+/// subscription, at most once per (subId, threadId) for the life of the connection (re-subscribing
+/// never clears it), through the subscription's own capped queue, and past 64 pairs the ask is
+/// refused with a typed error: repeated re-subscribe + ask without reading queues one answer, not one
+/// per round.
+#[tokio::test]
+async fn child_machines_asks_are_answered_once_per_subscription_and_thread_and_capped() {
+    assert!(
+        crate::ws::peer::MESH_CAPABILITIES
+            .contains(&crate::ws::peer::MESH_CAP_UI_THREAD_CHILD_MACHINES)
+    );
+    let (_dir, inner, _url) = setup().await;
+    let host = Arc::new(ThreadPeerHost {
+        inner: inner.clone(),
+        binding: std::sync::Mutex::new(Some("device-p".into())),
+    });
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["p"]));
+    let (streams, rx) = mpsc::channel(8);
+    tokio::spawn(serve_peers(
+        rx,
+        peer_router(host.clone(), access.clone(), WsOptions::default()),
+    ));
+    let mut ws = dial(&streams, "p", PEER_THREAD_PATH).await.unwrap();
+    let text = |value: Value| ClientMessage::Text(value.to_string().into());
+    let ask = |thread: &str| {
+        text(json!({"type":"child_machines","subId":"s","threadId":thread,"devices":["device-c"]}))
+    };
+    // Frames up to the page answering `req`: (answers, refusals, answer bytes) seen first.
+    async fn tally(ws: &mut PeerSocket, req: &str) -> (usize, usize, usize) {
+        let (mut answers, mut refusals, mut bytes) = (0, 0, 0);
+        loop {
+            let frame = next_frame(ws).await.expect("stream open");
+            if frame["type"] == "thread_child_machines" {
+                assert_eq!(frame["subId"], "s");
+                assert_eq!(frame["machines"][0]["machine"]["nodeId"], "device-c");
+                answers += 1;
+                bytes += frame.to_string().len();
+            }
+            if frame["type"] == "error" && frame["code"] == "too_many_child_machine_asks" {
+                refusals += 1;
+            }
+            if frame["type"] == "page" && frame["reqId"] == req {
+                return (answers, refusals, bytes);
+            }
+        }
+    }
+    let barrier = |req: &str| {
+        text(json!({"type":"read_page","reqId":req,"threadId":"t","before":2,"limit":1}))
+    };
+    let subscribe = || text(json!({"type":"subscribe_thread","subId":"s","threadId":"t"}));
+
+    // No subscription: no answer.
+    for _ in 0..3 {
+        ws.send(ask("t")).await.unwrap();
+    }
+    ws.send(barrier("none")).await.unwrap();
+    assert_eq!(tally(&mut ws, "none").await.0, 0, "no subscription");
+
+    // 200 rounds of re-subscribe + ask, nothing read in between: at most one answer is ever queued
+    // for (s, t) (the first; it goes out only if its subscription is still the current one when
+    // written, and a replaced subscription's frames are dropped unsent).
+    for _ in 0..200 {
+        ws.send(subscribe()).await.unwrap();
+        ws.send(ask("t")).await.unwrap();
+    }
+    ws.send(barrier("rounds")).await.unwrap();
+    let (answers, refusals, bytes) = tally(&mut ws, "rounds").await;
+    assert!(answers <= 1, "{answers} answers for (s, t) over 200 re-subscribes");
+    assert_eq!(refusals, 0);
+    assert!(bytes < 1024, "{bytes} bytes of answers");
+
+    // Unsubscribe and subscribe again: (s, t) stays answered.
+    ws.send(text(json!({"type":"unsubscribe","subId":"s"}))).await.unwrap();
+    ws.send(subscribe()).await.unwrap();
+    ws.send(ask("t")).await.unwrap();
+    ws.send(barrier("again")).await.unwrap();
+    assert_eq!(tally(&mut ws, "again").await.0, 0, "never cleared");
+
+    // 63 more threads fill the 64 pairs; the next ones are refused with a typed error.
+    for i in 0..70 {
+        ws.send(ask(&format!("t{i}"))).await.unwrap();
+    }
+    ws.send(barrier("cap")).await.unwrap();
+    let (answers, refusals, _) = tally(&mut ws, "cap").await;
+    assert_eq!((answers, refusals), (63, 7), "64 pairs in all, then refused");
+
+    // An ask naming more than 64 devices is no ask.
+    let many: Vec<String> = (0..65).map(|i| format!("d{i}")).collect();
+    ws.send(text(json!({"type":"child_machines","subId":"s","threadId":"u","devices":many}))).await.unwrap();
+    ws.send(barrier("many")).await.unwrap();
+    let tallied = tally(&mut ws, "many").await;
+    assert_eq!((tallied.0, tallied.1), (0, 0));
 }
 
 /// A member reads this host's own cards; includeRemote is forced off, so remote cards never travel two hops.

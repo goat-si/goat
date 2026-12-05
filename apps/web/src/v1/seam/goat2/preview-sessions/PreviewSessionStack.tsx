@@ -14,8 +14,11 @@ import { TimelineThreadContext } from "../timeline/threadContext.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { Placeholder, PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
 import { useGoat2HostedBrowserTab } from "../browser/Goat2BrowserHost.tsx";
+import { useThreadHold } from "../browser/personHold.ts";
 import { AGENT_CARDS_SCROLL_ATTRIBUTE, NativeBrowserPicture } from "./NativeBrowserPicture.tsx";
 import { useDocumentVisible } from "./livePictureSource.ts";
+import { BrowserEnginePill } from "../browser/BrowserEnginePill.tsx";
+import { useLocalMachineName } from "../browser/localMachineName.ts";
 
 export interface PreviewCard {
   readonly id: string;
@@ -45,16 +48,22 @@ interface CardsProps {
  * A card's picture. A browser tab this window hosts shows its own webview over the picture (GOAT 1 AgentScreenCard.tsx
  * :550-563 @916b5ccc1b2); any other session, or a hosted tab the card cannot show, shows PreviewSessionPicture. A card
  * is a passive view and never shows a page a person drives; the large card is their own view (v1 :253-259).
+ * The mask does not depend on the tab being drawn here or the session running (v1 masks on the owner alone): a browser
+ * card whose tab this window does not host (a screen_run card with only a screenshot, a hibernated or closed tab) has
+ * unknown ownership, so it fails closed while a person holds any browser tab of its thread (personHold.ts).
+ * A window that could not know who held what (personHold.ts) says so in the mask.
  */
 function CardPicture({ card, stopped, large, controls }: { readonly card: PreviewCard; readonly stopped: boolean; readonly large: boolean; readonly controls: (layer: { readonly overWebview: boolean }) => ReactNode }) {
   const t = useWebT();
   const browser = card.kind === "browser";
   const hosted = useGoat2HostedBrowserTab(browser ? card.threadId : undefined, browser ? card.tabId : undefined);
+  const threadHold = useThreadHold(browser ? card.threadId : undefined);
   const visible = useDocumentVisible();
   const layoutVersion = useContext(AgentStackLayoutContext);
   const picture = <div className="flex size-full items-center justify-center overflow-hidden text-muted-foreground"><TimelineThreadContext.Provider value={card.threadId ?? null}><PreviewSessionPicture card={card} stopped={stopped} /></TimelineThreadContext.Provider></div>;
-  if (hosted && card.status !== "stopped" && !large && (hosted.personHeld || hosted.overlay?.controller === "human")) {
-    return <><div className="flex size-full items-center justify-center overflow-hidden"><Placeholder icon="person" text={t("previewSessions.personInControl")} /></div>{controls({ overWebview: false })}</>;
+  const mask = !browser ? null : hosted ? (large ? null : hosted.overlay?.controller === "human" ? "person" : hosted.hold) : threadHold;
+  if (mask) {
+    return <><div data-browser-card-mask={mask} className="flex size-full items-center justify-center overflow-hidden"><Placeholder icon={mask === "person" ? "person" : "lock"} text={t(mask === "person" ? "previewSessions.personInControl" : "previewSessions.ownershipUnknown")} /></div>{controls({ overWebview: false })}</>;
   }
   if (hosted && card.status !== "stopped") {
     return <NativeBrowserPicture hosted={hosted} live={visible} layoutVersion={`${layoutVersion}|${large ? "large" : "card"}`} controls={controls} fallback={picture} />;
@@ -64,6 +73,10 @@ function CardPicture({ card, stopped, large, controls }: { readonly card: Previe
 
 export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidden = false, onStop, onTakeOver, onResume, threadId }: CardsProps) {
   const t = useWebT();
+  // Browser cards say which engine drives the tab and on which machine (PRD part3/engines.md:181). The cards are this
+  // machine's own threads (useComputerUseSessions skips cards with a machine), and a screen_run tab target is GOAT 2's
+  // built-in browser: the host has no other engine yet (contracts BrowserEngine is set nowhere in crates/ but tests).
+  const machineName = useLocalMachineName();
   const hidden = usePreviewSessionStack((state) => threadId ? state.hidden[threadId] ?? EMPTY : EMPTY);
   const dismiss = usePreviewSessionStack((state) => state.dismiss);
   const [localExpanded, setLocalExpanded] = useState<string | null>(null);
@@ -137,6 +150,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
         <div className={`relative aspect-[16/10] overflow-hidden rounded-xl bg-muted/70 ring-1 ring-inset ring-border ${large ? "p-4" : "p-2"}`}>
           <CardPicture card={card} stopped={stopped || card.status === "stopped"} large={large} controls={controls} />
         </div>
+        {card.kind === "browser" && <div className="mt-2 flex min-w-0"><BrowserEnginePill engine="builtin" device={machineName} /></div>}
         {card.kind !== "desktop" && card.status !== "stopped" && <p className="mt-2 text-xs text-muted-foreground">{t("previewSessions.browserStopHint")}</p>}
       </article>;
     })}

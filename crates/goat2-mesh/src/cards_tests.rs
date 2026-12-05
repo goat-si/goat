@@ -575,3 +575,80 @@ fn expiring_an_old_pin_does_not_remove_its_held_card() {
     assert!(p.contains_thread(&ThreadId::new("old")));
     assert_eq!(p.len(), 1);
 }
+
+/// Fleet scale H5 (docs/lanes/goat2_fleet_scale_100.md): over the cap, a card waiting on a person or running never
+/// gives way to an idle one, however much newer the idle cards are, live and in a replay.
+#[test]
+fn over_the_cap_a_waiting_or_running_card_is_kept_ahead_of_newer_idle_ones() {
+    let waiting = |id: &str, seq: u64, at: &str| {
+        let mut c = card(id, seq, "t", at);
+        c.status = goat2_contracts::ThreadStatus::NeedsYou;
+        c.open_asks = 1;
+        c
+    };
+    let running = |id: &str, seq: u64, at: &str| {
+        let mut c = card(id, seq, "t", at);
+        c.status = goat2_contracts::ThreadStatus::Running;
+        c
+    };
+    let mut p = MachineCards::new(machine(), cap(2));
+    p.changed(waiting("asks", 1, "2026-10-01T00:00:00Z"));
+    p.changed(running("works", 2, "2026-10-02T00:00:00Z"));
+    assert!(
+        p.changed(card("idle-new", 3, "t", "2026-11-30T00:00:00Z"))
+            .is_empty()
+    );
+    let held: Vec<String> = p.cards().iter().map(|c| c.id.to_string()).collect();
+    assert!(
+        held.contains(&"asks".to_owned()) && held.contains(&"works".to_owned()),
+        "{held:?}"
+    );
+
+    let mut q = MachineCards::new(machine(), cap(2));
+    q.reset(Epoch::new("remote-1"));
+    q.changed(card("idle-a", 1, "t", "2026-11-30T00:00:00Z"));
+    q.changed(waiting("asks", 2, "2026-10-01T00:00:00Z"));
+    q.changed(card("idle-b", 3, "t", "2026-11-29T00:00:00Z"));
+    q.caught_up(Epoch::new("remote-1"), 3);
+    let held: Vec<String> = q.cards().iter().map(|c| c.id.to_string()).collect();
+    assert!(
+        held.contains(&"asks".to_owned()),
+        "a replay keeps the waiting card: {held:?}"
+    );
+}
+
+/// Review P2 of 899445555f4f: a card that finishes on a machine over the cap asks for a replay only when it became
+/// the lowest held card (a card left out may now outrank it), never when it still outranks another held card.
+#[test]
+fn a_finished_card_asks_for_a_replay_only_when_it_becomes_the_lowest_held_card() {
+    let running = |id: &str, seq: u64, at: &str| {
+        let mut c = card(id, seq, "t", at);
+        c.status = goat2_contracts::ThreadStatus::Running;
+        c
+    };
+    // held: running "new" (newest), idle "mid"; left out: idle "old".
+    let mut p = MachineCards::new(machine(), cap(2));
+    p.changed(running("new", 1, "2026-11-30T00:00:00Z"));
+    p.changed(card("mid", 2, "t", "2026-11-20T00:00:00Z"));
+    p.changed(card("old", 3, "t", "2026-11-01T00:00:00Z"));
+    p.caught_up(Epoch::new("r"), 3);
+    assert_eq!(p.omitted(), 1);
+    // "new" finishes with the same time: it still outranks "mid", so nothing left out can outrank it.
+    p.changed(card("new", 4, "t", "2026-11-30T00:00:00Z"));
+    assert_eq!(
+        p.resume_from(),
+        Some((Epoch::new("r"), 3)),
+        "no replay wanted"
+    );
+
+    // held: running "early" (oldest time), idle "late"; left out: idle "between".
+    let mut q = MachineCards::new(machine(), cap(2));
+    q.changed(running("early", 1, "2026-11-01T00:00:00Z"));
+    q.changed(card("late", 2, "t", "2026-11-30T00:00:00Z"));
+    q.changed(card("between", 3, "t", "2026-11-15T00:00:00Z"));
+    q.caught_up(Epoch::new("r"), 3);
+    assert_eq!(q.omitted(), 1);
+    // "early" finishes: now the lowest held card, and "between" (left out) is newer: a replay is wanted.
+    q.changed(card("early", 4, "t", "2026-11-01T00:00:00Z"));
+    assert_eq!(q.resume_from(), None, "a refill is wanted");
+}

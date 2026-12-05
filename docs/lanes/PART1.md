@@ -116,7 +116,8 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
      squash that broke and pushes nothing; the desk drops that branch (and branches stacked on it) and reruns. A red
      CI on a pushed train is bisected the same way, by squash commit.
      **Precheck first (owner 2026-12-05):** before the long macOS gate the desk runs `scripts/train-precheck.sh
-     <branch>@<sha> ...` on an idle Linux machine (cc-12/13/14, GOAT task): the same squashes on origin/goat2, only
+     <branch>@<sha> ...` on an idle Linux machine (cc-12/13/14, GOAT task; it needs a GOAT 1 checkout at V1_REF for
+     the v1 lift check, landing-speed.md 4.3): the same squashes on origin/goat2, only
      the compile and the cheap combined checks (contracts tests, typecheck, ratchets, v1 lift, markers), every
      offender named and dropped; no lock, no push. The desk bounces the offenders and gates the rest. The gate itself
      runs that cheap stage right after `cargo check` and before clippy and the long tests (landing-speed.md 4.4).
@@ -143,6 +144,7 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
      gets a finished result.
   10. After the push the squash SHA is reported (the desk tells each lane; a self-landing lane uses origin.report or
      thread.report_result) and the lane ends.
+  11. Desk rules for pipelined trains, candidate conflicts, moving tips, flakes, sharding and ratchets: `docs/operations/landing-speed.md`.
 - **Speed rules (owner 2026-11-30 "squash, it is too slow"):**
   1. **Squash only.** Every merge goes through `bash <(git show origin/goat2:scripts/lane-merge.sh) goat2_<lane> "<what>"`
      (always the current script from goat2). No `git merge --no-ff` into goat2 any more; the manual block below is

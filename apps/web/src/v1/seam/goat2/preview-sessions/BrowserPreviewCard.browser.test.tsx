@@ -38,7 +38,7 @@ function reportController(runtimeTabId: string, controller: "human" | "none") {
 
 // Loaded after the fake bridge exists: the bridge seam reads window.goat2Desktop.preview once.
 const { HostClient } = await import("../../../../host/client.ts");
-const { FakeHost } = await import("../../../../host/fakeHost.ts");
+const { FakeHost, item, line } = await import("../../../../host/fakeHost.ts");
 const { demoWorld } = await import("../../../../host/demoWorld.ts");
 const { HostProvider } = await import("../../../../host/HostProvider.tsx");
 const { memoryStorage } = await import("../../../../host/outbox.ts");
@@ -50,22 +50,49 @@ const { V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsPo
 const { usePreviewSessionStack } = await import("./previewSessionStackStore");
 
 const cleanups: Array<() => void> = [];
-afterEach(() => {
+afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) cleanup();
+  localStorage.clear();
+  sessionStorage.clear();
+  // Each test starts as a freshly loaded window: no holds, no evidence (personHold.ts).
+  await import("../browser/personHold").then((module) => module.reloadPersonHoldsForTests(), () => undefined);
 });
 
-/** One local thread with an active run, served by the demo host. */
-function world() {
+/** A 1x1 PNG: the screenshot a goat_screen_run cell gave the model. */
+const SHOT_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+
+/**
+ * One local thread with an active run, served by the demo host; with `screenRunTab`, a goat_screen_run call on a tab
+ * labelled so, completed now with a screenshot (a browser card with an image and no tab id), and with `second`, a second
+ * local thread with an active run.
+ */
+function world(options: { readonly screenRunTab?: string; readonly second?: boolean } = {}) {
   const base = demoWorld();
-  const id = Object.keys(base.threads).find((key) => !base.threads[key]!.card.machine && !base.threads[key]!.card.archivedAt)!;
-  const thread = base.threads[id]!;
-  thread.card = { ...thread.card, activeRunId: "run-browser", status: "running", archivedAt: null, fenced: null, machine: null } as typeof thread.card;
-  return { base, id };
+  const local = Object.keys(base.threads).filter((key) => !base.threads[key]!.card.machine && !base.threads[key]!.card.archivedAt);
+  const id = local[0]!;
+  const activate = (key: string, runId: string) => {
+    const thread = base.threads[key]!;
+    thread.card = { ...thread.card, activeRunId: runId, status: "running", archivedAt: null, fenced: null, machine: null } as typeof thread.card;
+  };
+  activate(id, "run-browser");
+  const otherId = options.second ? local[1]! : null;
+  if (otherId) activate(otherId, "run-other");
+  if (options.screenRunTab) {
+    const thread = base.threads[id]!;
+    const now = new Date().toISOString();
+    const seq = (thread.lines.at(-1)?.seq ?? 0) + 1;
+    const image = { attachmentId: "shot", mimeType: "image/png", width: 1, height: 1, byteLen: 70 };
+    const call = item(id, "run-browser", "call-shot", now, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [{ kind: "tab", label: options.screenRunTab }] } } });
+    const cell = item(id, "run-browser", "cell-shot", now, { type: "screen_cell", cellStatus: "completed", action: "observe", durationMs: 1, images: [image] });
+    thread.lines.push(line(seq, now, { type: "item.completed", runId: "run-browser", engineLocator: null, item: call }), line(seq + 1, now, { type: "item.completed", runId: "run-browser", engineLocator: null, item: cell }));
+    thread.assets = { ...thread.assets, shot: { mime: "image/png", body: `data:image/png;base64,${SHOT_PNG}` } };
+  }
+  return { base, id, otherId };
 }
 
-async function mount(viewport: { width: number; height: number }, detailsHeight: number) {
+async function mount(viewport: { width: number; height: number }, detailsHeight: number, options: { readonly screenRunTab?: string; readonly second?: boolean; readonly agentActs?: boolean } = {}) {
   await page.viewport(viewport.width, viewport.height);
-  const { base, id } = world();
+  const { base, id, otherId } = world(options);
   const fake = new FakeHost(base, { runStepMs: 60_000 });
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
   const card = base.threads[id]!.card;
@@ -118,7 +145,12 @@ async function mount(viewport: { width: number; height: number }, detailsHeight:
     context.fillStyle = `rgb(${rgb.join(",")})`;
     context.fillRect(0, 0, frame.width, frame.height);
   };
-  return { id, ref, paint, frame, webview, runtimeTabId, fake };
+  // The agent drives its tab (personHold.ts: a card shows a page only once this window has seen the agent act on it).
+  if (options.agentActs !== false) {
+    emitCursor(fake, id, runtimeTabId, "moving", 1);
+    emitCursor(fake, id, runtimeTabId, "acting", 2);
+  }
+  return { id, otherId, ref, paint, frame, webview, runtimeTabId, fake, client, threadKey };
 }
 
 const article = () => document.querySelector<HTMLElement>('aside[aria-label] article[aria-label^="agent.test"]');
@@ -206,19 +238,49 @@ it("keeps the card visible and bounded when a tall Details card leaves no room u
   await page.screenshot({ path: "../../../../../../.vitest/browser-preview-card-tall-details.png" });
 });
 
+/**
+ * A host agent_cursor frame for a thread, served through HostClient. The host's tab cursor target id is the desktop's
+ * runtime tab id (goat2-host-screen tabs.rs tab_cursor_ref).
+ */
+function emitCursor(fake: InstanceType<typeof FakeHost>, threadId: string, targetId: string, phase: "moving" | "acting" | "thinking" | "hidden", sequence: number, runId = "run-browser") {
+  fake.emitAgentCursor(threadId, { identity: { environmentId: threadId, runId, turnId: "turn-1", targetId, generation: 1, sequence }, phase, point: { fx: 0.5, fy: 0.5 }, label: "GOAT" });
+}
+
+/** The mask a browser card shows, by its reason ("person" or "unknown"), or null. */
+const maskOf = (card: HTMLElement | null) => card?.querySelector<HTMLElement>("[data-browser-card-mask]")?.dataset.browserCardMask ?? null;
+const masked = () => maskOf(article()) !== null || article()?.textContent?.includes("A person is in control") === true;
+/** Lets frames and renders settle, then the card must still be masked. */
+async function staysMasked(frame: HTMLCanvasElement) {
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(masked()).toBe(true);
+  expect(middleOfPicture()).not.toBe(frame);
+}
+/** Waits until this window has received the agent cursor frame (frames reach the window asynchronously). */
+async function received(threadId: string, targetId: string, sequence: number) {
+  const { useAgentCursorStore } = await import("../browser/agentCursorStore");
+  await expect.poll(() => useAgentCursorStore.getState().byThreadId[threadId]?.[targetId]?.identity.sequence).toBe(sequence);
+}
+const shotCard = () => document.querySelector<HTMLElement>('aside[aria-label] article[aria-label^="shot.test"]');
+/** Another window of this app, as personHold.ts's channel sees it. */
+function otherWindow() {
+  const channel = new BroadcastChannel("goat2:browser-person-hold");
+  const received: unknown[] = [];
+  channel.onmessage = (event) => received.push(event.data);
+  cleanups.push(() => channel.close());
+  return { channel, received };
+}
+
 it("keeps a small card from showing the page once a person takes the tab, through idle time, until the agent acts on it again", async () => {
   const { id, frame, runtimeTabId, fake } = await mount({ width: 1600, height: 900 }, 120);
-  /** The host's agent_cursor frame for this tab, as the agent's browser actions report it (served through HostClient). */
-  const agentCursor = (phase: "moving" | "acting", sequence: number) =>
-    fake.emitAgentCursor(id, { identity: { environmentId: "goat2-local", runId: "run-browser", turnId: "turn-1", targetId: "tab:agent-tab", generation: 1, sequence }, phase, point: { fx: 0.5, fy: 0.5 }, label: "GOAT" });
+  const agentCursor = (phase: "moving" | "acting", sequence: number) => emitCursor(fake, id, runtimeTabId, phase, sequence);
   await expect.poll(article).not.toBeNull();
   await expect.poll(middleOfPicture).toBe(frame);
   reportController(runtimeTabId, "human");
   await expect.poll(() => article()?.textContent).toContain("A person is in control");
   await expect.poll(middleOfPicture).not.toBe(frame);
   // The agent's cursor moving while the person is still typing does not give the tab back (the desktop refuses it then).
-  agentCursor("moving", 1);
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  agentCursor("moving", 10);
+  await received(id, runtimeTabId, 10);
   expect(article()?.textContent).toContain("A person is in control");
   // The desktop's input indicator drops back 750 ms after the person's last key; the tab is still theirs.
   reportController(runtimeTabId, "none");
@@ -232,8 +294,164 @@ it("keeps a small card from showing the page once a person takes the tab, throug
   await expect.poll(() => article()?.textContent).toContain("A person is in control");
   await expect.poll(middleOfPicture).not.toBe(frame);
   // The agent acts on the tab again: the card shows the live page again.
-  agentCursor("acting", 2);
+  agentCursor("acting", 11);
   await expect.poll(middleOfPicture).toBe(frame);
   expect(article()?.textContent).not.toContain("A person is in control");
 });
 
+it("does not give the tab back for cursor updates on another tab or thread after the person's own-tab cursor", async () => {
+  const { id, otherId, frame, runtimeTabId, fake, threadKey } = await mount({ width: 1600, height: 900 }, 120, { second: true });
+  for (const listener of agentTabListeners) listener({ action: "open", threadKey, tabId: "other-tab", url: "https://other.test/" });
+  const otherTab = goat2RuntimeTabId(rightPanelThreadRef(id), "other-tab");
+  await expect.poll(middleOfPicture).toBe(frame);
+  reportController(runtimeTabId, "human");
+  await expect.poll(masked).toBe(true);
+  // The agent's cursor on this tab moves while the person types (refused by the desktop then), then their input goes idle.
+  emitCursor(fake, id, runtimeTabId, "moving", 10);
+  await received(id, runtimeTabId, 10);
+  reportController(runtimeTabId, "none");
+  await staysMasked(frame);
+  // Cursor updates for another tab of the thread and for another thread are not this tab's agent acting.
+  emitCursor(fake, id, otherTab, "acting", 2);
+  emitCursor(fake, otherId!, `["goat2-local","${otherId}",null,"agent-tab"]`, "acting", 3);
+  emitCursor(fake, id, otherTab, "moving", 4);
+  await staysMasked(frame);
+  // This tab's agent acting after the hold gives it back.
+  emitCursor(fake, id, runtimeTabId, "acting", 11);
+  await expect.poll(middleOfPicture).toBe(frame);
+});
+
+it("does not give the tab back for a replayed cursor frame the window already had before the hold", async () => {
+  const { id, frame, runtimeTabId, fake, client } = await mount({ width: 1600, height: 900 }, 120);
+  emitCursor(fake, id, runtimeTabId, "acting", 15);
+  await expect.poll(middleOfPicture).toBe(frame);
+  reportController(runtimeTabId, "human");
+  reportController(runtimeTabId, "none");
+  await expect.poll(masked).toBe(true);
+  // A reconnect clears this window's cursors and the host replays the latest snapshot of each live target: the same
+  // frame, nothing the agent did after the hold.
+  fake.drop();
+  await expect.poll(() => client.getSnapshot().connection).not.toBe("open");
+  fake.reconnect();
+  await expect.poll(() => client.getSnapshot().connection).toBe("open");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  emitCursor(fake, id, runtimeTabId, "acting", 15);
+  emitCursor(fake, id, runtimeTabId, "moving", 14);
+  await staysMasked(frame);
+  emitCursor(fake, id, runtimeTabId, "acting", 16);
+  await expect.poll(middleOfPicture).toBe(frame);
+});
+
+it("masks a screen_run browser card with only a screenshot while a person holds a tab of its thread", async () => {
+  const { runtimeTabId } = await mount({ width: 1600, height: 900 }, 120, { screenRunTab: "shot.test" });
+  await expect.poll(() => shotCard()?.querySelector("img") ?? null).not.toBeNull();
+  reportController(runtimeTabId, "human");
+  await expect.poll(() => shotCard()?.textContent ?? "").toContain("A person is in control");
+  expect(shotCard()!.querySelector("img")).toBeNull();
+  reportController(runtimeTabId, "none");
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(shotCard()!.querySelector("img")).toBeNull();
+});
+
+it("does not give the tab back for another machine's cursor on a tab with the same thread and tab id", async () => {
+  const { id, frame, runtimeTabId, fake } = await mount({ width: 1600, height: 900 }, 120);
+  await expect.poll(middleOfPicture).toBe(frame);
+  reportController(runtimeTabId, "human");
+  reportController(runtimeTabId, "none");
+  await expect.poll(masked).toBe(true);
+  emitCursor(fake, id, `machine-b:${id}:agent-tab`, "acting", 1);
+  emitCursor(fake, id, "agent-tab", "acting", 2);
+  emitCursor(fake, id, `machine-b:${id}:agent-tab`, "acting", 3);
+  await staysMasked(frame);
+});
+
+it("does not give the tab back for a frame the cursor store refuses: the same owner moving again after its cursor was hidden", async () => {
+  const { id, frame, runtimeTabId, fake } = await mount({ width: 1600, height: 900 }, 120);
+  emitCursor(fake, id, runtimeTabId, "acting", 10);
+  await expect.poll(middleOfPicture).toBe(frame);
+  reportController(runtimeTabId, "human");
+  reportController(runtimeTabId, "none");
+  await expect.poll(masked).toBe(true);
+  // The run's cursor on the tab ends (hidden); a late frame of that same owner is refused by the store, and by the hold.
+  emitCursor(fake, id, runtimeTabId, "hidden", 11);
+  emitCursor(fake, id, runtimeTabId, "moving", 12);
+  await staysMasked(frame);
+  // A new run's agent acting on the tab is accepted after the hidden cursor: the tab is the agent's again.
+  emitCursor(fake, id, runtimeTabId, "acting", 1, "run-next");
+  await expect.poll(middleOfPicture).toBe(frame);
+});
+
+it("masks every browser card after a reload, and says why, until the agent acts on that tab again", async () => {
+  const { id, frame, runtimeTabId, fake } = await mount({ width: 1600, height: 1400 }, 40, { screenRunTab: "shot.test" });
+  await expect.poll(middleOfPicture).toBe(frame);
+  await expect.poll(() => shotCard()?.querySelector("img") ?? null).not.toBeNull();
+  reportController(runtimeTabId, "human");
+  reportController(runtimeTabId, "none");
+  await expect.poll(masked).toBe(true);
+  // A reloaded window has no evidence of who drives the tab; the desktop's "human" expired 750 ms after the last key.
+  const { reloadPersonHoldsForTests } = await import("../browser/personHold");
+  reloadPersonHoldsForTests();
+  await staysMasked(frame);
+  expect(maskOf(article())).toBe("unknown");
+  expect(article()!.textContent).toContain("GOAT can't tell yet who is using this page");
+  expect(maskOf(shotCard())).toBe("unknown");
+  expect(shotCard()!.querySelector("img")).toBeNull();
+  // The first frame the reloaded window gets for the tab (the host's replay) may predate the hold.
+  emitCursor(fake, id, runtimeTabId, "acting", 17);
+  await staysMasked(frame);
+  emitCursor(fake, id, runtimeTabId, "acting", 18);
+  await expect.poll(middleOfPicture).toBe(frame);
+  await expect.poll(() => shotCard()?.querySelector("img") ?? null).not.toBeNull();
+});
+
+it("a new window masks the cards whatever storage holds (a readable marker, corrupt or missing holds) until the agent acts", async () => {
+  // What earlier GOAT builds left behind: the "holds saved" marker and an unreadable hold record.
+  localStorage.setItem("goat2:browser-hold-store-ok:v1", "1");
+  localStorage.setItem("goat2:browser-person-hold:v1", "{not json");
+  // A new window starts with its own, empty sessionStorage.
+  sessionStorage.clear();
+  const { reloadPersonHoldsForTests } = await import("../browser/personHold");
+  reloadPersonHoldsForTests();
+  const { id, frame, runtimeTabId, fake } = await mount({ width: 1600, height: 900 }, 120, { agentActs: false });
+  await expect.poll(() => maskOf(article())).toBe("unknown");
+  await staysMasked(frame);
+  // Another machine's cursor on the same thread and tab id says nothing about this window's tab.
+  emitCursor(fake, id, `machine-b:${id}:agent-tab`, "acting", 1);
+  emitCursor(fake, id, `machine-b:${id}:agent-tab`, "acting", 2);
+  await staysMasked(frame);
+  emitCursor(fake, id, runtimeTabId, "moving", 1);
+  emitCursor(fake, id, runtimeTabId, "acting", 2);
+  await expect.poll(middleOfPicture).toBe(frame);
+});
+
+it("hears another window's hold at once, and tells the other windows its own", async () => {
+  const { id, frame, runtimeTabId, fake } = await mount({ width: 1600, height: 1400 }, 40, { screenRunTab: "shot.test" });
+  await expect.poll(middleOfPicture).toBe(frame);
+  const other = otherWindow();
+  // A person takes the tab in another window of this app: this window has nothing in storage to read, only the channel.
+  other.channel.postMessage({ type: "hold", threadId: id, runtimeTabId });
+  await expect.poll(() => maskOf(article())).toBe("person");
+  await staysMasked(frame);
+  expect(shotCard()!.querySelector("img")).toBeNull();
+  emitCursor(fake, id, runtimeTabId, "acting", 10);
+  await expect.poll(middleOfPicture).toBe(frame);
+  // A person takes it here: the other windows hear it.
+  reportController(runtimeTabId, "human");
+  await expect.poll(() => other.received).toContainEqual({ type: "hold", threadId: id, runtimeTabId });
+});
+
+it("ends the hold of a tab closed while this window never showed it", async () => {
+  const { id, ref, fake } = await mount({ width: 1600, height: 900 }, 120, { screenRunTab: "shot.test" });
+  await expect.poll(() => shotCard()?.querySelector("img") ?? null).not.toBeNull();
+  // A tab kept in the thread's right panel and never shown here, held by a person in another window.
+  useRightPanelStore.getState().openBrowser(ref, "kept-tab");
+  toggleThreadRightPanel(id);
+  const kept = goat2RuntimeTabId(ref, "kept-tab");
+  otherWindow().channel.postMessage({ type: "hold", threadId: id, runtimeTabId: kept });
+  await expect.poll(() => maskOf(shotCard())).toBe("person");
+  useRightPanelStore.getState().closeSurface(ref, "browser:kept-tab");
+  // The closed tab's hold is gone; the screenshot waits for the agent acting again in the thread.
+  await expect.poll(() => maskOf(shotCard())).toBe("unknown");
+  emitCursor(fake, id, goat2RuntimeTabId(ref, "agent-tab"), "acting", 10);
+  await expect.poll(() => shotCard()?.querySelector("img") ?? null).not.toBeNull();
+});

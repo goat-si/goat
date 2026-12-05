@@ -1248,6 +1248,7 @@ dependencies = [
  "libc",
  "serde_json",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1654,6 +1655,7 @@ dependencies = [
  "goat2-host-worktree",
  "hmac",
  "libc",
+ "notify",
  "rand 0.9.5",
  "serde",
  "serde_json",

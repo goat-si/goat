@@ -9,11 +9,13 @@ import { App } from "./App.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { HostProvider, createHostFromLocation } from "./host/HostProvider.tsx";
 import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard.ts";
+import { installOverlayScrollbars } from "./shell/overlayScrollbars.ts";
 import { UiStore } from "./ui-state/uiState.ts";
 import { sceneUi } from "./scenes.ts";
 
 guardDomAgainstPageTranslation();
 initializeAppearance();
+installOverlayScrollbars();
 
 const host = createHostFromLocation();
 const scene = new URLSearchParams(location.search).get("fake");

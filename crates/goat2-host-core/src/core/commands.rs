@@ -2398,11 +2398,21 @@ async fn handle_merge_back_inner(
         return reply;
     }
     // External work runs outside the lock so other commands can proceed.
+    if matches!(frame, Command::GitRunAction { .. })
+        && !crate::forge::git_actions::progress::admission_allowed()
+    {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "peer authorization revoked before command admission",
+        ));
+    }
     let remote_control = is_remote_control(host, &frame);
     let unlocked = remote_control
         || matches!(
             frame,
             Command::FleetUpdateCheck { .. }
+            | Command::IdentityRead { .. }
+            | Command::IdentitySet { .. }
             | Command::SearchAcpRegistry { .. }
             | Command::PrepareAcpRegistryAgent { .. }
             | Command::RescanGlobalSkills { .. }
@@ -2500,6 +2510,8 @@ async fn handle_merge_back_inner(
             | Command::ComputerUsePermissions { .. }
             // ssh_hosts_list reads ~/.ssh again on every call (lane goat2_ssh_fleet_connect review R1 P2).
             | Command::SshHostsList { .. }
+            // identity_read reads Pen and Tailscale again on every call (first run polls it after a save).
+            | Command::IdentityRead { .. }
     );
     // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
     // thread's actor when it admits the input (see [send_with_attachments]).
@@ -3850,6 +3862,9 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::LinkThreadPullRequest { .. }
         | Command::UnlinkThreadPullRequest { .. }
         | Command::SubscribePullRequest { .. }
+        | Command::SubscribeVcsStatus { .. }
+        | Command::SubscribeVcsBranch { .. }
+        | Command::VcsRefreshUpstream { .. }
         | Command::SearchThreads { .. }
         | Command::SubscribeTerminal { .. }
         | Command::TerminalInput { .. }
@@ -3897,6 +3912,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SshHostsList { .. }
         | Command::SshConnect { .. }
         | Command::SshForget { .. }
+        | Command::IdentityRead { .. }
+        | Command::IdentitySet { .. }
         | Command::FleetUpdateCheck { .. }
         | Command::FleetUpdateApply { .. }
         | Command::OpencodexSync { .. }
@@ -4401,6 +4418,39 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
                 .map_err(|m| command_error(Reason::InvalidRequest, m))?;
             Ok(CommandValue {
                 ssh_forget: Some(Box::new(forgotten)),
+                ..CommandValue::default()
+            })
+        }
+        Command::IdentityRead { .. } => {
+            let identity =
+                crate::identity::read(&host.inner.opts.data_dir, host.identity_probes()).await;
+            Ok(CommandValue {
+                identity: Some(Box::new(identity)),
+                ..CommandValue::default()
+            })
+        }
+        Command::IdentitySet {
+            owner_name,
+            machine_name,
+            ..
+        } => {
+            let identity = crate::identity::set(
+                &host.inner.opts.data_dir,
+                host.identity_probes(),
+                owner_name,
+                machine_name,
+            )
+            .await
+            .map_err(|e| match e {
+                crate::identity::IdentityError::Invalid(m) => {
+                    command_error(Reason::InvalidRequest, m)
+                }
+                crate::identity::IdentityError::Unavailable(m) => {
+                    command_error(Reason::NotAvailable, m)
+                }
+            })?;
+            Ok(CommandValue {
+                identity: Some(Box::new(identity)),
                 ..CommandValue::default()
             })
         }
@@ -6120,7 +6170,8 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 if let Some(selection) = applied {
                     #[cfg(test)]
                     pause_test_memory(&format!("bot-profile-pause:{thread_id}")).await;
-                    crate::bot::registry::update_bot(host, &bot.bot_id, |b| {
+                    // The person's pick, even when it equals the host's own (no silent move).
+                    crate::bot::registry::update_bot_selecting(host, &bot.bot_id, true, |b| {
                         b.default_model_selection = selection
                     })
                     .map_err(store_error)?;
@@ -6212,7 +6263,8 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 sanitized_selection,
                 crate::bot::registry::bot_of_thread(host, &thread_id),
             ) {
-                crate::bot::registry::update_bot(host, &bot.bot_id, |b| {
+                // The person's pick, even when it equals the host's own (no silent move).
+                crate::bot::registry::update_bot_selecting(host, &bot.bot_id, true, |b| {
                     b.default_model_selection = selection
                 })
                 .map_err(store_error)?;
@@ -6728,6 +6780,7 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             memory_dream_enabled,
             memory_dream_require_l1_approval,
             memory_semantic_enabled,
+            automatic_git_fetch_interval,
             ..
         } => {
             let mut next_memory_settings = None;
@@ -6870,6 +6923,9 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     if let Some(on) = memory_semantic_enabled {
                         s.memory_semantic_enabled = on;
                     }
+                    if let Some(ms) = automatic_git_fetch_interval {
+                        s.automatic_git_fetch_interval = ms;
+                    }
                     next_memory_settings = Some((
                         s.memory_enabled,
                         s.memory_sync_enabled,
@@ -6891,6 +6947,9 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     l1_approval,
                     sem_on,
                 );
+            }
+            if let Some(ms) = automatic_git_fetch_interval {
+                host.inner.forge.set_automatic_git_fetch_interval(ms);
             }
             Ok(CommandValue::default())
         }
@@ -7042,6 +7101,12 @@ async fn execute_14(host: &Host, frame: Command) -> Executed {
             .await
             {
                 return Err(Refused::passing_error(err));
+            }
+            if !crate::forge::git_actions::progress::admission_allowed() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::NotAllowed,
+                    "peer authorization revoked before command admission",
+                )));
             }
             let input = crate::forge::git_actions::StackedActionInput {
                 cwd: cwd_path.clone(),
@@ -8968,6 +9033,9 @@ impl WsHost for Host {
     fn serves_ssh_connect(&self) -> bool {
         true
     }
+    fn serves_machine_identity(&self) -> bool {
+        true
+    }
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
         Some(self.inner.memory.clone())
     }
@@ -9124,6 +9192,32 @@ impl WsHost for Host {
         thread_id: &ThreadId,
     ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
         self.watch(thread_id)
+    }
+    fn open_thread_view(&self, thread_id: &ThreadId) -> Option<Box<dyn Send + Sync>> {
+        Some(Box::new(
+            self.inner.remote_dispatch.view_thread(self, thread_id),
+        ))
+    }
+    fn open_remote_thread_view(&self) -> Option<Box<dyn crate::api::RemoteThreadView>> {
+        Some(Box::new(self.inner.remote_dispatch.open_remote_view(self)))
+    }
+    fn thread_child_machines(
+        &self,
+        thread_id: &ThreadId,
+        devices: &[String],
+    ) -> Vec<serde_json::Value> {
+        self.inner
+            .remote_dispatch
+            .thread_child_machines(self, thread_id, devices)
+    }
+    fn mesh_bound_devices(&self) -> Vec<String> {
+        self.inner
+            .pen_links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|links| links.bound_devices(64))
+            .unwrap_or_default()
     }
 
     fn live_streams(
@@ -9287,6 +9381,7 @@ impl WsHost for Host {
                 && self.inner.screen_relay.is_attached(),
             provider_routes: self.inner.providers.routes(),
             git_text_generation: crate::git_text::ready(self),
+            folders_not_responding: crate::core::folders_not_responding(),
         })
     }
 
@@ -9352,15 +9447,21 @@ impl WsHost for Host {
             Err(reason) => return Some(Err(reason.clone())),
         };
         let status = crate::api::WsHost::host_status(self)?;
+        let folders_not_responding = status.folders_not_responding;
         let reading = self
             .inner
             .fleet_reading
             .lock()
             .expect("fleet reading")
             .clone();
-        let sample = reading.and_then(|reading| {
-            goat2_fleet::host_sample(&reading, status.pressure, status.disk, status.admission)
-        });
+        let sample = reading
+            .and_then(|reading| {
+                goat2_fleet::host_sample(&reading, status.pressure, status.disk, status.admission)
+            })
+            .map(|mut sample| {
+                sample.folders_not_responding = folders_not_responding;
+                sample
+            });
         let mut snapshot = goat2_fleet::this_device(
             machine.clone(),
             &goat2_host_kit::build_info::version(),
@@ -9416,13 +9517,19 @@ impl WsHost for Host {
     ) -> Option<crate::diagnostics::HostDiagnosticsSnapshot> {
         let diag = self.inner.diagnostics.as_ref()?;
         let status = crate::api::WsHost::host_status(self);
-        let (pressure, disk, admission) = match status {
-            Some(s) => (Some(s.pressure), Some(s.disk), Some(s.admission)),
-            None => (None, None, None),
+        let (pressure, disk, admission, folders_not_responding) = match status {
+            Some(s) => (
+                Some(s.pressure),
+                Some(s.disk),
+                Some(s.admission),
+                s.folders_not_responding,
+            ),
+            None => (None, None, None, Vec::new()),
         };
         let mut snapshot = diag
             .collect_snapshot(opts, pressure, disk, admission, Some(&self.inner.stall))
             .await;
+        snapshot.folders_not_responding = folders_not_responding;
         snapshot.mcp_servers = Some(self.mcp_telemetry_snapshot().await);
         Some(snapshot)
     }

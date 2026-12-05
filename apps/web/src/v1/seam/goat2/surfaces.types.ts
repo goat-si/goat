@@ -73,6 +73,8 @@ export declare const RailAccountMenu: ComponentType<{
   readonly identity?: RailAccountIdentity | null | undefined;
   readonly platform?: string | undefined;
   readonly onOpen: (path: string) => void;
+  /** Opens the machine list (rail Machines / Fleet); the menu shows "Machines" only when set. */
+  readonly onOpenMachines?: (() => void) | undefined;
 }>;
 export declare const RailDestinationTooltip: ComponentType<{
   readonly label: ReactNode;
@@ -725,6 +727,14 @@ export declare function useThreadRightPanel(threadId: string | null): {
 export declare function toggleThreadRightPanel(threadId: string | null): void;
 export declare function toggleThreadDiffPanel(threadId: string | null): void;
 export declare function closeThreadRightPanelTab(threadId: string | null): boolean;
+/** Cmd+Shift+J: opens or closes the thread's Browser tab (GOAT 1 togglePreviewPanel); false without a built-in browser. */
+export declare function toggleThreadBrowser(threadId: string | null): boolean;
+/** Cmd+Shift+T: reopens the last closed right-panel tab of a thread known here; returns that thread's id, or null. */
+export declare function reopenClosedRightPanelView(
+  facts: (threadId: string) => { readonly known: boolean; readonly hasWorkspace: boolean },
+): string | null;
+/** True when a closed right-panel tab is waiting to be reopened. */
+export declare function hasClosedRightPanelViews(): boolean;
 export declare const V1AgentsDetailsSection: ComponentType<{
   readonly threadId: string;
   readonly card: import("@goat2/contracts-rs").ThreadCard;
@@ -752,6 +762,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   onOpenThread: (threadId: string) => void;
   /** Rows after the last entry (GOAT 2's outbox). */
   footer?: import("react").ReactNode;
+  /** S5c-C2: a caption under bot replies (what each ran on, confirmed facts only), by assistant message id. */
+  replyCaptions?: ReadonlyMap<string, import("react").ReactNode> | undefined;
   /** Older log pages (v1 TimelineHistoryControl). */
   history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void } | undefined;
   cwd?: string | undefined;
@@ -778,8 +790,6 @@ export declare const V1ThreadTimeline: ComponentType<{
   starting?: boolean;
   /** The host stopped writing this thread (card.fenced): no live run, no Working row. */
   stopped?: boolean;
-  /** Provider work the turn left running holds it open (v1 backgroundWorkHoldsCompletion): the Working row stays. */
-  backgroundWork?: boolean;
   isCompacting?: boolean;
   awaitingRequestId?: string | null;
   onUnsnooze?: (() => void) | undefined;
@@ -834,6 +844,9 @@ export declare const V1ThreadTimeline: ComponentType<{
   locale?: CuaLocale | undefined;
   /** The composer area below the timeline (for ScrollToEndButton clearance and centering parity with GOAT 1). */
   composerArea?: HTMLElement | null | undefined;
+  /** An in-flow strip between the timeline and its composer: the Scroll to end pill shows there, off the timeline's text
+   * (the right panel's agent detail; goat2_ts_agents_panel_render). */
+  scrollToEndDock?: HTMLElement | null | undefined;
 }>;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */
@@ -852,6 +865,8 @@ export type V1DockResolve = { readonly requestId: string } & (
  */
 export declare function useV1RequestDock(input: {
   readonly threadId: string | null;
+  /** Where typed answers are kept across a remount (P1-04.1); the thread id when absent. */
+  readonly draftScope?: string | null;
   readonly openRequests: ReadonlyArray<V1DockRequest>;
   readonly requestItems: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
   readonly resolve: (body: V1DockResolve) => Promise<string | null>;
@@ -1022,7 +1037,7 @@ export declare function deriveStopAgentsTargetsForChildren(
 ): ReadonlyArray<import("@goat2/contracts-rs").StopAgentTarget>;
 
 /** Whether provider work an idle turn left running holds the turn open (GOAT 1 backgroundWorkHoldsCompletion over the
- * background-work banner's tasks): the timeline keeps its working row. */
+ * background-work banner's tasks). The turn stays parked at idle: the banner shows the work, the timeline no live row. */
 export declare function pendingBackgroundWorkHoldsTurn(input: {
   readonly parentThreadId: string;
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;

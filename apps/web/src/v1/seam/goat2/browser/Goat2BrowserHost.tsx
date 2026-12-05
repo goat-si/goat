@@ -45,44 +45,20 @@ import { threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { watchEnvironmentDevices } from "../device/agentOpenedDevices";
 import { updateAgentCursorSettings } from "./agentCursorSettings";
 import { subscribeHostAgentCursorSettings } from "./agentCursorSettings";
-import { clearThreadAgentCursors, selectAgentCursorForTab, subscribeHostAgentCursors, useAgentCursorStore } from "./agentCursorStore";
+import { clearThreadAgentCursors, subscribeHostAgentCursors, useAgentCursorStore } from "./agentCursorStore";
+import { type HoldReason, noteAgentCursorFrame, notePersonInput, releasePersonHolds, useTabHold } from "./personHold";
 import { BROWSER_REQUEST_GRACE_MS, DEFAULT_BROWSER_IDLE_TTL_MS, selectWarmBrowserTabIds } from "./browserWarmSet";
 import { goat2RuntimeTabId } from "./browserRuntimeTabId";
 import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSessions";
+import { closeWithoutReopenRecord, rememberClosedBrowserTabs } from "../rightPanel/reopenClosedTab";
+import { useClosedViewStore } from "../../../closedViewStore";
+import { getResolvedKeybindings, subscribeResolvedKeybindings } from "../keybindingsStore";
+import { forwardedPreviewShortcuts } from "./forwardedShortcuts";
 
 export { goat2RuntimeTabId } from "./browserRuntimeTabId";
 
 /** Runtime tab ids shown in this app session (their guest may start); app start = none. */
 const useShownBrowserTabs = create<{ readonly shown: ReadonlySet<string>; readonly requests: ReadonlyMap<string, { version: number; at: number }>; readonly hibernated: ReadonlySet<string> }>()(() => ({ shown: new Set<string>(), requests: new Map(), hibernated: new Set() }));
-/**
- * Runtime tab ids a person has taken from the agent. The desktop's "human" controller is an input indicator that drops
- * back to "none" 750 ms after the last click or key (apps/desktop/src/preview/Input.ts:22); the tab stays the person's
- * until the agent acts on it again, as GOAT 1's owner stays "human" until a hand back (v1 AgentScreenCard.tsx:253-259
- * @916b5ccc1b2). The desktop's own "agent" claim (AutomationActions.ts claimTab) goes to the host's automation
- * listeners, never to this window's tab state, so the agent acting is read from the host's agent cursor for the tab:
- * a moving or acting cursor newer than the one seen when the person took the tab, while the person is not typing (the
- * desktop refuses the agent then, "user_in_control").
- */
-const usePersonHeldBrowserTabs = create<{ readonly held: ReadonlySet<string> }>()(() => ({ held: new Set<string>() }));
-/** Per held tab: the agent cursor on show when the person took it, and whether the person's input is still recent. */
-const personHold = new Map<string, { cursor: unknown; typing: boolean }>();
-function releasePersonControl(runtimeTabIds: ReadonlyArray<string>): void {
-  for (const id of runtimeTabIds) personHold.delete(id);
-  const { held } = usePersonHeldBrowserTabs.getState();
-  if (runtimeTabIds.some((id) => held.has(id))) usePersonHeldBrowserTabs.setState({ held: new Set([...held].filter((id) => !runtimeTabIds.includes(id))) });
-}
-function notePersonControl(entry: { readonly threadRef: ScopedThreadRef; readonly tab: { readonly tabId: string }; readonly runtimeTabId: string }, controller: "human" | "agent" | "none"): void {
-  const id = entry.runtimeTabId;
-  if (controller === "human") {
-    const cursor = selectAgentCursorForTab(useAgentCursorStore.getState().byThreadId, entry.threadRef.threadId, entry.tab.tabId, id).snapshot;
-    personHold.set(id, { cursor, typing: true });
-    const { held } = usePersonHeldBrowserTabs.getState();
-    if (!held.has(id)) usePersonHeldBrowserTabs.setState({ held: new Set([...held, id]) });
-    return;
-  }
-  const hold = personHold.get(id);
-  if (hold) hold.typing = false;
-}
 const agentOwnedTabs = new Set<string>();
 const NO_CARDS = {};
 const NOOP_SUBSCRIBE = () => () => undefined;
@@ -115,13 +91,14 @@ function markShown(runtimeTabIds: ReadonlyArray<string>): void {
 }
 
 function forgetShown(runtimeTabIds: ReadonlyArray<string>): void {
+  // A closed tab's person hold ends whether or not this window showed it (a hold can come from another window, personHold.ts).
+  releasePersonHolds(runtimeTabIds);
   const { shown } = useShownBrowserTabs.getState();
   if (!runtimeTabIds.some((tabId) => shown.has(tabId))) return;
   const next = new Set(shown);
   const requests = new Map(useShownBrowserTabs.getState().requests), hibernated = new Set(useShownBrowserTabs.getState().hibernated);
   for (const tabId of runtimeTabIds) { next.delete(tabId); requests.delete(tabId); hibernated.delete(tabId); agentOwnedTabs.delete(tabId); useAgentBrowserSessions.getState().close(tabId); forgetWebviewDocumentScroll(tabId); }
   useShownBrowserTabs.setState({ shown: next, requests, hibernated });
-  releasePersonControl(runtimeTabIds);
 }
 
 /** Preview resource ids of a thread's open Browser surfaces ("browser:<tabId>"). */
@@ -200,7 +177,7 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
   const surfaces = selectThreadRightPanelState(store.byThreadKey, panelRef);
   if (request.action === "close") {
     const surface = surfaces.surfaces.find((each) => each.kind === "preview" && each.resourceId === request.tabId);
-    if (surface) store.closeSurface(panelRef, surface.id);
+    if (surface) closeWithoutReopenRecord(() => store.closeSurface(panelRef, surface.id));
     return;
   }
   const existing = readGoat2ThreadBrowser(panelRef).tabs[request.tabId];
@@ -289,7 +266,7 @@ function closeFinishedAgentBrowserTabs(
     const surface = panel.surfaces.find(
       (item) => item.kind === "preview" && item.resourceId === entry.tab.tabId,
     );
-    if (surface) useRightPanelStore.getState().closeSurface(entry.threadRef, surface.id);
+    if (surface) closeWithoutReopenRecord(() => useRightPanelStore.getState().closeSurface(entry.threadRef, surface.id));
   }
 }
 
@@ -311,6 +288,8 @@ function useBrowserHostLifetime(): void {
       closeFinishedAgentBrowserTabs(before, after);
     });
     const unsubscribeCursors = client ? subscribeHostAgentCursors(client) : undefined;
+    // Every agent_cursor frame as received: the agent acting anew on a tab is what lets its card show it (personHold.ts).
+    const unsubscribeHoldCursors = client?.subscribeAgentCursor(({ threadId, snapshot }) => noteAgentCursorFrame(threadId, snapshot));
     const unsubscribeSettings = client?.watchSettings((settings) => {
       if (!settings) return;
       const resolved = resolveComputerUseCursorSettings(settings as HostSettingsWithCursor);
@@ -338,6 +317,7 @@ function useBrowserHostLifetime(): void {
         unsubscribeCards?.();
         unsubscribeSettings?.();
         unsubscribeCursors?.();
+        unsubscribeHoldCursors?.();
         unsubscribeCursorSettings?.();
       };
     }
@@ -351,24 +331,21 @@ function useBrowserHostLifetime(): void {
       activities.set(runtimeTabId, activity);
       if (typeof state.capturing === "boolean") activity.update(state.capturing);
       const projected = projectDesktopState(state);
-      notePersonControl(entry, projected.controller);
+      notePersonInput(entry.threadRef.threadId, runtimeTabId, projected.controller, useAgentCursorStore.getState().byThreadId[entry.threadRef.threadId]?.[runtimeTabId] ?? null);
       applyPreviewDesktopState(entry.threadRef, entry.tab.tabId, projected);
     });
-    // The agent acting on a tab a person took gives it back to the agent (see usePersonHeldBrowserTabs).
-    const unsubscribeAgentReclaim = useAgentCursorStore.subscribe((state, previous) => {
-      if (state.byThreadId === previous.byThreadId || personHold.size === 0) return;
-      const entries = hostedBrowserTabs(useGoat2BrowserTabsStore.getState().byThreadKey, useShownBrowserTabs.getState().shown, openBrowserTabIds);
-      const released: string[] = [];
-      for (const [id, hold] of personHold) {
-        if (hold.typing) continue;
-        const entry = entries.find((candidate) => candidate.runtimeTabId === id);
-        if (!entry) continue;
-        const cursor = selectAgentCursorForTab(state.byThreadId, entry.threadRef.threadId, entry.tab.tabId, id).snapshot;
-        if (cursor && cursor !== hold.cursor && (cursor.phase === "moving" || cursor.phase === "acting")) released.push(id);
-      }
-      if (released.length) releasePersonControl(released);
-    });
-    void bridge.setForwardedShortcuts?.(DEFAULT_PREVIEW_FORWARDED_SHORTCUTS).catch(() => undefined);
+    // The chords the desktop forwards out of a focused page: the preview ones plus v1's layout chords from the person's
+    // keybindings, Cmd+Shift+T only while a closed tab can come back (forwardedShortcuts.ts).
+    let forwardedReopen: boolean | null = null;
+    const sendForwardedShortcuts = (force: boolean) => {
+      const canReopen = useClosedViewStore.getState().entries.length > 0;
+      if (!force && canReopen === forwardedReopen) return;
+      forwardedReopen = canReopen;
+      void bridge.setForwardedShortcuts?.(forwardedPreviewShortcuts(DEFAULT_PREVIEW_FORWARDED_SHORTCUTS, getResolvedKeybindings(), canReopen)).catch(() => undefined);
+    };
+    sendForwardedShortcuts(true);
+    const unsubscribeKeybindings = subscribeResolvedKeybindings(() => sendForwardedShortcuts(true));
+    const unsubscribeClosedViews = useClosedViewStore.subscribe(() => sendForwardedShortcuts(false));
     const recordShown = (byTabId: ReturnType<typeof useBrowserSurfaceStore.getState>["byTabId"], previous: ReturnType<typeof useBrowserSurfaceStore.getState>["byTabId"] = {}) =>
       markShown(Object.entries(byTabId).flatMap(([tabId, presentation]) => (presentation?.visible && previous[tabId]?.visible !== true ? [tabId] : [])));
     recordShown(useBrowserSurfaceStore.getState().byTabId);
@@ -393,6 +370,8 @@ function useBrowserHostLifetime(): void {
           surface.kind === "preview" && surface.resourceId && !kept.has(surface.resourceId) ? [surface.resourceId] : [],
         );
         if (closed.length === 0) continue;
+        // A person's close (the store counted a close action) is remembered for Cmd+Shift+T before the tab's page goes.
+        rememberClosedBrowserTabs(threadKey, closed, state.closeRevisionByThreadKey[threadKey] !== previous.closeRevisionByThreadKey[threadKey], before.activeSurfaceId);
         const currentTabs = useGoat2BrowserTabsStore.getState().byThreadKey[threadKey]?.tabs ?? {};
         const threadRef = parseScopedThreadKey(threadKey);
         if (threadRef) {
@@ -415,13 +394,15 @@ function useBrowserHostLifetime(): void {
       unsubscribeCards?.();
       unsubscribeSettings?.();
       unsubscribeCursors?.();
+      unsubscribeHoldCursors?.();
       unsubscribeCursorSettings?.();
       unsubscribeSurface();
       unsubscribePanel();
       unsubscribeLinks();
       unsubscribeAgentTabs();
+      unsubscribeKeybindings();
+      unsubscribeClosedViews();
       unsubscribeState();
-      unsubscribeAgentReclaim();
       for (const activity of activities.values()) activity.release();
     };
   }, [client]);
@@ -437,8 +418,8 @@ export interface Goat2HostedBrowserTab {
   readonly tabId: string;
   readonly runtimeTabId: string;
   readonly overlay: DesktopPreviewOverlay | null;
-  /** A person took the tab from the agent and the agent has not claimed it back. */
-  readonly personHeld: boolean;
+  /** Why the tab's card is masked (a person holds it, or this window has not seen the agent drive it: personHold.ts), or null. */
+  readonly hold: HoldReason | null;
 }
 
 /**
@@ -449,24 +430,23 @@ export interface Goat2HostedBrowserTab {
 export function useGoat2HostedBrowserTab(threadId: string | undefined, tabId: string | undefined): Goat2HostedBrowserTab | null {
   const byThreadKey = useGoat2BrowserTabsStore((state) => state.byThreadKey);
   const { shown, hibernated } = useShownBrowserTabs();
-  const held = usePersonHeldBrowserTabs((state) => state.held);
   // Re-render when surfaces open or close: a tab closed in its thread's right panel is no longer hosted.
   useRightPanelStore((state) => state.byThreadKey);
-  if (!previewBridge || !threadId || !tabId) return null;
-  const entry = hostedBrowserTabs(byThreadKey, shown, openBrowserTabIds).find(
+  const entry = !previewBridge || !threadId || !tabId ? undefined : hostedBrowserTabs(byThreadKey, shown, openBrowserTabIds).find(
     (candidate) =>
       candidate.threadRef.environmentId === GOAT2_ENVIRONMENT_ID &&
       candidate.threadRef.threadId === threadId &&
       (candidate.tab.tabId === tabId || candidate.runtimeTabId === tabId) &&
       !hibernated.has(candidate.runtimeTabId),
   );
-  if (!entry) return null;
+  const hold = useTabHold(entry?.runtimeTabId ?? null);
+  if (!entry || !threadId) return null;
   return {
     threadId,
     tabId: entry.tab.tabId,
     runtimeTabId: entry.runtimeTabId,
     overlay: byThreadKey[scopedThreadKey(entry.threadRef)]?.desktopByTabId[entry.tab.tabId] ?? null,
-    personHeld: held.has(entry.runtimeTabId),
+    hold,
   };
 }
 

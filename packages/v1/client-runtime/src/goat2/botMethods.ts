@@ -163,7 +163,7 @@ export function getGoat2CachedBots(wire: Goat2Wire): ReadonlyArray<Goat2BotProfi
   return store ? [...store.bots.values()] : [];
 }
 
-function mapBotError(error: unknown): ChannelGatewayError {
+export function mapBotError(error: unknown): ChannelGatewayError {
   if (error instanceof ChannelGatewayError) return error;
   if (error instanceof Goat2CommandError) {
     if (error.reason === "bot_limit") return new ChannelGatewayError({ reason: "bot_limit" });
@@ -327,7 +327,13 @@ function bootstrapGoat2BotsSnapshot(
   );
 }
 
-function ensureGoat2BotsSnapshot(
+/** Whether a live shell keeps this wire's bots and cards current (the registry is up to date). */
+export function goat2BotsShellSynced(wire: Goat2Wire): boolean {
+  const store = wireBotStores.get(wire);
+  return store !== undefined && store.shellSubscribers > 0 && store.snapshotReady;
+}
+
+export function ensureGoat2BotsSnapshot(
   wire: Goat2Wire,
   timeoutMs: number = DEFAULT_BOTS_SNAPSHOT_WAIT_MS,
 ): Effect.Effect<void, Goat2WireClosedError | Goat2WireError> {

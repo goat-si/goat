@@ -1,0 +1,45 @@
+{
+  "apps/web/src/App.tsx": [
+    "Back to overview",
+    "Editing a queued message ·",
+    "Cancel",
+    "Message {}"
+  ],
+  "apps/web/src/paper/parts.tsx": [
+    "Search",
+    "Home",
+    "Library",
+    "Routines",
+    "Wicked is asleep.",
+    "New work waits until it wakes.",
+    "Wake Wicked",
+    "Use cc-02",
+    "New bot",
+    "New bot",
+    "Shuffle",
+    "Upload",
+    "Name",
+    "What it does",
+    "Model",
+    "Shape",
+    "Color",
+    "Cancel",
+    "Create bot",
+    "Search",
+    "Working",
+    "Queued"
+  ],
+  "apps/web/src/threads/ThreadMode.tsx": [
+    "Working for {}"
+  ],
+  "apps/web/src/v1/seam/components/chat/ChartJsonCard.tsx": [
+    "Rendering",
+    "chart",
+    "Streaming…",
+    "Copied chart JSON",
+    "Copy chart JSON",
+    "Hover or click data points to inspect values",
+    "Chart legend",
+    "{} chart"
+  ]
+}

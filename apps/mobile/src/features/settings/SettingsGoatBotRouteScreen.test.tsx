@@ -19,6 +19,8 @@ const storedPreferences = vi.hoisted(() => ({ value: {} as Record<string, unknow
 // Replaces fields of the GOAT Bot home settings for one test (unsupported machines, nothing paired).
 const homeOverride = vi.hoisted(() => ({ value: null as null | Record<string, unknown> }));
 
+// S5c-C2: Backup models reads the session's goat2 methods; MobileBackupModelsSection.test covers it.
+vi.mock("./MobileBackupModelsSection", () => ({ MobileBackupModelsSection: () => null }));
 vi.mock("react-native", () => ({
   Alert: { alert: alertSpy },
   Platform: { OS: "ios" },

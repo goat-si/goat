@@ -19,10 +19,16 @@ import {
 import { useWorkspaceState } from "../../state/workspace";
 import { hotShellSnapshotAtom } from "../../state/threads";
 import { defaultHotShellKvStore } from "../../persistence/hot-shell-store";
-import { fleetMachineIsOnline, fleetMachineSortRank, useFleetUiState } from "../fleet/fleetModel";
+import { FleetSwitcherSheet } from "../fleet/FleetSwitcherSheet";
+import {
+  fleetMachineIsOnline,
+  fleetMachineSortRank,
+  recordRecentFleetMachine,
+  togglePinFleetMachine,
+  useFleetUiState,
+} from "../fleet/fleetModel";
 import { useFleetMachines } from "../fleet/useFleetMachines";
 import { parseRemoteMachineKey } from "../fleet/threadMachine";
-import { LibraryMachineSheet } from "./LibraryMachineSheet";
 import { MobileBotLibrary } from "../goat-bot/MobileBotLibrary";
 import { MobileBotMemory } from "../goat-bot/MobileBotMemory";
 import type { MobileNoteWording, MobileNoteWordings } from "../goat-bot/mobileNoteWordings";
@@ -170,6 +176,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
 
   const chooseMachine = (id: EnvironmentId) => {
     setOverride({ shared: sharedId, id });
+    recordRecentFleetMachine(id);
     // Only a browsable machine counts as Library's last-used one; a remote pick must not erase it.
     if (parseRemoteMachineKey(id) !== null) return;
     setLastMachine(id);
@@ -581,12 +588,22 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         )}
       </ScrollView>
 
-      <LibraryMachineSheet
+      {/* Library shows one machine at a time, so the shared sheet offers no All machines row; a pick here is
+          Library's own and leaves the other tabs' machine filter alone. */}
+      <FleetSwitcherSheet
         open={fleetSheetOpen}
         machines={orderedMachines}
         selectedEnvironmentId={effectiveEnvId}
+        pinnedIds={fleetUi.pinnedIds}
+        recentIds={fleetUi.recentIds}
+        allowAllOption={false}
+        preserveOrder
         onClose={() => setFleetSheetOpen(false)}
-        onSelectMachine={chooseMachine}
+        onSelectMachine={(id) => {
+          if (id !== null) chooseMachine(id);
+        }}
+        onTogglePin={togglePinFleetMachine}
+        onPairMachine={() => openSettings(navigation, "SettingsEnvironmentNew")}
       />
     </View>
   );

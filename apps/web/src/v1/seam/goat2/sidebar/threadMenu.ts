@@ -5,7 +5,7 @@ import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 // v1's place, disabled, with GOAT 2's "comes with a later update" note (never hidden). Items v1 shows only behind a
 // capability GOAT 2 does not have (bot follow, promote, find, branch, fork, SSH, guest share, turn into project,
 // project filter) stay off, as v1 leaves them off for a server without them.
-import { ProjectId, type ContextMenuItem, type SnoozePresetSetting } from "@goat/contracts";
+import { EnvironmentId, ProjectId, type ContextMenuItem, type SnoozePresetSetting } from "@goat/contracts";
 import type { TimestampFormat } from "@goat/contracts/settings";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
 import { threadRuntimeCanArchive, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
@@ -27,12 +27,13 @@ import { requestCustomSnooze } from "../../../components/CustomSnoozeDialog.tsx"
 import type { SidebarProjectSnapshot } from "../../../sidebarProjectGrouping.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { forkOperation } from "../forkOperation.ts";
-import { setNewThreadWorkspace, targetNewThread } from "../newThreadDraft.ts";
+import { setNewThreadWorkspace, targetNewThread, targetNewThreadMachine } from "../newThreadDraft.ts";
 import { currentPalettePort } from "../palette/palettePort.ts";
 import { openThreadFindForId } from "../timeline/openThreadFind.ts";
 import { formatShortTimestamp } from "../../../timestampFormat.ts";
 import { getClientSettings } from "../../hooks/useSettings.ts";
 import { getSnoozeSettings } from "../generalSnoozePrefs.ts";
+import { webT } from "../../../../i18n/index.ts";
 
 /** GOAT 2's note on a menu item whose host command comes later (settings/MachinesSettingsPage.tsx wording). */
 export const LATER_UPDATE = "Comes with a later update";
@@ -40,7 +41,7 @@ export const LATER_UPDATE = "Comes with a later update";
 const REMOTE_ACTIONS = new Set<string>([
   "pin", "unpin", "settle", "unsettle", "snooze", "unsnooze", "auto-settle",
   "rename", "regenerate-title", "fork", "fork:current",
-  "fork:worktree", "new-thread-on-branch",
+  "fork:worktree",
 ]);
 const isRemoteAction = (id: string) => REMOTE_ACTIONS.has(id) || id.startsWith("snooze:") || id.startsWith("auto-settle:");
 /** What a host with remoteThreadCommands forwards to a remote thread (REMOTE_THREAD_OPS); the rest stays disabled. */
@@ -125,12 +126,12 @@ export function delegatedChildMenuItems(
   options: { readonly isStopping?: boolean; readonly canStop?: boolean } = {},
 ): ReadonlyArray<ContextMenuItem<DelegatedChildMenuId>> {
   return [
-    { id: "open", label: "Open" },
+    { id: "open", label: webT("sidebar.childMenu.open") },
     ...((options.canStop ?? canStopSidebarDelegatedChild(shell))
-      ? [{ id: "stop" as const, label: "Stop", disabled: options.isStopping === true }]
+      ? [{ id: "stop" as const, label: webT("sidebar.childMenu.stop"), disabled: options.isStopping === true }]
       : []),
     ...(isSidebarDelegatedChildThread(shell)
-      ? [{ id: "archive" as const, label: "Archive", disabled: !threadRuntimeCanArchive(shell.runtime) }]
+      ? [{ id: "archive" as const, label: webT("sidebar.childMenu.archive"), disabled: !threadRuntimeCanArchive(shell.runtime) }]
       : []),
   ];
 }
@@ -139,15 +140,15 @@ export function delegatedChildMenuItems(
 export function copyToastTitle(what: string): string {
   switch (what) {
     case "path":
-      return "Path copied";
+      return webT("sidebar.copied.path");
     case "branch":
-      return "Branch copied";
+      return webT("sidebar.copied.branch");
     case "thread link":
-      return "Thread copied";
+      return webT("sidebar.copied.thread");
     case "thread ID":
-      return "Thread ID copied";
+      return webT("sidebar.copied.threadId");
     default:
-      return "Copied";
+      return webT("sidebar.copied.other");
   }
 }
 
@@ -226,7 +227,8 @@ export interface ThreadMenuActions {
 }
 
 /** v1 Sidebar.tsx:2530-2690 (handleThreadContextMenu after the pick): run the picked item. Disabled items never come
- * back from the menu; an id GOAT 2 does not serve does nothing. */
+ * back from the menu; an id GOAT 2 does not serve does nothing. A remote card's action runs only when this host forwards
+ * it to the card's machine (the same rule threadMenuItems uses to enable it); otherwise it does nothing. */
 export function runThreadMenuPick(
   picked: string,
   card: ThreadCard,
@@ -236,9 +238,11 @@ export function runThreadMenuPick(
   options: {
     readonly presets?: ReadonlyArray<SnoozePresetSetting>;
     readonly timestampFormat?: TimestampFormat;
+    /** The host forwards rename/settle/snooze/pin of a remote thread to its machine (host status remoteThreadCommands). */
+    readonly remoteThreadCommands?: boolean;
   } = {},
 ): void {
-  if (card.machine && isRemoteAction(picked)) return;
+  if (card.machine && isRemoteAction(picked) && !(options.remoteThreadCommands === true && isForwardedAction(picked))) return;
   if (picked.startsWith("snooze:")) {
     if (picked === "snooze:custom") return actions.customSnooze();
     const presetSettings = options.presets ?? getSnoozeSettings().snoozePresets;
@@ -325,8 +329,8 @@ export async function forkSidebarThread(input: {
   if (!input.client) {
     toastManager.add({
       type: "error",
-      title: "Could not fork thread",
-      description: "Not connected to GOAT host.",
+      title: webT("sidebar.toast.forkFailed"),
+      description: webT("sidebar.toast.notConnected"),
     });
     return false;
   }
@@ -340,6 +344,18 @@ export function startSidebarThreadOnBranch(
   branch: string,
   logicalProjectKey: string | null,
 ): void {
+  if (card.machine) {
+    // A thread on another machine: the draft starts there (start_thread with machine runs on that machine), in the
+    // thread's project, branch and worktree, as v1 opens the draft in the thread's own environment.
+    targetNewThreadMachine(card.machine);
+    if (card.projectId !== null) {
+      targetNewThread(scopeProjectRef(EnvironmentId.make(card.machine.nodeId), ProjectId.make(card.projectId)), null, true);
+    }
+    const worktreePath = workspaceWorktreePath(card);
+    setNewThreadWorkspace({ branch, worktreePath, envMode: worktreePath ? "worktree" : "local", startFromOrigin: false });
+    currentPalettePort()?.openNewThread();
+    return;
+  }
   if (card.projectId !== null) {
     targetNewThread(scopeProjectRef(GOAT2_ENVIRONMENT_ID, ProjectId.make(card.projectId)), logicalProjectKey);
   }
@@ -360,7 +376,7 @@ export async function stopDelegatedChildThread(input: {
   readonly machine?: import("@goat2/contracts-rs").MachineRef | null | undefined;
 }): Promise<boolean> {
   if (!input.client) {
-    toastManager.add({ type: "error", title: "Could not stop task", description: "Not connected to GOAT host." });
+    toastManager.add({ type: "error", title: webT("sidebar.toast.stopFailed"), description: webT("sidebar.toast.notConnected") });
     return false;
   }
   try {
@@ -372,7 +388,7 @@ export async function stopDelegatedChildThread(input: {
     if (!result.ok) {
       toastManager.add({
         type: "error",
-        title: "Could not stop task",
+        title: webT("sidebar.toast.stopFailed"),
         ...(result.error?.message ? { description: result.error.message } : {}),
       });
       return false;
@@ -381,7 +397,7 @@ export async function stopDelegatedChildThread(input: {
   } catch (error) {
     toastManager.add({
       type: "error",
-      title: "Could not stop task",
+      title: webT("sidebar.toast.stopFailed"),
       ...(error instanceof Error && error.message ? { description: error.message } : {}),
     });
     return false;
@@ -428,6 +444,7 @@ export function openSidebarThreadMenu(input: {
     threadProjectGroup && !threadProjectGroup.archived
       ? { label: threadProjectGroup.displayName, isActive: scopeKeys.includes(threadProjectGroup.projectKey) }
       : null;
+  const remoteThreadCommands = hostClient?.remoteThreadCommands?.() === true;
   const fork = threadForkMenuState(card, {
     connected: hostClient !== null && hostClient.getSnapshot().connection === "open",
     forking: forkingRef.current,
@@ -436,7 +453,7 @@ export function openSidebarThreadMenu(input: {
     ...(input.fromSearch !== undefined ? { fromSearch: input.fromSearch } : {}),
     projectFilter,
     fork,
-    remoteThreadCommands: hostClient?.remoteThreadCommands?.() === true,
+    remoteThreadCommands,
   });
   // The machine-scoped key for a remote card: HostClient sends it to that machine (a local same-id thread never wins).
   const id = card.machine ? threadKey(card.id, card.machine) : card.id;
@@ -475,6 +492,6 @@ export function openSidebarThreadMenu(input: {
       archive: () => input.onArchive(id),
       copy: (text, what) => copySidebarText(text, what, input.onError),
       openProjectSettings: input.onOpenProjectSettings,
-    });
+    }, { remoteThreadCommands });
   });
 }

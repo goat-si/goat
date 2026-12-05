@@ -16,7 +16,7 @@ import { foldedUnseenUnder, launchRootKey, liftedChildAttention } from "@goat/cl
 import { markPriorityRead, resolveThreadPriorityRank, selectPriorityClear, selectPriorityMarkReadTargets, withFoldedUnseen, type ThreadPriorityRank, type ThreadPriorityReadPlan } from "@goat/client-runtime/state/thread-list-priority";
 import { SidebarSearchResultRow, SortableThreadRow } from "../../../components/sidebar/SidebarThreadRow.tsx";
 import { SidebarOpenSubagent } from "../../../components/sidebar/SidebarOpenSubagent.tsx";
-import { useLaunchGroups } from "../../../components/sidebar/useLaunchGroups.ts";
+import { useLaunchGroupShowMore } from "./launchGroupShowMore.ts";
 import { planPinnedReorder } from "@goat/client-runtime/state/thread-sort";
 import { snoozeWakeLabel, type SnoozePreset } from "@goat/client-runtime/state/thread-settled";
 import { nextShownOrder, threadSearchMatchKey, threadSearchSubject, type ShownOrder } from "@goat/client-runtime/state/thread-search";
@@ -56,6 +56,7 @@ import { SidebarRowItem, useClosedLaunchGroups } from "./SidebarRowItem.tsx";
 import { SidebarThreadUndoNotice } from "../../components/sidebar/SidebarThreadUndoNotice.tsx";
 import { buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, SIDEBAR_VIRTUALIZE_THRESHOLD, SidebarSnoozedRow, ThreadSidebarVirtualList, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider } from "./ThreadSidebarVirtualList.tsx";
 import { SidebarSearchResults } from "./SidebarSearchResults.tsx";
+import { useWebT } from "../../../../i18n/index.ts";
 export { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, SIDEBAR_VIRTUALIZE_THRESHOLD, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider };
 import "./sidebar.css";
 
@@ -245,6 +246,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
 
 const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: ShownProps) {
   const { cards, activeThreadId } = props;
+  const tl = useWebT();
   const rowLayout = useSidebarRowLayout();
   const threadLastVisitedAtById = useUiStateStore((s) => s.threadLastVisitedAtById);
   const openedChild = openSubagent(cards, activeThreadId);
@@ -423,9 +425,10 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // v1 Sidebar.tsx:467-469: a closed shelf still lists the open thread.
   const visibleSnoozed = props.snoozedOpen ? snoozedRows : snoozedRows.filter((thread) => keyOf(thread) === activeRootKey);
 
-  // v1 Sidebar.tsx:388-396,946-947: the settled tail starts over at its first page when the project scope changes.
+  // v1 Sidebar.tsx:388-396,946-947: the settled tail starts over at its first page when the project scope changes, and
+  // (owner rule 2026-12-05; GOAT 1 keeps it, Sidebar.tsx:534) when the Threads shelf closes. New threads leave it alone.
   const [settledTail, setSettledTail] = useState({ scopeKey: projectScopeKey, count: SETTLED_TAIL_INITIAL_COUNT });
-  if (settledTail.scopeKey !== projectScopeKey) {
+  if (settledTail.scopeKey !== projectScopeKey || (!props.foldOpen && settledTail.count !== SETTLED_TAIL_INITIAL_COUNT)) {
     setSettledTail({ scopeKey: projectScopeKey, count: SETTLED_TAIL_INITIAL_COUNT });
   }
   const tailCount = settledTail.scopeKey === projectScopeKey ? settledTail.count : SETTLED_TAIL_INITIAL_COUNT;
@@ -504,8 +507,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   };
 
   // v1 useLaunchGroups (lifted): expansion remembered across sessions, the open thread's groups opened (and written so
-  // they stay open), a collapse on the open thread's path held until the route changes, "+N more" for the session.
-  const groups = useLaunchGroups(fold, activeKey);
+  // they stay open), a collapse on the open thread's path held until the route changes; "+N more" until a collapse.
+  const groups = useLaunchGroupShowMore(fold, activeKey);
   const shownChildrenOf = (parentKey: string) => shownLaunchChildrenWithAttention(fold.childrenByParentKey.get(parentKey) ?? [], { expanded: groups.isExpanded(parentKey), baseShown: groups.shownChildren(parentKey), stateByKey: fold.stateByKey, keyOf });
   const canStopTaskChild = (card: Goat2SidebarCard) => card.parent != null && card.fenced == null && card.workspace?.preparation !== "failed" && (card.status === "running" || card.status === "queued" || card.status === "needs_you");
   const navigate = useNavigate();
@@ -573,6 +576,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
 
   const cardByKeyRef = useRef(cardByKey);
   cardByKeyRef.current = cardByKey;
+  const remoteCommandsRef = useRef(false);
+  remoteCommandsRef.current = useRemoteThreadCommands();
   const openMenuRef = useRef(openMenu);
   openMenuRef.current = openMenu;
   // Stable row callbacks (perf.md #12): useListProps already wraps props.on* stably, so memoized SortableThreadRow
@@ -587,16 +592,18 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   }, [props.onOpenThread]);
   const handleStartRename = useCallback((ref: ScopedThreadRef, title: string) => {
     const card = cardByKeyRef.current.get(scopedThreadKey(ref));
-    if (card?.machine) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine) }); return; }
+    if (card?.machine && !remoteCommandsRef.current) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine) }); return; }
     setRenaming({ key: scopedThreadKey(ref), title });
   }, []);
   const handleRenameTitleChange = useCallback((title: string) => setRenaming((r) => (r ? { ...r, title } : r)), []);
+  // A remote row renames on its machine when this host forwards rename_thread (remoteThreadCommands), by its
+  // machine-scoped key so a local thread with the same id is never renamed instead.
   const handleCommitRename = useCallback((ref: ScopedThreadRef, title: string) => {
     setRenaming(null);
     const next = title.trim();
     const card = cardByKeyRef.current.get(scopedThreadKey(ref));
-    if (card?.machine) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine) }); return; }
-    if (next && next !== card?.title) props.onRename(threadIdOf(ref), next);
+    if (card?.machine && !remoteCommandsRef.current) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine) }); return; }
+    if (next && next !== card?.title) props.onRename(threadKey(threadIdOf(ref), card?.machine), next);
   }, [props.onRename]);
   const handleCancelRename = useCallback(() => setRenaming(null), []);
   const handleRowContextMenu = useCallback((ref: ScopedThreadRef, position: { x: number; y: number }) => {
@@ -605,8 +612,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // Row shortcuts act on the bare thread id, which this host resolves to ITS thread (a local one with the same id wins):
   // a remote row says why instead, like rename above (the host forwards none of these; REMOTE_THREAD_OPS).
   // A host with remoteThreadCommands forwards these to the row's machine (HostClient adds it): only an older host refuses.
-  const remoteCommandsRef = useRef(false);
-  remoteCommandsRef.current = useRemoteThreadCommands();
   const refusedRemote = (ref: ScopedThreadRef, action: string) => {
     const machine = remoteCommandsRef.current ? undefined : cardByKeyRef.current.get(scopedThreadKey(ref))?.machine;
     if (machine) toastManager.add({ type: "error", title: remoteActionDetail(action, machine) });
@@ -956,9 +961,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           {priorityWindow.hidden > 0 ? <ShowMoreRow id="priority:more" count={priorityWindow.next} onClick={() => setPriorityCount((n) => n + SECTION_PAGE_COUNT)} /> : null}
           {/* Pinned comes after Priority, as v1 lists them (Sidebar.tsx:3131-3208). */}
           {pinnedRows.length > 0 ? (
-            <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
-              <span className="text-xs font-medium text-sidebar-foreground">Pinned</span>
-            </li>
+            <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2"><span className="text-xs font-medium text-sidebar-foreground">{tl("sidebar.list.pinned")}</span></li>
           ) : null}
           {pinnedWindow.shown.map((thread) => renderRow(thread, "pinned"))}
           {pinnedWindow.hidden > 0 ? <ShowMoreRow id="pinned:more" count={pinnedWindow.next} onClick={() => setPinnedCount((n) => n + SECTION_PAGE_COUNT)} /> : null}
@@ -968,7 +971,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             marker="settled-header"
             className="mt-auto"
             hostsUndoNotice
-            label="Threads"
+            label={tl("sidebar.list.threads")}
             count={shelf.count}
             toggle={{ expanded: props.foldOpen, onToggle: () => props.onFoldOpenChange(!props.foldOpen) }}
           />

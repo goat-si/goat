@@ -73,17 +73,6 @@ const SKILL_SOURCE_ICON_BY_KIND: Record<ProviderSkillSourceKind, IconComponent> 
   other: PackageIcon,
 };
 
-const SKILL_SOURCE_LABEL_BY_KIND: Record<ProviderSkillSourceKind, string> = {
-  builtin: "Built in",
-  goat: "GOAT",
-  app: "App",
-  repo: "Repo",
-  project: "Project",
-  personal: "Personal",
-  system: "System",
-  other: "Provider",
-};
-
 const CATALOG_SKILL_ICON_BY_SOURCE: Record<SkillSourceKind, IconComponent> = {
   workspace: FolderIcon,
   goat: StarIcon,
@@ -94,29 +83,43 @@ const CATALOG_SKILL_ICON_BY_SOURCE: Record<SkillSourceKind, IconComponent> = {
   builtIn: SparklesIcon,
 };
 
+function skillSourceLabel(source: SkillSourceKind, t: ReturnType<typeof useWebT>): string {
+  if (source === "workspace") return t("details.workspace");
+  if (source === "agents") return t("settings.group.agents");
+  if (source === "builtIn") return t("composer.sourceBuiltIn");
+  return SKILL_SOURCE_LABELS[source];
+}
+
 function menuAriaLabel(
   kind: ComposerTriggerKind | null,
   t: ReturnType<typeof useWebT>,
 ): string {
   switch (kind) {
     case "path":
-      return "Mention capabilities, skills, apps, files, tabs, threads, or models";
+      return t("composer.mentionAria");
     case "skill":
-      return "Insert skill";
+      return t("composer.insertSkill");
     case "slash-command":
-      return "Slash commands";
+      return t("composer.slashCommands");
     case "pull-request":
       return t("composer.pr.ariaLabel");
     default:
-      return "Composer suggestions";
+      return t("composer.suggestions");
   }
 }
 
 function localizedGroupLabel(category: string, t: ReturnType<typeof useWebT>): string {
-  if (category === "Pull requests") {
-    return t("composer.pr.groupHeader");
-  }
-  return category;
+  const keys = {
+    "Pull requests": "composer.pr.groupHeader", "Skills": "composer.groupSkills", "Commands": "composer.groupCommands",
+    "Global & Workspace": "composer.groupGlobalWorkspace", "Built-in": "composer.groupBuiltIn",
+    "Other harnesses": "composer.groupOtherHarnesses", "Global skills": "settings.skillsMcp.globalSkillsTitle",
+    "Provider skills": "composer.groupProviderSkills", "Built-in skills": "composer.groupBuiltinSkills",
+    "Recent": "composer.groupRecent", "Files & folders": "composer.groupFiles", "Open tabs": "composer.groupTabs",
+    "Models": "providers.models.title", "Threads": "nav.threads", "Apps": "composer.groupApps",
+    "Windows": "composer.groupWindows", "Capabilities": "composer.groupCapabilities", "Categories": "composer.groupCategories",
+  } as const;
+  const key = keys[category as keyof typeof keys];
+  return key ? t(key) : category;
 }
 
 function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
@@ -224,6 +227,7 @@ function SkillSourceBadge(props: {
   readonly catalogSource?: SkillSourceKind | undefined;
   readonly showSkillSuffix: boolean;
 }) {
+  const t = useWebT();
   if (props.catalogSource) {
     const Icon = CATALOG_SKILL_ICON_BY_SOURCE[props.catalogSource];
     return (
@@ -234,11 +238,13 @@ function SkillSourceBadge(props: {
         data-skill-source-badge={props.catalogSource}
       >
         <Icon aria-hidden="true" className="text-current" />
-        {SKILL_SOURCE_LABELS[props.catalogSource]}
+        {skillSourceLabel(props.catalogSource, t)}
       </Badge>
     );
   }
   const Icon = SKILL_SOURCE_ICON_BY_KIND[props.kind];
+  const sourceKeys = { builtin: "composer.sourceBuiltIn", app: "fleetUpdates.dialog.badgeApp", repo: "composer.sourceRepo", project: "settings.projects.projectLabel", personal: "composer.sourcePersonal", system: "settings.appearance.mode.system", other: "settings.secrets.scopes.provider" } as const;
+  const sourceLabel = props.kind === "goat" ? "GOAT" : t(sourceKeys[props.kind]);
   return (
     <Badge
       className="ms-auto shrink-0"
@@ -247,8 +253,7 @@ function SkillSourceBadge(props: {
       data-skill-source-badge={props.kind}
     >
       <Icon aria-hidden="true" className="text-current" />
-      {SKILL_SOURCE_LABEL_BY_KIND[props.kind]}
-      {props.showSkillSuffix ? " Skill" : null}
+      {props.showSkillSuffix ? t("composer.providerSkill", { provider: sourceLabel }) : sourceLabel}
     </Badge>
   );
 }
@@ -443,7 +448,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
         zIndex: 60,
       };
 
-  const searchingLabel = triggerKind === "pull-request" ? t("composer.pr.searching") : "Searching…";
+  const searchingLabel = triggerKind === "pull-request" ? t("composer.pr.searching") : t("settings.memory.search.searching");
   const showListbox = items.length > 0 || !errorText;
 
   const menuBody = (
@@ -558,9 +563,10 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                   const isOtherZoneSkill = item.kind === "skill" && item.zone === "other";
                   const shadowedHint =
                     item.kind === "skill" && item.shadowed && item.shadowed.length > 0
-                      ? `also in ${item.shadowed.map((s) => SKILL_SOURCE_LABELS[s]).join(", ")}`
+                      ? t("composer.alsoIn", { sources: item.shadowed.map((s) => skillSourceLabel(s, t)).join(", ") })
                       : "";
                   const secondaryText =
+                    item.kind === "capability" ? t(item.capability === "browser" ? "composer.browserDescription" : "composer.computerDescription") :
                     item.kind === "skill" && shadowedHint
                       ? item.description
                         ? `${item.description} · ${shadowedHint}`
@@ -619,7 +625,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                             {item.name}
                           </>
                         ) : (
-                          item.label
+                          item.kind === "capability" ? t(item.capability === "browser" ? "settings.skillsMcp.builtin.browser.label" : "composer.computer") : item.kind === "cua-notice" ? t("composer.computerUnavailable") : item.label
                         )}
                       </span>
                       {showDescription ? (
@@ -646,7 +652,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                           variant="secondary"
                           data-app-always-allowed="true"
                         >
-                          Always allowed
+                          {t("composer.alwaysAllowed")}
                         </Badge>
                       ) : null}
                       {item.kind === "category" ? (
@@ -662,7 +668,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                           data-cua-settings-link="true"
                         >
                           <SettingsIcon aria-hidden="true" className="text-current" />
-                          Settings
+                          {t("nav.settings")}
                         </Badge>
                       ) : null}
                     </button>
@@ -677,7 +683,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                 className="flex items-center gap-1.5 border-t border-border/60 px-2.5 pt-1.5 pb-1 text-xs text-muted-foreground"
               >
                 <LoaderCircleIcon className="size-3 animate-spin shrink-0" aria-hidden="true" />
-                <span>{triggerKind === "pull-request" ? t("composer.pr.searching") : "Loading more…"}</span>
+                <span>{triggerKind === "pull-request" ? t("composer.pr.searching") : t("pulls.loadingMore")}</span>
               </div>
             ) : null}
           </>

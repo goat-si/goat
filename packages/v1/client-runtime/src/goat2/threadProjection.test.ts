@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import { COMMAND_OUTPUT_TAIL_UTF16, type LogLine, type ThreadCard, type TurnItem } from "@goat2/contracts-rs";
 import * as DateTime from "effect/DateTime";
 import { derivePendingThreadRequests } from "../state/threadRequests.ts";
@@ -29,7 +30,12 @@ import {
   projectTurnItem,
 } from "./threadProjection.ts";
 
-const AT = "2026-11-01T00:00:00.000Z";
+const planSwitch = vi.hoisted(() => ({ on: false }));
+vi.mock("./planModeSwitch.ts", () => ({
+  get GOAT2_PLAN_MODE_ENABLED() {
+    return planSwitch.on;
+  },
+}));const AT = "2026-11-01T00:00:00.000Z";
 const AT2 = "2026-11-01T00:01:00.000Z";
 
 const baseItem = (id: string, ordinal = 0, runId: string | null = "run-1") => ({
@@ -2452,5 +2458,30 @@ describe("a stored tool call keeps its compact metadata (owner bug 2026-12-05)",
     // A kept output (get_turn_item) wins over the metadata.
     const kept = { ...stored, output: { threadId: "t-remote", host: "cc-03", peerNodeId: "peer-c3" }, outputOmitted: undefined } as unknown as TurnItem;
     expect(projectTurnItem(kept)).toMatchObject({ output: { threadId: "t-remote", host: "cc-03", peerNodeId: "peer-c3" } });
+  });
+});
+
+// Plan mode switch (owner 2026-12-05): off, a thread saved in Plan shows as default, as goat2-host serves and runs it.
+describe("Plan mode switch", () => {
+  const changed = (state: ReturnType<typeof emptyThreadState>, seq: number, interactionMode: "default" | "plan") =>
+    applyThreadEvent(state, { type: "thread_event", subId: "s", threadId: "t-1", line: makeLine(seq, { type: "thread.changed", interactionMode, v: 1, seq, at: AT }) });
+  it("projects a Plan checkpoint and a later switch to Plan as default while Plan is off", () => {
+    planSwitch.on = false;
+    const state: ReturnType<typeof emptyThreadState> = { ...emptyThreadState("t-1"), checkpointCard: makeCard({ interactionMode: "plan" }) };
+    expect(projectGoat2Thread(state).thread.interactionMode).toBe("default");
+    expect(projectGoat2Thread(changed(state, 6, "plan")).thread.interactionMode).toBe("default");
+  });
+  it("projects Plan from a checkpoint and subsequent mode changes while Plan is on", () => {
+    planSwitch.on = true;
+    try {
+      let state: ReturnType<typeof emptyThreadState> = { ...emptyThreadState("t-1"), checkpointCard: makeCard({ interactionMode: "plan" }) };
+      expect(projectGoat2Thread(state).thread.interactionMode).toBe("plan");
+      state = changed(state, 6, "default");
+      expect(projectGoat2Thread(state).thread.interactionMode).toBe("default");
+      state = changed(state, 7, "plan");
+      expect(projectGoat2Thread(state).thread.interactionMode).toBe("plan");
+    } finally {
+      planSwitch.on = false;
+    }
   });
 });

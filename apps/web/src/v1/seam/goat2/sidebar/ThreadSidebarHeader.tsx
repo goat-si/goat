@@ -35,6 +35,7 @@ import { openCommandPalette } from "../../../commandPaletteBus";
 import { useNavigate } from "../../npm/tanstack-react-router";
 import type { Goat2SidebarCard } from "./cardShell";
 import { environmentProjectsOf, sidebarProjectGroupsOf } from "./sidebarProjects";
+import { useWebT } from "../../../../i18n/index.ts";
 
 const NO_HOST_SUBSCRIBE = () => () => {};
 const EMPTY_HOST_CARDS: Readonly<Record<string, Goat2SidebarCard>> = {};
@@ -193,6 +194,7 @@ export function ThreadSidebarHeader(props: {
   readonly onNewThread: () => void;
   readonly onOpenThread: (threadId: string) => void;
 }) {
+  const th = useWebT();
   const search = useThreadSidebarSearch();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const navigate = useNavigate();
@@ -253,12 +255,12 @@ export function ThreadSidebarHeader(props: {
     // disabled state with the reason). A disabled SidebarMenuButton takes no pointer or focus, so the tooltip hangs on a
     // focusable wrapper around it.
     <Tooltip>
-      <TooltipTrigger render={<span tabIndex={0} role="button" aria-disabled="true" data-projects-unavailable="" aria-label={`Filter threads by project (unavailable: ${unavailable})`} className="inline-flex rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/70" />}>
+      <TooltipTrigger render={<span tabIndex={0} role="button" aria-disabled="true" data-projects-unavailable="" aria-label={th("sidebar.header.projectsUnavailableAria", { reason: unavailable })} className="inline-flex rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/70" />}>
         <SidebarMenuButton size="icon" type="button" disabled aria-hidden tabIndex={-1} className="relative size-7 shrink-0">
           <FolderIcon className="size-4" />
         </SidebarMenuButton>
       </TooltipTrigger>
-      <TooltipPopup side="top">{`Projects are not available yet: ${unavailable}`}</TooltipPopup>
+      <TooltipPopup side="top">{th("sidebar.header.projectsUnavailable", { reason: unavailable })}</TooltipPopup>
     </Tooltip>
   ) : (
     <SidebarProjectScope

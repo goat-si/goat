@@ -83,8 +83,11 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    done
    echo "skipped:$SKIPPED"
    ```
-   A conflicting branch and every branch stacked on it leave the train (the lane merges `origin/goat2`, fixes,
-   re-sends READY; or a desk prep agent resolves it for the next train). The other branches continue.
+   A conflicting branch and every branch stacked on it leave the train. From train 32, a READY that does not
+   merge cleanly onto `refs/goat2-candidates/deskA` goes back to its lane: rebase onto the candidate and re-send
+   READY. Desks resolve only trivial keep-both conflicts. Gate the clean squashes now as train Na; resolve the
+   conflicts against the Na candidate in parallel and gate them as train Nb on top. Never hold clean branches for
+   conflicted ones.
    **Precheck the combination first (owner 2026-12-05).** Before the long gate, the desk runs
    `scripts/train-precheck.sh goat2_a@<sha> goat2_b@<sha> ...` (the train, in order) on an idle Linux machine
    (cc-12/13/14, through a GOAT `task.create` with `isolation:"worktree"`). It builds the same squashes on the
@@ -95,6 +98,15 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    the offenders (and branches stacked on them) to their lanes and gates what is left. Train 29 lost rounds of
    50-60 min each to failures of exactly this kind (a contract fixture inventory missing `identity_read`, a byte
    edit to a lifted v1 file); the precheck finds them in the compile time plus minutes.
+   Measured on cc-12 (4 cores, 16 GB, warm target; train 29 replayed on 6a4b745eebd, 2026-12-05): a green
+   four-branch precheck took 12 min 47 s, with the cheap stage starting 3 min in; the first red of the five-branch
+   train showed 12 min 9 s after start on a cold target, where the long gate finds it after a 50-60 min round. Warm
+   single checks there: `cargo check --workspace --all-targets` 87 s, `cargo test -p goat2-contracts` 56 s,
+   `pnpm -r typecheck` 123 s, `pnpm check:ratchets` 24 s. Each bisect step costs one such stage (8-12 min there).
+   The precheck machine needs a GOAT 1 checkout at the pinned `V1_REF` for the v1 lift check (`~/Developer/goat` or
+   `GOAT_V1_LIFT_SOURCE`): origin refuses to serve that commit by sha (`not our ref`), and cc-12 had none, so there
+   any train that touches `apps/web/src/v1/` stops with `PRECHECK ERROR` (6 min). Until the cc machines have one,
+   run trains that touch the lifted tree on a machine that does (the desks' Macs), or give the task a GOAT 1 checkout.
    A check the machine itself cannot run blames no branch: when the v1 lift check finds GOAT 1 at its pinned commit
    neither in `~/Developer/goat` nor fetchable from origin (the pen-cc VMs fetch through the relay), the gate stops with
    `GATE COULD NOT RUN` (no bisect) and the precheck with `PRECHECK ERROR`; point `GOAT_V1_LIFT_SOURCE` at a GOAT 1
@@ -117,12 +129,16 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    path. `scripts/lane-merge.sh --batch goat2_a@<sha> "<what a>" goat2_b@<sha> "<what b>" ...` does steps 3-5 in
    one command: the squashes in order, this gate once on the tip, then the push. It stops on a squash that does not
    apply (`CONFLICT: squash k`) and, on a red gate, bisects by squash (`BROKEN BY squash k`); either way nothing is
-   pushed, and the desk drops that branch and its stacked children and reruns. The bisect gates each prefix only up
+   pushed, and the desk drops that branch and its stacked children and gates the clean train. The bisect gates each prefix only up
    to the stage that went red (compile only after a compile red, compile + cheap checks after a cheap red), so a
    red cheap check costs minutes per bisect step instead of a full test run. The loop above is the manual fallback.
 5. **Push once**, plain (never force), under the merge locks (PART1 manual fallback shows them). If `goat2` moved
    since `BASE` and the new commits share no path, manifest or contracts with the train, rebase onto it and push
-   without re-gating (the `lane-merge.sh` fast path rule); otherwise re-gate.
+   without re-gating (the `lane-merge.sh` fast path rule); otherwise re-gate, except for the following desk rule.
+   If `goat2` moves during a Rust gate only through TS/docs-only squashes (no `crates/`, `Cargo.*`, or
+   `packages/contracts`), let the round finish. When green, replant onto the new tip and rerun only
+   `pnpm -r typecheck`, `pnpm check:ratchets` and `python3 scripts/v1-lift.py --check`, then land. Restart the
+   round if new squashes touch Rust/contracts or the replant conflicts. TS/docs lanes keep self-landing during gates.
 6. **CI once, on the tip.** Since lane `goat2_ci_fast` a push to `goat2` runs only the fast checks (Repo Hygiene,
    `Fast TypeScript checks`, `Fast Rust check`): the train's local gate is the real gate, the push run a smoke
    check. The full suite (Rust tests, Pen, Web & Desktop, Web browser, Mobile) runs only when dispatched on an exact
@@ -157,6 +173,7 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    Precheck Desk B's train first too (`scripts/train-precheck.sh`, against `origin/goat2`).
    Disjoint trains are the best fit: a Desk B train that edits what Desk A's train edits is gated on the candidate
    all the same, so the result is valid exactly when Desk A lands that tree.
+   For conflicts, pipeline the clean Na and rebased Nb trains as in step 3.
 9. Tell each lane its squash SHA. The lane ends; the desk keeps the queue.
 
 ## 5. Red on the tip: bisect by squash
@@ -179,7 +196,14 @@ git bisect reset
 - Clippy or compile red: the failing file names the squash; skip bisect.
 - A test that fails once and passes alone is a flake, not a culprit (rule unchanged): rerun it in isolation three
   times; if it passes, land the train with `GOAT2_MERGE_SKIP_TESTS="<full test path>"` (named in the squash message)
-  and hand the test to a deflake lane. Never rerun the whole long gate to "see if it passes".
+  and report each such test once to a deflake lane. Since train 30, a round whose only reds pass all three isolated
+  reruns lands without another full round. Never rerun the whole long gate to "see if it passes".
+- A desk may raise a downward-only ratchet in its own squash to land a train. The lane that caused the increase
+  moves the code back out (for example, integration tests from `crates/goat2-host/src` to `tests/`) and lowers
+  the ratchet in a small follow-up READY. Fix a ratchet red on the `goat2` tip immediately with a comment/test-move
+  fast-path squash so TS self-lands are not blocked.
+- Test fixtures never copy OS platform binaries: on macOS a copied `/usr/bin/ssh` is SIGKILLed. Symlink the binary
+  and probe that it starts.
 
 ## 6. Known-red base
 
@@ -200,7 +224,7 @@ known red first when it is an early step (Clippy, compile): it hides every later
 | 7 | Change-based Rust test selection (changed crates + reverse deps, full run periodically) | small until `goat2-host` is split: every `goat2-host-*` change pulls in `goat2-host` | medium |
 | 8 | Faster runners: self-hosted for `goat2` pushes only, or paid larger runners | large compile cut on warm self-hosted targets | medium; security review (public repo) or cost |
 | 9 | cargo-hakari workspace-hack crate | 1.1-1.7x on scoped `-p` builds | medium; new crate |
-| 10 | Next step for the desks: build the gate's test binaries once (`cargo nextest archive`) and run them split across idle machines (`--partition hash:k/n`, e.g. mac-studio + macmini + macbookpro2), so a 50-60 min host test run becomes ~1/n plus the archive copy | measure first: compile share of a desk round vs run share, and the archive size/copy time per machine; nextest gained nothing on 4-CPU CI runners (row 4) because those were CPU-bound, the desks' long run is mostly test time on one machine | medium; not built yet (lane `goat2_landing_speed_v5` built the precheck, the fail-fast stage order and the Desk B pre-gate instead) |
+| 10 | Shard the desk's host test run across idle machines on the exact candidate SHA, dispatched by `task.create` to cc-12/13/14, lidge or macbookpro2 after a disk check; target a round of at most 20 minutes. Build once (`cargo nextest archive`) and partition where practical | measure compile share, archive size and copy time; nextest gained nothing on 4-CPU CI runners (row 4), while the desks' long run is mostly test time on one machine | rule set; tooling still to build (lane `goat2_landing_speed_v5` built the precheck, fail-fast stage order and Desk B pre-gate) |
 
 ## 8. Research notes (public sources)
 

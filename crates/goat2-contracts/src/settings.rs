@@ -15,6 +15,14 @@ use crate::skills_mcp::{AgentToolListing, McpServerConfig};
 /// Most UTF-16 units [HostSettings::thread_title_instructions] may hold after trimming.
 pub const THREAD_TITLE_INSTRUCTIONS_MAX_UTF16: usize = 4096;
 
+/// Default interval in milliseconds for automatic background Git upstream fetch
+/// (v1 `DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL = Duration.seconds(30)`).
+pub const DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL_MS: u32 = 30_000;
+
+/// Maximum interval in milliseconds for [HostSettings::automatic_git_fetch_interval] (24 hours).
+/// Zero disables automatic background upstream fetches.
+pub const MAX_AUTOMATIC_GIT_FETCH_INTERVAL_MS: u32 = 86_400_000;
+
 /// [HostSettingsFile::version] this build writes. A reader refuses any other value
 /// (no-downgrade rule).
 pub const HOST_SETTINGS_FILE_VERSION: u32 = 1;
@@ -200,6 +208,16 @@ pub struct HostSettings {
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
     pub memory_semantic_enabled: bool,
+    /// Interval in milliseconds for automatic background Git upstream fetch (v1
+    /// `automaticGitFetchInterval`, `packages/contracts/src/settings.ts:1280-1284` @ `9a305e95e5b`).
+    /// Default 30_000 ms (30 s); 0 disables background upstream fetch; capped at 86_400_000 ms.
+    #[serde(
+        default = "default_automatic_git_fetch_interval",
+        with = "automatic_git_fetch_interval"
+    )]
+    #[ts(as = "Option<u32>", optional)]
+    #[schemars(with = "u32", range(max = 86_400_000))]
+    pub automatic_git_fetch_interval: u32,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
@@ -208,6 +226,34 @@ fn default_goat_bot_alerts() -> GoatBotAlerts {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_automatic_git_fetch_interval() -> u32 {
+    DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL_MS
+}
+
+pub(crate) mod automatic_git_fetch_interval {
+    use serde::{Deserialize, Deserializer, Serializer, de, ser};
+
+    pub(crate) fn clean(v: u32) -> Result<u32, &'static str> {
+        if v > super::MAX_AUTOMATIC_GIT_FETCH_INTERVAL_MS {
+            return Err("automatic git fetch interval exceeds 24 hours");
+        }
+        Ok(v)
+    }
+
+    pub fn serialize<S: Serializer>(v: &u32, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u32(clean(*v).map_err(ser::Error::custom)?)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+        clean(u32::deserialize(d)?).map_err(de::Error::custom)
+    }
+
+    /// For an optional update field: absent stays absent, null is refused.
+    pub fn deserialize_present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+        deserialize(d).map(Some)
+    }
 }
 
 /// v1's default background model (settings.ts:1317-1330, model.ts:134,137 @916b5ccc1b2).
@@ -298,6 +344,7 @@ impl Default for HostSettings {
             memory_dream_enabled: true,
             memory_dream_require_l1_approval: true,
             memory_semantic_enabled: true,
+            automatic_git_fetch_interval: DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL_MS,
         }
     }
 }
@@ -385,6 +432,11 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         memory_dream_require_l1_approval: bool,
         #[serde(default = "default_true")]
         memory_semantic_enabled: bool,
+        #[serde(
+            default = "default_automatic_git_fetch_interval",
+            deserialize_with = "automatic_git_fetch_interval::deserialize"
+        )]
+        automatic_git_fetch_interval: u32,
     }
     let f = FileSettings::deserialize(d)?;
     Ok(HostSettings {
@@ -418,6 +470,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         memory_dream_enabled: f.memory_dream_enabled,
         memory_dream_require_l1_approval: f.memory_dream_require_l1_approval,
         memory_semantic_enabled: f.memory_semantic_enabled,
+        automatic_git_fetch_interval: f.automatic_git_fetch_interval,
     })
 }
 

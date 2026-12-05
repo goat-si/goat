@@ -3,6 +3,7 @@
 // the bot chat as the return target so the person comes back in one click. States the app cannot know yet say so.
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { useHostSelector } from "../host/HostProvider.tsx";
+import { ChannelChromeIcon, ComputerChromeIcon } from "./BotChromeChips.tsx";
 import { fillCopy } from "./copy.ts";
 import { computersHubState, useSlackHubState, type ComputersHubState, type SlackHubState } from "./connectStatus.ts";
 import { useBotSidebarCopy, type BotSidebarCopy } from "./sidebarCopy.ts";
@@ -55,16 +56,9 @@ export function slackStatus(state: SlackHubState, copy: BotSidebarCopy): { reado
 
 function HubIcon({ kind }: { readonly kind: "computers" | "channels" }) {
   return (
-    <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
-      {kind === "computers" ? (
-        <>
-          <rect x="3" y="4" width="18" height="12" rx="2" fill="none" stroke="currentColor" strokeWidth="1.8" />
-          <path d="M8 20h8M12 16v4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-        </>
-      ) : (
-        <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
-      )}
-    </svg>
+    <span className="bh-hub-icon" data-chrome-icon={kind === "computers" ? "computer" : "channel"}>
+      {kind === "computers" ? <ComputerChromeIcon size={15} /> : <ChannelChromeIcon size={15} />}
+    </span>
   );
 }
 
@@ -93,11 +87,17 @@ export function ConnectHub({ computers, slack, onOpenComputers, onOpenChannels }
             aria-label={fillCopy(line.a11y, { status: line.status.text })}
             onClick={line.open}
           >
-            <span style={{ color: "var(--goat2-muted, #5D5D5D)", display: "inline-flex" }}><HubIcon kind={line.id} /></span>
+            <HubIcon kind={line.id} />
             <span style={{ fontWeight: 500 }}>{line.label}</span>
-            <span data-connect-hub-status="" style={{ alignItems: "center", color: "var(--goat2-muted, #5D5D5D)", display: "inline-flex", gap: 6, marginLeft: "auto", minWidth: 0, overflow: "hidden", whiteSpace: "nowrap" }}>
+            <span
+              className="bh-chip"
+              data-tone="compact"
+              data-chrome-chip="hub-status"
+              data-connect-hub-status=""
+              style={{ marginLeft: "auto", minWidth: 0 }}
+            >
               <span className="bh-state-dot" data-state={line.status.dot} aria-hidden="true" />
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{line.status.text}</span>
+              <span className="bh-chip-text">{line.status.text}</span>
             </span>
           </button>
         ))}
