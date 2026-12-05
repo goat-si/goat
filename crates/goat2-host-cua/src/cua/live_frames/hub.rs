@@ -648,7 +648,7 @@ impl LiveFramesHub {
 
         // Privacy Rule 4: any closed gate in `reconcile` must synchronously revoke active desktop
         // takeover leases even before any helper frame arrives (outside `self.state.lock()`).
-        if let Some(ctrl) = &self.live_control {
+        if let Some(ctrl) = &self.control {
             for tid in &closed_threads {
                 ctrl.state().revoke_thread(tid);
             }
@@ -693,7 +693,7 @@ impl LiveFramesHub {
                     }
                     threads
                 };
-                if let Some(ctrl) = &self.live_control {
+                if let Some(ctrl) = &self.control {
                     for tid in &exited_threads {
                         ctrl.state().revoke_thread(tid);
                     }

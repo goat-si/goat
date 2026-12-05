@@ -109,13 +109,15 @@ pub fn is_forbidden_desktop_live_key(
         "delete" | "backspace" | "del" | "bksp" | "forward_delete" | "forwarddelete"
     ) || matches!(norm_code.as_str(), "delete" | "backspace")
         || matches!(key_code, Some(8 | 46));
-    let is_screenshot_digit = matches!(
-        lower.as_str(),
-        "3" | "4" | "5" | "6" | "#" | "$" | "%" | "^"
-    ) || matches!(
-        norm_code.as_str(),
-        "digit3" | "digit4" | "digit5" | "digit6"
-    ) || matches!(key_code, Some(51..=54));
+    let is_screenshot_digit = matches!(lower.as_str(), "3" | "4" | "5" | "6")
+        || matches!(
+            norm_code.as_str(),
+            "digit3" | "digit4" | "digit5" | "digit6"
+        )
+        || matches!(key_code, Some(51..=54));
+    // `cua-driver`'s `shifted_symbol_base` synthesizes `Shift` for `#`/`$`/`%`/`^`, so block them
+    // under `meta` even when `shift` is false (prevents `Cmd+Shift+3/4/5/6` bypass).
+    let is_shifted_screenshot_symbol = matches!(lower.as_str(), "#" | "$" | "%" | "^");
     let is_arrow = matches!(
         lower.as_str(),
         "arrowup" | "arrowdown" | "arrowleft" | "arrowright" | "up" | "down" | "left" | "right"
@@ -147,7 +149,10 @@ pub fn is_forbidden_desktop_live_key(
         return true;
     }
     // macOS screenshot / Touch Bar capture (Cmd+Shift+3/4/5/6), PrintScreen, Show Desktop (F11)
-    if (meta && shift && is_screenshot_digit) || is_print_screen || is_f11 {
+    if (meta && ((shift && is_screenshot_digit) || is_shifted_screenshot_symbol))
+        || is_print_screen
+        || is_f11
+    {
         return true;
     }
     false
@@ -1410,6 +1415,13 @@ mod tests {
             0
         ));
         assert!(is_forbidden_desktop_live_key("6", "Digit6", Some(54), 12)); // Cmd+Shift+6
+        // P1-2: shifted screenshot symbols under Meta even with shift == false
+        for sym in ["#", "$", "%", "^"] {
+            assert!(
+                is_forbidden_desktop_live_key(sym, "", None, 4),
+                "expected shifted screenshot symbol {sym:?} under Meta to be blocked"
+            );
+        }
         assert!(is_forbidden_desktop_live_key("F11", "F11", Some(122), 0));
         // Case-insensitive bare modifiers rejected
         for bare in [

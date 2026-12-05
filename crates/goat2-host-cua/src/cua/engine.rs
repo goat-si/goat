@@ -4457,6 +4457,17 @@ impl CuaAppEngine {
             .clone()
             .or(name.clone())
             .unwrap_or_else(|| format!("pid {pid}"));
+        if self.live_control_state.is_thread_pid_or_app_controlled(
+            &ctx.thread,
+            u32::try_from(pid).ok(),
+            Some(&app_id),
+        ) {
+            return Err(not_sent(
+                "user_in_control",
+                "The person is currently controlling this app from live view.",
+                "Wait until the person gives back control, then observe and continue.",
+            ));
+        }
         if app_bundle.is_none() {
             self.approved(inner, ctx, &app_id).await?;
         }
@@ -6849,7 +6860,9 @@ impl CuaAppEngine {
             });
         let pre_target_app = args
             .get("bundle_id")
+            .or_else(|| args.get("bundleId"))
             .or_else(|| args.get("app_id"))
+            .or_else(|| args.get("appId"))
             .or_else(|| args.get("app"))
             .and_then(Value::as_str);
         if method != AppMethod::EndForeground
@@ -7759,9 +7772,14 @@ impl super::live_control::DesktopLiveControlProvider for EngineDesktopLiveContro
         let check_gates = |inner: &mut Inner| -> Result<(), LiveViewControlError> {
             engine.drain_revocations(inner);
             if let Err(err) = self.verify_sync_gates(thread_id, target) {
-                match err.code {
-                    "stopped" | "paused" => engine.live_control_state.revoke_all(),
-                    _ => engine.live_control_state.revoke_thread(thread_id),
+                let host_wide_stop_or_pause = !engine.is_enabled()
+                    || engine.is_emergency_stopped()
+                    || engine.is_session_locked()
+                    || engine.pause().is_paused();
+                if host_wide_stop_or_pause {
+                    engine.live_control_state.revoke_all();
+                } else {
+                    engine.live_control_state.revoke_thread(thread_id);
                 }
                 return Err(err);
             }
@@ -16764,13 +16782,22 @@ time.sleep(5)
         assert_eq!(cross_click.code(), "user_in_control");
         let cross_launch = engine
             .call(
-                other_thread_ctx,
+                other_thread_ctx.clone(),
                 AppMethod::LaunchApp,
                 json!({"bundle_id": "com.apple.TextEdit"}),
             )
             .await
             .expect_err("cross-thread LaunchApp on controlled app must be blocked");
         assert_eq!(cross_launch.code(), "user_in_control");
+        let cross_launch_camel = engine
+            .call(
+                other_thread_ctx,
+                AppMethod::LaunchApp,
+                json!({"bundleId": "com.apple.TextEdit"}),
+            )
+            .await
+            .expect_err("cross-thread camelCase bundleId LaunchApp must be blocked");
+        assert_eq!(cross_launch_camel.code(), "user_in_control");
 
         // Rule 4: local desktop human input pauses CUA and immediately revokes phone takeover.
         let now = now_ms() + 1_000;
@@ -16821,7 +16848,7 @@ time.sleep(5)
         .expect("retake desktop control");
         assert!(engine.live_control_state.has_thread_lease(&tid));
         engine
-            .on_turn_ended(tid.as_str(), 1, TurnEndReason::Completed)
+            .on_turn_ended(tid.as_str(), 1, TurnEndReason::Stop)
             .await;
         assert!(!engine.live_control_state.has_thread_lease(&tid));
         let ended_err = hub
