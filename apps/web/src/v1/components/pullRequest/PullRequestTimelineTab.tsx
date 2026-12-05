@@ -1,6 +1,6 @@
-// Lifted from GOAT 1 PullRequestTimelineTab.tsx @ 916b5ccc1b2. Write actions are omitted.
+// Lifted from GOAT 1 PullRequestTimelineTab.tsx @ 916b5ccc1b2, with GOAT 2 discussion callbacks.
 import { capitalizeTerm } from "@goat/client-runtime/source-control-clients";
-import { useState, type ReactNode, Children, isValidElement } from "react";
+import { useContext, useState, type ReactNode, Children, isValidElement } from "react";
 import type { PullRequestActivity, PullRequestActor, PullRequestReaction } from "@goat/contracts";
 import { LegendList } from "@legendapp/list/react";
 import { ChevronDownIcon, CircleCheckIcon, CircleXIcon, CircleDashedIcon, FileCodeIcon as FileCode2Icon, GitCommitIcon as GitCommitHorizontalIcon, MessageSquareIcon } from "../solar";
@@ -12,6 +12,11 @@ import { RelativeTime } from "../RelativeTime";
 import { GOAT2_ENVIRONMENT_ID } from "../../seam/goat2/environment";
 import { PullRequestGlyph } from "./pullRequestIcons";
 import { PullRequestMoreReplies } from "./PullRequestMoreReplies";
+import { PullRequestEditButton } from "./PullRequestEditButton";
+import { PullRequestMarkdownTextarea } from "./PullRequestMarkdownTextarea";
+import { PullRequestReactionBar } from "./PullRequestReactions";
+import { PullRequestDiscussionContext } from "./PullRequestDiscussionContext";
+import { Button } from "../ui/button";
 import { buildPullRequestTimeline, groupPullRequestTimelineConversations, isPullRequestVerdictStale, newestPullRequestCommitAt, pullRequestReviewOutcome, type PullRequestTimelineEvent, type PullRequestTimelineRow, type PullRequestTimelineThread, type PullRequestReviewOutcome, type TimelineSummary } from "./pullRequestDetail.logic";
 
 const REVIEW_OUTCOME_PRESENTATION = {
@@ -247,6 +252,12 @@ export function ReadOnlyReactions({ reactions }: { reactions: ReadonlyArray<Pull
 
 function PullRequestDiffStat({ additions, deletions, className }: { additions: number; deletions: number; className?: string }) { return <span className={cn("inline-flex items-baseline gap-1 tabular-nums", className)}><span className="text-diff-addition-foreground">+{additions}</span><span className="text-diff-deletion">-{deletions}</span></span>; }
 function ConversationCard({ event, cwd, showPath = true }: { event: PullRequestTimelineEvent; cwd: string; showPath?: boolean }) {
+  const controls = useContext(PullRequestDiscussionContext);
+  const [editing, setEditing] = useState(false);
+  const [localDraft, setLocalDraft] = useState(event.body ?? "");
+  const comment = event.comment;
+  const draftKey = `comment:${event.id}`;
+  const draft = controls?.draft(draftKey, localDraft) ?? localDraft;
   return (
     <article
       className="group py-2"
@@ -272,11 +283,12 @@ function ConversationCard({ event, cwd, showPath = true }: { event: PullRequestT
               ) : null}
             </PullRequestMetaLine>
           </div>
-          <ReadOnlyReactions reactions={event.reactions} />
+          {comment && controls?.canEdit(comment) && !editing ? <PullRequestEditButton aria-label="Edit comment" onClick={() => setEditing(true)} /> : null}
+          {controls && comment ? <PullRequestReactionBar className="ml-auto justify-end" reactions={event.reactions} canReact={controls.canReact(comment)} pending={controls.pending || controls.blocked} onToggle={(content, reacted) => controls.react(comment.id, content, reacted)} /> : <ReadOnlyReactions reactions={event.reactions} />}
           {event.url ? <a href={event.url} target="_blank" rel="noopener noreferrer" className="text-xs text-muted-foreground hover:underline">Open on host</a> : null}
         </div>
       </div>
-      {event.body ? (
+      {editing && comment && controls ? <div className="space-y-2 px-2 pb-2"><PullRequestMarkdownTextarea completionScope={null} aria-label="Edit comment" value={draft} onValueChange={(value) => { setLocalDraft(value); controls.setDraft(draftKey, value); }} /><div className="flex justify-end gap-2"><Button size="xs" variant="ghost" disabled={controls.pending} onClick={() => { controls.setDraft(draftKey, null); setEditing(false); }}>Cancel</Button><Button size="xs" variant="outline" aria-label="Save comment" disabled={controls.pending || controls.blocked || !controls.canEdit(comment) || !draft.trim()} onClick={() => { void controls.edit(comment, draft).then((ok) => { if (ok) { controls.setDraft(draftKey, null); setEditing(false); } }); }}>Save</Button></div></div> : event.body ? (
         <div className="px-2 pb-2"><TimelineBody body={event.body} markdown={event.markdown} cwd={cwd} /></div>
       ) : null}
     </article>
@@ -354,6 +366,11 @@ function ConversationGroup({ events, cwd }: { events: ReadonlyArray<PullRequestT
 }
 
 function ReviewThreadEvent({ event, thread, cwd }: { event: PullRequestTimelineEvent; thread: PullRequestTimelineThread; cwd: string }) {
+  const controls = useContext(PullRequestDiscussionContext);
+  const [replyOpen, setReplyOpen] = useState(false);
+  const [localReply, setLocalReply] = useState("");
+  const replyKey = `reply:${thread.id}`;
+  const reply = controls?.draft(replyKey, localReply) ?? localReply;
   const dismissed = pullRequestReviewOutcome(event.reviewState) === "dismissed";
   const [expanded, setExpanded] = useState(
     () => !thread.isResolved && !dismissed,
@@ -433,6 +450,8 @@ function ReviewThreadEvent({ event, thread, cwd }: { event: PullRequestTimelineE
               ))}
             </div>
           ) : null}
+          {controls && (controls.canReply || controls.canResolve(thread.canResolve)) ? <div className="flex flex-wrap items-center gap-2 px-2 py-2">{controls.canReply ? <Button size="xs" variant="outline" disabled={controls.pending} onClick={() => setReplyOpen((value) => !value)}>Reply to thread</Button> : null}{controls.canResolve(thread.canResolve) ? <Button size="xs" variant="outline" disabled={controls.pending || controls.blocked} onClick={() => void controls.resolve(thread.id, !thread.isResolved)}>{thread.isResolved ? "Unresolve thread" : "Resolve thread"}</Button> : null}</div> : null}
+          {replyOpen && controls ? <div className="space-y-2 px-2"><PullRequestMarkdownTextarea completionScope={null} aria-label="Reply to review thread" value={reply} onValueChange={(value) => { setLocalReply(value); controls.setDraft(replyKey, value); }} /><Button size="xs" variant="outline" disabled={controls.pending || controls.blocked || !controls.canReply || !reply.trim()} onClick={() => { void controls.reply(thread.id, reply).then((ok) => { if (ok) { setLocalReply(""); controls.setDraft(replyKey, null); setReplyOpen(false); } }); }}>Send reply</Button></div> : null}
         </>
       ) : null}
       {thread.hasMoreReplies ? (
@@ -532,6 +551,7 @@ function ReviewVerdictEvent({
   stale: boolean;
   cwd: string;
 }) {
+  const controls = useContext(PullRequestDiscussionContext);
   return (
     <div className="group relative mb-5 pl-12 [contain-intrinsic-block-size:48px] [content-visibility:auto]">
       <ActorTimelineMarker
@@ -576,7 +596,7 @@ function ReviewVerdictEvent({
             </PullRequestMetaLine>
           </div>
         </div>
-        <ReadOnlyReactions reactions={event.reactions} />
+        {controls && event.comment ? <PullRequestReactionBar className="ml-auto justify-end" reactions={event.reactions} canReact={controls.canReact(event.comment)} pending={controls.pending || controls.blocked} onToggle={(content, reacted) => controls.react(event.comment?.id, content, reacted)} /> : <ReadOnlyReactions reactions={event.reactions} />}
       </div>
       {event.body ? (
         <TimelineBody

@@ -18,7 +18,7 @@ function harness(options: { throwDuringAction?: boolean } = {}) {
   const stop = port.subscribe(() => {});
   const hostSub = sent.find((frame) => frame.type === "subscribe_host_status");
   if (hostSub?.type !== "subscribe_host_status") throw new Error("missing status");
-  frameCb?.({ type: "host_status", subId: hostSub.subId, forge: true, remotePanels: true, pullRequestMethods: ["pull_request_capabilities", "pull_request_run_action", "pull_request_update", "pull_request_timeline", "pull_request_diff"] } as HostFrame);
+  frameCb?.({ type: "host_status", subId: hostSub.subId, forge: true, remotePanels: true, pullRequestMethods: ["pull_request_capabilities", "pull_request_run_action", "pull_request_update", "pull_request_comment", "pull_request_update_comment", "pull_request_reply_thread", "pull_request_set_thread_resolution", "pull_request_set_reaction", "pull_request_timeline", "pull_request_diff"] } as HostFrame);
   const emit = (frame: HostFrame) => frameCb?.(frame);
   const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
   const answerProvider = (index: number, account: string) => {
@@ -40,6 +40,29 @@ function harness(options: { throwDuringAction?: boolean } = {}) {
 }
 const scope = { cwd: "/repo", pullRequest: pr, threadId: "t1", machine: { nodeId: "peer", name: "Peer" } };
 describe("PR actions transport", () => {
+  it("routes a review reply to the remote owner and invalidates on unknown outcome without retry", async () => {
+    const h = harness(); await h.loadCapabilities(scope, 0);
+    const version = h.port.getVersion();
+    const reply = h.port.replyPrThread?.({ ...scope, input: { threadId: "review-1", body: "Reply" } }, "reply-attempt");
+    h.answerProvider(2, "alice"); await h.flush();
+    const frame = h.sent.find((item) => item.type === "pull_request_reply_thread");
+    if (frame?.type !== "pull_request_reply_thread") throw new Error("missing reply frame");
+    expect(frame).toMatchObject({ machine: scope.machine, threadId: scope.threadId, clientRequestId: "reply-attempt", input: { threadId: "review-1", body: "Reply" } });
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: "lost", retryable: false } });
+    await expect(reply).rejects.toMatchObject({ code: "unknown_outcome" });
+    expect(h.port.getVersion()).toBeGreaterThan(version);
+    expect(h.sent.filter((item) => item.type === "pull_request_reply_thread")).toHaveLength(1);
+    h.stop();
+  });
+  it("does not send a remote reply when its method is absent", async () => {
+    const h = harness();
+    const sub = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (sub?.type !== "subscribe_host_status") throw new Error("missing status");
+    h.emit({ type: "host_status", subId: sub.subId, forge: true, remotePanels: true, pullRequestMethods: ["pull_request_capabilities"] } as HostFrame);
+    await expect(h.port.replyPrThread?.({ ...scope, input: { threadId: "review", body: "Reply" } }, "attempt")).rejects.toThrow("unavailable");
+    expect(h.sent.filter((frame) => frame.type === "pull_request_reply_thread")).toHaveLength(0);
+    h.stop();
+  });
   it.each(["remote_outdated", "unsupported", "not_available"])("reports %s from the owner as unavailable without a local retry", async (reason) => {
     const h = harness();
     await h.loadCapabilities(scope, 0);

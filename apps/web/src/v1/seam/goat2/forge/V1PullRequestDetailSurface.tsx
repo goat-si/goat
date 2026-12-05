@@ -24,7 +24,13 @@ import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { PullRequestTitleEditor } from "../../../components/pullRequest/PullRequestTitleEditor";
+import { PullRequestComposer } from "../../../components/pullRequest/PullRequestComposer";
+import { PullRequestDiscussionContext, type PullRequestDiscussionControls } from "../../../components/pullRequest/PullRequestDiscussionContext";
+import { PullRequestMarkdownContext } from "../../../components/pullRequest/PullRequestMarkdown";
+import { pullRequestMarkdownPlugins } from "../../../components/pullRequest/pullRequestMarkdown.logic";
+import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
 import { usePrActions } from "./usePrActions.ts";
+import { usePrDiscussion } from "./usePrDiscussion.ts";
 import { actionPolicy, PrActionMenu, PrDeleteConfirmation, PrDescriptionEditor, PrMergeBox } from "./V1PullRequestActions.tsx";
 import { V1PullRequestDescriptionReactions } from "./V1PullRequestDescriptionReactions.tsx";
 import { V1PullRequestCode } from "./V1PullRequestCode.tsx";
@@ -89,9 +95,12 @@ export function V1PullRequestDetailSurface({
   const [deleteScope, setDeleteScope] = useState<string | null>(null);
   const [descriptionDraft, setDescriptionDraft] = useState<{ key: string; text: string } | null>(null);
   const refKey = pullRequestKey(reference);
-  const machineNodeId = resolveScopeMachineNodeId(client, threadId).machineNodeId ?? null;
+  const resolvedMachine = resolveScopeMachineNodeId(client, threadId);
+  const machineNodeId = resolvedMachine.machineNodeId ?? null;
+  const machine = resolvedMachine.scopeObj?.machine;
   const actionScopeKey = JSON.stringify([machineNodeId, threadId, cwd, refKey]);
-  const prActions = usePrActions({ port, enabled, visible, version, refreshTick, cwd, threadId, reference, machineNodeId });
+  const discussion = usePrDiscussion(port, { cwd: cwd ?? "", pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }, actionScopeKey);
+  const prActions = usePrActions({ port, enabled, visible, version, refreshTick, cwd, threadId, reference, machineNodeId, machine, externalPending: discussion.pending });
   const confirmScopeKey = `${actionScopeKey}:${version}`;
   const lastRefKeyRef = useRef(refKey);
   const lastForcedRefreshRef = useRef(0);
@@ -188,12 +197,32 @@ export function V1PullRequestDetailSurface({
     null;
   const checksPresentation = checksState ? pullRequestChecksStatePresentation(checksState) : null;
   const effectiveTab: PullRequestDetailTab = detailTab === "guide" ? "summary" : detailTab;
+  const capabilities = prActions.permissions?.capabilities, viewer = prActions.permissions?.viewerPermissions;
+  const provider = summary ? sourceControlClients.findByChangeRequestUrl(summary.url)?.kind : undefined;
+  const markdownDefinition = summary ? sourceControlClients.findByChangeRequestUrl(summary.url) : undefined;
+  const markdownContext = { remarkPlugins: pullRequestMarkdownPlugins(markdownDefinition && summary ? { provider: markdownDefinition.kind, url: summary.url } : null), lineBreaks: markdownDefinition?.hardLineBreaks ?? false, threadRef: null, repository: reference.repository };
+  const available = (method: Parameters<NonNullable<typeof port.supportsPrMethod>>[0]) => port.supportsPrMethod?.(method) === true && !discussion.unavailable.includes(method);
+  const controls: PullRequestDiscussionControls = {
+    pending: discussion.pending || prActions.pending,
+    blocked: discussion.uncertain,
+    canEdit: (comment) => available("pull_request_update_comment") && capabilities?.edit?.comment === true && (comment.kind === "issue-comment" || comment.kind === "review-comment") && comment.canEdit === true,
+    canReact: (comment) => available("pull_request_set_reaction") && capabilities?.reactions === true && !(comment?.kind === "review" && (!provider || provider === "gitcafe")),
+    canReply: available("pull_request_reply_thread") && capabilities?.review.reply === true && viewer?.comment === true,
+    canResolve: (canResolve) => available("pull_request_set_thread_resolution") && capabilities?.review.resolve === true && viewer?.resolve === true && canResolve === true,
+    draft: discussion.draft,
+    setDraft: discussion.setDraft,
+    edit: (comment, body) => comment.kind === "issue-comment" || comment.kind === "review-comment" ? discussion.edit({ commentId: comment.id, kind: comment.kind, body }) : Promise.resolve(false),
+    react: (subjectId, content, reacted) => discussion.react({ ...(subjectId ? { subjectId } : {}), content, reacted }),
+    reply: (threadId, body) => discussion.reply({ threadId, body }),
+    resolve: (threadId, resolved) => discussion.resolve({ threadId, resolved }),
+  };
 
   return (
+    <PullRequestDiscussionContext value={controls}>
     <div
       data-right-panel="pull-request"
       data-pr-number={reference.number}
-      className="flex min-h-0 flex-1 flex-col bg-background text-foreground"
+      className="relative flex min-h-0 flex-1 flex-col bg-background text-foreground"
     >
       {/* Header */}
       <div className="space-y-2 border-b border-border/60 px-3 py-2.5">
@@ -295,6 +324,7 @@ export function V1PullRequestDetailSurface({
         ) : null}
 
         {prActions.uncertain ? <p role="alert" className="text-xs text-warning-foreground">{prActions.uncertain}</p> : null}
+        {discussion.message ? <p role="alert" className="text-xs text-destructive">{discussion.message}</p> : null}
         {prActions.message ? <p role="alert" className="text-xs text-destructive">{prActions.message}</p> : null}
         {prActions.permissionError ? <div role="alert" className="text-xs text-destructive">{prActions.permissionError} {prActions.ownerUnavailable !== "permissions" ? <Button size="xs" variant="outline" onClick={prActions.retryPermissions}>Retry permissions</Button> : null}</div> : null}
         {activeDetail && !port.supportsPrMethod?.("pull_request_capabilities") ? <p className="text-xs text-muted-foreground">Pull request permissions unavailable on this host.</p> : null}
@@ -328,7 +358,7 @@ export function V1PullRequestDetailSurface({
 
       {/* Tab Body */}
       {effectiveTab === "code" && activeDetail && !error && enabled && visible && cwd && port.supportsPullRequestDiff?.() && port.getPullRequestDiff ? (
-        <V1PullRequestCode key={`${refKey}:${version}:${refreshTick}`} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} />
+        <PullRequestMarkdownContext value={markdownContext}><V1PullRequestCode key={actionScopeKey} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} /></PullRequestMarkdownContext>
       ) : <ScrollArea className="min-h-0 flex-1">
         <div className="space-y-4 p-3 text-sm">
           {error ? (
@@ -403,11 +433,11 @@ export function V1PullRequestDetailSurface({
                   <p className="text-muted-foreground text-xs">No description provided.</p>
                 )}
                 <PrDescriptionEditor body={activeDetail.body} canEdit={actionPolicy(activeDetail, prActions, port).edit} state={prActions} draft={descriptionDraft?.key === actionScopeKey ? descriptionDraft.text : null} setDraft={(value) => setDescriptionDraft(value === null ? null : { key: actionScopeKey, text: value })} />
-                {enabled && visible && cwd && port.supportsPullRequestTimeline?.() ? <V1PullRequestDescriptionReactions key={refKey} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} /> : null}
+                {enabled && visible && cwd && port.supportsPullRequestTimeline?.() ? <V1PullRequestDescriptionReactions key={actionScopeKey} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} /> : null}
               </section>
             </>
           ) : effectiveTab === "timeline" && port.supportsPullRequestTimeline?.() && port.getPullRequestTimeline && cwd ? (
-            <V1PullRequestTimeline key={refKey} port={port} cwd={cwd} threadId={threadId} reference={reference} detail={activeDetail} refreshTick={refreshTick} version={version} onOpenCommit={port.supportsPullRequestDiff?.() ? (oid) => { setSelectedCommit(oid); onChangeDetailTab("code"); } : undefined} />
+            <V1PullRequestTimeline key={actionScopeKey} port={port} cwd={cwd} threadId={threadId} reference={reference} detail={activeDetail} refreshTick={refreshTick} version={version} onOpenCommit={port.supportsPullRequestDiff?.() ? (oid) => { setSelectedCommit(oid); onChangeDetailTab("code"); } : undefined} />
           ) : effectiveTab === "timeline" ? (
             <div className="space-y-2 text-xs">
               <div className="rounded-lg border border-border/60 p-2.5">
@@ -455,6 +485,8 @@ export function V1PullRequestDetailSurface({
           )}
         </div>
       </ScrollArea>}
+      {activeDetail && cwd ? <div className="absolute right-4 bottom-3 z-20"><PullRequestComposer key={actionScopeKey} canComment={available("pull_request_comment") && prActions.permissions?.capabilities.comment === true && prActions.permissions.viewerPermissions.comment === true} followUp={available("pull_request_run_action") && actionPolicy(activeDetail, prActions, port).action(activeDetail.summary.state === "open" ? "close" : "reopen") ? activeDetail.summary.state === "open" ? "close" : activeDetail.summary.state === "closed" ? "reopen" : null : null} disabled={discussion.pending || prActions.pending} uncertain={discussion.uncertain} onSubmit={discussion.comment} /></div> : null}
     </div>
+    </PullRequestDiscussionContext>
   );
 }

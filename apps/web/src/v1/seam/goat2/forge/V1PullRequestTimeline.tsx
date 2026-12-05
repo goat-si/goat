@@ -14,11 +14,11 @@ export function V1PullRequestTimeline({ port, cwd, threadId, reference, detail, 
   // ratchet-allow react-effect-hooks -- v1 timeline loads asynchronous activity and cancels stale requests when the PR changes.
   useEffect(() => {
     let cancelled = false;
-    setActivity(null); setError(null);
+    setError(null);
     void port.getPullRequestTimeline?.({ cwd, pullRequest: reference, ...(threadId ? { threadId } : {}), ...(refreshTick || retry ? { refresh: true } : {}) }).then((value) => { if (!cancelled) setActivity(value); }).catch((err: unknown) => { if (!cancelled) setError(err instanceof Error ? err.message : "Could not load timeline."); });
     return () => { cancelled = true; };
   }, [port, cwd, threadId, reference.host, reference.repository, reference.number, refreshTick, retry, version]);
-  if (error) return <div className="space-y-2 text-center"><p className="text-destructive text-xs">{error}</p><Button size="xs" variant="outline" onClick={() => setRetry((value) => value + 1)}>Retry</Button></div>;
+  if (error && !activity) return <div className="space-y-2 text-center"><p className="text-destructive text-xs">{error}</p><Button size="xs" variant="outline" onClick={() => setRetry((value) => value + 1)}>Retry</Button></div>;
   if (!activity) return <p role="status" className="text-xs text-muted-foreground">Loading timeline…</p>;
   const definition = sourceControlClients.findByChangeRequestUrl(detail.summary.url);
   const markdownContext = {
@@ -27,5 +27,5 @@ export function V1PullRequestTimeline({ port, cwd, threadId, reference, detail, 
     threadRef: null,
     repository: detail.summary.repository,
   };
-  return <PullRequestMarkdownContext value={markdownContext}><PullRequestTimelineTab onOpenCommit={onOpenCommit} activity={activity} summary={detail.summary} cwd={cwd} lifecycle={detail as PullRequestDetail & { createdAt?: string | null; mergedAt?: string | null; closedAt?: string | null }} /></PullRequestMarkdownContext>;
+  return <PullRequestMarkdownContext value={markdownContext}>{error ? <div role="alert" className="text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setRetry((value) => value + 1)}>Retry</Button></div> : null}<PullRequestTimelineTab onOpenCommit={onOpenCommit} activity={activity} summary={detail.summary} cwd={cwd} lifecycle={detail as PullRequestDetail & { createdAt?: string | null; mergedAt?: string | null; closedAt?: string | null }} /></PullRequestMarkdownContext>;
 }

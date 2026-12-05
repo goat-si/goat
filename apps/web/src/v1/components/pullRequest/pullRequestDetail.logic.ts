@@ -48,6 +48,7 @@ export interface PullRequestTimelineEvent {
 export interface PullRequestTimelineThread {
   readonly id: string; readonly path: string | null; readonly line: number | null;
   readonly isResolved: boolean; readonly isOutdated: boolean;
+  readonly canResolve?: boolean;
   readonly replies: ReadonlyArray<PullRequestTimelineEvent>;
   readonly moreReplies: number; readonly hasMoreReplies: boolean; readonly url: string | null;
 }

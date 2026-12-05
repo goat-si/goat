@@ -16,6 +16,7 @@ import { PREFERRED_HIGHLIGHTER } from "../../lib/syntaxHighlighting";
 import { DiffFileTree } from "../diffs/DiffFileTree";
 import { diffFileTreeEntries } from "../diffs/diffFileTree.logic";
 import { StyledDiffCodeView } from "../diffs/StyledDiffCodeView";
+import type { CodeViewAnnotationArgs, CodeViewDiffItem } from "@pierre/diffs/react";
 import { useCodeViewFileReveal } from "../diffs/useCodeViewFileReveal";
 import { Button } from "../ui/button";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
@@ -26,10 +27,16 @@ import { isFileDiffCollapsed, flipFileDiffFold, withFileDiffFold, type DiffFoldO
 import { PullRequestDiffCommitMenu } from "./PullRequestDiffCommitMenu";
 import { diffModel, type DiffSlice } from "./pullRequestDiffModel";
 import type { ForgePort } from "../../seam/goat2/forge/forgePort";
+import type { PullRequestReviewThread } from "@goat/contracts";
+import { fnv1a32 } from "../../lib/diffRendering";
+import { placedReviewThreadIds, reviewThreadsByPath } from "./pullRequestThreadsByPath";
+import { PullRequestOrphanThreads } from "./PullRequestOrphanThreads";
+import { ReviewThreadCard } from "./PullRequestReviewAnnotation";
 
-export function PullRequestCodeTab({ pages, commits, commit, onSelectedCommitChange, loading, error, nextCursor, onLoadMore, onRetry, port, input, withheld, onLoadWithheld, revealUrl, onRevealSettled, revealExhausted }: {
+type ReviewGroup = { threads: ReadonlyArray<PullRequestReviewThread> };
+export function PullRequestCodeTab({ pages, commits, reviewThreads, commit, onSelectedCommitChange, loading, error, nextCursor, onLoadMore, onRetry, port, input, withheld, onLoadWithheld, revealUrl, onRevealSettled, revealExhausted }: {
   revealUrl?: string | undefined; onRevealSettled?: ((url: string) => void) | undefined; revealExhausted?: boolean | undefined;
-  pages: PullRequestDiffResult[]; commits: readonly PullRequestCommit[]; commit: string | null;
+  pages: PullRequestDiffResult[]; commits: readonly PullRequestCommit[]; reviewThreads: ReadonlyArray<PullRequestReviewThread>; commit: string | null;
   onSelectedCommitChange: (oid: string | null) => void; loading: boolean; error: string | null; nextCursor: string | null;
   withheld: Record<string, { status: "loading" | "error" | "empty" | "loaded"; result?: PullRequestDiffResult }>; onLoadWithheld: (path: string) => void;
   onLoadMore: () => void; onRetry: () => void; port: ForgePort; input: { cwd: string; pullRequest: PullRequestRef; threadId?: string };
@@ -71,9 +78,21 @@ export function PullRequestCodeTab({ pages, commits, commit, onSelectedCommitCha
   const testFileCount = loadedFiles.length - loadedFiles.filter((file) => !isTestChangedFile(resolveFileDiffPath(file))).length;
   const imageFiles = files.filter((file) => file.hunks.length === 0 && file.type !== "deleted" && isWorkspaceImagePreviewPath(resolveFileDiffPath(file)));
   const entries = diffFileTreeEntries(files);
-  const items = files.map((fileDiff) => {
+  const threadsByPath = reviewThreadsByPath(reviewThreads);
+  const placedThreadIds = placedReviewThreadIds(files, threadsByPath, commit);
+  const [orphansOpen, setOrphansOpen] = useState(false);
+  const items: CodeViewDiffItem<ReviewGroup>[] = files.map((fileDiff) => {
     const id = buildFileDiffRenderKey(fileDiff);
-    return { id, type: "diff" as const, fileDiff, collapsed: isFileDiffCollapsed(id, foldOverride ?? (settings.diffFilesCollapsed ? "folded" : "expanded"), foldChoices) };
+    const groups = new Map<string, { side: "deletions" | "additions"; lineNumber: number; metadata: { threads: PullRequestReviewThread[] } }>();
+    for (const thread of threadsByPath.get(resolveFileDiffPath(fileDiff)) ?? []) {
+      if (thread.line === null || !placedThreadIds.has(thread.id)) continue;
+      const side = thread.side === "left" ? "deletions" : "additions", key = `${side}:${thread.line}`;
+      const group = groups.get(key) ?? { side, lineNumber: thread.line, metadata: { threads: [] } };
+      group.metadata.threads.push(thread); groups.set(key, group);
+    }
+    const annotations = [...groups.values()];
+    const collapsed = isFileDiffCollapsed(id, foldOverride ?? (settings.diffFilesCollapsed ? "folded" : "expanded"), foldChoices);
+    return { id, type: "diff" as const, fileDiff, annotations, collapsed, version: fnv1a32(`${collapsed}:${fileDiff.cacheKey}:${JSON.stringify(annotations)}`) };
   });
   const allFilesCollapsed = items.length > 0 && items.every((item) => item.collapsed);
   // The host contents frame is safe only when it names an immutable commit.
@@ -142,6 +161,7 @@ export function PullRequestCodeTab({ pages, commits, commit, onSelectedCommitCha
       {commit === null && items.length > 0 ? <p role="status" className="border-b px-4 py-2 text-xs text-muted-foreground">Unchanged context is unavailable for the complete pull request diff.</p> : null}
       {error ? <div className="px-4 py-2 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={onRetry}>Retry</Button></div> : null}
       {loading && !pages.length ? <p role="status" className="px-4 py-5 text-xs">Loading diff...</p> : null}
+      <PullRequestOrphanThreads threads={reviewThreads} placedThreadIds={placedThreadIds} allPagesLoaded={nextCursor === null} open={orphansOpen} onOpenChange={setOrphansOpen} renderThreadCard={(thread) => <ReviewThreadCard thread={thread} cwd={input.cwd} />} />
       {!loading && pages.length > 0 && !items.length && !nextCursor ? (
         hideTestFiles && testFileCount ? <div className="flex flex-wrap items-center gap-2 px-4 py-5 text-sm text-muted-foreground"><p>{testFileCount} test {testFileCount === 1 ? "file" : "files"} hidden</p><Button size="xs" variant="link" onClick={() => setHideTestFiles(false)}>Show test files</Button></div>
           : <p className="px-4 py-5 text-sm text-muted-foreground">{commit === null ? "This pull request has no file changes." : "This commit has no file changes."}</p>
@@ -158,7 +178,7 @@ export function PullRequestCodeTab({ pages, commits, commit, onSelectedCommitCha
               return;
             }
           }
-        }}><StyledDiffCodeView className="@container h-full overflow-auto [scrollbar-gutter:stable]" viewerRef={reveal.attach} items={items} options={options} renderCodeViewFooter={() => nextCursor ? <div ref={setSentinel} data-pr-diff-page-sentinel="" className="h-5" /> : null} /></div>
+        }}><StyledDiffCodeView<ReviewGroup> className="@container h-full overflow-auto [scrollbar-gutter:stable]" viewerRef={reveal.attach} items={items} options={options} renderAnnotation={(...[annotation]: CodeViewAnnotationArgs<ReviewGroup>) => <div className="py-1 font-sans text-foreground">{annotation.metadata.threads.map((thread) => <ReviewThreadCard key={thread.id} thread={thread} cwd={input.cwd} />)}</div>} renderCodeViewFooter={() => nextCursor ? <div ref={setSentinel} data-pr-diff-page-sentinel="" className="h-5" /> : null} /></div>
         {fileTreeOpen ? <aside className="flex w-[min(20rem,40%)] min-w-48 shrink-0 border-l border-border/60"><DiffFileTree ariaLabel={`Pull request #${input.pullRequest.number} files`} entries={entries} onSelectFile={(path) => { const item = items.find((candidate) => resolveFileDiffPath(candidate.fileDiff) === path); if (item) { setFoldChoices((choices) => withFileDiffFold(choices, item.id, false)); reveal.request(item.id); } }} /></aside> : null}
       </div>
       {nextCursor ? <div className="shrink-0 border-t border-border/60 p-2"><Button type="button" size="xs" variant="outline" className="w-full" disabled={loading} onClick={error ? onRetry : onLoadMore}>{error ? "Retry" : loading ? "Loading more files..." : "Load more files"}</Button></div> : null}

@@ -22,6 +22,8 @@ export function V1PullRequestCode({ port, cwd, reference, threadId, version, ref
   const [cursor, setCursor] = useState<string | null>(null);
   const [generation, setGeneration] = useState(0);
   const [withheld, setWithheld] = useState<Record<string, { status: "loading" | "error" | "empty" | "loaded"; result?: PullRequestDiffResult }>>({});
+  const [seenVersion, setSeenVersion] = useState(version);
+  if (seenVersion !== version) { setSeenVersion(version); setCursor(null); setWithheld({}); }
   const selectionGeneration = useRef(0);
   const base = { cwd, pullRequest: reference, ...(threadId ? { threadId } : {}) };
   // ratchet-allow react-effect-hooks -- v1 code tab loads commit metadata when the panel and capability are available.
@@ -81,5 +83,5 @@ export function V1PullRequestCode({ port, cwd, reference, threadId, version, ref
       ? "The host did not provide a diff revision; remaining files cannot be loaded safely."
       : null;
   if (error && !pages.length) return <div className="p-4 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setRetry((n) => n + 1)}>Retry</Button></div>;
-  return <><PullRequestCodeTab key={commit ?? "all"} pages={pages} commits={activity?.commits ?? []} commit={commit} onSelectedCommitChange={selectCommit} loading={loading} error={error ?? paginationError} nextCursor={paginationError ? null : next} onLoadMore={() => { if (next && next !== cursor && !repeatedCursor && !loading) setCursor(next); }} onRetry={() => { if (paginationError) { selectionGeneration.current++; setWithheld({}); setPages([]); setCursor(null); } setRetry((n) => n + 1); }} revealExhausted={repeatedCursor} port={port} input={base} revealUrl={revealUrl} onRevealSettled={onRevealSettled} withheld={withheld} onLoadWithheld={loadWithheld} />{activityError ? <div className="px-4 py-2 text-xs text-destructive">Could not load commits: {activityError} <Button size="xs" variant="outline" onClick={() => setActivityRetry((n) => n + 1)}>Retry commits</Button></div> : null}</>;
+  return <><PullRequestCodeTab key={commit ?? "all"} pages={pages} commits={activity?.commits ?? []} reviewThreads={activity?.reviewThreads ?? []} commit={commit} onSelectedCommitChange={selectCommit} loading={loading} error={error ?? paginationError} nextCursor={paginationError ? null : next} onLoadMore={() => { if (next && next !== cursor && !repeatedCursor && !loading) setCursor(next); }} onRetry={() => { if (paginationError) { selectionGeneration.current++; setWithheld({}); setPages([]); setCursor(null); } setRetry((n) => n + 1); }} revealExhausted={repeatedCursor} port={port} input={base} revealUrl={revealUrl} onRevealSettled={onRevealSettled} withheld={withheld} onLoadWithheld={loadWithheld} />{activityError ? <div className="px-4 py-2 text-xs text-destructive">Could not load commits: {activityError} <Button size="xs" variant="outline" onClick={() => setActivityRetry((n) => n + 1)}>Retry commits</Button></div> : null}</>;
 }
