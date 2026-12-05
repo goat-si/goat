@@ -21,26 +21,27 @@ type Kind = "mcpServers" | "skills";
 const KINDS: readonly Kind[] = ["mcpServers", "skills"];
 const ALL_TOOLS: BotTools = { mcpServers: "all", skills: "all" };
 
-/** One kind as the person edits it: the switch and the text typed under it. */
-interface KindDraft { readonly all: boolean; readonly text: string }
-type Draft = Readonly<Record<Kind, KindDraft>>;
+/** One kind as the person edits it: the switch, the text typed under it and the host value it started from. Only an
+ * edited kind has a draft: the other follows the host, so a save never sends back another client's older value. */
+interface KindDraft { readonly all: boolean; readonly text: string; readonly base: BotToolAllowlist }
+type Draft = Readonly<Partial<Record<Kind, KindDraft | undefined>>>;
 
 /** v1 ToolAllowlist onChange: one name per line, trimmed, empty lines dropped, each name once. */
 export function toolNames(text: string): string[] {
   return [...new Set(text.split("\n").map((n) => n.trim()).filter(Boolean))];
 }
 
-const draftOf = (tools: BotTools): Draft => ({
-  mcpServers: { all: tools.mcpServers === "all", text: tools.mcpServers === "all" ? "" : tools.mcpServers.join("\n") },
-  skills: { all: tools.skills === "all", text: tools.skills === "all" ? "" : tools.skills.join("\n") },
-});
-const toolsOf = (draft: Draft): BotTools => ({
-  mcpServers: draft.mcpServers.all ? "all" : toolNames(draft.mcpServers.text),
-  skills: draft.skills.all ? "all" : toolNames(draft.skills.text),
-});
+const kindDraftOf = (list: BotToolAllowlist): KindDraft => ({ all: list === "all", text: list === "all" ? "" : list.join("\n"), base: list });
+const listOf = (d: KindDraft): BotToolAllowlist => (d.all ? "all" : toolNames(d.text));
 
 const sameList = (a: BotToolAllowlist, b: BotToolAllowlist) =>
   a === "all" || b === "all" ? a === b : a.length === b.length && a.every((n) => b.includes(n));
+
+/** The kind's draft that still counts against the host's live value (the identity card's liveEdit rule): a real change
+ * from where it started, or a change back while the host still shows that start. A change back after the host moved
+ * follows the host. */
+const liveKind = (d: KindDraft | undefined, live: BotToolAllowlist): KindDraft | undefined =>
+  !d ? undefined : !sameList(listOf(d), d.base) || sameList(d.base, live) ? d : undefined;
 export const sameTools = (a: BotTools, b: BotTools) => KINDS.every((k) => sameList(a[k], b[k]));
 export const limited = (t: BotTools) => KINDS.some((k) => t[k] !== "all");
 
@@ -73,10 +74,15 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
   const supported = useBotToolsSupported(client);
   const cmd = useCardCommand(bot.botId + ":tools");
   const saved = bot.tools ?? ALL_TOOLS;
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const shown = draft ?? draftOf(saved);
-  const next = toolsOf(shown);
-  const dirty = draft !== null && !sameTools(next, saved);
+  const [draft, setDraft] = useState<Draft>({});
+  const live: Draft = { mcpServers: liveKind(draft.mcpServers, saved.mcpServers), skills: liveKind(draft.skills, saved.skills) };
+  const shown: Readonly<Record<Kind, KindDraft>> = {
+    mcpServers: live.mcpServers ?? kindDraftOf(saved.mcpServers),
+    skills: live.skills ?? kindDraftOf(saved.skills),
+  };
+  const next: BotTools = { mcpServers: listOf(shown.mcpServers), skills: listOf(shown.skills) };
+  const edited = KINDS.some((k) => live[k] !== undefined);
+  const dirty = edited && !sameTools(next, saved);
   const problem = toolsProblem(next);
   const stops = dirty && narrows(saved, next);
   const title = tr("settings.bot.tools.title");
@@ -92,13 +98,13 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
   }
 
   const edit = (kind: Kind, patch: Partial<KindDraft>) => {
-    setDraft({ ...shown, [kind]: { ...shown[kind], ...patch } });
+    setDraft({ ...live, [kind]: { ...shown[kind], ...patch } });
     cmd.setError(null);
   };
   const save = async () => {
     if (!dirty || problem || !editable || cmd.busy) return;
     const r = await cmd.run({ type: "update_bot", botId: bot.botId, tools: next });
-    if (r?.ok) setDraft(null);
+    if (r?.ok) setDraft({});
   };
   const label = (kind: Kind) => kind === "mcpServers"
     ? { all: tr("settings.bot.tools.allowAllMcpServers"), list: tr("settings.bot.tools.allowedMcpServers") }
@@ -111,7 +117,7 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
           ? tr("settings.bot.tools.tooMany", { max: TOOL_NAMES_MAX })
           : tr("settings.bot.tools.tooLong", { max: TOOL_NAME_CHARS_MAX })}</InlineError>
           : cmd.error ? <InlineError>{cmd.error}</InlineError> : null}
-        <Button onClick={() => { setDraft(null); cmd.setError(null); }} disabled={!dirty || cmd.busy}>{tr("settings.bot.discard")}</Button>
+        <Button onClick={() => { setDraft({}); cmd.setError(null); }} disabled={!edited || cmd.busy}>{tr("settings.bot.discard")}</Button>
         <Button primary onClick={() => void save()} disabled={!dirty || Boolean(problem) || !editable || cmd.busy}>{cmd.busy ? tr("settings.bot.saving") : tr("settings.bot.save")}</Button>
       </>}>
       {!dirty && limited(saved) ? <div data-tools-limited="" style={text(13, INK, 500)}>{tr("settings.bot.tools.limitedNote", { name: bot.name })}</div> : null}
@@ -126,7 +132,7 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
             {shown[kind].all ? null : (
               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                 <FieldLabel htmlFor={ids + kind}>{l.list}</FieldLabel>
-                <textarea id={ids + kind} aria-label={l.list} rows={3} value={shown[kind].text} readOnly={!editable}
+                <textarea id={ids + kind} aria-label={l.list} rows={3} value={shown[kind].text} readOnly={!editable || cmd.busy}
                   placeholder={tr("settings.bot.tools.placeholder")}
                   onChange={(e) => edit(kind, { text: e.target.value })} style={{ ...fieldStyle(!editable, true), minHeight: 72 }} />
               </div>

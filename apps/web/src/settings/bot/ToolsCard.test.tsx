@@ -60,7 +60,8 @@ async function mount(status: Record<string, unknown>, bot: BotProfile = SCOUT) {
   });
   await flush();
   cleanup = () => { act(() => root.unmount()); host.remove(); client.close(); };
-  return { transport, host };
+  const botChanged = (next: BotProfile) => act(() => transport.emit({ type: "bot_changed", subId: cards.subId, bot: next } as HostFrame));
+  return { transport, host, botChanged };
 }
 
 const card = (host: HTMLElement) => host.querySelector<HTMLElement>('[data-bot-card="tools"]');
@@ -123,6 +124,44 @@ describe("Settings > Bots > Tools", () => {
     await flush();
     const sent = updates(transport).at(-1) as Extract<ClientFrame, { type: "update_bot" }>;
     expect(sent.tools).toEqual({ mcpServers: "all", skills: "all" });
+  });
+
+  it("keeps another client's change to the kind the person did not edit (review P2)", async () => {
+    const { transport, host, botChanged } = await mount({ botTools: true });
+    const tools = card(host)!;
+    act(() => toggle(tools, "Allow all skills")!.click());
+    type(tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Allowed skills"]')!, "github");
+    botChanged({ ...SCOUT, tools: { mcpServers: ["linear"], skills: "all" } });
+    expect(toggle(tools, "Allow all MCP servers")!.getAttribute("aria-checked")).toBe("false");
+    expect(tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Allowed MCP servers"]')!.value).toBe("linear");
+    expect(tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Allowed skills"]')!.value).toBe("github");
+    await act(async () => { button(tools, "Save")!.click(); });
+    await flush();
+    const sent = updates(transport).at(-1) as Extract<ClientFrame, { type: "update_bot" }>;
+    expect(sent.tools).toEqual({ mcpServers: ["linear"], skills: ["github"] });
+  });
+
+  it("an edit changed back follows a newer host value instead of holding it off (review P2)", async () => {
+    const { host, botChanged } = await mount({ botTools: true });
+    const tools = card(host)!;
+    act(() => toggle(tools, "Allow all skills")!.click());
+    act(() => toggle(tools, "Allow all skills")!.click());
+    botChanged({ ...SCOUT, tools: { mcpServers: "all", skills: ["notes"] } });
+    expect(toggle(tools, "Allow all skills")!.getAttribute("aria-checked")).toBe("false");
+    expect(tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Allowed skills"]')!.value).toBe("notes");
+    expect(button(tools, "Save")!.disabled).toBe(true);
+    expect(button(tools, "Discard")!.disabled).toBe(true);
+  });
+
+  it("locks the switches and lists while a save runs, so nothing typed then is lost (review P2)", async () => {
+    const { host } = await mount({ botTools: true });
+    const tools = card(host)!;
+    act(() => toggle(tools, "Allow all skills")!.click());
+    type(tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Allowed skills"]')!, "github");
+    await act(async () => { button(tools, "Save")!.click(); });
+    expect(tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Allowed skills"]')!.readOnly).toBe(true);
+    expect(toggle(tools, "Allow all skills")!.disabled).toBe(true);
+    expect(toggle(tools, "Allow all MCP servers")!.disabled).toBe(true);
   });
 
   it("refuses a name longer than 256 characters before sending", async () => {
