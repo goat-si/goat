@@ -303,5 +303,15 @@ outside the store go through `Store::with_thread_write_gate` (exposed on the hos
 fault hook added on this branch.
 
 Rebase note: `goat2_checkpoint_deleted_thread` (cc-12, origin `6e32293c969`, not yet in goat2) changes
+Proof (Windows, this PC, DESKTOP-7ITA50E): `cargo test -p goat2-thread-store` (all), `-p goat2-host-store`,
+`-p goat2-host-assets --test write_gate`, `-p goat2-host-checkpoint --lib`, `-p goat2-host-terminal --lib`,
+host-core restore/thread_actions filters: green. `cargo clippy --no-deps --all-targets -D warnings`: clean for
+thread-store, host-store, host-checkpoint, host-search; host-core, host-terminal and host-assets fail on Windows only
+on code this branch does not touch (engine-acp/claude/codex/sdk, html_render, files tests, terminal client.rs, the
+`launcher` field), the same at 682014fef59. host-core merge-back dedupe tests and
+`thread_turn_diff_reads_checkpoints_and_enforces_access_and_budget` (reads `HOME`) fail on Windows identically at
+682014fef59 (checked by running them on the base sources). Windows CI probe: run 47489578721 on probe sha
+7cfd8282239 (= 72a7cc15ea + a windows-latest workflow), all steps green; probe branch deleted.
+
 the same two writers in `checkpoint/mod.rs` with the same "never recreate a deleted thread folder" fix.
 Whichever lands second resolves the conflict by keeping cc-12's code inside `self.gated(...)`.
