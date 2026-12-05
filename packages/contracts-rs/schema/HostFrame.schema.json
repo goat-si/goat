@@ -18782,15 +18782,21 @@
       "description": "Ticket identifies a request for a person; it is not itself approval.",
       "properties": {
         "approvalToken": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         },
         "expiresAt": {
           "type": "string"
         },
         "planHash": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         },
         "requestId": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         },
         "status": {
@@ -18833,6 +18839,8 @@
           "type": "boolean"
         },
         "itemId": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         },
         "kind": {
@@ -18937,6 +18945,8 @@
       "additionalProperties": false,
       "properties": {
         "itemId": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         },
         "measuredBytes": {

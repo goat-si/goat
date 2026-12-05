@@ -49,6 +49,10 @@ fn response_values_are_typed_bounded_and_safe() {
         "fixtures/host_frame/storage_cleanup_candidates.json"
     ))
     .unwrap();
+    let mut empty_id = value.clone();
+    empty_id["value"]["storageCleanupCandidates"]["items"][0]["itemId"] = json!("");
+    assert!(serde_json::from_value::<HostFrame>(empty_id.clone()).is_err());
+    assert!(!schema.is_valid(&empty_id));
     value["value"]["storageCleanupCandidates"]["items"][0]["bytes"] = json!(9007199254740992u64);
     assert!(serde_json::from_value::<HostFrame>(value.clone()).is_err());
     assert!(!schema.is_valid(&value));

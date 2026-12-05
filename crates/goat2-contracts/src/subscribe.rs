@@ -7131,6 +7131,8 @@ mod cleanup_bounded_vec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StorageCleanupCandidate {
+    #[serde(deserialize_with = "client_frame_id")]
+    #[schemars(length(min = 1, max = 256))]
     pub item_id: String,
     pub kind: String,
     pub path: String,
@@ -7187,8 +7189,14 @@ pub enum StorageCleanupApprovalStatus {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StorageCleanupApproval {
     pub status: StorageCleanupApprovalStatus,
+    #[serde(deserialize_with = "client_frame_id")]
+    #[schemars(length(min = 1, max = 256))]
     pub approval_token: String,
+    #[serde(deserialize_with = "client_frame_id")]
+    #[schemars(length(min = 1, max = 256))]
     pub plan_hash: String,
+    #[serde(deserialize_with = "client_frame_id")]
+    #[schemars(length(min = 1, max = 256))]
     pub request_id: String,
     pub thread_id: ThreadId,
     pub expires_at: String,
@@ -7206,6 +7214,8 @@ pub enum StorageCleanupItemStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StorageCleanupItemOutcome {
+    #[serde(deserialize_with = "client_frame_id")]
+    #[schemars(length(min = 1, max = 256))]
     pub item_id: String,
     pub outcome: StorageCleanupItemStatus,
     pub reason: String,
