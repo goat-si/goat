@@ -4238,6 +4238,17 @@ GOAT 1 @ `916b5ccc1b2` (read from the ~/Developer/goat_v1_ref export of that pin
 | `apps/web/src/v1/seam/openVsxThemeLibrary.ts`, `seam/goat2/appearanceHostSync.ts` (`replaceImportedCustomThemes`) | `apps/web/src/themePalette.ts:1159-1214` (`replaceCustomThemeCollection`) | written new for GOAT 2: an extension's themes share a `custom-ovx-<sha256 prefix>-` id prefix because host theme records have no collection field |
 | `apps/web/src/v1/seam/goat2/ThemeSearchRow.tsx` | `apps/web/src/components/settings/ThemeImportDialog.tsx:447-456` | adapted: the search sits in its own Settings > Appearance row instead of the import dialog |
 | `apps/web/src/v1/seam/npm/noble-hashes-sha2.ts` | none | seam npm alias: v1 imports `@noble/hashes/sha2` (1.x); GOAT 2's 2.x exports `sha2.js` |
+
+## Offline voice input: live capture and streaming (goat2_ts_p6_voice_offline S1, 2026-12-05)
+
+GOAT 1 source pin: `916b5ccc1b2`.
+
+| GOAT 2 | GOAT 1 | Treatment |
+|---|---|---|
+| `apps/web/src/voice/streamingPcmEncoder.ts` | `apps/web/src/speech/streamingPcmEncoder.ts` | Verbatim logic (16 kHz PCM16 one-second frames); constants from the lifted `voice.ts`; parameter properties written as fields for `erasableSyntaxOnly`. |
+| `apps/web/src/voice/pcmCaptureWorklet.ts`, `pcmCaptureWorkletUrl.ts`, `voiceCapture.ts` | `apps/web/src/lib/voiceRecorder.ts:191-378` | Adapted: AudioWorklet in place of the deprecated ScriptProcessorNode (lane brief), same 2048-sample slices, mono mix, getUserMedia constraints, cold-microphone zero skip and five-minute cap; the worklet is a same-origin build chunk for the desktop CSP. |
+| `apps/web/src/voice/speechStream.ts` | `apps/web/src/speech/liveSpeechFramePump.ts`, `liveSpeechSession.ts`, `apps/web/src/rpc/liveSpeechTransport.ts` | Adapted to the GOAT 2 host relay `/ws/speech/{session}` (ticket auth as `host/transport.ts`): 15 pending frames before ready, any loss fails the stream, 120 s final timeout (`SpeechInference.ts:117`). |
+| `apps/web/src/v1/seam/goat2/composer/ComposerVoiceControl.tsx` | `apps/web/src/components/chat/useComposerVoiceController.ts:220-376`, `ComposerVoiceRecorderBar.tsx:19-24,54-58,137-145` | Adapted: live preview while listening, "Listening live · m:ss", "Transcribes on this device" for a loopback host, and the after-stop transcription of the whole recording when the live stream fails. |
 ## Desktop app row in the Update dialog follows the app's own updater (`goat2_ts_desktop_app_update_row`, 2026-12-05)
 
 | GOAT 2 path | v1 source @ `916b5ccc1b2` | Treatment |
