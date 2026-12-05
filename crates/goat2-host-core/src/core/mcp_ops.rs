@@ -12191,6 +12191,7 @@ mod paging_tests {
             start_hold: None,
             run_stop: None,
             repository_key: None,
+            checkout: None,
             handoff_pending: None,
             bot_work_kind: None,
         }
