@@ -57,9 +57,9 @@ export function notePersonInput(threadId: string, runtimeTabId: string, controll
   usePersonHeldBrowserTabs.setState((state) => {
     const held = state.local[runtimeTabId];
     if (controller === "human") {
+      if (held?.typing) return state;
       const baseline = Math.max(held?.baseline ?? -1, state.owners[runtimeTabId]?.sequence ?? -1);
-      const personSeen = held?.personSeen === true && (held.typing || state.owners[runtimeTabId]?.owner === "person");
-      return { ...state, local: { ...state.local, [runtimeTabId]: { threadId, baseline, typing: true, personSeen } } };
+      return { ...state, local: { ...state.local, [runtimeTabId]: { threadId, baseline, typing: true, personSeen: false } } };
     }
     if (!held) return state;
     const local = { ...state.local };

@@ -146,6 +146,9 @@ function readValue(result: Record<string, unknown>): Record<string, unknown> | n
 /** The tab event the host follows (state and lease_lost); cdp and overflow stay on the desktop. */
 export function eventFrame(threadKey: string, event: AutomationEvent): Record<string, unknown> | null {
   if (event.kind === "state") {
+    // These updates do not change ownership or tab generation. Keeping them local avoids
+    // repeating a sticky human owner report without changing the relay wire contract.
+    if (event.ownerReport === false) return null;
     return {
       type: "screen_tab_event",
       threadKey,

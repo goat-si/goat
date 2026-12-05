@@ -198,6 +198,25 @@ test("reports human ownership once per input episode, including after idle", asy
   assert.equal(events.filter((event) => event.kind === "state" && event.controller === "human" && (event as { ownerReport?: boolean }).ownerReport !== false).length, 3, "a claim starts a new episode");
 });
 
+test("a replaced guest still reports its sticky human owner", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const events: AutomationEvent[] = [];
+  port.subscribe((event) => events.push(event));
+  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
+  await flush();
+  const runtime = h.attach();
+  await opening;
+  const current = h.tabs.get(runtime) as DesktopPreviewTabState;
+  h.set(runtime, { ...current, controller: "human" });
+  h.set(runtime, { ...current, controller: "human", webContentsId: 8 });
+  await flush();
+  const replaced = events.findLast((event) => event.kind === "state" && event.reset === "guest_replaced");
+  assert.ok(replaced?.kind === "state");
+  assert.equal(replaced.controller, "human");
+  assert.notEqual(replaced.ownerReport, false);
+});
+
 test("openAgentTab asks the renderer, settles when the guest attaches, replays the same tab, refuses another URL", async () => {
   const h = harness();
   const port = h.ports.portFor(THREAD);

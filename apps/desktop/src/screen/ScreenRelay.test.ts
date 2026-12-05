@@ -273,9 +273,9 @@ test("state and lease_lost events go to the host only while attached", () => {
   assert.equal(eventFrame("env:t", { kind: "overflow", dropped: 1 }), null);
 });
 
-test("a non-owner state update omits the controller from the relay frame", () => {
-  const event = { kind: "state", ref: REF, surfaceGeneration: 1, controller: "human", nav: { phase: "idle", canGoBack: false, canGoForward: false }, ownerReport: false } as unknown as AutomationEvent;
-  assert.equal(Object.hasOwn(eventFrame("env:t", event)!, "controller"), false);
+test("a non-owner state update is not sent to the relay", () => {
+  const event: AutomationEvent = { kind: "state", ref: REF, surfaceGeneration: 1, controller: "human", nav: { phase: "idle", canGoBack: false, canGoForward: false }, ownerReport: false };
+  assert.equal(eventFrame("env:t", event), null);
 });
 
 test("a lost connection disposes its ports and reconnects with backoff", () => {

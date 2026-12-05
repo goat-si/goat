@@ -35,14 +35,15 @@ it("waits for a fresh agent record after input goes idle", () => {
   expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeUndefined();
 });
 
-it("retains the confirmed person hold through repeated human input after idle", () => {
+it("releases repeated input after a second person report and a newer agent", () => {
   owner("agent", 1); ready("host-1");
   notePersonInput(threadId, tabId, "human");
   owner("person", 2);
   notePersonInput(threadId, tabId, "none");
   notePersonInput(threadId, tabId, "human");
   notePersonInput(threadId, tabId, "none");
-  owner("agent", 3);
+  owner("person", 3);
+  owner("agent", 4);
   expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeUndefined();
 });
 

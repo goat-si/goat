@@ -684,6 +684,7 @@ impl TabRelay {
         // Future controller strings are not retained (they can be arbitrarily large); every
         // such report advances the sequence while remaining fail-closed.
         let future = matches!(controller, Some(ScreenTabController::Unknown(_)));
+        let human_report = matches!(controller, Some(ScreenTabController::Human));
         let controller = controller
             .filter(|value| !matches!(value, ScreenTabController::Unknown(_)))
             .cloned();
@@ -698,6 +699,7 @@ impl TabRelay {
                 && old.closed == closed
                 && old.controller == controller
                 && !future
+                && !human_report
             {
                 return;
             }
@@ -1290,7 +1292,8 @@ mod tests {
             &tab_ref,
             ScreenTabController::Human
         ));
-        assert!(changes.try_recv().is_err());
+        let repeated_human = changes.try_recv().unwrap();
+        assert!(repeated_human.sequence > human.sequence);
         let next_tab = tab("env:t", "tab", 2);
         assert!(report_owner_for_test(
             &relay,
@@ -1300,7 +1303,7 @@ mod tests {
             ScreenTabController::Agent
         ));
         let next = changes.try_recv().unwrap();
-        assert!(next.sequence > human.sequence);
+        assert!(next.sequence > repeated_human.sequence);
         assert_eq!(next.tab_ref.generation, 2);
         assert!(report_owner_for_test(
             &relay,
@@ -1363,19 +1366,80 @@ mod tests {
     }
 
     #[test]
-    fn repeated_human_reports_advance_but_controllerless_updates_do_not() {
+    fn repeated_human_reports_advance_and_missing_controller_is_unknown() {
         let relay = relay();
         let (seq, _) = holding(&relay);
         let key = ScreenRelayThreadKey::new("env:t").unwrap();
         let tab_ref = tab("env:t", "tab", 1);
-        assert!(report_owner_for_test(&relay, seq, &key, &tab_ref, ScreenTabController::Human));
+        assert!(report_owner_for_test(
+            &relay,
+            seq,
+            &key,
+            &tab_ref,
+            ScreenTabController::Human
+        ));
         let (first, mut changes) = relay.watch_owners(&ThreadId::new("t"));
-        assert!(report_owner_for_test(&relay, seq, &key, &tab_ref, ScreenTabController::Human));
+        assert!(report_owner_for_test(
+            &relay,
+            seq,
+            &key,
+            &tab_ref,
+            ScreenTabController::Human
+        ));
         let second = changes.try_recv().expect("the second episode is streamed");
         assert!(second.sequence > first[0].sequence);
-        assert!(relay.event_with_controller(seq, &key, &tab_ref, &ScreenTabEventKind::State, None, None));
-        assert!(changes.try_recv().is_err(), "a navigation-only event does not change owner");
-        assert_eq!(relay.watch_owners(&ThreadId::new("t")).0[0].owner, BrowserTabOwner::Person);
+        assert!(relay.event_with_controller(
+            seq,
+            &key,
+            &tab_ref,
+            &ScreenTabEventKind::State,
+            None,
+            None
+        ));
+        let unknown = changes.try_recv().expect("missing controller fails closed");
+        assert!(unknown.sequence > second.sequence);
+        assert_eq!(
+            relay.watch_owners(&ThreadId::new("t")).0[0].owner,
+            BrowserTabOwner::Indeterminate
+        );
+    }
+
+    #[test]
+    fn controllerless_new_generation_is_unknown_and_old_events_cannot_restore_it() {
+        let relay = relay();
+        let (seq, _) = holding(&relay);
+        let key = ScreenRelayThreadKey::new("env:t").unwrap();
+        let first = tab("env:t", "tab", 1);
+        assert!(report_owner_for_test(
+            &relay,
+            seq,
+            &key,
+            &first,
+            ScreenTabController::Agent
+        ));
+        let second = tab("env:t", "tab", 2);
+        assert!(relay.event_with_controller(
+            seq,
+            &key,
+            &second,
+            &ScreenTabEventKind::State,
+            None,
+            None
+        ));
+        let owner = relay.watch_owners(&ThreadId::new("t")).0.remove(0);
+        assert_eq!(owner.owner, BrowserTabOwner::Indeterminate);
+        assert_eq!(owner.tab_ref.generation, 2);
+        assert!(report_owner_for_test(
+            &relay,
+            seq,
+            &key,
+            &first,
+            ScreenTabController::Human
+        ));
+        assert_eq!(
+            relay.watch_owners(&ThreadId::new("t")).0[0].owner,
+            BrowserTabOwner::Indeterminate
+        );
     }
 
     #[test]
