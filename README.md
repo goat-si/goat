@@ -18,6 +18,13 @@
   <img alt="macOS, Windows and Linux" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-111111">
 </p>
 
+> [!IMPORTANT]
+> **Active development has migrated to [GOAT 2 (`goat2` default branch)](https://github.com/goat-si/goat/tree/goat2).**
+>
+> - **GOAT 2** is now the default branch and ships Nightly builds at [trygoat.ai/goat2-download](https://trygoat.ai/goat2-download/).
+> - **GOAT 1 (`dev` branch)** is in maintenance mode with **manual-triggered releases** until GOAT 2 stabilizes. Download the latest GOAT 1 Stable release (currently **`v0.1.20`**) from [goat-si/goat-releases](https://github.com/goat-si/goat-releases/releases).
+> - Maintainers: see [GOAT 1 Maintenance & Manual Release Methodology](#goat-1-maintenance--manual-release-methodology) and the full runbook in [docs/internals/release-channels.md](./docs/internals/release-channels.md).
+
 GOAT runs the coding agents you already use, such as Claude Code, Codex and Cursor, on the machines you own: your laptop, a desktop at home, an SSH server or a cloud machine. You steer all of them from one place, whether that is the desktop app, a browser or your phone. Agents can start work on another machine, follow it, and hear back when it finishes, and **Fleet** shows you what is running and what needs you.
 
 <p align="center">
@@ -85,6 +92,7 @@ Enable **Settings → Hub** on one environment to [run your fleet](./docs/user/h
 | Bring in agents and messages     | [Outside agents](./docs/user/outside-agents.md) · [Slack and iMessage](./docs/user/slack.md) · [Memory](./docs/user/memory.md)                                                                                |
 | Set up providers                 | [Codex](./docs/user/providers-codex.md) · [Claude](./docs/user/providers-claude.md) · [OpenCode](./docs/user/providers-opencode.md) · [ACP](./docs/user/providers-acp.md) · [Pi](./docs/user/providers-pi.md) |
 | Understand the code              | [Architecture overview](./docs/internals/overview.md) · [System map](./structure/INDEX.md) · [Contributing](./CONTRIBUTING.md)                                                                                |
+| Release & maintain GOAT 1        | [Release channels & manual release runbook](./docs/internals/release-channels.md) · [Mac release runner](./docs/operations/goat-mac-release-runner.md)                                                        |
 
 Every user guide lives in [docs/user](./docs/user).
 
@@ -105,6 +113,27 @@ irm https://vite.plus/ps1 | iex
 ```
 
 Then run `vp i` to install dependencies and `vp run dev` to start the server and web app. [Development](./docs/operations/development.md) covers dev state and sharing, and [CONTRIBUTING.md](./CONTRIBUTING.md) comes before your first PR.
+
+## GOAT 1 Maintenance & Manual Release Methodology
+
+Because `goat2` is now the repository's default branch, GOAT 1 (`dev`) operates in **manual-only release mode** until GOAT 2 stabilizes:
+
+- **No scheduled releases:** Daily `schedule` triggers have been removed from [`.github/workflows/goat-nightly.yml`](./.github/workflows/goat-nightly.yml) on `dev`. Releases run only when dispatched manually against `--ref dev` (GitHub Actions keeps the workflow registered via a minimal `workflow_dispatch`-only stub on `goat2` that fails fast if dispatched on a non-`dev` ref).
+- **One-command manual trigger:** Use [`scripts/release-goat1-manual.sh`](./scripts/release-goat1-manual.sh) to preflight `gh` auth, verify workflow registration and commit ancestry on `dev`, and dispatch:
+
+  ```bash
+  # Dry-run nightly from latest origin/dev HEAD (builds, signs, verifies; does not publish)
+  bash scripts/release-goat1-manual.sh --channel nightly
+
+  # Publish a Nightly release from latest origin/dev HEAD and watch the run
+  bash scripts/release-goat1-manual.sh --channel nightly --publish --watch
+
+  # Promote a published Nightly commit to Stable (bypasses GOAT_STABLE_HOLD=true and 24h soak)
+  bash scripts/release-goat1-manual.sh --channel stable --sha <commit> --publish --watch
+  ```
+
+- **Hybrid build & publish path:** Signed and notarized macOS builds (`CLI darwin-arm64`, `Desktop macOS arm64/x64`) run on the self-hosted `goat-mac-studio` runner; Linux/Windows builds, assembly, and publishing run on GitHub-hosted runners (~40 minutes total for all 31 verified assets, `SHA256SUMS`, and updater manifests). Releases publish to [goat-si/goat-releases](https://github.com/goat-si/goat-releases/releases) and mirror to [goat-si/goat](https://github.com/goat-si/goat/releases).
+- **Full runbook & pre-push caveat:** See [docs/internals/release-channels.md](./docs/internals/release-channels.md) for runner rationale, `GOAT_STABLE_HOLD=true` promotion rules, staging draft behavior on non-default `dev`, and validating/pushing `dev` commits with `.vite-hooks/goat-workflow-guard.mjs`.
 
 ## Lineage
 

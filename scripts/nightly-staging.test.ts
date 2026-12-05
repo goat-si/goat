@@ -353,6 +353,50 @@ describe("nightly staging hand-off", () => {
       expect(error.message).toContain("lost.tar.000 is not stored in");
     }),
   );
+
+  it.effect(
+    "omits target_commitish when creating staging drafts so non-default branches stay compatible with GITHUB_TOKEN",
+    () =>
+      Effect.gen(function* () {
+        let createdBody: Record<string, unknown> | undefined;
+        const github = fakeGitHub();
+        const fetch: typeof globalThis.fetch = async (url, init = {}) => {
+          if ((init.method ?? "GET") === "POST" && String(url).endsWith("/releases")) {
+            createdBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+          }
+          return github.fetch(url, init);
+        };
+        const client = yield* clientFor(fetch);
+        const dir = tempDir();
+        writeTree(dir, { "a.txt": "a" });
+        yield* putHandoff(client, { tag, target: sha, name: "js-bundle", dir, paths: [] });
+        expect(createdBody).toBeDefined();
+        expect(createdBody).not.toHaveProperty("target_commitish");
+        expect(createdBody?.draft).toBe(true);
+        expect(String(createdBody?.body ?? "")).toContain(sha);
+      }),
+  );
+
+  it.effect("includes GitHub API error message and accepted permissions on HTTP errors", () =>
+    Effect.gen(function* () {
+      const fetch: typeof globalThis.fetch = async () =>
+        new Response(JSON.stringify({ message: "Resource not accessible by integration" }), {
+          status: 403,
+          headers: { "x-accepted-github-permissions": "contents=write" },
+        });
+      const client = yield* clientFor(fetch);
+      const error = yield* client
+        .createStagingDraft(handoffTag(tag, "js-bundle"), sha)
+        .pipe(Effect.flip);
+      expect(error._tag).toBe("GitHubReleaseError");
+      if (error._tag === "GitHubReleaseError") {
+        expect(error.status).toBe(403);
+        expect(error.message).toContain("HTTP 403");
+        expect(error.message).toContain("Resource not accessible by integration");
+        expect(error.message).toContain("accepted-permissions=contents=write");
+      }
+    }),
+  );
 });
 
 describe("nightly staging cleanup", () => {
