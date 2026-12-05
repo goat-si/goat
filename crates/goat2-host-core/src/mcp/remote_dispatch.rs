@@ -1700,11 +1700,13 @@ fn resolve_outside_client_model_selection(
 
 /// `thread.launch` MCP handler (local + remote Pen 2 dispatch).
 pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs) -> SurfaceResult {
-    if args.interaction_mode.is_some() && !host.inner.opts.plan_mode_enabled {
+    if args.interaction_mode == Some(goat2_contracts::LaunchInteractionMode::Plan)
+        && !host.inner.opts.plan_mode_enabled
+    {
         return SurfaceResult::err(
             ErrorCode::PermissionDenied,
             "not_allowed",
-            "interaction mode is not enabled",
+            "Plan mode is not enabled",
             false,
         );
     }
@@ -2175,11 +2177,13 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
 /// `task.create` MCP handler: local tasks delegate to `thread.start`, remote `target.host` / `host`
 /// / `machine` tasks route over Pen 2 peer RPC.
 pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> SurfaceResult {
-    if args.interaction_mode.is_some() && !host.inner.opts.plan_mode_enabled {
+    if args.interaction_mode == Some(goat2_contracts::ChildInteractionMode::Plan)
+        && !host.inner.opts.plan_mode_enabled
+    {
         return SurfaceResult::err(
             ErrorCode::PermissionDenied,
             "not_allowed",
-            "interaction mode is not enabled",
+            "Plan mode is not enabled",
             false,
         );
     }
