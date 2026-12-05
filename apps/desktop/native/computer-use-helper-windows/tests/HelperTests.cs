@@ -617,4 +617,210 @@ public sealed class HelperTests
             File.Delete(tempDriver);
         }
     }
+    [Fact]
+    public async Task SafetyWatch_ParksAndDoesNotProbeWhenUnwatched()
+    {
+        int reads = 0;
+        var service = new DriverService("1", "unused", _ => { },
+            readDesktopSafety: () => { Interlocked.Increment(ref reads); return new(false, false, null); });
+        service.PollSafetyWatch();
+        Assert.Equal(0, reads);
+        using var cts = new CancellationTokenSource();
+        Task waiting = service.WaitForWatchActiveAsync(cts.Token);
+        Assert.False(waiting.IsCompleted);
+        service.HandleRequestLine("{\"id\":\"1\",\"method\":\"watch\",\"params\":{\"watchId\":\"w\"}}");
+        await waiting.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(service.HasActiveWatch);
+        service.HandleRequestLine("{\"id\":\"2\",\"method\":\"unwatch\",\"params\":{}}");
+        Assert.False(service.HasActiveWatch);
+        Task parked = service.WaitForWatchActiveAsync(cts.Token);
+        Assert.False(parked.IsCompleted);
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => parked);
+    }
+
+    [Fact]
+    public async Task SafetyWatch_DiscardsOldProbeAfterSameIdIsRewatched()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        int reads = 0;
+        var emitted = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var service = new DriverService("1", "unused", emitted.Enqueue, readDesktopSafety: () =>
+        {
+            int call = Interlocked.Increment(ref reads);
+            if (call == 2) { entered.Set(); release.Wait(TimeSpan.FromSeconds(5)); }
+            return call == 2 ? new(true, false, "old") : new(false, false, null);
+        });
+        const string watch = "{\"id\":\"1\",\"method\":\"watch\",\"params\":{\"watchId\":\"w\"}}";
+        service.HandleRequestLine(watch);
+        Task poll = Task.Run(service.PollSafetyWatch);
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        try
+        {
+            service.HandleRequestLine("{\"id\":\"2\",\"method\":\"unwatch\",\"params\":{}}");
+            service.HandleRequestLine(watch);
+        }
+        finally { release.Set(); }
+        await poll.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.DoesNotContain(emitted, line => line.Contains("old"));
+    }
+
+    [Fact]
+    public async Task MouseMoveCoalescer_CoalescesSubMillisecondBurstAndPreservesDistinctAttributionTimestamps()
+    {
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<long>();
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int count = 0;
+        // 1 ms = 10_000 synthetic ticks; 1_000 sub-ms moves coalesce while distinct-ms gap timestamps stay intact.
+        using var moves = new MouseMoveCoalescer(value =>
+        {
+            seen.Enqueue(value);
+            if (Interlocked.Increment(ref count) == 4) done.TrySetResult();
+        }, TimeSpan.FromMilliseconds(50), minDistinctTicks: 10_000);
+        for (int i = 0; i < 1000; i++) moves.Move(i);
+        moves.Move(4_990_000L);
+        moves.Move(5_050_000L);
+        moves.Move(5_110_000L);
+        await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        long[] emitted = seen.ToArray();
+        Assert.Contains(0L, emitted);
+        Assert.Contains(4_990_000L, emitted);
+        Assert.Contains(5_050_000L, emitted);
+        Assert.Contains(5_110_000L, emitted);
+        Assert.Equal(4, emitted.Length);
+    }
+
+    [Fact]
+    public async Task MouseMoveCoalescer_FlushesBatchOnCapacityWithoutDroppingTimestamps()
+    {
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<long>();
+        var overflowFlushed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int count = 0;
+        using var moves = new MouseMoveCoalescer(value =>
+        {
+            seen.Enqueue(value);
+            if (Interlocked.Increment(ref count) == 5) overflowFlushed.TrySetResult();
+        }, TimeSpan.FromMinutes(1), minDistinctTicks: 10_000, maxBuffered: 4);
+        // Leading (0) emits immediately; next 4 fill buffer; 6th triggers an eager batch flush of those 4 without dropping any.
+        for (int ms = 0; ms < 6; ms++) moves.Move(ms * 10_000L);
+        await overflowFlushed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        long[] emitted = seen.ToArray();
+        for (int ms = 0; ms < 5; ms++) Assert.Contains(ms * 10_000L, emitted);
+    }
+
+    [Fact]
+    public async Task ParentMonitor_DisposeIsSafeWithConcurrentParentExit()
+    {
+        for (int i = 0; i < 100; i++)
+        {
+            using var monitor = new ParentLifetimeMonitor();
+            monitor.Start(int.MaxValue, () => { });
+            await Task.WhenAll(Task.Run(monitor.Dispose), Task.Run(monitor.Dispose));
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Relay_OneSidedEofDrainsThenCleansUp(bool clientEof)
+    {
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int cleanups = 0;
+        Task completed = Task.CompletedTask;
+        Task drain = McpRelay.DrainPumpsAsync(
+            clientEof ? completed : blocked.Task,
+            clientEof ? blocked.Task : completed,
+            () => { Interlocked.Increment(ref cleanups); blocked.TrySetResult(); },
+            CancellationToken.None);
+        // The other side is still open, so it must receive its drain opportunity.
+        Assert.False(drain.IsCompleted);
+        await drain.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, cleanups);
+        Assert.True(blocked.Task.IsCompleted);
+    }
+
+    [Fact]
+    public async Task Relay_BothPumpsCompleteWithoutKillingDriver()
+    {
+        int cleanups = 0;
+        await McpRelay.DrainPumpsAsync(
+            Task.CompletedTask,
+            Task.CompletedTask,
+            () => Interlocked.Increment(ref cleanups),
+            CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, cleanups);
+    }
+
+    [Fact]
+    public async Task SafetyWatch_UnwatchWhileUnwatchedDoesNotStrandWaiter()
+    {
+        using var service = new DriverService("1", "unused", _ => { },
+            readDesktopSafety: () => new(false, false, null));
+        using var cts = new CancellationTokenSource();
+        Task waiting = service.WaitForWatchActiveAsync(cts.Token);
+        service.HandleRequestLine("{\"id\":\"1\",\"method\":\"unwatch\",\"params\":{}}");
+        service.HandleRequestLine("{\"id\":\"2\",\"method\":\"watch\",\"params\":{\"watchId\":\"w\"}}");
+        await waiting.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(service.HasActiveWatch);
+    }
+
+    [Fact]
+    public async Task Relay_JobAssignmentFailureCleansUpAndReportsError()
+    {
+        bool cleaned = false;
+        InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            McpRelay.EnsureJobAssignmentAsync(() => false, () =>
+            {
+                cleaned = true;
+                return Task.CompletedTask;
+            }));
+        Assert.True(cleaned);
+        Assert.Contains("assign", error.Message);
+    }
+
+    [Fact]
+    public async Task ParentMonitor_ParentExitCancelsServiceToken()
+    {
+        var parentExited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var serviceCts = new CancellationTokenSource();
+        using var monitor = new ParentLifetimeMonitor((_, token) =>
+        {
+            started.TrySetResult();
+            return parentExited.Task.WaitAsync(token);
+        });
+        monitor.Start(123, serviceCts.Cancel);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Task cancelled = Task.Delay(Timeout.InfiniteTimeSpan, serviceCts.Token);
+        parentExited.SetResult();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await cancelled.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(serviceCts.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task InputSignals_NonMoveEventsDoNotWaitForMoveWindow()
+    {
+        var events = new System.Collections.Concurrent.ConcurrentQueue<HumanInputSource>();
+        var allInput = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var escaped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int count = 0;
+        using var signals = new WindowsInputSignals((source, _) =>
+        {
+            events.Enqueue(source);
+            if (Interlocked.Increment(ref count) == 4) allInput.TrySetResult();
+        }, () => escaped.TrySetResult(), () => true, TimeSpan.FromMinutes(1));
+        signals.DispatchMouse(HumanInputClassifier.WmMouseMove, 0, 0);
+        signals.DispatchMouse(HumanInputClassifier.WmMouseMove, 0, 0);
+        signals.DispatchMouse(HumanInputClassifier.WmLButtonDown, 0, 0);
+        signals.DispatchMouse(HumanInputClassifier.WmMouseWheel, 0, 0);
+        signals.DispatchKeyboard(EscapeStopDetector.WmKeyDown, 0x41, 0, 0);
+        signals.DispatchKeyboard(EscapeStopDetector.WmKeyDown, EscapeStopDetector.VkEscape, 0, 0);
+        await Task.WhenAll(allInput.Task, escaped.Task).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(4, events.Count);
+        Assert.Equal(3, events.Count(x => x == HumanInputSource.Pointer));
+        Assert.Equal(1, events.Count(x => x == HumanInputSource.Keyboard));
+    }
+
 }

@@ -131,6 +131,7 @@ pub struct NativeOverlayBridge {
     bindings: HashMap<(ThreadId, String), OverlayTargetBinding>,
     /// Active input tool name per `(thread, target)` for concise border status copy.
     active_tools: HashMap<(ThreadId, String), String>,
+    target_order: VecDeque<(ThreadId, String)>,
     /// Per-owner accepted state & tombstones (bounded LRU) so concurrent runs never suppress
     /// each other and earlier tombstones are never lost when another run takes over.
     owners: HashMap<OwnerKey, AcceptedOwner>,
@@ -163,7 +164,8 @@ impl NativeOverlayBridge {
     ) {
         let target_id = target_id.into();
         let key = (thread_id.clone(), target_id.clone());
-        self.bindings.insert(key, binding.clone());
+        self.bindings.insert(key.clone(), binding.clone());
+        self.touch_target(key);
         if let Some(active) = self.active.as_mut()
             && active.thread_id == thread_id
             && active.target_id == target_id
@@ -179,6 +181,7 @@ impl NativeOverlayBridge {
         let key = (thread_id.clone(), target_id.to_owned());
         self.bindings.remove(&key);
         self.active_tools.remove(&key);
+        self.target_order.retain(|entry| entry != &key);
         if self
             .active
             .as_ref()
@@ -197,6 +200,7 @@ impl NativeOverlayBridge {
     pub fn unbind_thread(&mut self, thread_id: &ThreadId) -> Option<Value> {
         self.bindings.retain(|(t, _), _| t != thread_id);
         self.active_tools.retain(|(t, _), _| t != thread_id);
+        self.target_order.retain(|(t, _)| t != thread_id);
         if self
             .active
             .as_ref()
@@ -214,7 +218,8 @@ impl NativeOverlayBridge {
         let key = (thread_id.clone(), target_id.to_owned());
         match tool {
             Some(name) => {
-                self.active_tools.insert(key, name.to_owned());
+                self.active_tools.insert(key.clone(), name.to_owned());
+                self.touch_target(key);
                 if let Some(active) = self.active.as_mut()
                     && &active.thread_id == thread_id
                     && active.target_id == target_id
@@ -231,6 +236,25 @@ impl NativeOverlayBridge {
                     active.tool = None;
                 }
             }
+        }
+    }
+
+    fn touch_target(&mut self, key: (ThreadId, String)) {
+        self.target_order.retain(|entry| entry != &key);
+        self.target_order.push_back(key);
+        while self.target_order.len() > MAX_TRACKED_OWNERS {
+            let pos = self
+                .target_order
+                .iter()
+                .position(|(thread, target)| {
+                    !self.active.as_ref().is_some_and(|active| {
+                        &active.thread_id == thread && &active.target_id == target
+                    })
+                })
+                .expect("at most one target is active");
+            let evicted = self.target_order.remove(pos).expect("position exists");
+            self.bindings.remove(&evicted);
+            self.active_tools.remove(&evicted);
         }
     }
 

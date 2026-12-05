@@ -13,8 +13,10 @@
 //! written without a fraction (js_number), and text cut at a UTF-8 byte boundary the way Node's
 //! Buffer cut decodes it (a split character becomes U+FFFD).
 
-use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -135,7 +137,10 @@ pub struct ResolvedPoint<'a> {
     pub document: bool,
 }
 
-#[derive(Debug, Default)]
+const MAX_OBSERVATION_TARGETS: usize = 32;
+const MAX_OBSERVATION_PAGES: usize = 32;
+
+#[derive(Debug)]
 struct IndexEntry {
     observation_id: String,
     /// Later pages of the same read, by the ref ids each one issued.
@@ -145,26 +150,61 @@ struct IndexEntry {
     editable: HashSet<String>,
     /// In insertion order, as v1's Map.
     regions: Vec<(String, Region)>,
+    pages: VecDeque<(String, Vec<String>)>,
+    last_used: AtomicU64,
+    last_access: Mutex<Instant>,
+}
+
+impl Default for IndexEntry {
+    fn default() -> Self {
+        Self {
+            observation_id: String::new(),
+            page_of: HashMap::new(),
+            surface_generation: 0,
+            tokens: HashMap::new(),
+            editable: HashSet::new(),
+            regions: Vec::new(),
+            pages: VecDeque::new(),
+            last_used: AtomicU64::new(0),
+            last_access: Mutex::new(Instant::now()),
+        }
+    }
 }
 
 /// v1 ObservationIndex. Targets keep JavaScript Map order: a target set again keeps its place.
 #[derive(Debug, Default)]
 pub struct ObservationIndex {
     by_target: Vec<(String, IndexEntry)>,
+    clock: AtomicU64,
 }
 
 impl ObservationIndex {
+    fn touch(&self, entry: &IndexEntry) {
+        entry.last_used.fetch_max(
+            self.clock.fetch_add(1, Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        *entry.last_access.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
     fn entry(&self, target_id: &str) -> Option<&IndexEntry> {
         self.by_target
             .iter()
             .find(|(id, _)| id == target_id)
-            .map(|(_, e)| e)
+            .map(|(_, e)| {
+                self.touch(e);
+                e
+            })
     }
     fn entry_mut(&mut self, target_id: &str) -> Option<&mut IndexEntry> {
+        let tick = self.clock.fetch_add(1, Ordering::Relaxed);
         self.by_target
             .iter_mut()
             .find(|(id, _)| id == target_id)
-            .map(|(_, e)| e)
+            .map(|(_, e)| {
+                e.last_used.store(tick, Ordering::Relaxed);
+                *e.last_access.get_mut().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+                e
+            })
     }
 
     pub fn put(
@@ -175,16 +215,28 @@ impl ObservationIndex {
         tokens: HashMap<String, String>,
         editable: HashSet<String>,
     ) {
+        let tick = self.clock.fetch_add(1, Ordering::Relaxed);
         let entry = IndexEntry {
             observation_id: observation_id.to_owned(),
             surface_generation,
             tokens,
             editable,
+            last_used: AtomicU64::new(tick),
             ..IndexEntry::default()
         };
-        match self.entry_mut(target_id) {
-            Some(existing) => *existing = entry,
+        match self.by_target.iter_mut().find(|(id, _)| id == target_id) {
+            Some((_, existing)) => *existing = entry,
             None => self.by_target.push((target_id.to_owned(), entry)),
+        }
+        if self.by_target.len() > MAX_OBSERVATION_TARGETS {
+            let oldest = self
+                .by_target
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, (_, e))| e.last_used.load(Ordering::Relaxed))
+                .map(|(i, _)| i)
+                .expect("nonempty");
+            self.by_target.remove(oldest);
         }
     }
 
@@ -206,8 +258,29 @@ impl ObservationIndex {
         for (id, token) in tokens {
             entry.tokens.insert(id.clone(), token.clone());
             entry.page_of.insert(id.clone(), observation_id.to_owned());
+            entry.editable.remove(id);
         }
-        entry.editable.extend(editable.iter().cloned());
+        entry.editable.extend(
+            editable
+                .iter()
+                .filter(|id| tokens.contains_key(*id))
+                .cloned(),
+        );
+        entry
+            .pages
+            .push_back((observation_id.to_owned(), tokens.keys().cloned().collect()));
+        while entry.pages.len() > MAX_OBSERVATION_PAGES {
+            let (page, ids) = entry.pages.pop_front().expect("page exists");
+            for id in ids {
+                if entry.page_of.get(&id) == Some(&page)
+                    && !entry.pages.iter().any(|(_, ids)| ids.contains(&id))
+                {
+                    entry.page_of.remove(&id);
+                    entry.tokens.remove(&id);
+                    entry.editable.remove(&id);
+                }
+            }
+        }
         true
     }
 
@@ -290,6 +363,7 @@ impl ObservationIndex {
             {
                 return None;
             }
+            self.touch(entry);
             return Some(ResolvedPoint {
                 target_id,
                 x: bounds.x + (point.x * bounds.width) / bounds.pixel_width,
@@ -423,11 +497,28 @@ struct Rendered {
     parent: Option<usize>,
     ref_id: String,
     json: Map<String, Value>,
+    json_bytes: usize,
     budget: Placed,
 }
 
 fn json_len(value: &impl serde::Serialize) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |b| b.len())
+}
+
+fn json_string_content_len(value: &str) -> usize {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12 => 2,
+            0..=31 => 6,
+            _ => 1,
+        })
+        .sum()
+}
+
+#[cfg(test)]
+thread_local! {
+    static REFERENCE_BUDGET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Buffer.from(value).subarray(0, bytes).toString(): a cut through a character decodes as U+FFFD.
@@ -485,6 +576,18 @@ impl ScreenObservations {
     pub fn evict_target(&mut self, target_id: &str) {
         self.index.invalidate_target(target_id);
         self.previous.remove(target_id);
+    }
+
+    #[allow(dead_code)] // Wired in Wave 3B.
+    pub(crate) fn evict_stale(&mut self, active: &HashSet<String>, now: Instant, ttl: Duration) {
+        self.index.by_target.retain(|(id, entry)| {
+            active.contains(id)
+                && now.saturating_duration_since(
+                    *entry.last_access.lock().unwrap_or_else(|e| e.into_inner()),
+                ) < ttl
+        });
+        self.previous
+            .retain(|id, _| self.index.by_target.iter().any(|(target, _)| target == id));
     }
 
     pub fn render_observation(&mut self, input: RenderInput) -> Result<Value, RenderError> {
@@ -609,6 +712,7 @@ impl ScreenObservations {
                         height: f.get("height")?.as_f64()?,
                     })
                 });
+                let json_bytes = json_len(&json);
                 Rendered {
                     index,
                     parent: element.parent,
@@ -621,6 +725,7 @@ impl ScreenObservations {
                         frame,
                     },
                     json,
+                    json_bytes,
                 }
             })
             .collect();
@@ -708,21 +813,43 @@ impl ScreenObservations {
             );
             Value::Object(out)
         };
+        // The metadata is independent of the elements and text. Count cached element JSON
+        // lengths and escaped text separately instead of serializing the whole tree repeatedly.
+        let size = |text: &str,
+                    title: &Option<String>,
+                    url: &Option<String>,
+                    truncated: bool,
+                    dropped: &[usize],
+                    elements: &[Rendered]| {
+            let metadata = json_len(&build("", title, url, truncated, dropped, &[]));
+            let length = metadata
+                .saturating_add(json_string_content_len(text))
+                .saturating_add(elements.iter().map(|e| e.json_bytes).sum::<usize>())
+                .saturating_add(elements.len().saturating_sub(1));
+            #[cfg(test)]
+            {
+                let reference = json_len(&build(text, title, url, truncated, dropped, elements));
+                if REFERENCE_BUDGET.get() {
+                    return reference;
+                }
+                assert_eq!(length, reference);
+            }
+            length
+        };
         // An app read over budget gives up its url and title, then elements in the order
         // desktopCutOrder plans (chrome outlasts table body, visible outlasts off-window).
-        if json_len(&build(&text, &title, &url, truncated, &dropped, &elements)) > tree_budget
-            && url.is_some()
+        if size(&text, &title, &url, truncated, &dropped, &elements) > tree_budget && url.is_some()
         {
             url = None;
             truncated = true;
         }
-        if json_len(&build(&text, &title, &url, truncated, &dropped, &elements)) > tree_budget
+        if size(&text, &title, &url, truncated, &dropped, &elements) > tree_budget
             && title.is_some()
         {
             title = None;
             truncated = true;
         }
-        if json_len(&build(&text, &title, &url, truncated, &dropped, &elements)) > tree_budget {
+        if size(&text, &title, &url, truncated, &dropped, &elements) > tree_budget {
             let plain = ACTIONS_LIST
                 .replace_all(rendered_text, "")
                 .replace(" []", "");
@@ -736,7 +863,7 @@ impl ScreenObservations {
             );
             let sizes: HashMap<usize, usize> = elements
                 .iter()
-                .map(|e| (e.index, json_len(&e.json) + 1))
+                .map(|e| (e.index, e.json_bytes + 1))
                 .collect();
             let parents: HashMap<usize, usize> = elements
                 .iter()
@@ -764,7 +891,7 @@ impl ScreenObservations {
                                 truncated: bool,
                                 dropped: &[usize],
                                 elements: &[Rendered]| {
-                json_len(&build("", title, url, truncated, dropped, elements))
+                size("", title, url, truncated, dropped, elements)
             };
             while without_text(&title, &url, truncated, &dropped, &elements)
                 > tree_budget.saturating_sub(text_share)
@@ -801,6 +928,7 @@ impl ScreenObservations {
                             Some(p) => element.json.insert("parent".into(), json!(p)),
                             None => element.json.remove("parent"),
                         };
+                        element.json_bytes = json_len(&element.json);
                     }
                 }
                 text = cut_utf8(
@@ -818,7 +946,7 @@ impl ScreenObservations {
         }
         // For an app read, text over budget is trimmed below instead of costing elements; any
         // element still given up loses its number from the text.
-        while json_len(&build("", &title, &url, truncated, &dropped, &elements)) > tree_budget
+        while size("", &title, &url, truncated, &dropped, &elements) > tree_budget
             && let Some(removed) = elements.pop()
         {
             tokens.remove(&removed.ref_id);
@@ -848,19 +976,18 @@ impl ScreenObservations {
         }
         renumbered.push_str(&text[copied..]);
         text = renumbered;
-        while json_len(&build(&text, &title, &url, truncated, &dropped, &elements)) > tree_budget
+        while size(&text, &title, &url, truncated, &dropped, &elements) > tree_budget
             && !text.is_empty()
         {
             text = utf16_prefix(&text, utf16_len(&text).saturating_sub(256)).to_owned();
             truncated = true;
         }
-        if json_len(&build(&text, &title, &url, truncated, &dropped, &elements)) > tree_budget
-            && url.is_some()
+        if size(&text, &title, &url, truncated, &dropped, &elements) > tree_budget && url.is_some()
         {
             url = None;
             truncated = true;
         }
-        if json_len(&build(&text, &title, &url, truncated, &dropped, &elements)) > tree_budget
+        if size(&text, &title, &url, truncated, &dropped, &elements) > tree_budget
             && title.is_some()
         {
             title = None;
@@ -893,6 +1020,8 @@ impl ScreenObservations {
             tokens,
             editable,
         );
+        self.previous
+            .retain(|id, _| self.index.by_target.iter().any(|(target, _)| target == id));
         self.previous.insert(
             draft.target_id.clone(),
             Previous {
@@ -929,6 +1058,237 @@ fn nearest_kept_ancestor(
 #[cfg(test)]
 mod ancestor_tests {
     use super::*;
+
+    #[test]
+    fn stale_eviction_removes_index_and_previous() {
+        let mut observations = ScreenObservations::default();
+        for target in ["active", "inactive", "expired"] {
+            observations
+                .render_observation(RenderInput {
+                    draft: ObservationDraft {
+                        target_id: target.into(),
+                        complete: true,
+                        ..Default::default()
+                    },
+                    mode: Mode::Full,
+                    base_observation_id: None,
+                    prediffed: false,
+                    reset_reason: None,
+                    scope: None,
+                    page: None,
+                    tree_bytes: 131072,
+                })
+                .unwrap();
+        }
+        let now = Instant::now();
+        *observations
+            .index
+            .entry("expired")
+            .unwrap()
+            .last_access
+            .lock()
+            .unwrap() = now - Duration::from_secs(100);
+        observations.evict_stale(
+            &HashSet::from(["active".into(), "expired".into()]),
+            now,
+            Duration::from_secs(60),
+        );
+        assert_eq!(observations.index.by_target.len(), 1);
+        assert!(observations.previous.contains_key("active"));
+        assert!(!observations.previous.contains_key("inactive"));
+        assert!(!observations.previous.contains_key("expired"));
+    }
+
+    #[test]
+    fn incremental_sizes_match_serialization_during_budget_cuts() {
+        for count in [0usize, 1, 8, 30] {
+            for budget in [0, 200, 400, 800, 1024, 4096, 131072] {
+                let elements = (0..count)
+                    .map(|i| DraftElement {
+                        role: "AXButton".into(),
+                        name: format!("name {i} \"\\\né😀\u{0001}"),
+                        text: Some("é😀\n\\\"".repeat(10)),
+                        parent: i.checked_sub(1),
+                        driver_token: i.to_string(),
+                        ..Default::default()
+                    })
+                    .collect();
+                let draft = ObservationDraft {
+                    target_id: "target".into(),
+                    target_ref: json!({"text": "\\\"é😀"}),
+                    complete: true,
+                    title: Some("Title \"é".into()),
+                    url: Some("https://example.test/\\".into()),
+                    indexed_text: (0..count)
+                        .map(|i| format!("- [{i}] AXButton é😀\\\"\n"))
+                        .collect(),
+                    elements,
+                    ..Default::default()
+                };
+                let input = RenderInput {
+                    draft,
+                    mode: Mode::Full,
+                    base_observation_id: None,
+                    prediffed: false,
+                    reset_reason: None,
+                    scope: None,
+                    page: None,
+                    tree_bytes: budget,
+                };
+                let render = |reference| {
+                    REFERENCE_BUDGET.set(reference);
+                    let mut id = 0;
+                    let mut observations = ScreenObservations::with_ids(move || {
+                        id += 1;
+                        id.to_string()
+                    });
+                    observations
+                        .render_observation(input.clone())
+                        .map(|v| serde_json::to_vec(&v).unwrap())
+                };
+                let incremental = render(false);
+                let reference = render(true);
+                REFERENCE_BUDGET.set(false);
+                assert_eq!(incremental, reference, "count={count}, budget={budget}");
+            }
+        }
+    }
+
+    #[test]
+    fn exact_budget_matches_reference() {
+        let input = RenderInput {
+            draft: ObservationDraft {
+                target_id: "t".into(),
+                complete: true,
+                indexed_text: "é\n\"\\😀".into(),
+                ..Default::default()
+            },
+            mode: Mode::Full,
+            base_observation_id: None,
+            prediffed: false,
+            reset_reason: None,
+            scope: None,
+            page: None,
+            tree_bytes: 131072,
+        };
+        let render = |input: RenderInput, reference| {
+            REFERENCE_BUDGET.set(reference);
+            let mut observations = ScreenObservations::with_ids(|| "fixed".into());
+            observations
+                .render_observation(input)
+                .map(|v| serde_json::to_vec(&v).unwrap())
+        };
+        let length = render(input.clone(), false).unwrap().len();
+        for tree_bytes in [length - 1, length, length + 1] {
+            let item = RenderInput {
+                tree_bytes,
+                ..input.clone()
+            };
+            assert_eq!(render(item.clone(), false), render(item, true));
+        }
+        REFERENCE_BUDGET.set(false);
+    }
+
+    #[test]
+    fn targets_are_evicted_in_access_order_with_previous_state() {
+        let mut counter = 0;
+        let mut observations = ScreenObservations::with_ids(move || {
+            counter += 1;
+            counter.to_string()
+        });
+        let render = |observations: &mut ScreenObservations, target: &str| {
+            observations
+                .render_observation(RenderInput {
+                    draft: ObservationDraft {
+                        target_id: target.into(),
+                        complete: true,
+                        elements: vec![DraftElement {
+                            role: "textbox".into(),
+                            driver_token: target.into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                    mode: Mode::Full,
+                    base_observation_id: None,
+                    prediffed: false,
+                    reset_reason: None,
+                    scope: None,
+                    page: None,
+                    tree_bytes: 131072,
+                })
+                .unwrap()
+        };
+        let first = render(&mut observations, "0");
+        let second = render(&mut observations, "1");
+        let point = PointRef {
+            observation_id: second["observationId"].as_str().unwrap().into(),
+            region_id: "region".into(),
+            x: 1.0,
+            y: 1.0,
+        };
+        assert!(observations.index.put_region(
+            "1",
+            &point.observation_id,
+            "region",
+            RegionBounds {
+                kind: None,
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                pixel_width: None,
+                pixel_height: None,
+                scale: None
+            }
+        ));
+        for i in 2..32 {
+            render(&mut observations, &i.to_string());
+        }
+        let element = &first["elements"][0]["ref"];
+        let reference = ElementRef {
+            id: element["id"].as_str().unwrap().into(),
+            target_id: "0".into(),
+            observation_id: element["observationId"].as_str().unwrap().into(),
+            surface_generation: 0,
+        };
+        assert_eq!(observations.index.resolve_element(&reference), Some("0"));
+        render(&mut observations, "32");
+        assert!(observations.index.entry("0").is_some());
+        assert!(observations.previous.contains_key("0"));
+        assert!(observations.index.entry("1").is_none());
+        assert!(!observations.previous.contains_key("1"));
+        assert!(observations.index.resolve_point(&point).is_none());
+        assert_eq!(observations.index.by_target.len(), 32);
+    }
+
+    #[test]
+    fn page_eviction_preserves_reissued_ids_and_cleans_old_entries() {
+        let mut index = ObservationIndex::default();
+        index.put("t", "base", 1, HashMap::new(), HashSet::new());
+        for i in 0..40 {
+            let tokens = HashMap::from([
+                (format!("id{i}"), format!("token{i}")),
+                ("shared".into(), format!("shared{i}")),
+            ]);
+            let editable = if i == 0 {
+                HashSet::from(["shared".into(), "id0".into()])
+            } else {
+                HashSet::new()
+            };
+            assert!(index.add_page("t", "base", &format!("p{i}"), &tokens, &editable));
+        }
+        let entry = index.entry("t").unwrap();
+        assert!(!entry.tokens.contains_key("id0"));
+        assert!(!entry.page_of.contains_key("id0"));
+        assert!(!entry.editable.contains("id0"));
+        assert_eq!(
+            entry.tokens.get("shared").map(String::as_str),
+            Some("shared39")
+        );
+        assert_eq!(entry.page_of.get("shared").map(String::as_str), Some("p39"));
+        assert!(!entry.editable.contains("shared"));
+    }
 
     #[test]
     fn a_kept_element_points_at_its_nearest_kept_ancestor() {

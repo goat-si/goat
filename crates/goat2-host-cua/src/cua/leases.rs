@@ -31,6 +31,55 @@ pub const REPORT_SKEW_MS: i64 = 60_000;
 /// Canonical reason recorded when physical Esc triggers host-wide emergency stop.
 pub const EMERGENCY_STOP_ESC_REASON: &str = "Stopped computer use (Esc)";
 
+/// Tracks uninterrupted inactivity before reclaiming idle resources.
+#[allow(dead_code)] // Wired into engine.rs in Wave 3B.
+pub(crate) const DEFAULT_IDLE_RECLAIM_GRACE: std::time::Duration =
+    std::time::Duration::from_secs(90);
+
+#[allow(dead_code)] // Wired into engine.rs in Wave 3B.
+pub(crate) struct IdleReclaimTracker {
+    grace: std::time::Duration,
+    idle_since: Option<std::time::Instant>,
+}
+
+impl Default for IdleReclaimTracker {
+    fn default() -> Self {
+        Self::new(DEFAULT_IDLE_RECLAIM_GRACE)
+    }
+}
+
+#[allow(dead_code)] // Wired into engine.rs in Wave 3B.
+impl IdleReclaimTracker {
+    pub(crate) fn new(grace: std::time::Duration) -> Self {
+        Self {
+            grace,
+            idle_since: None,
+        }
+    }
+
+    pub(crate) fn idle_since(&self) -> Option<std::time::Instant> {
+        self.idle_since
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.idle_since = None;
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        now: std::time::Instant,
+        in_flight: usize,
+        live_leases: usize,
+    ) -> bool {
+        if in_flight != 0 || live_leases != 0 {
+            self.reset();
+            return false;
+        }
+        let since = *self.idle_since.get_or_insert(now);
+        now.saturating_duration_since(since) >= self.grace
+    }
+}
+
 /// What a call needs free: nothing (reads), one app window (its process and window, and its
 /// key when known), or every app (a desktop or foreground call may reach any of them).
 /// [AppNeed::Invalid] is refused before anything is sent.
@@ -386,6 +435,13 @@ pub struct ScreenPause {
 }
 
 impl ScreenPause {
+    fn prune_input_history(&mut self, now: i64) {
+        use super::input_log::{AFTER_MS, KEEP_MS};
+        self.log.prune(now);
+        self.closed_calls
+            .retain(|(_, end, _)| now.saturating_sub(end.saturating_add(AFTER_MS)) < KEEP_MS);
+    }
+
     fn log_key(owner: &str, call: &str) -> String {
         // The log's own key; the pause never parses it.
         format!("{}:{owner}{call}", owner.len())
@@ -394,6 +450,7 @@ impl ScreenPause {
     /// One of `owner`'s calls that can post `kinds` started. A repeated start for one key ends
     /// the earlier call there, as v1's log does: its span (and tail) stays.
     pub fn agent_input_started(&mut self, owner: &str, call: &str, at: i64, kinds: &[InputKind]) {
+        self.prune_input_history(at);
         self.live_owners.insert(owner.to_owned());
         let key = (owner.to_owned(), call.to_owned());
         if let Some((start, earlier)) = self.open_calls.insert(key, (at, kinds.to_vec())) {
@@ -405,6 +462,7 @@ impl ScreenPause {
     /// That call answered, was cancelled or cut off. An end dated before the open call's start
     /// belongs to an earlier call under the same key and is ignored.
     pub fn agent_input_ended(&mut self, owner: &str, call: &str, at: i64) {
+        self.prune_input_history(at);
         let key = (owner.to_owned(), call.to_owned());
         match self.open_calls.get(&key) {
             Some((start, _)) if at >= *start => {
@@ -419,6 +477,7 @@ impl ScreenPause {
     /// `owner` (a thread's control) ended at `now`: its open calls close there (a later control
     /// reusing the name cannot revive them) and only their tails still cover.
     pub fn owner_ended(&mut self, owner: &str, now: i64) {
+        self.prune_input_history(now);
         self.live_owners.remove(owner);
         let ended: Vec<(String, String)> = self
             .open_calls
@@ -440,9 +499,7 @@ impl ScreenPause {
     /// unknown kind (a person's).
     pub fn human_input(&mut self, now: i64, events: &[(i64, Option<InputKind>)]) -> HumanInput {
         use super::input_log::{AFTER_MS, BEFORE_MS, KEEP_MS};
-        self.log.prune(now);
-        self.closed_calls
-            .retain(|(_, end, _)| now.saturating_sub(end.saturating_add(AFTER_MS)) < KEEP_MS);
+        self.prune_input_history(now);
         let mut sorted = events.to_vec();
         sorted.sort_by_key(|(at, _)| *at);
         let mut judged = false;
@@ -572,6 +629,46 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn idle_reclaim_requires_an_uninterrupted_grace_period() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let mut tracker = IdleReclaimTracker::new(Duration::from_secs(60));
+        assert!(!tracker.observe(start, 0, 0));
+        assert_eq!(tracker.idle_since(), Some(start));
+        assert!(!tracker.observe(start + Duration::from_secs(59), 0, 0));
+        assert!(tracker.observe(start + Duration::from_secs(60), 0, 0));
+        assert!(!tracker.observe(start + Duration::from_secs(61), 1, 0));
+        assert_eq!(tracker.idle_since(), None);
+        assert!(!tracker.observe(start + Duration::from_secs(62), 0, 1));
+        assert!(!tracker.observe(start + Duration::from_secs(63), 0, 0));
+        tracker.reset();
+        assert_eq!(tracker.idle_since(), None);
+        assert!(!tracker.observe(start + Duration::from_secs(123), 0, 0));
+    }
+
+    #[test]
+    fn input_history_is_pruned_without_human_events() {
+        let mut pause = ScreenPause::default();
+        for i in 0..10_000 {
+            let at = i * 1_000;
+            pause.agent_input_started("owner", "call", at, &[InputKind::Keyboard]);
+            pause.agent_input_ended("owner", "call", at + 1);
+        }
+        assert!(
+            pause.closed_calls.len() < 1_000,
+            "closed call history grew without bound"
+        );
+        assert!(
+            pause.log.retained_entries() < 2_000,
+            "input log grew without bound"
+        );
+        assert_eq!(
+            pause.human_input(9_999_001, &[(9_999_001, Some(InputKind::Keyboard))]),
+            HumanInput::Agents
+        );
+    }
 
     fn t(id: &str) -> ThreadId {
         ThreadId::new(id)
