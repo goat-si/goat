@@ -359,6 +359,33 @@ describe("LiveVisualWebView security & navigation invariants", () => {
     ).toBe(false);
   });
 
+  it("connects offline tabs and focus tooltips after the final WebView patch", () => {
+    const iframe = document.createElement("iframe");
+    document.body.appendChild(iframe);
+    try {
+      const win = iframe.contentWindow as Window & typeof globalThis & {
+        __goatVizPatch(payload: { html: string; isFinal: boolean; seq: number }): void;
+      };
+      const doc = win.document;
+      doc.open();
+      doc.write(buildLiveVisualBootstrapShell(generateBridgeSecret()));
+      doc.close();
+      const html = `<nav class="nav nav-pills"><button data-tab-target="a">A</button><button data-tab-target="b">B</button></nav>
+        <div data-tab-panel="a">First</div><div data-tab-panel="b"><button data-tooltip="Current period">Details</button></div>`;
+      win.__goatVizPatch({ html, isFinal: false, seq: 1 });
+      expect(doc.querySelector("button")?.disabled).toBe(true);
+      win.__goatVizPatch({ html, isFinal: true, seq: 2 });
+      const [first, second] = doc.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+      first!.dispatchEvent(new win.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+      expect(second?.getAttribute("aria-selected")).toBe("true");
+      expect(doc.querySelector<HTMLElement>('[data-tab-panel="a"]')?.hidden).toBe(true);
+      doc.querySelector<HTMLButtonElement>("[data-tooltip]")!.focus();
+      expect(doc.querySelector('[role="tooltip"]')?.textContent).toBe("Current period");
+    } finally {
+      iframe.remove();
+    }
+  });
+
   it("embeds strict zero-egress CSP and holds scripts until isFinal in the bootstrap runtime", () => {
     const secret = generateBridgeSecret();
     const shell = buildLiveVisualBootstrapShell(secret);
