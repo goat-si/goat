@@ -433,3 +433,87 @@ The old hook enumerated two successor maps where the new hook enumerates zero. T
 | Reset with 589 saved remote read positions | 184 / 12 | 176 / 12 |
 
 All six populated runs retained all 589 positions. The remote-read churn profile attributed 271 → 5 ms to read synchronization. The default fixture has no saved reads and exits the effect before creating the index. Its eight-ms median churn increase was smaller than the observed baseline spread (2,305–2,344 ms; candidate 2,319–2,366 ms). Real mesh passed 30 of 35 gates. First interactions took 1.5/0.1 ms and visible long tasks numbered 1/0/1/0/4. The 10,000-card reset took 658.6 ms with 553.4 ms through caught-up and 105.2 ms through paint.
+
+Slice 13 landed as `9fbbf0ca280`. The integration tip then included mobile's first long-thread performance slice, `b14b35e3e4f`. The mobile lane's 120-turn simulator backlog measurement motivates a web measurement on the same synthetic history and live frames. The web runner will measure routine card updates separately from a full turn from the shared fixture. Its 100-chunk target produces 98 assistant chunks, 15 tool-output chunks, 19 updates across eight of the 20 child cards, three usage frames and 20 own-card updates. The mobile report's 46 counted projected snapshots. Capture end-to-end delivery, renderer CPU, visible progress, cache saves, sampled projection/decoding and Markdown work, and idle/scroll activity. Use three production Chromium runs per revision. The existing owner-load and mesh-scale comparisons continue to cover the 186-card and 10,000-card workloads.
+
+## References learned
+
+The reference study used the home Mac's `200_ade/218_t3code` notes 020, 070, 090 and 096, the `200_ade/217_orca` dossier, and both product entries under `800_knowledge/views/by-product`. The architecture and comparison notes distinguish UI projections, the desktop shell and server persistence. The 096 delta describes bounded history reads and avoiding empty persistence transactions during streaming. This distinction matters for the web test because its normal cache writes run on catch-up and use a debounced localStorage payload. Each measured save must identify the code path and the data actually serialized.
+
+- **T3 Code.** Incremental row projection and stable row identities let unchanged timeline entries retain their rendered content. T3 also measures lane width on geometry changes. GOAT's lifted MessagesTimeline already calls useIncrementalTimelineRows and useStableRows, and avoids measuring width on every streamed chunk. The web profile therefore measures how often live updates reach that boundary and which inputs invalidate it. [T3 timeline at 6903ffa](https://github.com/pingdotgg/t3code/blob/6903ffa43c74777ae9e44071ea84a282c379ef3d/apps/web/src/components/chat/MessagesTimeline.tsx#L708)
+- **Streaming Markdown.** T3 reuses parsed, completed blocks while a safe trailing block grows. References, footnotes, heading identity and editing can require whole-document context. GOAT's ChatMarkdown already uses splitMarkdownBlocks and caches finished blocks. The replay includes rich Markdown so parse work and fallback behavior can be measured on the app's actual renderer. [T3 block splitter](https://github.com/pingdotgg/t3code/blob/6903ffa43c74777ae9e44071ea84a282c379ef3d/apps/web/src/components/chat/markdownStreamBlocks.ts#L28) · [T3 renderer](https://github.com/pingdotgg/t3code/blob/6903ffa43c74777ae9e44071ea84a282c379ef3d/apps/web/src/components/ChatMarkdown.tsx#L2253)
+- **Orca.** Orca restores a scroll anchor on structural list changes and lets the virtualizer handle measurement churn during direct scrolling. Its media viewer lives above virtual rows, so scrolling its source row out of view preserves the open viewer. For GOAT these are behavioral checks on any change to row lifetimes, measurement or scrolling. The earlier nested ResizeObserver experiment demonstrates the importance of checking the first painted frame too. [Orca scroll anchor](https://github.com/stablyai/orca/blob/802699f2b5e9e717dc7a19bbe30e8ee4a1a7c806/src/renderer/src/lib/list-interaction/virtualized-scrolling/useVirtualizedScrollAnchor.ts#L264) · [Orca viewer ownership](https://github.com/stablyai/orca/blob/802699f2b5e9e717dc7a19bbe30e8ee4a1a7c806/src/renderer/src/app-shell/AppRootSurfaces.tsx#L226)
+
+On December 6, 2026, the native Aside REPL verified the current public main revisions and five pinned source files over HTTP. Independent requests confirmed the two revisions and the cited implementation markers.
+
+### Q21 120-turn renderer baseline
+
+The shared replay contains 1,213 contiguous historical lines and 720 items. It sends 191 live frames over 3,736 ms. The web adapter prepends the preceding real checkpoint for paging and maps three synthetic item fields to their web wire equivalents. The corrected replay rendered a partial assistant answer before completion and produced zero undecodable-item alerts. A distinct correctness phase holds completion while checking the final streamed tail against the scroll viewport. The timed phases preserve the input schedule.
+
+Three production Chromium diagnostic runs at 128a7b9bbb counted calls in the real projection, Markdown and storage paths. The cache had completed its initial write before the measured window. The observations include the same settlement window and CPU sampler on each run. Inclusive source samples overlap.
+
+| Measurement, median of three | Card frames alone | Full live turn | Idle |
+|---|---:|---:|---:|
+| React commits | 112 | 514 | 0 |
+| Component renders | 14,359 | 61,680 | 0 |
+| Renderer main-thread ms | 798 | 1,137 | 242 |
+| Renderer script ms | 231 | 796 | 1 |
+| Full log projection calls | 0 | 19 | 0 |
+| Persisted + transient decode candidates / actual decoder calls | 0 / 0 | 16,360 / 230 | 0 / 0 |
+| Baseline cache writes during the phase | 0 | 0 | 0 |
+
+The full-turn projections visited 23,255 log lines. The web seam uses projectGoat2Lines and its decode cache. The instrumented mobile streamCache.sync and findProjectedMessage paths had zero calls in this renderer. Catch-up requested two initial saves and the web cache coalesced them into one roughly 45,585-character payload; observed serialization took about 0.2 ms. The live turn requested zero saves. The rich assistant answer used safe streaming block splitting 99 times. Markdown parsed 109 blocks totaling 19,003 source characters, with a median 27.7 ms in the actual parser and transforms.
+
+A separate control changed only a running selected card's sequence and answer excerpt 46 times while keeping the log fixed. It caused zero full log projections and 138 React commits. During the full turn, a React fiber probe observed 141 changes of the revert, fork, rollback and workspace-retry callbacks and 148 changes of the pull-request opener in the row context. The GOAT 2 renderer paid for these updates even when it reused the projected log. An independently paced worker sent all 191 frames in 3,738 ms in a control run. Median and p95 delivery lag were 0 and 4 ms, measured separately from the 2,500 ms quiet window.
+
+Across three 65-second idle runs, the timeline status clock fired once per run. The entire idle interval recorded six React commits, 815 component renders and 19 ms of script at the median. Animation snapshots at the start and end showed one visible status pulse and zero off-viewport animations. In a 120-frame control with no scrolling, median commits/renders were 0/0. Scrolling for 120 frames produced 121 scroll events, 339 commits, 27,939 renders and 367 ms of script. Frame p50/p95 were 17.7/21.2 ms. The totals include expected mounting and measuring of virtualized rows.
+
+In a real Electron BrowserWindow running the production GOAT web renderer with desktop context, an external WebSocket process delivered the same 191 frames. Three runs on the baseline measured 1,229/1,235/1,286 ms of renderer task time and 967/966/1,004 ms of script. The p95 send-to-renderer-callback lag was 3/8/3 ms, with maxima of 56/52/57 ms. Each run loaded all 1,213 lines, showed partial Markdown before completion and verified the final answer. This measurement used the renderer in Electron without the packaged GOAT preload or main process.
+
+### Q21 slice 14 — live timeline row action handlers
+
+The row context used by the virtual list received new callback identities on routine renders. The callbacks for pull-request links, reverting, forking, checkpoint rollback and workspace retry now forward through the existing commit-safe callback hook. The row still sees whether fork and retry are available. The Chromium regression rendered an unchanged consumer three times where two were expected before the change, and passed afterward. It checks that replacing a handler, navigating to another thread, and removing and restoring an action deliver the current target. Terra xhigh approved 39c208b1f7. Both lift manifests pin the adaptation and the reconstruction test checks the original bytes.
+
+| Production Chromium, median of three | Baseline | Stable handlers |
+|---|---:|---:|
+| 120-turn stream, main-thread ms / script ms | 1,231 / 964 | 1,038 / 777 |
+| 120-turn stream, commits / renders | 514 / 62,512 | 494 / 34,314 |
+| Card-only stream, main-thread ms / commits / renders | 375 / 111 / 15,323 | 361 / 113 / 11,523 |
+| Idle, script ms / commits | 1 / 0 | 1 / 0 |
+| Q5 churn main-thread ms | 2,334 | 2,327 |
+| Q5 churn commits | 147 | 147 |
+| Q5 reset main-thread ms | 174 | 174 |
+| Q5 reset commits | 12 | 12 |
+| 186-card first mount renders | 7,259 | 6,008 |
+| Cold timeline paint ms | 258 | 279 |
+| Warm timeline paint ms | 136 | 131 |
+| Scroll task ms | 2,391 | 2,238 |
+| Scroll frame p50 ms | 17 | 17 |
+| Scroll frame p95 ms | 20 | 19 |
+| Renders per appended turn at 2,000 loaded items | 1,148.6 | 596 |
+| Main-thread ms per appended turn | 45.2 | 43.8 |
+
+The 120-turn timing series used identical fixtures without CPU sampling and kept the independent source counters in a separate run. Final delivery was 3,745 → 3,751 ms on a 3,736 ms schedule; maximum sender lateness was 32 ms at both medians. The distinct Electron BrowserWindow run used an external WebSocket producer. Electron renderer task time fell from 1,235 to 1,096 ms and script from 967 to 829 ms. All six measured Electron runs consumed all 191 frames, showed partial Markdown before completion, and rendered the canonical final answer. Median p95 send-to-callback delay was 3 → 7 ms. Both Electron builds used the production renderer with desktop context and omitted the packaged app's preload.
+
+The separate real mesh run reported 1.2/0.1 ms first interaction, 1/0/1/0/4 visible long tasks, and a 827.1 ms reset (731.6 ms to caught-up, then 95.5 ms to paint).
+
+Three additional active-stream runs used a real Chromium wheel event during assistant text delivery and kept the user more than 20,000 pixels from the bottom through completion. At three sampled chunks after the wheel, each run had four, three and two off-viewport CSS transitions respectively. No off-viewport live-tool shimmer or spin animation appeared in those snapshots. A wheel delivered before the new turn or during its initial tool burst did not reliably leave the view away from the tail, so those early probes could not measure offscreen activity.
+
+Slice 14 landed as `44026a5508d`. A subsequent three-run scroll control quantified a remaining source of parent updates. The fixture moved the viewport by identical increments for 120 frames and observed 121 scroll events. Holding the minimap's current-item and at-end state fixed in the measurement reduced ConversationTimeline renders from 71 to three and React commits from 218 to 146. Both revisions mounted or recycled 180 row contents and recorded zero updates to an existing TimelineRowContent with the same row ID. Script time fell from 273 to 249 ms but total Chromium task time rose from 659 to 680 ms; frame p50/p95 were 17.6/21.6 and 17.7/21.6 ms. The held control deliberately displayed stale minimap state and was never part of a production change.
+
+A separate instrumented build timed full sidebar functions during actual mesh epoch delivery and stopped at the frame for the first complete sidebar commit after caught-up. Across three runs the median interval through caught-up was 732.3 ms and from caught-up through paint was 104.3 ms. The largest inclusive function times were 111.5 ms for partitioning and 95.3 ms for shell derivation across the partial lists during replay; the corresponding final-window costs were 25.6 and 18.0 ms. Card shell construction was inside shell derivation. Inbox projection, visible-list rebuilding and project sorting measured 5.3, 6.2 and 3.9 ms in the final window. Timers add overhead, and each reported value is its own median.
+
+### Q21 slice 15 — ordering settled sidebar rows
+
+The full settled sort computes each row's timestamp once. For direct card replacements, the partition removes the changed settled rows and reinserts them into the sorted section. Equal sort values retain the original root order. A non-finite timestamp in the old or new ordering triggers the full sort. The original GOAT 2 updated-at/created-at and ID rules remain intact, including its treatment of invalid dates.
+
+A single settled-row change in a section of 10,000 triggered 239,700 parses of unchanged timestamps on the parent and three on the candidate. Sorting 5,000 rows went from 81,912 parses in the original regression to 5,000. The focused run passed 27 cases. A 400-step comparison against the actual parent partition implementation matched the full ordered result, holds and releases. GC released prior partitions and maps. The independent Terra review approved 7701358244. A follow-up test covered stable local/remote same-ID ties in a nonempty scope and retained the prior snapshot's ordering. Both project-scope browser flows passed.
+
+| Production median of three, main-thread ms / commits | 44026a5508d | 7701358244 |
+|---|---:|---:|
+| Q5 churn | 2,310 / 147 | 2,280 / 147 |
+| Q5 reset | 172 / 12 | 174 / 12 |
+| Predominantly settled fixture, churn | 3,154 / 151 | 2,195 / 148 |
+| Predominantly settled fixture, reset | 193 / 12 | 172 / 12 |
+
+The supplemental fixture retained all needs-you cards and approximately one other active row per hundred so the full startup, churn and reset checks could run. At the median it processed 216 → 300 publications. The default reset's 2 ms increase was within its baseline range of 171–174 ms. With the same real-epoch instrumentation on each revision, median partition time fell from 111.5 to 77.1 ms across partial lists during replay and from 25.6 to 23.6 ms after caught-up. The instrumented full reset fell from 820.8 to 724.6 ms; the complete caught-up-to-paint interval rose from 104.3 to 123.7 ms. The independent normal mesh run took 689.8 ms, with return/focus interactions 3.0/0.1 ms and visible long tasks 1/0/1/0/4.

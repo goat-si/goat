@@ -760,7 +760,7 @@ function WorkspacePreparationRetryButton(props: {
   readonly runId: RunId;
 }) {
   const retryable = useAtomValue(
-    environmentThreadDetails.threadAtom(scopeThreadRef(props.environmentId, props.threadId)),
+    environmentThreadDetails.quietThreadAtom(scopeThreadRef(props.environmentId, props.threadId)),
     (thread) => {
       const run = thread?.projection.runs.find((candidate) => candidate.id === props.runId);
       return run?.status === "failed" && run.workspacePreparation !== undefined;
@@ -805,7 +805,7 @@ export function setupScriptSkipCopy(locale: string) {
 
 function CurrentSetupScriptSkipButton(props: SetupScriptSkipProps & { readonly itemId: string }) {
   const current = useAtomValue(
-    environmentThreadDetails.threadAtom(scopeThreadRef(props.environmentId, props.threadId)),
+    environmentThreadDetails.quietThreadAtom(scopeThreadRef(props.environmentId, props.threadId)),
     (thread) => {
       const projection = thread?.projection;
       if (!projection) return false;

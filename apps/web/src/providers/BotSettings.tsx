@@ -4,7 +4,7 @@
 // bot that is gone, or no bot in the link, shows the main bot. While offline the page keeps drafts and disables saving.
 import { useState, type ReactNode } from "react";
 import type { BotProfile } from "@goat2/contracts-rs";
-import { useHostSelector } from "../host/HostProvider.tsx";
+import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { NewBotDialog } from "../bot-home/NewBot.tsx";
 import { hasUnsavedDrafts, orderBots, resolveBot, type BotDrafts } from "../settings/bot/botSettingsModel.ts";
 import { BotPicker } from "../settings/bot/BotPicker.tsx";
@@ -14,13 +14,14 @@ import { ComputersCard, MemoryCard, VisibilityCard } from "../settings/bot/linkC
 import { BackupModelsCard } from "../settings/bot/BackupModelsCard.tsx";
 import { ToolsCard } from "../settings/bot/ToolsCard.tsx";
 import { BORDER, BotCard, CardCommandsProvider, SUBTLE } from "../settings/bot/ui.tsx";
+import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
 import { DEFAULT_SELECTION, ModelChip, useBotModelChange, type Selection } from "./ModelChip.tsx";
 import { Button, FAINT, INK, MUTED, Plus, text } from "./ui.tsx";
 import { useWebT } from "../i18n/index.ts";
 
 /** The Model card: the composer's model picker, sent with update_bot (defaultModelSelection) for the bot's next turn. */
-export function BotModelCard({ name, selection, onChange, error, applying, lockedNote }: {
-  name: string; selection: Selection; onChange: ((s: Selection) => void) | null; error: string | null; applying?: boolean; lockedNote?: string;
+export function BotModelCard({ name, selection, onChange, error, applying, lockedNote, onRetry }: {
+  name: string; selection: Selection | null; onChange: ((s: Selection) => void) | null; error: string | null; applying?: boolean; lockedNote?: string; onRetry?: () => void;
 }): ReactNode {
   const tr = useWebT();
   return (
@@ -31,10 +32,11 @@ export function BotModelCard({ name, selection, onChange, error, applying, locke
           <ModelChip variant="field" selection={selection} onChange={onChange} label={name} error={error} {...(applying !== undefined ? { applying } : {})} locked={null} />
         </div>
       </div>
+      {onRetry ? <Button onClick={onRetry}>{tr("status.action.retry")}</Button> : null}
       <div style={text(12, FAINT)}>
         {onChange
           ? tr("settings.bot.model.note")
-          : lockedNote ?? tr("settings.bot.model.connectToChange", { name })}
+          : onRetry ? null : lockedNote ?? tr("settings.bot.model.connectToChange", { name })}
       </div>
     </BotCard>
   );
@@ -42,12 +44,14 @@ export function BotModelCard({ name, selection, onChange, error, applying, locke
 
 function BotModelSection({ bot, editable, online }: { bot: BotProfile; editable: boolean; online: boolean }) {
   const tr = useWebT();
+  const client = useClient();
+  const welcome = useWelcomeBotModel(client, bot.botId, bot.role === "main");
   const cardSelection = useHostSelector((s) => s.state.cards[bot.sessionThreadId]?.engine.modelSelection, Object.is);
   const { change, error, selection, applying } = useBotModelChange(bot.botId, bot.sessionThreadId, cardSelection ?? bot.defaultModelSelection);
   const lockedNote = !online ? tr("settings.bot.model.connectToChange", { name: bot.name }) : tr("settings.bot.model.restoreToChange", { name: bot.name });
   return <>
-    <BotModelCard name={bot.name} selection={selection ?? DEFAULT_SELECTION} onChange={editable ? change : null} error={error} applying={applying} lockedNote={lockedNote} />
-    <BackupModelsCard bot={bot} selection={cardSelection ?? bot.defaultModelSelection} editable={editable} />
+    <BotModelCard name={bot.name} selection={welcome.kind === "needs-choice" || welcome.kind === "loading" || welcome.kind === "error" ? null : welcome.selected ?? selection ?? DEFAULT_SELECTION} onChange={!editable || welcome.kind === "loading" || welcome.kind === "saving" || (welcome.kind === "error" && !welcome.canChoose) ? null : welcome.kind === "needs-choice" || welcome.kind === "preference" || welcome.kind === "error" ? (next) => { void welcome.choose(next); } : (next) => { welcome.release(); change?.(next); }} error={welcome.error ?? error} applying={applying || welcome.kind === "saving"} lockedNote={lockedNote} {...(welcome.canRetry ? { onRetry: welcome.retry } : {})} />
+    {welcome.kind === "needs-choice" || (welcome.kind === "error" && welcome.canChoose) ? null : <BackupModelsCard bot={bot} selection={welcome.selected ?? cardSelection ?? bot.defaultModelSelection} editable={editable && (welcome.kind === "legacy" || welcome.kind === "ready")} />}
   </>;
 }
 

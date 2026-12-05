@@ -51,6 +51,19 @@
 | `turnThreadTargetsMapChanges` | **291** |
 | `markdown100ChunksMs` / `markdownMaxChunkMs` | **449.77 ms** / **30.9 ms** |
 
+## References Learned (Corpus + Public Upstream Study)
+
+Before Slice 2, we audited the local reference corpus (`/Users/jun/Developer/codex`, read-only) and current public MIT upstream repos/docs via `$aside-jun` (read-only):
+
+| Source (`path:line` / public ref) | What it does | Decision for GOAT 2 mobile |
+|---|---|---|
+| **T3 Code `#48244` (`17a92a4adf4`) & corpus `200_ade/218_t3code/020_desktop_electron_web_ui_and_contracts.md:92-99`, `096_t3code_delta_20261205.md:47-68`** | Splits static `TimelineRowCtx` from high-frequency `TimelineRowActivityCtx`, narrows `markdownServerConfigFieldsAtom`, removes inline per-row callback closures from work rows (`TimelineWorkGroupRows.tsx`), and adds regression benchmarks (`900_raw/repos/218_t3code/docs/internals/16_performance-regressions.md:1-176`). | **Adopt (Slice 2 & 4)**: Isolate streaming text at the leaf (`LiveAssistantMarkdownContent`) and split global `listAppearanceData` from row-local flags (`isUnsettledTurn`, `copiedRowId`, `isDispatchingPending`, `rowExpandedKey`) in `IsolatedFeedEntry` so historical rows skip re-renders on turn start/settle and tool rows. |
+| **T3 Code `#46799` (`223dd1694c`), `#49247` (`de88e313c2`), `#49475` (`8855df77a6`) (public `pingdotgg/t3code`, 2026-12-05)** | (1) Replaces `Schema.toEquivalence(...)` with plain-JS `sameData` on hot thread/shell comparisons (Schema union re-validation cost hundreds of ms per update on mobile); (2) single-entry `lastParse` AST cache in `markdownDocument.ts` across unchanged HTML/file-link passes (~20 ms saved per reply on phone); (3) runs worklet GC (`scheduleOnUI(gc)`) on `AppState` backgrounding (since Android sends no `memoryWarning` and idle worklets retain shadow nodes) and keeps one permanent `reduceMotionChanged` listener; (4) `sameQuietThreadShell` ignores visit/open bumps. | **Adopt**: `sameData` + zero-allocation `sameObjectIgnoringKeys` in Slice 2; `lastParse` AST sharing in Slice 3; background worklet GC + shared reduce-motion listener in Slice 4. |
+| **T3 Code `900_raw/repos/218_t3code/docs/internals/16_performance-regressions.md:169-176` & `070_web_ux_state_desktop_electron_ipc_and_remote_auth.md:84-88`** | Warns that continuous Reanimated `withRepeat` animations starve React JS commits under `DISABLE_COMMIT_PAUSING_MECHANISM` (use RN `Animated` with `useNativeDriver: true`); documents `AppState` wakeup & background activity gating and `reactCompilerCoverage.test.ts` invariants. | **Adopt (Slice 2 & 4)**: Verified zero `withRepeat` in mobile threads; switch `ShimmerSkeleton` from `useNativeDriver: false` to `useNativeDriver: true` with visibility/background gating; verify React Compiler coverage on every touched file. |
+| **Orca mobile transcript & incremental markdown (`900_raw/repos/217_orca/mobile/src/components/markdown/parsing/mobile-markdown-growing-tree.ts:1-135`, `blocks/mobile-markdown-drawn-blocks.ts:1-88`, `blocks/MobileMarkdownCodeBlock.tsx:35-59`, `blocks/mobile-markdown-blocks.tsx:80-100`, `transcript/projection/mobile-native-chat-projection-tail.ts:36-144`, `transcript/MobileNativeChatRowList.tsx:64-90`)** | (1) Incremental growing-tree markdown parser caches settled top-level AST blocks before blank-line boundaries (falling back to whole parse on `<details>`, `\r`, link defs, footnotes, or unclosed math) and shifts node line positions instead of re-parsing the full reply on every token; (2) caches rendered block elements in a WeakMap (`drawnBlock`) while streaming; (3) defers syntax highlighting (`!streaming`) and Mermaid WebView mounts until fences close; (4) O(1) tail re-projection (`projectMobileNativeChatTail`) and 30 Hz scroll-held reveal pacing (`use-mobile-native-chat-paced-text.ts:20-98`). | **Adopt (Slice 3)**: Incremental settled-prefix markdown preprocessing/caching while `streaming === true` (with exact safety fallbacks for `<details>`, reference definitions, `\r`, and blocks continuing across blank lines) + deferring expensive code/mermaid work while fences are still open. **Reject**: Replacing `LegendList` with `FlatList` (Orca uses `FlatList` on native, `MobileNativeChatRowList.tsx:64`, whereas GOAT 2 relies on `LegendList` + `KeyboardAwareLegendList` for non-inverted dynamic-height chat anchoring) and adding a separate 30 Hz character reveal loop (GOAT 2 already batches streaming chunks at the transport/stream-cache boundary). |
+| **Orca mobile notifications & attention (`200_ade/217_orca/020_orca_mobile_notifications.md:32-48,85-106`, `050_orca_delta_20261204.md:20-41`) & corpus views (`800_knowledge/views/by-product/{t3code,orca,goat2}.md`, `000_goat/060_catchup-prd/010_t3code_goat1_goat2_catchup_audit.md:85-96`)** | Documents GOAT 1 `#4043` (`a48bf967b7e`) mobile streaming isolation + bottom 3-turn compact tail gap vs GOAT 2's `916b5ccc1b2` lift baseline, plus Orca's push/background attention separation so backgrounded phones do not spin sockets/timers. | **Adopt (Slice 2 & 4)**: Lift GOAT 1 `#4043` leaf isolation into GOAT 2 mobile; gate 60 s wall-clock timers (`clock.ts`, `ThreadDetailScreen`, `ThreadNavigationSidebar`, `BotsTabScreen`) on foreground/focus/necessity so idle and background CPU stays ~0%. |
+| **LegendList v3 (`github.com/LegendApp/legend-list` `README.md`)** | `recycleItems` defaults to `false` (safe for stateful rows; enabling `true` boosts heavy scroll performance ONLY when rows hold no unkeyed local `useState` or store disclosure state externally like Orca's `mobile-native-chat-disclosure-store.ts`); `maintainScrollAtEnd` supports selective `{ animated, on: { dataChange, dataAppend, itemLayout, layout } }`. | **Adopt (Slice 4)**: Audit every row component for unkeyed local state before benchmarking `recycleItems` on `GOAT Dev iPhone`; keep `recycleItems` only if measured improvement comes with zero visual/state-leak regressions. **Reject**: Switching to `inverted` list hacks (LegendList natively supports `alignItemsAtEnd` + `maintainScrollAtEnd`). |
+
 ## Ranked Root Causes & Slice Plan
 
 1. **Slice 1 (TS-only, self-land) — Eliminate Snapshot Storms, Sync Baseline Stringify, O(N²) `streamCache.sync`, Frame Scan, & Atom Churn**:
@@ -72,7 +85,7 @@
 
 ## Slice Results
 
-### Slice 1 — Eliminate Snapshot Storms, Sync Baseline Stringify, O(N²) `streamCache.sync`, Frame Scan & Atom Churn
+### Slice 1 — Eliminate Snapshot Storms, Sync Baseline Stringify, O(N²) `streamCache.sync`, Frame Scan & Atom Churn (**LANDED `b14b35e3e4f`**)
 
 - **Changes**:
   - `packages/v1/client-runtime/src/goat2/threadRegistry.ts`: ignore `latestAnswerExcerpt` churn on running child cards (only read on terminal subagents); narrow `ownCardViewEqual` to projection-relevant fields with fast `goalEqual`.
@@ -111,4 +124,39 @@
 | `timelineVisibleItemsAtomUpdates` | 94 | **53** | **-43.6%** |
 | `checkpointSummariesAtomUpdates` | 46 | **5** | **-89.1%** |
 | `feedDerivationMs` | 491.4 ms | **144.6 ms** | **-70.6% (3.4×)** |
+
+### Slice 2 — Leaf-Subscriber Streaming Isolation, Zero-Allocation `sameData`, Quiet Subscribers & `listAppearanceData` Stability
+
+- **Changes**:
+  - `packages/v1/client-runtime/src/state/sameData.ts`, `threadDetail.ts`, `threadShell.ts`, `itemSupport.ts`: replaced `Schema.toEquivalence(...)` on hot thread/shell atoms with plain-JS `sameData` / zero-allocation `sameObjectIgnoringKeys` (lifted from MIT `pingdotgg/t3code` `#46799` `223dd1694c`, recorded in `docs/PROVENANCE.md`); widened `resolveV2ItemSupport` to accept `ThreadStructure`.
+  - `apps/mobile/src/state/thread-detail-meta.ts`, `use-thread-detail.ts`, `entities.ts`, `threads.ts`, `thread-provider-switching.ts`, `use-thread-composer-state.ts`, `v2-item-support.ts`: added `selectThreadDetailMeta` / `useSelectedThreadDetailMeta` and `useAssistantMessageText`; switched `useThreadProjection`, `useThreadReportedModelSelection`, `threadTitlesAtom`, and `itemSupportAtomFamily` (plus `Atom.setIdleTTL(0)` to prevent cache leak and eliminate 6 linear scans over 1,060 items per visible assistant row per streamed chunk) to quiet atoms; switched `useSelectedThreadVisibleTurnItems` to `timelineVisibleTurnItemsAtom`; gated `sequenceAtom` in `use-thread-composer-state.ts` on `acknowledgedMessages.length > 0` and stabilized `onChangeDraftMessage`.
+  - `apps/mobile/src/features/threads/LiveAssistantMarkdownContent.tsx`, `ThreadRouteScreen.tsx`, `ThreadFeed.tsx`, `ThreadDetailScreen.tsx`, `use-thread-transcript-skills.ts`, `AssistantForkButton.tsx`, `ThreadGuestShareBar.tsx`, `thread-workflow-opening.tsx`, `thread-work-log.tsx`, `ThreadComposer.tsx`, `apps/mobile/src/features/prompt-links/usePromptLinkResolver.ts`:
+    - Isolated live assistant text streaming at the leaf (`LiveAssistantMarkdownContent` subscribing to `useAssistantMessageText`).
+    - Switched `ThreadRouteScreen` to `useSelectedThreadDetailMeta` + `useSelectedThreadProjection` and avoided cloning `selectedThread` in `selectedThreadWithDraftSettings` when draft overrides do not differ.
+    - Switched hidden loud subscribers (`AssistantForkButton`, `ThreadGuestShareBar`, `thread-workflow-opening`, `thread-work-log`, `ThreadComposer`, `usePromptLinkResolver`) to quiet thread/shell atoms.
+    - Split `ThreadFeed` global `listAppearanceData` from row-local `listExtraData` / `deriveIsolatedFeedRowProps` (`isUnsettledTurn`, `copiedRowId`, `isDispatchingPending`, `canEditPending`, `rowExpandedKey`), stabilized `stableDetailRef` and `workGroupScrollPositions`, memoized `resolveThreadProviderSkills`, and fixed React Compiler memo scopes for `handleUseArtifactTemplate` and `threadScopeRef` in `ThreadDetailScreen.tsx` (verified 0 React Compiler bailouts).
+- **Red-first regression tests**:
+  - `packages/v1/client-runtime/src/state/sameData.test.ts` (3/3 red -> green)
+  - `apps/mobile/src/state/thread-detail-meta.test.ts` (3/3 red -> green, including 20-chunk leaf-subscriber streaming isolation proof: `0` updates on meta / `quietThreadAtom` / `timelineVisibleTurnItemsAtom`, `20` on `assistantMessageTextAtom`)
+  - `apps/mobile/src/features/threads/ThreadFeed.streaming-memo.test.tsx` (2/2 red -> green, proving row-local flags and `canEditPending` never invalidate unrelated historical `IsolatedFeedEntry` rows)
+- **Before vs After (3-run medians)**:
+
+#### Real iOS Simulator (`GOAT Dev iPhone`, Hermes)
+
+| Metric (3-run median) | Baseline (`fa370539a8d`) | After Slice 1 (`b14b35e3e4f`) | After Slice 2 | Delta vs Slice 1 (vs Baseline) |
+|---|---:|---:|---:|---:|
+| **Streaming JS backlog freeze (`jsBacklogDrainMs`)** | 22,438 ms | 3,612 ms | **1,370 ms** (run 3: **167 ms**) | **-62.1% (-93.9%, 16.4× faster)** |
+| **Streaming React commits** (1 turn) | 329 | 141 | **112** | **-20.6% (-66.0%)** |
+| **Streaming total renders** (1 turn) | 78,913 | 37,427 | **16,196** | **-56.7% (-79.5%)** |
+| **`IsolatedFeedEntry` appearance invalidations** | 1,942 | 1,068 | **~0** (dropped out of top causes) | **-100%** |
+| **`View` / `Text` renders** (1 turn) | 34,820 / 1,936 | 21,644 / 1,418 | **7,360 / 280** | **-66.0% / -80.3%** |
+| **Streaming avg / peak CPU %** | 88.3% / 117.3% | 100.3% / 136.2% | **88.4% / 112.2%** | **-11.9 pp / -24.0 pp** |
+| **Streaming Hermes heap** (alloc / heap MB) | 191.7 / 308 MB | 181.2 / 224 MB | **167.7 / 208 MB** | **-16 MB (-100 MB vs base)** |
+| **Streaming RSS** | 1,870.2 MB | 1,810.6 MB | **1,769.1 MB** | **-41.5 MB (-101.1 MB vs base)** |
+| **Post-stream Background RSS** | 2,048.5 MB | 1,885.0 MB | **1,846.6 MB** | **-38.4 MB (-201.9 MB vs base)** |
+
+#### JS / Atom Pipeline Verification (`long-thread-perf.test.tsx`, 3-run medians)
+
+- Leaf-subscriber isolation in `ThreadRouteScreen` / `ThreadFeed`: `quietThreadAtomUpdates` (`59`) vs `loudThreadAtomUpdates` (`253`, **-76.7%** fewer root updates), `timelineVisibleItemsAtomUpdates` (`53`) vs `visibleItemsAtomUpdates` (`150`, **-64.7%** fewer feed rebuilds), `pendingHandoffsAtomUpdates = 0`, `runStopAtomUpdates = 0`, `checkpointSummariesAtomUpdates = 5`, `markdown100ChunksMs = 189.8 ms` (next target: Slice 3).
+
 

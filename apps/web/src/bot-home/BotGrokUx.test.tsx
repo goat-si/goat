@@ -281,6 +281,27 @@ describe("BotChat Grok UX integration (multi-bubble grouping, long-bubble fold, 
     expect(md.dataset.botFolded).toBe("false");
   });
 
+  it("folds a long reply with headings in place, with no document card repeating it under the bubble", async () => {
+    const { transport, host } = await openChat();
+    const filler = "The build is green and the release notes are drafted for review. ".repeat(5);
+    const status = "## 잘 진행 중인 부분\n\n" + filler + "\n\n## 남은 일\n\n" + filler;
+    expect(status.length).toBeGreaterThanOrEqual(650);
+    act(() => emitAssistant(transport, THREAD, 1, "msg-status", status));
+    await flush();
+
+    const row = host.querySelector<HTMLElement>('[data-timeline-row-kind="message"][data-message-id="msg-status"]')!;
+    expect(row.querySelector("[data-bot-doc-card]")).toBeNull();
+    expect(row.querySelector("[data-bot-slot=\"doc\"]")).toBeNull();
+    expect(row.textContent).not.toContain("2 sections");
+    const md = row.querySelector<HTMLElement>("[data-thread-find-text]")!;
+    expect(md.dataset.botFolded).toBe("true");
+    const toggle = row.querySelector<HTMLButtonElement>("button[data-bot-fold-toggle]");
+    expect(toggle?.textContent).toContain("Show more");
+    act(() => toggle?.click());
+    await flush();
+    expect(md.dataset.botFolded).toBe("false");
+  });
+
   it("never folds long assistant text while it is still streaming", async () => {
     const { transport, host, subId } = await openChat();
     const longStream = "Streaming prose line with plenty of text. ".repeat(25);

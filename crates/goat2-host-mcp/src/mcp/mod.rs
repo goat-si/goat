@@ -3401,11 +3401,64 @@ fn core_signatures(entries: &[Value]) -> Vec<String> {
         .map(|e| compact_signature(e, 3))
         .collect()
 }
+/// Replies resource subscriptions one `subscriptions/listen` may hold.
+const MAX_REPLY_SUBSCRIPTIONS: usize = 32;
+
+const REPLIES_RESOURCE_DESCRIPTION: &str = "Where a GOAT thread's replies stand: the latest run end with its final answer (replyText), whether a run is going, and an open request that needs an answer. Subscribe with subscriptions/listen {resourceSubscriptions:[uri]} to get notifications/resources/updated once when the listen starts and whenever a run starts or ends or a request opens or is answered; thread.wait with afterSeq and inputId waits for the reply to one message.";
+
+/// The thread of a replies resource uri, or the MCP error for any other uri.
+fn replies_thread(uri: &str) -> Result<goat2_contracts::ThreadId, ErrorData> {
+    goat2_contracts::parse_thread_replies_uri(uri).ok_or_else(|| {
+        ErrorData::resource_not_found(
+            "unknown resource: expected goat://threads/<threadId>/replies",
+            None,
+        )
+    })
+}
+
+/// The request's grant, with a client token's `orchestration:read` scope checked (the scope
+/// `thread.read` needs).
+fn replies_grant(ctx: &RequestContext<RoleServer>) -> Result<McpGrant, ErrorData> {
+    let grant = ctx
+        .extensions
+        .get::<axum::http::request::Parts>()
+        .and_then(|p| p.extensions.get::<McpGrant>())
+        .cloned()
+        .ok_or_else(|| ErrorData::invalid_request("no MCP credential on this request", None))?;
+    if let Some(client) = &grant.client
+        && !client.has_scope(crate::auth::SCOPE_ORCHESTRATION_READ)
+    {
+        return Err(ErrorData::invalid_request(
+            format!(
+                "This MCP client token does not have the required '{}' scope for thread replies.",
+                crate::auth::SCOPE_ORCHESTRATION_READ
+            ),
+            None,
+        ));
+    }
+    Ok(grant)
+}
+
+fn surface_to_mcp(error: api::SurfaceError) -> ErrorData {
+    match error.code {
+        ErrorCode::NotFound => ErrorData::resource_not_found(error.message, None),
+        ErrorCode::InvalidRequest => ErrorData::invalid_params(error.message, None),
+        ErrorCode::Internal => ErrorData::internal_error(error.message, None),
+        _ => ErrorData::invalid_request(error.message, None),
+    }
+}
+
 impl ServerHandler for CircuitGuardedService {
     fn get_info(&self) -> ServerConfig {
         {
             let mut info = ServerConfig::default();
-            info.capabilities = ServerCapabilities::builder().enable_tools().build();
+            // Resources: a thread's replies (goat://threads/{threadId}/replies), read and
+            // subscriptions/listen (lane goat2_mcp_reply_delivery S2).
+            info.capabilities = ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_resources_subscribe()
+                .build();
             info
         }
     }
@@ -3426,6 +3479,143 @@ impl ServerHandler for CircuitGuardedService {
         }
         ctx.peer.set_peer_info(request.clone());
         self.negotiate_initialize(&request)
+    }
+    async fn list_resource_templates(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListResourceTemplatesResult, ErrorData> {
+        Ok(rmcp::model::ListResourceTemplatesResult::with_all_items(
+            vec![
+                rmcp::model::ResourceTemplate::new(
+                    goat2_contracts::THREAD_REPLIES_URI_TEMPLATE,
+                    "thread_replies",
+                )
+                .with_description(REPLIES_RESOURCE_DESCRIPTION)
+                .with_mime_type("application/json"),
+            ],
+        ))
+    }
+    async fn read_resource(
+        &self,
+        request: rmcp::model::ReadResourceRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceResponse, ErrorData> {
+        let thread = replies_thread(&request.uri)?;
+        let grant = replies_grant(&ctx)?;
+        let host = self.inner.host.clone();
+        let outside = grant.client.clone();
+        let result = crate::auth::ACTIVE_OUTSIDE_CLIENT
+            .scope(outside, async move {
+                let caller = host.caller(&grant).await.map_err(surface_to_mcp)?;
+                match host.thread_replies_read(&caller, thread).await {
+                    SurfaceResult::Ok { value, .. } => Ok(value),
+                    SurfaceResult::Error { error } => Err(surface_to_mcp(error)),
+                    SurfaceResult::NeedsHuman { .. } => Err(ErrorData::internal_error(
+                        "the replies read needs a person",
+                        None,
+                    )),
+                }
+            })
+            .await?;
+        let mut contents = rmcp::model::ResourceContents::text(result.to_string(), request.uri);
+        if let rmcp::model::ResourceContents::TextResourceContents { mime_type, .. } = &mut contents
+        {
+            *mime_type = Some("application/json".into());
+        }
+        Ok(rmcp::model::ReadResourceResponse::Complete(
+            rmcp::model::ReadResourceResult::new(vec![contents]),
+        ))
+    }
+    /// MCP 2026-07-28 `subscriptions/listen`: only replies resource uris (at most
+    /// [MAX_REPLY_SUBSCRIPTIONS]); who may read them is checked in [Self::listen], which has the caller.
+    fn accepted_subscription_filter(
+        &self,
+        requested: &rmcp::model::SubscriptionFilter,
+    ) -> Option<rmcp::model::SubscriptionFilter> {
+        let uris: Vec<String> = requested
+            .resource_subscriptions
+            .iter()
+            .flatten()
+            .filter(|uri| goat2_contracts::parse_thread_replies_uri(uri).is_some())
+            .take(MAX_REPLY_SUBSCRIPTIONS)
+            .cloned()
+            .collect();
+        let mut accepted = rmcp::model::SubscriptionFilter::new();
+        accepted.resource_subscriptions = (!uris.is_empty()).then_some(uris);
+        Some(accepted)
+    }
+    /// Sends `notifications/resources/updated` for each accepted replies uri when its thread's run
+    /// ends or a request opens, until the client cancels. A uri the caller may not read ends the
+    /// subscription with that error before anything is sent.
+    async fn listen(&self, context: rmcp::service::SubscriptionContext) -> Result<(), ErrorData> {
+        let grant = replies_grant(context.request_context())?;
+        let host = self.inner.host.clone();
+        let uris = context
+            .accepted()
+            .resource_subscriptions
+            .clone()
+            .unwrap_or_default();
+        let outside = grant.client.clone();
+        let watches = crate::auth::ACTIVE_OUTSIDE_CLIENT
+            .scope(outside, async move {
+                let caller = host.caller(&grant).await.map_err(surface_to_mcp)?;
+                let mut watches = Vec::new();
+                for uri in uris {
+                    let thread = replies_thread(&uri)?;
+                    let rx = host
+                        .thread_replies_watch(&caller, &thread)
+                        .map_err(|e| surface_to_mcp(*e))?;
+                    watches.push((uri, rx));
+                }
+                Ok::<_, ErrorData>(watches)
+            })
+            .await?;
+        // rmcp sends the acknowledgment before this runs, so a change between the two would
+        // be lost: with every watch in place, invalidate each uri once and the client rereads.
+        for (uri, _) in &watches {
+            if context
+                .sink()
+                .notify_resource_updated(uri.clone())
+                .await
+                .is_err()
+            {
+                return Ok(());
+            }
+        }
+        let (tx, mut changed) = tokio::sync::mpsc::channel::<String>(MAX_REPLY_SUBSCRIPTIONS);
+        let forwarders: Vec<_> = watches
+            .into_iter()
+            .map(|(uri, mut rx)| {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    while rx.recv().await.is_some() {
+                        if tx.send(uri.clone()).await.is_err() {
+                            return;
+                        }
+                    }
+                })
+            })
+            .collect();
+        drop(tx);
+        let result = loop {
+            tokio::select! {
+                _ = context.cancelled() => break Ok(()),
+                uri = changed.recv() => match uri {
+                    Some(uri) => {
+                        if context.sink().notify_resource_updated(uri).await.is_err() {
+                            break Ok(());
+                        }
+                    }
+                    // Every watched thread is gone (deleted).
+                    None => break Ok(()),
+                },
+            }
+        };
+        for forwarder in forwarders {
+            forwarder.abort();
+        }
+        result
     }
     async fn list_tools(
         &self,

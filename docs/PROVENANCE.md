@@ -1,5 +1,13 @@
 # Provenance
 
+## Part 10 welcome popup (`goat2_onboarding_popup`, 2026-12-05)
+
+| GOAT 2 | GOAT 1 source at `916b5ccc1b2` | Relationship |
+| --- | --- | --- |
+| `apps/web/src/onboarding/WelcomeShell.tsx` | `apps/web/src/components/goatBot/GoatBotFace.tsx` | Reuses the existing v1 face seam rather than drawing a second GOAT. The constellation and conversational shell are new Part 10 work. |
+| `apps/web/src/onboarding/WelcomeProviders.tsx`, `apps/web/src/onboarding/welcomeProviders.logic.ts` | `apps/web/src/onboarding/providerReadiness.logic.ts:36–44`, `apps/web/src/components/onboarding/WelcomeWizard.tsx:749–827,890–904` | Adapted the probe-based readiness and setup/recheck flow to GOAT 2's provider catalog; no default inferred from catalog order. |
+| `apps/web/src/onboarding/WelcomePreferences.tsx`, `apps/web/src/onboarding/welcomeSettings.ts` | `apps/web/src/components/onboarding/WelcomeWizard.tsx:705–729,1190–1195,1417–1425`, `packages/contracts/src/settings.ts:368,1906` | Adapted the memory choice and completion timestamp. GOAT 2 does not copy the v1 import UI without its data service. |
+
 ## GOAT 1 import and attribution
 
 GOAT 2 restarted its history at [`3971402e59e`](https://github.com/goat-si/goat/commit/3971402e59ea2e08ffb6be1611f39ff10da85c3a); later lifts include the mobile import [`c8e1ace3556`](https://github.com/goat-si/goat/commit/c8e1ace35560922d3c40a32fd9668f2e47dbc1fb). To trace a carried file, inspect the import and its source pin, then run `git log origin/dev -- <GOAT 1 path>` on the GOAT 1 `dev` branch. Paths can move during a lift; check the recorded provenance for the corresponding source path.
@@ -432,6 +440,8 @@ Lanes F and P2-M lift 929 files (the table below) after the provider sign-in ter
 exception, recorded here, pinned as adapted in a lift list, and tested against v1:
 
 - Q21 adapts `components/chat/threadFindHighlights.ts` and `components/chat/AssistantCitationSource.tsx`. At `916b5ccc1b2`, GOAT 1's `apps/web/src/components/chat/threadFindHighlights.ts:128–145,229–230` registers find ranges and `apps/web/src/components/chat/AssistantCitationSource.tsx:29–80,225–231` registers comment and pulse ranges. GOAT 2's `seam/components/chat/highlightStyleLease.ts` bridge keeps the owning v1 boundary's find or citation CSS active while consumers hold it. The adapted callers use the source document's registry, focus checks and frame scheduler. `v1-css-scope.js` applies the zero-specificity guard to the four named selectors. Their original declarations remain in the lifted stylesheet. Chromium coverage lives in `seam/goat2/timeline/highlightLifetime.browser.test.tsx`.
+
+- Q21 adapts `components/chat/MessagesTimeline.tsx`: GOAT 1 passes the PR, revert, fork, checkpoint rollback and preparation retry handlers into row context at `apps/web/src/components/chat/MessagesTimeline.tsx:419,1024-1062` @ `916b5ccc1b2`. GOAT 2 keeps those action identities stable across handler replacements and forwards to the latest committed handler, preserving optional fork/retry availability. `rowsFilter.test.ts` strips the adaptation to reconstruct the pinned v1 bytes; `timelineActions.browser.test.tsx` covers context consumers and action dispatch. Pinned in `timeline_render.txt` and `timeline.txt`.
 
 - `components/chat/MessagesTimeline.tsx` (owner requirement 2026-12-03, relayed by coordinator): viewport-bounded turn-memory receipts use the viewport and buffered range measured inside the lifted timeline, which supplies visible keys and the view lifecycle to the seam scheduler. User and expanded work rows render the seam's memory details. Pinned in `timeline_render.txt`; `rowsFilter.test.ts` strips the adaptation and checks the v1 hash.
 
@@ -4520,3 +4530,17 @@ GOAT 1 had no equivalent: thread launch required a project (`apps/server/src/mcp
 | `apps/web/src/settings/bot/ToolsCard.tsx` | `apps/web/src/components/goatBot/GoatBotToolsField.tsx:1-84` | adapted: same structure (an "Allow all" switch per kind, a one-name-per-line list otherwise, names trimmed, empty lines dropped, each name once) and the same note copy; GOAT 2 adds the narrowing warning, the limited-bot line and the name limits (v1 `botProfile.ts:27-29`) before sending, and keeps its draft in the card |
 | `ToolsCard.tsx` gate on `host_status.botTools` (`apps/web/src/host/botToolsCapability.ts`) | `apps/web/src/components/goatBot/GoatBotEditBotDialog.tsx:33` (`capabilities.goatBotTools`) | adapted: the editor shows only when the host says it keeps tools |
 | `apps/web/src/bot-home/WorkerPanel.tsx`, `BotOverviewTasks.tsx` (`tools_changed` outcome with `latestRunReason`) | `apps/server/src/channels/channelBotToolRevocation.ts:31` (the task's reason "Stopped: <name>'s tools changed") | new UI over the lifted reason: GOAT 1 showed the cancelled task's result summary; GOAT 2 names the stop on the task row and shows the host's reason in Work Peek |
+## Lane `goat2_mobile_perf_long_threads` S2 — Mobile Streaming Leaf Isolation & Fast Structural Equality (2026-12-06)
+
+| GOAT 2 path | Source (MIT) | Treatment |
+|---|---|---|
+| `apps/mobile/src/state/{thread-detail-meta.ts,use-thread-detail.ts,entities.ts,threads.ts,use-thread-composer-state.ts,thread-provider-switching.ts}`, `apps/mobile/src/features/threads/{LiveAssistantMarkdownContent.tsx,ThreadRouteScreen.tsx,ThreadFeed.tsx,ThreadComposer.tsx,useThreadHistoryControls.ts}`, `apps/mobile/src/features/prompt-links/usePromptLinkResolver.ts` | GOAT 1 `origin/dev` @ `a48bf967b7e` (#4043) | lifted & adapted: `selectThreadDetailMeta` / `useSelectedThreadDetailMeta`, `quietThreadAtom`, `timelineVisibleTurnItemsAtom`, `useAssistantMessageText` + `LiveAssistantMarkdownContent`, quiet `threadTitlesAtom` / `useThreadReportedModelSelection` / `useQuietThreadShells` gating in composer & prompt links, gated `sequenceAtom` on `acknowledgedMessages.length > 0`, and `deriveThreadStructureRuntime`. GOAT 2 keeps its size-bucketed `resolveThreadFeedItemType` and additionally splits `listAppearanceData` vs `listExtraData` with per-row flags (`isUnsettledTurn`, `copiedRowId`, `isDispatchingPending`, `canEditPending`, `rowExpandedKey`) in `IsolatedFeedEntry` plus persistent `workGroupScrollPositions` Map. |
+| `packages/v1/client-runtime/src/state/{sameData.ts,threadDetail.ts,threadShell.ts}` | `pingdotgg/t3code` `main` @ `223dd1694c` (#46799, MIT) | adapted: replaces `Schema.toEquivalence(...)` on hot streaming paths (`sameTurnItemStructure`, `sameMessageStructure`, `sameThreadStructure`, `sameApartFromStreaming`) with fast plain-JS structural equality (`sameData`) and zero-allocation `sameObjectIgnoringKeys`. |
+## goat2_mcp_reply_delivery S2a replies resource (2026-12-05)
+
+Written new: GOAT 1 has no MCP resources and no server-pushed reply notification (checked at `916b5ccc1b2`: no
+`resources/subscribe`, `notifications/resources/updated` or `subscriptions/listen` under `apps/server` or
+`packages`). `crates/goat2-host-mcp/src/mcp/mod.rs` (replies resource template, `resources/read`,
+`subscriptions/listen`), `crates/goat2-host-api/src/api/run_watch.rs` (`replies_snapshot`, reusing S1's
+`ReplyWatch`), `crates/goat2-contracts/src/thread_reply.rs` (`ThreadRepliesSnapshot`, replies uri) and the
+`goat2-acp-mcp-bridge` listen bound follow the MCP 2026-07-28 subscription model as rmcp 3.12 implements it.
