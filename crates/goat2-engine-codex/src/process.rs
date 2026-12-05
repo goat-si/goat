@@ -165,6 +165,11 @@ pub fn resolve_program(
     cwd: Option<&Path>,
 ) -> io::Result<PathBuf> {
     let text = program.as_os_str();
+    // Windows: std appends only .exe to a bare name, so npm's codex.cmd was never found.
+    if cfg!(windows) && !text.is_empty() {
+        return Ok(crate::windows_program::resolve_on_host(program, child_path)
+            .unwrap_or_else(|| program.to_path_buf()));
+    }
     if !cfg!(unix) || program.is_absolute() || text.is_empty() {
         return Ok(program.to_path_buf());
     }

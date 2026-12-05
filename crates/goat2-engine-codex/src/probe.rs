@@ -1883,8 +1883,9 @@ fn failed(
 }
 
 /// The executable the probe runs: the path as given when it has a directory, else the first
-/// match on PATH (the factory's PATH override first).
-fn resolve_binary(program: &Path, options: &CodexEngineOptions) -> Option<String> {
+/// match on PATH (the factory's PATH override first); on Windows the file
+/// [crate::process::resolve_program] starts (PATHEXT, npm shim -> native codex.exe).
+pub(crate) fn resolve_binary(program: &Path, options: &CodexEngineOptions) -> Option<String> {
     if program.components().count() > 1 {
         return program.is_file().then(|| program.display().to_string());
     }
@@ -1895,6 +1896,10 @@ fn resolve_binary(program: &Path, options: &CodexEngineOptions) -> Option<String
         .find(|(k, _)| k == "PATH")
         .map(|(_, v)| v.clone())
         .or_else(|| std::env::var_os("PATH"))?;
+    if cfg!(windows) {
+        return crate::windows_program::resolve_on_host(program, Some(path.as_os_str()))
+            .map(|p| p.display().to_string());
+    }
     std::env::split_paths(&path)
         .map(|dir| dir.join(program))
         .find(|candidate| is_executable(candidate))
