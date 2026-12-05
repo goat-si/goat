@@ -287,6 +287,7 @@ mod tests {
     fn pressure() -> HostPressure {
         HostPressure {
             level: HostPressureLevel::Ok,
+            hard_hold: None,
             since: "2026-11-29T00:00:00.000Z".into(),
             reasons: vec![],
             load_per_core: Some(0.5),

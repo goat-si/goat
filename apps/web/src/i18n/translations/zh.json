@@ -956,6 +956,8 @@
   "settings.channels.status.connected": "已连接",
   "settings.channels.status.reconnecting": "正在重新连接",
   "settings.channels.status.error": "错误",
+  "status.pressureHold.label": "任务正在 {machine} 上等待",
+  "status.pressureHold.thisMachine": "此设备",
   "status.hostDisconnected.label": "主机已断开",
   "status.hostDisconnected.detail": "与 GOAT 主机的连接已断开。正在自动重新连接，未发送的消息会安全地保留在这里。",
   "status.offline.label": "离线",

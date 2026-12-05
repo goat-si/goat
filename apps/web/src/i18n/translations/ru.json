@@ -956,6 +956,8 @@
   "settings.channels.status.connected": "Подключено",
   "settings.channels.status.reconnecting": "Повторное подключение",
   "settings.channels.status.error": "Ошибка",
+  "status.pressureHold.label": "Запуск ожидает на {machine}",
+  "status.pressureHold.thisMachine": "этом устройстве",
   "status.hostDisconnected.label": "Хост отключён",
   "status.hostDisconnected.detail": "Соединение с хостом GOAT потеряно. Идёт автоматическое переподключение, неотправленные сообщения надёжно хранятся здесь.",
   "status.offline.label": "Оффлайн",

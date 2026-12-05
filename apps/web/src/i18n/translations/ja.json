@@ -956,6 +956,8 @@
   "settings.channels.status.connected": "接続済み",
   "settings.channels.status.reconnecting": "再接続中",
   "settings.channels.status.error": "エラー",
+  "status.pressureHold.label": "{machine}で実行待ち",
+  "status.pressureHold.thisMachine": "このマシン",
   "status.hostDisconnected.label": "ホストとの接続が切断されました",
   "status.hostDisconnected.detail": "GOAT ホストとの接続が失われました。自動で再接続しています。未送信のメッセージはここで安全に保持されます。",
   "status.offline.label": "オフライン",

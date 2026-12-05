@@ -2,4 +2,8 @@
 import type { HostPressureLevel } from "./HostPressureLevel.ts";
 import type { HostPressureReason } from "./HostPressureReason.ts";
 
-export type HostPressure = { level: HostPressureLevel, since: string, reasons: Array<HostPressureReason>, loadPerCore: number | null, eventLoopDelayMs: number | null, };
+export type HostPressure = { level: HostPressureLevel,
+/**
+ * Present and true when admission is held by hard pressure.
+ */
+hardHold?: boolean, since: string, reasons: Array<HostPressureReason>, loadPerCore: number | null, eventLoopDelayMs: number | null, };

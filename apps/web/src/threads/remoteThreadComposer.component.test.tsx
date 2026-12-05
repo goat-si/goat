@@ -273,3 +273,18 @@ it("a thread on this Mac still shows this Mac's quota", async () => {
   const { host } = await mountRemoteThread({ localUsage: exhaustedHere, card: local as ThreadCard });
   expect(host.textContent).toContain("Usage limit reached");
 });
+
+
+it("shows a held first run in the real thread composer and clears it on release", async () => {
+  const { machine: _machine, ...card } = remoteCard();
+  const { host, transport } = await mountRemoteThread({ card: { ...card, status: "queued" } as ThreadCard });
+  const sub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_host_status" }> => f.type === "subscribe_host_status");
+  if (!sub) throw new Error("Expected host status subscription");
+  const status = (ids: string[]) => ({ type: "host_status", subId: sub.subId,
+    pressure: { level: "critical", hardHold: true, reasons: [{ signal: "memory", level: "critical", message: "Memory critical; start after 90 seconds healthy" }] },
+    admission: { running: 0, waiting: ids.length, waitingThreadIds: ids, maxRuns: null } } as unknown as HostFrame);
+  act(() => transport.emit(status([card.id])));
+  expect(host.querySelector('[data-status-banner="pressure-hold"]')?.textContent).toContain("Memory critical; start after 90 seconds healthy");
+  act(() => transport.emit(status([])));
+  expect(host.querySelector('[data-status-banner="pressure-hold"]')).toBeNull();
+});

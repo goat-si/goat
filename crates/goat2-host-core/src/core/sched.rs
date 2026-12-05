@@ -4,6 +4,7 @@
 //! 2026-11-29, PRD decisions.md: no fixed run cap, dynamic admission from v1's host pressure,
 //! never kill running work). Under critical pressure one new run at a time is admitted (G15, v1
 //! parity: EffectOutbox.ts:215-219 @916b5ccc1b2 drops its start lane to one slot while critical).
+//! A separate hard resource hold queues every new run, including the first, until recovery.
 //! As in v1, only starting runs count against that slot: a new run counts as starting from its
 //! admission until the engine accepts its turn ([RunSlot::turn_accepted]; owner decision
 //! 2026-11-30, "free the slot once the turn starts"), or until its start ends without a turn
@@ -50,6 +51,7 @@ struct State {
     waiters: Vec<Waiter>,
     /// The host's pressure level; while it is critical one new run at a time is admitted.
     level: Level,
+    hard_hold: bool,
     /// New runs whose turn the engine has not accepted yet, whatever the level they were
     /// admitted at. While critical, a new run is admitted only when this is 0.
     starting: usize,
@@ -397,6 +399,7 @@ impl Scheduler {
                 running: 0,
                 waiters: Vec::new(),
                 level: Level::Ok,
+                hard_hold: false,
                 starting: 0,
                 held: 0,
             }),
@@ -433,7 +436,7 @@ impl Scheduler {
         if self.max_runs.is_some_and(|max| state.running >= max) {
             return false;
         }
-        if !resume && state.held > 0 {
+        if !resume && (state.held > 0 || state.hard_hold) {
             return false;
         }
         if resume || state.level != Level::Critical {
@@ -522,13 +525,38 @@ impl Scheduler {
         self.changed();
     }
 
+    /// Atomically update pressure admission and wake waiters when it changes.
+    pub fn set_pressure(self: &Arc<Self>, level: Level, hard_hold: bool) -> bool {
+        {
+            let mut state = self.state.lock().expect("sched");
+            if state.level == level && state.hard_hold == hard_hold {
+                return false;
+            }
+            state.level = level;
+            state.hard_hold = hard_hold;
+            self.admit(&mut state);
+        }
+        self.changed();
+        true
+    }
+
+    pub fn hard_pressure_held(&self) -> bool {
+        self.state.lock().expect("sched").hard_hold
+    }
+
     pub fn admission(&self) -> Admission {
         let state = self.state.lock().expect("sched");
         let mut held: Vec<&Waiter> = state
             .waiters
             .iter()
             .filter(|w| !w.resume && w.thread.is_some() && !w.tx.is_closed())
-            .filter(|_| state.level == Level::Critical)
+            .filter(|_| {
+                state.hard_hold
+                    || (state.held == 0
+                        && self.max_runs.is_none_or(|max| state.running < max)
+                        && state.level == Level::Critical
+                        && state.starting > 0)
+            })
             .collect();
         held.sort_by_key(|w| w.since);
         let mut ids: Vec<ThreadId> = Vec::new();
@@ -663,6 +691,67 @@ impl Scheduler {
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn hard_pressure_holds_first_run_and_resumes_parked_work() {
+        let sched = Scheduler::new(None, 1);
+        let running = sched.acquire(Priority::Human).await.unwrap();
+        running.turn_accepted();
+        let parked = running.slot().park();
+        assert!(sched.set_pressure(Level::Critical, true));
+        let mut first = sched.acquire_for(Priority::Human, ThreadId::from("first"));
+        assert!(first.try_recv().is_err());
+        assert_eq!(
+            sched.admission().held_by_pressure,
+            vec![ThreadId::from("first")]
+        );
+        parked.resume().await;
+        assert!(first.try_recv().is_err());
+        assert!(sched.set_pressure(Level::Ok, false));
+        let _first = first.try_recv().expect("released on recovery");
+        assert!(sched.admission().held_by_pressure.is_empty());
+    }
+
+    #[tokio::test]
+    async fn hard_pressure_and_maintenance_holds_are_independent() {
+        let sched = Scheduler::new(None, 1);
+        let hold = sched.hold_new_runs();
+        let mut first = sched.acquire_for(Priority::Human, ThreadId::from("first"));
+        assert!(sched.admission().held_by_pressure.is_empty());
+        assert!(sched.set_pressure(Level::Ok, true));
+        assert!(!sched.set_pressure(Level::Ok, true));
+        assert_eq!(
+            sched.admission().held_by_pressure,
+            vec![ThreadId::from("first")]
+        );
+        drop(hold);
+        assert_eq!(
+            sched.admission().held_by_pressure,
+            vec![ThreadId::from("first")]
+        );
+        assert!(first.try_recv().is_err());
+        assert!(sched.set_pressure(Level::Ok, false));
+        assert!(first.try_recv().is_ok());
+    }
+
+    #[tokio::test]
+    async fn hard_pressure_names_waiters_even_at_capacity() {
+        let sched = Scheduler::new(Some(1), 1);
+        let running = sched.acquire(Priority::Human).await.unwrap();
+        running.turn_accepted();
+        let mut waiting = sched.acquire_for(Priority::Human, ThreadId::from("waiting"));
+        assert!(sched.admission().held_by_pressure.is_empty());
+        assert!(sched.set_pressure(Level::Critical, true));
+        assert_eq!(
+            sched.admission().held_by_pressure,
+            vec![ThreadId::from("waiting")]
+        );
+        assert!(waiting.try_recv().is_err());
+        assert!(sched.set_pressure(Level::Ok, false));
+        assert!(sched.admission().held_by_pressure.is_empty());
+        drop(running);
+        assert!(waiting.try_recv().is_ok());
+    }
 
     #[tokio::test]
     async fn a_hold_queues_new_runs_and_releases_them_in_order_when_dropped() {

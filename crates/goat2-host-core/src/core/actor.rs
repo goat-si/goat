@@ -3049,7 +3049,7 @@ impl Actor {
                         .iter()
                         .map(|input| input.input_id.clone())
                         .collect();
-                    if self.host.disk_overflow_active() {
+                    if self.host.new_run_pressure_held() {
                         self.requeue_overflow(permit);
                     } else if !fresh {
                         self.delay_disk_retry();
@@ -3080,7 +3080,7 @@ impl Actor {
                     crate::worktree::wiring::engine_in_workspace(&card).cwd == cwd
                 });
                 let current = pgen == self.pgen && matches!(self.phase, Phase::Starting(_));
-                let overflow = self.host.disk_overflow_active();
+                let overflow = self.host.new_run_pressure_held();
                 let valid = current
                     && inputs == current_inputs
                     && same_cwd
@@ -6229,10 +6229,10 @@ impl Actor {
                     } else if current.is_none() {
                         approval_guards.clear();
                         Err("thread disappeared before engine start".to_owned())
-                    } else if host.disk_overflow_active() {
+                    } else if host.new_run_pressure_held() {
                         approval_guards.clear();
                         let _ = tx.send(Msg::OverflowDuringStart { pgen });
-                        Err("disk overflow held this start".to_owned())
+                        Err("resource pressure held this start".to_owned())
                     } else {
                         #[cfg(test)]
                         if frozen_l1.is_some() {
@@ -6284,10 +6284,10 @@ impl Actor {
                         // Still allowed: a driver that supports it passes its write of these
                         // instructions through a gate that checks the policy again under the memory
                         // send fence; for the others the check above is the last one.
-                        let started = if host.disk_overflow_active() {
+                        let started = if host.new_run_pressure_held() {
                             let _ = tx.send(Msg::OverflowDuringStart { pgen });
                             Err(crate::engine::EngineError::StartFailed(
-                                "disk overflow held this start".to_owned(),
+                                "resource pressure held this start".to_owned(),
                             ))
                         } else if frozen_l1.is_some() && factory.send_gate_support() {
                             let gate: Arc<dyn crate::engine::SendGate> = Arc::new(MemorySendGate {
@@ -6315,10 +6315,10 @@ impl Actor {
                                         ),
                                         first_message_preamble: None,
                                     });
-                                    if host.disk_overflow_active() {
+                                    if host.new_run_pressure_held() {
                                         let _ = tx.send(Msg::OverflowDuringStart { pgen });
                                         Err(crate::engine::EngineError::StartFailed(
-                                            "disk overflow held this start".to_owned(),
+                                            "resource pressure held this start".to_owned(),
                                         ))
                                     } else {
                                         factory.start(spec).await
@@ -6955,7 +6955,7 @@ impl Actor {
         permit: RunPermit,
         engine_ref: Option<goat2_contracts::EngineRef>,
     ) {
-        if self.host.disk_overflow_active() {
+        if self.host.new_run_pressure_held() {
             self.requeue_overflow(permit);
             return;
         }
@@ -6979,7 +6979,7 @@ impl Actor {
         // Bot model policy: this reply's model (the thread's, a one-reply override or an approved
         // backup), checked right before the send; nothing is sent when it cannot run.
         let turn_model_result = self.turn_model(&card).await;
-        if self.host.disk_overflow_active() {
+        if self.host.new_run_pressure_held() {
             self.requeue_overflow(permit);
             return;
         }
@@ -7027,7 +7027,7 @@ impl Actor {
         let run_id = RunId::new(new_id("run"));
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
         let is_background_wake = self.classify_background_wake_batch(&batch).await;
-        if self.host.disk_overflow_active() {
+        if self.host.new_run_pressure_held() {
             self.requeue_overflow(permit);
             return;
         }

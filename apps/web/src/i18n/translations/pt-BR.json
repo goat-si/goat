@@ -956,6 +956,8 @@
   "settings.channels.status.connected": "Conectado",
   "settings.channels.status.reconnecting": "Reconectando",
   "settings.channels.status.error": "Erro",
+  "status.pressureHold.label": "Execução aguardando em {machine}",
+  "status.pressureHold.thisMachine": "esta máquina",
   "status.hostDisconnected.label": "Host desconectado",
   "status.hostDisconnected.detail": "A conexão com o host do GOAT foi perdida. Reconectando automaticamente. As mensagens não enviadas ficam aqui em segurança.",
   "status.offline.label": "Offline",

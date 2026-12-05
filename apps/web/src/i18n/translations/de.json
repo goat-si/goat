@@ -956,6 +956,8 @@
   "settings.channels.status.connected": "Verbunden",
   "settings.channels.status.reconnecting": "Verbindung wird wiederhergestellt",
   "settings.channels.status.error": "Fehler",
+  "status.pressureHold.label": "Ausführung wartet auf {machine}",
+  "status.pressureHold.thisMachine": "diesem Gerät",
   "status.hostDisconnected.label": "Host getrennt",
   "status.hostDisconnected.detail": "Die Verbindung zum GOAT-Host wurde unterbrochen. Verbindung wird automatisch wiederhergestellt. Nicht gesendete Nachrichten warten hier sicher.",
   "status.offline.label": "Offline",

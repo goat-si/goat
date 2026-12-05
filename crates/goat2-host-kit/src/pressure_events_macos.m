@@ -2,6 +2,7 @@
 #import <IOKit/ps/IOPowerSources.h>
 #import <dispatch/dispatch.h>
 #import <notify.h>
+#include <stdint.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -64,4 +65,13 @@ void *goat_pressure_start(int writer_fd) {
 
 void goat_pressure_stop(void *handle) {
     if (handle) { GoatPressureWatch *watch = (__bridge_transfer GoatPressureWatch *)handle; (void)watch; }
+}
+
+// -1 means Foundation cannot report a state on this OS version.
+int64_t goat_thermal_state(void) {
+    if (@available(macOS 10.10.3, *)) {
+        NSProcessInfo *process = [NSProcessInfo processInfo];
+        if ([process respondsToSelector:@selector(thermalState)]) return (int64_t)process.thermalState;
+    }
+    return -1;
 }

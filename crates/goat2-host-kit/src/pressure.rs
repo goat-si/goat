@@ -44,6 +44,7 @@ pub enum Signal {
     Memory,
     Disk,
     EventLoop,
+    Thermal,
 }
 
 impl Signal {
@@ -54,6 +55,7 @@ impl Signal {
             Signal::Memory => "memory",
             Signal::Disk => "disk",
             Signal::EventLoop => "event_loop",
+            Signal::Thermal => "thermal",
         }
     }
 }
@@ -94,10 +96,12 @@ pub struct Settings {
     pub critical_disk_free_gib: f64,
     pub elevated_disk_free_percent: f64,
     pub critical_disk_free_percent: f64,
-    /// How long a load, CPU, memory or disk reading must hold before the level rises.
+    /// How long an elevated reading must hold before the level rises.
     pub sustain: Duration,
     /// How long every reading must stay clear before the level falls.
     pub recover: Duration,
+    pub critical_recover: Duration,
+    pub hard_admission_enabled: bool,
 }
 
 impl Default for Settings {
@@ -121,6 +125,8 @@ impl Default for Settings {
             critical_disk_free_percent: 5.0,
             sustain: Duration::from_secs(3 * 60),
             recover: Duration::from_secs(5 * 60),
+            critical_recover: Duration::from_secs(90),
+            hard_admission_enabled: false,
         }
     }
 }
@@ -167,6 +173,7 @@ pub struct Sample {
     pub low_memory: Option<bool>,
     /// Windows: the commit charge as a share of the commit limit, 0 to 1.
     pub commit_ratio: Option<f64>,
+    pub thermal_critical: Option<bool>,
 }
 
 impl Sample {
@@ -196,6 +203,7 @@ impl Sample {
             memory_psi: reading.memory_psi,
             low_memory: reading.low_memory,
             commit_ratio: reading.commit_ratio,
+            thermal_critical: None,
         }
     }
 
@@ -261,6 +269,131 @@ fn reason(signal: Signal, level: Level, message: String) -> Reason {
         level,
         message,
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum HardSource {
+    Kernel,
+    Swap,
+    Available,
+    Psi,
+    LowMemory,
+    Commit,
+    Disk,
+    Thermal,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct HardEvidence {
+    healthy_since: Option<SystemTime>,
+    reason: Reason,
+}
+
+// None means the source was not observed. Intermediate readings reset recovery too.
+fn hard_readings(sample: &Sample, s: &Settings) -> Vec<(HardSource, Option<bool>, Option<bool>)> {
+    let high = |v: Option<f64>, t: f64| {
+        v.filter(|v| v.is_finite())
+            .filter(|_| t > 0.0)
+            .map(|v| (v >= t, v < t * EXIT_RATIO))
+    };
+    let low = |v: Option<f64>, t: f64| {
+        v.filter(|v| v.is_finite())
+            .map(|v| (v <= t, v > t / EXIT_RATIO))
+    };
+    let pairs = [
+        (
+            HardSource::Kernel,
+            sample
+                .kernel_memory_pressure
+                .map(|v| (v == KernelPressure::Critical, v == KernelPressure::Normal)),
+        ),
+        (
+            HardSource::Swap,
+            high(
+                sample.swap_bytes_per_sec.map(|v| v / MIB),
+                s.critical_swap_mib_per_sec,
+            ),
+        ),
+        (
+            HardSource::Available,
+            if sample.macos || sample.kernel_memory_pressure.is_some() {
+                None
+            } else {
+                low(
+                    sample.memory_free_ratio.map(|v| v * 100.0),
+                    s.critical_memory_free_percent,
+                )
+            },
+        ),
+        (
+            HardSource::Psi,
+            high(
+                sample.memory_psi.map(|v| v.full_avg10),
+                s.critical_memory_psi_full_percent,
+            ),
+        ),
+        (HardSource::LowMemory, sample.low_memory.map(|v| (v, !v))),
+        (
+            HardSource::Commit,
+            high(
+                sample.commit_ratio.map(|v| v * 100.0),
+                s.critical_commit_percent,
+            ),
+        ),
+        (
+            HardSource::Disk,
+            sample.disk_available_bytes.map(|v| {
+                let t = disk_threshold_bytes(
+                    sample.disk_total_bytes.filter(|t| *t > 0),
+                    s.critical_disk_free_gib,
+                    s.critical_disk_free_percent,
+                );
+                ((v as f64) <= t, (v as f64) > t / EXIT_RATIO)
+            }),
+        ),
+        (
+            HardSource::Thermal,
+            sample.thermal_critical.map(|v| (v, !v)),
+        ),
+    ];
+    pairs
+        .into_iter()
+        .map(|(key, v)| (key, v.map(|p| p.0), v.map(|p| p.1)))
+        .collect()
+}
+
+fn hard_reason(source: HardSource, sample: &Sample, s: &Settings) -> Reason {
+    let mut only = Sample::default();
+    match source {
+        HardSource::Kernel => {
+            only.macos = true;
+            only.kernel_memory_pressure = sample.kernel_memory_pressure;
+        }
+        HardSource::Swap => {
+            only.macos = true;
+            only.swap_bytes_per_sec = sample.swap_bytes_per_sec;
+        }
+        HardSource::Available => only.memory_free_ratio = sample.memory_free_ratio,
+        HardSource::Psi => only.memory_psi = sample.memory_psi,
+        HardSource::LowMemory => only.low_memory = sample.low_memory,
+        HardSource::Commit => only.commit_ratio = sample.commit_ratio,
+        HardSource::Disk => {
+            only.disk_available_bytes = sample.disk_available_bytes;
+            only.disk_total_bytes = sample.disk_total_bytes;
+        }
+        HardSource::Thermal => {
+            return reason(
+                Signal::Thermal,
+                Level::Critical,
+                "thermal pressure critical".to_owned(),
+            );
+        }
+    }
+    classify(&only, s, 1.0)
+        .1
+        .into_iter()
+        .find(|r| r.level == Level::Critical)
+        .expect("critical source has a reason")
 }
 
 /// v1 classify: the level one sample's machine readings show. A scale below 1 loosens every
@@ -484,6 +617,8 @@ pub struct State {
     at_most_ok: Option<SystemTime>,
     at_most_elevated: Option<SystemTime>,
     stalls: Vec<Stall>,
+    hard: BTreeMap<HardSource, HardEvidence>,
+    hard_since: Option<SystemTime>,
 }
 
 impl State {
@@ -498,6 +633,8 @@ impl State {
             at_most_ok: None,
             at_most_elevated: None,
             stalls: Vec::new(),
+            hard: BTreeMap::new(),
+            hard_since: None,
         }
     }
 
@@ -509,6 +646,13 @@ impl State {
         self.at_most_ok = None;
         self.at_most_elevated = None;
         self.stalls.clear();
+        self.restart_hard_recovery();
+    }
+
+    fn restart_hard_recovery(&mut self) {
+        for evidence in self.hard.values_mut() {
+            evidence.healthy_since = None;
+        }
     }
 
     /// The longest stall in the window, in ms (v1 toHostPressure eventLoopDelayMs).
@@ -516,12 +660,56 @@ impl State {
         self.stalls.iter().map(|x| x.ms).max().filter(|ms| *ms > 0)
     }
 
-    /// v1 stepPressure: a level rises once machine readings have held it for the sustain time,
-    /// or once stalls repeat inside their window; it falls once every reading stays under the
-    /// loosened thresholds, and stalls under theirs, for the recovery time.
+    /// Elevated readings rise after sustain; critical readings and qualifying stalls rise at once.
+    /// Hard sources recover independently from the soft level.
     pub fn step(&mut self, sample: &Sample, s: &Settings, now: SystemTime) {
-        let (enter, enter_reasons) = classify(sample, s, 1.0);
-        let (stay, stay_reasons) = classify(sample, s, EXIT_RATIO);
+        if !s.hard_admission_enabled {
+            self.hard.clear();
+            self.hard_since = None;
+        }
+        for (source, critical, healthy) in if s.hard_admission_enabled {
+            hard_readings(sample, s)
+        } else {
+            Vec::new()
+        } {
+            if critical == Some(true) {
+                self.hard_since.get_or_insert(now);
+                let why = hard_reason(source, sample, s);
+                let evidence = self.hard.entry(source).or_insert_with(|| HardEvidence {
+                    healthy_since: None,
+                    reason: why.clone(),
+                });
+                evidence.reason = why;
+                evidence.healthy_since = None;
+            } else if let Some(evidence) = self.hard.get_mut(&source) {
+                if healthy == Some(true) {
+                    let start = *evidence.healthy_since.get_or_insert(now);
+                    if now
+                        .duration_since(start)
+                        .is_ok_and(|d| d >= s.critical_recover)
+                    {
+                        self.hard.remove(&source);
+                    }
+                } else {
+                    evidence.healthy_since = None;
+                }
+            }
+        }
+        if self.hard.is_empty() {
+            self.hard_since = None;
+        }
+        let soft = |scale| {
+            let (_, mut reasons) = classify(sample, s, scale);
+            if s.hard_admission_enabled {
+                reasons.retain(|r| r.level != Level::Critical || r.signal == Signal::Load);
+            }
+            (
+                reasons.iter().map(|r| r.level).max().unwrap_or(Level::Ok),
+                reasons,
+            )
+        };
+        let (enter, enter_reasons) = soft(1.0);
+        let (stay, stay_reasons) = soft(EXIT_RATIO);
         self.stalls
             .retain(|x| now.duration_since(x.at).unwrap_or_default() < STALL_WINDOW);
         if let Some(ms) = sample.event_loop_delay_ms.filter(|ms| *ms > 0) {
@@ -537,13 +725,17 @@ impl State {
         let held = |start: Option<SystemTime>, d: Duration| {
             start.is_some_and(|t| now.duration_since(t).unwrap_or_default() >= d)
         };
-        let risen = stall.max(if held(self.at_least_critical, s.sustain) {
-            Level::Critical
-        } else if held(self.at_least_elevated, s.sustain) {
-            Level::Elevated
-        } else {
-            Level::Ok
-        });
+        let risen = stall.max(
+            if (s.hard_admission_enabled && enter == Level::Critical)
+                || (!s.hard_admission_enabled && held(self.at_least_critical, s.sustain))
+            {
+                Level::Critical
+            } else if held(self.at_least_elevated, s.sustain) {
+                Level::Elevated
+            } else {
+                Level::Ok
+            },
+        );
         let before = self.level;
         if risen > self.level {
             self.level = risen;
@@ -578,6 +770,7 @@ impl State {
 pub struct Snapshot {
     /// Every signal, disk included (v1 combineHostPressure): the level admission reads.
     pub level: Level,
+    pub hard_hold: bool,
     pub since: SystemTime,
     pub reasons: Vec<Reason>,
     pub load_per_core: Option<f64>,
@@ -592,6 +785,7 @@ impl Snapshot {
     pub fn quiet(now: SystemTime) -> Self {
         Self {
             level: Level::Ok,
+            hard_hold: false,
             since: now,
             reasons: Vec::new(),
             load_per_core: None,
@@ -644,6 +838,7 @@ impl Snapshot {
                     Signal::Memory => S::Memory,
                     Signal::Disk => S::Disk,
                     Signal::EventLoop => S::EventLoop,
+                    Signal::Thermal => S::Thermal,
                 },
                 level: if r.level == Level::Critical {
                     R::Critical
@@ -656,6 +851,7 @@ impl Snapshot {
         (
             goat2_contracts::HostPressure {
                 level: level(self.level),
+                hard_hold: self.hard_hold.then_some(true),
                 since: rfc3339(self.since),
                 reasons,
                 load_per_core: self.load_per_core.filter(|v| v.is_finite() && *v >= 0.0),
@@ -776,6 +972,7 @@ impl Monitor {
                 ..Sample::default()
             };
             disk.state.level == Level::Ok
+                && disk.state.hard.is_empty()
                 && disk.last.is_some()
                 && disk.available.is_some()
                 && classify(&sample, &self.settings, 1.0).0 == Level::Ok
@@ -796,6 +993,13 @@ impl Monitor {
     ) {
         if stale(st.last_resources, interval, now) {
             st.non_disk.restart_evidence();
+        } else if missed_hard_sample(
+            st.last_resources,
+            interval,
+            self.settings.critical_recover,
+            now,
+        ) {
+            st.non_disk.restart_hard_recovery();
         }
         st.last_resources = Some(now);
         st.non_disk.step(&sample.non_disk(), &self.settings, now);
@@ -804,6 +1008,8 @@ impl Monitor {
     fn step_disk(&self, st: &mut DiskState, sample: &Sample, interval: Duration, now: SystemTime) {
         if stale(st.last, interval, now) {
             st.state.restart_evidence();
+        } else if missed_hard_sample(st.last, interval, self.settings.critical_recover, now) {
+            st.state.restart_hard_recovery();
         }
         if let Some(available) = sample.disk_available_bytes {
             st.last = Some(now);
@@ -840,24 +1046,56 @@ impl Monitor {
             .max_by(|a, b| self.disk_order(a, b));
         let empty = State::new(st.created);
         let d = disk.map_or(&empty, |d| &d.state);
-        let level = nd.level.max(d.level);
-        let since = if nd.level == d.level {
-            nd.since.min(d.since)
-        } else if level == nd.level {
-            nd.since
-        } else {
-            d.since
+        let effective = |state: &State| {
+            if state.hard.is_empty() {
+                state.level
+            } else {
+                Level::Critical
+            }
         };
-        let mut reasons = nd.reasons.clone();
+        let effective_since = |state: &State| {
+            state
+                .hard_since
+                .into_iter()
+                .chain((state.level == Level::Critical).then_some(state.since))
+                .min()
+                .unwrap_or(state.since)
+        };
+        let nl = effective(nd);
+        let dl = effective(d);
+        let level = nl.max(dl);
+        let since = if nl == dl {
+            effective_since(nd).min(effective_since(d))
+        } else if level == nl {
+            effective_since(nd)
+        } else {
+            effective_since(d)
+        };
+        let mut reasons = Vec::new();
+        for hard in nd.hard.values().chain(
+            st.legacy_disk
+                .iter()
+                .chain(st.disks.values())
+                .flat_map(|disk| disk.state.hard.values()),
+        ) {
+            let mut why = hard.reason.clone();
+            why.message.push_str(&format!(
+                "; runs resume after triggering resources are observed healthy for {} seconds",
+                num(self.settings.critical_recover.as_secs_f64())
+            ));
+            reasons.push(why);
+        }
+        reasons.extend(nd.reasons.iter().cloned());
         reasons.extend(d.reasons.iter().cloned());
         Snapshot {
             level,
+            hard_hold: !nd.hard.is_empty() || !d.hard.is_empty(),
             since,
             reasons,
             load_per_core: nd.load_per_core.map(|v| (v * 100.0).round() / 100.0),
             event_loop_delay_ms: nd.event_loop_delay_ms(),
-            disk_level: d.level,
-            disk_since: d.since,
+            disk_level: dl,
+            disk_since: effective_since(d),
             disk_available_bytes: disk.and_then(|d| d.available),
             disk_total_bytes: disk.and_then(|d| d.total),
         }
@@ -893,7 +1131,15 @@ impl Monitor {
                     }
                 })
                 .unwrap_or(f64::INFINITY);
-            (d.state.level, measured, headroom)
+            (
+                if d.state.hard.is_empty() {
+                    d.state.level
+                } else {
+                    Level::Critical
+                },
+                measured,
+                headroom,
+            )
         };
         let (al, am, ah) = rank(a);
         let (bl, bm, bh) = rank(b);
@@ -908,6 +1154,21 @@ fn stale(last: Option<SystemTime>, interval: Duration, now: SystemTime) -> bool 
         now.duration_since(last)
             .map_or(true, |elapsed| elapsed > interval * GAP_FACTOR)
     })
+}
+
+// A missing expected check breaks continuous hard recovery. An injected recovery shorter than
+// the sampling interval intentionally needs only the next reading, so it retains legacy gap rules.
+fn missed_hard_sample(
+    last: Option<SystemTime>,
+    interval: Duration,
+    recover: Duration,
+    now: SystemTime,
+) -> bool {
+    interval < recover
+        && last.is_some_and(|last| {
+            now.duration_since(last)
+                .is_ok_and(|elapsed| elapsed >= interval.saturating_mul(2))
+        })
 }
 
 /// This machine, read as v1's HostResources does (goat2_fleet::probe: one-minute load per logical
@@ -964,6 +1225,7 @@ impl Sampler for SystemSampler {
         });
         Sample {
             event_loop_delay_ms,
+            thermal_critical: crate::thermal::critical(),
             ..Sample::from_reading(&reading, swap)
         }
     }
@@ -973,6 +1235,360 @@ impl Sampler for SystemSampler {
 mod tests {
     use super::*;
     use goat2_fleet::probe::utilization;
+
+    fn enabled_settings() -> Settings {
+        Settings {
+            hard_admission_enabled: true,
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn default_mode_preserves_sustained_memory_critical() {
+        let m = Monitor::new(Settings::default(), at(0));
+        let bad = Sample {
+            memory_free_ratio: Some(0.01),
+            ..Sample::default()
+        };
+        let first = m.feed_resources(&bad, SAMPLE_INTERVAL, at(0));
+        assert_eq!(first.level, Level::Ok);
+        assert!(!first.hard_hold);
+        for t in (30..180).step_by(30) {
+            assert_eq!(
+                m.feed_resources(&bad, SAMPLE_INTERVAL, at(t)).level,
+                Level::Ok
+            );
+        }
+        let sustained = m.feed_resources(&bad, SAMPLE_INTERVAL, at(180));
+        assert_eq!(sustained.level, Level::Critical);
+        assert!(!sustained.hard_hold);
+        let thermal = Monitor::new(Settings::default(), at(0));
+        let hot = Sample {
+            thermal_critical: Some(true),
+            ..Sample::default()
+        };
+        for t in (0..=210).step_by(30) {
+            let snap = thermal.feed_resources(&hot, SAMPLE_INTERVAL, at(t));
+            assert_eq!(snap.level, Level::Ok);
+            assert!(!snap.hard_hold);
+        }
+    }
+
+    #[test]
+    fn contract_marks_only_hard_holds() {
+        let off = Monitor::new(Settings::default(), at(0));
+        let on = Monitor::new(enabled_settings(), at(0));
+        let bad = Sample {
+            memory_free_ratio: Some(0.01),
+            ..Sample::default()
+        };
+        for t in (0..180).step_by(30) {
+            off.feed_resources(&bad, SAMPLE_INTERVAL, at(t));
+        }
+        let soft = off.feed_resources(&bad, SAMPLE_INTERVAL, at(180));
+        assert_eq!(soft.level, Level::Critical);
+        let hard = on.feed_resources(&bad, SAMPLE_INTERVAL, at(0));
+        for snapshot in [Snapshot::quiet(at(0)), soft] {
+            let value = serde_json::to_value(snapshot.to_contract().0).unwrap();
+            assert!(value.get("hardHold").is_none());
+        }
+        let value = serde_json::to_value(hard.to_contract().0).unwrap();
+        assert_eq!(value["hardHold"], true);
+        assert!(
+            value["reasons"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("healthy for")
+        );
+    }
+
+    #[test]
+    fn enabled_hold_reports_cause_and_configured_recovery_first() {
+        let settings = Settings {
+            critical_recover: Duration::from_secs(42),
+            ..enabled_settings()
+        };
+        let m = Monitor::new(settings, at(0));
+        let bad = Sample {
+            load_per_core: Some(4.0),
+            memory_free_ratio: Some(0.01),
+            ..Sample::default()
+        };
+        let snapshot = m.feed_resources(&bad, SAMPLE_INTERVAL, at(0));
+        assert!(snapshot.hard_hold);
+        assert_eq!(snapshot.level, Level::Critical);
+        assert_eq!(snapshot.reasons[0].signal, Signal::Memory);
+        assert!(snapshot.reasons[0].message.contains("memory 1% free"));
+        assert!(snapshot.busy_message().contains("healthy for 42 seconds"));
+        assert!(
+            snapshot.to_contract().0.reasons[0]
+                .message
+                .contains("healthy for 42 seconds")
+        );
+    }
+
+    #[test]
+    fn default_load_and_disk_keep_legacy_sustain_and_recovery() {
+        for bad in [
+            loaded(4.0),
+            Sample {
+                disk_available_bytes: Some(10 << 30),
+                ..Sample::default()
+            },
+        ] {
+            let m = Monitor::new(Settings::default(), at(0));
+            for t in (0..180).step_by(30) {
+                let snap = m.feed(&bad, SAMPLE_INTERVAL, at(t));
+                assert_eq!(snap.level, Level::Ok);
+                assert!(!snap.hard_hold);
+            }
+            assert_eq!(
+                m.feed(&bad, SAMPLE_INTERVAL, at(180)).level,
+                Level::Critical
+            );
+            let good = Sample {
+                load_per_core: Some(0.1),
+                disk_available_bytes: Some(100 << 30),
+                ..Sample::default()
+            };
+            for t in (210..510).step_by(30) {
+                assert_eq!(m.feed(&good, SAMPLE_INTERVAL, at(t)).level, Level::Critical);
+            }
+            assert_eq!(m.feed(&good, SAMPLE_INTERVAL, at(510)).level, Level::Ok);
+        }
+    }
+
+    #[test]
+    fn missed_recovery_window_does_not_release_on_first_returning_sample() {
+        let m = Monitor::new(enabled_settings(), at(0));
+        let bad = Sample {
+            memory_free_ratio: Some(0.01),
+            ..Sample::default()
+        };
+        let good = Sample {
+            memory_free_ratio: Some(0.5),
+            ..Sample::default()
+        };
+        assert!(m.feed_resources(&bad, SAMPLE_INTERVAL, at(0)).hard_hold);
+        assert!(m.feed_resources(&good, SAMPLE_INTERVAL, at(30)).hard_hold);
+        assert!(m.feed_resources(&good, SAMPLE_INTERVAL, at(120)).hard_hold);
+        for t in [150, 180] {
+            assert!(m.feed_resources(&good, SAMPLE_INTERVAL, at(t)).hard_hold);
+        }
+        assert!(!m.feed_resources(&good, SAMPLE_INTERVAL, at(210)).hard_hold);
+    }
+
+    #[test]
+    fn short_recovery_and_unrelated_unknown_source() {
+        let settings = Settings {
+            critical_recover: Duration::from_secs(5),
+            ..enabled_settings()
+        };
+        let m = Monitor::new(settings, at(0));
+        let bad = Sample {
+            memory_free_ratio: Some(0.01),
+            ..Sample::default()
+        };
+        let good = Sample {
+            memory_free_ratio: Some(0.5),
+            ..Sample::default()
+        };
+        m.feed_resources(&bad, SAMPLE_INTERVAL, at(0));
+        assert!(m.feed_resources(&good, SAMPLE_INTERVAL, at(30)).hard_hold);
+        assert!(!m.feed_resources(&good, SAMPLE_INTERVAL, at(60)).hard_hold);
+    }
+
+    #[test]
+    fn missed_disk_sample_resets_hard_recovery() {
+        let m = Monitor::new(enabled_settings(), at(0));
+        let disk = |free: u64| Sample {
+            disk_available_bytes: Some(free << 30),
+            disk_total_bytes: Some(1_000_000_000_000),
+            ..Sample::default()
+        };
+        m.feed_disk_at(&disk(10), Path::new("/a"), SAMPLE_INTERVAL, at(0));
+        m.feed_disk_at(&disk(100), Path::new("/a"), SAMPLE_INTERVAL, at(30));
+        assert!(
+            m.feed_disk_at(&disk(100), Path::new("/a"), SAMPLE_INTERVAL, at(120))
+                .hard_hold
+        );
+    }
+
+    #[test]
+    fn hard_sources_hold_until_their_own_continuous_recovery() {
+        let cases = [
+            (
+                Sample {
+                    macos: true,
+                    kernel_memory_pressure: Some(KernelPressure::Critical),
+                    ..Sample::default()
+                },
+                Sample {
+                    macos: true,
+                    kernel_memory_pressure: Some(KernelPressure::Normal),
+                    ..Sample::default()
+                },
+            ),
+            (
+                Sample {
+                    macos: true,
+                    swap_bytes_per_sec: Some(200.0 * MIB),
+                    ..Sample::default()
+                },
+                Sample {
+                    macos: true,
+                    swap_bytes_per_sec: Some(0.0),
+                    ..Sample::default()
+                },
+            ),
+            (
+                Sample {
+                    memory_free_ratio: Some(0.01),
+                    ..Sample::default()
+                },
+                Sample {
+                    memory_free_ratio: Some(0.5),
+                    ..Sample::default()
+                },
+            ),
+            (
+                Sample {
+                    low_memory: Some(true),
+                    ..Sample::default()
+                },
+                Sample {
+                    low_memory: Some(false),
+                    ..Sample::default()
+                },
+            ),
+            (
+                Sample {
+                    commit_ratio: Some(0.99),
+                    ..Sample::default()
+                },
+                Sample {
+                    commit_ratio: Some(0.5),
+                    ..Sample::default()
+                },
+            ),
+            (
+                Sample {
+                    thermal_critical: Some(true),
+                    ..Sample::default()
+                },
+                Sample {
+                    thermal_critical: Some(false),
+                    ..Sample::default()
+                },
+            ),
+        ];
+        for (bad, good) in cases {
+            let m = Monitor::new(enabled_settings(), at(0));
+            let first = m.feed_resources(&bad, SAMPLE_INTERVAL, at(0));
+            assert!(first.hard_hold);
+            assert_eq!(first.level, Level::Critical);
+            assert!(m.feed_resources(&good, SAMPLE_INTERVAL, at(30)).hard_hold);
+            assert!(m.feed_resources(&good, SAMPLE_INTERVAL, at(60)).hard_hold);
+            assert!(m.feed_resources(&good, SAMPLE_INTERVAL, at(90)).hard_hold);
+            assert!(m.feed_resources(&good, SAMPLE_INTERVAL, at(119)).hard_hold);
+            assert!(!m.feed_resources(&good, SAMPLE_INTERVAL, at(120)).hard_hold);
+            assert_eq!(m.snapshot().level, Level::Ok);
+        }
+    }
+
+    #[test]
+    fn unknown_and_other_sources_cannot_clear_a_hold() {
+        let m = Monitor::new(enabled_settings(), at(0));
+        let bad = Sample {
+            low_memory: Some(true),
+            commit_ratio: Some(0.99),
+            ..Sample::default()
+        };
+        assert!(m.feed_resources(&bad, SAMPLE_INTERVAL, at(0)).hard_hold);
+        let one = Sample {
+            low_memory: Some(false),
+            ..Sample::default()
+        };
+        for t in (30..=180).step_by(30) {
+            assert!(m.feed_resources(&one, SAMPLE_INTERVAL, at(t)).hard_hold);
+        }
+        let both = Sample {
+            low_memory: Some(false),
+            commit_ratio: Some(0.5),
+            ..Sample::default()
+        };
+        m.feed_resources(&both, SAMPLE_INTERVAL, at(210));
+        m.feed_resources(&Sample::default(), SAMPLE_INTERVAL, at(240));
+        for t in [270, 300, 330] {
+            assert!(m.feed_resources(&both, SAMPLE_INTERVAL, at(t)).hard_hold);
+        }
+        assert!(!m.feed_resources(&both, SAMPLE_INTERVAL, at(360)).hard_hold);
+    }
+
+    #[test]
+    fn psi_disk_and_clock_gaps_preserve_independent_holds() {
+        let m = Monitor::new(enabled_settings(), at(0));
+        let bad = Sample {
+            memory_psi: Some(Psi {
+                full_avg10: 25.0,
+                ..Psi::default()
+            }),
+            ..Sample::default()
+        };
+        let good = Sample {
+            memory_psi: Some(Psi::default()),
+            ..Sample::default()
+        };
+        let disk = |free: u64| Sample {
+            disk_available_bytes: Some(free << 30),
+            disk_total_bytes: Some(1_000_000_000_000),
+            ..Sample::default()
+        };
+        assert!(m.feed_resources(&bad, SAMPLE_INTERVAL, at(0)).hard_hold);
+        assert!(
+            m.feed_disk_at(&disk(10), Path::new("/a"), SAMPLE_INTERVAL, at(0))
+                .hard_hold
+        );
+        m.feed_disk_at(&disk(100), Path::new("/b"), SAMPLE_INTERVAL, at(30));
+        m.feed_resources(&good, SAMPLE_INTERVAL, at(30));
+        m.feed_resources(&good, SAMPLE_INTERVAL, at(60));
+        m.feed_resources(&good, SAMPLE_INTERVAL, at(30)); // clock moved backwards
+        m.feed_resources(&good, SAMPLE_INTERVAL, at(150)); // gap
+        for t in [180, 210, 240] {
+            m.feed_resources(&good, SAMPLE_INTERVAL, at(t));
+        }
+        assert!(m.snapshot().hard_hold); // disk A still held
+        for t in [240, 270, 300] {
+            assert!(
+                m.feed_disk_at(&disk(100), Path::new("/a"), SAMPLE_INTERVAL, at(t))
+                    .hard_hold
+            );
+        }
+        assert!(
+            !m.feed_disk_at(&disk(100), Path::new("/a"), SAMPLE_INTERVAL, at(330))
+                .hard_hold
+        );
+    }
+
+    #[test]
+    fn load_is_soft_and_warning_requires_sustain() {
+        let m = Monitor::new(enabled_settings(), at(0));
+        let snap = m.feed_resources(&loaded(3.5), SAMPLE_INTERVAL, at(0));
+        assert_eq!(snap.level, Level::Critical);
+        assert!(!snap.hard_hold);
+        let m = Monitor::new(enabled_settings(), at(0));
+        for t in (0..180).step_by(30) {
+            assert_eq!(
+                m.feed_resources(&loaded(1.6), SAMPLE_INTERVAL, at(t)).level,
+                Level::Ok
+            );
+        }
+        assert_eq!(
+            m.feed_resources(&loaded(1.6), SAMPLE_INTERVAL, at(180))
+                .level,
+            Level::Elevated
+        );
+    }
 
     fn at(secs: u64) -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 + secs)
@@ -987,7 +1603,7 @@ mod tests {
 
     #[test]
     fn independent_feeds_preserve_state_and_do_not_recover_on_unknown_disk() {
-        let m = Monitor::new(Settings::default(), at(0));
+        let m = Monitor::new(enabled_settings(), at(0));
         let disk = Sample {
             disk_available_bytes: Some(10 << 30),
             disk_total_bytes: Some(1_000_000_000_000),
@@ -1029,7 +1645,7 @@ mod tests {
 
     #[test]
     fn independent_volumes_keep_holds_and_recover_only_on_own_readings() {
-        let m = Monitor::new(Settings::default(), at(0));
+        let m = Monitor::new(enabled_settings(), at(0));
         let disk = |free: u64| Sample {
             disk_available_bytes: Some(free << 30),
             disk_total_bytes: Some(1_000_000_000_000),
@@ -1070,7 +1686,7 @@ mod tests {
 
     #[test]
     fn disk_updates_do_not_keep_resource_evidence_fresh() {
-        let m = Monitor::new(Settings::default(), at(0));
+        let m = Monitor::new(enabled_settings(), at(0));
         let disk = Sample {
             disk_available_bytes: Some(10 << 30),
             disk_total_bytes: Some(1_000_000_000_000),
@@ -1083,13 +1699,13 @@ mod tests {
         let snap = m.feed_resources(&loaded(3.5), SAMPLE_INTERVAL, at(180));
         assert_eq!(snap.disk_level, Level::Critical);
         assert_eq!(snap.load_per_core, Some(3.5));
-        assert_eq!(m.inner.lock().unwrap().non_disk.level, Level::Ok);
+        assert_eq!(m.inner.lock().unwrap().non_disk.level, Level::Critical);
     }
 
     #[test]
     fn disk_free_without_total_is_judged_by_absolute_thresholds() {
         for combined in [false, true] {
-            let m = Monitor::new(Settings::default(), at(0));
+            let m = Monitor::new(enabled_settings(), at(0));
             let low = Sample {
                 disk_available_bytes: Some(10 << 30),
                 ..Sample::default()
@@ -1112,7 +1728,7 @@ mod tests {
     fn pending_stalls_use_settings_and_expire() {
         let settings = Settings {
             critical_event_loop_delay_ms: 8000,
-            ..Settings::default()
+            ..enabled_settings()
         };
         let monitor = Monitor::new(settings, at(0));
         monitor.feed(
@@ -1138,7 +1754,7 @@ mod tests {
 
     #[test]
     fn classify_uses_v1_thresholds_and_messages() {
-        let s = Settings::default();
+        let s = enabled_settings();
         let (level, reasons) = classify(&loaded(3.2), &s, 1.0);
         assert_eq!(level, Level::Critical);
         assert_eq!(reasons[0].message, "load 3.2 per core (threshold 3)");
@@ -1164,7 +1780,7 @@ mod tests {
 
     #[test]
     fn disk_floor_is_15_gib_on_a_large_volume_and_5_percent_on_a_small_one() {
-        let s = Settings::default();
+        let s = enabled_settings();
         let tb = 1_000_000_000_000u64;
         let disk = |free_gib: f64, total: u64| Sample {
             disk_available_bytes: Some((free_gib * GIB) as u64),
@@ -1188,15 +1804,15 @@ mod tests {
 
     #[test]
     fn a_level_rises_after_sustain_and_falls_after_recovery_with_hysteresis() {
-        let s = Settings::default();
+        let s = enabled_settings();
         let mut st = State::new(at(0));
         st.step(&loaded(3.5), &s, at(0));
-        assert_eq!(st.level, Level::Ok, "one reading is not sustained");
+        assert_eq!(st.level, Level::Critical);
         st.step(&loaded(3.5), &s, at(179));
-        assert_eq!(st.level, Level::Ok);
+        assert_eq!(st.level, Level::Critical);
         st.step(&loaded(3.5), &s, at(180));
         assert_eq!(st.level, Level::Critical);
-        assert_eq!(st.since, at(180));
+        assert_eq!(st.since, at(0));
         // 2.5 is under 3 but above 3 * 0.8: still inside the critical band, no recovery.
         st.step(&loaded(2.5), &s, at(200));
         st.step(&loaded(2.5), &s, at(600));
@@ -1212,7 +1828,7 @@ mod tests {
 
     #[test]
     fn critical_steps_down_to_elevated_while_readings_stay_in_the_elevated_band() {
-        let s = Settings::default();
+        let s = enabled_settings();
         let mut st = State::new(at(0));
         st.step(&loaded(3.5), &s, at(0));
         st.step(&loaded(3.5), &s, at(180));
@@ -1224,7 +1840,7 @@ mod tests {
 
     #[test]
     fn repeated_stalls_raise_the_level_at_once_and_one_alone_does_not() {
-        let s = Settings::default();
+        let s = enabled_settings();
         let stall = |ms| Sample {
             event_loop_delay_ms: Some(ms),
             ..Sample::default()
@@ -1245,16 +1861,19 @@ mod tests {
 
     #[test]
     fn the_monitor_combines_disk_and_other_signals_and_a_gap_restarts_evidence() {
-        let m = Monitor::new(Settings::default(), at(0));
+        let m = Monitor::new(enabled_settings(), at(0));
         let low_disk = Sample {
             disk_available_bytes: Some((10.0 * GIB) as u64),
             disk_total_bytes: Some(1_000_000_000_000),
             ..Sample::default()
         };
         m.feed(&low_disk, SAMPLE_INTERVAL, at(0));
-        // A gap longer than three intervals: the three minutes are seen again from here.
+        // A gap never clears an active hard hold.
         m.feed(&low_disk, SAMPLE_INTERVAL, at(100));
-        assert_eq!(m.feed(&low_disk, SAMPLE_INTERVAL, at(200)).level, Level::Ok);
+        assert_eq!(
+            m.feed(&low_disk, SAMPLE_INTERVAL, at(200)).level,
+            Level::Critical
+        );
         for t in (230..=380).step_by(30) {
             m.feed(&low_disk, SAMPLE_INTERVAL, at(t));
         }
@@ -1271,19 +1890,19 @@ mod tests {
 
     #[test]
     fn a_backward_clock_jump_restarts_pressure_evidence() {
-        let m = Monitor::new(Settings::default(), at(1000));
+        let m = Monitor::new(enabled_settings(), at(1000));
         m.feed(&loaded(3.5), SAMPLE_INTERVAL, at(1000));
         m.feed(&loaded(3.5), SAMPLE_INTERVAL * 2, at(1150));
         m.feed(&loaded(3.5), SAMPLE_INTERVAL, at(1100));
         assert_eq!(
             m.feed(&loaded(3.5), SAMPLE_INTERVAL, at(1180)).level,
-            Level::Ok
+            Level::Critical
         );
     }
 
     #[test]
     fn a_sampling_gap_discards_stale_stall_evidence() {
-        let m = Monitor::new(Settings::default(), at(0));
+        let m = Monitor::new(enabled_settings(), at(0));
         let stall = Sample {
             event_loop_delay_ms: Some(6_000),
             ..Sample::default()
@@ -1376,7 +1995,7 @@ mod tests {
 
     /// The host's level once a reading has held for the sustain time (three minutes).
     fn held(sample: &Sample) -> Snapshot {
-        let m = Monitor::new(Settings::default(), at(0));
+        let m = Monitor::new(enabled_settings(), at(0));
         for t in (0..=180).step_by(30) {
             m.feed(sample, SAMPLE_INTERVAL, at(t));
         }
@@ -1422,19 +2041,19 @@ mod tests {
         assert_eq!(
             messages(&snap),
             [
-                "macOS memory pressure critical",
-                "swapping 223.6 MiB/s (threshold 128 MiB/s)"
+                "macOS memory pressure critical; runs resume after triggering resources are observed healthy for 90 seconds",
+                "swapping 223.6 MiB/s (threshold 128 MiB/s); runs resume after triggering resources are observed healthy for 90 seconds"
             ]
         );
         assert_eq!(
             snap.busy_message(),
-            "This Mac is busy: macOS memory pressure critical; swapping 223.6 MiB/s (threshold 128 MiB/s)"
+            "This Mac is busy: macOS memory pressure critical; runs resume after triggering resources are observed healthy for 90 seconds; swapping 223.6 MiB/s (threshold 128 MiB/s); runs resume after triggering resources are observed healthy for 90 seconds"
         );
     }
 
     #[test]
     fn swap_traffic_raises_the_level_by_itself_and_zero_turns_it_off() {
-        let s = Settings::default();
+        let s = enabled_settings();
         let swapping = |mib: f64| Sample {
             kernel_memory_pressure: Some(KernelPressure::Normal),
             swap_bytes_per_sec: Some(mib * MIB),
@@ -1448,7 +2067,7 @@ mod tests {
         let off = Settings {
             elevated_swap_mib_per_sec: 0.0,
             critical_swap_mib_per_sec: 0.0,
-            ..Settings::default()
+            ..enabled_settings()
         };
         assert_eq!(classify(&swapping(500.0), &off, 1.0).0, Level::Ok);
         assert_eq!(classify(&swapping(0.0), &off, 1.0).0, Level::Ok);
@@ -1456,7 +2075,7 @@ mod tests {
 
     #[test]
     fn a_mac_whose_kernel_level_cannot_be_read_is_still_judged_by_swap_not_free_memory() {
-        let s = Settings::default();
+        let s = enabled_settings();
         // The VM counters were read, the sysctl was not (review r1 P2).
         let mut reading = goat2_fleet::Reading {
             memory_available_bytes: Some(1 << 30),
@@ -1483,7 +2102,7 @@ mod tests {
 
     #[test]
     fn linux_keeps_mem_available_and_adds_psi() {
-        let s = Settings::default();
+        let s = enabled_settings();
         let linux = |psi: Psi| Sample {
             memory_free_ratio: Some(0.4),
             memory_psi: Some(psi),
@@ -1569,8 +2188,13 @@ mod tests {
         };
         let snap = held(&low);
         assert_eq!(snap.level, Level::Critical);
-        assert_eq!(messages(&snap), ["Windows reports low memory"]);
-        let s = Settings::default();
+        assert_eq!(
+            messages(&snap),
+            [
+                "Windows reports low memory; runs resume after triggering resources are observed healthy for 90 seconds"
+            ]
+        );
+        let s = enabled_settings();
         let commit = |r: f64| Sample {
             commit_ratio: Some(r),
             ..Sample::default()
@@ -1579,7 +2203,7 @@ mod tests {
         let off = Settings {
             elevated_commit_percent: 0.0,
             critical_commit_percent: 0.0,
-            ..Settings::default()
+            ..enabled_settings()
         };
         assert_eq!(classify(&commit(0.99), &off, 1.0).0, Level::Ok);
     }

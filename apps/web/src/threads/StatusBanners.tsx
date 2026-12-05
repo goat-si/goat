@@ -22,7 +22,7 @@ export {
   type ComposerUsageThresholdState,
 };
 
-export type StatusBannerKind = "offline" | "reconnecting" | "host-crash" | "fenced" | "rate-limit";
+export type StatusBannerKind = "offline" | "reconnecting" | "host-crash" | "fenced" | "rate-limit" | "pressure-hold";
 
 export interface StatusBannerItem {
   readonly id: string;

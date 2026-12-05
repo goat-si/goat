@@ -144,3 +144,82 @@ fn typescript_requires_nullable_fields() {
     let a = &generated["packages/contracts-rs/src/generated/HostAdmission.ts"];
     assert!(a.contains("maxRuns: number | null"));
 }
+
+#[test]
+fn thermal_is_known_and_roundtrips_as_an_open_reason() {
+    let value = json!({"signal":"thermal","level":"critical","message":"hot"});
+    let reason: HostPressureReason = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(reason.signal, goat2_contracts::HostPressureSignal::Thermal);
+    assert!(schema::<HostPressureReason>(&value));
+    assert_eq!(serde_json::to_value(reason).unwrap(), value);
+}
+
+#[test]
+fn older_open_reader_preserves_thermal_and_future_signals() {
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum OldKnown {
+        Load,
+        Cpu,
+        Memory,
+        Disk,
+        EventLoop,
+    }
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(untagged)]
+    enum OldSignal {
+        Known(OldKnown),
+        Unknown(String),
+    }
+    for signal in ["thermal", "future_signal"] {
+        let encoded = serde_json::to_string(signal).unwrap();
+        let old: OldSignal = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(old, OldSignal::Unknown(signal.to_owned()));
+        assert_eq!(serde_json::to_string(&old).unwrap(), encoded);
+        let current: goat2_contracts::HostPressureSignal = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(serde_json::to_string(&current).unwrap(), encoded);
+    }
+    assert!(serde_json::from_str::<goat2_contracts::HostPressureSignal>("42").is_err());
+}
+
+#[test]
+fn hard_hold_is_optional_and_roundtrips() {
+    let legacy = pressure();
+    let parsed: HostPressure = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), legacy);
+    let mut marked = legacy.clone();
+    marked["hardHold"] = json!(true);
+    let parsed: HostPressure = serde_json::from_value(marked.clone()).unwrap();
+    assert_eq!(parsed.hard_hold, Some(true));
+    assert!(schema::<HostPressure>(&legacy));
+    assert!(schema::<HostPressure>(&marked));
+    assert_eq!(serde_json::to_value(parsed).unwrap(), marked);
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct OldPressure {
+        level: goat2_contracts::HostPressureLevel,
+        since: String,
+        reasons: Vec<HostPressureReason>,
+        load_per_core: Option<f64>,
+        event_loop_delay_ms: Option<u32>,
+    }
+    let old: OldPressure = serde_json::from_value(marked.clone()).unwrap();
+    assert_eq!(serde_json::to_value(old).unwrap(), legacy);
+    for invalid in [json!("true"), json!(1)] {
+        marked["hardHold"] = invalid;
+        assert!(!schema::<HostPressure>(&marked));
+        assert!(serde_json::from_value::<HostPressure>(marked.clone()).is_err());
+    }
+}
+
+#[test]
+fn host_sample_custom_reader_preserves_optional_hard_hold() {
+    let mut sample: Value =
+        serde_json::from_str(include_str!("fixtures/host_sample/example.json")).unwrap();
+    let old: goat2_contracts::HostSample = serde_json::from_value(sample.clone()).unwrap();
+    assert_eq!(old.pressure.hard_hold, None);
+    sample["pressure"]["hardHold"] = json!(true);
+    let current: goat2_contracts::HostSample = serde_json::from_value(sample.clone()).unwrap();
+    assert_eq!(current.pressure.hard_hold, Some(true));
+    assert_eq!(serde_json::to_value(current).unwrap(), sample);
+}

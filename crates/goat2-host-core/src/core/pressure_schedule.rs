@@ -71,12 +71,19 @@ impl Schedule {
         }
     }
     pub(super) fn event(&mut self, deadline: Instant) {
-        if self.fixed.is_none() {
-            self.deadline = self.deadline.min(deadline);
-        }
+        self.deadline = self.deadline.min(deadline);
     }
-    pub(super) fn defer(&mut self, now: Instant) {
-        self.deadline = now + self.interval;
+    pub(super) fn cap_hard_hold(&mut self, now: Instant) {
+        self.interval = self.interval.min(Duration::from_secs(30));
+        self.deadline = self.deadline.min(now + self.interval);
+    }
+    pub(super) fn defer(&mut self, now: Instant, hard_hold: bool) {
+        self.deadline = now
+            + if hard_hold {
+                self.interval.min(Duration::from_secs(30))
+            } else {
+                self.interval
+            };
     }
 }
 
@@ -119,7 +126,7 @@ pub(super) async fn wait_for_sample<T>(
     loop {
         tokio::select! {
             _ = tokio::time::sleep_until(schedule.deadline()) => break,
-            _ = events.notified(), if adaptive => {
+            _ = events.notified() => {
                 let now = Instant::now();
                 let earliest = last_start.map_or(now, |start| start + Duration::from_secs(1));
                 schedule.event(now.max(earliest));
@@ -135,7 +142,7 @@ pub(super) async fn wait_for_sample<T>(
     if let Some(job) = stuck.take() {
         let _ = job.await;
     }
-    tokio::select! { biased; _ = events.notified(), if adaptive => {}, _ = std::future::ready(()) => {} }
+    tokio::select! { biased; _ = events.notified() => {}, _ = std::future::ready(()) => {} }
     true
 }
 
