@@ -61,7 +61,10 @@ func restartGatedUplinked(t *testing.T, ctx context.Context, rs *relaytest.Serve
 	<-n.done
 	n.done <- nil // the first node's cleanup waits on done again
 	// Once the relay ended every socket of the stopped daemon, none of them can authenticate any more: whatever
-	// uplink event is left is from before the restart.
+	// uplink event is left is from before the restart. A socket the relay accepted but has not started yet cannot
+	// authenticate either: the relay sends its challenge only after OnSocketStart (relayserver acceptUplink), the
+	// uplink answers only after reading it (relay.Uplink runOnce), and the stopped daemon's uplink goroutines have
+	// all ended (Run waits for them before done).
 	if err := rs.WaitUplinkSocketsDone(ctx, n.d.NodeID()); err != nil {
 		t.Fatalf("the relay never ended the stopped daemon's uplink sockets: %v", err)
 	}
