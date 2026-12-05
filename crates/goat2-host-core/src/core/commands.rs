@@ -1569,7 +1569,7 @@ async fn handle_read_command(host: &Host, key: String, frame: Command) -> Comman
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
         let perms = host.read_computer_use_permissions().await;
         return Ok(CommandValue {
-            computer_use_permissions: Some(perms),
+            computer_use_permissions: Some(Box::new(perms)),
             ..CommandValue::default()
         });
     }

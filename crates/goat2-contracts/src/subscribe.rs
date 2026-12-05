@@ -7070,7 +7070,7 @@ pub struct CommandValue {
     )]
     #[ts(optional)]
     #[schemars(with = "crate::ComputerUsePermissions")]
-    pub computer_use_permissions: Option<crate::ComputerUsePermissions>,
+    pub computer_use_permissions: Option<Box<crate::ComputerUsePermissions>>,
     /// Result of `stop_computer_use` and `resume_computer_use`. Absent-only; null is invalid.
     #[serde(
         default,
