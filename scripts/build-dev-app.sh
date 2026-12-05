@@ -844,6 +844,11 @@ FORGE_HELPER_DEPLOY="$REPO/build/forge-helper-deploy"
 echo "==> apps/browser-helper (tsc, pnpm deploy --prod, prune)"
 BROWSER_HELPER_DEPLOY="$REPO/build/browser-helper-deploy"
 "$REPO/scripts/stage-browser-helper.sh" "$BROWSER_HELPER_DEPLOY"
+# Lane P6 voice: the speech helper (apps/speech-helper, transcribe-cpp as in GOAT 1) ships as package.json + dist/ +
+# production node_modules with its native engine, staged and probed by scripts/stage-speech-helper.sh.
+echo "==> apps/speech-helper (tsc, pnpm deploy --prod, prune, probe)"
+SPEECH_HELPER_DEPLOY="$REPO/build/speech-helper-deploy"
+"$REPO/scripts/stage-speech-helper.sh" "$SPEECH_HELPER_DEPLOY"
 
 # Lane P3-T terminal: herdr-core `hc`, run by goat2-host (terminal::paths looks beside goat2-host,
 # so Contents/Resources/bin/hc). The release tarball is fetched by URL and must match this SHA-256,
@@ -1023,6 +1028,10 @@ mkdir -p "$RES/browser-helper"
 cp "$BROWSER_HELPER_DEPLOY/package.json" "$RES/browser-helper/package.json"
 ditto "$BROWSER_HELPER_DEPLOY/dist" "$RES/browser-helper/dist"
 ditto "$BROWSER_HELPER_DEPLOY/node_modules" "$RES/browser-helper/node_modules"
+mkdir -p "$RES/speech-helper"
+cp "$SPEECH_HELPER_DEPLOY/package.json" "$RES/speech-helper/package.json"
+ditto "$SPEECH_HELPER_DEPLOY/dist" "$RES/speech-helper/dist"
+ditto "$SPEECH_HELPER_DEPLOY/node_modules" "$RES/speech-helper/node_modules"
 
 echo "==> Electron fuses (6 security locks; Node inspector off unless GOAT2_DEV_INSPECT=1; B1 RunAsNode configurable)"
 node apps/desktop/scripts/set-electron-fuses.ts "$APP"
@@ -1110,6 +1119,13 @@ FORGE_CHECK="$(printf '%s\n%s\n' \
   || { echo "the bundled forge helper failed to run: not installing $APP_NAME" >&2; exit 1; }
 [[ "$FORGE_CHECK" == *'"driver":"v1"'* ]] \
   || { echo "the bundled forge helper did not initialize with driver v1: not installing $APP_NAME" >&2; exit 1; }
+echo "==> checks: speech helper loads its native engine in the signed app"
+SPEECH_CHECK="$(printf '%s\n' '{"id":1,"kind":"probe"}' | \
+  env -i PATH=/usr/bin:/bin HOME="$HOME" ELECTRON_RUN_AS_NODE=1 \
+    "$APP/Contents/MacOS/$APP_NAME" "$RES/speech-helper/dist/main.js")" \
+  || { echo "the bundled speech helper failed to run: not installing $APP_NAME" >&2; exit 1; }
+[[ "$SPEECH_CHECK" == *'"ok":true,"engine":"transcribe-cpp"'* ]] \
+  || { echo "the bundled speech helper did not load transcribe-cpp ($SPEECH_CHECK): not installing $APP_NAME" >&2; exit 1; }
 echo "==> checks: browser helper initializes, probes, and shuts down in the signed app"
 BROWSER_CHECK="$(printf '%s\n%s\n%s\n' \
   '{"id":1,"method":"initialize","params":{"protocol":1}}' \

@@ -27,7 +27,7 @@ import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { machineForNode, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { useMainComposer } from "../../../../threads/mainComposer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
-import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
+import { useWebT, webT as translate, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { PullRequestTitleEditor } from "../../../components/pullRequest/PullRequestTitleEditor";
 import { PullRequestComposer } from "../../../components/pullRequest/PullRequestComposer";
 import { PullRequestDiscussionContext, type PullRequestDiscussionControls } from "../../../components/pullRequest/PullRequestDiscussionContext";
@@ -151,7 +151,7 @@ export function V1PullRequestDetailSurface({
     }
     if (!enabled || !visible) return;
     if (!cwd) {
-      setError("A workspace folder is required to load pull request details.");
+      setError(translate("pullRequest.workspaceRequired"));
       setLoading(false);
       return;
     }
@@ -174,7 +174,7 @@ export function V1PullRequestDetailSurface({
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : "Could not load pull request details.");
+        setError(err instanceof Error ? err.message : translate("pullRequest.detailLoadFailed"));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -274,14 +274,14 @@ export function V1PullRequestDetailSurface({
                   <Button
                     size="icon-xs"
                     variant="ghost"
-                    aria-label="Back to pull requests"
+                    aria-label={webT("pullRequest.backToList")}
                     onClick={onBackToList}
                   />
                 }
               >
                 <ArrowLeftIcon aria-hidden className="size-3.5" />
               </TooltipTrigger>
-              <TooltipPopup side="bottom">All pull requests</TooltipPopup>
+              <TooltipPopup side="bottom">{webT("pullRequest.all")}</TooltipPopup>
             </Tooltip>
             <span className="truncate font-mono text-xs text-muted-foreground">
               {reference.repository}#{reference.number}
@@ -296,7 +296,7 @@ export function V1PullRequestDetailSurface({
                 href={summary.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                aria-label={`Open PR #${reference.number} on ${reference.host}`}
+                aria-label={webT("pulls.openExternalAria", { number: reference.number, host: reference.host })}
                 className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
               >
                 <ExternalLinkIcon aria-hidden className="size-3.5" />
@@ -309,7 +309,7 @@ export function V1PullRequestDetailSurface({
                   <Button
                     size="icon-xs"
                     variant="ghost"
-                    aria-label="Refresh pull request"
+                    aria-label={webT("pullRequest.refresh")}
                     disabled={loading}
                     onClick={() => setRefreshTick((tick) => tick + 1)}
                   />
@@ -317,7 +317,7 @@ export function V1PullRequestDetailSurface({
               >
                 <RefreshCwIcon aria-hidden className={cn("size-3.5", loading && "animate-spin")} />
               </TooltipTrigger>
-              <TooltipPopup side="bottom">Refresh pull request</TooltipPopup>
+              <TooltipPopup side="bottom">{webT("pullRequest.refresh")}</TooltipPopup>
             </Tooltip>
           </div>
         </div>
@@ -358,7 +358,7 @@ export function V1PullRequestDetailSurface({
                 className="inline-flex h-6 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <ExternalLinkIcon aria-hidden className="size-3" />
-                <span>Open on {summary.host}</span>
+                <span>{webT("threadPr.openOnHost", { host: summary.host })}</span>
               </a>
             </div>
           </>
@@ -377,7 +377,7 @@ export function V1PullRequestDetailSurface({
         {activeDetail ? <PrDeleteConfirmation key={confirmScopeKey} open={deleteScope === confirmScopeKey} setOpen={(open) => setDeleteScope(open ? confirmScopeKey : null)} detail={activeDetail} state={prActions} port={port} /> : null}
         {summary && checkoutScope === actionScopeKey ? <PullRequestThreadDialog key={actionScopeKey} open onOpenChange={(open) => setCheckoutScope(open ? actionScopeKey : null)} summary={summary} canLocal={available("git_prepare_pull_request_thread") && !!cwd && !!threadId && canWriteSource && checkout.canStart && !checkout.uncertain && !checkout.unavailable} canWorktree={available("git_prepare_pull_request_thread") && !!cwd && !!threadId && canWriteSource && canOperate && checkout.canStart && !machine && !checkout.uncertain && !checkout.unavailable} pending={checkout.pending} mode={checkout.mode} message={checkout.message} prepared={!!checkout.prepared} started={!!checkout.startedThreadId} onPrepare={(mode) => void checkout.prepare(mode)} onOpenStarted={checkout.openStarted} onCheckoutAgain={checkout.checkoutAgain} remoteName={machine?.name || machine?.nodeId} /> : null}
         {/* Detail tab strip: Summary / Timeline / Code */}
-        <div className="flex items-center gap-1 pt-1" role="tablist" aria-label="Pull request sections">
+        <div className="flex items-center gap-1 pt-1" role="tablist" aria-label={webT("pullRequest.sections")}>
           {DETAIL_TABS.map((tab) => {
             const active = effectiveTab === tab.id;
             return (
@@ -410,17 +410,17 @@ export function V1PullRequestDetailSurface({
             <div className="flex flex-col items-center gap-2 py-6 text-center">
               <p className="text-destructive text-xs">{error}</p>
               <Button size="xs" variant="outline" onClick={() => setRefreshTick((tick) => tick + 1)}>
-                Retry
+                {webT("status.action.retry")}
               </Button>
             </div>
           ) : loading && !activeDetail ? (
             <div
               role="status"
-              aria-label="Loading pull request"
+              aria-label={webT("pullRequest.loading")}
               data-pr-detail-skeleton=""
               className="space-y-4 py-1"
             >
-              <span className="sr-only">Loading pull request…</span>
+              <span className="sr-only">{webT("pullRequest.loadingProgress")}</span>
               <div className="space-y-2 rounded-lg border border-border/60 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <span aria-hidden="true" className="h-3.5 w-20 animate-pulse rounded bg-muted" />
@@ -439,13 +439,13 @@ export function V1PullRequestDetailSurface({
               </div>
             </div>
           ) : !activeDetail ? (
-            <p className="py-8 text-center text-muted-foreground text-xs">Pull request unavailable.</p>
+            <p className="py-8 text-center text-muted-foreground text-xs">{webT("pullRequest.unavailable")}</p>
           ) : effectiveTab === "summary" ? (
             <>
               <section className="space-y-2 rounded-lg border border-border/60 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <h4 className="font-medium text-xs">
-                    {checksPresentation?.label ?? "Checks"}
+                    {checksPresentation?.label ?? webT("threadPr.checks.heading")}
                   </h4>
                   {activeDetail.checks ? (
                     <span className="text-2xs text-muted-foreground">
@@ -462,7 +462,7 @@ export function V1PullRequestDetailSurface({
               {capabilities?.labels === true ? <div className="grid min-h-7 min-w-0 grid-cols-[6rem_minmax(0,1fr)] items-center gap-2 text-xs sm:min-h-6"><span className="flex items-center gap-1.5 text-muted-foreground"><TagIcon className="size-3.5" />Labels</span><span className="flex min-w-0 flex-wrap items-center gap-1">{people.labels ? people.labels.candidates.filter((entry) => people.overlays[entry.name] ?? entry.isApplied).map((entry) => <span key={entry.name} className="rounded-full border border-border/70 px-2 py-0.5 text-xs">{entry.name}{people.uncertain && people.overlays[entry.name] !== undefined ? " · outcome uncertain" : ""}</span>) : <span className="text-muted-foreground">Unavailable</span>}{people.labels && !people.labels.candidates.some((entry) => people.overlays[entry.name] ?? entry.isApplied) ? <span className="text-muted-foreground">{people.labels.truncated ? "Labels partially loaded" : "None"}</span> : null}<PullRequestLabelPicker /></span></div> : null}
 
               <section className="space-y-1.5">
-                <h4 className="font-medium text-xs text-muted-foreground">Description</h4>
+                <h4 className="font-medium text-xs text-muted-foreground">{webT("pullRequest.description")}</h4>
                 {activeDetail.body && activeDetail.body.trim().length > 0 ? (
                   <div data-pr-detail-body="">
                     <ChatMarkdown
@@ -476,7 +476,7 @@ export function V1PullRequestDetailSurface({
                     />
                   </div>
                 ) : (
-                  <p className="text-muted-foreground text-xs">No description provided.</p>
+                  <p className="text-muted-foreground text-xs">{webT("pullRequest.noDescription")}</p>
                 )}
                 <PrDescriptionEditor body={activeDetail.body} canEdit={actionPolicy(activeDetail, prActions, port).edit} state={prActions} draft={descriptionDraft?.key === actionScopeKey ? descriptionDraft.text : null} setDraft={(value) => setDescriptionDraft(value === null ? null : { key: actionScopeKey, text: value })} />
                 {enabled && visible && cwd && port.supportsPullRequestTimeline?.() ? <V1PullRequestDescriptionReactions key={actionScopeKey} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} /> : null}
@@ -488,7 +488,7 @@ export function V1PullRequestDetailSurface({
             <div className="space-y-2 text-xs">
               <div className="rounded-lg border border-border/60 p-2.5">
                 <p className="font-medium text-foreground">
-                  {activeDetail.summary.author ? `@${activeDetail.summary.author.login}` : "Author"} opened #{activeDetail.summary.number}
+                  {webT("pullRequest.openedBy", { author: activeDetail.summary.author ? `@${activeDetail.summary.author.login}` : webT("pulls.filter.author"), number: activeDetail.summary.number })}
                 </p>
                 <p className="text-muted-foreground">
                   {activeDetail.summary.headBranch} → {activeDetail.summary.baseBranch}
@@ -497,7 +497,7 @@ export function V1PullRequestDetailSurface({
               </div>
               {activeDetail.summary.updatedAt ? (
                 <div className="rounded-lg border border-border/60 p-2.5 text-muted-foreground">
-                  Last updated {formatShortRelativeTime(activeDetail.summary.updatedAt)}
+                  {webT("pullRequest.lastUpdated", { time: formatShortRelativeTime(activeDetail.summary.updatedAt) })}
                 </div>
               ) : null}
             </div>
@@ -507,8 +507,8 @@ export function V1PullRequestDetailSurface({
                 <div className="space-y-0.5">
                   <p className="font-medium text-xs">
                     {activeDetail.summary.changedFiles !== undefined
-                      ? `${activeDetail.summary.changedFiles} changed file(s)`
-                      : "Changed files"}
+                      ? webT(activeDetail.summary.changedFiles === 1 ? "pullRequest.changedFileOne" : "pullRequest.changedFileOther", { count: activeDetail.summary.changedFiles })
+                      : webT("pullRequest.changedFiles")}
                   </p>
                   <p className="font-mono text-2xs text-muted-foreground">
                     {activeDetail.summary.headBranch} → {activeDetail.summary.baseBranch}
@@ -524,7 +524,7 @@ export function V1PullRequestDetailSurface({
               {onOpenDiffTab ? (
                 <Button size="xs" variant="outline" onClick={onOpenDiffTab}>
                   <FileDiffIcon aria-hidden className="size-3.5" />
-                  <span>Open in Changes tab</span>
+                  <span>{webT("pullRequest.openChangesTab")}</span>
                 </Button>
               ) : null}
             </div>

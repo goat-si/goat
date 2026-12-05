@@ -1,0 +1,144 @@
+// GOAT 2 seam (lane goat2_ts_composer_machine_picker): the machines the new thread's Run on picker lists. GOAT 1 lists the
+// machines a draft can run on in the composer's Run on control (BranchToolbarEnvironmentSelector.tsx:63-76 and ChatView.tsx:
+// 1148-1158 @ 916b5ccc1b2): this device first, then the others by name (useLogicalProjectEnvironments.ts:66-69), and a
+// machine that is not connected stays listed but disabled with its reason (runOnArrival.ts:68,
+// BranchToolbarEnvironmentSelector.tsx:181-198). The owner's 2026-12-05 brief adds a search, each machine's status
+// (online/offline, busy, health) and recent picks; those follow the phone's shared Fleet Switcher Sheet
+// (apps/mobile/src/features/fleet/fleetModel.ts: search on name and id, Recent capped at 5, a list sorted by reachability).
+// Status comes from the host's fleet feed only (FleetMachine: state, the host's work counters, its HostSample).
+import type { FleetMachine, FleetSnapshot, MachineRef, MachineState } from "@goat2/contracts-rs";
+
+/** The phone's Recent cap (fleetModel.ts MAX_RECENT_MACHINES). */
+export const MAX_RECENT_NEW_THREAD_MACHINES = 5;
+export const RECENT_NEW_THREAD_MACHINES_KEY = "goat2:new-thread-recent-machines:v1";
+/** The row key of this machine (the host this window talks to). */
+export const THIS_MACHINE_KEY = "this-machine";
+
+export type NewThreadMachineHealth = "ok" | "elevated" | "critical";
+
+export interface NewThreadMachineRow {
+  /** THIS_MACHINE_KEY for this machine, else the machine's node id. */
+  readonly key: string;
+  /** null for this machine (start_thread without a machine). */
+  readonly machine: MachineRef | null;
+  readonly name: string;
+  readonly state: MachineState;
+  /** The fleet feed is down: every other machine is last known. */
+  readonly reconnecting: boolean;
+  /** The host keeps only a last-known record of it. */
+  readonly lastKnown: boolean;
+  /** A new thread can start there now. */
+  readonly available: boolean;
+  readonly running: number;
+  readonly attention: number;
+  /** Runs the machine holds back under pressure (HostAdmission.waiting). */
+  readonly held: number;
+  readonly health: NewThreadMachineHealth;
+}
+
+function healthOf(machine: FleetMachine | null): NewThreadMachineHealth {
+  const levels = [machine?.sample?.pressure.level, machine?.sample?.disk.level];
+  if (levels.includes("critical")) return "critical";
+  if (levels.includes("elevated")) return "elevated";
+  return "ok";
+}
+
+function rowOf(key: string, machine: FleetMachine | null, ref: MachineRef | null, name: string, live: boolean): NewThreadMachineRow {
+  const local = ref === null;
+  const lastKnown = !local && machine?.cached === true;
+  const state: MachineState = machine?.status.state ?? "online";
+  return {
+    key,
+    machine: ref,
+    name,
+    state,
+    reconnecting: !local && !live,
+    lastKnown,
+    // This machine always takes a new thread (its own host answers); another one only while the feed is live and it is online.
+    available: local || (live && !lastKnown && state === "online"),
+    running: machine?.work?.running ?? machine?.sample?.admission.running ?? 0,
+    attention: machine?.work?.attention ?? 0,
+    held: machine?.sample?.admission.waiting ?? 0,
+    health: healthOf(machine),
+  };
+}
+
+/** This machine first (v1 sorts the primary environment first), then the reachable machines, then the rest, each by name. */
+export function newThreadMachineRows(
+  snapshot: FleetSnapshot | null,
+  live: boolean,
+  localNodeId: string | null,
+  thisMachineName: string,
+): [NewThreadMachineRow, ...NewThreadMachineRow[]] {
+  const machines = snapshot?.machines ?? [];
+  const local = localNodeId === null ? null : (machines.find((m) => m.status.machine.nodeId === localNodeId) ?? null);
+  const others = machines
+    .filter((m) => m.status.machine.nodeId !== localNodeId)
+    .map((m) => rowOf(m.status.machine.nodeId, m, m.status.machine, m.status.machine.name.trim() || m.status.machine.nodeId, live));
+  others.sort((a, b) => (a.available === b.available ? a.name.localeCompare(b.name) : a.available ? -1 : 1));
+  return [rowOf(THIS_MACHINE_KEY, local, null, thisMachineName, live), ...others];
+}
+
+/** The phone's search (fleetModel.ts filterAndSortFleetMachines): a case-insensitive match on the name or the node id. */
+export function machineMatchesQuery(row: NewThreadMachineRow, query: string): boolean {
+  const normalized = query.trim().toLowerCase();
+  if (normalized.length === 0) return true;
+  return row.name.toLowerCase().includes(normalized) || (row.machine?.nodeId.toLowerCase().includes(normalized) ?? false);
+}
+
+// A type (not an interface) so Base UI's grouped items (Group<Item>, an index-signature type) accept it.
+export type NewThreadMachineGroup = {
+  readonly value: "recent" | "all";
+  readonly items: ReadonlyArray<NewThreadMachineItem>;
+};
+export interface NewThreadMachineItem {
+  /** Unique within the list: a machine can show in Recent and in All machines. */
+  readonly value: string;
+  readonly label: string;
+  readonly row: NewThreadMachineRow;
+}
+
+/**
+ * The picker's list. Searching shows every match in one group. Unsearched, Recent (the last picks still in the fleet,
+ * at most 5) sits above All machines once the fleet lists more machines than Recent holds; a shorter list shows each
+ * machine once.
+ */
+export function newThreadMachineGroups(
+  rows: ReadonlyArray<NewThreadMachineRow>,
+  query: string,
+  recentKeys: ReadonlyArray<string>,
+): NewThreadMachineGroup[] {
+  const all = rows.filter((row) => machineMatchesQuery(row, query)).map((row) => ({ value: row.key, label: row.name, row }));
+  if (query.trim().length > 0 || rows.length <= MAX_RECENT_NEW_THREAD_MACHINES + 1) return all.length > 0 ? [{ value: "all", items: all }] : [];
+  const byKey = new Map(rows.map((row) => [row.key, row] as const));
+  const recent = recentKeys
+    .map((key) => byKey.get(key))
+    .filter((row): row is NewThreadMachineRow => row !== undefined && row.key !== THIS_MACHINE_KEY)
+    .slice(0, MAX_RECENT_NEW_THREAD_MACHINES)
+    .map((row) => ({ value: `recent:${row.key}`, label: row.name, row }));
+  return recent.length > 0 ? [{ value: "recent", items: recent }, { value: "all", items: all }] : [{ value: "all", items: all }];
+}
+
+export function readRecentNewThreadMachines(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(RECENT_NEW_THREAD_MACHINES_KEY) ?? "[]");
+    if (!Array.isArray(parsed)) return [];
+    return [...new Set(parsed.filter((entry): entry is string => typeof entry === "string" && entry.length > 0))].slice(0, MAX_RECENT_NEW_THREAD_MACHINES);
+  } catch {
+    return [];
+  }
+}
+
+/** Puts a picked machine first in Recent (the phone's recordRecentFleetMachine); this machine is always listed first instead. */
+export function recordRecentNewThreadMachine(key: string): string[] {
+  const current = readRecentNewThreadMachines();
+  if (key === THIS_MACHINE_KEY) return current;
+  const next = [key, ...current.filter((entry) => entry !== key)].slice(0, MAX_RECENT_NEW_THREAD_MACHINES);
+  try {
+    window.localStorage.setItem(RECENT_NEW_THREAD_MACHINES_KEY, JSON.stringify(next));
+  } catch {
+    // Storage may be unavailable or full; the pick itself still applies.
+  }
+  return next;
+}

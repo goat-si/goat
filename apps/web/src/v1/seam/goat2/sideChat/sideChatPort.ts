@@ -103,7 +103,7 @@ function permanentLabelFor(cards: Cards, parentId: string, threadId: string): st
   if (remembered) return remembered;
   const cardTitle = cards[threadId]?.title;
   if (cardTitle && sideChatNumber(cardTitle) !== null) return cardTitle;
-  return "Side chat";
+  return webT("sideChat.label");
 }
 
 function sideChatShells(cards: Cards, parentId: string): EnvironmentThreadShell[] {
@@ -153,7 +153,7 @@ export function newSideChat(
   return startSideChat(parentId, async () => {
     const created = await client.command({ type: "start_thread", kind: "user", title, sideChatOf: parentId });
     const threadId = created.ok ? created.value?.threadId : undefined;
-    if (!threadId) return { ok: false, message: created.error?.message ?? "Could not start the side chat." };
+    if (!threadId) return { ok: false, message: created.error?.message ?? webT("sideChat.startFailed") };
     rememberedTabTitles.set(threadId, title);
     if (options.prompt) {
       asking.add(threadId);
@@ -220,7 +220,7 @@ export async function restoreSideChats(
     if (!result.ok) {
       allOk = false;
       useSideChatClose.setState({
-        error: { parentId, message: result.error?.message ?? "Could not restore the side chat." },
+        error: { parentId, message: result.error?.message ?? webT("sideChat.restoreFailed") },
       });
       continue;
     }
@@ -244,9 +244,11 @@ export function restoreSideChat(
 function retire(client: Client, parentId: string, entries: readonly SideChatArchiveEntry[]): void {
   const firstEntry = entries[0];
   if (!firstEntry) return;
+  const number = sideChatNumber(firstEntry.title);
+  const displayTitle = number === null ? firstEntry.title : webT("sideChat.numbered", { number });
   const toastTitle =
     entries.length === 1
-      ? webT("sideChat.toast.archivedOne", { title: firstEntry.title })
+      ? webT("sideChat.toast.archivedOne", { title: displayTitle })
       : webT("sideChat.toast.archivedMany", { count: entries.length });
   let undone = false;
   const toastId = toastManager.add({
@@ -276,7 +278,7 @@ function retire(client: Client, parentId: string, entries: readonly SideChatArch
       settledCount += 1;
       if (!result.ok) {
         failedCount += 1;
-        useSideChatClose.setState({ error: { parentId, message: result.error?.message ?? "Could not close the side chat." } });
+        useSideChatClose.setState({ error: { parentId, message: result.error?.message ?? webT("sideChat.closeFailed") } });
         if (settledCount === entries.length && failedCount === entries.length) {
           toastManager.close(toastId);
         }

@@ -20,3 +20,13 @@ vi.mock("expo-crypto", () => ({
 vi.mock("expo-secure-store", () => ({
   isAvailableAsync: async () => false,
 }));
+
+vi.mock("react-native-svg", () => ({
+  default: () => null,
+  Path: () => null,
+}));
+
+vi.mock("uniwind", () => ({
+  withUniwind: <T,>(component: T) => component,
+  useResolveClassNames: () => ({}),
+}));

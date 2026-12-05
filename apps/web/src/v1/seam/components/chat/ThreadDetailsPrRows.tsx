@@ -244,7 +244,7 @@ export function ThreadDetailsPrRows(props: ThreadDetailsPrRowsProps) {
     const ariaLabel =
       isPrimary && typeof props.openAriaLabel === "string" && props.openAriaLabel.trim().length > 0
         ? props.openAriaLabel
-        : `Open pull request ${rowTitle} (${stateBadgeLabel(row.state)})`;
+        : webT("threadPr.openRowAria", { title: rowTitle, state: stateBadgeLabel(row.state) });
     return (
       <ThreadDetailsControl
         key={row.key}

@@ -382,7 +382,7 @@ export function UserMessageTurnMemory({ row }: { readonly row: Extract<TimelineR
         <ul className="space-y-1.5">{groupEntries.map((entry) => <li key={entry.id} data-turn-memory-entry="" className="space-y-1 rounded-md border border-border/50 bg-background/70 px-2.5 py-1.5">
           <div className="flex flex-wrap items-center gap-1.5"><Badge size="sm" variant="secondary">{t(ENTRY_KIND_LABEL_KEY[entry.kind])}</Badge>
             {entry.scope ? <span data-turn-memory-scope="" className="rounded-sm bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{entry.scope}</span> : null}
-            {entry.source ? <code data-turn-memory-source="" className="min-w-0 truncate font-mono text-xs text-muted-foreground">{entry.source}{entry.revisionId ? ` · rev ${entry.revisionId}` : ""}</code> : null}
+            {entry.source ? <code data-turn-memory-source="" className="min-w-0 truncate font-mono text-xs text-muted-foreground">{entry.source}{entry.revisionId ? ` ${t("chat.memoryRevision", { revision: entry.revisionId })}` : ""}</code> : null}
           </div>
           {entry.query ? <p className="text-xs text-muted-foreground">{t("turnMemory.query", { query: entry.query })}</p> : null}
           {entry.excerpt ? <p className="leading-relaxed text-foreground/90">{entry.excerpt}</p> : null}

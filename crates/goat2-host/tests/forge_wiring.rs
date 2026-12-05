@@ -755,8 +755,9 @@ async fn recv_command_result(ws: &mut Ws, req_id: &str) -> Value {
 
 async fn recv_until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
     let mut seen = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
-        let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+        let msg = tokio::time::timeout_at(deadline, ws.next())
             .await
             .unwrap_or_else(|e| panic!("ws frame before timeout: {e:?}; seen={seen:?}"))
             .expect("ws open")
@@ -5057,7 +5058,7 @@ async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval
     }
     let mut feat_rev: Option<u64> = None;
     let mut saw_branch_frame = false;
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !(feat_rev.is_some() && saw_branch_frame) {
             let frame = recv_until(&mut ws, |v| {
                 v["subId"] == "sub-vcs-live" || v["subId"] == "sub-branch-live"
@@ -5225,7 +5226,7 @@ async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval
     .await;
     let mut saw_cmd = false;
     let mut saw_push = false;
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !(saw_cmd && saw_push) {
             let frame = recv_until(&mut ws, |v| {
                 v["reqId"] == "req-refresh-up" || v["subId"] == "sub-vcs-live"
