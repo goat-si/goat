@@ -168,8 +168,22 @@ pub fn sh_quote(value: &str) -> String {
 /// `goat2-host status` on the machine the script runs on. Without a record, this host's own
 /// (`local`) PATH already is its login-shell PATH and is kept; a remote machine's gets the user
 /// bin dirs so its rows still show versions, but nothing there is offered for update.
+/// `app_dirs` are the folders searched for `OpenCodex.app`; `None` means `/Applications` and
+/// `~/Applications` (fixture tests pass their own so a machine's real app never joins them).
 #[must_use]
-pub fn probe_script(record: Option<&Path>, local: bool) -> String {
+pub fn probe_script(
+    record: Option<&Path>,
+    local: bool,
+    app_dirs: Option<&[std::path::PathBuf]>,
+) -> String {
+    let apps = match app_dirs {
+        Some(dirs) => dirs
+            .iter()
+            .map(|dir| sh_quote(&dir.join("OpenCodex.app").to_string_lossy()))
+            .collect::<Vec<_>>()
+            .join(" "),
+        None => "/Applications/OpenCodex.app \"$HOME/Applications/OpenCodex.app\"".to_owned(),
+    };
     let fallback_path = if local {
         ""
     } else {
@@ -249,7 +263,7 @@ for pair in {programs}; do\n\
   emit \"$rt\" path \"$p\" \"$prog\"\n\
 done\n\
 emit {OPENCODEX} desktop \"$HOME/.opencodex-desktop/bin/ocx\" ocx\n\
-for app in /Applications/OpenCodex.app \"$HOME/Applications/OpenCodex.app\"; do\n\
+for app in {apps}; do\n\
   if [ -d \"$app\" ]; then\n\
     av=$(/usr/bin/defaults read \"$app/Contents/Info\" CFBundleShortVersionString 2>/dev/null | head -n 1)\n\
     printf 'APP\\t{OPENCODEX}\\t%s\\t%s\\n' \"$app\" \"$av\"\n\

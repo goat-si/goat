@@ -232,6 +232,7 @@ async fn backend(m: &Machine) -> LiveFleetBackend {
         .with_agy_manifest_base_url(format!("{base}/agy"))
         .with_data_dir(Some(m.data.clone()))
         .with_runtime_home(m.home.clone())
+        .with_runtime_app_dirs(vec![m.root.join("Applications")])
 }
 
 fn local() -> FleetTarget {
@@ -560,7 +561,7 @@ async fn live_dry_run_prints_detected_install_kinds() {
     if std::env::var_os("GOAT2_RUNTIME_DRY_RUN_SCRIPT").is_some() {
         println!(
             "{}",
-            crate::service::runtime_install::probe_script(None, false)
+            crate::service::runtime_install::probe_script(None, false, None)
         );
     }
     let live_feeds = LiveFleetBackend::new("dry run", "0.0.0", None, Arc::new(Vec::new));

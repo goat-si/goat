@@ -108,10 +108,22 @@ impl Machine {
     }
 
     fn probe(&self) -> ProbeFacts {
-        let (code, stdout, stderr) =
-            self.run(&probe_script(Some(&self.data.join(RECORD_FILE)), true));
+        let (code, stdout, stderr) = self.run(&probe_script(
+            Some(&self.data.join(RECORD_FILE)),
+            true,
+            Some(&self.apps()),
+        ));
         assert_eq!(code, 0, "probe failed: {stderr}");
         parse_probe(&stdout)
+    }
+
+    /// The fixture's own app folders: the probe never looks at the machine's /Applications
+    /// (Desk A train 29: a Mac with OpenCodex.app installed added a row to every fixture).
+    fn apps(&self) -> Vec<PathBuf> {
+        vec![
+            self.root.join("Applications"),
+            self.home.join("Applications"),
+        ]
     }
 
     fn log(&self) -> String {
@@ -224,6 +236,44 @@ fn app_only_opencodex_is_one_desktop_row_that_goat_never_updates() {
         Err(DESKTOP_MANAGED.to_owned())
     );
     assert_eq!(m.log(), "");
+}
+
+/// An OpenCodex.app bundle (no terminal shim) beside an npm CLI is its own Desktop row, found only
+/// in the folders the probe is given.
+#[cfg(unix)]
+#[test]
+fn an_app_bundle_beside_the_cli_is_its_own_desktop_row() {
+    let m = Machine::new();
+    let prefix = m.npm_prefix("node", OPENCODEX_PACKAGE, "ocx", "2.100.12", None);
+    m.record(&[&prefix.join("bin")], &[]);
+    assert_eq!(
+        installs(&m.probe()).len(),
+        1,
+        "an app outside the fixture joined"
+    );
+    std::fs::create_dir_all(m.root.join("Applications/OpenCodex.app/Contents")).unwrap();
+    let rows = installs(&m.probe());
+    assert_eq!(rows.len(), 2, "{rows:#?}");
+    assert!(matches!(
+        row(&rows, OPENCODEX).kind,
+        InstallKind::OpenCodexPackage {
+            installer: "npm",
+            ..
+        }
+    ));
+    let app = row(&rows, OPENCODEX_DESKTOP);
+    assert_eq!(app.kind, InstallKind::OpenCodexDesktop);
+    assert_eq!(
+        app.command,
+        m.root
+            .join("Applications/OpenCodex.app")
+            .display()
+            .to_string()
+    );
+    assert_eq!(
+        update_command(app, &m.login_path(), "2.100.14"),
+        Err(DESKTOP_MANAGED.to_owned())
+    );
 }
 
 #[cfg(unix)]
@@ -498,7 +548,11 @@ fn the_provider_recorded_binary_wins_over_the_path_lookup() {
 #[test]
 fn a_machine_without_a_record_is_reported_as_such() {
     let m = Machine::new();
-    let (code, stdout, _) = m.run(&probe_script(Some(&m.data.join(RECORD_FILE)), true));
+    let (code, stdout, _) = m.run(&probe_script(
+        Some(&m.data.join(RECORD_FILE)),
+        true,
+        Some(&m.apps()),
+    ));
     assert_eq!(code, 0);
     assert!(stdout.lines().any(|l| l == "REC_MISSING"));
     assert_eq!(parse_probe(&stdout).record, None);
@@ -521,7 +575,7 @@ fn a_remote_probe_finds_the_record_through_goat2_host_status() {
             m.data.display()
         ),
     );
-    let facts = parse_probe(&m.run(&probe_script(None, false)).1);
+    let facts = parse_probe(&m.run(&probe_script(None, false, Some(&m.apps()))).1);
     assert_eq!(
         facts.record.as_ref().map(|r| r.login_path.clone()),
         Some(m.login_path())
@@ -535,7 +589,7 @@ fn a_remote_machine_without_goat_reports_no_record_but_still_shows_versions() {
     let m = Machine::new();
     let agy = m.home.join(".local/bin/agy");
     exe(&agy, &cli("agy", "1.5.22", &m.log));
-    let facts = parse_probe(&m.run(&probe_script(None, false)).1);
+    let facts = parse_probe(&m.run(&probe_script(None, false, Some(&m.apps()))).1);
     assert_eq!(facts.record, None);
     assert_eq!(row(&installs(&facts), "agy").version_text, "1.5.22");
 }
