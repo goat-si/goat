@@ -2034,10 +2034,21 @@ test("a remote machine's cards_reset keeps its open thread opening, never the ne
   expect(threadId).not.toBeNull();
   // The open thread lives on machine m2 (a remote card, R-D).
   await page.evaluate((id) => {
-    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    type Frame = { type: string; subId?: string; machine?: { nodeId: string; name: string }; [key: string]: unknown };
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; received: Frame[]; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: Frame) => void } }).__goat2Fake;
+    // A real relay tags a remote subscription's replies. The demo host serves local transcripts.
+    const emit = fake.emit.bind(fake);
+    fake.emit = (frame) => {
+      const sub = frame.subId && fake.received.findLast((f) => f.type === "subscribe_thread" && f.subId === frame.subId);
+      emit(sub && sub.machine ? { ...frame, machine: sub.machine } : frame);
+    };
     const card = { ...fake.world.threads[id!]!.card, machine: { nodeId: "m2", name: "Studio" }, cardSeq: 5000 };
     for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
   }, threadId);
+  // Local and relayed copies have distinct store keys. Select m2's row before resetting m2.
+  const remoteRow = page.locator(`[data-sidebar-row="m2:${threadId}"]`);
+  await remoteRow.click();
+  await expect(remoteRow).toHaveAttribute("aria-current", "page");
   await expect(page.locator("[data-thread-opening]")).toHaveCount(0);
   // m2's projection starts over: its cards go, the local ones stay, and its fresh cards come later.
   await page.evaluate(() => {

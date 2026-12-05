@@ -15,6 +15,9 @@ import { loadWebLocale, setWebLocaleForTest } from "../../../i18n/index.ts";
 import { NewThreadMachinePicker } from "./NewThreadMachinePicker";
 import { ProjectId } from "@goat/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
+import { __resetKeybindingsForTests, upsertLocalKeybindingRule } from "./keybindingsStore";
+import { dispatchDailyShortcut } from "../../../ui-state/v1ShortcutsDispatch";
+import { DEFAULT_UI } from "../../../ui-state/uiState";
 import { __resetNewThreadDraftForTests, newThreadProject, readNewThreadDraft, setGoat2HostProjects, targetNewThread } from "./newThreadDraft";
 
 const cleanup: Array<() => void> = [];
@@ -23,7 +26,24 @@ afterEach(async () => {
   for (const close of cleanup.splice(0)) await act(async () => close());
   setWebLocaleForTest(null);
   __resetNewThreadDraftForTests();
+  __resetKeybindingsForTests();
   localStorage.clear();
+});
+
+it("cycles available machines with a user-assigned shortcut and wraps", async () => {
+  expect(upsertLocalKeybindingRule({ command: "composer.cycleHost", key: "mod+alt+h" }).ok).toBe(true);
+  await mount();
+  await expect.poll(() => trigger()?.textContent).toBe("This machine");
+  const onKey = (event: KeyboardEvent) => dispatchDailyShortcut(event, {
+    state: { ui: { ...DEFAULT_UI, mode: "threads", threadId: null }, rows: [], main: null, bot: null, cards: {}, projects: [] },
+    client: {} as never, setUi: () => {}, toggleSidebar: () => {}, platform: "Linux", confirmDialogActive: false,
+  });
+  window.addEventListener("keydown", onKey);
+  cleanup.push(() => window.removeEventListener("keydown", onKey));
+  for (const label of ["cc-01", "cc-07", "Mac mini", "Mac Studio", "This machine"]) {
+    await userEvent.keyboard("{Control>}{Alt>}h{/Alt}{/Control}");
+    await expect.poll(() => trigger()?.textContent).toBe(label);
+  }
 });
 
 async function mount() {

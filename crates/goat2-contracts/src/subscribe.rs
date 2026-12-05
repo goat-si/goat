@@ -1721,6 +1721,12 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         exclude_shared_memory: Option<bool>,
+        /// Replaces `BotProfile.approvedFallbacks` (an empty list clears it); absent keeps it.
+        /// Checked against the bot's model after this change ([crate::validate_approved_fallbacks]):
+        /// `invalid_request` names the entry that fails.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        approved_fallbacks: Option<Vec<crate::ApprovedFallback>>,
     },
     /// Archive a member bot: stops active runs, pauses bound scheduled tasks, and keeps its
     /// session thread read-only. The main bot cannot be archived. Reversible via `restore_bot`.
@@ -3893,6 +3899,16 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         context_records: Option<Vec<crate::ComposerContextRecord>>,
+        /// This one reply runs on another model ([crate::ReplyModelOverride]); send it only to a
+        /// host whose `host_status.botModelPolicy` (or hello capability
+        /// [crate::BOT_MODEL_POLICY_CAPABILITY]) is on. A host with the policy off refuses it with
+        /// `not_available`; one that cannot run it refuses with `CommandError.details` a
+        /// [crate::ModelUnavailable]. The input never steers a running turn: it starts its own run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[ts(as = "Option<crate::ReplyModelOverride>")]
+        #[schemars(with = "Option<crate::ReplyModelOverride>")]
+        model_override: Option<Box<crate::ReplyModelOverride>>,
     },
     /// Fork an existing thread. An absent runId selects the latest stable boundary. The
     /// command_result returns the target in CommandValue.threadId. clientRequestId makes retries
@@ -5157,6 +5173,10 @@ pub enum ClientFrame {
         purpose: String,
         face: BotFace,
         model_selection: ModelSelection,
+        /// `BotProfile.approvedFallbacks`, checked as on `update_bot`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        approved_fallbacks: Option<Vec<crate::ApprovedFallback>>,
     },
     /// Contains secrets: never log or persist this frame, including goat.jsonl and tracing.
     /// Electron main attaches as this host's desktop screen relay (P3-S; see
@@ -8100,6 +8120,12 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_thread_commands: bool,
+        /// This host runs the bot model policy ([crate::BOT_MODEL_POLICY_CAPABILITY]): approved
+        /// fallbacks, `send_input.modelOverride`, structured model refusals and
+        /// `run.accepted.actualExecution`. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        bot_model_policy: bool,
         /// This host forwards `delete_thread` and `archive_thread` naming another machine to that
         /// machine (a host before this field refuses the `machine` field). Omitted when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

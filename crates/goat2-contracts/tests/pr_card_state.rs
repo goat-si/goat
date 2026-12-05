@@ -348,6 +348,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         keybindings: false,
         dev_import: None,
         pull_request_methods: Vec::new(),
+        bot_model_policy: false,
     };
     let status_json = serde_json::to_value(&status).unwrap();
     assert!(host_schema.is_valid(&status_json));
