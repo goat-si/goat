@@ -827,7 +827,7 @@ pub trait McpHost: Send + Sync + 'static {
         )
     }
     /// `subscriptions/listen` on a thread's replies resource: a receiver that yields once per change
-    /// (a run end or a new request; a burst coalesces into one), until the receiver is dropped.
+    /// (a run start or end, a request opened or answered; a burst coalesces into one), until the receiver is dropped.
     /// Same authorization as [McpHost::thread_replies_read].
     fn thread_replies_watch(
         &self,

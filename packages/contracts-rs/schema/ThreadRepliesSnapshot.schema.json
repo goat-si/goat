@@ -195,7 +195,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "`resources/read goat://threads/<threadId>/replies`: where the thread's replies stand. A\n`notifications/resources/updated` for that uri (`subscriptions/listen`) says it changed: a run\nended or a request opened.",
+  "description": "`resources/read goat://threads/<threadId>/replies`: where the thread's replies stand. A\n`notifications/resources/updated` for that uri (`subscriptions/listen`) says it changed: a run\nstarted or ended, or a request opened or was answered.",
   "properties": {
     "lastReply": {
       "anyOf": [

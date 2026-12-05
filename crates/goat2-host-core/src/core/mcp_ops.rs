@@ -5538,7 +5538,10 @@ impl McpHost for Host {
                         Ok(crate::api::ThreadLive::Line(line))
                             if matches!(
                                 line.event,
-                                LogEvent::RunFinished(_) | LogEvent::RequestOpened(_)
+                                LogEvent::RunStarted(_)
+                                    | LogEvent::RunFinished(_)
+                                    | LogEvent::RequestOpened(_)
+                                    | LogEvent::RequestResolved(_)
                             ) =>
                         {
                             let _ = tx.try_send(());

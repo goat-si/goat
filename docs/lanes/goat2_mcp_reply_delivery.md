@@ -120,19 +120,28 @@ session state:
   needsHuman?: {requestId, runId?}}` (`replies_snapshot`, by `ReplyWatch`'s rules).
 - `subscriptions/listen`: the accepted filter keeps only replies uris (at most 32); `listen` checks each with
   `thread.read`'s authorization (any local thread for a thread grant; `orchestration:read` for a client token, also a
-  read-only one), then sends `notifications/resources/updated` for a uri on every `run.finished` and
-  `request.opened` line of its thread (a burst coalesces) until the client cancels. A uri the caller may not read, or
-  a thread this machine does not have, ends the listen with an error after the acknowledgment. The notification carries
-  only the uri.
-- Stdio: the bridge gives `subscriptions/listen` a 24 h bound instead of its 330 s request timeout.
+  read-only one), then sends `notifications/resources/updated` for each uri once its watches are in place (rmcp
+  acknowledges before `listen` runs, so this closes the gap: the client rereads) and then on every `run.started`,
+  `run.finished`, `request.opened` and `request.resolved` line of its thread (a burst coalesces), until the client
+  cancels. A uri the caller may not read, or a thread this machine does not have, ends the listen with an error after
+  the acknowledgment. The notification carries only the uri.
+- Stdio: the bridge keeps `subscriptions/listen` streams apart from its request slots (at most 16 open, a 24 h bound
+  instead of the 330 s request timeout), closes one when the client sends `notifications/cancelled` for it, and
+  closes the open ones at end of input instead of waiting for them.
 - Not in S2a: legacy `resources/subscribe` for clients on protocols before `2026-07-28` (that needs sessions, the old
-  `/mcp/session` plan; dropped, coordinator 2026-12-05: no supported client needs it), remote threads (a peer would have to push), and
-  ending a stdio listen on the client's `notifications/cancelled` (the stream ends with the bridge or after a day).
+  `/mcp/session` plan; dropped, coordinator 2026-12-05: no supported client needs it), remote threads (a peer would have to push).
 
 Tests: `run_watch` `a_replies_snapshot_has_the_latest_answer_and_the_open_request`; contracts round trip
 (`thread_replies_snapshot` fixtures, uri parser test); bridge `handoff_create_extends_request_timeout...` (listen
 bound); `mcp_client_tokens` `outside_client_listens_to_a_threads_replies_resource` (real HTTP: capability,
 templates, read, a read-only client's listen, foreign uri dropped, update on run end, error for an unknown thread).
+
+Review round 1 (gpt-6.1-terra xhigh, thr_50a57e5a, CHANGES at 0fbfb18958): P1 an update between the acknowledgment
+and the watch was lost; P1 bridge listens held request slots for a day, ignored cancellation and held end of input;
+P2 run start and request resolution sent no update; P2 every read loads and scans the whole log. The P1s and the first
+P2 fixed red-first (`outside_client_listens_to_a_threads_replies_resource` now expects the initial and the run-start
+updates; `listens_have_their_own_bound_close_on_cancel_and_do_not_hold_eof`); the whole-log read is left for later
+(P2, fix forward: an incremental snapshot needs the fold to keep the latest reply).
 
 ## S3: per-caller reply inbox (only if S1 and S2 land cleanly)
 

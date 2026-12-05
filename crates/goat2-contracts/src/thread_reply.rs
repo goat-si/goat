@@ -86,7 +86,7 @@ pub const THREAD_REPLIES_URI_TEMPLATE: &str = "goat://threads/{threadId}/replies
 
 /// `resources/read goat://threads/<threadId>/replies`: where the thread's replies stand. A
 /// `notifications/resources/updated` for that uri (`subscriptions/listen`) says it changed: a run
-/// ended or a request opened.
+/// started or ended, or a request opened or was answered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadRepliesSnapshot {

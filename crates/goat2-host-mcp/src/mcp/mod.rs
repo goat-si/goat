@@ -3404,7 +3404,7 @@ fn core_signatures(entries: &[Value]) -> Vec<String> {
 /// Replies resource subscriptions one `subscriptions/listen` may hold.
 const MAX_REPLY_SUBSCRIPTIONS: usize = 32;
 
-const REPLIES_RESOURCE_DESCRIPTION: &str = "Where a GOAT thread's replies stand: the latest run end with its final answer (replyText), whether a run is going, and an open request that needs an answer. Subscribe with subscriptions/listen {resourceSubscriptions:[uri]} to get notifications/resources/updated when a run ends or a request opens; thread.wait with afterSeq and inputId waits for the reply to one message.";
+const REPLIES_RESOURCE_DESCRIPTION: &str = "Where a GOAT thread's replies stand: the latest run end with its final answer (replyText), whether a run is going, and an open request that needs an answer. Subscribe with subscriptions/listen {resourceSubscriptions:[uri]} to get notifications/resources/updated once when the listen starts and whenever a run starts or ends or a request opens or is answered; thread.wait with afterSeq and inputId waits for the reply to one message.";
 
 /// The thread of a replies resource uri, or the MCP error for any other uri.
 fn replies_thread(uri: &str) -> Result<goat2_contracts::ThreadId, ErrorData> {
@@ -3571,6 +3571,18 @@ impl ServerHandler for CircuitGuardedService {
                 Ok::<_, ErrorData>(watches)
             })
             .await?;
+        // rmcp sends the acknowledgment before this runs, so a change between the two would
+        // be lost: with every watch in place, invalidate each uri once and the client rereads.
+        for (uri, _) in &watches {
+            if context
+                .sink()
+                .notify_resource_updated(uri.clone())
+                .await
+                .is_err()
+            {
+                return Ok(());
+            }
+        }
         let (tx, mut changed) = tokio::sync::mpsc::channel::<String>(MAX_REPLY_SUBSCRIPTIONS);
         let forwarders: Vec<_> = watches
             .into_iter()

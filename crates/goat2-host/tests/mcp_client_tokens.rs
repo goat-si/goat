@@ -1975,6 +1975,15 @@ async fn outside_client_listens_to_a_threads_replies_resource() {
         ack_text.contains(&uri) && !ack_text.contains("passwd"),
         "{ack}"
     );
+    // Once its watches are in place the listen invalidates each uri once, so a run that ended
+    // between the acknowledgment and the watch is never lost (review round 1 P1): the client
+    // rereads.
+    let initial = stream.next().await;
+    assert_eq!(
+        initial["method"], "notifications/resources/updated",
+        "{initial}"
+    );
+    assert_eq!(initial["params"]["uri"], uri.as_str(), "{initial}");
 
     let sent = mcp_call(
         &client,
@@ -1990,6 +1999,13 @@ async fn outside_client_listens_to_a_threads_replies_resource() {
         assert!(Instant::now() < deadline, "the message never started a run");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    // The run's start changed "running": that is an update too (review round 1 P2).
+    let started = stream.next().await;
+    assert_eq!(
+        started["method"], "notifications/resources/updated",
+        "{started}"
+    );
+    assert_eq!(read(ro_token.clone()).await["running"], true);
     assert!(fake.finish_turn(&target, "listened answer"));
     let updated = stream.next().await;
     assert_eq!(

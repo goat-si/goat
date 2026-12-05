@@ -6,7 +6,7 @@ import type { ThreadReplyWait } from "./ThreadReplyWait.ts";
 /**
  * `resources/read goat://threads/<threadId>/replies`: where the thread's replies stand. A
  * `notifications/resources/updated` for that uri (`subscriptions/listen`) says it changed: a run
- * ended or a request opened.
+ * started or ended, or a request opened or was answered.
  */
 export type ThreadRepliesSnapshot = { threadId: ThreadId,
 /**
