@@ -1,4 +1,4 @@
-use goat2_contracts::HostFrame;
+use goat2_contracts::{ClientFrame, HostFrame};
 use serde_json::json;
 
 #[test]
@@ -37,4 +37,11 @@ fn agent_owner_metadata_round_trips() {
             .unwrap()
             .is_valid(&value)
     );
+}
+
+#[test]
+fn screen_tab_event_accepts_redacted_owner_metadata() {
+    let value = json!({"type":"screen_tab_event", "threadKey":"goat2-local:t", "tabRef":{"threadId":"goat2-local:t", "tabId":"tab", "generation":1}, "kind":"state", "controller":"agent", "title":"Example", "url":"https://example.test/"});
+    let frame: ClientFrame = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(frame).unwrap(), value);
 }
