@@ -4635,5 +4635,7 @@
   "rightPanel.actionSaveFailed": "Aktion konnte nicht gespeichert werden.",
   "rightPanel.shortcutsUnavailable": "Diese Verbindung kann Tastenkürzel nicht ändern.",
   "rightPanel.actionMissing": "Aktion existiert nicht mehr.",
-  "rightPanel.actionDeleteFailed": "Aktion konnte nicht gelöscht werden"
+  "rightPanel.actionDeleteFailed": "Aktion konnte nicht gelöscht werden",
+  "rightPanel.startThreadToRun": "Starte einen Thread, um „{name}“ auszuführen",
+  "rightPanel.startThreadScriptHelp": "Sende eine Nachricht, um den Thread zu starten, und führe Projektskripte im Terminal aus."
 }

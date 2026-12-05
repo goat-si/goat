@@ -4635,5 +4635,7 @@
   "rightPanel.actionSaveFailed": "アクションを保存できませんでした。",
   "rightPanel.shortcutsUnavailable": "この接続ではキーボードショートカットを変更できません。",
   "rightPanel.actionMissing": "アクションはもう存在しません。",
-  "rightPanel.actionDeleteFailed": "アクションを削除できませんでした"
+  "rightPanel.actionDeleteFailed": "アクションを削除できませんでした",
+  "rightPanel.startThreadToRun": "「{name}」を実行するにはスレッドを開始",
+  "rightPanel.startThreadScriptHelp": "メッセージを送信してスレッドを開始し、ターミナルでプロジェクトスクリプトを実行してください。"
 }

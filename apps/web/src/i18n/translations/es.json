@@ -4635,5 +4635,7 @@
   "rightPanel.actionSaveFailed": "No se pudo guardar la acción.",
   "rightPanel.shortcutsUnavailable": "Esta conexión no puede modificar los atajos de teclado.",
   "rightPanel.actionMissing": "La acción ya no existe.",
-  "rightPanel.actionDeleteFailed": "No se pudo eliminar la acción"
+  "rightPanel.actionDeleteFailed": "No se pudo eliminar la acción",
+  "rightPanel.startThreadToRun": "Inicia un hilo para ejecutar «{name}»",
+  "rightPanel.startThreadScriptHelp": "Envía un mensaje para iniciar el hilo y ejecuta los scripts del proyecto en su terminal."
 }

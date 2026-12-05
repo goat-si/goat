@@ -4635,5 +4635,7 @@
   "rightPanel.actionSaveFailed": "Не удалось сохранить действие.",
   "rightPanel.shortcutsUnavailable": "Через это подключение нельзя менять сочетания клавиш.",
   "rightPanel.actionMissing": "Действие больше не существует.",
-  "rightPanel.actionDeleteFailed": "Не удалось удалить действие"
+  "rightPanel.actionDeleteFailed": "Не удалось удалить действие",
+  "rightPanel.startThreadToRun": "Запустите тред, чтобы выполнить «{name}»",
+  "rightPanel.startThreadScriptHelp": "Отправьте сообщение, чтобы начать тред, затем запустите скрипты проекта в его терминале."
 }

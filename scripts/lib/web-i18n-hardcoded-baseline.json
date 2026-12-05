@@ -405,10 +405,6 @@
     "Confirm",
     "Confirm"
   ],
-  "apps/web/src/v1/seam/goat2/NewThreadCanvas.tsx": [
-    "Start a thread to run \"{}\"",
-    "Send a message to start this thread, then run project scripts in its terminal."
-  ],
   "apps/web/src/v1/seam/goat2/NewThreadHero.tsx": [
     "Project",
     "Project"

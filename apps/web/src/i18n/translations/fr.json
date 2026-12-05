@@ -4635,5 +4635,7 @@
   "rightPanel.actionSaveFailed": "Impossible d’enregistrer l’action.",
   "rightPanel.shortcutsUnavailable": "Cette connexion ne permet pas de modifier les raccourcis clavier.",
   "rightPanel.actionMissing": "L’action n’existe plus.",
-  "rightPanel.actionDeleteFailed": "Impossible de supprimer l’action"
+  "rightPanel.actionDeleteFailed": "Impossible de supprimer l’action",
+  "rightPanel.startThreadToRun": "Démarrez un fil pour exécuter « {name} »",
+  "rightPanel.startThreadScriptHelp": "Envoyez un message pour démarrer ce fil, puis exécutez les scripts du projet dans son terminal."
 }
