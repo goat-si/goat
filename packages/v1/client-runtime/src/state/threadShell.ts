@@ -448,13 +448,44 @@ export function createEnvironmentThreadShellAtoms(input: {
 
   // Lists that arrange threads read this, so a running thread's streaming
   // ticks reach only what reads its live shell.
+  // GOAT 2 (PERF fleet): the list reads each environment's thread array once instead of one quiet atom per thread.
+  // Those atoms all hang off the environment's index, so one snapshot rebuilt every one of them, and each changed
+  // row rebuilt and announced the whole list again (6 notifications per snapshot set in the split-view harness; a
+  // GOAT 2 phone holds every machine's threads in its home host's one environment). A row whose source row is the
+  // same is reused as it is; a changed row keeps its previous shell while only streaming ticks changed, as
+  // quietThreadShellAtom does.
+  interface QuietRow {
+    readonly source: OrchestrationV2ThreadShell;
+    readonly request: PendingSubagentRequest | undefined;
+    readonly shell: EnvironmentThreadShell;
+  }
   let previousQuietThreadShells: ReadonlyArray<EnvironmentThreadShell> = [];
+  let previousQuietRows = new Map<string, QuietRow>();
   const quietThreadShellsAtom = Atom.make((get) => {
     const next: EnvironmentThreadShell[] = [];
-    for (const ref of get(threadRefsAtom)) {
-      const shell = get(quietThreadShellAtomFamily(threadKey(ref)));
-      if (shell !== null) next.push(shell);
+    const rows = new Map<string, QuietRow>();
+    for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
+      const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
+      // Rows resolve through the index, as the per-thread atoms did: a repeated id shows its last row each time.
+      const index = get(environmentThreadIndexAtom(environmentId));
+      for (const listed of get(environmentThreadsAtom(environmentId))) {
+        const thread = index.get(listed.id) ?? listed;
+        const key = threadKey({ environmentId, threadId: thread.id });
+        const request = subagentRequests.get(thread.id);
+        const previous = previousQuietRows.get(key);
+        let shell: EnvironmentThreadShell;
+        if (previous !== undefined && previous.source === thread && previous.request === request) {
+          shell = previous.shell;
+        } else {
+          const live = scopedThread(environmentId, thread, subagentRequests);
+          shell =
+            previous !== undefined && sameApartFromStreaming(previous.shell, live) ? previous.shell : live;
+        }
+        rows.set(key, { source: thread, request, shell });
+        next.push(shell);
+      }
     }
+    previousQuietRows = rows;
     if (arrayElementsEqual(previousQuietThreadShells, next)) return previousQuietThreadShells;
     previousQuietThreadShells = next;
     return next;

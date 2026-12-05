@@ -301,3 +301,155 @@ async fn undecodable_success_bodies_are_decode_errors() {
     assert!(matches!(result, Err(CallError::Decode(_))));
     fake_exit_of(&mut s).await;
 }
+
+/// A send gate the test holds: it reports when the writer asks for a permit, grants it only on
+/// [HeldGate::release], and reports when the permit is dropped.
+struct HeldGate {
+    entered: tokio::sync::watch::Sender<bool>,
+    release: tokio::sync::Semaphore,
+    dropped: Arc<tokio::sync::watch::Sender<bool>>,
+}
+
+struct DroppedFlag(Arc<tokio::sync::watch::Sender<bool>>);
+
+impl Drop for DroppedFlag {
+    fn drop(&mut self) {
+        self.0.send_replace(true);
+    }
+}
+
+impl HeldGate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            entered: tokio::sync::watch::channel(false).0,
+            release: tokio::sync::Semaphore::new(0),
+            dropped: Arc::new(tokio::sync::watch::channel(false).0),
+        })
+    }
+
+    async fn wait_entered(&self) {
+        let mut rx = self.entered.subscribe();
+        tokio::time::timeout(Duration::from_secs(10), rx.wait_for(|v| *v))
+            .await
+            .expect("the writer asked the gate")
+            .unwrap();
+    }
+
+    async fn wait_dropped(&self) {
+        let mut rx = self.dropped.subscribe();
+        tokio::time::timeout(Duration::from_secs(10), rx.wait_for(|v| *v))
+            .await
+            .expect("the permit was dropped")
+            .unwrap();
+    }
+}
+
+#[async_trait::async_trait]
+impl goat2_engine_api::SendGate for HeldGate {
+    async fn acquire(&self) -> Result<goat2_engine_api::SendPermit, goat2_engine_api::SendRefused> {
+        self.entered.send_replace(true);
+        self.release
+            .acquire()
+            .await
+            .expect("semaphore open")
+            .forget();
+        Ok(goat2_engine_api::SendPermit::new(DroppedFlag(
+            self.dropped.clone(),
+        )))
+    }
+}
+
+/// P0-01.8 (coordinator): while a gated turn/start waits for its permit (a memory pause holds
+/// the fence), later ungated frames (an interrupt, an approval answer, the liveness probe) are
+/// still written; the gated frame keeps its place among gated frames only.
+#[tokio::test]
+async fn ungated_frames_are_written_while_a_gated_frame_waits_for_its_permit() {
+    let t = transcript(
+        "gate-head-of-line",
+        vec![
+            out(json!({"id": 2, "method": "turn/interrupt", "params": {}})),
+            inb(json!({"id": 2, "result": {}})),
+            out(json!({"id": 1, "method": "turn/start", "params": {}})),
+            inb(json!({"id": 1, "result": {"turn": {"id": "u"}}})),
+        ],
+    );
+    let mut s = spawn_fake(&t, false, TransportConfig::default());
+    let gate = HeldGate::new();
+    let start = {
+        let conn = s.conn.clone();
+        let gate: Arc<dyn goat2_engine_api::SendGate> = gate.clone();
+        tokio::spawn(async move {
+            conn.request_value_gated("turn/start", &json!({}), Some(gate))
+                .await
+        })
+    };
+    gate.wait_entered().await;
+    let interrupt = tokio::time::timeout(
+        Duration::from_secs(10),
+        s.conn.request_value("turn/interrupt", &json!({})),
+    )
+    .await
+    .expect("the interrupt waited behind the gated turn/start");
+    assert_eq!(interrupt.unwrap(), json!({}));
+    gate.release.add_permits(1);
+    assert_eq!(start.await.unwrap().unwrap()["turn"]["id"], "u");
+    let (code, stderr) = fake_exit_of(&mut s).await;
+    assert_eq!(code, Some(0), "{stderr}");
+}
+
+/// P0-01.8 (coordinator): a gated request whose call reached its deadline while it waited for
+/// its permit is never written (its caller already answered Unknown; writing it now would start
+/// a turn nobody waits for).
+#[tokio::test]
+async fn a_gated_frame_whose_call_timed_out_while_it_waited_is_never_written() {
+    let t = transcript(
+        "gate-past-deadline",
+        vec![
+            // The deadline's liveness probe goes out while turn/start still waits.
+            out(
+                json!({"id": 2, "method": "config/read", "params": {"cwd": null, "includeLayers": false}}),
+            ),
+            inb(json!({"id": 2, "result": {}})),
+            out(json!({"id": 3, "method": "a/after", "params": {}})),
+            inb(json!({"id": 3, "result": {"n": 3}})),
+        ],
+    );
+    let config = TransportConfig {
+        deadline_for: Arc::new(|method| {
+            (method == "turn/start").then_some(Duration::from_millis(300))
+        }),
+        liveness_window: Duration::from_secs(30),
+    };
+    let mut s = spawn_fake(&t, false, config);
+    let gate = HeldGate::new();
+    let start = {
+        let conn = s.conn.clone();
+        let gate: Arc<dyn goat2_engine_api::SendGate> = gate.clone();
+        tokio::spawn(async move {
+            conn.request_value_gated("turn/start", &json!({}), Some(gate))
+                .await
+        })
+    };
+    gate.wait_entered().await;
+    assert_eq!(
+        start.await.unwrap(),
+        Err(CallError::Deadline {
+            method: "turn/start".into()
+        })
+    );
+    gate.release.add_permits(1);
+    gate.wait_dropped().await;
+    let after = tokio::time::timeout(
+        Duration::from_secs(10),
+        s.conn.request_value("a/after", &json!({})),
+    )
+    .await
+    .expect("a/after answered");
+    assert_eq!(after.unwrap(), json!({"n": 3}));
+    let (code, stderr) = fake_exit_of(&mut s).await;
+    assert_eq!(
+        code,
+        Some(0),
+        "the turn/start past its deadline was written: {stderr}"
+    );
+}

@@ -117,6 +117,7 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::PullRequestDiffFileContents { .. }
         | ClientFrame::PullRequestLinkedThreads { .. }
         | ClientFrame::ThreadPullRequest { .. }
+        | ClientFrame::GitPull { .. }
         | ClientFrame::GitRunAction { .. }
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
@@ -144,7 +145,7 @@ pub(crate) async fn execute_peer_panel_frame(
                 cwd: None,
                 include_built_in: *include_built_in,
             };
-            let value = WsHost::command(host, frame).await?;
+            let value = Box::pin(WsHost::command(host, frame)).await?;
             serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
         _ => Err(command_error(
@@ -831,6 +832,7 @@ async fn execute_forge_panel(
         | ClientFrame::PullRequestRequestReviewers { .. }
         | ClientFrame::PullRequestSetLabels { .. }
         | ClientFrame::GitRunAction { .. }
+        | ClientFrame::GitPull { .. }
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
         | ClientFrame::GitInit { .. }
@@ -848,6 +850,7 @@ async fn execute_forge_panel(
                 | ClientFrame::PullRequestSetReaction { cwd, .. }
                 | ClientFrame::PullRequestRequestReviewers { cwd, .. }
                 | ClientFrame::PullRequestSetLabels { cwd, .. }
+                | ClientFrame::GitPull { cwd, .. }
                 | ClientFrame::GitCreateBranch { cwd, .. }
                 | ClientFrame::GitCheckoutBranch { cwd, .. }
                 | ClientFrame::GitInit { cwd, .. }
@@ -875,6 +878,7 @@ async fn execute_forge_panel(
                 | ClientFrame::PullRequestSetReaction { cwd, .. }
                 | ClientFrame::PullRequestRequestReviewers { cwd, .. }
                 | ClientFrame::PullRequestSetLabels { cwd, .. }
+                | ClientFrame::GitPull { cwd, .. }
                 | ClientFrame::GitCreateBranch { cwd, .. }
                 | ClientFrame::GitCheckoutBranch { cwd, .. }
                 | ClientFrame::GitInit { cwd, .. }

@@ -5,9 +5,9 @@ Class C4 (Pen contract), full independent review. Go changes land through Desk A
 
 | Row | Item | Verdict | Evidence |
 |---|---|---|---|
-| P1.md:275 | Pen phone-slot overflow is refused with 4401 | LANDED slice 1 (contract v1.6, node, phone library; red first, full review APPROVE) in train 22 as `4d44f3cefb4`; TS penPairing N/A for code, pinned by a test (READY with 278); slice 2 (`tunnelPoolMaxIdle` 0 -> 1) GATED: flip after the first Nightly containing `4d44f3cefb4` | below |
-| P1.md:278 | Network-profile CI gates for mobile latency | READY 278a + 278b in `goat2_mobile_transport@cea56b3a3` (light check APPROVE x2, 50x under load); 278c DEFERRED to a Mac lane (coordinator 2026-12-04) | below |
-| P1.md:266 | Binary RPC codec and terminal VT deltas | READY 266a contract-first, capability off, `goat2_mobile_transport_codec@a22902b60` (full review APPROVE + light check APPROVE), queued after the contract slices ahead of it; 266b-266d (host, Go bridge, mobile view) are follow-up work, capability stays off until all land | below |
+| P1.md:275 | Pen phone-slot overflow is refused with 4401 | LANDED slice 1 (contract v1.6, node, phone library; red first, full review APPROVE) in train 22 as `4d44f3cefb4`; TS penPairing N/A for code, pinned by a test (landed with 278); slice 2 (`tunnelPoolMaxIdle` 0 -> 1) built red-first on `goat2_mobile_transport_retention`, gate met: Nightly `0.1.0-nightly.20261204.8` (from `8112ebb6711c`, contains `4d44f3cefb4`) published 2026-12-04; READY at Desk B | below |
+| P1.md:278 | Network-profile CI gates for mobile latency | LANDED 278a + 278b as `56a3214f87f` (Desk B train B4; light check APPROVE x2, 50x under load; Go tests also green on macOS at the desk); 278c DEFERRED to a Mac lane (coordinator 2026-12-04) | below |
+| P1.md:266 | Binary RPC codec and terminal VT deltas | READY 266a contract-first, capability off, `goat2_mobile_transport_codec@85855507e` at Desk A (full review APPROVE + light check APPROVE x2; rebased on `2acf2f42f`, generated files regenerated), queued after the contract slices ahead of it; 266b-266d (host, Go bridge, mobile view) are follow-up work, capability stays off until all land | below |
 
 ## P1.md:275 · phone-slot overflow
 
@@ -43,7 +43,20 @@ Red runs before the fix (`go test ./internal/daemon/`):
 
 **Slice 2 (gated): `tunnelPoolMaxIdle` 0 -> 1.** Coordinator decision 2026-12-04: flip after the first published Nightly
 containing the landed SHA of slice 1 (a phone cannot tell a pre-v1.6 node, which still answers 4401). Gate:
-**flip after first Nightly containing `4d44f3cefb4`** (slice 1 landed in train 22); ping the coordinator when that Nightly is out.
+**flip after first Nightly containing `4d44f3cefb4`** (slice 1 landed in train 22). Met: `0.1.0-nightly.20261204.8` from
+`8112ebb6711c`, the first published Nightly containing it (coordinator 2026-12-04).
+Built: `TestTheDefaultPoolKeepsOneIdleSessionPerNode` failed first (default maxIdle 0, three dials for three requests one
+after another), then `tunnelPoolMaxIdle` 1; `useTestPool` pins maxIdle 0 for the cases written for retention off and
+`useRetainingTestPool` takes the default; the goat-pen README says the same.
+
+**Pathrace leak flake (coordinator 2026-12-04, branch `goat2_mobile_transport_deflake`).**
+`TestOpenPathsCancelsBlackholedDirectDialImmediatelyOnRelayWin` failed about 1 run in 50 under load ("got 12,
+baseline 9"). The test now waits for the race's own trace (winner, then the direct dial's end) and requires the
+direct dial cancelled within 5 s of the winner before it arms the goroutine check (10 s, below the 15 s regression).
+A goroutine dump of the remaining 1/200 showed the real cause: the direct listener's HTTP client finished a TCP
+connect whose dial had been cancelled and kept it in its idle pool, an orphan socket to the LAN address for up to
+90 s. The direct client now runs without keep-alives (red first: `TestADirectDialCancelledWhileConnectingLeavesNoConnectionOpen`).
+Proof: pathrace 200/200 under 4 and 8 busy loops.
 
 **penPairing (TS): N/A for code, pinned by a test.** The row asks penPairing to treat 4429 as retry. It already does:
 `refusedByNode` (`apps/mobile/src/connection/penPairing.ts:14-15`) marks a machine refused (`:280-281`) only for
@@ -143,7 +156,39 @@ piece lands (PART1 "Split features ship behind a switch").
 **266a status.** Built on branch `goat2_mobile_transport_codec` (lidge worker): 2bc3d8e62, full independent review
 APPROVE (no P0/P1); P2 fixes 800dada15 (correlated `not_available` on all six peer streams, one shared flattened
 `TerminalPatch`, control characters refused, a named 2 x cols character bound, row and cell semantics documented),
-light check APPROVE; one more P2 (one parse per peer text frame) in progress. Before the capability turns on (266b):
+light check APPROVE; the last P2 (one `ClientFrame` parse per peer text frame) fixed in 832726a5f. Rebased for Desk A as
+a22902b60, then 85855507e on `2acf2f42f` (its only conflict, generated `ClientFrame.ts`, regenerated, not hand-merged). Before the capability turns on (266b):
 VT-consistent cell width and grapheme validation in `TerminalPatch::check` (today two wide glyphs pass in two
 columns). Contract-wide follow-up, not this row: schema `maxLength` counts code points while serde counts UTF-16
 units for every `ClientFrame` id.
+
+## Coordinator slices outside the three rows (2026-12-04)
+
+Pen work the coordinator assigned to this lane as the Pen owner. Each is red first; Desk B lands Pen-only slices.
+
+| Slice | Verdict | Evidence |
+|---|---|---|
+| Pathrace leak flake + direct dial idle pool (`goat2_mobile_transport_deflake`) | LANDED `ea6e6be6d8f` | above, under P1.md:275; full review APPROVE |
+| Relay dial idle pool (`goat2_mobile_transport_relaydial`) | LANDED `ca5d6fd1c24` | relay WebSocket dials use a cloned no-keep-alive transport; red first, full review APPROVE |
+| Account room dial idle pool (`goat2_mobile_transport_roomdial`) | LANDED `ee3faba2d9d` | the phone's account room dials without an idle pool; full review APPROVE |
+| P0: anonymous mesh machines unreachable (`goat2_mobile_transport_anonrelay`) | LANDED `89a5105ab4d` (Desk B train B10) | below |
+| P0 follow-up P2: a replicated binding is no sign-in (`goat2_mobile_transport_anonrelay_p2`) | LANDED `f281b958f0c` (Desk B) | test only, mutation-checked, 100/100 and 50/50 under load |
+| `TestFinishJoin...RevokedRefusesThisOne` flake (`goat2_mobile_transport_cutset`) | LANDED `6e3abec0952` (Desk B train B10) | below |
+
+**P0, anonymous relay uplinks.** Machines the host's Pen supervisor starts with `--zero-relay-anonymous` held no relay
+uplink while signed out, so every peer dial got 4404. Rule (coordinator): a gated, signed-out node opens relay uplinks
+when it is a current member of a mesh with another member, holds a live join invite, or has a paired phone or a live
+pairing code; a solo node with none of these stays at zero. Account deletion sets a persisted hold
+(`account-deleted.hold`), written before anything is deleted (no hold, no deletion), applied whenever set, and lifted
+only by a sign-in on this node (`SetLocalAccountState`, a non-empty `SetEntitlementToken`, this node's own bind);
+startup and reach rechecks never lift it, and the lift re-decides under `relaysMu` against a running deletion. Review:
+full round 1 (2 P1) and round 2 (1 P1, 1 P2) fixed; fresh delta check (2 P1) fixed in `900e021da`; final delta P1
+(a crash after the remote delete reloaded the account at restart) fixed in `5fd32b943e`, diff verified by the
+coordinator. `TestReplicatedUnbindClearsTokenBeforeRestart` changes meaning (a signed-out member of a two-member mesh
+keeps relay access; its token-clearing checks stay). Proof: 12 hold/reach tests 600/600 under 4 busy loops.
+
+**Cut-copy flake.** `TestFinishJoinFailsWhenAListedMachineTheServedViewCallsRevokedRefusesThisOne` failed 10/100 under
+load at "the cut join itself": the joiner's uplink-up push to the founder was still running when the founder revoked
+it, and that sync handed x the revoke the test assumes it never hears. Both cut-copy tests now gate the two nodes'
+pushes (`pushFunc`, installed before `Run`) and wait for running pushes to end before the revokes. 400/400 under load.
+

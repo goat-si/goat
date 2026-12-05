@@ -619,28 +619,33 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
   });
 
   it("delays pending controls and never guesses a turn after a slow failure", async () => {
-    const world = demoWorld();
-    const card = makeCard("t-slow-checkpoint");
-    const lines = threeTurnLines(card.id);
-    world.threads[card.id] = { card, lines };
-    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
-    const real = client.vcsDiff.bind(client);
-    let rejectRead!: (error: Error) => void;
-    vi.spyOn(client, "vcsDiff").mockImplementation((input) => input.runId === undefined
-      ? new Promise((_resolve, reject) => { rejectRead = reject; }) : real(input));
-    await act(async () => {
-      root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: card.id, lines, streaming: {}, cwd: "/repo", onOpenThread: vi.fn() }) }) }));
-    });
-    expect(container.querySelector('button[aria-label="Edit from here"]')).toBeNull();
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
-    expect(container.querySelector('button[aria-label="Edit from here"]')).toBeNull();
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)); });
-    const edit = container.querySelector<HTMLButtonElement>('button[aria-label="Edit from here"]');
-    expect(edit?.getAttribute("aria-disabled")).toBe("true");
-    await act(async () => { edit?.click(); rejectRead(new Error("offline")); });
-    expect(container.querySelector('[data-edit-from-here-menu]')).toBeNull();
-    expect(container.querySelector('[data-checkpoint-rollback-dialog]')).toBeNull();
-    expect(container.querySelector('[data-checkpoint-load-error]')).not.toBeNull();
+    vi.useFakeTimers();
+    try {
+      const world = demoWorld();
+      const card = makeCard("t-slow-checkpoint");
+      const lines = threeTurnLines(card.id);
+      world.threads[card.id] = { card, lines };
+      const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+      const real = client.vcsDiff.bind(client);
+      let rejectRead!: (error: Error) => void;
+      vi.spyOn(client, "vcsDiff").mockImplementation((input) => input.runId === undefined
+        ? new Promise((_resolve, reject) => { rejectRead = reject; }) : real(input));
+      await act(async () => {
+        root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: card.id, lines, streaming: {}, cwd: "/repo", onOpenThread: vi.fn() }) }) }));
+      });
+      expect(container.querySelector('button[aria-label="Edit from here"]')).toBeNull();
+      await act(async () => { vi.advanceTimersByTime(200); });
+      expect(container.querySelector('button[aria-label="Edit from here"]')).toBeNull();
+      await act(async () => { vi.advanceTimersByTime(150); });
+      const edit = container.querySelector<HTMLButtonElement>('button[aria-label="Edit from here"]');
+      expect(edit?.getAttribute("aria-disabled")).toBe("true");
+      await act(async () => { edit?.click(); rejectRead(new Error("offline")); });
+      expect(container.querySelector('[data-edit-from-here-menu]')).toBeNull();
+      expect(container.querySelector('[data-checkpoint-rollback-dialog]')).toBeNull();
+      expect(container.querySelector('[data-checkpoint-load-error]')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("offers a fresh retry and disabled actions on a background load failure", async () => {

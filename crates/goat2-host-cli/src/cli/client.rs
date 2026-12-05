@@ -334,6 +334,7 @@ impl HostClient {
         let sub_id = self.next_id("settings");
         self.send_frame(&ClientFrame::SubscribeSettings {
             sub_id: sub_id.clone(),
+            machine: None,
         })
         .await?;
 
@@ -366,6 +367,7 @@ impl HostClient {
         let sub_id = self.next_id("providers");
         self.send_frame(&ClientFrame::SubscribeProviders {
             sub_id: sub_id.clone(),
+            machine: None,
         })
         .await?;
 
@@ -431,6 +433,7 @@ impl HostClient {
             sub_id: sub_id.clone(),
             after: None,
             include_remote: None,
+            options: None,
         })
         .await?;
 
@@ -1023,6 +1026,7 @@ async fn execute_provider_toggle(data_dir: &Path, instance_id: &str, enabled: bo
         display_name: entry.display_name,
         config: ProviderConfigPatch::default(),
         environment: Vec::new(),
+        machine: None,
     };
 
     let res = client.send_command(&req_id, &frame, COMMAND_TIMEOUT).await;
@@ -1097,6 +1101,7 @@ async fn execute_provider_update(
         display_name: entry.display_name,
         config,
         environment: Vec::new(),
+        machine: None,
     };
 
     let res = client.send_command(&req_id, &frame, COMMAND_TIMEOUT).await;
@@ -1160,6 +1165,7 @@ async fn execute_provider_default(
         display_name: entry.display_name,
         config: ProviderConfigPatch::default(),
         environment: Vec::new(),
+        machine: None,
     };
 
     if let Err(err) = client
@@ -1190,6 +1196,7 @@ async fn execute_provider_default(
                     client_request_id: client.next_id("req"),
                     instance_id: Some(entry.instance_id.clone()),
                     refresh_models: Some(false),
+                    machine: None,
                 };
                 if let Err(err) = client
                     .send_command(&refresh_req_id, &refresh_frame, REFRESH_PROVIDERS_TIMEOUT)
@@ -1273,6 +1280,7 @@ async fn execute_provider_check(
         client_request_id: client.next_id("req"),
         instance_id: instance_id.map(ProviderInstanceId::from),
         refresh_models: refresh_models.then_some(true),
+        machine: None,
     };
 
     if let Err(err) = client
@@ -1573,6 +1581,9 @@ fn update_settings_frame(
         cursor_window_border: None,
         new_worktrees_start_from_origin: None,
         text_generation_model_selection,
+        source_control_writing_style: None,
+        source_control_custom_instructions: None,
+        follow_change_request_templates: None,
         thread_title_instructions: None,
         disabled_global_skills: None,
         agent_tool_listing: None,
@@ -1584,5 +1595,6 @@ fn update_settings_frame(
         memory_dream_enabled: None,
         memory_dream_require_l1_approval: None,
         memory_semantic_enabled: None,
+        machine: None,
     }
 }

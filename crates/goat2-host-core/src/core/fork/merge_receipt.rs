@@ -361,6 +361,7 @@ mod tests {
                     request_hash: None,
                     engine: example.engine,
                     follow_up_mode: FollowUpMode::Followup,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();

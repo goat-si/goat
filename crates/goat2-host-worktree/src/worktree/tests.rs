@@ -4946,6 +4946,42 @@ mod removal_tests {
         assert!(!listed(&f, &wt), "its git entry went all the same");
     }
 
+    // GOAT 1 #3758 (v1 storageCleanup.ts:905-927 @ cf248161458): an edit to a tracked file that
+    // lands after the snapshot is verified and before the folder goes was in neither the snapshot
+    // nor on disk, because `git worktree remove --force` deleted it. Here the move into trash
+    // comes before the final check, so the edit is kept: with and without earlier changes.
+    // `still_free` is the last step after prepare verified the snapshot, right before the move.
+    #[tokio::test]
+    async fn an_edit_after_the_snapshot_is_verified_is_kept() {
+        let f = fixture().await;
+        for (branch, dirty) in [("r/verified-dirty", true), ("r/verified-clean", false)] {
+            let wt = worktree(&f, branch).await;
+            if dirty {
+                std::fs::write(wt.join("README.md"), "edited\n").unwrap();
+            }
+            let input = removal(&f, &wt);
+            let late = wt.join("README.md");
+            let out = remove(&f.git, &f.store, &input, Some(&complete()), async || {
+                std::fs::write(&late, "edited after the snapshot was verified\n").unwrap();
+                None
+            })
+            .await;
+            let RemovalOutcome::Retained {
+                recoverable_path,
+                why: RetainedWhy::Changed,
+                ..
+            } = out
+            else {
+                panic!("dirty={dirty}: {out:?}");
+            };
+            assert_eq!(
+                std::fs::read_to_string(recoverable_path.join("README.md")).unwrap(),
+                "edited after the snapshot was verified\n",
+                "dirty={dirty}"
+            );
+        }
+    }
+
     // cc-03 P1 on 0a678ea65b1: only a linked worktree's own top folder is ever moved.
     #[tokio::test]
     async fn the_main_tree_a_subfolder_a_symlink_or_submodules_are_never_moved() {

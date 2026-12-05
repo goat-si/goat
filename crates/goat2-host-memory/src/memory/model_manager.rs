@@ -1436,6 +1436,39 @@ fn manifest_onnx_sha256(manifest: &BekkoModelManifest) -> Option<String> {
 
 const OS_METERED_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Runs one OS metered-network probe and returns its stdout, or None when it cannot start, fails, exits
+/// unsuccessfully or outlives [OS_METERED_PROBE_TIMEOUT] (then kill_on_drop kills it). It is spawned under
+/// the host's spawn lock (goat2_engine_api::spawn_guard): its stdio pipes are made there, so no child
+/// spawned meanwhile inherits them. stdout and stderr are piped, as tokio's `output()` set them.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+async fn run_metered_probe(cmd: &mut tokio::process::Command) -> Option<String> {
+    finish_metered_probe(spawn_metered_probe(cmd)?).await
+}
+
+/// Spawns a metered-network probe under the spawn lock with the stdio `run_metered_probe` describes and
+/// kill_on_drop; None when it cannot start.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn spawn_metered_probe(cmd: &mut tokio::process::Command) -> Option<tokio::process::Child> {
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).ok()
+}
+
+/// Collects a spawned probe's stdout within [OS_METERED_PROBE_TIMEOUT]; None on a wait error, a timeout
+/// (the dropped child is killed) or an unsuccessful exit.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+async fn finish_metered_probe(child: tokio::process::Child) -> Option<String> {
+    let out = tokio::time::timeout(OS_METERED_PROBE_TIMEOUT, child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// Best-effort OS metered-network probe (bounded to 2s, fails open to `false` when the OS probe
 /// utility is unavailable so downloads still work in minimal containers).
 async fn detect_os_metered_network() -> bool {
@@ -1448,37 +1481,20 @@ async fn detect_os_metered_network() -> bool {
             "/org/freedesktop/NetworkManager",
             "org.freedesktop.NetworkManager",
             "Metered",
-        ])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-        let Ok(Ok(out)) = tokio::time::timeout(OS_METERED_PROBE_TIMEOUT, cmd.output()).await else {
+        ]);
+        let Some(stdout) = run_metered_probe(&mut cmd).await else {
             return false;
         };
-        if !out.status.success() {
-            return false;
-        }
-        let stdout = String::from_utf8_lossy(&out.stdout);
         parse_linux_nm_metered_output(&stdout)
     }
 
     #[cfg(target_os = "macos")]
     {
         let mut route_cmd = tokio::process::Command::new("route");
-        route_cmd
-            .args(["-n", "get", "default"])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        let Ok(Ok(route_out)) =
-            tokio::time::timeout(OS_METERED_PROBE_TIMEOUT, route_cmd.output()).await
-        else {
+        route_cmd.args(["-n", "get", "default"]);
+        let Some(route_text) = run_metered_probe(&mut route_cmd).await else {
             return false;
         };
-        if !route_out.status.success() {
-            return false;
-        }
-        let route_text = String::from_utf8_lossy(&route_out.stdout);
         let Some(iface) = parse_macos_default_interface(&route_text) else {
             return false;
         };
@@ -1486,19 +1502,10 @@ async fn detect_os_metered_network() -> bool {
             return true;
         }
         let mut if_cmd = tokio::process::Command::new("ifconfig");
-        if_cmd
-            .args(["-v", &iface])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        let Ok(Ok(if_out)) = tokio::time::timeout(OS_METERED_PROBE_TIMEOUT, if_cmd.output()).await
-        else {
+        if_cmd.args(["-v", &iface]);
+        let Some(if_text) = run_metered_probe(&mut if_cmd).await else {
             return false;
         };
-        if !if_out.status.success() {
-            return false;
-        }
-        let if_text = String::from_utf8_lossy(&if_out.stdout);
         parse_macos_ifconfig_metered(&if_text)
     }
 
@@ -1508,37 +1515,20 @@ async fn detect_os_metered_network() -> bool {
         let mut if_cmd = tokio::process::Command::new("netsh");
         if_cmd
             .args(["wlan", "show", "interfaces"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        let Ok(Ok(if_out)) = tokio::time::timeout(OS_METERED_PROBE_TIMEOUT, if_cmd.output()).await
-        else {
+            .creation_flags(CREATE_NO_WINDOW);
+        let Some(if_text) = run_metered_probe(&mut if_cmd).await else {
             return false;
         };
-        if !if_out.status.success() {
-            return false;
-        }
-        let if_text = String::from_utf8_lossy(&if_out.stdout);
         let Some(profile) = parse_windows_wlan_profile(&if_text) else {
             return false;
         };
         let mut prof_cmd = tokio::process::Command::new("netsh");
         prof_cmd
             .args(["wlan", "show", "profile", &format!("name={profile}")])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        let Ok(Ok(prof_out)) =
-            tokio::time::timeout(OS_METERED_PROBE_TIMEOUT, prof_cmd.output()).await
-        else {
+            .creation_flags(CREATE_NO_WINDOW);
+        let Some(prof_text) = run_metered_probe(&mut prof_cmd).await else {
             return false;
         };
-        if !prof_out.status.success() {
-            return false;
-        }
-        let prof_text = String::from_utf8_lossy(&prof_out.stdout);
         parse_windows_netsh_metered(&prof_text)
     }
 
@@ -2570,6 +2560,100 @@ mod tests {
                 .is_some_and(|e| e.contains("Exact+FTS5") && e.contains("CoreML batch"))
         );
         assert!(!mgr.is_vector_ready());
+    }
+
+    /// The probe runner keeps what tokio's `output()` gave the probes: stdout captured (a plain spawn
+    /// would inherit it), stderr kept out of it, and nothing for a failed exit or a missing program.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn metered_probe_returns_stdout_only_for_a_successful_exit() {
+        let mut ok = tokio::process::Command::new("/bin/sh");
+        ok.args(["-c", "echo metered; echo noise >&2"]);
+        assert_eq!(
+            run_metered_probe(&mut ok).await.as_deref(),
+            Some("metered\n")
+        );
+        let mut failed = tokio::process::Command::new("/bin/sh");
+        failed.args(["-c", "echo metered; exit 3"]);
+        assert_eq!(run_metered_probe(&mut failed).await, None);
+        let mut missing = tokio::process::Command::new("/nonexistent/goat2-metered-probe");
+        assert_eq!(run_metered_probe(&mut missing).await, None);
+    }
+
+    /// A probe that outlives [OS_METERED_PROBE_TIMEOUT] yields None after about that long and its child
+    /// is killed (kill_on_drop). The child proves it started (pid file) before the timeout under test is
+    /// armed (finish_metered_probe), per AGENTS.md.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn metered_probe_times_out_to_none_and_kills_the_child() {
+        const BOUND: Duration = Duration::from_secs(30);
+        let dir = tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let mut slow = tokio::process::Command::new("/bin/sh");
+        slow.args([
+            "-c",
+            "echo $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; exec sleep 60",
+            "sh",
+        ])
+        .arg(&pid_file);
+        let child = spawn_metered_probe(&mut slow).expect("spawn the slow probe");
+        let ready_by = std::time::Instant::now() + BOUND;
+        while !pid_file.exists() {
+            assert!(
+                std::time::Instant::now() < ready_by,
+                "inconclusive: the probe child never started"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let pid = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .to_owned();
+        let started = std::time::Instant::now();
+        assert_eq!(finish_metered_probe(child).await, None);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= OS_METERED_PROBE_TIMEOUT - Duration::from_millis(100),
+            "{elapsed:?}"
+        );
+        assert!(elapsed < OS_METERED_PROBE_TIMEOUT + BOUND, "{elapsed:?}");
+        // `ps -o stat= -p <pid>`: a stat line while the process exists (Z once it is a zombie), exit 1
+        // with no output once it is gone; anything else is a failed lookup.
+        let gone_by = std::time::Instant::now() + BOUND;
+        loop {
+            let ps = goat2_engine_api::spawn_guard::spawn_locked(|| {
+                std::process::Command::new("ps")
+                    .args(["-o", "stat=", "-p", &pid])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+            })
+            .unwrap()
+            .wait_with_output()
+            .unwrap();
+            let stat = String::from_utf8_lossy(&ps.stdout).trim().to_owned();
+            match (ps.status.success(), stat.is_empty()) {
+                (false, true) => break,
+                (true, false) if stat.starts_with('Z') => break,
+                (true, false) => {}
+                _ => panic!("ps lookup failed: {:?} {stat:?}", ps.status),
+            }
+            if std::time::Instant::now() >= gone_by {
+                // Do not leave it running: kill it by pid before failing.
+                let _ = goat2_engine_api::spawn_guard::spawn_locked(|| {
+                    std::process::Command::new("kill")
+                        .args(["-9", &pid])
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                })
+                .and_then(|mut kill| kill.wait());
+                panic!("the timed-out probe child is still running ({stat})");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     #[test]

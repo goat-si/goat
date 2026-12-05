@@ -31,6 +31,7 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::VcsDiffFileContents { machine, .. }
         | ClientFrame::ListRefs { machine, .. }
         | ClientFrame::GitStatus { machine, .. }
+        | ClientFrame::GitPull { machine, .. }
         | ClientFrame::GitRunAction { machine, .. }
         | ClientFrame::GitCreateBranch { machine, .. }
         | ClientFrame::GitCheckoutBranch { machine, .. }
@@ -88,6 +89,7 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::PullRequestSetReaction { .. }
             | ClientFrame::PullRequestRequestReviewers { .. }
             | ClientFrame::PullRequestSetLabels { .. }
+            | ClientFrame::GitPull { .. }
             | ClientFrame::GitRunAction { .. }
             | ClientFrame::GitCreateBranch { .. }
             | ClientFrame::GitCheckoutBranch { .. }

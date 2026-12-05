@@ -5,8 +5,8 @@
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    InputMode, LaunchLineage, ModelSelection, ProjectId, RunId, RuntimeMode, ThreadId,
-    WorkspaceStrategy,
+    BotWorkKindKnown, InputMode, LaunchLineage, ModelSelection, ProjectId, RunId, RuntimeMode,
+    ThreadId, WorkspaceStrategy,
 };
 use goat2_host_api::{
     ErrorCode, OriginReportStatus, ReportDeliveryMode, SurfaceResult, ThreadListArgs,
@@ -68,6 +68,24 @@ pub enum PeerRpcBody {
     UiThreadPanel {
         #[serde(deserialize_with = "crate::ws::remote_panel::deserialize_ui_thread_panel")]
         frame: Box<goat2_contracts::ClientFrame>,
+    },
+    /// Machine-scoped settings and provider reads/mutations ([crate::peer::MESH_CAP_UI_REMOTE_SETTINGS]).
+    /// Closed allowlist; requires [crate::peer::PeerCapability::ManageSettings] (full peers only).
+    UiSettings {
+        #[serde(deserialize_with = "crate::ws::remote_settings::deserialize_ui_settings")]
+        frame: Box<goat2_contracts::ClientFrame>,
+    },
+    /// Target-side partial patch of an existing provider instance (`enabled` and/or `codeMode`),
+    /// preserving authoritative `driver`, `acpAgentId`, `displayName`, secrets, and other config
+    /// keys on the target host without round-tripping sanitized snapshots. Requires
+    /// [crate::peer::PeerCapability::ManageSettings] (full peers only).
+    UiPatchProviderInstance {
+        client_request_id: String,
+        instance_id: goat2_contracts::ProviderInstanceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enabled: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code_mode: Option<goat2_contracts::ProviderCodeMode>,
     },
     /// A person's attachment for one of the receiving host's threads ([crate::peer::MESH_CAP_UI_ATTACHMENTS]):
     /// the receiver makes (or finds) its own upload for these bytes and answers
@@ -142,6 +160,10 @@ pub enum PeerRpcBody {
         caller_thread_title: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launched_by: Option<LaunchLineage>,
+        /// What the launching bot dispatched this thread for; the receiver records it on the new
+        /// card. Sent only to a peer with [crate::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bot_work_kind: Option<BotWorkKindKnown>,
     },
     SendThread {
         caller_thread_id: ThreadId,
@@ -610,6 +632,82 @@ pub trait PeerDialer: Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S1b: `launch_thread` carries `botWorkKind` only when set (an older peer decodes the frame
+    /// with `deny_unknown_fields`), reads a frame without it, refuses an unknown kind, and
+    /// this host advertises the capability the sender checks.
+    #[test]
+    fn launch_thread_bot_work_kind_is_optional_closed_and_advertised() {
+        let frame = |kind: Option<Value>| {
+            let mut body = json!({"op":"launch_thread", "callerThreadId":"thr_a",
+                "callerRuntimeMode":"auto", "correlationId":"corr", "workKind":"launch",
+                "title":"Work"});
+            if let Some(kind) = kind {
+                body["botWorkKind"] = kind;
+            }
+            json!({"reqId":"r", "body": body})
+        };
+        let plain: PeerRpcRequest = serde_json::from_value(frame(None)).unwrap();
+        assert!(
+            serde_json::to_value(&plain).unwrap()["body"]
+                .get("botWorkKind")
+                .is_none()
+        );
+        let coding: PeerRpcRequest = serde_json::from_value(frame(Some(json!("coding")))).unwrap();
+        match &coding.body {
+            PeerRpcBody::LaunchThread { bot_work_kind, .. } => {
+                assert_eq!(*bot_work_kind, Some(BotWorkKindKnown::Coding));
+            }
+            other => panic!("expected launch_thread, got {other:?}"),
+        }
+        assert_eq!(
+            serde_json::to_value(&coding).unwrap()["body"]["botWorkKind"],
+            json!("coding")
+        );
+        assert!(serde_json::from_value::<PeerRpcRequest>(frame(Some(json!("chore")))).is_err());
+        // Like the other optional launch fields on this wire, null reads as absent.
+        let null: PeerRpcRequest = serde_json::from_value(frame(Some(Value::Null))).unwrap();
+        assert!(
+            serde_json::to_value(&null).unwrap()["body"]
+                .get("botWorkKind")
+                .is_none()
+        );
+        assert!(
+            crate::peer::MESH_CAPABILITIES
+                .contains(&crate::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND)
+        );
+    }
+
+    #[test]
+    fn ui_patch_provider_instance_wire_is_closed() {
+        let valid = json!({
+            "reqId": "r1",
+            "body": {
+                "op": "ui_patch_provider_instance",
+                "clientRequestId": "k1",
+                "instanceId": "codex",
+                "enabled": false,
+                "codeMode": "off"
+            }
+        });
+        assert!(serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok());
+        for forbidden in [
+            "displayName",
+            "acpAgentId",
+            "driver",
+            "config",
+            "environment",
+            "binaryPath",
+            "machine",
+        ] {
+            let mut bad = valid.clone();
+            bad["body"][forbidden] = json!("x");
+            assert!(
+                serde_json::from_value::<PeerRpcRequest>(bad).is_err(),
+                "ui_patch_provider_instance must reject {forbidden}"
+            );
+        }
+    }
 
     #[test]
     fn ui_control_wire_rejects_other_commands_extra_fields_and_forwarding() {

@@ -74,6 +74,7 @@ import {
   UNIT_MINUTES,
   WHEN_VALUES,
   formatSnoozePresetLabel,
+  narrowHostSnoozePresets,
   nextSnoozePresetCandidate,
   snoozePresetsChanged,
   sortSnoozeRows,
@@ -85,6 +86,7 @@ import {
   type GeneralSnoozeSettings,
 } from "./generalSnoozePrefs";
 import { ModelChip } from "../../../providers/ModelChip.tsx";
+import { RemoteProvidersScope } from "../../../providers/RemoteProvidersScope.tsx";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 
 const TIMESTAMP_FORMAT_KEYS: Readonly<Record<TimestampFormat, WebTranslationKey>> = {
@@ -172,7 +174,7 @@ export function GeneralSettingsScreen({
         <GeneralDisplaySection host={host} />
         {afterGeneralSlot}
         <ComposerSettingsSection />
-        <SnoozeSettingsSections />
+        <SnoozeSettingsSections host={host} />
         <ProjectsAndWorktreesSection host={host} />
         <TextGenerationSection host={host} renderModelPicker={renderModelPicker} />
         <ConfirmationsSection extraRows={confirmationsExtraRows} />
@@ -202,11 +204,16 @@ function GeneralDisplaySection({ host }: { readonly host: HostGeneralSettingsSta
         id="keep-awake-while-agents-work"
         title={gt("Keep awake while agents work")}
         description={gt("Prevent idle sleep during active runs on this machine. Closing a laptop lid can still put it to sleep.")}
-        status={keepAwakeSupported === false ? gt("This machine can't keep itself awake.") : keepAwakeSupported === true ? host.errors.keepAwakeWhileAgentsWork : undefined}
+        status={
+          !host.isRemoteScope && keepAwakeSupported === false
+            ? gt("This machine can't keep itself awake.")
+            : host.errors.keepAwakeWhileAgentsWork ??
+              (host.status === "unavailable" ? host.unavailableReason ?? undefined : undefined)
+        }
         control={<Switch
           aria-label={gt("Keep awake while agents work")}
           checked={host.settings.keepAwakeWhileAgentsWork}
-          disabled={!keepAwakeSupported || host.status !== "live" || host.saving.keepAwakeWhileAgentsWork}
+          disabled={(!host.isRemoteScope && !keepAwakeSupported) || host.status !== "live" || host.saving.keepAwakeWhileAgentsWork}
           onCheckedChange={(checked) => void host.save("keepAwakeWhileAgentsWork", { keepAwakeWhileAgentsWork: Boolean(checked) })}
         />}
       />
@@ -483,17 +490,32 @@ function LanguageRow() {
 }
 
 /** Adapted from GOAT v1 SnoozeSettingsSections.tsx & SnoozePresetsSettings.tsx @916b5ccc1b2. */
-function SnoozeSettingsSections() {
+function SnoozeSettingsSections({ host }: { readonly host: HostGeneralSettingsState }) {
   const webT = useWebT();
-  // Host-backed (C5-32): the values are the host's; a save goes through update_settings.
+  // Host-backed (C5-32): local scope uses the global snooze store; remote and "All environments" scopes
+  // read/write through the scoped host settings feed so edits apply only to the chosen machine(s).
   const snoozeStore = useSnoozeSettingsStore();
-  const snooze = snoozeStore.settings;
+  const useScopedFeed = host.isRemoteScope || host.isAllEnvironments || host.unavailableReason !== null;
+  const scopedNarrowed = narrowHostSnoozePresets(
+    host.settings.snoozePresets === undefined ? DEFAULT_SNOOZE_PRESETS : host.settings.snoozePresets,
+  );
+  const snooze: GeneralSnoozeSettings = useScopedFeed
+    ? {
+        snoozePresets: scopedNarrowed.known,
+        snoozeLimitedThreads: host.settings.snoozeLimitedThreads === true,
+        autoResumeLimitedThreads: host.settings.autoResumeLimitedThreads === true,
+      }
+    : snoozeStore.settings;
+  const effectiveStatus = useScopedFeed ? host.status : snoozeStore.status;
+  const unknownPresetCount = useScopedFeed
+    ? scopedNarrowed.unknownCount
+    : snoozeStore.unknownPresetCount;
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const hostStatus =
-    snoozeStore.status === "loading"
+    effectiveStatus === "loading"
       ? webT("settings.general.hostLoading")
-      : snoozeStore.status === "unavailable"
-        ? webT("settings.general.hostUnavailable")
+      : effectiveStatus === "unavailable"
+        ? host.unavailableReason ?? webT("settings.general.hostUnavailable")
         : null;
 
   const persistSnoozePatch = (patch: Partial<GeneralSnoozeSettings>, description: string): boolean => {
@@ -503,6 +525,28 @@ function SnoozeSettingsSections() {
         title: webT("settings.general.toast.notSaved"),
         description: message,
       });
+    if (useScopedFeed) {
+      if (host.status !== "live") {
+        refused(hostStatus ?? description);
+        return false;
+      }
+      void host
+        .saveRawPatch({
+          ...(patch.snoozePresets !== undefined
+            ? { snoozePresets: patch.snoozePresets.map((preset) => ({ ...preset })) }
+            : {}),
+          ...(patch.snoozeLimitedThreads !== undefined
+            ? { snoozeLimitedThreads: patch.snoozeLimitedThreads }
+            : {}),
+          ...(patch.autoResumeLimitedThreads !== undefined
+            ? { autoResumeLimitedThreads: patch.autoResumeLimitedThreads }
+            : {}),
+        })
+        .then((outcome) => {
+          if (!outcome.ok && !outcome.toastFired) refused(outcome.error);
+        });
+      return true;
+    }
     const ok = updateSnoozeSettings(patch, refused);
     if (!ok) refused(hostStatus ?? description);
     return ok;
@@ -512,12 +556,12 @@ function SnoozeSettingsSections() {
     <>
       <SettingsSection id="snooze" title={webT("settings.general.section.snooze")}>
         {hostStatus ? <LocalOnlyNotice>{hostStatus}</LocalOnlyNotice> : null}
-        {snoozeStore.unknownPresetCount > 0 ? (
+        {unknownPresetCount > 0 ? (
           <LocalOnlyNotice>
-            {snoozeStore.unknownPresetCount === 1
+            {unknownPresetCount === 1
               ? webT("settings.general.snooze.unknownOne")
               : webT("settings.general.snooze.unknownMany", {
-                  count: snoozeStore.unknownPresetCount,
+                  count: unknownPresetCount,
                 })}
           </LocalOnlyNotice>
         ) : null}
@@ -981,7 +1025,7 @@ function ProjectsAndWorktreesSection({ host }: { readonly host: HostGeneralSetti
     void host
       .save("newWorktreesStartFromOrigin", { newWorktreesStartFromOrigin: value })
       .then((outcome) => {
-        if (!outcome.ok) {
+        if (!outcome.ok && !outcome.toastFired) {
           toastManager.add({
             type: "error",
             title: webT("settings.general.toast.notSaved"),
@@ -1008,7 +1052,7 @@ function ProjectsAndWorktreesSection({ host }: { readonly host: HostGeneralSetti
           ) : loading ? (
             webT("settings.general.hostLoading")
           ) : unavailable ? (
-            webT("settings.general.hostUnavailable")
+            host.unavailableReason ?? webT("settings.general.hostUnavailable")
           ) : null
         }
         resetAction={
@@ -1059,7 +1103,7 @@ function TextGenerationSection({
     void host
       .save("textGenerationModelSelection", { textGenerationModelSelection: normalized })
       .then((outcome) => {
-        if (!outcome.ok) {
+        if (!outcome.ok && !outcome.toastFired) {
           toastManager.add({
             type: "error",
             title: webT("settings.general.textGeneration.modelNotSaved"),
@@ -1075,7 +1119,7 @@ function TextGenerationSection({
         textGenerationModelSelection: DEFAULT_TEXT_GENERATION_MODEL_SELECTION,
       })
       .then((outcome) => {
-        if (!outcome.ok) {
+        if (!outcome.ok && !outcome.toastFired) {
           toastManager.add({
             type: "error",
             title: webT("settings.general.textGeneration.modelNotSaved"),
@@ -1106,7 +1150,7 @@ function TextGenerationSection({
           ) : loading ? (
             webT("settings.general.hostLoading")
           ) : unavailable ? (
-            webT("settings.general.hostUnavailable")
+            host.unavailableReason ?? webT("settings.general.hostUnavailable")
           ) : null
         }
         resetAction={
@@ -1126,6 +1170,17 @@ function TextGenerationSection({
                 disabled: pickerDisabled,
                 onChange: commitModel,
               })
+            ) : host.isRemoteScope && host.remoteMachine ? (
+              <RemoteProvidersScope key={host.remoteMachine.nodeId} machine={host.remoteMachine}>
+                <ModelChip
+                  variant="field"
+                  popupAlign="end"
+                  selection={selection}
+                  label={webT("settings.general.section.textGeneration")}
+                  disabled={pickerDisabled}
+                  onChange={commitModel}
+                />
+              </RemoteProvidersScope>
             ) : (
               <ModelChip
                 variant="field"
@@ -1141,8 +1196,40 @@ function TextGenerationSection({
       />
 
       <ThreadTitleInstructionsRow host={host} />
+      <SourceControlWritingRows host={host} />
     </SettingsSection>
   );
+}
+
+/** v1 SourceControlWritingSettings.tsx:54-74, 212-369 @ 064e2b2814d. */
+function SourceControlWritingRows({ host }: { readonly host: HostGeneralSettingsState }) {
+  const style = host.settings.sourceControlWritingStyle ?? "repo_conventions";
+  const instructions = host.settings.sourceControlCustomInstructions ?? "";
+  const templates = host.settings.followChangeRequestTemplates ?? true;
+  const labels = { repo_conventions: "Repository conventions", conventional_commits: "Conventional Commits", custom: "Custom instructions" } as const;
+  const descriptions = {
+    repo_conventions: "Commit messages and pull request titles and descriptions match each project's history.",
+    conventional_commits: "Conventional Commit prefixes, with short pull request titles and descriptions.",
+    custom: "Your instructions shape commit messages and pull request titles and descriptions.",
+  } as const;
+  const disabled = host.status !== "live";
+  return <>
+    <SettingsRow id="source-control-writing-style" title="Commit and pull request writing" description={descriptions[style]} status={host.errors.sourceControlWritingStyle ? <span role="alert">{host.errors.sourceControlWritingStyle}</span> : null} control={
+      <Select value={style} disabled={disabled || host.saving.sourceControlWritingStyle === true} onValueChange={(value) => {
+        if (value === "repo_conventions" || value === "conventional_commits" || value === "custom") void host.save("sourceControlWritingStyle", { sourceControlWritingStyle: value });
+      }}>
+        <SelectTrigger aria-label="Commit and pull request writing"><SelectValue>{labels[style]}</SelectValue></SelectTrigger>
+        <SelectPopup align="end" alignItemWithTrigger={false}>
+          {Object.entries(labels).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+        </SelectPopup>
+      </Select>
+    } />
+    {style === "custom" ? <div className="mt-3 max-w-2xl pb-3.5"><Textarea key={instructions} defaultValue={instructions} disabled={disabled || host.saving.sourceControlCustomInstructions === true} aria-label="Custom commit and pull request instructions" rows={4} placeholder="Keep commit subjects under 60 characters. Keep pull request descriptions short and plain." onBlur={(event) => {
+      const next = event.currentTarget.value.trim();
+      if (next !== instructions) void host.save("sourceControlCustomInstructions", { sourceControlCustomInstructions: next });
+    }} />{host.errors.sourceControlCustomInstructions ? <span role="alert">{host.errors.sourceControlCustomInstructions}</span> : null}</div> : null}
+    <SettingsRow id="follow-change-request-templates" title="Follow pull request templates" description="Use the repository's pull request template when it has one." status={host.errors.followChangeRequestTemplates ? <span role="alert">{host.errors.followChangeRequestTemplates}</span> : null} control={<Switch aria-label="Follow pull request templates" checked={templates} disabled={disabled || host.saving.followChangeRequestTemplates === true} onCheckedChange={(checked) => void host.save("followChangeRequestTemplates", { followChangeRequestTemplates: Boolean(checked) })} />} />
+  </>;
 }
 
 /** Adapted from GOAT v1 ThreadTitleInstructionsSettings.tsx @916b5ccc1b2, wired to HostSettings.threadTitleInstructions. */
@@ -1182,7 +1269,7 @@ function ThreadTitleInstructionsRow({ host }: { readonly host: HostGeneralSettin
     const outcome = await host.save("threadTitleInstructions", {
       threadTitleInstructions: checked.value,
     });
-    if (!outcome.ok) {
+    if (!outcome.ok && !outcome.toastFired) {
       toastManager.add({
         type: "error",
         title: webT("settings.general.textGeneration.titleInstructionsNotSaved"),

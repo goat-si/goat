@@ -89,6 +89,29 @@ describe("GOAT 2 shell stream", () => {
     const { remoteOpenAsks: _count, ...oldThread } = encoded;
     expect(Schema.decodeUnknownSync(OrchestrationV2ThreadShellJson)(oldThread).remoteOpenAsks).toBeUndefined();
   });
+  it("keeps a bot's work kind on a card from another machine", async () => {
+    const machine = { nodeId: "peer-1", name: "Mac Studio" };
+    const host = makeHostDouble({ subscriptions: {
+      subscribe_cards: [
+        { type: "card_changed", card: { ...card("coding"), machine, status: "running", activeRunId: "run", botWorkKind: "coding" } },
+        { type: "card_changed", card: { ...card("plain"), machine } },
+        { type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 1 } },
+      ],
+      subscribe_projects: [{ type: "projects", projects: [] }],
+      subscribe_inbox: [{ type: "inbox", items: [] }],
+    } });
+    const snapshot = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      return yield* subscribeGoat2Shell(wire, {}, { includeRemote: true }).pipe(
+        Stream.filter((entry) => entry.kind === "snapshot"), Stream.runHead, Effect.map(Option.getOrThrow),
+      );
+    })));
+    if (snapshot.kind !== "snapshot") throw new Error("expected snapshot");
+    const byId = new Map(snapshot.snapshot.threads.map((thread) => [String(thread.id), thread]));
+    expect(byId.get("goat2-remote:peer-1:coding")).toMatchObject({ botWorkKind: "coding", activeRunId: "run", remoteMachine: machine });
+    expect(byId.get("goat2-remote:peer-1:plain")).toBeDefined();
+    expect(byId.get("goat2-remote:peer-1:plain")).not.toHaveProperty("botWorkKind");
+  });
   it("preserves the request hint from a peer without openAsks", async () => {
     const machine = { nodeId: "peer-1", name: "Mac Studio" };
     const host = makeHostDouble({ subscriptions: {

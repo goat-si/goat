@@ -1,0 +1,343 @@
+//! Workspace leases every GOAT 2 server of this user on this machine sees (GOAT 1 #3703).
+//!
+//! One server runs per data dir (docs/DECISIONS.md 2026-11-29), so a Dev, a Nightly and a release
+//! server can run side by side and use the same checkout. [super::lease] keeps holders of one
+//! process apart; this registry keeps servers apart. Ported from v1
+//! `apps/server/src/workspace/workspaceLeaseRegistry.ts` @ `905c3e48af9`: each server holds an OS
+//! lock on its holder file for life (v1: an SQLite lock), which the OS drops when it dies. A claim
+//! is a record naming its holder, published before the others are read, so of two conflicting
+//! claims at least one sees the other (both may back off). Records whose holder's lock can be
+//! taken are a dead server's and are removed. Conflicts follow [super::lease::conflicts], the same
+//! rule as in one process; v1 only knew exact leases and subtree holds, so its restores were not
+//! seen by other servers (#3703).
+//!
+//! Anything unreadable refuses the claim ([Refusal::Unavailable]): a doubt never lets two servers
+//! into the same folder.
+
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use super::lease::{Kind, conflicts};
+
+/// The registry folder for this user: `~/.goat2/workspace-leases`, shared by every data dir.
+pub fn default_dir(home: &Path) -> PathBuf {
+    home.join(".goat2").join("workspace-leases")
+}
+
+/// One server's membership: its holder lock, held until drop.
+#[derive(Debug)]
+pub struct Registry {
+    dir: PathBuf,
+    holder: String,
+    /// Held for life; `None` only after [Registry::crash] in tests.
+    _lock: Option<File>,
+    sequence: AtomicU64,
+}
+
+/// A published claim; its record is removed on drop.
+#[derive(Debug)]
+pub struct Record {
+    file: PathBuf,
+}
+
+impl Drop for Record {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.file);
+    }
+}
+
+/// Why a claim was not admitted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// A live server's claim conflicts; its kind.
+    Busy(Kind),
+    /// The registry could not be read or written; the detail is for the log.
+    Unavailable(String),
+}
+
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Exclusive => "exclusive",
+        Kind::Shared => "shared",
+        Kind::Restore => "restore",
+    }
+}
+
+fn kind_of(name: &str) -> Option<Kind> {
+    match name {
+        "exclusive" => Some(Kind::Exclusive),
+        "shared" => Some(Kind::Shared),
+        "restore" => Some(Kind::Restore),
+        _ => None,
+    }
+}
+
+fn holder_file(dir: &Path, holder: &str) -> PathBuf {
+    dir.join(format!("{holder}.holder"))
+}
+
+/// Whether the holder's server runs: true while its lock is held by someone else.
+fn holder_alive(dir: &Path, holder: &str) -> Result<bool, String> {
+    let file = holder_file(dir, holder);
+    let probe = match File::open(&file) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("{} could not be opened: {e}", file.display())),
+    };
+    match probe.try_lock() {
+        Ok(()) => Ok(false),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(e)) => {
+            Err(format!("{} could not be checked: {e}", file.display()))
+        }
+    }
+}
+
+impl Registry {
+    /// Joins the registry in `dir` until drop. Fails when the folder or the holder lock cannot be
+    /// made.
+    pub fn join(dir: &Path) -> std::io::Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        let holder = uuid::Uuid::new_v4().simple().to_string();
+        let file = holder_file(dir, &holder);
+        let lock = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&file)?;
+        if let Err(e) = lock.try_lock() {
+            let _ = std::fs::remove_file(&file);
+            return Err(std::io::Error::other(format!(
+                "the holder lock could not be taken: {e}"
+            )));
+        }
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            holder,
+            _lock: Some(lock),
+            sequence: AtomicU64::new(0),
+        })
+    }
+
+    /// Tests: what a killed server leaves (its records and holder file, without its lock).
+    #[cfg(test)]
+    fn crash(mut self) {
+        drop(self._lock.take());
+        std::mem::forget(self);
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Publishes a claim on the canonical `key` and keeps it unless a live server's claim
+    /// conflicts.
+    pub fn claim(&self, kind: Kind, key: &Path) -> Result<Record, Refusal> {
+        let Some(key_text) = key.to_str() else {
+            return Err(Refusal::Unavailable(format!(
+                "{} is not valid UTF-8",
+                key.display()
+            )));
+        };
+        let name = format!(
+            "{}.{}",
+            self.holder,
+            self.sequence.fetch_add(1, Ordering::Relaxed) + 1
+        );
+        let draft = self.dir.join(format!("{name}.tmp"));
+        let file = self.dir.join(format!("{name}.json"));
+        let body =
+            serde_json::json!({"holder": self.holder, "kind": kind_name(kind), "key": key_text});
+        let written = (|| -> std::io::Result<()> {
+            std::fs::create_dir_all(&self.dir)?;
+            let mut out = File::create(&draft)?;
+            out.write_all(body.to_string().as_bytes())?;
+            out.sync_all()?;
+            // Readers list .json files only, so a record is seen whole or not at all.
+            std::fs::rename(&draft, &file)
+        })();
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&draft);
+            return Err(Refusal::Unavailable(format!(
+                "a lease could not be recorded in {}: {e}",
+                self.dir.display()
+            )));
+        }
+        let record = Record { file };
+        match self.scan(kind, key) {
+            Ok(()) => Ok(record),
+            Err(refusal) => Err(refusal),
+        }
+    }
+
+    /// v1 `scan`: busy when another live server's record conflicts.
+    fn scan(&self, kind: Kind, key: &Path) -> Result<(), Refusal> {
+        let unavailable = |detail: String| Refusal::Unavailable(detail);
+        let unreadable = |e: std::io::Error| {
+            unavailable(format!("{} could not be read: {e}", self.dir.display()))
+        };
+        // Any entry that cannot be listed refuses the claim: it could be a conflicting record.
+        let names: Vec<String> = std::fs::read_dir(&self.dir)
+            .map_err(unreadable)?
+            .map(|entry| entry.map(|e| e.file_name().to_string_lossy().into_owned()))
+            .collect::<Result<_, _>>()
+            .map_err(unreadable)?;
+        let mut alive: std::collections::HashMap<String, bool> = Default::default();
+        for name in &names {
+            let Some(stem) = name.strip_suffix(".json") else {
+                continue;
+            };
+            let holder = stem.split('.').next().unwrap_or_default();
+            if holder == self.holder {
+                continue;
+            }
+            let live = match alive.get(holder) {
+                Some(live) => *live,
+                None => {
+                    let live = holder_alive(&self.dir, holder).map_err(unavailable)?;
+                    alive.insert(holder.to_owned(), live);
+                    if !live {
+                        // Its lock was free: that server is gone and nothing it claimed is in use.
+                        let prefix = format!("{holder}.");
+                        for leftover in names.iter().filter(|n| n.starts_with(&prefix)) {
+                            let _ = std::fs::remove_file(self.dir.join(leftover));
+                        }
+                    }
+                    live
+                }
+            };
+            if !live {
+                continue;
+            }
+            let path = self.dir.join(name);
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                // Released between the listing and this read.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(unavailable(format!(
+                        "{} could not be read: {e}",
+                        path.display()
+                    )));
+                }
+            };
+            let record: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            let (Some(held_kind), Some(held_key)) = (
+                record
+                    .get("kind")
+                    .and_then(|k| k.as_str())
+                    .and_then(kind_of),
+                record.get("key").and_then(|k| k.as_str()),
+            ) else {
+                return Err(unavailable(format!(
+                    "{} is not a lease record",
+                    path.display()
+                )));
+            };
+            if conflicts(kind, key, held_kind, Path::new(held_key)) {
+                return Err(Refusal::Busy(held_kind));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Registry {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(holder_file(&self.dir, &self.holder));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folders() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = dir.path().join("leases");
+        let wt = dir.path().join("wt");
+        let inside = wt.join("sub");
+        (dir, reg, wt, inside)
+    }
+
+    #[test]
+    fn claims_of_two_servers_follow_the_lease_rules() {
+        let (dir, reg, wt, inside) = folders();
+        let a = Registry::join(&reg).unwrap();
+        let b = Registry::join(&reg).unwrap();
+
+        let restore = a.claim(Kind::Restore, &wt).unwrap();
+        assert_eq!(
+            b.claim(Kind::Shared, &inside).unwrap_err(),
+            Refusal::Busy(Kind::Restore)
+        );
+        assert_eq!(
+            b.claim(Kind::Shared, &wt).unwrap_err(),
+            Refusal::Busy(Kind::Restore)
+        );
+        assert!(b.claim(Kind::Exclusive, dir.path()).is_err());
+        assert!(b.claim(Kind::Restore, &inside).is_err());
+        // A run does not start around it either; one already going there does not stop a restore.
+        assert_eq!(
+            b.claim(Kind::Shared, dir.path()).unwrap_err(),
+            Refusal::Busy(Kind::Restore)
+        );
+        drop(restore);
+        let around = b.claim(Kind::Shared, dir.path()).unwrap();
+        let restore = a.claim(Kind::Restore, &wt).unwrap();
+        drop((around, restore));
+
+        let run = b.claim(Kind::Shared, &inside).unwrap();
+        assert_eq!(
+            a.claim(Kind::Restore, &wt).unwrap_err(),
+            Refusal::Busy(Kind::Shared)
+        );
+        assert_eq!(
+            a.claim(Kind::Exclusive, &wt).unwrap_err(),
+            Refusal::Busy(Kind::Shared)
+        );
+        assert!(
+            a.claim(Kind::Shared, &wt).is_ok(),
+            "runs never exclude runs"
+        );
+        drop(run);
+        assert!(a.claim(Kind::Restore, &wt).is_ok());
+        // A refused claim leaves no record behind.
+        let left: Vec<_> = std::fs::read_dir(&reg)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn a_dead_servers_claims_are_dropped_and_a_bad_record_refuses() {
+        let (_dir, reg, wt, inside) = folders();
+        let live = Registry::join(&reg).unwrap();
+        let dead = Registry::join(&reg).unwrap();
+        std::mem::forget(dead.claim(Kind::Restore, &wt).unwrap());
+        assert!(
+            live.claim(Kind::Shared, &inside).is_err(),
+            "alive, it holds"
+        );
+        dead.crash();
+        assert!(live.claim(Kind::Shared, &inside).is_ok());
+        let names: Vec<String> = std::fs::read_dir(&reg)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| !n.starts_with(&live.holder))
+            .collect();
+        assert!(names.is_empty(), "a dead server's files stay: {names:?}");
+
+        let other = Registry::join(&reg).unwrap();
+        std::fs::write(reg.join(format!("{}.9.json", other.holder)), "{").unwrap();
+        assert!(matches!(
+            live.claim(Kind::Shared, &wt),
+            Err(Refusal::Unavailable(_))
+        ));
+    }
+}

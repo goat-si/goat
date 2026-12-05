@@ -96,6 +96,16 @@ pub(super) async fn is_operation_ref(
     cwd: &Path,
     head: &str,
 ) -> Result<bool, GitActionError> {
+    is_operation_ref_capped(git, cwd, head, None).await
+}
+
+/// [`is_operation_ref`] with an output cap override (tests).
+pub(super) async fn is_operation_ref_capped(
+    git: &Git,
+    cwd: &Path,
+    head: &str,
+    max_stdout: Option<usize>,
+) -> Result<bool, GitActionError> {
     let out = git
         .run(
             "git_actions.partial_commit.operation_ref",
@@ -109,10 +119,17 @@ pub(super) async fn is_operation_ref(
                 "--symbolic-full-name",
                 head,
             ],
-            quick(true),
+            GitOptions {
+                max_stdout,
+                ..quick(true)
+            },
         )
         .await
         .map_err(|_| GitActionError::GitFailed(CHECK_FAILED.to_owned()))?;
+    // A cut-off answer cannot prove the ref is not an open operation (review R2 P2).
+    if out.stdout_truncated || out.stdout_unfinished {
+        return Err(GitActionError::GitFailed(CHECK_FAILED.to_owned()));
+    }
     Ok(out.success() && out.stdout.trim() == head)
 }
 
