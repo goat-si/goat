@@ -254,6 +254,16 @@ const maskOf = (card: HTMLElement | null) => card?.querySelector<HTMLElement>("[
 const masked = () => maskOf(article()) !== null || article()?.textContent?.includes("A person is in control") === true;
 const shotCard = () => document.querySelector<HTMLElement>('aside[aria-label] article[aria-label^="shot.test"]');
 
+it("masks an expanded hosted card for human input even before a host takeover arrives", async () => {
+  const { frame, runtimeTabId } = await mount({ width: 1600, height: 900 }, 120);
+  await expect.poll(middleOfPicture).toBe(frame);
+  await userEvent.click(document.querySelector<HTMLElement>('[data-agent-card-overlay] [aria-label="Expand"]')!);
+  reportController(runtimeTabId, "human");
+  await expect.poll(() => maskOf(article())).toBe("person");
+  expect(middleOfPicture()).not.toBe(frame);
+  reportController(runtimeTabId, "none");
+});
+
 it("keeps an expanded card masked for another window's person hold and unknown ownership", async () => {
   const { id, frame, runtimeTabId, fake } = await mount({ width: 1600, height: 900 }, 120);
   await expect.poll(middleOfPicture).toBe(frame);
