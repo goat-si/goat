@@ -85,9 +85,10 @@ pub const DEFAULT_MAX_CHILD_LINKS: usize = 8;
 
 /// Default extra card links for machines whose last status shows running or waiting threads and that nothing else
 /// links (owner 2026-12-05, docs/lanes/goat2_fleet_scale_100.md F1: "if 100 machines are working at once, all 100 must
-/// be visible"). One link per working machine, so the pool scales with the work, never with the fleet's idle size; the
-/// total stays bounded at `max_active_links + max_child_links + max_work_links` (8 + 8 + 96 = 112 Pen streams, each one
-/// card projection of at most [crate::remote_links::REMOTE_CARDS_CAP] cards).
+/// be visible"). One link per working machine, so the pool scales with the work, never with the fleet's idle size; card
+/// links stay bounded at `max_active_links + max_child_links + max_work_links` (8 + 8 + 96 = 112, each one card
+/// projection of at most [crate::remote_links::REMOTE_CARDS_CAP] cards), and pooled mux streams (status refresh, RPCs)
+/// by the same number, so at most 224 Pen streams to other machines in all.
 pub const DEFAULT_MAX_WORK_LINKS: usize = 96;
 
 /// A machine counts as working for this long after a status last showed running or waiting threads, so a finished
