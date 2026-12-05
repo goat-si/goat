@@ -4,6 +4,29 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { DeviceAssetSource } from "./model.ts";
 import { createDisplayProjection, updateDisplayUv, type PhoneDisplayLayout } from "./phoneScene.ts";
 
+const modelBytes = new Map<string, Promise<ArrayBuffer>>();
+function getModelBytes(url: string): Promise<ArrayBuffer> {
+  const cached = modelBytes.get(url);
+  if (cached) return cached;
+  const request = fetch(url).then((response) => {
+    if (!response.ok) throw new Error(`Device model request failed: ${response.status}`);
+    return response.arrayBuffer();
+  }).catch((cause: unknown) => {
+    if (modelBytes.get(url) === request) modelBytes.delete(url);
+    throw cause;
+  });
+  modelBytes.set(url, request);
+  if (modelBytes.size > 8) {
+    const oldest = modelBytes.keys().next().value;
+    if (oldest !== undefined) modelBytes.delete(oldest);
+  }
+  return request;
+}
+
+export function preloadDeviceModel(source: DeviceAssetSource | null): void {
+  if (source) void getModelBytes(source.url).catch(() => {});
+}
+
 /** GLB resources belong to one viewer; the live framebuffer texture belongs to its stream presentation. */
 export function disposeDeviceModel(root: Object3D) {
   const geometries = new Set<Mesh["geometry"]>();
@@ -101,10 +124,23 @@ export function createImportedPhoneScene(
 }
 
 export async function loadDeviceModel(source: DeviceAssetSource, signal: AbortSignal) {
-  const response = await fetch(source.url, { signal });
-  if (!response.ok) throw new Error(`Device model request failed: ${response.status}`);
-  const data = await response.arrayBuffer();
   signal.throwIfAborted();
+  const cached = await new Promise<ArrayBuffer>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    getModelBytes(source.url).then(
+      (buffer) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(buffer);
+      },
+      (cause: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(cause);
+      },
+    );
+  });
+  signal.throwIfAborted();
+  const data = cached.slice(0);
   const gltf = await new GLTFLoader().parseAsync(
     data,
     new URL(".", new URL(source.url, globalThis.location.href)).href,

@@ -10,6 +10,8 @@ import {
   MeshPhysicalMaterial,
   MeshStandardMaterial,
   Plane,
+  Ray,
+  Matrix4,
   Raycaster,
   Shape,
   ShapeGeometry,
@@ -269,6 +271,8 @@ export function createDisplayProjection(
   const raycaster = new Raycaster();
   const pointer = new Vector2();
   const local = new Vector3();
+  const localRay = new Ray();
+  const inverse = new Matrix4();
   display.geometry.computeBoundingBox();
   const z = display.position.z + (display.geometry.boundingBox?.max.z ?? 0);
   const plane = new Plane(new Vector3(0, 0, 1), -z);
@@ -277,14 +281,11 @@ export function createDisplayProjection(
     camera.updateMatrixWorld(true);
     pointer.set(x * 2 - 1, 1 - y * 2);
     raycaster.setFromCamera(pointer, camera);
+    localRay.copy(raycaster.ray).applyMatrix4(inverse.copy(orientation.matrixWorld).invert());
+    if ((!captured && localRay.direction.z >= 0) || !localRay.intersectPlane(plane, local)) return null;
     if (!captured) {
-      const hit = raycaster.intersectObject(display, false)[0];
-      if (!hit) return null;
-      local.copy(hit.point);
-      orientation.worldToLocal(local);
-    } else {
-      const ray = raycaster.ray.clone().applyMatrix4(orientation.matrixWorld.clone().invert());
-      if (!ray.intersectPlane(plane, local)) return null;
+      if (Math.abs(local.x) > width / 2 || Math.abs(local.y) > height / 2) return null;
+      if (!raycaster.intersectObject(display, false)[0]) return null;
     }
     const u = Math.min(1, Math.max(0, (local.x + width / 2) / width));
     const v = Math.min(1, Math.max(0, (local.y + height / 2) / height));

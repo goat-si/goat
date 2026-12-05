@@ -13,7 +13,8 @@ import { useDeviceHubAccess } from "~/state/device";
 import { resolveDeviceShape } from "@goat/client-runtime/device/shape-profile";
 import { deviceKeyboard, deviceModel } from "./deviceModels";
 import { fitDeviceFrame } from "./deviceFrameLayout";
-import { DevicePhoneViewport } from "./DevicePhoneViewport";
+import { DevicePhoneViewport, preloadPhoneViewer } from "./DevicePhoneViewport";
+import { useDocumentVisible } from "./useDocumentVisible";
 import { DeviceLoadingView } from "./DeviceLoadingView";
 import type { DeviceAxElement } from "./deviceHubApi";
 import { deviceAxElementsAtom } from "./deviceHubAtoms";
@@ -94,7 +95,7 @@ export function DeviceStreamView(props: {
   /** Lets a parent read this view's own stream state, such as its screen size. */
   readonly viewId?: string;
 }) {
-  const [presentation, setPresentation] = useState<"phone" | "flat">("flat");
+  const [presentation, setPresentation] = useState<"phone" | "flat">(() => props.allowPhoneView ? "phone" : "flat");
   const [keyboardAttached, setKeyboardAttached] = useState(false);
   const cancelPhoneInputRef = useRef<(() => void) | null>(null);
   const cancelPhoneInput = () => cancelPhoneInputRef.current?.();
@@ -106,10 +107,12 @@ export function DeviceStreamView(props: {
     cancelPhoneInputRef.current = cancel;
   };
   const access = useDeviceHubAccess(props.environmentId, props.hostId);
+  const documentVisible = useDocumentVisible();
+  const activeVisible = props.visible && documentVisible;
   const ownViewId = useId();
   const viewId = props.viewId ?? ownViewId;
   const session = useAtomValue(
-    access && props.visible
+    access && activeVisible
       ? deviceStreamSessionAtom({
           environmentId: props.environmentId,
           hostId: props.hostId,
@@ -137,6 +140,11 @@ export function DeviceStreamView(props: {
     return () => canvas.remove();
   };
 
+  useEffect(() => {
+    if (props.allowPhoneView && activeVisible && presentation === "phone")
+      preloadPhoneViewer(deviceModel(props.platform, props.deviceName ?? ""));
+  }, [props.allowPhoneView, activeVisible, props.platform, props.deviceName, presentation]);
+
   const aspect = screenAspect(props.platform, screen);
 
   const retainingFrame =
@@ -146,7 +154,7 @@ export function DeviceStreamView(props: {
   const showPhone =
     props.allowPhoneView &&
     (status === "streaming" || retainingFrame) &&
-    props.visible &&
+    activeVisible &&
     presentation === "phone" &&
     !phoneUnavailable &&
     !mjpegUrl &&
@@ -155,9 +163,11 @@ export function DeviceStreamView(props: {
 
   // Fit the frame in both dimensions; pinned CSS height plus a width clamp distorts aspect-ratio.
   const [host, setHost] = useState({ width: 0, height: 0 });
+  const pointerRect = useRef<DOMRect | null>(null);
   const hostRef = (element: HTMLDivElement | null) => {
     if (!element) return;
     const update = () => {
+      pointerRect.current = null;
       const rect = element.getBoundingClientRect();
       setHost((current) =>
         current.width === rect.width && current.height === rect.height
@@ -168,7 +178,7 @@ export function DeviceStreamView(props: {
     update();
     return observeResize(element, update);
   };
-  const frame = fitDeviceFrame(aspect, host.width, host.height, controlsInset);
+  const frame = fitDeviceFrame(aspect, host.width, host.height, controlsInset, props.allowPhoneView ? 16 : 0);
 
   const rotation = screenRotation(props.platform, screen);
 
@@ -188,7 +198,7 @@ export function DeviceStreamView(props: {
       };
 
   const axResult = useAtomValue(
-    props.axOverlay && access && props.visible
+    props.axOverlay && access && activeVisible
       ? deviceAxElementsAtom({ access, platform: props.platform, deviceId: props.deviceId })
       : NO_AX_ATOM,
   );
@@ -202,7 +212,7 @@ export function DeviceStreamView(props: {
     };
   }, [client, inputState.connected]);
   const normalizedPoint = (event: React.PointerEvent<HTMLElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect();
+    const rect = pointerRect.current ?? (pointerRect.current = event.currentTarget.getBoundingClientRect());
     const x = (event.clientX - rect.left) / rect.width;
     const y = (event.clientY - rect.top) / rect.height;
     return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
@@ -213,6 +223,7 @@ export function DeviceStreamView(props: {
     if (pointer?.id !== event.pointerId) return;
     activePointer.current = null;
     const { x, y } = event.type === "lostpointercapture" ? pointer : normalizedPoint(event);
+    pointerRect.current = null;
     client?.sendTouch("end", x, y);
   };
 
@@ -235,6 +246,11 @@ export function DeviceStreamView(props: {
     name: props.deviceName ?? "",
     portraitAspect: Math.min(aspect, 1 / aspect),
   });
+  const showFlatBezel = props.allowPhoneView && !showPhone && frame.width > 0 && frame.height > 0;
+  const flatScreenRadius = showFlatBezel
+    ? Math.round(Math.min(frame.width, frame.height) * (profile.id.includes("tablet") ? 0.04 : 0.115))
+    : 0;
+  const flatBezelPadding = showFlatBezel ? 6 : 0;
 
   return (
     <div
@@ -312,13 +328,38 @@ export function DeviceStreamView(props: {
         }}
       >
         <div
-          className={cn("relative select-none", showPhone && "invisible pointer-events-none")}
-          style={{ width: frame.width, height: frame.height }}
+          data-device-bezel={showFlatBezel ? profile.id : undefined}
+          className={cn(
+            showFlatBezel &&
+              "bg-zinc-900 shadow-2xl ring-1 ring-white/15 dark:bg-zinc-800 dark:ring-white/20",
+          )}
+          style={
+            showFlatBezel
+              ? {
+                  padding: flatBezelPadding,
+                  borderRadius: flatScreenRadius + flatBezelPadding,
+                }
+              : undefined
+          }
+        >
+        <div
+          data-device-screen=""
+          className={cn(
+            "relative select-none",
+            showFlatBezel && "overflow-hidden bg-black",
+            showPhone && "invisible pointer-events-none",
+          )}
+          style={{
+            width: frame.width,
+            height: frame.height,
+            ...(showFlatBezel ? { borderRadius: flatScreenRadius } : {}),
+          }}
           onPointerDown={(event) => {
             if (event.button !== 0 || !inputState.connected || activePointer.current !== null)
               return;
             event.currentTarget.setPointerCapture(event.pointerId);
-            (event.currentTarget.parentElement as HTMLElement | null)?.focus();
+            pointerRect.current = event.currentTarget.getBoundingClientRect();
+            (event.currentTarget.closest('[role="application"]') as HTMLElement | null)?.focus();
             const { x, y } = normalizedPoint(event);
             activePointer.current = { id: event.pointerId, x, y };
             client?.sendTouch("begin", x, y);
@@ -338,7 +379,7 @@ export function DeviceStreamView(props: {
             className={cn("absolute top-0 left-0", mjpegUrl && "hidden")}
             style={mediaStyle}
           />
-          {props.visible && access && mjpegUrl ? (
+          {activeVisible && access && mjpegUrl ? (
             <img
               key={mjpegGeneration}
               ref={attachMjpegImage}
@@ -371,6 +412,7 @@ export function DeviceStreamView(props: {
             </div>
           ) : null}
         </div>
+        </div>
         {session && showPhone ? (
           <DevicePhoneViewport
             profile={profile}
@@ -378,6 +420,7 @@ export function DeviceStreamView(props: {
             accessory={keyboardAttached ? keyboardSource : null}
             source={session.canvas}
             onFrameListener={session.setFrameListener}
+            onDirectFrameSink={session.setDirectFrameSink}
             client={session.stream}
             onInputCancel={onInputCancel}
             onResetReady={onResetReady}

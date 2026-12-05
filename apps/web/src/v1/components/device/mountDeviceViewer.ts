@@ -1,6 +1,7 @@
 // Adapted from v1 apps/web/src/components/device/mountDeviceViewer.ts @ 916b5ccc1b2:
 // reads window.goat2Desktop?.onTrackpadScrollEnd (with fallback to window.desktopBridge)
 // so Electron's goat2:trackpad-scroll-end IPC releases 3D trackpad orbit.
+import type { DeviceFrameSink } from "@goat/client-runtime/device/frame";
 import { createPhoneInteraction } from "@goat/client-runtime/device/phone-interaction";
 import { observeResize } from "../../lib/observeResize";
 import { bindPhoneTrackpad } from "./phoneTrackpad";
@@ -24,6 +25,8 @@ interface MountableViewer {
 export interface DeviceViewerReady {
   /** Draws the latest decoded frame; registered as the stream's frame listener. */
   readonly frame: () => void;
+  /** Optional direct GPU upload sink bypassing intermediate 2D canvas copies. */
+  readonly directFrame?: DeviceFrameSink;
   readonly pinch?: TrackpadPinch;
   readonly dispose?: () => void;
 }
@@ -45,6 +48,7 @@ export function mountDeviceViewer<V extends MountableViewer>(
     readonly onInputCancel: (cancel: (() => void) | null) => void;
     readonly onResetReady: (reset: (() => void) | null) => void;
     readonly onFrameListener: (listener: (() => void) | null) => void;
+    readonly onDirectFrameSink?: ((sink: DeviceFrameSink | null) => void) | undefined;
     readonly onUnavailable: () => void;
     readonly cancelInput?: (viewer: V) => void;
     readonly ready: (context: {
@@ -88,6 +92,7 @@ export function mountDeviceViewer<V extends MountableViewer>(
       resize();
       mounted = options.ready({ viewer, cancelTrackpad: () => trackpad?.cancel() });
       options.onFrameListener(mounted.frame);
+      if (mounted.directFrame) options.onDirectFrameSink?.(mounted.directFrame);
       mounted.frame();
       trackpad = bindPhoneTrackpad(canvas, interaction, mounted.pinch);
       const subscribeTrackpadEnd =
@@ -107,6 +112,7 @@ export function mountDeviceViewer<V extends MountableViewer>(
     options.onInputCancel(null);
     options.onResetReady(null);
     options.onFrameListener(null);
+    options.onDirectFrameSink?.(null);
     stopObserving();
     window.removeEventListener("blur", blur);
     viewerRef.current?.dispose();

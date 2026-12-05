@@ -1,4 +1,4 @@
-import { createCanvasFrameSink } from "@goat/client-runtime/device/frame";
+import { createCanvasFrameSink, type DeviceFrameSink } from "@goat/client-runtime/device/frame";
 import type { DuoControlState } from "@goat/client-runtime/device/duo-control";
 import {
   createDeviceStreamClient,
@@ -30,6 +30,8 @@ export interface DeviceStreamSession {
   /** The stream draws here; the view mounts it and the 3D viewers sample it. */
   readonly canvas: HTMLCanvasElement;
   readonly setFrameListener: (listener: (() => void) | null) => void;
+  /** Optional direct GPU frame sink (e.g. WebGL2 texSubImage2D) to bypass 2D canvas copies in 3D mode. */
+  readonly setDirectFrameSink: (sink: DeviceFrameSink | null) => void;
   /** Called when the hub rejects a Duo control, so the 3D viewer drops its optimistic pose. */
   readonly setControlRejectedListener: (listener: (() => void) | null) => void;
   readonly markPhoneUnavailable: () => void;
@@ -80,9 +82,17 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
     canvas.style.width = "100%";
     canvas.style.height = "100%";
     let frameListener: (() => void) | null = null;
+    let directFrameSink: DeviceFrameSink | null = null;
     let controlRejectedListener: (() => void) | null = null;
     let state = IDLE_DEVICE_STREAM_STATE;
     let session: DeviceStreamSession;
+    const canvasSink = createCanvasFrameSink(canvas, () => frameListener?.());
+    const frameSink: DeviceFrameSink = {
+      present(source, width, height) {
+        if (directFrameSink?.present(source, width, height)) return true;
+        return canvasSink.present(source, width, height);
+      },
+    };
     const update = (patch: Partial<DeviceStreamState>) => {
       state = { ...state, ...patch };
       session = { ...session, state };
@@ -90,7 +100,7 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
     };
     const client = createDeviceStreamClient(
       { platform: key.platform, deviceId: key.deviceId, access: key.access },
-      createCanvasFrameSink(canvas, () => frameListener?.()),
+      frameSink,
       {
         onDuoControl: (duoControl) => {
           if (duoControl.error && duoControl.error !== state.duoControl.error)
@@ -118,6 +128,9 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
       setFrameListener: (listener) => {
         frameListener = listener;
       },
+      setDirectFrameSink: (sink) => {
+        directFrameSink = sink;
+      },
       setControlRejectedListener: (listener) => {
         controlRejectedListener = listener;
       },
@@ -131,6 +144,11 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
     };
     get.addFinalizer(() => {
       client.stop();
+      frameListener = null;
+      directFrameSink = null;
+      controlRejectedListener = null;
+      canvas.width = 0;
+      canvas.height = 0;
       get.registry.set(screenAtom, null);
     });
     client.start();

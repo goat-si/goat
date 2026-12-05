@@ -1,0 +1,432 @@
+// @vitest-environment jsdom
+import {
+  DeviceHostId,
+  DeviceId,
+  EnvironmentId,
+  ThreadId,
+  type DeviceServiceState,
+} from "@goat/contracts";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { scopeThreadRef } from "@goat/client-runtime/environment";
+
+import { DeviceControlsRail } from "./DeviceControlsRail";
+import { DevicePanel } from "./DevicePanel";
+import { DeviceStreamView, type DeviceViewControls } from "./DeviceStreamView";
+import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
+import { resetDeviceStateStoreForTests } from "../../seam/state/device";
+import { setGoat2Navigator } from "../../seam/npm/tanstack-react-router";
+
+const mockState = vi.hoisted(() => ({
+  session: null as {
+    stream: {
+      start: ReturnType<typeof vi.fn>;
+      stop: ReturnType<typeof vi.fn>;
+      setMjpegImage: ReturnType<typeof vi.fn>;
+      sendTouch: ReturnType<typeof vi.fn>;
+      sendKey: ReturnType<typeof vi.fn>;
+      sendText: ReturnType<typeof vi.fn>;
+      pressButton: ReturnType<typeof vi.fn>;
+      rotate: ReturnType<typeof vi.fn>;
+      setOrientation: ReturnType<typeof vi.fn>;
+      controlDuo: ReturnType<typeof vi.fn>;
+      setDuoPanels: ReturnType<typeof vi.fn>;
+      sendRawTouch: ReturnType<typeof vi.fn>;
+    };
+    canvas: HTMLCanvasElement;
+    setFrameListener: ReturnType<typeof vi.fn>;
+    setDirectFrameSink: ReturnType<typeof vi.fn>;
+    setControlRejectedListener: ReturnType<typeof vi.fn>;
+    markPhoneUnavailable: ReturnType<typeof vi.fn>;
+    reconnect: ReturnType<typeof vi.fn>;
+    state: {
+      status: "connecting" | "streaming" | "error";
+      detail: string | undefined;
+      hasFrame: boolean;
+      screen: { width: number; height: number; orientation: "portrait" } | null;
+      mjpegUrl: string | null;
+      mjpegGeneration: number;
+      input: { connected: boolean };
+      duoControl: { pending: boolean; requested: null; error: null };
+      phoneUnavailable: boolean;
+    };
+  } | null,
+  access: {
+    httpBase: "http://127.0.0.1:49201/api/device-hub",
+    wsBase: "ws://127.0.0.1:49201/api/device-hub",
+    query: { hostId: "local" },
+    credentials: false,
+  },
+  phoneViewportMounts: 0,
+}));
+
+vi.mock("./DevicePhoneViewport", () => ({
+  preloadPhoneViewer: vi.fn(),
+  DevicePhoneViewport: (props: { model: { id: string } | null }) => {
+    mockState.phoneViewportMounts++;
+    return createElement("div", {
+      "data-testid": "mock-phone-viewport",
+      "data-model-id": props.model?.id ?? "procedural",
+    });
+  },
+}));
+
+vi.mock("./deviceStreamSession", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./deviceStreamSession")>();
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...actual,
+    deviceStreamSessionAtom: () => Atom.make(() => mockState.session),
+  };
+});
+
+vi.mock("~/state/device", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../seam/state/device")>();
+  return {
+    ...actual,
+    useDeviceHubAccess: () => mockState.access,
+  };
+});
+
+class FakeEventSource {
+  readonly url: string;
+  constructor(url: string) {
+    this.url = url;
+  }
+  addEventListener() {}
+  close() {}
+}
+
+const ENV_ID = EnvironmentId.make("goat2-local");
+const HOST_ID = DeviceHostId.make("local");
+const DEVICE_ID = DeviceId.make("SIM-GOAT-DEV");
+const THREAD_ID = ThreadId.make("thread-l1-parity");
+
+function makeSession(overrides: Partial<NonNullable<typeof mockState.session>["state"]> = {}) {
+  return {
+    stream: {
+      start: vi.fn(),
+      stop: vi.fn(),
+      setMjpegImage: vi.fn(),
+      sendTouch: vi.fn(),
+      sendKey: vi.fn(),
+      sendText: vi.fn(),
+      pressButton: vi.fn(),
+      rotate: vi.fn(),
+      setOrientation: vi.fn(),
+      controlDuo: vi.fn(),
+      setDuoPanels: vi.fn(),
+      sendRawTouch: vi.fn(),
+    },
+    canvas: document.createElement("canvas"),
+    setFrameListener: vi.fn(),
+    setDirectFrameSink: vi.fn(),
+    setControlRejectedListener: vi.fn(),
+    markPhoneUnavailable: vi.fn(),
+    reconnect: vi.fn(),
+    state: {
+      status: "streaming" as const,
+      detail: undefined,
+      hasFrame: true,
+      screen: { width: 390, height: 844, orientation: "portrait" as const },
+      mjpegUrl: null,
+      mjpegGeneration: 0,
+      input: { connected: true },
+      duoControl: { pending: false, requested: null, error: null },
+      phoneUnavailable: false,
+      ...overrides,
+    },
+  };
+}
+
+function makeDeviceState(active: boolean): DeviceServiceState {
+  return {
+    hosts: [
+      {
+        id: HOST_ID,
+        kind: "local",
+        label: "This machine",
+        platforms: [{ platform: "ios", available: true }],
+        hubInstalled: true,
+        agentDeviceInstalled: false,
+      },
+    ],
+    hostStatus: "ready",
+    hostStatuses: { [HOST_ID]: { status: "ready" } },
+    devices: [
+      {
+        hostId: HOST_ID,
+        id: DEVICE_ID,
+        platform: "ios",
+        name: "GOAT Dev iPhone",
+        version: "iOS 27.0",
+        booted: true,
+        physical: false,
+      },
+    ],
+    sessions: active
+      ? [
+          {
+            threadId: THREAD_ID,
+            hostId: HOST_ID,
+            deviceId: DEVICE_ID,
+            platform: "ios",
+            openedAt: "2026-12-05T00:00:00.000Z",
+          },
+        ]
+      : [],
+    onboardingCompleted: true,
+    agentAccessEnabled: false,
+    hubBasePath: "/api/device-hub",
+    revision: 1,
+  };
+}
+
+describe("DeviceStreamView & DevicePanel parity", () => {
+  const originalFetch = globalThis.fetch;
+  const originalEventSource = globalThis.EventSource;
+  const originalResizeObserver = globalThis.ResizeObserver;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    mockState.phoneViewportMounts = 0;
+    mockState.session = makeSession();
+    resetDeviceStateStoreForTests();
+    window.goat2Host = { wsUrl: "ws://127.0.0.1:49201/ws", token: "test-token" };
+    globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+  });
+
+  afterEach(() => {
+    resetDeviceStateStoreForTests();
+    delete window.goat2Host;
+    globalThis.fetch = originalFetch;
+    globalThis.EventSource = originalEventSource;
+    globalThis.ResizeObserver = originalResizeObserver;
+    document.body.innerHTML = "";
+  });
+
+  it("defaults to 3D phone view with resolved GOAT Dev iPhone model, falls back to framed flat bezel, and caches pointer rect during drag", async () => {
+    let latestControls: DeviceViewControls | null = null;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute("role") === "application") {
+        return new DOMRect(0, 0, 500, 800);
+      }
+      if (this.hasAttribute("data-device-screen")) {
+        return new DOMRect(50, 20, 300, 650);
+      }
+      return new DOMRect(0, 0, 500, 800);
+    });
+
+    await act(async () => {
+      root.render(
+        createElement(
+          AppAtomRegistryProvider,
+          null,
+          createElement(DeviceStreamView, {
+            environmentId: ENV_ID,
+            platform: "ios",
+            deviceId: DEVICE_ID,
+            deviceName: "GOAT Dev iPhone",
+            hostId: HOST_ID,
+            visible: true,
+            allowPhoneView: true,
+            renderControls: (view) => {
+              latestControls = view;
+              return null;
+            },
+          }),
+        ),
+      );
+    });
+
+    // Opens directly into 3D phone view with iphone-18-pro.glb resolved for "GOAT Dev iPhone".
+    expect(latestControls?.phone).toBe(true);
+    const viewport = host.querySelector('[data-testid="mock-phone-viewport"]');
+    expect(viewport).not.toBeNull();
+    expect(viewport?.getAttribute("data-model-id")).toBe("iphone-18-pro");
+
+    // Switch to Flat view: shows framed bezel with proportional rounded corners.
+    await act(async () => {
+      latestControls?.showFlat();
+    });
+    expect(latestControls?.phone).toBe(false);
+    const bezel = host.querySelector("[data-device-bezel]");
+    expect(bezel?.getAttribute("data-device-bezel")).toBe("ios-phone");
+    const screenEl = host.querySelector<HTMLElement>("[data-device-screen]")!;
+    expect(Number.parseInt(screenEl.style.borderRadius, 10)).toBeGreaterThan(0);
+
+    // Drag across flat screen: getBoundingClientRect is read once on pointerdown, not on every pointermove.
+    screenEl.setPointerCapture = vi.fn();
+    rectSpy.mockClear();
+    await act(async () => {
+      screenEl.dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 200, clientY: 345 }),
+      );
+      screenEl.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, clientX: 210, clientY: 360 }),
+      );
+      screenEl.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, clientX: 220, clientY: 375 }),
+      );
+      screenEl.dispatchEvent(
+        new MouseEvent("pointerup", { bubbles: true, clientX: 220, clientY: 375 }),
+      );
+    });
+    expect(rectSpy).toHaveBeenCalledTimes(1);
+    expect(mockState.session?.stream.sendTouch).toHaveBeenCalledWith("begin", 0.5, 0.5);
+    expect(mockState.session?.stream.sendTouch).toHaveBeenCalledWith("end", expect.any(Number), expect.any(Number));
+
+    rectSpy.mockRestore();
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("renders DevicePanel in embedded shell mode and hides the top Agent access strip while streaming an active device", async () => {
+    const activeState = makeDeviceState(true);
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/device-hub/ticket")) {
+        return new Response(
+          JSON.stringify({ ticket: "tok", expiresAtMs: Date.now() + 60_000, expiresInSecs: 60 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify(activeState), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const navigated: unknown[] = [];
+    setGoat2Navigator((options) => navigated.push(options));
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(
+        createElement(
+          AppAtomRegistryProvider,
+          null,
+          createElement(DevicePanel, {
+            mode: "inline",
+            threadRef: scopeThreadRef(ENV_ID, THREAD_ID),
+            surface: {
+              id: "device-1",
+              kind: "device",
+              target: { hostId: HOST_ID, deviceId: DEVICE_ID, platform: "ios", name: "GOAT Dev iPhone" },
+            },
+            visible: true,
+            onDismissSetup: () => {},
+          }),
+        ),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const shell = host.querySelector("[data-preview-panel-mode]");
+    expect(shell?.getAttribute("data-preview-panel-mode")).toBe("embedded");
+    expect(host.textContent).not.toContain("Agent access");
+
+    // Verify DeviceControlsRail accepts onOpenSettings cleanly without crashing.
+    const railHost = document.createElement("div");
+    document.body.append(railHost);
+    const railRoot = createRoot(railHost);
+    const onOpenSettings = vi.fn();
+    await act(async () => {
+      railRoot.render(
+        createElement(DeviceControlsRail, {
+          platform: "ios",
+          hostKind: "local",
+          handle: { pressButton: vi.fn(), rotate: vi.fn(), inputConnected: true },
+          view: {
+            phone: true,
+            streaming: true,
+            phoneUnavailableReason: null,
+            showPhone: vi.fn(),
+            showFlat: vi.fn(),
+            resetView: vi.fn(),
+            keyboard: null,
+            handle: null,
+          },
+          controls: { detail: null, error: null, disabled: false, act: vi.fn() },
+          screenshotPending: false,
+          onScreenshot: vi.fn(),
+          toolsOpen: false,
+          onTools: vi.fn(),
+          onFloat: vi.fn(),
+          onClose: vi.fn(),
+          onPowerOff: vi.fn(),
+          onOpenSettings,
+        }),
+      );
+    });
+    expect(railHost.querySelector('button[aria-label="More device actions"]')).not.toBeNull();
+
+    setGoat2Navigator(() => {});
+    await act(async () => {
+      railRoot.unmount();
+      root.unmount();
+    });
+  });
+
+  it("reclaims 3D viewport and stream subscription when document becomes hidden and resumes when visible again", async () => {
+    let visibility: DocumentVisibilityState = "visible";
+    const visSpy = vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(
+        createElement(
+          AppAtomRegistryProvider,
+          null,
+          createElement(DeviceStreamView, {
+            environmentId: ENV_ID,
+            platform: "ios",
+            deviceId: DEVICE_ID,
+            deviceName: "GOAT Dev iPhone",
+            hostId: HOST_ID,
+            visible: true,
+            allowPhoneView: true,
+          }),
+        ),
+      );
+    });
+    expect(host.querySelector('[data-testid="mock-phone-viewport"]')).not.toBeNull();
+
+    // Hide document: 3D viewport unmounts immediately and stream disconnects.
+    visibility = "hidden";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(host.querySelector('[data-testid="mock-phone-viewport"]')).toBeNull();
+
+    // Return to foreground: 3D viewport remounts seamlessly.
+    visibility = "visible";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(host.querySelector('[data-testid="mock-phone-viewport"]')).not.toBeNull();
+
+    visSpy.mockRestore();
+    await act(async () => {
+      root.unmount();
+    });
+  });
+});
