@@ -483,13 +483,24 @@ async fn an_unverified_opencodex_update_holds_the_install_until_it_settles() {
     let held = rows(&restarted).await;
     let ocx = entry(&held, OPENCODEX_RUNTIME);
     assert!(!ocx.selectable, "{ocx:?}");
-    assert!(ocx.reason.as_deref().unwrap_or("").contains("outcome-unverified"), "{ocx:?}");
+    assert!(
+        ocx.reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("outcome-unverified"),
+        "{ocx:?}"
+    );
     let err = restarted
         .apply_runtime_update(&local(), entry(&rows1, OPENCODEX_RUNTIME))
         .await
         .unwrap_err();
     assert!(err.contains("outcome-unverified"), "{err}");
-    assert_eq!(m.changes().lines().count(), 1, "a second update ran: {}", m.changes());
+    assert_eq!(
+        m.changes().lines().count(),
+        1,
+        "a second update ran: {}",
+        m.changes()
+    );
     // OpenCodex settled and can apply again: the hold clears and the row is offered.
     m.plan(&entry_path, r#"{"canApply":true,"updateInFlight":false}"#);
     let settled = rows(&restarted).await;
