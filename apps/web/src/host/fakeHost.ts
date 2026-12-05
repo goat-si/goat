@@ -2034,7 +2034,7 @@ export class FakeHost implements Transport {
         const index = snapshot?.machines.findIndex((m) => m.status.machine.nodeId === frame.machine.nodeId) ?? -1;
         const machine = index > 0 ? snapshot?.machines[index] : undefined;
         const status = machine?.status;
-        const blocked = snapshot?.alerts?.some((a) => a.kind === "identity" && (a.machine.nodeId === frame.machine.nodeId || a.holder?.nodeId === frame.machine.nodeId));
+        const blocked = snapshot?.alerts?.some((a) => a.kind === "identity" && a.machine.nodeId === frame.machine.nodeId);
         if (!snapshot || !machine || !status || blocked || (frame.type === "set_machine_enabled" ? status.enabled === undefined : status.link === undefined || status.enabled === false)) {
           return this.fail("not_available", "This machine setting is not available in the demo.");
         }
