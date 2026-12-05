@@ -4883,7 +4883,10 @@ mod removal_tests {
             std::fs::read_to_string(recoverable_path.join("new.txt")).unwrap(),
             "saved"
         );
-        assert!(recoverable_path.starts_with(&quarantine));
+        assert_eq!(
+            std::fs::canonicalize(recoverable_path.parent().unwrap()).unwrap(),
+            std::fs::canonicalize(&quarantine).unwrap()
+        );
 
         let clean = worktree(&f, "r/checked-clean").await;
         let result = quarantine_checked(
