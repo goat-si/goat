@@ -1938,13 +1938,14 @@ mod tests {
         // Symlink inside tar.gz
         std::os::unix::fs::symlink("real", src.join("link")).unwrap();
         let sym_tar = dir.path().join("sym.tar.gz");
-        let status = std::process::Command::new("tar")
-            .args(["-czf"])
+        let mut tar = std::process::Command::new("tar");
+        tar.args(["-czf"])
             .arg(&sym_tar)
             .args(["-C"])
             .arg(&src)
-            .args(["real", "link"])
-            .status()
+            .args(["real", "link"]);
+        let status = goat2_engine_api::spawn_guard::spawn_locked(|| tar.spawn())
+            .and_then(|mut child| child.wait())
             .unwrap();
         assert!(status.success());
         assert!(matches!(
@@ -1956,13 +1957,14 @@ mod tests {
         std::fs::remove_file(src.join("link")).unwrap();
         std::fs::hard_link(src.join("real"), src.join("hard")).unwrap();
         let hard_tar = dir.path().join("hard.tar.gz");
-        let status = std::process::Command::new("tar")
-            .args(["-czf"])
+        let mut tar = std::process::Command::new("tar");
+        tar.args(["-czf"])
             .arg(&hard_tar)
             .args(["-C"])
             .arg(&src)
-            .args(["real", "hard"])
-            .status()
+            .args(["real", "hard"]);
+        let status = goat2_engine_api::spawn_guard::spawn_locked(|| tar.spawn())
+            .and_then(|mut child| child.wait())
             .unwrap();
         assert!(status.success());
         assert!(matches!(

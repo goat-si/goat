@@ -2162,10 +2162,14 @@ mod tests {
             ),
         )
         .unwrap();
-        let signed = Command::new("/usr/bin/codesign")
+        let mut codesign = Command::new("/usr/bin/codesign");
+        codesign
             .args(["--force", "--sign", "-", "--identifier", identifier])
             .arg(&app)
-            .output()
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let signed = goat2_engine_api::spawn_guard::spawn_locked(|| codesign.spawn())
+            .and_then(std::process::Child::wait_with_output)
             .unwrap();
         assert!(
             signed.status.success(),
@@ -2238,14 +2242,14 @@ mod tests {
         // AGENTS.md: the child proves it started (pid file) before the deadline is armed.
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("pid");
-        let child = std::process::Command::new("/bin/sh")
+        let mut command = std::process::Command::new("/bin/sh");
+        command
             .arg("-c")
             .arg("echo $$ > \"$1\"; exec /bin/sleep 30")
             .arg("sh")
             .arg(&pid_file)
-            .stdin(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
+            .stdin(std::process::Stdio::null());
+        let child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).unwrap();
         let started = Instant::now();
         let pid: i32 = loop {
             if let Some(pid) = std::fs::read_to_string(&pid_file)

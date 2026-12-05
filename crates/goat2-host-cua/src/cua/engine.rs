@@ -8179,18 +8179,26 @@ read line
         {
             let waiting = engine.wait_for_grants(&c);
             tokio::pin!(waiting);
-            // Bounded: run the wait until it has shown the guide, then drop it.
+            // Bounded: run the wait until it has shown the guide, then drop it. The guide comes
+            // after two grants probes (read, then read with prompt), each allowed 8 s to answer plus
+            // 2 s for the helper to exit and 0.2 s for its stderr (helper.rs probe_grants), so a
+            // loaded machine can legitimately need more than 10 s; 30 s stays inside the call's
+            // deadline (40 s less the 1.5 s reserve).
             let started = std::time::Instant::now();
             loop {
                 tokio::select! {
-                    _ = &mut waiting => panic!("the wait ended on its own"),
+                    ended = &mut waiting => panic!(
+                        "the wait ended on its own after {:?}: {:?}",
+                        started.elapsed(),
+                        ended
+                    ),
                     _ = tokio::time::sleep(Duration::from_millis(20)) => {}
                 }
                 if !guide.shown.lock().unwrap().is_empty() {
                     break;
                 }
                 assert!(
-                    started.elapsed() < Duration::from_secs(10),
+                    started.elapsed() < Duration::from_secs(30),
                     "no guide shown"
                 );
             }

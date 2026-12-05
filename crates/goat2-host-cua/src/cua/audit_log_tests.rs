@@ -173,7 +173,10 @@ fn lock_excludes_other_processes_until_drop() {
         } else {
             command.env_remove("GOAT2_AUDIT_EXPECT_LOCKED");
         }
-        assert!(command.status().unwrap().success());
+        let status = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+            .and_then(|mut child| child.wait())
+            .unwrap();
+        assert!(status.success());
     };
     probe(true);
     drop(log);
@@ -186,14 +189,14 @@ fn killed_between_rename_and_reopen_recovers_retained_records() {
     let dir = tempfile::tempdir().unwrap();
     let ready = dir.path().join("ready");
     std::fs::write(dir.path().join(ACTIVE), b"{\"prior\":true}\n").unwrap();
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
         .arg("--exact")
         .arg("cua::audit_log::tests::rotation_kill_child")
         .arg("--nocapture")
         .env("GOAT2_AUDIT_CHILD_DIR", dir.path())
-        .env("GOAT2_AUDIT_ROTATION_READY", &ready)
-        .spawn()
-        .unwrap();
+        .env("GOAT2_AUDIT_ROTATION_READY", &ready);
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while !ready.exists() && Instant::now() < deadline {
         assert!(

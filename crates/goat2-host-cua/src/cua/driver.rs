@@ -1025,7 +1025,17 @@ async fn daemon_exchange_raw_with_phase(
     let exchange_fut = async {
         #[cfg(unix)]
         {
-            let stream = tokio::net::UnixStream::connect(endpoint)
+            // The client socket is made under the spawn lock: macOS has no `SOCK_CLOEXEC`, so
+            // `socket()` and close-on-exec are two calls, and a child spawned in between would keep
+            // a connection to the daemon (spawn_guard, docs/backlog/P1.md). Only the socket is
+            // made inside; the connect runs after the lock is released.
+            let socket =
+                goat2_engine_api::spawn_guard::create_locked(tokio::net::UnixSocket::new_stream)
+                    .map_err(|e| {
+                        DaemonExchangeError::Transport(format!("connect {endpoint}: {e}"))
+                    })?;
+            let stream = socket
+                .connect(endpoint)
                 .await
                 .map_err(|e| DaemonExchangeError::Transport(format!("connect {endpoint}: {e}")))?;
             if let Some(tracker) = connected_phase {
@@ -4755,6 +4765,73 @@ mod tests {
         pair.expect("overlay socketpair after the release");
     }
 
+    /// The embedded daemon's client socket is made under the spawn lock too (macOS sets
+    /// close-on-exec in a second call after `socket()`, so a child spawned in between keeps a
+    /// connection to the daemon): while another thread holds the lock no socket is made and no
+    /// connect is tried; once it is released the exchange runs (here: fails, nothing listens).
+    #[cfg(unix)]
+    #[test]
+    fn daemon_connect_waits_for_the_descriptor_lock() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = dir.path().join("absent.sock").display().to_string();
+        let (held_tx, held_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            goat2_engine_api::spawn_guard::create_locked(|| {
+                held_tx.send(()).expect("signal held");
+                release_rx
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("the test releases the lock");
+            })
+        });
+        held_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the holder took the lock");
+        let (attempt_tx, attempt_rx) = mpsc::channel::<()>();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let client = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("client runtime");
+            let request = super::DaemonRequest {
+                method: "call".into(),
+                name: Some("list_apps".into()),
+                args: None,
+                session_id: None,
+                observation_origin: None,
+            };
+            attempt_tx.send(()).expect("signal attempt");
+            let result = runtime.block_on(super::daemon_exchange_raw(
+                &endpoint,
+                &request,
+                tokio::time::Instant::now() + Duration::from_secs(30),
+            ));
+            let _ = done_tx.send(());
+            result
+        });
+        attempt_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("inconclusive: the client never started");
+        let done_while_held = done_rx.recv_timeout(Duration::from_millis(500)).is_ok();
+        release_tx.send(()).expect("release the holder");
+        holder.join().expect("holder thread");
+        let result = client.join().expect("client thread");
+        assert!(
+            !done_while_held,
+            "the daemon client socket was made while another thread held the descriptor lock"
+        );
+        match result {
+            Err(super::DaemonExchangeError::Transport(message)) => {
+                assert!(message.starts_with("connect "), "{message}");
+            }
+            other => panic!("expected a connect failure after the release: {other:?}"),
+        }
+    }
+
     #[test]
     fn a_bundled_driver_wins_over_the_environment() {
         let dir = tempfile::tempdir().unwrap();
@@ -4863,11 +4940,9 @@ mod tests {
     #[test]
     fn a_process_group_is_killed_only_while_its_leader_is_ours() {
         use std::os::unix::process::{CommandExt, ExitStatusExt};
-        let mut child = std::process::Command::new("/bin/sleep")
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .unwrap();
+        let mut command = std::process::Command::new("/bin/sleep");
+        command.arg("30").process_group(0);
+        let mut child = spawn_locked(|| command.spawn()).unwrap();
         let group = ProcessGroup(child.id());
         assert!(group.leader_unreaped());
         drop(group);
@@ -5252,7 +5327,9 @@ mod tests {
         command: &mut std::process::Command,
     ) -> std::io::Result<std::process::Child> {
         for attempt in 0..50 {
-            match command.spawn() {
+            // Under the spawn lock like every spawn in this test binary (spawn_guard): on macOS an
+            // unguarded spawn can keep a pipe end another test is making (no pipe2 there).
+            match spawn_locked(|| command.spawn()) {
                 Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) && attempt < 49 => {
                     std::thread::sleep(Duration::from_millis(10));
                 }
@@ -5812,25 +5889,50 @@ SSH_AUTH_SOCK=/run/user/1000/ssh
     #[cfg(unix)]
     #[tokio::test]
     async fn embedded_daemon_never_retries_after_request_bytes_written() {
-        use tokio::io::AsyncBufReadExt as _;
+        use std::io::BufRead as _;
 
         let dir = tempfile::Builder::new()
             .prefix("cua-no-retry-")
             .tempdir_in("/tmp")
             .unwrap();
         let sock = dir.path().join("drop-after-read.sock");
-        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        // The listener and the accepted socket are made under the spawn lock, as every socket in
+        // this test binary is: macOS sets close-on-exec in a second call, and a socket made outside
+        // the lock reaches the probes of
+        // `concurrent_unrelated_spawns_never_inherit_overlay_socket_or_pipes` running beside this test.
+        // Accept is non-blocking, so the lock is held only for each `accept()` call.
+        let listener = goat2_engine_api::spawn_guard::create_locked(|| {
+            std::os::unix::net::UnixListener::bind(&sock)
+        })
+        .unwrap();
+        listener.set_nonblocking(true).unwrap();
         let accepts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let accepts_server = accepts.clone();
-        let server = tokio::spawn(async move {
-            if let Ok((stream, _)) = listener.accept().await {
-                accepts_server.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let mut reader = tokio::io::BufReader::new(stream);
-                let mut line = String::new();
-                let _ = reader.read_line(&mut line).await;
-                // Close connection immediately after reading request without answering.
-                drop(reader);
-            }
+        let server = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let stream = loop {
+                match goat2_engine_api::spawn_guard::create_locked(|| listener.accept()) {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            started.elapsed() < Duration::from_secs(10),
+                            "the client never connected"
+                        );
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("accept: {e}"),
+                }
+            };
+            accepts_server.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut reader = std::io::BufReader::new(stream);
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            // Close connection immediately after reading request without answering.
+            drop(reader);
         });
 
         let req = DaemonRequest {
@@ -5848,7 +5950,7 @@ SSH_AUTH_SOCK=/run/user/1000/ssh
         .await
         .unwrap_err();
         assert!(matches!(err, DaemonExchangeError::Transport(_)), "{err:?}");
-        server.await.unwrap();
+        server.join().unwrap();
         assert_eq!(
             accepts.load(std::sync::atomic::Ordering::SeqCst),
             1,
@@ -6152,6 +6254,10 @@ for raw in sys.stdin:
         // spawns) must never inherit any non-baseline Unix socket OR any CUA anonymous FIFO pipe
         // (identified by `state_dir`'s `st_dev`, distinguishing our atomic `O_CLOEXEC` FIFOs from
         // `st_dev == 0` `pipe()` fds created by unrelated parallel Rust tests calling std::Command).
+        // Any new socket counts, also one this test did not make: the probes take the spawn lock,
+        // and every socket this test binary makes is made under it (the overlay pair, the embedded
+        // daemon's client socket, the test listeners), so a socket reaching a probe is an unguarded
+        // site whatever made it. A leak report names each socket's family and addresses.
         use std::os::unix::fs::MetadataExt;
 
         let dir = tempfile::tempdir().unwrap();
@@ -6161,8 +6267,23 @@ for raw in sys.stdin:
             &probe_exe,
             format!(
                 r#"#!/usr/bin/env python3
-import errno, json, os, stat, sys
+import errno, json, os, socket, stat, sys
 STATE_DEV = {state_dev}
+def describe(fd):
+    try:
+        s = socket.socket(fileno=os.dup(fd))
+    except OSError as e:
+        return f"socket? {{e}}"
+    try:
+        parts = [f"family={{s.family!r}}", f"type={{s.type!r}}"]
+        for name, get in (("local", s.getsockname), ("peer", s.getpeername)):
+            try:
+                parts.append(f"{{name}}={{get()!r}}")
+            except OSError as e:
+                parts.append(f"{{name}}=<{{e.strerror}}>")
+        return " ".join(parts)
+    finally:
+        s.close()
 descriptors = []
 for fd in range(3, 128):
     try:
@@ -6178,15 +6299,20 @@ if len(sys.argv) > 1 and sys.argv[1] == "--dump":
 baseline = {{tuple(x) for x in json.loads(sys.argv[1])}}
 leaked = [d for d in descriptors if tuple(d) not in baseline]
 if leaked:
-    sys.stderr.write(f"LEAKED_FDS={{leaked}}\n")
+    details = [d + [describe(d[0]) if stat.S_ISSOCK(d[1]) else "fifo"] for d in leaked]
+    sys.stderr.write(f"LEAKED_FDS={{details}}\n")
     sys.exit(2)
 "#,
                 state_dev = state_dev,
             ),
         );
-        let baseline_out = std::process::Command::new(&probe_exe)
+        let mut baseline_probe = std::process::Command::new(&probe_exe);
+        baseline_probe
             .arg("--dump")
-            .output()
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let baseline_out = spawn_locked(|| baseline_probe.spawn())
+            .and_then(std::process::Child::wait_with_output)
             .expect("baseline unrelated probe");
         assert!(baseline_out.status.success());
         let baseline_json = String::from_utf8(baseline_out.stdout).unwrap();

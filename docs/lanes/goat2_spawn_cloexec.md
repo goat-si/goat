@@ -49,7 +49,9 @@ an earlier version also caught a spawn-to-spawn stdout pipe). With the lock: bot
 `UnixStream::pair`, green through `unix_stream_pair()`.
 
 ## Residuals
-socket()/accept() for TCP and Unix listeners are also non-atomic on macOS (std/mio) and not counted.
+socket()/accept() for TCP and Unix listeners are also non-atomic on macOS (std/mio) and not counted. The CUA
+embedded daemon's client socket (`cua/driver.rs` `daemon_exchange_raw_with_phase`) is made under `create_locked`
+since slice 12; other `connect`/`bind`/`accept` sites are not.
 tokio's SIGCHLD and signal pipes, and third-party crates that spawn or make pipes inside, are outside it.
 A child shares every O_CLOEXEC descriptor from fork until exec, flock locks included (they belong to the open file):
 in production a worktree lease (lease_registry.rs) can look alive while a sibling child holds a copy between fork and
@@ -72,6 +74,7 @@ worker is abandoned at a deadline, therefore stays outside it (s23 review P1).
 | 9 | tests: metered probe timeout + kill, probe split into spawn/finish (slice 2 review P2) | `ed7463f7db5` (B8) |
 | 10 | goat2-host-kit: staging `chmod -N` / `icacls`, keep-awake inhibitor | `9bc2ea422a1` (B6) |
 | 11 | goat2-fleet: label probe; goat2-fleet -> goat2-engine-api edge and docs/structure/40_deps.md rows (coordinator-approved, owner-delegated) | `f626f3ad3b9` (B6) |
+| 12 | goat2-host-cua: the embedded daemon's client socket under `create_locked` (red-first `daemon_connect_waits_for_the_descriptor_lock`); the crate's test binary makes every spawn and socket under the lock, so `concurrent_unrelated_spawns_never_inherit_overlay_socket_or_pipes` stops catching other tests' sockets on macOS | branch `goat2_cua_macos_spawn_flakes` |
 
 Every slice: red-first (the file's allowlist entry removed first: `check:ratchets` FAIL, then PASS), gpt-6.1-terra
 xhigh review (APPROVE, no P0/P1; light checks for the test-only slices), clippy -D warnings, the crate's tests with
