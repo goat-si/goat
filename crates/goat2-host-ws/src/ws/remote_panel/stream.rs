@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{ClientFrame, CommandValue, HostFrame, MachineRef};
+use goat2_contracts::{ClientFrame, CommandValue, HostFrame, MachineRef, PreviewFrameSurface};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -16,8 +16,8 @@ use crate::api::{Reason, command_error};
 use crate::mcp::remote_dispatch::PeerDialer;
 use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::ws::peer::{
-    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_PREVIEW, MESH_CAP_UI_REMOTE_VCS_STATUS,
-    PEER_PANEL_STREAM_PATH, PeerIo,
+    MESH_CAP_UI_REMOTE_BROWSER_PREVIEW, MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_PREVIEW,
+    MESH_CAP_UI_REMOTE_VCS_STATUS, PEER_PANEL_STREAM_PATH, PeerIo,
 };
 use crate::ws::peer_open::{OpenRefusal, open_capable};
 use crate::ws::{Sub, Tx, WsHost, error, send};
@@ -315,6 +315,10 @@ pub(in crate::ws) fn handle_ui_frame(
         } => {
             conn.unsubscribe(&sub_id);
             subs.remove(&sub_id);
+            let stream_kind = match surface {
+                Some(PreviewFrameSurface::Browser) => StreamKind::BrowserPreview,
+                None | Some(PreviewFrameSurface::Desktop) => StreamKind::Preview,
+            };
             let peer_frame = ClientFrame::SubscribePreviewFrames {
                 sub_id: sub_id.clone(),
                 thread_id,
@@ -331,16 +335,8 @@ pub(in crate::ws) fn handle_ui_frame(
             let host = host.clone();
             let id = sub_id.clone();
             let handle = goat2_host_mesh::caller_authority::spawn(async move {
-                forward_panel_stream(
-                    host,
-                    sub_tx,
-                    machine,
-                    id,
-                    peer_frame,
-                    None,
-                    StreamKind::Preview,
-                )
-                .await;
+                forward_panel_stream(host, sub_tx, machine, id, peer_frame, None, stream_kind)
+                    .await;
             });
             subs.insert(sub_id, Sub::new(handle, None, live));
             None
@@ -724,8 +720,10 @@ pub(super) enum StreamKind {
     PullRequest,
     VcsStatus,
     VcsBranch,
-    /// Live preview frames (ui_remote_panels.preview/1).
+    /// Live desktop preview frames (ui_remote_panels.preview/1).
     Preview,
+    /// Live browser preview frames (ui_remote_panels.browser_preview/1).
+    BrowserPreview,
 }
 
 pub(super) enum OpenPanelError {
@@ -838,9 +836,13 @@ async fn forward_panel_stream(
     // (Private, its gate closed) before the error, and B must show life (its 1 s preview keepalive)
     // within PREVIEW_SILENCE or the stream counts as lost.
     let preview = match (&kind, &initial) {
-        (StreamKind::Preview, ClientFrame::SubscribePreviewFrames { thread_id, .. }) => Some(
-            super::super::PreviewRelay::new(sub_id.clone(), thread_id.clone()),
-        ),
+        (
+            StreamKind::Preview | StreamKind::BrowserPreview,
+            ClientFrame::SubscribePreviewFrames { thread_id, .. },
+        ) => Some(super::super::PreviewRelay::new(
+            sub_id.clone(),
+            thread_id.clone(),
+        )),
         _ => None,
     };
     let silence = if preview.is_some() {
@@ -865,6 +867,7 @@ async fn forward_panel_stream(
     // for live preview or live VCS status/branch streaming, its specific cap).
     let capability = match kind {
         StreamKind::Preview => MESH_CAP_UI_REMOTE_PREVIEW,
+        StreamKind::BrowserPreview => MESH_CAP_UI_REMOTE_BROWSER_PREVIEW,
         StreamKind::VcsStatus | StreamKind::VcsBranch => MESH_CAP_UI_REMOTE_VCS_STATUS,
         _ => MESH_CAP_UI_REMOTE_PANELS,
     };
@@ -872,7 +875,7 @@ async fn forward_panel_stream(
     let (mut socket, panel_hello) = match tokio::time::timeout(Duration::from_secs(10), setup).await
     {
         Ok(Ok(opened))
-            if matches!(kind, StreamKind::Preview)
+            if matches!(kind, StreamKind::Preview | StreamKind::BrowserPreview)
                 || opened
                     .hello
                     .hello
@@ -883,10 +886,10 @@ async fn forward_panel_stream(
             (opened.socket, opened.hello)
         }
         Ok(Ok(_)) | Ok(Err(OpenRefusal::Outdated)) => {
-            let what = if matches!(kind, StreamKind::Preview) {
-                "its live preview"
-            } else {
-                "remote Files, terminal and Git"
+            let what = match kind {
+                StreamKind::BrowserPreview => "its live browser preview",
+                StreamKind::Preview => "its live preview",
+                _ => "remote Files, terminal and Git",
             };
             fail(
                 "remote_outdated",
@@ -975,7 +978,9 @@ async fn forward_panel_stream(
                     StreamKind::PullRequest => matches!(frame_type, "pull_request_changed" | "error"),
                     StreamKind::VcsStatus => matches!(frame_type, "vcs_status_changed" | "error"),
                     StreamKind::VcsBranch => matches!(frame_type, "vcs_branch_changed" | "error"),
-                    StreamKind::Preview => matches!(frame_type, "preview_frame" | "error"),
+                    StreamKind::Preview | StreamKind::BrowserPreview => {
+                        matches!(frame_type, "preview_frame" | "error")
+                    }
                 };
                 if !allowed {
                     fail("remote_unreachable", offline());

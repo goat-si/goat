@@ -427,6 +427,8 @@ export async function executeTabOp(input: {
         return refused("unsupported_op");
       }
       try {
+        // Wall-clock Unix epoch ms recorded before pixels are read (matches preview_frames.rs:63).
+        const capturedAt = Date.now();
         const captured = await tab.page.screenshotLiveFrame(remainingMs(deadline, monotonicNow), {
           maxWidth: typeof maxWidth === "number" ? maxWidth : LIVE_FRAME_MAX_WIDTH,
           quality: typeof quality === "number" ? quality : LIVE_FRAME_DEFAULT_QUALITY,
@@ -447,7 +449,7 @@ export async function executeTabOp(input: {
           base64: captured.jpeg.toString("base64"),
           width: captured.width,
           height: captured.height,
-          capturedAt: Date.now(),
+          capturedAt,
         };
         if (!fitsValueBudget(value)) return refused("image_too_large");
         return { kind: "ok", value };

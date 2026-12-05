@@ -394,6 +394,10 @@ pub struct TabRelay {
     environment: OnceLock<String>,
     state: Arc<Mutex<State>>,
     owners_tx: tokio::sync::broadcast::Sender<TabOwner>,
+    /// Synchronous gate-generation signal bumped immediately on local human takeover, tab close,
+    /// or indeterminate owner transitions so mid-flight/queued live browser JPEGs are fenced
+    /// without waiting for an async broadcast consumer.
+    live_frames_signal: OnceLock<Arc<super::live_frames::LiveStateSignal>>,
 }
 
 impl std::fmt::Debug for TabRelay {
@@ -537,6 +541,11 @@ impl TabRelay {
         }
     }
 
+    /// Attaches the browser live-frames synchronous gate signal (called by [BrowserLiveFramesHub]).
+    pub fn set_live_frames_signal(&self, signal: Arc<super::live_frames::LiveStateSignal>) {
+        let _ = self.live_frames_signal.set(signal);
+    }
+
     /// A relay that takes attachments (tests, and the switch on).
     pub fn with_credential(credential: String) -> Self {
         Self {
@@ -551,6 +560,7 @@ impl TabRelay {
             environment: OnceLock::new(),
             state: Arc::default(),
             owners_tx: tokio::sync::broadcast::channel(4096).0,
+            live_frames_signal: OnceLock::new(),
         }
     }
 
@@ -731,6 +741,15 @@ impl TabRelay {
             closed,
             controller,
         };
+        if (closed
+            || matches!(
+                record.owner,
+                BrowserTabOwner::Person | BrowserTabOwner::Indeterminate
+            ))
+            && let Some(signal) = self.live_frames_signal.get()
+        {
+            signal.bump();
+        }
         if closed {
             let _ = self.owners_tx.send(record);
             state.owners.remove(&key);

@@ -265,7 +265,7 @@ const LIVE_FRAME_DEFAULT_QUALITY = 70;
 const LIVE_FRAME_MAX_BYTES = 256 * 1024;
 
 export async function serveLiveFrameOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
-  const { port, tabRef, request, deadline, now, maxReplyBytes } = input;
+  const { port, tabRef, request, deadline, maxReplyBytes } = input;
   const maxWidth = request["maxWidth"];
   const quality = request["quality"];
   const allowHumanOwner = request["allowHumanOwner"];
@@ -279,6 +279,8 @@ export async function serveLiveFrameOp(input: ExtraOpInput): Promise<ScreenTabOu
   if (typeof port.captureLiveFrame !== "function") {
     return refused("unsupported_op");
   }
+  // Wall-clock Unix epoch ms recorded before pixels are read (matches preview_frames.rs:63).
+  const capturedAt = Date.now();
   const captured = await port.captureLiveFrame(tabRef, {
     deadlineAt: deadline,
     maxWidth: typeof maxWidth === "number" ? maxWidth : LIVE_FRAME_MAX_WIDTH,
@@ -303,7 +305,7 @@ export async function serveLiveFrameOp(input: ExtraOpInput): Promise<ScreenTabOu
     base64: Buffer.from(captured.png).toString("base64"),
     width: captured.width,
     height: captured.height,
-    capturedAt: now(),
+    capturedAt,
   };
   return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes ? { kind: "ok", value } : refused("image_too_large");
 }
