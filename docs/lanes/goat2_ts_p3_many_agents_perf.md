@@ -42,6 +42,12 @@ causes). Host: cursor (Linux, 4 cores).
 - GOAT 1's subagent summary line is `agentSpawnSummary.ts:16-60` ("Kicked off N agents"), already adapted in
   `AgentTimelineSection.tsx` and the timeline. GOAT 1 has no batched agents projection; GOAT 2's agents projection
   publishes at most once a second (`projectionStore.ts`, P3-A "status batched 1/s").
+- What a person sees with 30 running subagents, GOAT 1 next to GOAT 2 (the swarm fixture in the browser test): the details
+  panel's lineage lists 6 children then "Show N more" in both (`THREAD_LINEAGE_INITIAL_COUNT = 6`,
+  `ThreadRelationshipsControl.tsx:108`; GOAT 2 `V1AgentsDetailsSection.tsx:43`); the timeline summary reads "Kicked off 30
+  agents · 30 working" with three avatars and "+27" in both; GOAT 1 renders its relationship rows without virtualization,
+  GOAT 2's Agents tab is a virtual list (19 of 30 rows mounted at 1440x900, scroll 60 fps in the test) and the expanded
+  summary list virtualizes above 12 rows (`AgentTimelineSection.tsx`, P3-A).
 - GOAT 1's `ChatView` reads only narrow draft fields (runtime and interaction mode, attachments;
   `ChatView.tsx:564-583`), so typing does not re-render its timeline.
 
@@ -86,6 +92,38 @@ scenario has 30 running children).
 
 Light check (gpt-6.1-terra xhigh) on b80844f9e2: APPROVE, P2 decoded frames (fixed as above), P3 the finish test ran
 before the typing and Agents scenarios (moved last).
+
+### Slice 2: typing and agents publishes no longer repaint the timeline (CONFIRMED, FIXED)
+
+After slice 1, two things still woke the thread screen. (a) Each agents publish (at most 1/s while children run)
+re-rendered ThreadMode, which reads only the agent count and the open native agent. (b) Every keystroke re-rendered
+ThreadColumn (it holds the draft), which handed V1ThreadTimeline new closures (`onSetComposerDraft`,
+`onOpenAgentsPanel`, `history`, `onRetryWorkspacePreparation`, `onSkipSetup`, `onCancelSetup`), so MessagesTimeline
+and every LegendList row re-rendered (about 110 renders per key). An agents publish also rebuilt the conversation-link
+context every row reads.
+
+Fix: `useAgentsSelect` (`apps/web/src/agents/useAgents.ts`) and ThreadMode selecting `{ total, complete, nativeAgent }`;
+`V1ThreadTimeline` (`apps/web/src/v1/seam/goat2/timeline/V1ThreadTimeline.tsx`) becomes a thin wrapper: the event
+callbacks it only calls go down as stable trampolines to the latest ones (`rowsFilter` and other render-time props are
+compared as before), `history`/`parentThreadLink`/`forkedFromLink`/`setupWorkspace` compare by fields, the body is
+`React.memo`, and the subagent list goes through the conversation-link context in the wrapper (read by link and
+lifecycle rows only). GOAT 1: `ChatView` reads only narrow draft fields (`ChatView.tsx:564-583` @ 916b5ccc1b2), so typing
+never reaches its timeline.
+
+| Scenario (same test, before = goat2 `de5ad65c4b`) | renders | React ms | ThreadMode | timeline renders | typing p50 |
+|---|---|---|---|---|---|
+| thread view | 3,581 → 2,821 | 241 → 206 | 5 → 0 | 20 → 0 | |
+| typing while streaming (20 keys) | 6,130 → 3,946 | 400 → 276 | 5 → 0 | 112 → 8 | 11.5 → 6.6 ms |
+| Agents tab open | 4,622 → 3,709 | 296 → 260 | 5 → 0 | 20 → 0 | |
+
+Typing p95 over 20 keys is noisy on this VM (15.0 to 20.2 ms across runs, before and after). The 8 timeline renders left
+while typing are two repaints per burst from the timeline's own subscriptions (the main composer, the checkpoint list),
+none per key. Red-first: the scale test's "ThreadMode renders" (5 > 1) and "timeline renders while typing 20 keys"
+(112 > 8) fail on de5ad65c4b and pass after.
+
+Not changed (measured): the Agents list re-renders its mounted rows on each 1 s publish, but in a streaming swarm every
+row's entry changes each second (time, summary), so memoizing rows would save nothing here. The sidebar launch group is
+Q5's slice.
 
 ## Checks
 

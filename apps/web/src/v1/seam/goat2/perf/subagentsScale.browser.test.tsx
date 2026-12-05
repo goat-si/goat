@@ -31,6 +31,8 @@ const FRAMES_PER_SECOND = 30
 const children = Array.from({ length: SWARM_SIZE }, (_, i) => swarmChildId(i))
 const launched = Array.from({ length: SWARM_SIZE }, (_, i) => swarmLaunchedId(i))
 const THREAD_SCREEN = ['Workspace', 'ThreadMode', 'ThreadColumn', 'UserMessageRow', 'AssistantMessageTimelineRow', 'MarkdownParagraph']
+/** The timeline below ThreadColumn: what a keystroke or an agents publish must not repaint. */
+const TIMELINE = ['MessagesTimeline', 'UserMessageRow', 'AssistantMessageTimelineRow', 'MarkdownParagraph']
 
 /** React's own commit time for the whole app (Profiler actualDuration), summed. */
 let reactMs = 0
@@ -101,7 +103,7 @@ async function streamingWindow(label: string, ids: readonly string[], extra: () 
   const frame = probe()
   const tasks = longTasks.stop().summary
   const counts = readRenderCounts()
-  const result = { scenario: label, cardFrames: sent, commits: counts.commits, renders: counts.total, reactMs: Math.round(reactMs), threadScreenRenders: rendered(counts, THREAD_SCREEN), longTaskMs: tasks.totalMs, longTasks: tasks.count, ...frame, ...more }
+  const result = { scenario: label, cardFrames: sent, commits: counts.commits, renders: counts.total, reactMs: Math.round(reactMs), threadScreenRenders: rendered(counts, THREAD_SCREEN), threadModeRenders: counts.byName.get('ThreadMode') ?? 0, timelineRenders: rendered(counts, TIMELINE), longTaskMs: tasks.totalMs, longTasks: tasks.count, ...frame, ...more }
   console.log('SUBAGENTS_PERF ' + JSON.stringify(result) + '\n  top: ' + topRenders(counts, 20) + '\n  origins: ' + [...counts.origins.entries()].map(([k, v]) => k + '=' + v).join(', ') + (env.VITE_GOAT2_PERF_CAUSES ? '\n  causes: ' + counts.causes.filter((c) => new RegExp(env.VITE_GOAT2_PERF_CAUSES!).test(c)).slice(0, 40).join(' ; ') : ''))
   return { result, counts }
 }
@@ -154,11 +156,19 @@ it('thread view: 30 children streaming wake the thread screen at most twice a se
   // The summary stays right: still 30 working; a child that finishes shows at once on the thread screen.
   expect(summaryText()).toContain('30 working')
   expect(result.threadScreenRenders, 'thread screen renders in ' + WINDOW_MS + ' ms').toBeLessThanOrEqual(2 * WINDOW_MS / 1000 * THREAD_SCREEN.length)
+  // S2: the screen draws only the agent count from the agents projection; the 1 s publishes reach ThreadColumn alone.
+  // goat2 de5ad65c4b: ThreadMode 5, timeline 20 (each publish repainted every row).
+  expect(result.threadModeRenders, 'ThreadMode renders').toBeLessThanOrEqual(1)
+  expect(result.timelineRenders, 'timeline renders').toBeLessThanOrEqual(2)
 })
 
 it('typing in the composer while 30 children stream', async () => {
   const { result } = await streamingWindow('typing while streaming', children, () => typingLatency(20))
   expect(result.typeP95Ms).toBeGreaterThan(0)
+  // S2: a keystroke re-renders ThreadColumn (it holds the draft) but not the timeline below it (GOAT 1 ChatView reads only
+  // narrow draft fields, ChatView.tsx:564-583 @ 916b5ccc1b2). goat2 de5ad65c4b: about 100 timeline renders for 20 keys. What
+  // remains is two repaints per burst from the timeline's own subscriptions (the main composer, the checkpoint list).
+  expect(result.timelineRenders, 'timeline renders while typing 20 keys').toBeLessThanOrEqual(2 * TIMELINE.length)
 })
 
 // goat2 cf70b53da8: 550 commits, 55,561 renders, 1,417 ms React, 770 thread-screen renders in 5 s; after: 352, 4,619, 299 ms, 25.
