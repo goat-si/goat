@@ -24,6 +24,7 @@ on:
     branches:
       - goat2
       - main
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
     paths:
       - "packages/v1/**"
       - "packages/contracts-rs/**"
@@ -48,8 +49,10 @@ concurrency:
 jobs:
   # Same runner rule as ci.yml: the lidge pool for pushes, manual runs and same-repository pull requests while
   # LIDGE_RUNNERS is on, ubuntu-latest otherwise (fork pull requests never reach the self-hosted box).
+  # Draft PRs skip this suite unless a maintainer applies `ci:run` or `ci:full` (runs automatically on ready_for_review).
   v1-packages:
     name: v1 packages
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
