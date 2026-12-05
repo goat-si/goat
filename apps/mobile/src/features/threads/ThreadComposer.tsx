@@ -53,7 +53,7 @@ import {
 } from "../../state/use-composer-drafts";
 import { appAtomRegistry } from "../../state/atom-registry";
 import type { ComposerDocumentAttachment } from "../../lib/composerContext";
-import { readThreadContextUsage, useProject, useThreadShells } from "../../state/entities";
+import { readThreadContextUsage, useProject, useQuietThreadShells } from "../../state/entities";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
@@ -297,11 +297,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const onUpdateInteractionMode = isRemoteMachineThread(props.selectedThread)
     ? undefined
     : props.onUpdateInteractionMode;
+  const composerThreadShells = useQuietThreadShells(draftMessage.includes("@"));
   const composerMenu = useComposerCommandMenu({
     draftMessage: draftMessage,
     ownerKey: composerDraftKey,
     environmentId: props.environmentId,
-    threadShells: useThreadShells(),
+    threadShells: composerThreadShells,
     thread: props.selectedThread,
     projectCwd: props.projectCwd,
     pullRequestProjectId: props.serverConfig?.environment.capabilities.pullRequests

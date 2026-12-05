@@ -10,6 +10,7 @@ import {
   V1SettingsSection,
   V1SettingsSwitch,
 } from "@v1/surfaces";
+import { openWelcomeReplay } from "../onboarding/identityEditorStore.ts";
 import { useWebT } from "../i18n/index.ts";
 import {
   isMenuBarResidencySupported,
@@ -83,6 +84,7 @@ export function GeneralSettingsMain({
   showMenuBarResidency = isMenuBarResidencySupported(),
   renderModelPicker,
 }: GeneralSettingsMainProps = {}) {
+  const webT = useWebT();
   // oxlint-disable-next-line goat/react-effect-budget -- sync lifted v1 router location and hash for SettingsPageLead and #hash scroll targets
   useLayoutEffect(() => {
     setV1Location({ pathname: SETTINGS_GENERAL_PATH, ...(hash ? { hash } : {}) });
@@ -108,6 +110,7 @@ export function GeneralSettingsMain({
         topSlot={<GeneralSettingsSearchBar onOpenSettings={onOpenSettings} />}
         afterGeneralSlot={
           <>
+            <V1SettingsSection id="welcome" title={webT("welcome.flow.dialog")}><button type="button" onClick={openWelcomeReplay}>{webT("welcome.flow.replay")}</button></V1SettingsSection>
             <GeneralDevImportSection />
             {showMenuBarResidency ? <GeneralMenuBarResidencySection /> : null}
             <GeneralDisplayReadingSection />

@@ -66,9 +66,16 @@ export interface ResolveMediaSourceInput {
 }
 
 function classify(source: string, input: ResolveMediaSourceInput): MarkdownImageSource {
-  return input.resolvedFilePath === undefined
-    ? classifyMarkdownImageSource(source, input.workspaceRoot)
-    : { _tag: "WorkspaceFile", path: input.resolvedFilePath };
+  if (input.resolvedFilePath === undefined) {
+    return classifyMarkdownImageSource(source, input.workspaceRoot);
+  }
+  const authoredPath = splitFilePathPosition(splitMarkdownLinkSearchAndHash(source).path).path;
+  const authored = classifyMarkdownImageSource(authoredPath, ".");
+  return {
+    _tag: "WorkspaceFile",
+    path: input.resolvedFilePath,
+    ...(authored._tag === "WorkspaceFile" && authored.relative ? { relative: true as const } : {}),
+  };
 }
 
 export function resolveMediaSource(

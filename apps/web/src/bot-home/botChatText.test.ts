@@ -1,15 +1,13 @@
 // @vitest-environment jsdom
-// W3-Chat S2g: the pure parts of the bot chat polish (table TSV, reply quote, document outline, answers from the log).
+// W3-Chat S2g: the pure parts of the bot chat polish (table TSV, reply quote, long-bubble fold, answers from the log).
 import { describe, expect, it } from "vitest";
 import { blankCard, item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import {
   answerFor,
   botAnswers,
-  documentOutline,
   isLongBotBubble,
   latestReadUserMessageId,
   replyExcerpt,
-  shareableHtml,
   tableToTsv,
   withReplyQuote,
 } from "./botChatText.ts";
@@ -75,41 +73,17 @@ describe("reply quote", () => {
   });
 });
 
-describe("documentOutline", () => {
-  it("copies a rendered document as plain HTML without controls or app styling", () => {
-    const host = document.createElement("div");
-    host.innerHTML = '<div class="chat-markdown"><h2 id="x" class="a">Plan</h2><p style="color:red">Go <a href="https://e.com" class="l">here</a></p><div class="t"><table><tr><td colspan="2">c</td></tr></table><span data-bot-slot="table"><button>Copy table</button></span><svg></svg></div></div>';
-    expect(shareableHtml(host)).toBe('<meta charset="utf-8"><div><h2>Plan</h2><p>Go <a href="https://e.com">here</a></p><div><table><tbody><tr><td colspan="2">c</td></tr></tbody></table></div></div>');
-  });
-
-  const section = (title: string) => "## " + title + "\n\n" + "This section explains the finding in detail. ".repeat(6) + "\n\n";
-  it("treats a long answer with a title and sections as a document", () => {
-    const doc = "# Quarterly report\n\n" + section("Summary") + "| Name | Count |\n| --- | ---: |\n| a | 1 |\n\n" + section("Next steps");
-    expect(documentOutline(doc)).toEqual({ title: "Quarterly report", sections: 2, tables: 1 });
-  });
-
-  it("ignores short answers, answers without headings, and headings inside code fences", () => {
-    expect(documentOutline("# Hi\n\n## A\n\nshort")).toBeNull();
-    expect(documentOutline("plain text ".repeat(200))).toBeNull();
-    expect(documentOutline("```md\n# not a title\n## nor a section\n```\n" + "text ".repeat(200))).toBeNull();
-  });
-
-  it("uses the first heading as the title when no single top heading exists", () => {
-    const doc = section("**Findings**") + section("[Fixes](https://example.com)") + "Closing notes. ".repeat(4);
-    expect(documentOutline(doc)).toEqual({ title: "Findings", sections: 2, tables: 0 });
-  });
-});
-
 describe("isLongBotBubble", () => {
-  it("folds plain prose longer than 500 chars or 12 lines while skipping short messages and structured documents", () => {
+  it("folds prose longer than 500 chars or 12 lines, headings included, while skipping short messages", () => {
     expect(isLongBotBubble("Short conversational bubble.")).toBe(false);
     expect(isLongBotBubble("a".repeat(500))).toBe(false);
     expect(isLongBotBubble("a".repeat(501))).toBe(true);
     expect(isLongBotBubble(Array.from({ length: 12 }, (_, i) => `Line ${i + 1}`).join("\n"))).toBe(false);
     expect(isLongBotBubble(Array.from({ length: 13 }, (_, i) => `Line ${i + 1}`).join("\n"))).toBe(true);
+    // A long answer with headings folds too: no document card stands in for it.
     const structuredDoc = "# Title\n\n## One\n\n" + "Detail text here. ".repeat(20) + "\n\n## Two\n\n" + "More detail here. ".repeat(20);
-    expect(documentOutline(structuredDoc)).not.toBeNull();
-    expect(isLongBotBubble(structuredDoc)).toBe(false);
+    expect(isLongBotBubble(structuredDoc)).toBe(true);
+    expect(isLongBotBubble("# Note\n\n## A\n\nShort.")).toBe(false);
   });
 });
 

@@ -96,6 +96,8 @@ class TestTransport implements Transport {
   private stateCbs = new Set<(s: ConnectionState) => void>();
   send(frame: ClientFrame) {
     this.sent.push(frame);
+    const settingsFrame = frame as unknown as { type: string; reqId?: string };
+    if (settingsFrame.type === "client_settings_get" && settingsFrame.reqId) queueMicrotask(() => this.emit({ type: "command_result", reqId: settingsFrame.reqId!, ok: true, value: {} }));
   }
   onFrame(cb: (f: HostFrame) => void) {
     this.frameCbs.add(cb);
@@ -355,6 +357,7 @@ describe("useBotModelChange", () => {
       </HostProvider>,
     );
 
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
     act(() => {
       trigger.click();
@@ -447,6 +450,7 @@ describe("useBotModelChange", () => {
       </HostProvider>,
     );
 
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
     act(() => {
       trigger.click();
