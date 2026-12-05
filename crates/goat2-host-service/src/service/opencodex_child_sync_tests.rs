@@ -301,17 +301,21 @@ fn a_home_that_fans_out_syncs_itself_alone() {
         !script.contains("||"),
         "no fallback to a sync that fans out"
     );
-    // Contracts without the fan-out, or an OpenCodex older than contracts (exit 64): no fan-out, the old sync.
-    for (code, out) in [
-        (Some(0), r#"{"contracts":["update.orchestrated/1"]}"#),
-        (Some(UNKNOWN_COMMAND_EXIT), ""),
-    ] {
-        let script = home_sync_script("", "ocx", code, out).unwrap();
-        assert!(
-            script.starts_with("ocx sync --json") && !script.contains("--local-only"),
-            "{script}"
-        );
-    }
+    // Any ocx that answers contracts knows --local-only: used even when the contract has another name.
+    let renamed = home_sync_script(
+        "",
+        "ocx",
+        Some(0),
+        r#"{"contracts":["sync.home-fanout/2"]}"#,
+    )
+    .unwrap();
+    assert_eq!(renamed, "exec ocx sync --local-only --json </dev/null\n");
+    // An OpenCodex older than contracts (exit 64) has no fan-out: the old sync.
+    let old = home_sync_script("", "ocx", Some(UNKNOWN_COMMAND_EXIT), "").unwrap();
+    assert!(
+        old.starts_with("ocx sync --json") && !old.contains("--local-only"),
+        "{old}"
+    );
     // Anything else: nothing is synced.
     for (code, out) in [
         (Some(1), ""),

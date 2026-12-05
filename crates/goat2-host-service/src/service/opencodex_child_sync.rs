@@ -40,8 +40,9 @@ pub const SYNC_HOME_FANOUT: &str = "sync.home-fanout/1";
 pub const UNKNOWN_COMMAND_EXIT: i32 = 64;
 
 /// The Home's own sync script, from its `ocx capabilities --contracts --json` (exit code and output). A Home that fans
-/// out syncs itself alone (`--local-only`) and never falls back to a plain sync, which would fan out; one without
-/// contracts cannot fan out and keeps the old `--json`, else plain, sync. An unreadable answer syncs nothing.
+/// out (any that answers contracts) syncs itself alone (`--local-only`) and never falls back to a plain sync,
+/// which would fan out; one older than contracts cannot fan out and keeps the old `--json`, else plain, sync. An
+/// unreadable answer syncs nothing.
 pub fn home_sync_script(
     path: &str,
     command: &str,
@@ -63,15 +64,13 @@ pub fn home_sync_script(
                 .ok_or_else(|| {
                     "its capabilities answer names no contracts; nothing was synced".to_owned()
                 })?;
-            if list.iter().any(|c| c.as_str() == Some(SYNC_HOME_FANOUT)) {
-                Ok(format!(
-                    "{path}exec {command} sync --local-only --json </dev/null\n"
-                ))
-            } else {
-                Ok(format!(
-                    "{path}{command} sync --json </dev/null 2>/dev/null || exec {command} sync </dev/null\n"
-                ))
-            }
+            // Every ocx that answers --contracts knows --local-only (OpenCodex added both, with the fan-out and
+            // [SYNC_HOME_FANOUT], in one change): use it whatever the contracts say, so a renamed contract never
+            // falls back to a sync that fans out.
+            let _ = list;
+            Ok(format!(
+                "{path}exec {command} sync --local-only --json </dev/null\n"
+            ))
         }
         _ => Err("could not read its capabilities; nothing was synced".to_owned()),
     }
