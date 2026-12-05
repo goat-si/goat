@@ -1,3 +1,5 @@
+use goat2_host_testkit as _;
+
 #[tokio::test]
 async fn with_tcp_nodelay_enables_nodelay_on_accepted_sockets() {
     use axum::serve::Listener as _;
