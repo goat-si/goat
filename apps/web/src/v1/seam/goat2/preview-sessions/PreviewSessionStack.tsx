@@ -14,7 +14,7 @@ import { TimelineThreadContext } from "../timeline/threadContext.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { Placeholder, PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
 import { useGoat2HostedBrowserTab } from "../browser/Goat2BrowserHost.tsx";
-import { useThreadHold } from "../browser/personHold.ts";
+import { useExpandedTabHold, useThreadHold } from "../browser/personHold.ts";
 import { AGENT_CARDS_SCROLL_ATTRIBUTE, NativeBrowserPicture } from "./NativeBrowserPicture.tsx";
 import { useDocumentVisible } from "./livePictureSource.ts";
 
@@ -55,11 +55,12 @@ function CardPicture({ card, stopped, large, controls }: { readonly card: Previe
   const t = useWebT();
   const browser = card.kind === "browser";
   const hosted = useGoat2HostedBrowserTab(browser ? card.threadId : undefined, browser ? card.tabId : undefined);
+  const expandedHold = useExpandedTabHold(hosted?.runtimeTabId ?? null);
   const threadHold = useThreadHold(browser ? card.threadId : undefined);
   const visible = useDocumentVisible();
   const layoutVersion = useContext(AgentStackLayoutContext);
   const picture = <div className="flex size-full items-center justify-center overflow-hidden text-muted-foreground"><TimelineThreadContext.Provider value={card.threadId ?? null}><PreviewSessionPicture card={card} stopped={stopped} /></TimelineThreadContext.Provider></div>;
-  const mask = !browser ? null : hosted ? (large ? null : hosted.overlay?.controller === "human" ? "person" : hosted.hold) : card.threadId === undefined ? "unknown" : threadHold;
+  const mask = !browser ? null : hosted ? (large ? expandedHold : hosted.overlay?.controller === "human" ? "person" : hosted.hold) : card.threadId === undefined ? "unknown" : threadHold;
   if (mask) {
     return <><div data-browser-card-mask={mask} className="flex size-full items-center justify-center overflow-hidden"><Placeholder icon={mask === "person" ? "person" : "lock"} text={t(mask === "person" ? "previewSessions.personInControl" : "previewSessions.ownershipUnknown")} /></div>{controls({ overWebview: false })}</>;
   }

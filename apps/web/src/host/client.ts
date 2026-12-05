@@ -152,7 +152,7 @@ export interface AgentCursorFrameEvent {
   readonly subId: string;
   readonly machine?: MachineRef | undefined;
 }
-export type BrowserOwnerEvent = FrameOf<HostFrame, "browser_tab_owner" | "browser_tab_owners_caught_up"> | { type: "browser_tab_owners_reset"; threadId: string | null };
+export type BrowserOwnerEvent = FrameOf<HostFrame, "browser_tab_owner" | "browser_tab_owners_caught_up"> | { type: "browser_tab_owners_reset"; threadId: string | null; sequenceReset?: boolean };
 
 type VcsAnswer = FrameOf<HostFrame, "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "error">;
 
@@ -965,7 +965,7 @@ export class HostClient {
       for (const listener of [...this.browserOwnerWatchers]) listener(frame);
       return;
     }
-    if ((frame.type === "thread_caught_up" || frame.type === "thread_reset") && this.snapshot.state.threads[frame.threadId]?.subId === frame.subId) this.clearBrowserOwners(frame.threadId);
+    if ((frame.type === "thread_caught_up" || frame.type === "thread_reset") && this.snapshot.state.threads[frame.threadId]?.subId === frame.subId) this.clearBrowserOwners(frame.threadId, frame.type === "thread_reset");
     if (frame.type === "error" && frame.subId && frame.code === "owner_stream_lagged") {
       for (const [id, view] of Object.entries(this.snapshot.state.threads)) if (view.subId === frame.subId) this.clearBrowserOwners(id);
     }
@@ -3725,10 +3725,10 @@ export class HostClient {
     return () => this.browserOwnerWatchers.delete(listener);
   }
 
-  private clearBrowserOwners(threadId: string | null): void {
+  private clearBrowserOwners(threadId: string | null, sequenceReset = threadId === null): void {
     if (threadId === null) { this.browserOwners.clear(); this.browserOwnersReady.clear(); }
     else { this.browserOwners.delete(threadId); this.browserOwnersReady.delete(threadId); }
-    for (const listener of [...this.browserOwnerWatchers]) listener({ type: "browser_tab_owners_reset", threadId });
+    for (const listener of [...this.browserOwnerWatchers]) listener({ type: "browser_tab_owners_reset", threadId, sequenceReset });
   }
 
   /** Create a local Git branch, optionally checking it out. */

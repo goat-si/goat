@@ -530,7 +530,8 @@ describe("PreviewSessionPicture live computer-use frames", () => {
     const { fake, container } = await mountWithFakeHost([browserCard]);
     expect(fake.getPreviewFrameSubscriptions()).toHaveLength(0);
     expect(fake.received.filter((frame) => frame.type === "subscribe_preview_frames")).toHaveLength(0);
-    expect(container.querySelector("img")?.getAttribute("src")).toBe("https://example.test/tab.png");
+    expect(container.querySelector('[data-browser-card-mask="unknown"]')).not.toBeNull();
+    expect(container.querySelector("img")).toBeNull();
     expect(container.querySelector('img[data-live-frame="true"]')).toBeNull();
   });
 

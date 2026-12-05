@@ -18,7 +18,9 @@ export function noteBrowserOwner(event: BrowserOwnerEvent): void {
     if (event.type === "browser_tab_owners_reset") {
       const threadId = event.threadId;
       const owners = Object.fromEntries(Object.entries(state.owners).filter(([, value]) => threadId !== null && value.threadId !== threadId));
-      const local = state.local;
+      const local = event.sequenceReset === true || threadId === null
+        ? Object.fromEntries(Object.entries(state.local).map(([id, hold]) => [id, threadId === null || hold.threadId === threadId ? { ...hold, baseline: 0, personSeen: true } : hold]))
+        : state.local;
       const ready = new Set(state.ready);
       if (threadId === null) ready.clear(); else ready.delete(threadId);
       return { owners, local, ready };
@@ -71,10 +73,21 @@ function threadHold(state: HoldState, threadId: string): HoldReason | null {
   if (Object.values(state.local).some((hold) => hold.threadId === threadId)) return "person";
   const owners = Object.values(state.owners).filter((owner) => owner.threadId === threadId);
   if (owners.some((owner) => owner.owner === "person")) return "person";
-  return state.ready.has(threadId) && owners.length > 0 && owners.every((owner) => owner.owner === "agent") ? null : "unknown";
+  // The host does not yet know whether it has heard every live tab after a desktop reattach.
+  // A screenshot-only card cannot establish a complete inventory, so it remains masked.
+  return "unknown";
 }
 export function useTabHold(runtimeTabId: string | null): HoldReason | null {
   return usePersonHeldBrowserTabs((state) => runtimeTabId === null ? null : tabHold(state, runtimeTabId));
+}
+export function useExpandedTabHold(runtimeTabId: string | null): HoldReason | null {
+  return usePersonHeldBrowserTabs((state) => {
+    if (runtimeTabId === null) return null;
+    const owner = state.owners[runtimeTabId];
+    if (state.local[runtimeTabId]?.typing && owner && state.ready.has(owner.threadId) && (owner.owner === "agent" || owner.owner === "person")) return null;
+    if (!owner || !state.ready.has(owner.threadId) || (owner.owner !== "agent" && owner.owner !== "person")) return "unknown";
+    return tabHold(state, runtimeTabId);
+  });
 }
 export function useThreadHold(threadId: string | undefined): HoldReason | null {
   return usePersonHeldBrowserTabs((state) => threadId === undefined ? null : threadHold(state, threadId));

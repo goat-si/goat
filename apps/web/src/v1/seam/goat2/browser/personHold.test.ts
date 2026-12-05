@@ -51,6 +51,26 @@ it("keeps local input on host restart but accepts a newer claim from the restart
   expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeUndefined();
 });
 
+it("does not release a restarted host's claim while local input is still recent", () => {
+  owner("agent", 100); ready();
+  notePersonInput(threadId, tabId, "human");
+  noteBrowserOwner({ type: "browser_tab_owners_reset", threadId: null });
+  owner("agent", 1); ready();
+  expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeDefined();
+  notePersonInput(threadId, tabId, "none");
+  expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeUndefined();
+});
+
+it("resets only the affected thread's local sequence baseline", () => {
+  owner("agent", 100); ready();
+  notePersonInput(threadId, tabId, "human");
+  owner("person", 101);
+  notePersonInput(threadId, tabId, "none");
+  noteBrowserOwner({ type: "browser_tab_owners_reset", threadId, sequenceReset: true });
+  owner("agent", 1); ready();
+  expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeUndefined();
+});
+
 it("does not release local input for a delayed agent record before the host reports the takeover", () => {
   owner("agent", 1); ready();
   notePersonInput(threadId, tabId, "human");

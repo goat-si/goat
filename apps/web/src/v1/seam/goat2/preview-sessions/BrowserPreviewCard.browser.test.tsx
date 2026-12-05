@@ -264,6 +264,10 @@ it("keeps an expanded card masked for another window's person hold and unknown o
   fake.emitBrowserTabOwner(id, runtimeTabId, "unknown");
   await expect.poll(() => maskOf(article())).toBe("unknown");
   expect(middleOfPicture()).not.toBe(frame);
+  reportController(runtimeTabId, "human");
+  await expect.poll(() => maskOf(article())).toBe("unknown");
+  expect(middleOfPicture()).not.toBe(frame);
+  reportController(runtimeTabId, "none");
 });
 
 it("does not reveal a screenshot-only card from a partial owner inventory after restart", async () => {
@@ -279,11 +283,12 @@ it("masks local human input immediately and waits for a newer host claim", async
   reportController(runtimeTabId, "human");
   await expect.poll(masked).toBe(true);
   fake.emitBrowserTabOwner(id, runtimeTabId, "person");
-  reportController(runtimeTabId, "none");
   await expect.poll(() => maskOf(article())).toBe("person");
   await userEvent.click(article()!.querySelector<HTMLElement>('[aria-label="Expand"]')!);
   await expect.poll(middleOfPicture).toBe(frame);
-  await userEvent.click(document.querySelector<HTMLElement>('[data-agent-card-overlay] [aria-label="Collapse"]')!);
+  reportController(runtimeTabId, "none");
+  await expect.poll(() => maskOf(article())).toBe("person");
+  await userEvent.click(article()!.querySelector<HTMLElement>('[aria-label="Collapse"]')!);
   await expect.poll(() => maskOf(article())).toBe("person");
   fake.emitBrowserTabOwner(id, runtimeTabId, "agent");
   await expect.poll(middleOfPicture).toBe(frame);
@@ -300,16 +305,16 @@ it("does not release one tab when a different tab receives an agent owner", asyn
   await expect.poll(middleOfPicture).toBe(frame);
 });
 
-it("masks the screenshot when any tab of its thread is person or unknown, and follows close", async () => {
+it("keeps screenshot-only cards masked through person, unknown, and close", async () => {
   const { id, frame, runtimeTabId, fake } = await mount({ width: 1600, height: 1400 }, 40, { screenRunTab: "shot.test" });
   await expect.poll(middleOfPicture).toBe(frame);
-  await expect.poll(() => shotCard()?.querySelector("img") ?? null).not.toBeNull();
+  await expect.poll(() => maskOf(shotCard())).toBe("unknown");
   fake.emitBrowserTabOwner(id, "other-tab", "person");
   await expect.poll(() => maskOf(shotCard())).toBe("person");
   fake.emitBrowserTabOwner(id, "other-tab", "unknown");
   await expect.poll(() => maskOf(shotCard())).toBe("unknown");
   fake.emitBrowserTabOwner(id, "other-tab", "unknown", { closed: true });
-  await expect.poll(() => shotCard()?.querySelector("img") ?? null).not.toBeNull();
+  await expect.poll(() => maskOf(shotCard())).toBe("unknown");
   fake.emitBrowserTabOwner(id, runtimeTabId, "person");
   await expect.poll(() => maskOf(shotCard())).toBe("person");
 });
@@ -338,7 +343,7 @@ it("a second window's card follows the same host takeover and replay", async () 
   const unwatch = other.watchThread(id);
   cleanups.push(() => { unwatch(); off(); other.close(); second.close(); iframe.remove(); });
   const secondCard = () => iframe.contentDocument?.querySelector<HTMLElement>("article") ?? null;
-  await expect.poll(() => secondCard()?.querySelector("img") ?? null).not.toBeNull();
+  await expect.poll(() => maskOf(secondCard())).toBe("unknown");
   fake.emitBrowserTabOwner(id, runtimeTabId, "person");
   await expect.poll(() => maskOf(secondCard())).toBe("person");
   await expect.poll(() => maskOf(article())).toBe("person");
