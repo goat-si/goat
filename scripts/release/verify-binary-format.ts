@@ -329,7 +329,7 @@ export async function inspectLinuxDesktopTree(params: {
       if (bin === rt.GOAT2_PEN_BINARY && executable) penOk = true;
     }
   }
-  for (const rel of ["resources/herdr-core/LICENSE", "resources/herdr-core/THIRD-PARTY-NOTICES", ...rt.GOAT2_SERVER_HELPERS.flatMap((h) => [`resources/${h}/package.json`, `resources/${h}/dist/main.js`, `resources/${h}/node_modules/`])]) {
+  for (const rel of ["resources/herdr-core/LICENSE", "resources/herdr-core/THIRD-PARTY-NOTICES", ...rt.serverHelpersForTarget("linux", arch).flatMap((h) => [`resources/${h}/package.json`, `resources/${h}/dist/main.js`, `resources/${h}/node_modules/`])]) {
     const wantDir = rel.endsWith("/");
     const info = await lstat(join(appRoot, rel)).catch(() => null);
     if (info === null || info.isSymbolicLink() || (wantDir ? !info.isDirectory() : !info.isFile())) {
@@ -434,7 +434,7 @@ export async function inspectWindowsStagedAppDir(params: {
   for (const rel of [
     "resources/bin/conpty/conpty.dll", "resources/bin/conpty/x64/OpenConsole.exe",
     "resources/herdr-core/LICENSE", "resources/herdr-core/THIRD-PARTY-NOTICES/",
-    ...rt.GOAT2_SERVER_HELPERS.flatMap((h) => [`resources/${h}/package.json`, `resources/${h}/dist/main.js`, `resources/${h}/node_modules/`]),
+    ...rt.serverHelpersForTarget("windows", params.arch).flatMap((h) => [`resources/${h}/package.json`, `resources/${h}/dist/main.js`, `resources/${h}/node_modules/`]),
   ]) {
     const wantDir = rel.endsWith("/");
     const info = await lstat(join(params.stagedAppDir, rel)).catch(() => null);

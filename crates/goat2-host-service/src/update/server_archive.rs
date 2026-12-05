@@ -86,6 +86,16 @@ pub fn required_entries(os: &str, arch: &str) -> Option<Vec<String>> {
             ["hc", "herdr-core/LICENSE", "herdr-core/THIRD-PARTY-NOTICES"].map(str::to_owned),
         ),
     }
+    if !(windows && arch == "aarch64") {
+        entries.extend(
+            [
+                "speech-helper/package.json",
+                "speech-helper/dist/main.js",
+                "speech-helper/node_modules/",
+            ]
+            .map(str::to_owned),
+        );
+    }
     Some(entries)
 }
 
@@ -288,10 +298,15 @@ mod tests {
             "$windowsServerPieces = @(",
             '\'',
         );
+        let speech = installer_list("install-goat2-server.ps1", "$speechServerPieces = @(", '\'');
         for arch in ["x86_64", "aarch64"] {
+            let mut expected = windows.clone();
+            if arch == "x86_64" {
+                expected.extend(speech.clone());
+            }
             assert_eq!(
                 required_entries("windows", arch).unwrap(),
-                windows,
+                expected,
                 "windows {arch}"
             );
         }
@@ -332,6 +347,12 @@ mod tests {
             "herdr-core/LICENSE",
             "herdr-core/THIRD-PARTY-NOTICES",
         ];
+        let mut linux_expected = linux_expected;
+        linux_expected.extend([
+            "speech-helper/package.json",
+            "speech-helper/dist/main.js",
+            "speech-helper/node_modules/",
+        ]);
         for arch in ["x86_64", "aarch64"] {
             assert_eq!(required_entries("linux", arch).unwrap(), linux_expected);
         }
@@ -365,7 +386,15 @@ mod tests {
             "herdr-core/THIRD-PARTY-NOTICES/",
         ];
         for arch in ["x86_64", "aarch64"] {
-            assert_eq!(required_entries("windows", arch).unwrap(), windows_expected);
+            let mut expected = windows_expected.clone();
+            if arch == "x86_64" {
+                expected.extend([
+                    "speech-helper/package.json",
+                    "speech-helper/dist/main.js",
+                    "speech-helper/node_modules/",
+                ]);
+            }
+            assert_eq!(required_entries("windows", arch).unwrap(), expected);
         }
 
         let macos_expected = vec![
@@ -393,6 +422,12 @@ mod tests {
             "herdr-core/LICENSE",
             "herdr-core/THIRD-PARTY-NOTICES",
         ];
+        let mut macos_expected = macos_expected;
+        macos_expected.extend([
+            "speech-helper/package.json",
+            "speech-helper/dist/main.js",
+            "speech-helper/node_modules/",
+        ]);
         assert_eq!(
             required_entries("macos", "aarch64").unwrap(),
             macos_expected

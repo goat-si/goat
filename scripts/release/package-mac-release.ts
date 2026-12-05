@@ -13,7 +13,7 @@ import {
   GOAT2_APPLE_TEAM_ID,
   GOAT2_CLI_BINARIES,
   GOAT2_PEN_BINARY,
-  GOAT2_SERVER_HELPERS,
+  serverHelpersForTarget,
   cliArchiveFileName,
   cliArchiveStem,
   defaultCommandRunner,
@@ -353,7 +353,7 @@ export async function buildCliArchive(
       "herdr-core",
     );
 
-    for (const helper of GOAT2_SERVER_HELPERS) {
+    for (const helper of serverHelpersForTarget("darwin", "arm64")) {
       const srcHelper = join(resourcesDir, helper);
       await assertRegularFile(join(srcHelper, "package.json"), `${helper}/package.json`);
       await mkdir(join(stageDir, helper), { recursive: true });

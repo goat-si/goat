@@ -757,20 +757,21 @@ describe("verifyPlatformArtifacts server archive pieces", () => {
       );
       assert.equal(ok.ok, true);
       assert.ok(ok.checks.some((c) => c.includes("forge-helper/dist/main.js")), ok.checks.join("\n"));
+      assert.ok(ok.checks.some((c) => c.includes("speech-helper/dist/main.js")), ok.checks.join("\n"));
       assert.ok(ok.checks.some((c) => c.includes("node/bin/node --version (v26.12.1)")), ok.checks.join("\n"));
 
       await assert.rejects(() =>
         verifyPlatformArtifacts(
           { platform: "linux", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath: join(work, "missing.json") },
-          createMockPlatformRunner({ ...base, omitServerPieces: ["forge-helper/dist/main.js", "node/bin/node", "hc", "engine-helper/node_modules/"] }),
+          createMockPlatformRunner({ ...base, omitServerPieces: ["forge-helper/dist/main.js", "speech-helper/dist/main.js", "node/bin/node", "hc", "engine-helper/node_modules/"] }),
         ),
       );
       const missing = (JSON.parse(await readFile(join(work, "missing.json"), "utf8")) as PlatformVerifyReport).problems.join("\n");
       assert.match(missing, /missing server piece forge-helper\/dist\/main\.js/u);
+      assert.match(missing, /missing server piece speech-helper\/dist\/main\.js/u);
       assert.match(missing, /missing server piece node\/bin\/node/u);
       assert.match(missing, /missing server piece hc/u);
       assert.match(missing, /missing server piece engine-helper\/node_modules\//u);
-
       // The Pen 2 node ships beside goat2-host in every server archive; one without it, or not this release's build, is refused.
       assert.ok(ok.checks.some((c) => c.includes(`goat2-pen version (pen ${STABLE_VERSION})`)), ok.checks.join("\n"));
       const penCases = [["no-pen", { omitServerPieces: ["goat2-pen"] }, /missing server piece goat2-pen/u], ["pen-version", { penVersionStdout: "pen dev\n" }, /goat2-pen version printed "pen dev", expected "pen /u]] as const;

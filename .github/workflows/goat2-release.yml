@@ -783,6 +783,9 @@ jobs:
           # install-goat2-server.sh refuses links; browser-helper ships there too (screen browser tabs).
           GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-engine-helper.sh build/engine-helper-deploy
           GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-forge-helper.sh build/forge-helper-deploy
+          if [[ "$PLATFORM" != windows || "$ARCH" != arm64 ]]; then
+            GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-speech-helper.sh build/speech-helper-deploy
+          fi
           GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-browser-helper.sh build/browser-helper-deploy
 
       # The pinned Node the server helpers run on and herdr-core hc (scripts/release/release-types.ts pins, SHA-256
@@ -910,6 +913,23 @@ jobs:
             if [[ "$forge_out" != *'"driver":"v1"'* ]]; then
               echo "::error::Windows installed forge-helper failed to initialize driver v1"
               exit 1
+            fi
+
+            if [ "$ARCH" = x64 ]; then
+              speech_out="$(printf '%s\n' '{"id":1,"kind":"probe"}' | \
+                ELECTRON_RUN_AS_NODE=1 "$install_dir/$win_app_exe" "$install_dir/resources/speech-helper/dist/main.js")"
+              if ! printf '%s\n' "$speech_out" | node -e '
+                let input = "";
+                process.stdin.setEncoding("utf8");
+                process.stdin.on("data", (chunk) => input += chunk);
+                process.stdin.on("end", () => {
+                  const response = JSON.parse(input);
+                  if (response.id !== 1 || response.ok !== true || response.engine !== "transcribe-cpp") process.exitCode = 1;
+                });
+              '; then
+                echo "::error::Windows installed speech-helper probe failed"
+                exit 1
+              fi
             fi
 
             # shellcheck disable=SC2016
