@@ -1,0 +1,364 @@
+use std::collections::HashMap;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use super::{DeviceClass, Orientation, PhysicalIosError, TextInputStrategy, is_bundle_blocked};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenGeometry {
+    pub width: u32,
+    pub height: u32,
+    pub point_width: f64,
+    pub point_height: f64,
+    pub scale: f64,
+    pub scale_estimated: bool,
+    pub orientation: Orientation,
+    pub device_class: DeviceClass,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenDiff {
+    pub changed: bool,
+    pub diff_ratio: f64,
+    pub previous_observation_id: Option<String>,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ElementSource {
+    Ocr,
+    Ax,
+    Matched,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NormalizedBox {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+impl NormalizedBox {
+    pub fn validate(&self) -> Result<(), PhysicalIosError> {
+        if [self.x, self.y, self.width, self.height]
+            .iter()
+            .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+            && self.x + self.width <= 1.0
+            && self.y + self.height <= 1.0
+        {
+            Ok(())
+        } else {
+            Err(PhysicalIosError::InvalidInput(
+                "invalid normalized box".into(),
+            ))
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservedElement {
+    pub ref_id: String,
+    pub label: String,
+    pub text: Option<String>,
+    pub role: Option<String>,
+    pub bbox: NormalizedBox,
+    pub center: [f64; 2],
+    pub source: ElementSource,
+    pub confidence: Option<f32>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObserveOptions {
+    pub include_image: bool,
+    pub include_grid: bool,
+    pub include_ocr: bool,
+    pub include_ax: bool,
+    pub ax_include_frames: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObserveResult {
+    pub observation_id: String,
+    pub geometry: ScreenGeometry,
+    pub screen_diff: ScreenDiff,
+    pub elements: Vec<ObservedElement>,
+    pub ocr_available: bool,
+    pub incoming_call_detected: bool,
+    pub top_banner_detected: bool,
+    pub foreground_bundle_id: Option<String>,
+    pub locked: bool,
+    pub image_png_base64: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitStableOptions {
+    pub stable_ms: u64,
+    pub timeout_ms: u64,
+    pub diff_threshold: f64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitStableResult {
+    pub settled: bool,
+    pub elapsed_ms: u64,
+    pub frames_checked: u32,
+    pub final_diff_ratio: f64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitAuthOptions {
+    pub timeout_ms: u64,
+    pub status_bar_fraction: f64,
+    pub diff_threshold: f64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitAuthResult {
+    pub settled: bool,
+    pub elapsed_ms: u64,
+    pub locked: bool,
+    pub non_status_bar_diff_ratio: f64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledAppInfo {
+    pub bundle_id: String,
+    pub name: String,
+    pub version: Option<String>,
+    pub blocked: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpringBoardIconState {
+    pub pages: serde_json::Value,
+    pub dock: serde_json::Value,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum PhysicalInputCommand {
+    Tap {
+        x: f64,
+        y: f64,
+    },
+    TapRef {
+        ref_id: String,
+    },
+    Swipe {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        duration_ms: u64,
+    },
+    TypeText {
+        text: String,
+        strategy: Option<TextInputStrategy>,
+    },
+    KeyPress {
+        key: String,
+        modifiers: Vec<String>,
+    },
+    Button {
+        name: String,
+    },
+    LaunchApp {
+        bundle_id: String,
+    },
+}
+fn yes() -> bool {
+    true
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhysicalActionRequest {
+    pub command: PhysicalInputCommand,
+    pub expected_observation_id: Option<String>,
+    pub control_lease_id: Option<String>,
+    #[serde(default = "yes")]
+    pub call_guard: bool,
+    #[serde(default = "yes")]
+    pub banner_guard: bool,
+    #[serde(default)]
+    pub observe_after: bool,
+    #[serde(default = "yes")]
+    pub settle_before_observe: bool,
+    pub observe_options: Option<ObserveOptions>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhysicalActionResult {
+    pub action_applied: bool,
+    pub banner_dismissed: bool,
+    pub text_strategy: Option<TextInputStrategy>,
+    pub observation: Option<ObserveResult>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlLockLease {
+    pub udid: String,
+    pub owner_id: String,
+    pub lease_id: String,
+    pub ttl_secs: u64,
+    pub expires_at_ms: u64,
+}
+pub const DEFAULT_CONTROL_LOCK_TTL: Duration = Duration::from_secs(60);
+pub const MAX_CONTROL_LOCK_TTL: Duration = Duration::from_secs(300);
+#[derive(Default)]
+pub struct ControlLockTable {
+    leases: HashMap<String, (ControlLockLease, Instant)>,
+}
+impl ControlLockTable {
+    pub fn acquire_at(
+        &mut self,
+        udid: &str,
+        owner_id: &str,
+        ttl_secs: u64,
+        now: Instant,
+    ) -> Result<ControlLockLease, PhysicalIosError> {
+        if udid.is_empty() || owner_id.is_empty() {
+            return Err(PhysicalIosError::InvalidInput("empty lock identity".into()));
+        }
+        self.expire(udid, now);
+        if self
+            .leases
+            .get(udid)
+            .is_some_and(|(l, _)| l.owner_id != owner_id)
+        {
+            return Err(PhysicalIosError::ControlLockHeld);
+        }
+        let ttl_secs = if ttl_secs == 0 {
+            DEFAULT_CONTROL_LOCK_TTL.as_secs()
+        } else {
+            ttl_secs.min(MAX_CONTROL_LOCK_TTL.as_secs())
+        };
+        let lease_id = self.leases.get(udid).map_or_else(
+            || uuid::Uuid::new_v4().to_string(),
+            |(l, _)| l.lease_id.clone(),
+        );
+        let expires_at_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .min(u64::MAX as u128) as u64
+            + ttl_secs * 1000;
+        let lease = ControlLockLease {
+            udid: udid.into(),
+            owner_id: owner_id.into(),
+            lease_id,
+            ttl_secs,
+            expires_at_ms,
+        };
+        self.leases.insert(
+            udid.into(),
+            (lease.clone(), now + Duration::from_secs(ttl_secs)),
+        );
+        Ok(lease)
+    }
+    fn expire(&mut self, udid: &str, now: Instant) {
+        if self
+            .leases
+            .get(udid)
+            .is_some_and(|(_, expiry)| now >= *expiry)
+        {
+            self.leases.remove(udid);
+        }
+    }
+    pub fn verify_holder_at(
+        &mut self,
+        udid: &str,
+        owner_id: &str,
+        lease_id: Option<&str>,
+        now: Instant,
+    ) -> Result<(), PhysicalIosError> {
+        self.expire(udid, now);
+        if self.leases.get(udid).is_some_and(|(l, _)| {
+            l.owner_id != owner_id || lease_id.is_some_and(|id| id != l.lease_id.as_str())
+        }) {
+            Err(PhysicalIosError::ControlLockHeld)
+        } else {
+            Ok(())
+        }
+    }
+    pub fn release_at(
+        &mut self,
+        udid: &str,
+        owner_id: &str,
+        lease_id: &str,
+        now: Instant,
+    ) -> Result<(), PhysicalIosError> {
+        self.expire(udid, now);
+        if self
+            .leases
+            .get(udid)
+            .is_some_and(|(l, _)| l.owner_id != owner_id || l.lease_id != lease_id)
+        {
+            return Err(PhysicalIosError::ControlLockHeld);
+        }
+        self.leases.remove(udid);
+        Ok(())
+    }
+    pub fn revoke_udid(&mut self, udid: &str) {
+        self.leases.remove(udid);
+    }
+}
+pub fn is_top_banner_tap(y: f64) -> bool {
+    y < 0.16
+}
+pub fn resolve_element_ref<'a>(
+    obs: &'a ObserveResult,
+    ref_id: &str,
+) -> Result<&'a ObservedElement, PhysicalIosError> {
+    obs.elements
+        .iter()
+        .find(|e| e.ref_id == ref_id)
+        .ok_or_else(|| PhysicalIosError::InvalidInput("element ref not found".into()))
+}
+pub fn annotate_installed_apps(
+    mut apps: Vec<InstalledAppInfo>,
+    extra_blocked: &[String],
+) -> Vec<InstalledAppInfo> {
+    for app in &mut apps {
+        app.blocked = is_bundle_blocked(&app.bundle_id, extra_blocked);
+    }
+    apps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn lock_expiry_renewal_and_revocation() {
+        let now = Instant::now();
+        let mut table = ControlLockTable::default();
+        let first = table.acquire_at("a", "alice", 10, now).unwrap();
+        assert!(matches!(
+            table.acquire_at("a", "bob", 10, now),
+            Err(PhysicalIosError::ControlLockHeld)
+        ));
+        let renewed = table
+            .acquire_at("a", "alice", 20, now + Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(first.lease_id, renewed.lease_id);
+        assert!(
+            table
+                .verify_holder_at("a", "bob", None, now + Duration::from_secs(11))
+                .is_err()
+        );
+        assert!(
+            table
+                .verify_holder_at("a", "bob", None, now + Duration::from_secs(25))
+                .is_ok()
+        );
+        table
+            .acquire_at("a", "bob", 10, now + Duration::from_secs(25))
+            .unwrap();
+        table.revoke_udid("a");
+        assert!(
+            table
+                .acquire_at("a", "alice", 10, now + Duration::from_secs(25))
+                .is_ok()
+        );
+    }
+}

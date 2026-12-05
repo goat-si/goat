@@ -1,3 +1,4 @@
+import { getWebLocale, webT } from "../../../../i18n/index";
 // Lifted from GOAT 1 `apps/web/src/components/GitActionsControl.logic.ts` @ 916b5ccc1b2
 // (lines 37-52, 123-191, 216-420, 602-662). Bound directly to `@goat2/contracts-rs`
 // `GitStatusResult` and `GitStackedAction`.
@@ -30,9 +31,6 @@ export interface DefaultBranchActionDialogCopy {
   readonly continueLabel: string;
 }
 
-export const COMMIT_DIALOG_TITLE = "Commit changes";
-export const COMMIT_DIALOG_DESCRIPTION =
-  "Review and confirm your commit. Leave the message blank to auto-generate one.";
 
 export function resolveChangeRequestHost(status: GitStatusResult | null | undefined): string | null {
   return (
@@ -48,7 +46,7 @@ export function changeRequestShortLabel(host?: string | null): string {
 }
 
 export function changeRequestSingular(host?: string | null): string {
-  return host?.toLowerCase().includes("gitlab") ? "merge request" : "pull request";
+  return webT(host?.toLowerCase().includes("gitlab") ? "forge.mrSingular" : "forge.prSingular");
 }
 
 /** v1 GitActionsControl.logic.ts:123-191 @ 916b5ccc1b2 */
@@ -83,7 +81,7 @@ export function buildGitActionMenuItems(
 
   const commitItem: GitActionMenuItem = {
     id: "commit",
-    label: "Commit",
+    label: webT("settings.developer.commit"),
     disabled: !canCommit,
     icon: "commit",
     kind: "open_dialog",
@@ -96,7 +94,7 @@ export function buildGitActionMenuItems(
 
   const pushItem: GitActionMenuItem = {
     id: "push",
-    label: "Push",
+    label: webT("forge.push"),
     disabled: !canPush,
     icon: "push",
     kind: "open_dialog",
@@ -112,7 +110,7 @@ export function buildGitActionMenuItems(
     pushItem,
     {
       id: "pr",
-      label: `Create ${shortLabel}`,
+      label: webT("forge.createKind", { kind: shortLabel }),
       disabled: !canCreatePr,
       icon: "pr",
       kind: "open_dialog",
@@ -130,15 +128,15 @@ export function resolveGitQuickAction(
   gitPullSupported = false,
 ): GitQuickAction {
   if (isBusy) {
-    return { label: "Commit", disabled: true, kind: "show_hint", hint: "Git action in progress." };
+    return { label: webT("settings.developer.commit"), disabled: true, kind: "show_hint", hint: webT("forge.inProgress") };
   }
 
   if (!gitStatus) {
     return {
-      label: "Commit",
+      label: webT("settings.developer.commit"),
       disabled: true,
       kind: "show_hint",
-      hint: "Git status is unavailable.",
+      hint: webT("forge.statusUnavailable"),
     };
   }
 
@@ -154,22 +152,22 @@ export function resolveGitQuickAction(
 
   if (!hasBranch) {
     return {
-      label: "Commit",
+      label: webT("settings.developer.commit"),
       disabled: true,
       kind: "show_hint",
-      hint: `Create and checkout a ref before pushing or opening a ${singular}.`,
+      hint: webT("forge.createRefHint", { kind: singular }),
     };
   }
 
   if (hasChanges) {
     if (isBehind || (!gitStatus.hasUpstream && !hasPrimaryRemote)) {
-      return { label: "Commit", disabled: false, kind: "run_action", action: "commit" };
+      return { label: webT("settings.developer.commit"), disabled: false, kind: "run_action", action: "commit" };
     }
     if (hasOpenPr || isDefaultRef) {
-      return { label: "Commit & push", disabled: false, kind: "run_action", action: "commit_push" };
+      return { label: webT("forge.commitPush"), disabled: false, kind: "run_action", action: "commit_push" };
     }
     return {
-      label: `Commit, push & ${shortLabel}`,
+      label: webT("forge.commitPushKind", { kind: shortLabel }),
       disabled: false,
       kind: "run_action",
       action: "commit_push_pr",
@@ -179,33 +177,33 @@ export function resolveGitQuickAction(
   if (!gitStatus.hasUpstream) {
     if (!hasPrimaryRemote) {
       return {
-        label: "Push",
+        label: webT("forge.push"),
         disabled: true,
         kind: "show_hint",
-        hint: 'Add an "origin" remote before pushing.',
+        hint: webT("forge.originBeforePush"),
       };
     }
     if (!isAhead) {
       if (hasOpenPr) {
         return {
-          label: "Commit",
+          label: webT("settings.developer.commit"),
           disabled: true,
           kind: "show_hint",
-          hint: "Branch is up to date. No action needed.",
+          hint: webT("forge.branchUpToDate"),
         };
       }
       return {
-        label: "Push",
+        label: webT("forge.push"),
         disabled: true,
         kind: "show_hint",
-        hint: "No local commits to push.",
+        hint: webT("forge.noLocalCommits"),
       };
     }
     if (hasOpenPr || isDefaultRef) {
-      return { label: "Push", disabled: false, kind: "run_action", action: "push" };
+      return { label: webT("forge.push"), disabled: false, kind: "run_action", action: "push" };
     }
     return {
-      label: `Push & create ${shortLabel}`,
+      label: webT("forge.pushCreateKind", { kind: shortLabel }),
       disabled: false,
       kind: "run_action",
       action: "create_pr",
@@ -214,31 +212,31 @@ export function resolveGitQuickAction(
 
   if (isDiverged) {
     return {
-      label: "Sync ref",
+      label: webT("forge.syncRef"),
       disabled: true,
       kind: "show_hint",
-      hint: "Branch has diverged from upstream. Rebase/merge first.",
+      hint: webT("forge.diverged"),
     };
   }
 
   if (isBehind) {
     // v1 GitActionsControl.logic.ts:216-366 @ 064e2b2814d uses run_pull here.
-    if (gitPullSupported) return { label: "Pull", disabled: false, kind: "run_pull" };
+    if (gitPullSupported) return { label: webT("forge.pull"), disabled: false, kind: "run_pull" };
     // Hosts that do not advertise git_pull cannot service the command.
     return {
-      label: "Pull",
+      label: webT("forge.pull"),
       disabled: true,
       kind: "show_hint",
-      hint: "Branch is behind upstream. Pull or rebase in a terminal first.",
+      hint: webT("forge.behindTerminal"),
     };
   }
 
   if (isAhead) {
     if (hasOpenPr || isDefaultRef) {
-      return { label: "Push", disabled: false, kind: "run_action", action: "push" };
+      return { label: webT("forge.push"), disabled: false, kind: "run_action", action: "push" };
     }
     return {
-      label: `Push & create ${shortLabel}`,
+      label: webT("forge.pushCreateKind", { kind: shortLabel }),
       disabled: false,
       kind: "run_action",
       action: "create_pr",
@@ -247,16 +245,16 @@ export function resolveGitQuickAction(
 
   if (hasOpenPr && gitStatus.hasUpstream) {
     return {
-      label: "Commit",
+      label: webT("settings.developer.commit"),
       disabled: true,
       kind: "show_hint",
-      hint: "Branch is up to date. No action needed.",
+      hint: webT("forge.branchUpToDate"),
     };
   }
 
   if (hasDefaultBranchDelta && !isDefaultRef) {
     return {
-      label: `Create ${shortLabel}`,
+      label: webT("forge.createKind", { kind: shortLabel }),
       disabled: false,
       kind: "run_action",
       action: "create_pr",
@@ -264,10 +262,10 @@ export function resolveGitQuickAction(
   }
 
   return {
-    label: "Commit",
+    label: webT("settings.developer.commit"),
     disabled: true,
     kind: "show_hint",
-    hint: "Branch is up to date. No action needed.",
+    hint: webT("forge.branchUpToDate"),
   };
 }
 
@@ -289,34 +287,33 @@ export function resolveDefaultBranchActionDialogCopy(input: {
   const shortLabel = changeRequestShortLabel(input.host);
   const singular = changeRequestSingular(input.host);
   const branchLabel = input.branchName;
-  const suffix = ` on "${branchLabel}". You can continue on this ref or create a feature ref and run the same action there.`;
 
   if (input.action === "push" || input.action === "commit_push") {
     if (input.includesCommit) {
       return {
-        title: "Commit & push to default ref?",
-        description: `This action will commit and push changes${suffix}`,
-        continueLabel: `Commit & push to ${branchLabel}`,
+        title: webT("forge.commitPushDefault"),
+        description: webT("forge.commitPushDefaultHelp", { branch: branchLabel }),
+        continueLabel: webT("forge.commitPushTo", { branch: branchLabel }),
       };
     }
     return {
-      title: "Push to default ref?",
-      description: `This action will push local commits${suffix}`,
-      continueLabel: `Push to ${branchLabel}`,
+      title: webT("forge.pushDefault"),
+      description: webT("forge.pushDefaultHelp", { branch: branchLabel }),
+      continueLabel: webT("forge.pushTo", { branch: branchLabel }),
     };
   }
 
   if (input.includesCommit) {
     return {
-      title: `Commit, push & create ${shortLabel} from default ref?`,
-      description: `This action will commit, push, and create a ${singular}${suffix}`,
-      continueLabel: `Commit, push & create ${shortLabel}`,
+      title: webT("forge.commitPushCreateDefault", { kind: shortLabel }),
+      description: webT("forge.commitPushCreateDefaultHelp", { kind: singular, branch: branchLabel }),
+      continueLabel: webT("forge.commitPushCreate", { kind: shortLabel }),
     };
   }
   return {
-    title: `Push & create ${shortLabel} from default ref?`,
-    description: `This action will push local commits and create a ${singular}${suffix}`,
-    continueLabel: `Push & create ${shortLabel}`,
+    title: webT("forge.pushCreateDefault", { kind: shortLabel }),
+    description: webT("forge.pushCreateDefaultHelp", { kind: singular, branch: branchLabel }),
+    continueLabel: webT("forge.pushCreateKind", { kind: shortLabel }),
   };
 }
 
@@ -327,10 +324,10 @@ export function resolveFeatureBranchUnavailableReason(input: {
   readonly hasWorkingTreeChanges: boolean;
 }): string | null {
   if (!input.hasWorkingTreeChanges) {
-    return `There are no changes to commit, so a feature branch can't be named. Create a branch yourself or continue on ${input.branchName}.`;
+    return webT("forge.featureNoChanges", { branch: input.branchName });
   }
   if (input.action === "push" || input.action === "create_pr") {
-    return `This action doesn't commit your changes, so a feature branch can't be named. Create a branch yourself or continue on ${input.branchName}.`;
+    return webT("forge.featureNoCommit", { branch: input.branchName });
   }
   return null;
 }
@@ -344,8 +341,8 @@ export function getGitMenuActionDisabledReason(input: {
 }): string | null {
   const { item, gitStatus, isBusy, hasPrimaryRemote } = input;
   if (!item.disabled) return null;
-  if (isBusy) return "Git action in progress.";
-  if (!gitStatus) return "Git status is unavailable.";
+  if (isBusy) return webT("forge.inProgress");
+  if (!gitStatus) return webT("forge.statusUnavailable");
   const hasBranch = gitStatus.refName !== null;
   const hasChanges = gitStatus.hasWorkingTreeChanges;
   const isAhead = gitStatus.aheadCount > 0;
@@ -354,30 +351,30 @@ export function getGitMenuActionDisabledReason(input: {
 
   if (item.id === "commit") {
     if (!hasChanges) {
-      return "Worktree is clean. Make changes before committing.";
+      return webT("forge.noChanges");
     }
-    return "Commit is currently unavailable.";
+    return webT("forge.commitUnavailable");
   }
 
   if (item.id === "push") {
-    if (!hasBranch) return "Detached HEAD: check out a branch before pushing.";
-    if (isBehind) return "Branch is behind upstream. Pull/rebase before pushing.";
+    if (!hasBranch) return webT("forge.detachedPush");
+    if (isBehind) return webT("forge.behindPush");
     if (!gitStatus.hasUpstream && !hasPrimaryRemote) {
-      return 'Add an "origin" remote before pushing.';
+      return webT("forge.originBeforePush");
     }
-    if (!isAhead) return "No local commits to push.";
-    return "Push is currently unavailable.";
+    if (!isAhead) return webT("forge.noLocalCommits");
+    return webT("forge.pushUnavailable");
   }
 
-  if (!hasBranch) return `Detached HEAD: check out a branch before creating a ${singular}.`;
+  if (!hasBranch) return webT("forge.detachedCreate", { kind: singular });
   if (!gitStatus.hasUpstream && !hasPrimaryRemote) {
-    return `Add an "origin" remote before creating a ${singular}.`;
+    return webT("forge.originBeforeCreate", { kind: singular });
   }
   if (Math.max(gitStatus.aheadOfDefaultCount, gitStatus.aheadCount) <= 0) {
-    return `No local commits to include in a ${singular}.`;
+    return webT("forge.noCommitsForKind", { kind: singular });
   }
-  if (isBehind) return `Branch is behind upstream. Pull/rebase before creating a ${singular}.`;
-  return `Create ${singular} is currently unavailable.`;
+  if (isBehind) return webT("forge.behindCreate", { kind: singular });
+  return webT("forge.createUnavailable", { kind: singular });
 }
 
 /** v1 GitActionsControl.logic.ts:54-58,65,76-121 @ 9a305e95e5b */
@@ -412,8 +409,8 @@ export function resolveGitActionProgressPresentation(input: {
       currentLabel && currentLabel !== "Running source control action"
         ? currentLabel
         : isPull
-          ? "Pulling latest changes..."
-          : "Starting source control action...",
+          ? webT("forge.pulling")
+          : webT("forge.startingAction"),
     output: !isPull && output ? output : null,
     startedAtMs: isPull
       ? input.phaseStartedAtMs
@@ -427,11 +424,12 @@ export function formatGitActionElapsed(startedAtMs: number | null, nowMs: number
   }
 
   const elapsedSeconds = Math.max(0, Math.floor((nowMs - startedAtMs) / 1_000));
-  if (elapsedSeconds < 60) {
-    return `${elapsedSeconds}s`;
-  }
+  const locale = getWebLocale();
+  const secondsFormatter = new Intl.NumberFormat(locale, { style: "unit", unit: "second", unitDisplay: "narrow" });
+  if (elapsedSeconds < 60) return secondsFormatter.format(elapsedSeconds);
 
   const minutes = Math.floor(elapsedSeconds / 60);
   const seconds = elapsedSeconds % 60;
-  return `${minutes}m ${seconds}s`;
+  const minutesFormatter = new Intl.NumberFormat(locale, { style: "unit", unit: "minute", unitDisplay: "narrow" });
+  return `${minutesFormatter.format(minutes)} ${secondsFormatter.format(seconds)}`;
 }

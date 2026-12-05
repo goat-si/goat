@@ -7,12 +7,13 @@ export function GoatBotHeroFace(props: {
   readonly conversation?: Parameters<typeof useMobileGoatBotFace>[1];
   readonly emoji?: string | null | undefined;
   readonly accent?: GoatBotAccent | null | undefined;
+  readonly size?: number;
 }) {
   const face = useMobileGoatBotFace(props.activity, props.conversation);
   return (
     <GoatBotFaceAvatar
       state={face.state}
-      size={96}
+      size={props.size ?? 96}
       motion={null}
       emoji={props.emoji}
       accent={props.accent}

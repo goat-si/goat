@@ -1,3 +1,4 @@
+import { useWebT, getWebLocale } from "../../../../i18n/index";
 // GOAT 2 seam: PR detail header pieces lifted from GOAT 1 (origin/dev, apps/web/src/components/pullRequest):
 // PullRequestDetailLayout.tsx:9-57 (header body: author, updated, base <- head, files, diff stat),
 // PullRequestCopyableCode.tsx (copyable head branch), pullRequestPresentation.tsx:383-470 (actor avatar/label),
@@ -24,13 +25,14 @@ import { useCopyToClipboard } from "../../../hooks/useCopyToClipboard";
 import { useRelativeTimeState } from "../../../hooks/useRelativeTimeState";
 import { cn } from "../../../lib/utils";
 import { openExternalUrl } from "../surfaces";
-import { PullRequestDiffStat } from "./pullRequestPresentation.tsx";
+import { formatShortRelativeTime, PullRequestDiffStat } from "./pullRequestPresentation.tsx";
 
 // v1 RelativeTime.tsx.
 function RelativeTime({ timestamp }: { readonly timestamp: string }) {
+  const t = useWebT();
   const relative = useRelativeTimeState(timestamp);
   if (relative.status !== "relative") return null;
-  return relative.suffix ? `${relative.value} ${relative.suffix}` : relative.value;
+  return t("pullRequest.updated", { time: formatShortRelativeTime(timestamp) });
 }
 
 // v1 pullRequestPresentation.tsx PullRequestActorAvatar.
@@ -107,6 +109,7 @@ function PullRequestCopyableCode({
   readonly copyLabel: string;
   readonly copiedLabel: string;
 }) {
+  const t = useWebT();
   const { copyToClipboard, isCopied } = useCopyToClipboard({ target, timeout: 1600 });
   return (
     <Tooltip>
@@ -135,11 +138,11 @@ function PullRequestCopyableCode({
             isCopied ? "opacity-100" : "opacity-0",
           )}
         >
-          Copied
+          {t("settings.skillsMcp.copied")}
         </span>
       </TooltipTrigger>
       <TooltipPopup variant="code" side="top">
-        {`${isCopied ? "Copied" : copyLabel}: ${value}`}
+        {t("pullRequest.copyValue", { label: isCopied ? t("settings.skillsMcp.copied") : copyLabel, value })}
       </TooltipPopup>
     </Tooltip>
   );
@@ -147,6 +150,7 @@ function PullRequestCopyableCode({
 
 /** v1 PullRequestDetailLayout.tsx PullRequestDetailHeaderBody, fed from the GOAT 2 summary. */
 export function V1PullRequestDetailMeta({ summary }: { readonly summary: PullRequestSummary }) {
+  const t = useWebT();
   const files = summary.changedFiles;
   return (
     <div data-pr-detail-meta="" className="min-w-0">
@@ -157,7 +161,7 @@ export function V1PullRequestDetailMeta({ summary }: { readonly summary: PullReq
         <PullRequestActorLabel actor={summary.author ?? null} />
         {summary.updatedAt ? (
           <span>
-            updated <RelativeTime timestamp={summary.updatedAt} />
+            <RelativeTime timestamp={summary.updatedAt} />
           </span>
         ) : null}
       </div>
@@ -167,20 +171,20 @@ export function V1PullRequestDetailMeta({ summary }: { readonly summary: PullReq
           className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-xs text-muted-foreground/70"
         >
           <code className="min-w-0 truncate">{summary.baseBranch}</code>
-          <ArrowLeftIcon aria-label="receives changes from" className="size-3.5 shrink-0 opacity-60" />
+          <ArrowLeftIcon aria-label={t("pullRequest.receivesChanges")} className="size-3.5 shrink-0 opacity-60" />
           <PullRequestCopyableCode
             key={summary.headBranch}
             value={summary.headBranch}
             target="branch name"
-            copyLabel="Copy pull request branch"
-            copiedLabel="Branch name copied"
+            copyLabel={t("pullRequest.copyBranch")}
+            copiedLabel={t("pullRequest.branchCopied")}
           />
         </span>
         <span className="ml-auto inline-flex shrink-0 items-baseline justify-end gap-2">
           {files !== undefined ? (
             <span className="inline-flex min-w-16 items-baseline justify-end gap-1.5 tabular-nums">
               <FileDiffIcon aria-hidden className="size-3.5 self-center" />
-              {`${files.toLocaleString()} ${files === 1 ? "file" : "files"}`}
+              {t(files === 1 ? "files.countOne" : "settings.memory.history.filesOther", { count: files.toLocaleString(getWebLocale()) })}
             </span>
           ) : null}
           {summary.additions !== undefined && summary.deletions !== undefined ? (
@@ -211,11 +215,12 @@ export function V1PullRequestReviewersRow({
 }: {
   readonly reviewers: ReadonlyArray<PullRequestActor>;
 }) {
+  const t = useWebT();
   return (
     <div data-pr-detail-reviewers="">
-      <MetaRow icon={<UsersIcon className="size-3.5" />} label="Reviewers">
+      <MetaRow icon={<UsersIcon className="size-3.5" />} label={t("pullRequest.reviewers")}>
         {reviewers.length === 0 ? (
-          <span className="text-muted-foreground">None</span>
+          <span className="text-muted-foreground">{t("providers.details.none")}</span>
         ) : (
           <span className="flex items-center -space-x-1">
             {reviewers.map((reviewer) => (
@@ -232,31 +237,32 @@ export function V1PullRequestReviewersRow({
 
 /** v1 PullRequestActionsMenu.tsx:401-420: Open on host, Copy link, Copy number, with v1's copy toasts. */
 export function V1PullRequestDetailMenu({ summary }: { readonly summary: PullRequestSummary }) {
+  const t = useWebT();
   const { copyToClipboard: copyReference } = useCopyToClipboard<string>({
     target: "pull request reference",
-    onCopy: (label) => toastManager.add({ type: "success", title: `${label} copied` }),
+    onCopy: (label) => toastManager.add({ type: "success", title: t("pullRequest.referenceCopied", { label }) }),
     onError: (error, label) =>
-      toastManager.add({ type: "error", title: `Failed to copy ${label}`, description: error.message }),
+      toastManager.add({ type: "error", title: t("pullRequest.referenceCopyFailed", { label }), description: error.message }),
   });
   return (
     <Menu>
       <MenuTrigger
-        render={<Button size="icon-xs" variant="ghost" aria-label="More pull request actions" />}
+        render={<Button size="icon-xs" variant="ghost" aria-label={t("pullRequest.moreActions")} />}
       >
         <EllipsisIcon aria-hidden className="size-3.5" />
       </MenuTrigger>
       <MenuPopup align="end" side="bottom">
         <MenuItem onClick={() => void openExternalUrl(summary.url).catch(console.error)}>
           <ArrowUpRightIcon className="size-3.5" />
-          {`Open on ${summary.host}`}
+          {t("threadPr.openOnHost", { host: summary.host })}
         </MenuItem>
-        <MenuItem onClick={() => copyReference(summary.url, "PR link")}>
+        <MenuItem onClick={() => copyReference(summary.url, t("pullRequest.referenceLink"))}>
           <LinkIcon className="size-3.5" />
-          Copy link
+          {t("pullRequest.copyLink")}
         </MenuItem>
-        <MenuItem onClick={() => copyReference(`#${summary.number}`, "PR number")}>
+        <MenuItem onClick={() => copyReference(`#${summary.number}`, t("pullRequest.referenceNumber"))}>
           <CopyIcon className="size-3.5" />
-          Copy PR number
+          {t("pullRequest.copyNumber")}
         </MenuItem>
       </MenuPopup>
     </Menu>

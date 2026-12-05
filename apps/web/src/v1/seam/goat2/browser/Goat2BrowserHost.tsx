@@ -51,6 +51,9 @@ import { BROWSER_REQUEST_GRACE_MS, DEFAULT_BROWSER_IDLE_TTL_MS, selectWarmBrowse
 import { goat2RuntimeTabId } from "./browserRuntimeTabId";
 import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSessions";
 import { closeWithoutReopenRecord, rememberClosedBrowserTabs } from "../rightPanel/reopenClosedTab";
+import { useClosedViewStore } from "../../../closedViewStore";
+import { getResolvedKeybindings, subscribeResolvedKeybindings } from "../keybindingsStore";
+import { forwardedPreviewShortcuts } from "./forwardedShortcuts";
 
 export { goat2RuntimeTabId } from "./browserRuntimeTabId";
 
@@ -331,7 +334,18 @@ function useBrowserHostLifetime(): void {
       notePersonInput(entry.threadRef.threadId, runtimeTabId, projected.controller, useAgentCursorStore.getState().byThreadId[entry.threadRef.threadId]?.[runtimeTabId] ?? null);
       applyPreviewDesktopState(entry.threadRef, entry.tab.tabId, projected);
     });
-    void bridge.setForwardedShortcuts?.(DEFAULT_PREVIEW_FORWARDED_SHORTCUTS).catch(() => undefined);
+    // The chords the desktop forwards out of a focused page: the preview ones plus v1's layout chords from the person's
+    // keybindings, Cmd+Shift+T only while a closed tab can come back (forwardedShortcuts.ts).
+    let forwardedReopen: boolean | null = null;
+    const sendForwardedShortcuts = (force: boolean) => {
+      const canReopen = useClosedViewStore.getState().entries.length > 0;
+      if (!force && canReopen === forwardedReopen) return;
+      forwardedReopen = canReopen;
+      void bridge.setForwardedShortcuts?.(forwardedPreviewShortcuts(DEFAULT_PREVIEW_FORWARDED_SHORTCUTS, getResolvedKeybindings(), canReopen)).catch(() => undefined);
+    };
+    sendForwardedShortcuts(true);
+    const unsubscribeKeybindings = subscribeResolvedKeybindings(() => sendForwardedShortcuts(true));
+    const unsubscribeClosedViews = useClosedViewStore.subscribe(() => sendForwardedShortcuts(false));
     const recordShown = (byTabId: ReturnType<typeof useBrowserSurfaceStore.getState>["byTabId"], previous: ReturnType<typeof useBrowserSurfaceStore.getState>["byTabId"] = {}) =>
       markShown(Object.entries(byTabId).flatMap(([tabId, presentation]) => (presentation?.visible && previous[tabId]?.visible !== true ? [tabId] : [])));
     recordShown(useBrowserSurfaceStore.getState().byTabId);
@@ -357,7 +371,7 @@ function useBrowserHostLifetime(): void {
         );
         if (closed.length === 0) continue;
         // A person's close (the store counted a close action) is remembered for Cmd+Shift+T before the tab's page goes.
-        rememberClosedBrowserTabs(threadKey, closed, state.closeRevisionByThreadKey[threadKey] !== previous.closeRevisionByThreadKey[threadKey]);
+        rememberClosedBrowserTabs(threadKey, closed, state.closeRevisionByThreadKey[threadKey] !== previous.closeRevisionByThreadKey[threadKey], before.activeSurfaceId);
         const currentTabs = useGoat2BrowserTabsStore.getState().byThreadKey[threadKey]?.tabs ?? {};
         const threadRef = parseScopedThreadKey(threadKey);
         if (threadRef) {
@@ -386,6 +400,8 @@ function useBrowserHostLifetime(): void {
       unsubscribePanel();
       unsubscribeLinks();
       unsubscribeAgentTabs();
+      unsubscribeKeybindings();
+      unsubscribeClosedViews();
       unsubscribeState();
       for (const activity of activities.values()) activity.release();
     };

@@ -1,9 +1,13 @@
-/* W3-Chat S2g (Grok Bot hands-on RM-02/05/08/11): the bot chat's table copy, message actions, unread pill and divider,
-   document card and viewer, and the reply chip. Neutral ink controls on the canvas tokens; color only in the focus ring
-   (FE-COLOR-RESTRAINT-01); full outlines, never a one-sided bar (FE-SIDE-ACCENT-01); no gradients. */
+/* W3-Chat S2g + Neon Bot Chat UX & SVG Chips:
+   Shared monochrome SVG chips, empty-state starter cards, table copy, message actions,
+   unread pill & divider, document card & viewer, reply chip, and confirmed execution micro-chips.
+   Neutral ink controls on canvas tokens; color only on bot face, Needs-You dot, and #0169CC focus ring
+   (FE-COLOR-RESTRAINT-01); full 1px perimeters, never a one-sided bar (FE-SIDE-ACCENT-01);
+   zero gradients (FE-GRADIENT-02); WCAG 2.2 AA contrast and prefers-reduced-motion support. */
 
 .bot-polish-button {
   align-items: center;
+  appearance: none;
   background: transparent;
   border: 1px solid transparent;
   border-radius: 8px;
@@ -15,20 +19,22 @@
   font: inherit;
   font-family: "SF Pro", system-ui, sans-serif;
   font-size: 12px;
-  gap: 4px;
-  height: 24px;
+  font-weight: 500;
+  gap: 5px;
+  height: 26px;
   line-height: 16px;
-  padding: 0 6px;
-  transition: background-color 120ms ease, color 120ms ease;
+  padding: 0 8px;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
   white-space: nowrap;
 }
 .bot-polish-button:hover {
   background: var(--goat2-surface-muted, #F3F3F3);
+  border-color: var(--goat2-border, #ECECEC);
   color: var(--goat2-ink, #0D0D0D);
 }
 .bot-polish-button:focus-visible {
-  outline: 2px solid var(--goat2-focus-ring, #2F6FED);
-  outline-offset: 1px;
+  outline: 2px solid var(--goat2-focus-ring, #0169CC);
+  outline-offset: 2px;
 }
 .bot-polish-button[data-variant="outline"] {
   background: var(--goat2-surface, #FFFFFF);
@@ -39,11 +45,12 @@
 }
 .bot-polish-button[data-variant="outline"]:hover {
   background: var(--goat2-surface-muted, #F3F3F3);
+  border-color: var(--goat2-border-strong, #DADADA);
 }
 .bot-polish-button[data-variant="icon"] {
   justify-content: center;
   padding: 0;
-  width: 24px;
+  width: 26px;
 }
 .bot-polish-button[data-variant="pill"] {
   border-radius: 9999px;
@@ -51,11 +58,276 @@
   height: 28px;
   padding: 0 10px;
 }
+.bot-polish-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.bot-chip-icon {
+  align-items: center;
+  display: inline-flex;
+  flex-shrink: 0;
+  justify-content: center;
+}
+
+/* Read-only hairline monochrome micro-chips (execution provenance, document stats) */
+.bot-meta-chip {
+  align-items: center;
+  background: var(--goat2-surface-subtle, #F7F7F8);
+  border: 1px solid var(--goat2-border, #ECECEC);
+  border-radius: 9999px;
+  box-sizing: border-box;
+  color: var(--goat2-muted, #5D5D5D);
+  display: inline-flex;
+  flex-shrink: 0;
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+  gap: 4px;
+  line-height: 16px;
+  max-width: 100%;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+/* Visually hidden separator preserving clean middot textContent for screen readers and text assertions */
+.bot-chip-sep {
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  pointer-events: none;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
+/* Confirmed execution micro-chip row under a bot reply */
+.bot-execution-chips {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 0 6px;
+  position: relative;
+}
+
+/* Document preview card in chat transcript */
+.bot-doc-card {
+  align-items: center;
+  background: var(--goat2-surface, #FFFFFF);
+  border: 1px solid var(--goat2-border, #ECECEC);
+  border-radius: 12px;
+  box-sizing: border-box;
+  display: flex;
+  font-family: "SF Pro", system-ui, sans-serif;
+  gap: 12px;
+  margin: 10px 0 4px;
+  max-width: 480px;
+  padding: 10px 12px;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.bot-doc-card:hover {
+  border-color: var(--goat2-border-strong, #DADADA);
+}
+.bot-doc-badge {
+  align-items: center;
+  background: transparent;
+  color: var(--goat2-muted, #5D5D5D);
+  display: inline-flex;
+  flex-shrink: 0;
+  justify-content: center;
+}
+.bot-doc-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.bot-doc-title {
+  color: var(--goat2-ink, #0D0D0D);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-doc-meta {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  position: relative;
+}
+
+/* Document viewer header */
+.bot-doc-viewer-head {
+  align-items: center;
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 auto;
+  max-width: 748px;
+  padding: 10px 24px;
+}
+.bot-doc-viewer-title-wrap {
+  align-items: center;
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  min-width: 180px;
+}
+.bot-doc-viewer-meta {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 auto;
+  max-width: 748px;
+  padding: 0 24px 10px;
+  position: relative;
+}
+
+/* Calm empty state (Dot + Grok Bot caliber) */
+.bot-empty-state {
+  align-items: center;
+  background: var(--goat2-canvas, #FFFFFF);
+  box-sizing: border-box;
+  container-type: inline-size;
+  display: flex;
+  flex: 1;
+  inset: 0;
+  justify-content: center;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 28px 20px 24px;
+  position: relative;
+  width: 100%;
+}
+[data-bot-polish] > .bot-empty-state {
+  position: absolute;
+  z-index: 1;
+}
+.bot-empty-inner {
+  align-items: center;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  max-width: 560px;
+  text-align: center;
+  width: 100%;
+}
+.bot-empty-face {
+  margin-bottom: 14px;
+}
+.bot-empty-greeting {
+  color: var(--goat2-ink, #0D0D0D);
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 28px;
+  margin: 0;
+  max-width: 34ch;
+  text-wrap: balance;
+}
+.bot-empty-subtitle {
+  color: var(--goat2-muted, #5D5D5D);
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 19px;
+  margin: 6px 0 22px;
+  max-width: 48ch;
+  text-wrap: pretty;
+}
+.bot-starter-grid {
+  box-sizing: border-box;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+}
+@container (max-width: 440px) {
+  .bot-starter-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 480px) {
+  .bot-starter-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.bot-starter-chip {
+  align-items: flex-start;
+  appearance: none;
+  background: var(--goat2-surface, #FFFFFF);
+  border: 1px solid var(--goat2-border, #ECECEC);
+  border-radius: 12px;
+  box-sizing: border-box;
+  color: var(--goat2-ink, #0D0D0D);
+  cursor: pointer;
+  display: flex;
+  font: inherit;
+  font-family: "SF Pro", system-ui, sans-serif;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 12px;
+  text-align: left;
+  transition: background-color 120ms ease, border-color 120ms ease;
+  width: 100%;
+}
+.bot-starter-chip:hover:not(:disabled) {
+  background: var(--goat2-surface-subtle, #F7F7F8);
+  border-color: var(--goat2-border-strong, #DADADA);
+}
+.bot-starter-chip:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring, #0169CC);
+  outline-offset: 2px;
+}
+.bot-starter-chip:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+.bot-starter-icon {
+  align-items: center;
+  background: transparent;
+  color: var(--goat2-muted, #5D5D5D);
+  display: inline-flex;
+  flex-shrink: 0;
+  justify-content: center;
+  margin-top: 2px;
+}
+.bot-starter-chip:hover:not(:disabled) .bot-starter-icon {
+  color: var(--goat2-ink, #0D0D0D);
+}
+.bot-starter-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.bot-starter-title {
+  color: var(--goat2-ink, #0D0D0D);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+}
+.bot-starter-hint {
+  color: var(--goat2-muted, #5D5D5D);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 16px;
+}
 
 /* Message actions: shown on hover and keyboard focus like v1's meta row; always shown on touch. */
 [data-bot-polish] [data-bot-slot="actions"] {
   display: flex;
-  gap: 2px;
+  gap: 4px;
   margin-top: 6px;
   opacity: 0;
   transition: opacity 150ms ease;
@@ -71,6 +343,7 @@
 }
 [data-bot-polish] [data-bot-slot="meta-actions"] {
   display: inline-flex;
+  gap: 2px;
 }
 
 /* Tables: one labelled Copy table (TSV) replaces v1's icon menu of the same name in the bot chat. */
@@ -84,6 +357,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .bot-polish-button,
+  .bot-doc-card,
+  .bot-starter-chip,
   [data-bot-polish] [data-bot-slot="actions"] {
     transition: none;
   }

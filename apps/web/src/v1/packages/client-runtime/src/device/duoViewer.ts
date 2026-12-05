@@ -574,6 +574,7 @@ export function createDuoViewer(options: {
       if (disposed) return;
       disposed = true;
       scheduler.dispose();
+      if (model) { scene.remove(model.root); model.dispose(); model = null; }
       slot.dispose();
       options.canvas.removeEventListener("webglcontextlost", lost);
       for (const surface of surfaces) {
@@ -582,8 +583,11 @@ export function createDuoViewer(options: {
       }
       scene.environment = null;
       environment.dispose();
+      const gl = renderer.getContext();
       renderer.dispose();
-      renderer.forceContextLoss();
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+      if (!gl.isContextLost()) renderer.forceContextLoss();
+      options.canvas.width = options.canvas.height = 0;
     },
   };
 }

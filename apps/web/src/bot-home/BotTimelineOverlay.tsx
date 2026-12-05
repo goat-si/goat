@@ -4,10 +4,23 @@
 // MutationObserver places slots again as rows mount; slots are removed when the bot chat unmounts.
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { answerFor, documentOutline, tableToTsv, type BotAnswer, type DocumentOutline } from "./botChatText.ts";
+import { answerFor, documentOutline, documentWordCount, tableToTsv, type BotAnswer, type DocumentOutline } from "./botChatText.ts";
 import { scrolledToBottom } from "./botChatUnread.ts";
 import { useCopyFeedback, writeClipboardText, type CopyState } from "./useCopyFeedback.ts";
-import { ArrowDownGlyph, CheckGlyph, CloseGlyph, CopyGlyph, DocumentGlyph, ReplyGlyph } from "./botChatIcons.tsx";
+import {
+  ArrowDownGlyph,
+  BotActionChip,
+  BotMetaChip,
+  CheckGlyph,
+  CloseGlyph,
+  CopyGlyph,
+  DocumentGlyph,
+  OpenViewerGlyph,
+  ReplyGlyph,
+  SectionsGlyph,
+  TableGlyph,
+  WordsGlyph,
+} from "./BotSvgChips.tsx";
 import { useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import type { BotChatPolish } from "./BotChatPolish.tsx";
 
@@ -252,7 +265,8 @@ function SlotContent({ slot, polish, copy }: { readonly slot: SlotEntry; readonl
   if (!answer) return null;
   if (slot.kind === "doc") {
     const outline = documentOutline(answer.text);
-    return outline ? <DocumentCard outline={outline} copy={copy} onOpen={(opener) => polish.openDocument(answer, opener)} /> : null;
+    const words = outline ? documentWordCount(answer.text) : 0;
+    return outline ? <DocumentCard outline={outline} words={words} copy={copy} onOpen={(opener) => polish.openDocument(answer, opener)} /> : null;
   }
   return <MessageActions answer={answer} withCopy={slot.kind === "actions"} copy={copy} onReply={() => polish.startReply(answer)} />;
 }
@@ -260,10 +274,14 @@ function SlotContent({ slot, polish, copy }: { readonly slot: SlotEntry; readonl
 function CopyTableButton({ table, copy }: { readonly table: HTMLTableElement; readonly copy: BotHomeCopy }) {
   const feedback = useCopyFeedback();
   return (
-    <button type="button" className="bot-polish-button" data-bot-table-copy="" onClick={() => feedback.run(() => writeClipboardText(tableToTsv(table)))}>
-      {feedback.state === "copied" ? <CheckGlyph /> : <CopyGlyph />}
+    <BotActionChip
+      variant="outline"
+      data-bot-table-copy=""
+      icon={feedback.state === "copied" ? <CheckGlyph /> : <TableGlyph />}
+      onClick={() => feedback.run(() => writeClipboardText(tableToTsv(table)))}
+    >
       <span aria-live="polite">{copyLabel(copy, feedback.state, copy.copyTable)}</span>
-    </button>
+    </BotActionChip>
   );
 }
 
@@ -277,46 +295,58 @@ function MessageActions({ answer, withCopy, copy, onReply }: {
   return (
     <>
       {withCopy ? (
-        <button type="button" className="bot-polish-button" data-bot-copy="" aria-label={feedback.state === "idle" ? copy.copyMessageLabel : undefined} onClick={() => feedback.run(() => writeClipboardText(answer.text))}>
-          {feedback.state === "copied" ? <CheckGlyph /> : <CopyGlyph />}
+        <BotActionChip
+          data-bot-copy=""
+          aria-label={feedback.state === "idle" ? copy.copyMessageLabel : undefined}
+          icon={feedback.state === "copied" ? <CheckGlyph /> : <CopyGlyph />}
+          onClick={() => feedback.run(() => writeClipboardText(answer.text))}
+        >
           <span aria-live="polite">{copyLabel(copy, feedback.state, copy.copy)}</span>
-        </button>
+        </BotActionChip>
       ) : null}
-      <button type="button" className="bot-polish-button" data-bot-reply="" aria-label={copy.replyLabel} onClick={onReply}>
-        <ReplyGlyph />
+      <BotActionChip data-bot-reply="" aria-label={copy.replyLabel} icon={<ReplyGlyph />} onClick={onReply}>
         <span>{copy.reply}</span>
-      </button>
+      </BotActionChip>
     </>
   );
 }
 
-function DocumentCard({ outline, copy, onOpen }: { readonly outline: DocumentOutline; readonly copy: BotHomeCopy; readonly onOpen: (opener: HTMLElement) => void }) {
-  const parts = [fill(outline.sections === 1 ? copy.docSectionsOne : copy.docSectionsMany, { count: outline.sections })];
-  if (outline.tables > 0) parts.push(fill(outline.tables === 1 ? copy.docTablesOne : copy.docTablesMany, { count: outline.tables }));
+function DocumentCard({ outline, words, copy, onOpen }: { readonly outline: DocumentOutline; readonly words: number; readonly copy: BotHomeCopy; readonly onOpen: (opener: HTMLElement) => void }) {
+  const sectionsText = fill(outline.sections === 1 ? copy.docSectionsOne : copy.docSectionsMany, { count: outline.sections });
+  const tablesText = outline.tables > 0 ? fill(outline.tables === 1 ? copy.docTablesOne : copy.docTablesMany, { count: outline.tables }) : null;
+  const wordsText = words > 0 ? fill(words === 1 ? copy.docWordsOne : copy.docWordsMany, { count: words }) : null;
   return (
-    <div
-      data-bot-doc-card=""
-      style={{
-        alignItems: "center",
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 12,
-        boxSizing: "border-box",
-        display: "flex",
-        fontFamily: '"SF Pro", system-ui, sans-serif',
-        gap: 10,
-        margin: "10px 0 2px",
-        maxWidth: 440,
-        padding: "10px 10px 10px 12px",
-      }}
-    >
-      <span style={{ color: "var(--goat2-muted, #5D5D5D)", display: "inline-flex", flexShrink: 0 }}><DocumentGlyph /></span>
-      <span style={{ display: "flex", flex: 1, flexDirection: "column", minWidth: 0 }}>
-        <span style={{ color: "var(--goat2-ink, #0D0D0D)", fontSize: 13, fontWeight: 600, lineHeight: "18px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{outline.title}</span>
-        <span style={{ color: "var(--goat2-muted, #5D5D5D)", fontSize: 12, lineHeight: "16px" }}>{parts.join(" · ")}</span>
+    <div className="bot-doc-card" data-bot-doc-card="">
+      <span className="bot-doc-badge">
+        <DocumentGlyph size={16} />
       </span>
-      <button type="button" className="bot-polish-button" data-variant="outline" data-bot-doc-open="" aria-label={fill(copy.docOpenLabel, { title: outline.title })} onClick={(e) => onOpen(e.currentTarget)}>
+      <span className="bot-doc-body">
+        <span className="bot-doc-title">{outline.title}</span>
+        <span className="bot-doc-meta">
+          <BotMetaChip kind="sections" icon={<SectionsGlyph />}>{sectionsText}</BotMetaChip>
+          {tablesText ? (
+            <>
+              <span className="bot-chip-sep" aria-hidden="true"> · </span>
+              <BotMetaChip kind="tables" icon={<TableGlyph size={14} />}>{tablesText}</BotMetaChip>
+            </>
+          ) : null}
+          {wordsText ? (
+            <>
+              <span className="bot-chip-sep" aria-hidden="true"> · </span>
+              <BotMetaChip kind="words" icon={<WordsGlyph />}>{wordsText}</BotMetaChip>
+            </>
+          ) : null}
+        </span>
+      </span>
+      <BotActionChip
+        variant="outline"
+        data-bot-doc-open=""
+        aria-label={fill(copy.docOpenLabel, { title: outline.title })}
+        icon={<OpenViewerGlyph />}
+        onClick={(e) => onOpen(e.currentTarget)}
+      >
         {copy.docOpen}
-      </button>
+      </BotActionChip>
     </div>
   );
 }
@@ -331,7 +361,7 @@ function UnreadDivider({ copy }: { readonly copy: BotHomeCopy }) {
       style={{ alignItems: "center", display: "flex", gap: 8, margin: "4px 4px 12px" }}
     >
       <span style={rule} />
-      <span style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, fontWeight: 500, lineHeight: "14px" }}>{copy.newDivider}</span>
+      <span style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, fontWeight: 500, lineHeight: "16px" }}>{copy.newDivider}</span>
       <span style={rule} />
     </div>
   );
@@ -367,13 +397,12 @@ function UnreadPill({ count, copy, onJump, onDismiss }: {
       }}
     >
       <span aria-live="polite" style={{ height: 1, overflow: "hidden", position: "absolute", width: 1, clipPath: "inset(50%)", whiteSpace: "nowrap" }}>{label}</span>
-      <button type="button" className="bot-polish-button" data-variant="pill" data-bot-unread-jump="" aria-label={fill(copy.jumpToNewLabel, { count: label })} onClick={onJump}>
-        <ArrowDownGlyph />
+      <BotActionChip variant="pill" data-bot-unread-jump="" aria-label={fill(copy.jumpToNewLabel, { count: label })} icon={<ArrowDownGlyph />} onClick={onJump}>
         <span>{label}</span>
-      </button>
-      <button type="button" className="bot-polish-button" data-variant="icon" aria-label={copy.dismissNew} onClick={onDismiss} style={{ borderRadius: 9999, height: 28, width: 28 }}>
+      </BotActionChip>
+      <BotActionChip variant="icon" aria-label={copy.dismissNew} onClick={onDismiss} style={{ borderRadius: 9999, height: 28, width: 28 }}>
         <CloseGlyph />
-      </button>
+      </BotActionChip>
     </div>
   );
 }
