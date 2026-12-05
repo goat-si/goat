@@ -15,6 +15,8 @@ mod bot_work_kind_tests;
 pub mod commands;
 #[cfg(test)]
 mod context_screen_tests;
+mod disk_reader;
+mod disk_schedule;
 pub(crate) mod fork;
 pub(crate) mod handoff;
 pub mod inbox_feed;
@@ -317,6 +319,8 @@ pub struct HostOptions {
     /// Reads this machine for host pressure; None = [crate::pressure::SystemSampler] on the
     /// data folder's volume and the host's stall recorder.
     pub pressure_sampler: Option<Arc<dyn crate::pressure::Sampler>>,
+    /// Override the bounded disk probe and enable disk preflight for deterministic tests.
+    pub disk_reader: Option<Arc<dyn Fn(&std::path::Path) -> Option<(u64, u64)> + Send + Sync>>,
     pub pressure_settings: crate::pressure::Settings,
     pub pressure_interval: Duration,
     /// How long [Host::restart_stale_sessions] waits for each thread's actor to answer; an actor
@@ -509,6 +513,7 @@ impl HostOptions {
             auto_pull_sweep: Some(Duration::from_secs(15 * 60)),
             turn_started_hold: Duration::from_secs(2),
             pressure_sampler: None,
+            disk_reader: None,
             pressure_settings: crate::pressure::Settings::default(),
             pressure_interval: crate::pressure::SAMPLE_INTERVAL,
             restart_stale_deadline: Duration::from_secs(5),
@@ -814,6 +819,22 @@ fn bound_command_tails(live: &mut HashMap<ThreadId, LiveThread>) {
     }
 }
 
+fn disk_rank(
+    value: (u64, u64),
+    settings: &crate::pressure::Settings,
+) -> (crate::pressure::Level, u64) {
+    let sample = crate::pressure::Sample {
+        disk_available_bytes: Some(value.0),
+        disk_total_bytes: Some(value.1),
+        ..Default::default()
+    };
+    (
+        crate::pressure::classify(&sample, settings, 1.0).0,
+        u64::MAX
+            - ((value.0 as u128 * u64::MAX as u128 / value.1 as u128).min(u64::MAX as u128) as u64),
+    )
+}
+
 pub struct Inner {
     pub opts: HostOptions,
     /// Read-state re-sends (mark_read) of this process, one entry per thread with the newest cardSeq
@@ -842,6 +863,13 @@ pub struct Inner {
     pressure_now: tokio::sync::watch::Sender<crate::pressure::Snapshot>,
     /// The last machine reading and this machine's name and id, for the fleet feed (lane R-E).
     fleet_reading: Mutex<Option<goat2_fleet::Reading>>,
+    disk_reader: disk_reader::DiskService,
+    disk_volumes: Mutex<HashMap<goat2_fleet::probe::DiskVolumeKey, (PathBuf, u64, u64)>>,
+    disk_aliases: Mutex<HashMap<PathBuf, goat2_fleet::probe::DiskVolumeKey>>,
+    disk_versions: Mutex<HashMap<goat2_fleet::probe::DiskVolumeKey, u64>>,
+    disk_sequence_floor: std::sync::atomic::AtomicU64,
+    resource_sampled: std::sync::atomic::AtomicBool,
+    pressure_feed: Mutex<()>,
     /// This machine's work counters for the fleet feed (lane C's FleetMachineWork, R-C3): kept from card changes,
     /// one thread at a time. None until seeded from the stored cards (the feed then sends no counts).
     fleet_work: Mutex<Option<goat2_fleet::work::WorkCounter>>,
@@ -1591,6 +1619,13 @@ impl Host {
                 ))
                 .0,
                 fleet_reading: Mutex::new(None),
+                disk_volumes: Mutex::new(HashMap::new()),
+                disk_aliases: Mutex::new(HashMap::new()),
+                disk_versions: Mutex::new(HashMap::new()),
+                disk_sequence_floor: std::sync::atomic::AtomicU64::new(0),
+                resource_sampled: std::sync::atomic::AtomicBool::new(false),
+                pressure_feed: Mutex::new(()),
+                disk_reader: disk_reader::DiskService::new(opts.disk_reader.clone()),
                 fleet_work: Mutex::new(None),
                 remote_links: OnceLock::new(),
                 pen_service: OnceLock::new(),
@@ -5078,10 +5113,11 @@ impl Host {
             )),
         };
         let configured = self.inner.opts.pressure_interval;
-        let adaptive = std::env::var_os("GOAT2_ADAPTIVE_PRESSURE_SAMPLING")
-            .is_some_and(|v| v == "1")
-            && configured == crate::pressure::SAMPLE_INTERVAL
-            && self.inner.opts.pressure_sampler.is_none();
+        let adaptive = self.disk_preflight_enabled();
+        let clock_origin = tokio::time::Instant::now();
+        if adaptive {
+            self.spawn_disk_monitor(clock_origin);
+        }
         let events = Arc::new(tokio::sync::Notify::new());
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if adaptive {
@@ -5090,10 +5126,8 @@ impl Host {
             self.track(&watcher);
         }
         let task = tokio::spawn(async move {
-            let mut schedule = pressure_schedule::Schedule::new(
-                tokio::time::Instant::now(),
-                (!adaptive).then_some(configured),
-            );
+            let mut schedule =
+                pressure_schedule::Schedule::new(clock_origin, (!adaptive).then_some(configured));
             let mut active = host.inner.sched.watch_active();
             let mut was_active = *active.borrow_and_update() > 0;
             // At most one blocking read, including one that has timed out.
@@ -5118,7 +5152,11 @@ impl Host {
                 let expected = schedule.interval();
                 let sample =
                     pressure_schedule::read_once(&mut stuck, Duration::from_secs(10), move || {
-                        let sample = sampler.sample();
+                        let sample = if adaptive {
+                            sampler.sample_resources()
+                        } else {
+                            sampler.sample()
+                        };
                         let battery = if adaptive {
                             goat2_host_kit::power::on_battery()
                         } else {
@@ -5128,7 +5166,11 @@ impl Host {
                     })
                     .await;
                 if let Some((sample, battery)) = sample {
-                    host.pressure_reading_at_interval(&sample, expected);
+                    if adaptive {
+                        host.pressure_resources_at_interval(&sample, expected);
+                    } else {
+                        host.pressure_reading_at_interval(&sample, expected);
+                    }
                     let pending = adaptive
                         && (crate::pressure::classify(
                             &sample,
@@ -5145,6 +5187,209 @@ impl Host {
                     schedule.sampled(tokio::time::Instant::now(), was_active, pending, battery);
                 } else {
                     schedule.defer(tokio::time::Instant::now());
+                }
+            }
+        });
+        self.track(&task);
+    }
+
+    /// Whether starts use the adaptive, bounded disk probe.
+    pub fn disk_preflight_enabled(&self) -> bool {
+        self.inner.opts.disk_reader.is_some()
+            || (std::env::var_os("GOAT2_ADAPTIVE_PRESSURE_SAMPLING").is_some_and(|v| v == "1")
+                && self.inner.opts.pressure_interval == crate::pressure::SAMPLE_INTERVAL
+                && self.inner.opts.pressure_sampler.is_none())
+    }
+
+    /// Refresh disk pressure before starting a run, without blocking the host indefinitely.
+    pub async fn check_start_disk(&self, cwd: &std::path::Path) {
+        if !self.disk_preflight_enabled() {
+            return;
+        }
+        let home = self.inner.opts.data_dir.clone();
+        let (a, b) = tokio::join!(
+            self.inner.disk_reader.read(&home),
+            self.inner.disk_reader.read(cwd)
+        );
+        let interval = disk_schedule::next_delay(*self.inner.sched.watch_active().borrow() > 0);
+        self.apply_disk_read(&home, a, interval);
+        self.apply_disk_read(cwd, b, interval);
+    }
+
+    fn apply_disk_read(
+        &self,
+        path: &std::path::Path,
+        read: (u64, Option<(goat2_fleet::probe::DiskVolumeKey, u64, u64)>),
+        interval: Duration,
+    ) {
+        self.apply_disk_read_at(
+            path,
+            read.1,
+            interval,
+            std::time::SystemTime::now(),
+            Some(read.0),
+        );
+    }
+
+    fn apply_disk_read_at(
+        &self,
+        path: &std::path::Path,
+        value: Option<(goat2_fleet::probe::DiskVolumeKey, u64, u64)>,
+        interval: Duration,
+        now: std::time::SystemTime,
+        sequence: Option<u64>,
+    ) {
+        let _serial = self.inner.pressure_feed.lock().expect("pressure feed");
+        let mut volumes = self.inner.disk_volumes.lock().expect("disk volumes");
+        let mut aliases = self.inner.disk_aliases.lock().expect("disk aliases");
+        let mut versions = self.inner.disk_versions.lock().expect("disk versions");
+        if sequence.is_some_and(|s| {
+            s <= self
+                .inner
+                .disk_sequence_floor
+                .load(std::sync::atomic::Ordering::Relaxed)
+        }) {
+            return;
+        }
+        let result_key = value
+            .as_ref()
+            .map(|(key, _, _)| key)
+            .or_else(|| aliases.get(path));
+        if let (Some(sequence), Some(key)) = (sequence, result_key)
+            && versions
+                .get(key)
+                .is_some_and(|previous| *previous >= sequence)
+        {
+            return;
+        }
+        let valid = value.as_ref().is_some_and(|(_, _, total)| *total > 0);
+        let key =
+            if let Some((key, free, total)) = value.as_ref().filter(|(_, _, total)| *total > 0) {
+                if volumes.len() >= 16 && !volumes.contains_key(key) {
+                    let incoming = disk_rank((*free, *total), &self.inner.opts.pressure_settings);
+                    let mut candidates: Vec<_> = volumes
+                        .iter()
+                        .filter(|(_, (p, _, _))| *p != self.inner.opts.data_dir)
+                        .filter(|(_, (_, f, t))| {
+                            let rank = disk_rank((*f, *t), &self.inner.opts.pressure_settings);
+                            rank.0 == crate::pressure::Level::Ok || rank < incoming
+                        })
+                        .map(|(key, (path, f, t))| {
+                            (
+                                disk_rank((*f, *t), &self.inner.opts.pressure_settings),
+                                key.clone(),
+                                path.clone(),
+                            )
+                        })
+                        .collect();
+                    candidates.sort_by_key(|(rank, _, _)| *rank);
+                    for (_, victim, representative) in candidates {
+                        if self.inner.pressure.forget_disk_volume(&representative) {
+                            volumes.remove(&victim);
+                            aliases.retain(|_, key| *key != victim);
+                            if let Some(old) = versions.remove(&victim) {
+                                self.inner
+                                    .disk_sequence_floor
+                                    .fetch_max(old, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            break;
+                        }
+                    }
+                }
+                if volumes.len() < 16 || volumes.contains_key(key) {
+                    let entry = volumes
+                        .entry(key.clone())
+                        .or_insert_with(|| (path.to_owned(), *free, *total));
+                    entry.1 = *free;
+                    entry.2 = *total;
+                    if aliases.len() >= 64 && !aliases.contains_key(path) {
+                        if let Some(old) = aliases
+                            .keys()
+                            .find(|p| **p != self.inner.opts.data_dir)
+                            .cloned()
+                        {
+                            aliases.remove(&old);
+                        }
+                    }
+                    aliases.insert(path.to_owned(), key.clone());
+                    Some(key.clone())
+                } else {
+                    None
+                }
+            } else {
+                aliases.get(path).cloned()
+            };
+        if let (Some(sequence), Some(key)) = (sequence, key.as_ref()) {
+            if volumes.contains_key(key) {
+                versions.insert(key.clone(), sequence);
+            }
+        }
+        let Some((representative, _, _)) = key.as_ref().and_then(|key| volumes.get(key)) else {
+            return;
+        };
+        let sample = crate::pressure::Sample {
+            disk_available_bytes: value.as_ref().filter(|_| valid).map(|(_, free, _)| *free),
+            disk_total_bytes: value.as_ref().filter(|_| valid).map(|(_, _, total)| *total),
+            ..Default::default()
+        };
+        let snapshot = self
+            .inner
+            .pressure
+            .feed_disk_at(&sample, representative, interval, now);
+        let mut cache = self.inner.fleet_reading.lock().expect("fleet reading");
+        let reading = cache.get_or_insert_with(Default::default);
+        reading.disk_available_bytes = snapshot.disk_available_bytes;
+        reading.disk_total_bytes = snapshot.disk_total_bytes;
+        drop(cache);
+        self.publish_pressure(snapshot);
+    }
+
+    fn spawn_disk_monitor(&self, clock_origin: tokio::time::Instant) {
+        let host = self.clone();
+        let task = tokio::spawn(async move {
+            let mut active = host.inner.sched.watch_active();
+            loop {
+                let mut paths: Vec<_> = host
+                    .inner
+                    .disk_volumes
+                    .lock()
+                    .expect("disk volumes")
+                    .values()
+                    .map(|(path, _, _)| path.clone())
+                    .collect();
+                let home = host.inner.opts.data_dir.clone();
+                if !paths.contains(&home) {
+                    paths.push(home);
+                }
+                let interval = disk_schedule::next_delay(*active.borrow_and_update() > 0);
+                use futures_util::StreamExt;
+                let mut reads = futures_util::stream::iter(paths)
+                    .map(|path| {
+                        let host = host.clone();
+                        async move {
+                            let value = host.inner.disk_reader.read(&path).await;
+                            (path, value)
+                        }
+                    })
+                    .buffer_unordered(4);
+                while let Some((path, value)) = reads.next().await {
+                    host.apply_disk_read(&path, value, interval);
+                }
+                let mut deadline = disk_schedule::next_deadline(
+                    clock_origin,
+                    tokio::time::Instant::now(),
+                    *active.borrow_and_update() > 0,
+                );
+                loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(deadline) => break,
+                        changed = active.changed() => {
+                            if changed.is_err() { return; }
+                            if *active.borrow_and_update() > 0 {
+                                deadline = deadline.min(tokio::time::Instant::now() + disk_schedule::next_delay(true));
+                            }
+                        }
+                    }
                 }
             }
         });
@@ -5190,11 +5435,39 @@ impl Host {
     }
 
     fn pressure_reading_at_interval(&self, sample: &crate::pressure::Sample, interval: Duration) {
+        let _serial = self.inner.pressure_feed.lock().expect("pressure feed");
         *self.inner.fleet_reading.lock().expect("fleet reading") = Some(sample.reading());
+        self.inner
+            .resource_sampled
+            .store(true, std::sync::atomic::Ordering::Release);
         let snapshot = self
             .inner
             .pressure
             .feed(sample, interval, std::time::SystemTime::now());
+        self.publish_pressure(snapshot);
+    }
+
+    fn pressure_resources_at_interval(&self, sample: &crate::pressure::Sample, interval: Duration) {
+        let _serial = self.inner.pressure_feed.lock().expect("pressure feed");
+        let mut reading = sample.reading();
+        let mut cache = self.inner.fleet_reading.lock().expect("fleet reading");
+        if let Some(old) = cache.as_ref() {
+            reading.disk_available_bytes = old.disk_available_bytes;
+            reading.disk_total_bytes = old.disk_total_bytes;
+        }
+        *cache = Some(reading);
+        self.inner
+            .resource_sampled
+            .store(true, std::sync::atomic::Ordering::Release);
+        drop(cache);
+        let snapshot =
+            self.inner
+                .pressure
+                .feed_resources(sample, interval, std::time::SystemTime::now());
+        self.publish_pressure(snapshot);
+    }
+
+    fn publish_pressure(&self, snapshot: crate::pressure::Snapshot) {
         let before = self.inner.pressure_now.borrow().level;
         if snapshot.level != before {
             if snapshot.level == crate::pressure::Level::Ok {
@@ -5220,6 +5493,20 @@ impl Host {
         self.inner.pressure_now.send_replace(snapshot);
         self.inner.sched.set_level(level);
         self.inner.sched.touch();
+    }
+
+    pub(crate) fn has_resource_reading(&self) -> bool {
+        self.inner
+            .resource_sampled
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn latest_fleet_reading(&self) -> Option<goat2_fleet::Reading> {
+        self.inner
+            .fleet_reading
+            .lock()
+            .expect("fleet reading")
+            .clone()
     }
 
     /// This machine's pressure as last read (v1 HostPressure / HostDiskPressure).
@@ -7302,5 +7589,174 @@ mod keys_status_tests {
                 "{text}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod disk_integration_tests {
+    use super::*;
+    use goat2_fleet::probe::DiskVolumeKey;
+
+    fn host(path: &std::path::Path) -> Host {
+        let store: Arc<dyn crate::store::ThreadStore> =
+            Arc::new(crate::store::LaneAStore::open(path).unwrap().0);
+        let opts = HostOptions::new(
+            path.to_owned(),
+            1,
+            "ui-token".into(),
+            path.display().to_string(),
+        );
+        Host::open(
+            opts,
+            store,
+            Arc::new(crate::engine::fake::FakeEngine::new(
+                crate::engine::fake::FakeScript::default(),
+            )),
+            crate::stall::StallRecorder::open(path).unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn feed(
+        host: &Host,
+        path: &std::path::Path,
+        value: Option<(DiskVolumeKey, u64, u64)>,
+        interval: Duration,
+    ) {
+        host.apply_disk_read_at(path, value, interval, std::time::SystemTime::now(), None);
+    }
+
+    #[test]
+    fn disk_updates_keep_resource_cache_and_share_volume_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path());
+        let interval = Duration::from_secs(60);
+        let home = dir.path().join("home");
+        let alias = dir.path().join("alias");
+        feed(
+            &host,
+            &home,
+            Some((DiskVolumeKey::Device(1), 12, 100)),
+            interval,
+        );
+        let sample = crate::pressure::Sample {
+            cpu_utilization: Some(0.25),
+            memory_available_bytes: Some(75),
+            memory_total_bytes: Some(100),
+            ..Default::default()
+        };
+        host.pressure_resources_at_interval(&sample, interval);
+        feed(
+            &host,
+            &alias,
+            Some((DiskVolumeKey::Device(1), 10, 100)),
+            interval,
+        );
+        let reading = host.latest_fleet_reading().unwrap();
+        assert_eq!(reading.cpu_utilization, Some(0.25));
+        assert_eq!(reading.memory_available_bytes, Some(75));
+        assert_eq!(reading.disk_available_bytes, Some(10));
+        assert_eq!(host.inner.disk_volumes.lock().unwrap().len(), 1);
+        feed(&host, &home, None, interval);
+        assert_eq!(
+            host.latest_fleet_reading().unwrap().disk_available_bytes,
+            Some(10)
+        );
+    }
+    #[test]
+    fn a_new_critical_volume_displaces_healthy_tracked_volume() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path());
+        let interval = Duration::from_secs(60);
+        let total = 1024_u64 << 30;
+        for n in 0..16 {
+            let path = if n == 0 {
+                dir.path().to_owned()
+            } else {
+                dir.path().join(format!("v{n}"))
+            };
+            feed(
+                &host,
+                &path,
+                Some((DiskVolumeKey::Device(n), 500 << 30, total)),
+                interval,
+            );
+        }
+        let critical = dir.path().join("critical");
+        feed(
+            &host,
+            &critical,
+            Some((DiskVolumeKey::Device(99), 1 << 30, total)),
+            interval,
+        );
+        let volumes = host.inner.disk_volumes.lock().unwrap();
+        assert_eq!(volumes.len(), 16);
+        assert!(volumes.contains_key(&DiskVolumeKey::Device(0)));
+        assert!(volumes.contains_key(&DiskVolumeKey::Device(99)));
+        drop(volumes);
+        assert_eq!(
+            host.latest_fleet_reading().unwrap().disk_available_bytes,
+            Some(1 << 30)
+        );
+    }
+    #[test]
+    fn another_worse_volume_cannot_clear_held_critical_pressure() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path());
+        let interval = Duration::from_secs(60);
+        let start = std::time::SystemTime::now();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        for seconds in [0, 60, 120, 180, 240] {
+            host.apply_disk_read_at(
+                &first,
+                Some((DiskVolumeKey::Device(1), 2 << 30, 1024 << 30)),
+                interval,
+                start + Duration::from_secs(seconds),
+                None,
+            );
+        }
+        assert_eq!(host.pressure().disk_level, crate::pressure::Level::Critical);
+        host.apply_disk_read_at(
+            &second,
+            Some((DiskVolumeKey::Device(2), 1 << 30, 1024 << 30)),
+            interval,
+            start + Duration::from_secs(241),
+            None,
+        );
+        assert_eq!(host.pressure().disk_level, crate::pressure::Level::Critical);
+        host.apply_disk_read_at(
+            &first,
+            None,
+            interval,
+            start + Duration::from_secs(242),
+            None,
+        );
+        assert_eq!(host.pressure().disk_level, crate::pressure::Level::Critical);
+    }
+    #[test]
+    fn coalesced_and_stale_results_do_not_feed_evidence_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path());
+        let path = dir.path().join("volume");
+        let interval = Duration::from_secs(60);
+        let start = std::time::SystemTime::now();
+        let critical = Some((DiskVolumeKey::Device(1), 1 << 30, 1024 << 30));
+        host.apply_disk_read_at(&path, critical.clone(), interval, start, Some(10));
+        host.apply_disk_read_at(
+            &path,
+            critical.clone(),
+            interval,
+            start + Duration::from_secs(180),
+            Some(10),
+        );
+        host.apply_disk_read_at(
+            &path,
+            critical,
+            interval,
+            start + Duration::from_secs(181),
+            Some(9),
+        );
+        assert_eq!(host.pressure().disk_level, crate::pressure::Level::Ok);
     }
 }
