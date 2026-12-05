@@ -7,6 +7,20 @@ const owner = (value: string, sequence: number, target = tabId) => noteBrowserOw
 const ready = () => noteBrowserOwner({ type: "browser_tab_owners_caught_up", subId: "s", threadId });
 afterEach(reloadPersonHoldsForTests);
 
+it("retains an in-flight human takeover across same-epoch replay", () => {
+  owner("agent", 100);
+  noteBrowserOwner({ type: "browser_tab_owners_caught_up", subId: "s", threadId, ownerEpoch: "host-1" } as never);
+  notePersonInput(threadId, tabId, "human");
+  notePersonInput(threadId, tabId, "none");
+  noteBrowserOwner({ type: "browser_tab_owners_reset", threadId: null });
+  owner("agent", 100);
+  noteBrowserOwner({ type: "browser_tab_owners_caught_up", subId: "s", threadId, ownerEpoch: "host-1" } as never);
+  expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeDefined();
+  owner("person", 101);
+  owner("agent", 102);
+  expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeUndefined();
+});
+
 it("accepts ordered host ownership only after replay completes", () => {
   owner("agent", 1);
   expect(usePersonHeldBrowserTabs.getState().ready.has(threadId)).toBe(false);

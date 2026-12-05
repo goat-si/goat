@@ -12,3 +12,10 @@ fn browser_tab_owner_round_trips_and_accepts_future_owners() {
         assert!(validator.is_valid(&value));
     }
 }
+
+#[test]
+fn owner_replay_marker_preserves_the_host_epoch() {
+    let value = json!({"type":"browser_tab_owners_caught_up", "subId":"s", "threadId":"t", "ownerEpoch":"0123456789abcdef"});
+    let frame: HostFrame = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(frame).unwrap(), value);
+}
