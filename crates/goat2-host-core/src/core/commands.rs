@@ -6520,7 +6520,7 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             // memory policy generation moved, so none gathered before it is written after it.
             // A write admitted before that does not finish in time refuses the change: going on
             // unfenced could let it deliver memory after memory was reported off.
-            let _memory_fence = if memory_enabled == Some(false) {
+            let memory_fence = if memory_enabled == Some(false) {
                 match host.inner.memory.send_fence_pause().await {
                     Some(fence) => {
                         // Every frozen session block built so far is revoked durably before the
@@ -6676,6 +6676,10 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     sem_on,
                 );
             }
+            // P0-01.8: the policy moved; outside the fence, each live session that carries the
+            // withdrawn memory drops the engine's own copy of it (its actor's task, bounded). The
+            // command answers now and never waits for an engine.
+            drop(memory_fence);
             Ok(CommandValue::default())
         }
         Command::UpsertMcpServer { name, server, .. } => {
@@ -9190,10 +9194,11 @@ impl WsHost for Host {
             Some(s) => (Some(s.pressure), Some(s.disk), Some(s.admission)),
             None => (None, None, None),
         };
-        Some(
-            diag.collect_snapshot(opts, pressure, disk, admission, Some(&self.inner.stall))
-                .await,
-        )
+        let mut snapshot = diag
+            .collect_snapshot(opts, pressure, disk, admission, Some(&self.inner.stall))
+            .await;
+        snapshot.memory_withdrawals = Some(self.memory_withdrawals());
+        Some(snapshot)
     }
 
     fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {

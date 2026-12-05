@@ -847,6 +847,9 @@ pub enum Msg {
         resumed_memory_state: Option<crate::memory::context::PersistedSessionMemoryState>,
         /// P0-01.8: the memory policy `frozen_l1` was built under (see [Session::memory_policy]).
         memory_policy: Option<MemoryPolicy>,
+        /// P0-01.8: the session's instructions built without `<goat_memory>` (Some only with
+        /// `frozen_l1`; see [Session::memory_free_instructions]).
+        memory_free_instructions: Option<crate::engine::Instructions>,
     },
     Engine {
         pgen: u64,
@@ -881,6 +884,14 @@ pub enum Msg {
     MemoryLimit {
         pgen: u64,
         bytes: u64,
+    },
+    /// P0-01.8: memory went off, or this thread's memory ceiling changed, and that change has
+    /// committed: withdraw the live session's memory if its policy no longer holds
+    /// ([crate::core::memory_withdraw]).
+    WithdrawMemory,
+    /// P0-01.8: the withdrawal of session `pgen` failed or timed out: stop that session.
+    MemoryWithdrawalFailed {
+        pgen: u64,
     },
 }
 
@@ -926,6 +937,8 @@ impl std::fmt::Debug for Msg {
             Msg::StopIdleForWorkspace(_, _) => "stop_idle_for_workspace",
             Msg::Settled => "settled",
             Msg::MemoryLimit { .. } => "memory_limit",
+            Msg::WithdrawMemory => "withdraw_memory",
+            Msg::MemoryWithdrawalFailed { .. } => "memory_withdrawal_failed",
         })
     }
 }
@@ -1107,6 +1120,7 @@ struct StartedPayload {
     frozen_l1: Option<crate::memory::context::FrozenL1Context>,
     resumed_memory_state: Option<crate::memory::context::PersistedSessionMemoryState>,
     memory_policy: Option<MemoryPolicy>,
+    memory_free_instructions: Option<crate::engine::Instructions>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1148,6 +1162,12 @@ struct Session {
     /// changed) the session is not used again: the next turn goes on a fresh session without
     /// that memory ([Actor::session_memory_withdrawn]).
     memory_policy: Option<MemoryPolicy>,
+    /// P0-01.8: the instructions this session started with, built without `<goat_memory>` (Some
+    /// only with `frozen_l1`): what [EngineSession::withdraw_memory] replaces the engine's copy
+    /// with once that memory is withdrawn.
+    memory_free_instructions: Option<crate::engine::Instructions>,
+    /// P0-01.8: [EngineSession::withdraw_memory] was called for this session (once per session).
+    memory_withdrawal_requested: bool,
     /// True once this session's `Provided` L1 memory receipt has been recorded.
     provided_receipt_recorded: bool,
     /// Per-session deduplication set of already-injected `<recalled_memories>` chunk keys.
@@ -2138,6 +2158,7 @@ impl Actor {
                     frozen_l1,
                     resumed_memory_state,
                     memory_policy,
+                    memory_free_instructions,
                 } => {
                     self.on_started(StartedPayload {
                         pgen,
@@ -2150,6 +2171,7 @@ impl Actor {
                         frozen_l1,
                         resumed_memory_state,
                         memory_policy,
+                        memory_free_instructions,
                     })
                     .await;
                     self.pending_starts -= 1;
@@ -2180,6 +2202,7 @@ impl Actor {
                     Phase::Idle => {}
                 }
                 self.stop_session("deleted").await;
+                self.host.inner.memory_withdrawals.forget(&self.id);
                 self.set_held(false);
                 // A queued start still deciding (its engine start admitted) never starts now:
                 // answer it here, since a deleted actor answers nothing else until it ends, which
@@ -2603,6 +2626,7 @@ impl Actor {
                 frozen_l1,
                 resumed_memory_state,
                 memory_policy,
+                memory_free_instructions,
             } => {
                 self.on_started(StartedPayload {
                     pgen,
@@ -2615,6 +2639,7 @@ impl Actor {
                     frozen_l1,
                     resumed_memory_state,
                     memory_policy,
+                    memory_free_instructions,
                 })
                 .await;
                 self.pending_starts -= 1;
@@ -2741,6 +2766,19 @@ impl Actor {
                     if matches!(self.phase, Phase::Running(_)) {
                         self.finish_run(RunOutcome::Failed, Some("memory_limit".to_owned()))
                             .await;
+                    }
+                }
+            }
+            Msg::WithdrawMemory => self.withdraw_session_memory(),
+            Msg::MemoryWithdrawalFailed { pgen } => {
+                if pgen == self.pgen && self.session.is_some() {
+                    self.stop_session(MEMORY_WITHDRAWAL_FAILED).await;
+                    if matches!(self.phase, Phase::Running(_)) {
+                        self.finish_run(
+                            RunOutcome::Failed,
+                            Some(MEMORY_WITHDRAWAL_FAILED.to_owned()),
+                        )
+                        .await;
                     }
                 }
             }
@@ -5139,6 +5177,7 @@ impl Actor {
                     frozen_l1: None,
                     resumed_memory_state: None,
                     memory_policy: None,
+                    memory_free_instructions: None,
                 });
                 return;
             }
@@ -5153,6 +5192,7 @@ impl Actor {
                 crate::memory::context::PersistedSessionMemoryState,
             > = None;
             let mut memory_policy: Option<MemoryPolicy> = None;
+            let mut memory_free_instructions: Option<crate::engine::Instructions> = None;
             let mut started_caps = StartedSessionCapabilities {
                 provider_instance_id: instance.clone(),
                 ..Default::default()
@@ -5427,6 +5467,21 @@ impl Actor {
                                 first_message_preamble: None,
                             });
                         }
+                        // P0-01.8: the same instructions without `<goat_memory>`, built the way the
+                        // check above builds them: what the engine's own copy is replaced with if
+                        // this memory is withdrawn while the session lives.
+                        memory_free_instructions = frozen_l1.is_some().then(|| {
+                            let block = instr_ctx.memory_block.take();
+                            let text = super::instructions::compose_session_instructions(
+                                &instr_ctx,
+                                crate::mcp::listed,
+                            );
+                            instr_ctx.memory_block = block;
+                            crate::engine::Instructions {
+                                append_system_prompt: Some(text),
+                                first_message_preamble: None,
+                            }
+                        });
                         // Still allowed: a driver that supports it passes its write of these
                         // instructions through a gate that checks the policy again under the memory
                         // send fence; for the others the check above is the last one.
@@ -5445,6 +5500,7 @@ impl Actor {
                                 {
                                     frozen_l1 = None;
                                     resumed_memory_state = None;
+                                    memory_free_instructions = None;
                                     instr_ctx.memory_block = None;
                                     spec.instructions = Some(crate::engine::Instructions {
                                         append_system_prompt: Some(
@@ -5492,6 +5548,7 @@ impl Actor {
                     frozen_l1: None,
                     resumed_memory_state: None,
                     memory_policy: None,
+                    memory_free_instructions: None,
                 });
                 return;
             }
@@ -5506,6 +5563,7 @@ impl Actor {
                 frozen_l1,
                 resumed_memory_state,
                 memory_policy,
+                memory_free_instructions,
             });
         });
         self.host.start_task(start, task.abort_handle());
@@ -5523,6 +5581,7 @@ impl Actor {
             frozen_l1,
             resumed_memory_state,
             memory_policy,
+            memory_free_instructions,
         } = started;
         // Every way out settles the start, after any engine shutdown below has finished.
         let _settle = SettleStart(self.host.clone(), start);
@@ -5610,6 +5669,9 @@ impl Actor {
                         injected_caps: capabilities.initial_caps,
                         _secret_guards: approval_guards,
                         memory_policy: memory_policy.filter(|_| frozen_l1.is_some()),
+                        memory_free_instructions: memory_free_instructions
+                            .filter(|_| frozen_l1.is_some()),
+                        memory_withdrawal_requested: false,
                         frozen_l1,
                         provided_receipt_recorded,
                         recalled_chunks,
@@ -5643,7 +5705,14 @@ impl Actor {
                         });
                     }
                 });
+                self.host
+                    .inner
+                    .memory_withdrawals
+                    .session_started(&self.id, pgen);
                 self.begin_run(permit, Some(handle.engine_ref)).await;
+                // P0-01.8: a memory-off or ceiling change that committed while this session was
+                // starting found no session here to withdraw from. A run on a withdrawn session
+                // stops it above; one still live withdraws now.
             }
             Err(reason) => {
                 self.host.revoke_tokens(&self.id);
@@ -9824,6 +9893,53 @@ impl Actor {
         })
     }
 
+    /// P0-01.8 (v1 #3973; [crate::core::memory_withdraw]): the live session carries withdrawn
+    /// memory ([Self::session_memory_withdrawn]) and the engine may keep a copy of it outside the
+    /// host's gated writes (OpenCode 2's server-side instructions entry): replace that copy with
+    /// the instructions built without memory, once per session. The call runs on its own task,
+    /// bounded, so this actor and every other session go on meanwhile; on an error or no answer
+    /// in time the session is stopped ([Msg::MemoryWithdrawalFailed]). The session is restarted
+    /// before its next turn either way.
+    fn withdraw_session_memory(&mut self) {
+        if !self.session_memory_withdrawn() {
+            return;
+        }
+        let Some(live) = self.session.as_mut() else {
+            return;
+        };
+        if std::mem::replace(&mut live.memory_withdrawal_requested, true) {
+            return;
+        }
+        let (session, replacement, pgen) = (
+            live.session.clone(),
+            live.memory_free_instructions.clone(),
+            live.pgen,
+        );
+        let (host, thread, tx) = (self.host.clone(), self.id.clone(), self.tx.clone());
+        let withdrawals = &self.host.inner.memory_withdrawals;
+        let bound = withdrawals.bound();
+        withdrawals.begin(&thread, pgen);
+        tokio::spawn(async move {
+            let failure =
+                match tokio::time::timeout(bound, session.withdraw_memory(replacement)).await {
+                    Ok(Ok(())) => None,
+                    Ok(Err(error)) => Some(error.to_string()),
+                    Err(_) => Some(format!("no answer within {} ms", bound.as_millis())),
+                };
+            host.inner
+                .memory_withdrawals
+                .ended(&thread, pgen, failure.is_none());
+            if let Some(why) = failure {
+                tracing::warn!(
+                    thread = %thread,
+                    why,
+                    "could not withdraw memory from the engine session; stopping it"
+                );
+                let _ = tx.send(Msg::MemoryWithdrawalFailed { pgen });
+            }
+        });
+    }
+
     fn stale_session_restartable(&mut self) -> bool {
         let Some(s) = &self.session else {
             return false;
@@ -9918,6 +10034,10 @@ type MemoryPolicy = (u64, crate::memory::LaunchMemoryCeiling);
 /// fresh session).
 const MEMORY_WITHDRAWN_RESTART: &str =
     "memory was turned off: the engine session restarts without its memory before the next turn";
+/// P0-01.8: why a session whose memory withdrawal failed or timed out is stopped (and a run on it
+/// ends).
+const MEMORY_WITHDRAWAL_FAILED: &str =
+    "memory was turned off and the engine session could not drop it: the session stopped";
 
 /// P0-01.8 (v1 #3973): whether memory gathered under `generation` and `ceiling` may still go to
 /// the provider: memory is on, the thread's ceiling is the one it was gathered under, and no

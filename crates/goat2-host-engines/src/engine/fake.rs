@@ -227,6 +227,15 @@ struct Shared {
     start_targets: Vec<Option<crate::engine::ProviderTarget>>,
     /// The instructions each session start was handed, in order.
     start_instructions: Vec<Option<crate::engine::Instructions>>,
+    /// P0-01.8: every EngineSession::withdraw_memory call, in order, with its replacement.
+    withdrawals: Vec<(ThreadId, Option<crate::engine::Instructions>)>,
+    /// Threads whose withdraw_memory waits until its hold is released or dropped
+    /// ([FakeEngine::hold_withdrawals]).
+    withdraw_holds: HashMap<ThreadId, tokio::sync::watch::Receiver<bool>>,
+    /// withdraw_memory calls waiting in such a hold now, per thread.
+    withdrawals_waiting: HashMap<ThreadId, usize>,
+    /// Threads whose withdraw_memory answers an error ([FakeEngine::fail_withdrawals]).
+    failing_withdrawals: std::collections::HashSet<ThreadId>,
     /// The session skills each session start was handed, in order.
     start_skills: Vec<crate::engine::SessionSkills>,
     start_external_mcp_servers: Vec<Vec<crate::engine::ResolvedExternalMcpServer>>,
@@ -708,6 +717,45 @@ impl FakeEngine {
     /// The instructions each session start was handed, in order.
     pub fn start_instructions(&self) -> Vec<Option<crate::engine::Instructions>> {
         self.shared.lock().expect("fake").start_instructions.clone()
+    }
+
+    /// P0-01.8: every withdraw_memory call so far (thread, replacement), in order; recorded when
+    /// the call arrives, before any hold.
+    pub fn withdrawals(&self) -> Vec<(ThreadId, Option<crate::engine::Instructions>)> {
+        self.shared.lock().expect("fake").withdrawals.clone()
+    }
+
+    /// From now on withdraw_memory of `thread_id` waits until the returned hold is released (or
+    /// dropped): an engine that has not answered yet.
+    pub fn hold_withdrawals(&self, thread_id: &ThreadId) -> ProbeHold {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        self.shared
+            .lock()
+            .expect("fake")
+            .withdraw_holds
+            .insert(thread_id.clone(), rx);
+        ProbeHold(tx)
+    }
+
+    /// withdraw_memory calls of `thread_id` waiting in [FakeEngine::hold_withdrawals] now.
+    pub fn withdrawals_waiting(&self, thread_id: &ThreadId) -> usize {
+        self.shared
+            .lock()
+            .expect("fake")
+            .withdrawals_waiting
+            .get(thread_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// withdraw_memory of `thread_id` answers an error (after any hold) while `fail` is set.
+    pub fn fail_withdrawals(&self, thread_id: &ThreadId, fail: bool) {
+        let mut shared = self.shared.lock().expect("fake");
+        if fail {
+            shared.failing_withdrawals.insert(thread_id.clone());
+        } else {
+            shared.failing_withdrawals.remove(thread_id);
+        }
     }
 
     /// The session skills each session start was handed, in order.
@@ -1760,6 +1808,48 @@ impl EngineSession for FakeSession {
             .contains(&self.thread_id)
     }
 
+    /// P0-01.8: recorded at once; then waits in [FakeEngine::hold_withdrawals] when set and answers
+    /// an error for a thread in [FakeEngine::fail_withdrawals].
+    async fn withdraw_memory(
+        &self,
+        replacement: Option<crate::engine::Instructions>,
+    ) -> Result<(), EngineError> {
+        let hold = {
+            let mut shared = self.engine.shared.lock().expect("fake");
+            shared
+                .withdrawals
+                .push((self.thread_id.clone(), replacement));
+            let hold = shared
+                .withdraw_holds
+                .get(&self.thread_id)
+                .cloned()
+                .filter(|hold| !*hold.borrow() && hold.has_changed().is_ok());
+            if hold.is_some() {
+                *shared
+                    .withdrawals_waiting
+                    .entry(self.thread_id.clone())
+                    .or_default() += 1;
+            }
+            hold
+        };
+        if hold.is_some() {
+            // Counted down when the wait ends, also when the caller gives up (its bound).
+            let _waiting = HeldWithdrawal(self.engine.shared.clone(), self.thread_id.clone());
+            wait_for_release(hold).await;
+        }
+        if self
+            .engine
+            .shared
+            .lock()
+            .expect("fake")
+            .failing_withdrawals
+            .contains(&self.thread_id)
+        {
+            return Err(EngineError::Transport("fake withdrawal failure".into()));
+        }
+        Ok(())
+    }
+
     async fn shutdown(&self) {
         let (hangs, child) = {
             let mut shared = self.engine.shared.lock().expect("fake");
@@ -1793,6 +1883,19 @@ impl Drop for HeldTurnStart {
     fn drop(&mut self) {
         if let Ok(mut shared) = self.0.lock() {
             shared.turn_starts_held_by_all -= 1;
+        }
+    }
+}
+
+/// One withdraw_memory waiting on [FakeEngine::hold_withdrawals]; counts it down when it ends.
+struct HeldWithdrawal(Arc<Mutex<Shared>>, ThreadId);
+
+impl Drop for HeldWithdrawal {
+    fn drop(&mut self) {
+        if let Ok(mut shared) = self.0.lock()
+            && let Some(waiting) = shared.withdrawals_waiting.get_mut(&self.1)
+        {
+            *waiting -= 1;
         }
     }
 }

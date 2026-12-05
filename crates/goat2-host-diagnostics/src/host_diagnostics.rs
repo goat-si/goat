@@ -31,6 +31,16 @@ pub struct StallSummary {
     pub log_path: String,
 }
 
+/// P0-01.8 (GOAT 1 #3973): live engine sessions whose GOAT memory withdrawal (after memory was
+/// turned off or a thread's memory ceiling changed) is still in flight, or failed or timed out
+/// (that session was stopped; counted until its thread's next session replaces it).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryWithdrawalCounts {
+    pub pending: usize,
+    pub failed: usize,
+}
+
 /// Options controlling what [`HostDiagnostics::collect_snapshot`] includes and rescans.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,6 +90,9 @@ pub struct HostDiagnosticsSnapshot {
     pub strays: Option<StrayScanReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage: Option<StorageUsageReport>,
+    /// Filled by the host after [HostDiagnostics::collect_snapshot] (it owns the sessions).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_withdrawals: Option<MemoryWithdrawalCounts>,
     pub host_log: HostLogStats,
     pub recent_logs: Vec<HostLogEntry>,
 }
@@ -224,6 +237,7 @@ impl HostDiagnostics {
             stalls: stall_summary,
             strays,
             storage,
+            memory_withdrawals: None,
             host_log: host_log_stats,
             recent_logs,
         }
