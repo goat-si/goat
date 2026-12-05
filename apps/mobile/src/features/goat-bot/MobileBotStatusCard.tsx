@@ -23,7 +23,7 @@ import type {
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
 
 import { useNowMinuteMs } from "../../lib/clock";
 import { channelEnvironment } from "../../state/channels";
@@ -33,6 +33,18 @@ import { useEnvironmentQuery } from "../../state/query";
 import { pickMobileGoatBotHomeEnvironment } from "./goatBotHomeMode";
 import { useMobileGoatBotHomeSettings } from "./useMobileGoatBotHomeSettings";
 import { useComputerRefused } from "./useKeptPerComputer";
+import {
+  MobileBotActionChip,
+  MobileBotSvgIcon,
+  type MobileBotSvgIconName,
+} from "./MobileBotSvgChips";
+
+const LINE_ICON: Readonly<Record<"home" | "model" | "work" | "slack", MobileBotSvgIconName>> = {
+  home: "laptop",
+  model: "cpu",
+  work: "briefcase",
+  slack: "message",
+};
 
 const NO_SLACK_EVENT = Atom.make<AsyncResult.AsyncResult<SlackChannelStatusEvent, unknown>>(
   AsyncResult.initial(),
@@ -172,30 +184,48 @@ export function MobileBotStatusCard(props: {
     >
       <Text className="font-semibold text-foreground">{diagnostics.title}</Text>
       {diagnostics.lines.map((line) => (
-        <View key={line.key} className="flex-row flex-wrap items-center gap-2">
-          <View className={`size-2 rounded-full ${TONE_DOT[line.tone]}`} />
-          <Text className="flex-1 text-foreground">{line.text}</Text>
-          {[line.action, line.alsoAction ?? null].map((action) =>
-            action === null || (action.kind === "open_chat" && !props.onOpenChat) ? null : (
-              <Pressable
-                key={action.kind}
-                accessibilityRole="button"
-                disabled={action.kind === "claim_home" && home.busy}
-                onPress={() => {
-                  if (action.kind === "claim_home") home.changeHome(action.environmentId);
-                  else if (action.kind === "open_chat") props.onOpenChat?.();
-                  else if (action.kind === "open_task") props.onOpenTask(action.taskId);
-                }}
-                className="min-h-[44px] justify-center px-2"
-              >
-                <Text className="text-foreground">{action.label}</Text>
-              </Pressable>
-            ),
-          )}
+        <View
+          key={line.key}
+          testID={`bot-status-row-${line.key}`}
+          className="gap-1.5"
+        >
+          <View className="flex-row flex-wrap items-center gap-2">
+            <View className="flex-row items-center gap-1.5 rounded-full border border-border bg-screen px-2.5 py-1">
+              <MobileBotSvgIcon
+                name={LINE_ICON[line.key]}
+                size={14}
+                colorClassName="accent-icon-muted"
+                testID={`bot-status-icon-${line.key}`}
+              />
+              <View
+                accessibilityElementsHidden
+                importantForAccessibility="no"
+                className={`size-2 rounded-full ${TONE_DOT[line.tone]}`}
+              />
+              <Text className="shrink text-xs text-foreground">{line.text}</Text>
+            </View>
+            {[line.action, line.alsoAction ?? null].map((action) =>
+              action === null || (action.kind === "open_chat" && !props.onOpenChat) ? null : (
+                <MobileBotActionChip
+                  key={action.kind}
+                  label={action.label}
+                  disabled={action.kind === "claim_home" && home.busy}
+                  onPress={() => {
+                    if (action.kind === "claim_home") home.changeHome(action.environmentId);
+                    else if (action.kind === "open_chat") props.onOpenChat?.();
+                    else if (action.kind === "open_task") props.onOpenTask(action.taskId);
+                  }}
+                />
+              ),
+            )}
+          </View>
         </View>
       ))}
       {slackReachability === null ? null : (
-        <Text className="text-foreground-muted">{slackReachability}</Text>
+        <View className="flex-row items-center gap-1.5">
+          <MobileBotSvgIcon name="message" size={14} colorClassName="accent-icon-muted" />
+          <Text className="text-foreground-muted">{slackReachability}</Text>
+        </View>
       )}
       {home.error ? <Text className="text-danger-foreground">{home.error}</Text> : null}
     </View>

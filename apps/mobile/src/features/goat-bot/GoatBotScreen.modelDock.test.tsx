@@ -234,7 +234,10 @@ it("a reply's caption shows only confirmed facts, never the requested model", as
   const view = await render(<GoatBotScreen visible />);
   try {
     const caption = view.container.querySelector('[aria-label^="Ran on: "]');
-    expect(caption?.textContent).toBe("Codex · n1 · Backup model");
+    expect(caption?.getAttribute("aria-label")).toBe("Ran on: Codex · n1 · Backup model");
+    const chips = [...(caption?.querySelectorAll('[data-testid^="execution-chip-"]') ?? [])];
+    expect(chips.map((node) => node.textContent)).toEqual(["Codex", "n1", "Backup model"]);
+    expect(caption?.textContent).not.toContain("·");
     expect(view.container.textContent).not.toContain("gpt-5-pro");
     expect(dock(view.container)).toBeNull();
   } finally {

@@ -1,0 +1,226 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, it, vi } from "vite-plus/test";
+
+vi.mock("react-native", () => ({
+  View: (props: {
+    children?: ReactNode;
+    className?: string;
+    testID?: string;
+    accessibilityLabel?: string;
+  }) => (
+    <div
+      data-testid={props.testID}
+      data-class={props.className}
+      aria-label={props.accessibilityLabel}
+    >
+      {props.children}
+    </div>
+  ),
+  Text: (props: {
+    children?: ReactNode;
+    className?: string;
+    testID?: string;
+    accessibilityLabel?: string;
+  }) => (
+    <span
+      data-testid={props.testID}
+      data-class={props.className}
+      aria-label={props.accessibilityLabel}
+    >
+      {props.children}
+    </span>
+  ),
+  Pressable: (props: {
+    children?: ReactNode;
+    className?: string;
+    testID?: string;
+    accessibilityLabel?: string;
+    disabled?: boolean;
+    onPress?: () => void;
+  }) => (
+    <button
+      type="button"
+      data-testid={props.testID}
+      data-class={props.className}
+      aria-label={props.accessibilityLabel}
+      disabled={props.disabled}
+      onClick={props.onPress}
+    >
+      {props.children}
+    </button>
+  ),
+}));
+
+vi.mock("react-native-svg", () => ({
+  default: (props: {
+    children?: ReactNode;
+    width?: number;
+    height?: number;
+    viewBox?: string;
+    testID?: string;
+  }) => (
+    <svg
+      data-testid={props.testID}
+      width={props.width}
+      height={props.height}
+      viewBox={props.viewBox}
+    >
+      {props.children}
+    </svg>
+  ),
+  Path: (props: {
+    d?: string;
+    stroke?: string;
+    strokeWidth?: number;
+    fill?: string;
+    colorClassName?: string;
+  }) => (
+    <path
+      d={props.d}
+      stroke={props.stroke}
+      strokeWidth={props.strokeWidth}
+      fill={props.fill}
+      data-color-class={props.colorClassName}
+    />
+  ),
+}));
+
+vi.mock("uniwind", () => ({
+  withUniwind: <T,>(component: T) => component,
+}));
+
+vi.mock("./GoatBotShimmerText", () => ({
+  GoatBotShimmerText: (props: { label: string }) => <span>{props.label}</span>,
+}));
+
+import {
+  classifyLibraryFileIcon,
+  MobileBotMetaChip,
+  MobileBotSvgIcon,
+} from "./MobileBotSvgChips";
+import { GoatBotEmptyChat } from "./GoatBotEmptyChat";
+import { GoatBotReplyExecutionCaption } from "./GoatBotModelDock";
+
+let cleanup: (() => Promise<void>) | null = null;
+async function unmountCurrent() {
+  const dispose = cleanup;
+  cleanup = null;
+  if (dispose !== null) await dispose();
+}
+afterEach(unmountCurrent);
+
+async function renderNode(node: ReactNode) {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => root.render(node));
+  cleanup = () => act(async () => root.unmount());
+  return container;
+}
+
+it("classifies all 6 monochrome file-type icons cleanly", () => {
+  expect(classifyLibraryFileIcon("shots/screen.png")).toBe("image");
+  expect(classifyLibraryFileIcon("clips/demo.mp4")).toBe("video");
+  expect(classifyLibraryFileIcon("src/app.tsx")).toBe("file-code");
+  expect(classifyLibraryFileIcon("reports/q4.pdf")).toBe("file-text");
+  expect(classifyLibraryFileIcon("bundles/release.tar.gz")).toBe("archive");
+  expect(classifyLibraryFileIcon("misc/blob.bin")).toBe("file");
+});
+
+it("renders standardized 24x24 strokeWidth 1.75 monochrome SVG icons and hairline chips", async () => {
+  const container = await renderNode(
+    <div>
+      <MobileBotSvgIcon name="laptop" size={16} testID="icon-laptop" />
+      <MobileBotMetaChip icon="cpu" label="GPT-6-Luna" testID="chip-model" />
+    </div>,
+  );
+  const svg = container.querySelector('[data-testid="icon-laptop"]');
+  expect(svg?.getAttribute("viewBox")).toBe("0 0 24 24");
+  expect(svg?.getAttribute("width")).toBe("16");
+  const path = svg?.querySelector("path");
+  expect(path?.getAttribute("stroke")).toBe("currentColor");
+  expect(path?.getAttribute("stroke-width")).toBe("1.75");
+  const chip = container.querySelector('[data-testid="chip-model"]');
+  expect(chip?.getAttribute("data-class")).toContain("border-border");
+  expect(chip?.textContent).toBe("GPT-6-Luna");
+});
+
+it("renders role-aware SVG starter chips on ready empty chat and hides them during loading or offline (UX-STATE-01)", async () => {
+  const onSelectStarter = vi.fn((_draft: string) => true);
+  const mainContainer = await renderNode(
+    <GoatBotEmptyChat
+      title="GOAT Bot"
+      taskView={false}
+      availability="ready"
+      historyLoading={false}
+      refusedBy={null}
+      face={<span data-testid="empty-hero-face" />}
+      isMember={false}
+      onSelectStarter={onSelectStarter}
+    />,
+  );
+  expect(mainContainer.querySelector('[data-testid="empty-hero-face"]')).not.toBeNull();
+  const mainButtons = [...mainContainer.querySelectorAll("button")];
+  expect(mainButtons.length).toBeGreaterThanOrEqual(3);
+  expect(mainButtons.length).toBeLessThanOrEqual(4);
+  expect(mainButtons.every((btn) => btn.querySelector("svg") !== null)).toBe(true);
+  await act(async () => mainButtons[0]?.click());
+  expect(onSelectStarter).toHaveBeenCalledTimes(1);
+  expect(typeof onSelectStarter.mock.calls[0]?.[0]).toBe("string");
+
+  // Member bot gets role-aware starter prompts distinct from main bot.
+  await unmountCurrent();
+  const memberContainer = await renderNode(
+    <GoatBotEmptyChat
+      title="Ops Bot"
+      taskView={false}
+      availability="ready"
+      historyLoading={false}
+      refusedBy={null}
+      face={<span data-testid="empty-hero-face" />}
+      isMember
+      onSelectStarter={onSelectStarter}
+    />,
+  );
+  const memberLabels = [...memberContainer.querySelectorAll("button")].map((btn) =>
+    btn.getAttribute("aria-label"),
+  );
+  const mainLabels = mainButtons.map((btn) => btn.getAttribute("aria-label"));
+  expect(memberLabels.length).toBeGreaterThanOrEqual(3);
+  expect(memberLabels).not.toEqual(mainLabels);
+
+  // Loading and offline states must never show starter chips.
+  for (const state of [
+    { availability: "ready", historyLoading: true },
+    { availability: "connecting", historyLoading: false },
+    { availability: "offline", historyLoading: false },
+    { availability: "error", historyLoading: false },
+  ]) {
+    await unmountCurrent();
+    const blocked = await renderNode(
+      <GoatBotEmptyChat
+        title="GOAT Bot"
+        taskView={false}
+        availability={state.availability}
+        historyLoading={state.historyLoading}
+        refusedBy={null}
+        face={<span data-testid="empty-hero-face" />}
+        onSelectStarter={onSelectStarter}
+      />,
+    );
+    expect(blocked.querySelectorAll("button")).toHaveLength(0);
+  }
+});
+
+it("renders GoatBotReplyExecutionCaption as quiet monochrome micro-chips instead of a middot chain", async () => {
+  const container = await renderNode(
+    <GoatBotReplyExecutionCaption text="Codex · n1 · Backup model" locale="en" />,
+  );
+  const caption = container.querySelector('[data-testid="goat-bot-reply-execution"]');
+  expect(caption?.getAttribute("aria-label")).toBe("Ran on: Codex · n1 · Backup model");
+  const chips = [...(caption?.querySelectorAll('[data-testid^="execution-chip-"]') ?? [])];
+  expect(chips.map((node) => node.textContent)).toEqual(["Codex", "n1", "Backup model"]);
+  expect(caption?.textContent).not.toContain("·");
+});

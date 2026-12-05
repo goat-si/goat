@@ -10,6 +10,8 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 // Home lists the phone's saved and fleet computers; these tests do not look at them.
 vi.mock("./useMobileBotComputers", () => ({ useMobileBotComputers: () => [] }));
+vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 vi.mock("../../lib/appState", async (original) => ({
   ...(await original<typeof import("../../lib/appState")>()),
   useReduceMotionEnabled: () => false,

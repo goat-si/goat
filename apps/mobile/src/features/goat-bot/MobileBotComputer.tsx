@@ -17,6 +17,7 @@ import { channelEnvironment } from "../../state/channels";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { MobileBotPanelEmpty } from "./MobileBotPanelEmpty";
+import { MobileBotMetaChip, MobileBotSvgIcon } from "./MobileBotSvgChips";
 
 /** This bot's running work, grouped by the computer each task runs on, from its task list. */
 export function MobileBotComputer(props: {
@@ -96,22 +97,36 @@ export function MobileBotComputer(props: {
   return (
     <View className="gap-4 py-2">
       {groups.map((group) => (
-        <View key={group.host ?? ""} className="gap-1">
-          <Text className="font-semibold text-foreground">
-            {group.host ?? `${botName}'s computer`}
-          </Text>
-          {group.tasks.map((task) => (
-            <View key={task.taskId}>
-              <Text className="text-foreground">{task.title}</Text>
-              <Text className="text-foreground-muted">
-                {goatBotTaskWait({
-                  status: task.status,
-                  openQuestionCount: task.openQuestions.length,
-                  observed: task.observed,
-                }) ?? presentTaskStatus(task.status, null).label}
-              </Text>
-            </View>
-          ))}
+        <View key={group.host ?? ""} className="gap-2">
+          <View className="flex-row items-center gap-2">
+            <MobileBotSvgIcon
+              name={group.host ? "server" : "laptop"}
+              size={16}
+              colorClassName="accent-icon"
+              testID={`bot-active-computer-icon-${group.host ?? "home"}`}
+            />
+            <Text className="font-semibold text-foreground">
+              {group.host ?? `${botName}'s computer`}
+            </Text>
+          </View>
+          {group.tasks.map((task) => {
+            const waiting = task.openQuestions.length > 0;
+            const statusText =
+              goatBotTaskWait({
+                status: task.status,
+                openQuestionCount: task.openQuestions.length,
+                observed: task.observed,
+              }) ?? presentTaskStatus(task.status, null).label;
+            return (
+              <View key={task.taskId} className="gap-1">
+                <Text className="text-foreground">{task.title}</Text>
+                <MobileBotMetaChip
+                  dotClassName={waiting ? "bg-attention" : "bg-status-online"}
+                  label={statusText}
+                />
+              </View>
+            );
+          })}
         </View>
       ))}
       {tasks.data.nextCursor !== undefined ? (

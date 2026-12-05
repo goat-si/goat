@@ -15,6 +15,8 @@ vi.mock("./MobileNewBotNameRow", () => ({
 }));
 vi.mock("@legendapp/list/react-native", () => ({ LegendList: () => null }));
 vi.mock("./MobileBotWork", () => ({ MobileBotWork: () => null }));
+vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 // Chat file cards read the Library through the environment runtime; GoatBotTimelineRow.files.test covers them.
 vi.mock("./GoatBotReplyFiles", () => ({
   GoatBotFilesProvider: (props: { children?: unknown }) => props.children,

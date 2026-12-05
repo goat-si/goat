@@ -17,6 +17,8 @@ import {
 } from "../../testing/memoryNativeHarness";
 
 const appearance = vi.hoisted(() => ({ mode: "light" as "light" | "dark", baseFontSize: 16 }));
+vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 
 // Event lines resolve their routine or task against the home's reads, which this test does not load.
 // Chat file cards read the Library through the environment runtime; GoatBotTimelineRow.files.test covers them.

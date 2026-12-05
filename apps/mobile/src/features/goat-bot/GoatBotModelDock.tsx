@@ -25,7 +25,25 @@ import {
 import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 
+import {
+  MobileBotMetaChip,
+  MobileBotSvgIcon,
+  type MobileBotSvgIconName,
+} from "./MobileBotSvgChips";
 import type { MobileBotModelPolicy } from "./useMobileBotModelPolicy";
+
+function dockStateGlyph(variant: ReturnType<typeof modelDockPlan>["variant"]): {
+  readonly icon: MobileBotSvgIconName;
+  readonly colorClassName: string;
+} {
+  if (variant === "checking" || variant === "unknown") {
+    return { icon: "refresh", colorClassName: "accent-icon-muted" };
+  }
+  if (variant === "machine_offline") {
+    return { icon: "wifi-off", colorClassName: "accent-warning-foreground" };
+  }
+  return { icon: "alert-circle", colorClassName: "accent-warning-foreground" };
+}
 
 export const mobileDockLocale = (formattingLocale: string): ModelDockLocale =>
   formattingLocale.toLowerCase().startsWith("ko") ? "ko" : "en";
@@ -129,6 +147,7 @@ export function useGoatBotModelDock(input: GoatBotModelDockInput): GoatBotModelD
     lastChecked: null,
   }, locale);
   const checking = plan.variant === "checking" || plan.variant === "unknown";
+  const glyph = dockStateGlyph(plan.variant);
   const button = (action: ModelDockAction, primary: boolean) => (
     <Pressable
       key={action}
@@ -137,7 +156,7 @@ export function useGoatBotModelDock(input: GoatBotModelDockInput): GoatBotModelD
       disabled={busy}
       onPress={() => act(action)}
       testID={primary ? "goat-bot-model-dock-primary" : "goat-bot-model-dock-secondary"}
-      className="min-h-[36px] justify-center rounded-lg border border-border px-3 py-2"
+      className="min-h-[44px] justify-center rounded-full border border-border bg-grouped-card px-3.5 py-2 active:opacity-75"
     >
       <Text className={primary ? "text-sm font-semibold text-foreground" : "text-sm text-foreground"}>
         {modelDockActionLabel(action, locale)}
@@ -153,7 +172,17 @@ export function useGoatBotModelDock(input: GoatBotModelDockInput): GoatBotModelD
       className="gap-2 rounded-2xl border border-border bg-card-alt px-3 py-3"
     >
       <View className="gap-1">
-        <Text testID="goat-bot-model-dock-title" className="text-sm font-semibold text-foreground">{copy.title}</Text>
+        <View className="flex-row items-center gap-2">
+          <MobileBotSvgIcon
+            name={glyph.icon}
+            size={16}
+            colorClassName={glyph.colorClassName}
+            testID="goat-bot-model-dock-icon"
+          />
+          <Text testID="goat-bot-model-dock-title" className="flex-1 text-sm font-semibold text-foreground">
+            {copy.title}
+          </Text>
+        </View>
         {copy.detail ? <Text className="text-sm text-foreground-muted">{copy.detail}</Text> : null}
         {error ? <Text accessibilityRole="alert" className="text-sm text-foreground-muted">{error}</Text> : null}
       </View>
@@ -204,14 +233,26 @@ export function goatBotReplyCaptions(
 }
 
 export function GoatBotReplyExecutionCaption({ text, locale }: { readonly text: string; readonly locale: ModelDockLocale }) {
+  const parts = text
+    .split(" · ")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
   return (
-    <Text
+    <View
       testID="goat-bot-reply-execution"
-      className="text-xs text-foreground-muted"
-      style={{ marginLeft: 14 }}
+      accessible
       accessibilityLabel={replyCaptionAriaPrefix(locale) + ": " + text}
+      className="flex-row flex-wrap items-center gap-1.5"
+      style={{ marginLeft: 14 }}
     >
-      {text}
-    </Text>
+      {parts.map((part, index) => (
+        <MobileBotMetaChip
+          key={`${index}:${part}`}
+          testID={`execution-chip-${index}`}
+          icon={index === 0 ? "cpu" : index === 1 ? "laptop" : "repeat"}
+          label={part}
+        />
+      ))}
+    </View>
   );
 }

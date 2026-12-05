@@ -10,6 +10,15 @@ vi.mock("react-native", () => ({
     <button onClick={onPress}>{children}</button>
   ),
 }));
+vi.mock("react-native-svg", () => ({
+  default: (props: { testID?: string; width?: number; height?: number; viewBox?: string; children?: ReactNode }) => (
+    <svg data-testid={props.testID} width={props.width} height={props.height} viewBox={props.viewBox}>
+      {props.children}
+    </svg>
+  ),
+  Path: (props: { d?: string }) => <path d={props.d} />,
+}));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 const state = vi.hoisted(() => ({
   data: null as unknown,
   cause: null as unknown,

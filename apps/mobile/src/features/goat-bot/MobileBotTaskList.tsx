@@ -183,7 +183,15 @@ export function mobileBotTaskListItems(props: {
         : props.work.finished.slice(0, COLLAPSED_FINISHED),
     ],
   ] as const) {
-    for (const { row } of tasks) {
+    for (const { row, remote } of tasks) {
+      const codingRow = props.rows.find(
+        (entry): entry is Extract<BotThreadRow, { kind: "coding" }> =>
+          entry.kind === "coding" &&
+          entry.taskId === row.task.taskId &&
+          (entry.workKind === "coding" || entry.workKind === "chore"),
+      );
+      const workKind = codingRow?.workKind ?? null;
+      const remoteHosts = [...new Set(remote.map((entry) => entry.host).filter(Boolean))];
       items.push({
         key: JSON.stringify(["task", row.task.taskId]),
         render: () => (
@@ -199,6 +207,8 @@ export function mobileBotTaskListItems(props: {
                 chips={props.chips}
                 ticking={props.ticking}
                 openable={openable}
+                workKind={workKind}
+                remoteHosts={remoteHosts}
                 actions={actions(row)
                   .filter(
                     (action) => !("attributes" in action && action.attributes?.disabled === true),

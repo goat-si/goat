@@ -23,6 +23,8 @@ import { act, useLayoutEffect, useState, type ReactNode, type ComponentProps } f
 import { createRoot, type Root } from "react-dom/client";
 import { useDerivedValue } from "react-native-reanimated";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 
 type Snapshot = {
   items: readonly DecisionItem[];

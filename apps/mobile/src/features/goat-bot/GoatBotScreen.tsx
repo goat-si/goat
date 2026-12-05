@@ -835,6 +835,17 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                 availability={session.historyFailed ? "error" : session.availability}
                 historyLoading={session.historyLoading}
                 refusedBy={session.refusedBy}
+                isMember={member !== null}
+                face={
+                  <GoatBotHeroFace
+                    activity={null}
+                    size={56}
+                    emoji={botEmoji}
+                    accent={accent}
+                    conversation={conversation}
+                  />
+                }
+                onSelectStarter={session.canSend ? draft : undefined}
               />
             }
             ListFooterComponent={

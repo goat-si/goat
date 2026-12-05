@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   lastModalProps: null as Record<string, unknown> | null,
 }));
+vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },

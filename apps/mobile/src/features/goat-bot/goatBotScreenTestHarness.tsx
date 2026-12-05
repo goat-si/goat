@@ -260,6 +260,18 @@ vi.mock("./GoatBotFace", () => ({
     />
   ),
 }));
+vi.mock("react-native-svg", () => ({
+  default: (props: { testID?: string; width?: number; height?: number; viewBox?: string; children?: ReactNode }) => (
+    <svg data-testid={props.testID} width={props.width} height={props.height} viewBox={props.viewBox}>
+      {props.children}
+    </svg>
+  ),
+  Path: (props: { d?: string }) => <path d={props.d} />,
+}));
+vi.mock("uniwind", () => ({
+  withUniwind: <T,>(component: T) => component,
+  useResolveClassNames: () => ({}),
+}));
 vi.mock("./GoatBotShimmerText", () => ({
   GoatBotShimmerText: (props: { label: string; animate: boolean; style?: unknown }) => (
     <span data-sweep={String(props.animate)} data-style={JSON.stringify(props.style)}>

@@ -105,3 +105,93 @@ it("on a GOAT 2 host each sent message shows once, in order, before and after it
   await botSessions.disposeMobileGoatBotEnvironment(env);
 });
 
+it("scopes GOAT 2 confirmed-id checks to the displayed thread and user-message snapshot (P2b)", async () => {
+  const env = EnvironmentId.make("goat2-dedup-scope");
+  harness.environments = [environment(env)];
+  let key = 0;
+  harness.key.mockImplementation(() => `scope-k-${++key}`);
+  const pendingMain = Promise.withResolvers<void>();
+  harness.run.mockImplementation(async (_registry, _command, args) => {
+    if (!("input" in args) || !("idempotencyKey" in args.input))
+      return { _tag: "Success", value: bot(env) };
+    await pendingMain.promise;
+    return { _tag: "Success", value: { inputId: "in-main-1", state: "accepted" } };
+  });
+  await render();
+
+  // Send a message in the main bot thread; receipt has not resolved yet.
+  await act(async () => {
+    expect(view.session.onSend("Main thread pending")).toBe(true);
+  });
+  expect(userRows()).toEqual([{ id: "pending:scope-k-1", text: "Main thread pending" }]);
+
+  // An assistant-only snapshot (zero user_message items) must never hide the pending user send,
+  // even if the confirmation store already holds scope-k-1 for this thread.
+  const assistantOnly = decodeItem({
+    id: "asst-1",
+    threadId: "bot",
+    runId: "run-1",
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 0,
+    status: "completed",
+    title: null,
+    startedAt: at,
+    completedAt: at,
+    updatedAt: at,
+    type: "assistant_message",
+    messageId: "asst-1",
+    text: "Hello!",
+    streaming: false,
+  });
+  harness.items = [
+    {
+      position: 0,
+      visibility: "synthetic",
+      sourceThreadId: "bot",
+      sourceItemId: "asst-1",
+      item: assistantOnly,
+    },
+  ];
+  recordGoat2ProjectionClientRequestIds({}, null, new Set(["scope-k-1"]), {
+    environmentId: env,
+    threadId: "bot",
+  });
+  await render();
+  expect(userRows()).toEqual([{ id: "pending:scope-k-1", text: "Main thread pending" }]);
+
+  // Switching to a member bot thread whose snapshot holds its own user_message must NOT
+  // acknowledge or drop the main bot's pending send from the shared environment queue.
+  const memberProfile = {
+    botId: "scout",
+    role: "member",
+    name: "Scout",
+    environmentId: env,
+    sessionThreadId: "scout-thread",
+    state: "active",
+  } as unknown as import("@goat/contracts").BotProfile;
+  view.member = memberProfile;
+  harness.items = [
+    {
+      ...hostMessage("in-scout-1", "Scout hello", 0),
+      sourceThreadId: "scout-thread",
+    },
+  ];
+  await render();
+  // Return to main bot with empty items: the main bot's pending send must still be queued (not
+  // prematurely acknowledged while viewing Scout).
+  view.member = null;
+  harness.items = [];
+  await render();
+  expect(userRows()).toEqual([{ id: "pending:scope-k-1", text: "Main thread pending" }]);
+
+  pendingMain.resolve();
+  await act(async () => {
+    await pendingMain.promise;
+  });
+  await botSessions.disposeMobileGoatBotEnvironment(env);
+});
+

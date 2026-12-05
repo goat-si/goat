@@ -62,6 +62,15 @@ vi.mock("./MobileBotRowMenu", () => ({
     );
   },
 }));
+vi.mock("react-native-svg", () => ({
+  default: (props: { testID?: string; width?: number; height?: number; viewBox?: string; children?: ReactNode }) => (
+    <svg data-testid={props.testID} width={props.width} height={props.height} viewBox={props.viewBox}>
+      {props.children}
+    </svg>
+  ),
+  Path: (props: { d?: string }) => <path d={props.d} />,
+}));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => <i>pin</i> }));
 vi.mock("./MobileBotPanelEmpty", () => ({
   MobileBotPanelEmpty: (props: { title: string }) => <p>{props.title}</p>,

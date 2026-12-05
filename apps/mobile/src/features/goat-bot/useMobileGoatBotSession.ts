@@ -126,26 +126,47 @@ const sessions = new Map<EnvironmentId, Session>();
 const listeners = new Set<() => void>();
 const EMPTY_PENDING: ReadonlyArray<GoatBotPendingInput> = [];
 const NO_KEYS: ReadonlySet<string> = new Set();
+/** Upper bound on confirmed keys matched per displayed snapshot so cache checks stay bounded. */
+const MAX_GOAT2_SHOWN_KEYS_PER_SNAPSHOT = 128;
 
 /**
- * The pending sends whose rows the shown conversation already holds, by the key each send used
- * as its idempotency key. Only a GOAT 2 host's projection records those keys, and it records them
- * as it projects `items`, so the answer follows that snapshot. Elsewhere this is always empty.
- * A send that failed only for want of its receipt was still delivered when the host shows it.
+ * The pending sends for the displayed thread whose rows the shown conversation snapshot already
+ * holds, by the key each send used as its idempotency key. Strictly scoped to the displayed
+ * `(environmentId, threadId)`, bound to the resident projection when present, and gated on the
+ * current snapshot actually holding `user_message` rows so stale/cross-thread ids never leak.
  */
 function goat2HostShownKeys(
   environmentId: string | null,
   threadId: string | null,
   pending: ReadonlyArray<GoatBotPendingInput>,
-  items: ReadonlyArray<unknown>,
+  items: ReadonlyArray<{ readonly item: { readonly type: string } }>,
+  projection: { readonly messages?: object } | null,
 ): ReadonlySet<string> {
-  if (environmentId === null || threadId === null || items.length === 0) return NO_KEYS;
+  if (environmentId === null || threadId === null || pending.length === 0 || items.length === 0) {
+    return NO_KEYS;
+  }
+  let userMessageCount = 0;
+  for (const entry of items) {
+    if (entry.item.type === "user_message") userMessageCount += 1;
+  }
+  if (userMessageCount === 0) return NO_KEYS;
+  const maxMatches = Math.min(userMessageCount, MAX_GOAT2_SHOWN_KEYS_PER_SNAPSHOT);
   const shown = new Set<string>();
   for (const entry of pending) {
+    if (shown.size >= maxMatches) break;
+    // Never confirm or acknowledge another bot thread's pending sends from this thread's snapshot.
+    if (entry.threadId !== undefined && entry.threadId !== threadId) continue;
     const clientRequestId = entry.clientKey;
-    const entryThreadId = entry.threadId ?? threadId;
-    if (hasGoat2ConfirmedClientRequestId({ environmentId, threadId: entryThreadId, clientRequestId }))
+    if (
+      hasGoat2ConfirmedClientRequestId({
+        environmentId,
+        threadId,
+        ...(projection === null ? {} : { projection }),
+        clientRequestId,
+      })
+    ) {
       shown.add(clientRequestId);
+    }
   }
   return shown.size === 0 ? NO_KEYS : shown;
 }
@@ -713,6 +734,7 @@ export function useMobileGoatBotSession(
   );
   // The shown conversation's thread: its running turn and the provider that turn runs on.
   const chatShell = useThreadShell(historyRef);
+  const historyProjection = useResidentThreadProjection(historyRef);
   const historyStatus = useAtomValue(
     historyRef === null ? NO_HISTORY_STATUS : environmentThreadDetails.statusAtom(historyRef),
   );
@@ -726,8 +748,15 @@ export function useMobileGoatBotSession(
   // projection of these same items records the send's key (its idempotency key), so the bubble
   // leaves on the render that shows the row.
   const hostShownKeys = useMemo(
-    () => goat2HostShownKeys(historyEnvironmentId, historyThreadId, allPending, visibleTurnItems),
-    [historyEnvironmentId, historyThreadId, allPending, visibleTurnItems],
+    () =>
+      goat2HostShownKeys(
+        historyEnvironmentId,
+        historyThreadId,
+        allPending,
+        visibleTurnItems,
+        historyProjection,
+      ),
+    [historyEnvironmentId, historyThreadId, allPending, visibleTurnItems, historyProjection],
   );
   useEffect(() => {
     if (!visible || !queue) return;

@@ -42,6 +42,11 @@ vi.mock("react-native", () => ({
   ),
 }));
 
+vi.mock("react-native-svg", () => ({
+  default: () => null,
+  Path: () => null,
+}));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 vi.mock("../../components/ui/ThemedSwitch", () => ({
   ThemedSwitch: ({
     value,

@@ -6,6 +6,7 @@ import type { BotThreadRow } from "@goat/contracts";
 import { Pressable, Text, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { MobileBotMetaChip, MobileBotSvgIcon } from "./MobileBotSvgChips";
 import { mobileBotTaskStatus, type MobileTaskChips } from "./mobileBotTaskStatus";
 import { useMobileRowTime } from "./useMobileRowTime";
 
@@ -56,10 +57,15 @@ export function MobileBotWorkRow(props: {
   readonly onPress: () => void;
   /** Set by the row menu on Android, where a long press opens the row's actions. */
   readonly onLongPress?: () => void;
+  /** Optional coding/chore kind derived from the task's child threads. */
+  readonly workKind?: "coding" | "chore" | null | undefined;
+  /** Distinct remote host names running work for this task, if any. */
+  readonly remoteHosts?: ReadonlyArray<string> | undefined;
 }) {
   const { row, section } = props;
   const time = useMobileRowTime(row.lastActivityAt, props.ticking);
   const pullRequests = goatBotRowPullRequests(row, VISIBLE_PULL_REQUESTS);
+  const hosts = props.remoteHosts ?? [];
   return (
     <Pressable
       accessibilityRole="button"
@@ -68,31 +74,31 @@ export function MobileBotWorkRow(props: {
       onAccessibilityAction={(event) => props.onAction(event.nativeEvent.actionName)}
       accessibilityState={{ disabled: !props.openable }}
       disabled={!props.openable}
-      className="min-h-[44px] flex-1 flex-row items-center gap-2"
+      className="min-h-[44px] flex-1 flex-row items-center gap-2.5 py-1.5"
       onPress={props.onPress}
       {...(props.onLongPress ? { onLongPress: props.onLongPress } : {})}
     >
       {section === "running" ? (
-        <View className="h-2 w-2 rounded-full bg-adaptive-blue-500-400" />
+        <View className="h-2 w-2 rounded-full bg-attention" />
       ) : (
-        <SymbolView
-          name={section === "waiting" ? "questionmark.bubble" : "checkmark"}
-          size={14}
-          tintColorClassName={
-            section === "waiting" ? "accent-warning-foreground" : "accent-foreground-muted"
+        <MobileBotSvgIcon
+          name={section === "waiting" ? "alert-circle" : "check-circle"}
+          size={15}
+          colorClassName={
+            section === "waiting" ? "accent-warning-foreground" : "accent-icon-muted"
           }
         />
       )}
-      <View className="flex-1">
+      <View className="flex-1 gap-1">
         <Text className="text-foreground">{row.task.title}</Text>
-        <View className="flex-row items-center gap-1">
+        <View className="flex-row flex-wrap items-center gap-1.5">
           {row.view.pinnedAt ? (
-            <SymbolView name="pin" size={12} tintColorClassName="accent-foreground-muted" />
+            <MobileBotSvgIcon name="pin" size={14} colorClassName="accent-icon-muted" />
           ) : null}
           {row.unread ? (
             <View
               accessibilityElementsHidden
-              className="h-2 w-2 rounded-full bg-adaptive-blue-500-400"
+              className="h-2 w-2 rounded-full bg-attention"
             />
           ) : null}
           <Text className="text-xs text-foreground-muted">
@@ -100,18 +106,29 @@ export function MobileBotWorkRow(props: {
             {time.text ? ` · ${time.text}` : ""}
             {row.unread ? " · Unread" : ""}
           </Text>
+          {props.workKind ? (
+            <MobileBotMetaChip
+              icon={props.workKind === "coding" ? "code" : "briefcase"}
+              label={props.workKind === "coding" ? "Coding" : "Chore"}
+            />
+          ) : null}
+          {hosts.slice(0, 1).map((host) => (
+            <MobileBotMetaChip key={host} icon="server" label={host} />
+          ))}
         </View>
         {pullRequests.chips.length > 0 || pullRequests.moreLabel ? (
           // The name above already says each pull request; these words are for the eye.
           <View
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
-            className="flex-row flex-wrap items-center gap-x-2"
+            className="flex-row flex-wrap items-center gap-1.5"
           >
             {pullRequests.chips.map((chip) => (
-              <Text key={chip.key} className={`text-xs ${CHIP_TEXT_CLASS[chip.state]}`}>
-                {chip.state === "unknown" ? chip.text : `${chip.text} ${chip.stateLabel}`}
-              </Text>
+              <MobileBotMetaChip
+                key={chip.key}
+                label={chip.state === "unknown" ? chip.text : `${chip.text} ${chip.stateLabel}`}
+                textClassName={`text-xs ${CHIP_TEXT_CLASS[chip.state]}`}
+              />
             ))}
             {pullRequests.moreLabel ? (
               <Text className="text-xs text-foreground-muted">{pullRequests.moreLabel}</Text>
