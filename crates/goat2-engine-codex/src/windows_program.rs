@@ -179,7 +179,11 @@ fn is_inside(path: &Path, folder: &Path) -> bool {
 }
 
 /// The native `codex.exe` for the npm shim `dir\codex.cmd`: only when `dir\node_modules\@openai\codex` is
-/// a package, and only a binary whose final path stays inside `dir\node_modules\@openai`.
+/// a package, and only a binary whose final path stays inside the final path of
+/// `dir\node_modules\@openai`, which in turn stays inside the final path of `dir` (so a junction at
+/// `node_modules` or `@openai` cannot move the anchor). Any final path that cannot be read fails closed.
+/// The binary's final path is returned as read (verbatim `\\?\` and all): the file checked is the
+/// file started.
 fn npm_native_codex(
     dir: &str,
     shim: &Path,
@@ -197,7 +201,10 @@ fn npm_native_codex(
         shim: shim.to_path_buf(),
     };
     let (platform_package, triple) = codex_target(arch).ok_or_else(no_native)?;
-    let scope_final = (fs.canonicalize)(Path::new(&scope)).unwrap_or_else(|| PathBuf::from(&scope));
+    let root_final = (fs.canonicalize)(Path::new(dir)).ok_or_else(no_native)?;
+    let scope_final = (fs.canonicalize)(Path::new(&scope))
+        .filter(|scope| is_inside(scope, &root_final))
+        .ok_or_else(no_native)?;
     let vendors = [
         // npm nests the optional platform package (0.174.0) or hoists it beside the package.
         join(
@@ -207,7 +214,7 @@ fn npm_native_codex(
         join(&scope, &format!(r"{platform_package}\vendor")),
         join(&package, "vendor"),
     ];
-    vendors
+    let native = vendors
         .iter()
         .flat_map(|vendor| {
             [
@@ -217,9 +224,10 @@ fn npm_native_codex(
             ]
         })
         .map(PathBuf::from)
-        .filter(|candidate| (fs.is_file)(candidate))
-        .filter_map(|candidate| (fs.canonicalize)(&candidate))
-        .find(|real| is_inside(real, &scope_final))
+        .find(|candidate| (fs.is_file)(candidate))
+        .ok_or_else(no_native)?;
+    (fs.canonicalize)(&native)
+        .filter(|real| is_inside(real, &scope_final))
         .ok_or_else(no_native)
 }
 
@@ -272,18 +280,6 @@ pub fn resolve_bare_windows(
     Err(not_found())
 }
 
-/// A final path without the `\\?\` prefix `std::fs::canonicalize` adds on Windows.
-fn without_verbatim(path: PathBuf) -> PathBuf {
-    let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{rest}"));
-    }
-    match text.strip_prefix(r"\\?\") {
-        Some(rest) if is_absolute(rest) => PathBuf::from(rest),
-        _ => path.clone(),
-    }
-}
-
 /// The program std is handed on Windows (process::resolve_program): an absolute path as given;
 /// a folder-relative one joined to the child's working folder (as on Unix); a bare name looked up
 /// by [resolve_bare_windows] with the child's PATH and this host's PATHEXT and arch; anything else
@@ -314,8 +310,9 @@ pub fn resolve_on_host(
         ProgramKind::Bare => {
             let pathext = std::env::var_os("PATHEXT");
             let is_file = |candidate: &Path| candidate.is_file();
-            let canonicalize =
-                |candidate: &Path| std::fs::canonicalize(candidate).ok().map(without_verbatim);
+            // Final paths stay verbatim (`\\?\C:\...`, `\\?\UNC\...`): stripping the prefix lets Win32
+            // normalisation (trailing dots and spaces, MAX_PATH) name another file than the checked one.
+            let canonicalize = |candidate: &Path| std::fs::canonicalize(candidate).ok();
             Ok(resolve_bare_windows(
                 &text,
                 child_path,
