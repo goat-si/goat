@@ -102,6 +102,8 @@ export function V1UsageScreen({
   const timeZone = resolveBrowserTimeZone();
 
   const handleTabChange = (nextTab: UsageTab) => {
+    // Remaining judges reading age at the moment it is shown (v1 UsagePage.tsx:248-249 setLimitsNow on "limits").
+    if (nextTab === "remaining" && fixedNow === undefined) setRefreshTickNow(Date.now());
     setTab(nextTab);
     persistUsagePreferences(nextTab, tokensMetric, hiddenProviders);
   };
@@ -137,12 +139,14 @@ export function V1UsageScreen({
       if (firstRejected) {
         throw firstRejected.reason;
       }
-      if (fixedNow === undefined) setRefreshTickNow(Date.now());
     } catch (error) {
       setRefreshError(
         error instanceof Error ? error.message : "Could not refresh provider limits.",
       );
     } finally {
+      // The clock advances whether the check worked or not (v1 UsagePage.tsx:252-270 @ 916b5ccc1b2), so a reading
+      // that is still old after a failed check shows as no current reading.
+      if (fixedNow === undefined) setRefreshTickNow(Date.now());
       setRefreshing(false);
     }
   };
@@ -150,12 +154,11 @@ export function V1UsageScreen({
   // Opening Remaining checks limits by itself, at most every 5 minutes (v1 UsagePage.tsx:252-270, :324-331 @
   // 916b5ccc1b2), so a reading older than 5 minutes, which counts as no reading, is replaced by a fresh one.
   const autoRefreshLimits = useEffectEvent(() => {
-    void refreshUsageLimits(LIMITS_HOST_KEY, onRefreshProviders, true).then(
-      () => {
+    void refreshUsageLimits(LIMITS_HOST_KEY, onRefreshProviders, true)
+      .catch(() => undefined)
+      .then(() => {
         if (fixedNow === undefined) setRefreshTickNow(Date.now());
-      },
-      () => {},
-    );
+      });
   });
   useEffect(() => {
     if (tab === "remaining") autoRefreshLimits();

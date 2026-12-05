@@ -60,4 +60,5 @@ choice follows v1 (file:line) or a written GOAT 2 decision, named in the row.
 |---|---|---|
 | S0 | this gap list | `0ac48ac7581` |
 | S1 | U1, U2, reconcile fixture | `dffb53ec57c` (light check gpt-6.1-terra xhigh APPROVE @ `7268da7c37c`) |
-| S2 | U5, U6, U7; S1 review P2s fixed forward: the join uses only the validated engine-session index (a session id that equals a card key proves nothing), a feed failure after an answer keeps the last totals and says they are not current (v1 `state/usage.ts:73-80`), the client checks every ledger row before accepting a snapshot | pending |
+| S2 | U5, U6, U7; S1 review P2s fixed forward: the join uses only the validated engine-session index (a session id that equals a card key proves nothing), a feed failure after an answer keeps the last totals and says they are not current (v1 `state/usage.ts:73-80`), the client checks every ledger row before accepting a snapshot | `0f8a3d2ffcf` (light check APPROVE @ `fc32c17e3a4`) |
+| S3 | S2 light-check P2s fixed forward: reading age is judged when Remaining is shown and after every check, failed ones too (v1 `UsagePage.tsx:248-270`; v1 does not tick on a timer either, so neither does GOAT 2), and a missing or unreadable check time never beats a real one when two instances merge | pending (fix-forward, no review) |

@@ -123,3 +123,52 @@ describe("Usage › Remaining reconciles limits like GOAT 1", () => {
     expect(onRefreshProviders).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("Usage › Remaining judges reading age with a clock that moves (S2 light-check P2)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function mountLive(entries: ServerProviderEntry[], onRefreshProviders: () => Promise<void>) {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    unmounts.push(() => {
+      act(() => root.unmount());
+      host.remove();
+    });
+    await act(async () => {
+      root.render(
+        <V1I18n>
+          <V1UsageScreen entries={entries} providersRefused={null} cards={{}} onRefreshProviders={onRefreshProviders} onOpenThread={() => {}} />
+        </V1I18n>,
+      );
+    });
+    return host;
+  }
+  const badge = (host: HTMLElement) => host.querySelector('[data-usage-provider-section="codex"]')?.textContent ?? "";
+
+  it("a failed check still advances the clock, so a reading that stayed old shows as no current reading", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-01T12:00:00.000Z"));
+    const onRefreshProviders = vi.fn().mockRejectedValue(new Error("Host offline"));
+    const host = await mountLive([codex("codex", "dev@example.com", "2026-12-01T11:57:00.000Z", 40)], onRefreshProviders);
+    expect(badge(host)).not.toContain("No current reading");
+
+    vi.setSystemTime(new Date("2026-12-01T12:04:00.000Z"));
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Refresh provider limits"]')?.click());
+    expect(host.textContent).toContain("Host offline");
+    expect(badge(host)).toContain("No current reading");
+  });
+
+  it("coming back to Remaining judges the reading at that moment", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-01T12:00:00.000Z"));
+    const host = await mountLive([codex("codex", "dev@example.com", "2026-12-01T11:57:00.000Z", 40)], async () => {});
+    expect(badge(host)).not.toContain("No current reading");
+    await act(async () => toggle(host, "Tokens & cost")?.click());
+    vi.setSystemTime(new Date("2026-12-01T12:04:00.000Z"));
+    await act(async () => toggle(host, "Remaining")?.click());
+    expect(badge(host)).toContain("No current reading");
+  });
+});

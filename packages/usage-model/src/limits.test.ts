@@ -765,3 +765,19 @@ describe("buildQuotaView reconciles accounts and reading age like GOAT 1 (goat2_
     expect(status).toEqual({ codex: "stale", claudeAgent: "exhausted", grok: "live" });
   });
 });
+
+describe("buildQuotaView merge with an unreadable check time", () => {
+  it("lets a valid reading beat a missing or unreadable one in either order", () => {
+    const entry = (instanceId: string, checkedAt: string, usedPercent: number): ServerProviderEntry =>
+      makeProvider(instanceId, "codex", {
+        probe: { installed: true, version: "1.0.0", status: "ready", auth: { status: "authenticated", email: "dev@example.com" }, models: [], checkedAt: CHECKED_AT },
+        usage: { providerInstanceId: instanceId, checkedAt, windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent, exhausted: false }] },
+      });
+    for (const order of [["bad", "good"], ["good", "bad"]] as const) {
+      const entries = order.map((which) => (which === "bad" ? entry("codex-bad", "not a time", 90) : entry("codex-good", "2026-12-01T11:58:00.000Z", 20)));
+      const view = buildQuotaView(entries, NOW);
+      expect(view.sections).toHaveLength(1);
+      expect(view.sections[0]?.instanceId).toBe("codex-good");
+    }
+  });
+});
