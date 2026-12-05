@@ -641,6 +641,10 @@ impl State {
         self.at_most_ok = None;
         self.at_most_elevated = None;
         self.stalls.clear();
+        self.restart_hard_recovery();
+    }
+
+    fn restart_hard_recovery(&mut self) {
         for evidence in self.hard.values_mut() {
             evidence.healthy_since = None;
         }
@@ -968,6 +972,13 @@ impl Monitor {
     ) {
         if stale(st.last_resources, interval, now) {
             st.non_disk.restart_evidence();
+        } else if missed_hard_sample(
+            st.last_resources,
+            interval,
+            self.settings.critical_recover,
+            now,
+        ) {
+            st.non_disk.restart_hard_recovery();
         }
         st.last_resources = Some(now);
         st.non_disk.step(&sample.non_disk(), &self.settings, now);
@@ -976,6 +987,8 @@ impl Monitor {
     fn step_disk(&self, st: &mut DiskState, sample: &Sample, interval: Duration, now: SystemTime) {
         if stale(st.last, interval, now) {
             st.state.restart_evidence();
+        } else if missed_hard_sample(st.last, interval, self.settings.critical_recover, now) {
+            st.state.restart_hard_recovery();
         }
         if let Some(available) = sample.disk_available_bytes {
             st.last = Some(now);
@@ -1110,6 +1123,21 @@ fn stale(last: Option<SystemTime>, interval: Duration, now: SystemTime) -> bool 
     })
 }
 
+// A missing expected check breaks continuous hard recovery. An injected recovery shorter than
+// the sampling interval intentionally needs only the next reading, so it retains legacy gap rules.
+fn missed_hard_sample(
+    last: Option<SystemTime>,
+    interval: Duration,
+    recover: Duration,
+    now: SystemTime,
+) -> bool {
+    interval < recover
+        && last.is_some_and(|last| {
+            now.duration_since(last)
+                .is_ok_and(|elapsed| elapsed >= interval.saturating_mul(2))
+        })
+}
+
 /// This machine, read as v1's HostResources does (goat2_fleet::probe: one-minute load per logical
 /// core, whole-host CPU busy over 200 ms, available memory, free space on the data folder's
 /// volume), its memory pressure (macOS: the kernel's level and swap traffic since the previous
@@ -1174,6 +1202,62 @@ impl Sampler for SystemSampler {
 mod tests {
     use super::*;
     use goat2_fleet::probe::utilization;
+
+    #[test]
+    fn missed_recovery_window_does_not_release_on_first_returning_sample() {
+        let m = Monitor::new(Settings::default(), at(0));
+        let bad = Sample {
+            memory_free_ratio: Some(0.01),
+            ..Sample::default()
+        };
+        let good = Sample {
+            memory_free_ratio: Some(0.5),
+            ..Sample::default()
+        };
+        assert!(m.feed_resources(&bad, SAMPLE_INTERVAL, at(0)).hard_hold);
+        assert!(m.feed_resources(&good, SAMPLE_INTERVAL, at(30)).hard_hold);
+        assert!(m.feed_resources(&good, SAMPLE_INTERVAL, at(120)).hard_hold);
+        for t in [150, 180] {
+            assert!(m.feed_resources(&good, SAMPLE_INTERVAL, at(t)).hard_hold);
+        }
+        assert!(!m.feed_resources(&good, SAMPLE_INTERVAL, at(210)).hard_hold);
+    }
+
+    #[test]
+    fn short_recovery_and_unrelated_unknown_source() {
+        let settings = Settings {
+            critical_recover: Duration::from_secs(5),
+            ..Settings::default()
+        };
+        let m = Monitor::new(settings, at(0));
+        let bad = Sample {
+            memory_free_ratio: Some(0.01),
+            ..Sample::default()
+        };
+        let good = Sample {
+            memory_free_ratio: Some(0.5),
+            ..Sample::default()
+        };
+        m.feed_resources(&bad, SAMPLE_INTERVAL, at(0));
+        assert!(m.feed_resources(&good, SAMPLE_INTERVAL, at(30)).hard_hold);
+        assert!(!m.feed_resources(&good, SAMPLE_INTERVAL, at(60)).hard_hold);
+    }
+
+    #[test]
+    fn missed_disk_sample_resets_hard_recovery() {
+        let m = Monitor::new(Settings::default(), at(0));
+        let disk = |free: u64| Sample {
+            disk_available_bytes: Some(free << 30),
+            disk_total_bytes: Some(1_000_000_000_000),
+            ..Sample::default()
+        };
+        m.feed_disk_at(&disk(10), Path::new("/a"), SAMPLE_INTERVAL, at(0));
+        m.feed_disk_at(&disk(100), Path::new("/a"), SAMPLE_INTERVAL, at(30));
+        assert!(
+            m.feed_disk_at(&disk(100), Path::new("/a"), SAMPLE_INTERVAL, at(120))
+                .hard_hold
+        );
+    }
 
     #[test]
     fn hard_sources_hold_until_their_own_continuous_recovery() {
