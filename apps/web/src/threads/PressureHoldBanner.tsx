@@ -18,12 +18,10 @@ export function PressureHoldBanner({ threadId, machine }: { threadId: string; ma
     return client.watchHostStatus(setLocal);
   }, [client, machine?.nodeId]);
   const reading = machine ? machineSample(snapshot, connected, machine.nodeId) : local;
-  if (!reading?.admission?.waitingThreadIds?.includes(threadId)) return null;
-  // This suffix is emitted only for an active hard-resource hold, including during recovery.
-  // A critical load or a legacy host must not acquire a fabricated recovery condition.
+  if (reading?.pressure?.hardHold !== true || !reading.admission?.waitingThreadIds?.includes(threadId)) return null;
+  // Only the host can identify a measured hard hold; legacy and soft-pressure hosts omit it.
   const reasons = reading.pressure?.reasons?.filter((r) =>
-    r.level === "critical" && ["memory", "disk", "thermal"].includes(r.signal) &&
-    /; runs resume after triggering resources are observed healthy for \d+(?:\.\d+)? seconds$/.test(r.message),
+    r.level === "critical" && ["memory", "disk", "thermal"].includes(r.signal),
   ) ?? [];
   if (reasons.length === 0) return null;
   return <StatusBanners items={[{ id: "pressure-hold", kind: "pressure-hold", label: tr("status.pressureHold.label", { machine: machine?.name || machine?.nodeId || tr("status.pressureHold.thisMachine") }), detail: reasons.map((r) => r.message).join(" · ") }]} />;
