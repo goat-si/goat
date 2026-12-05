@@ -1430,6 +1430,38 @@ impl super::desktop::launch::LaunchDriver for LaunchVia<'_> {
     }
 }
 
+/// The driver as `app.waitFor` reads it (v1 `boundRequest(bound, "nothing", ...)`): a driver
+/// error reply fails the wait.
+struct WaitVia<'a> {
+    driver: &'a CuaDriver,
+    deadline: tokio::time::Instant,
+}
+
+#[async_trait]
+impl super::desktop::wait::WaitDriver for WaitVia<'_> {
+    async fn request(&self, tool: &str, args: Value) -> Result<Value, Box<ScreenRunError>> {
+        let forwarded = if tool == "list_windows" {
+            args
+        } else {
+            with_cursor_session(args)
+        };
+        let reply = self
+            .driver
+            .call_envelope(tool, forwarded.clone(), self.deadline)
+            .await;
+        if let Some(error) = driver_error(&reply.envelope, Some(tool), Some(&forwarded)) {
+            return Err(Box::new(error));
+        }
+        Ok(reply.envelope)
+    }
+    fn now_ms(&self) -> i64 {
+        now_ms()
+    }
+    async fn sleep_ms(&self, ms: i64) {
+        tokio::time::sleep(Duration::from_millis(ms.max(0) as u64)).await;
+    }
+}
+
 /// The driver as bounded window-settle observation reads it.
 struct SettleVia<'a> {
     driver: &'a CuaDriver,
@@ -5574,6 +5606,55 @@ impl CuaAppEngine {
         }
         Ok(input_reply("select_text", &envelope, None))
     }
+
+    /// `app.waitFor` (v1 `DesktopTargetHost.ts:766-771` + `DesktopWait.ts` @ `916b5ccc1b2`): a
+    /// verify_state condition, an element gone, or a hidden window, on the bound window. A read
+    /// like v1's `boundRequest(bound, "nothing", ...)`: nothing is sent to the app.
+    async fn wait_for(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        args: &Value,
+    ) -> Result<AppReply, AppError> {
+        let (app, target_pid, target_window_id) = {
+            let bound = Self::bound_window(inner, ctx)?;
+            (
+                bound
+                    .bundle_id
+                    .clone()
+                    .unwrap_or_else(|| bound.app_id.clone()),
+                bound.pid,
+                bound.window_id,
+            )
+        };
+        self.approved(inner, ctx, &app).await?;
+        self.activity_handle().touch_session(&ctx.thread);
+        if let Ok(pid32) = u32::try_from(target_pid) {
+            self.promote_live_target(&ctx.thread, pid32, target_window_id);
+        }
+        self.driver(inner, Some(&app), ctx.deadline).await?;
+        let Some(driver) = inner.driver.as_ref() else {
+            return Err(Self::driver_unavailable_error());
+        };
+        let empty = Map::new();
+        let outcome = super::desktop::wait::run_desktop_wait(
+            &WaitVia {
+                driver,
+                deadline: ctx.deadline,
+            },
+            args.as_object().unwrap_or(&empty),
+            target_pid,
+            target_window_id,
+            deadline_ms(ctx.deadline),
+        )
+        .await
+        .map_err(|e| app_error(&e))?;
+        Ok(AppReply {
+            value: outcome.value,
+            effect: Effect::NotSent,
+            image: None,
+        })
+    }
 }
 
 fn cua_pair(value: Option<&Value>) -> Option<(f64, f64)> {
@@ -6033,6 +6114,7 @@ impl CuaAppEngine {
             AppMethod::InvokeMenu => self.invoke_menu(inner, &ctx, &args).await,
             AppMethod::LaunchApp => self.launch(inner, &ctx, &args).await,
             AppMethod::SelectText => self.select_text(inner, &ctx, &args).await,
+            AppMethod::WaitFor => self.wait_for(inner, &ctx, &args).await,
             other => match input_tool(other) {
                 Some(tool) => self.input(inner, &ctx, tool, &args).await,
                 None => Err(not_sent(
@@ -6818,7 +6900,7 @@ mod tests {
         flag: &std::path::Path,
     ) -> super::super::driver::HelperApp {
         const SCRIPT: &str = r#"#!/bin/sh
-echo '{"type":"hello","protocol":1,"pid":4242,"bundleId":"si.goat.goat2.dev.computer-use"}'
+echo '{"type":"hello","protocol":1,"pid":4242,"bundleId":"si.goat.goat2.dev.computer-use","features":["watch","sessions","overlayAck"]}'
 read line
 if [ -f "$FLAG" ]; then g=true; else g=false; fi
 echo '{"id":"grants","result":{"accessibility":'$g',"screenRecording":'$g'}}'
@@ -7612,6 +7694,7 @@ read line
             AppMethod::Click,
             AppMethod::SelectText,
             AppMethod::VerifyState,
+            AppMethod::WaitFor,
         ] {
             let error = engine
                 .call(bound_ctx(), method, json!({"x": 1, "y": 1}))
@@ -8223,6 +8306,17 @@ read line
                 .await
                 .expect("verify_state");
             assert!(verified.value["observationId"].is_string(), "{}", verified.value);
+            // app.waitFor: the text area exists, read through verify_state (nothing sent).
+            let waited = engine
+                .call(
+                    at(4),
+                    AppMethod::WaitFor,
+                    json!({"role": "AXTextArea", "timeoutMs": 2000}),
+                )
+                .await
+                .expect("wait_for");
+            assert_eq!(waited.effect, Effect::NotSent);
+            assert_eq!(waited.value["met"], true, "{}", waited.value);
             // select_text on the text area of that read.
             let area = verified.value["elements"]
                 .as_array()
@@ -8450,7 +8544,7 @@ read line
     ) -> String {
         let hello_stmt = match helper_bundle_id {
             Some(bid) => format!(
-                "sys.stderr.write(json.dumps({{'type':'hello','protocol':1,'pid':os.getpid(),'bundleId':'{bid}'}}) + '\\n')\nsys.stderr.flush()"
+                "sys.stderr.write(json.dumps({{'type':'hello','protocol':1,'pid':os.getpid(),'bundleId':'{bid}','features':['watch','sessions','overlayAck']}}) + '\\n')\nsys.stderr.flush()"
             ),
             None => String::new(),
         };

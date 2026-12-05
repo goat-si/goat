@@ -198,6 +198,53 @@ mod tests {
             json!({"baseObservationId":"obs","delivery":"background"})
         );
     }
+    /// Antigravity run on Nightly 3e6d0dcfa68e: `app.waitFor` on an app target answered "screen
+    /// targets are not connected yet". It now reaches the app engine as WaitFor (the targetRef stays
+    /// host-side) and the cell reads `met` from the engine's reply.
+    #[tokio::test]
+    async fn app_wait_for_reaches_the_engine_and_returns_met() {
+        use crate::screen::app_port::{AppBinding, AppMethod, Effect, fake::FakeApp};
+        let app = Arc::new(FakeApp::new());
+        app.reply(
+            AppMethod::BindApp,
+            json!({"pid":42,"windowId":7}),
+            Effect::NotSent,
+        );
+        app.reply(
+            AppMethod::WaitFor,
+            json!({"met":true,"status":"satisfied"}),
+            Effect::NotSent,
+        );
+        let s = Supervisor::with_app_engine(path(), Some(app.clone()));
+        let result = cell(
+            &s,
+            "t",
+            "a",
+            "const a=await screen.app({window_id:7}); const w=await a.waitFor({role:'AXButton',name:'OK'},1500); return [w.met,w.status]",
+            false,
+        )
+        .await;
+        assert_eq!(
+            result.frame["value"],
+            json!([true, "satisfied"]),
+            "{}",
+            result.frame
+        );
+        let calls = app.calls();
+        assert_eq!(calls[1].method, AppMethod::WaitFor);
+        assert_eq!(
+            calls[1].ctx.binding,
+            Some(AppBinding {
+                pid: 42,
+                window_id: 7
+            })
+        );
+        assert_eq!(
+            calls[1].args,
+            json!({"role":"AXButton","name":"OK","timeoutMs":1500})
+        );
+    }
+
     #[test]
     fn a_cells_action_label_names_what_its_calls_did() {
         use super::super::{app_port::AppMethod, tabs::TabMethod};
@@ -1238,7 +1285,7 @@ impl CellActions {
             Click | RightClick | Hover | Drag | Scroll | TypeText | PressKey | SetValue
             | SelectText | InvokeMenu => self.input = true,
             ListApps | ListWindows | ListMenuBarExtras | BindApp | BringToFront | EndForeground
-            | GetWindowState | GetAccessibilityTree | VerifyState | Screenshot => {}
+            | GetWindowState | GetAccessibilityTree | VerifyState | Screenshot | WaitFor => {}
         }
         let verb = match method {
             ListApps => "listApps",
@@ -1262,6 +1309,7 @@ impl CellActions {
             SetValue => "setValue",
             SelectText => "selectText",
             InvokeMenu => "invokeMenu",
+            WaitFor => "waitFor",
         };
         self.push_step(verb);
     }

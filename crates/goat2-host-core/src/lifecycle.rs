@@ -417,6 +417,41 @@ async fn cua_permissions(State(app): State<App>, headers: HeaderMap) -> Response
     axum::Json(app.host.read_computer_use_permissions().await).into_response()
 }
 
+/// An idle `/lifecycle/cua/events` stream writes an empty line this often. Node's fetch (undici)
+/// drops a response body that sends nothing for 300 s (`bodyTimeout`), which the desktop's safety
+/// bridge logged as "cua-safety: events stream dropped: TypeError: terminated" every 5 minutes,
+/// clearing its Esc stop and power hold until it reconnected. Readers skip empty lines.
+const CUA_EVENTS_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The NDJSON lines of the CUA activity stream: the current state, each change, and an empty
+/// heartbeat line after `heartbeat` without a change. Ends when the watch closes.
+fn cua_event_lines(
+    initial: crate::screen::app_port::CuaActivityState,
+    rx: Option<tokio::sync::watch::Receiver<crate::screen::app_port::CuaActivityState>>,
+    heartbeat: std::time::Duration,
+) -> impl futures_util::Stream<Item = String> {
+    let line = |state: &crate::screen::app_port::CuaActivityState| {
+        format!(
+            "{}\n",
+            serde_json::to_string(state).unwrap_or_else(|_| "{}".to_owned())
+        )
+    };
+    futures_util::stream::unfold((Some(initial), rx), move |(pending, rx)| async move {
+        if let Some(state) = pending {
+            return Some((line(&state), (None, rx)));
+        }
+        let mut rx = rx?;
+        match tokio::time::timeout(heartbeat, rx.changed()).await {
+            Err(_) => Some(("\n".to_owned(), (None, Some(rx)))),
+            Ok(Err(_)) => None,
+            Ok(Ok(())) => {
+                let state = *rx.borrow_and_update();
+                Some((line(&state), (None, Some(rx))))
+            }
+        }
+    })
+}
+
 async fn cua_events(State(app): State<App>, headers: HeaderMap) -> Response {
     if !authorized(&app, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -426,23 +461,10 @@ async fn cua_events(State(app): State<App>, headers: HeaderMap) -> Response {
         .as_mut()
         .map(|r| *r.borrow_and_update())
         .unwrap_or_else(|| app.host.cua_activity_state());
-    let stream = futures_util::stream::unfold((Some(initial), rx), |(pending, rx)| async move {
-        if let Some(state) = pending {
-            let line = format!(
-                "{}\n",
-                serde_json::to_string(&state).unwrap_or_else(|_| "{}".to_owned())
-            );
-            return Some((Ok::<_, std::convert::Infallible>(line), (None, rx)));
-        }
-        let mut rx = rx?;
-        rx.changed().await.ok()?;
-        let state = *rx.borrow_and_update();
-        let line = format!(
-            "{}\n",
-            serde_json::to_string(&state).unwrap_or_else(|_| "{}".to_owned())
-        );
-        Some((Ok::<_, std::convert::Infallible>(line), (None, Some(rx))))
-    });
+    let stream = futures_util::StreamExt::map(
+        cua_event_lines(initial, rx, CUA_EVENTS_HEARTBEAT),
+        Ok::<_, std::convert::Infallible>,
+    );
     Response::builder()
         .status(StatusCode::OK)
         .header(
@@ -466,6 +488,33 @@ mod tests {
             crate::server::HostJson::default(),
         ));
         Lifecycle::new(snapshots, HostOwner::App)
+    }
+
+    /// Desktop log: "cua-safety: events stream dropped: TypeError: terminated" every 5 minutes
+    /// (undici's 300 s bodyTimeout on an idle stream). An idle stream now writes an empty line
+    /// every heartbeat, and a change still arrives as its own line.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_cua_events_stream_sends_heartbeat_lines() {
+        use futures_util::StreamExt;
+        use std::time::Duration;
+        let (tx, rx) =
+            tokio::sync::watch::channel(crate::screen::app_port::CuaActivityState::default());
+        let mut lines = Box::pin(cua_event_lines(
+            crate::screen::app_port::CuaActivityState::default(),
+            Some(rx),
+            CUA_EVENTS_HEARTBEAT,
+        ));
+        let first = lines.next().await.unwrap();
+        assert!(first.starts_with('{') && first.ends_with('\n'), "{first:?}");
+        let started = tokio::time::Instant::now();
+        assert_eq!(lines.next().await.as_deref(), Some("\n"));
+        assert_eq!(started.elapsed(), CUA_EVENTS_HEARTBEAT);
+        assert!(CUA_EVENTS_HEARTBEAT < Duration::from_secs(300));
+        tx.send_modify(|s| s.active = true);
+        let changed = lines.next().await.unwrap();
+        assert!(changed.contains("\"active\":true"), "{changed:?}");
+        drop(tx);
+        assert_eq!(lines.next().await, None);
     }
 
     // Final review a65106bb77 finding 3: once detached, the app's stop stays refused, also after

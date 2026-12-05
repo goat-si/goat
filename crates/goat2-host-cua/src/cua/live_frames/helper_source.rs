@@ -204,16 +204,21 @@ impl HelperFrameSource {
             cleanup_failed_start(Some(stdin), child, stderr_task).await;
             return Err("unexpected helper greeting".into());
         }
-        // Require `framesPrivacy` alongside `frames`: older helpers (e.g. pinned v1 shared helper)
-        // advertise `frames` without live title privacy checks, `privateMode` RPC support, or
-        // case-insensitive bundle checks and must never receive capture targets.
-        let can_frame = hello
-            .get("features")
-            .and_then(Value::as_array)
-            .is_some_and(|arr| {
-                arr.iter().any(|v| v.as_str() == Some("frames"))
-                    && arr.iter().any(|v| v.as_str() == Some("framesPrivacy"))
-            });
+        // Require `frames` and GOAT 2's helper features (`framesPrivacy` alongside `frames`,
+        // `overlayAck`, ...): older helpers (e.g. the pinned v1 shared helper) advertise `frames`
+        // without live title privacy checks, `privateMode` RPC support, or case-insensitive bundle
+        // checks and must never receive capture targets; an older generation is refused here as
+        // at driver start (owner 2026-12-05).
+        let features = crate::cua::helper::hello_features(&hello);
+        let missing = crate::cua::helper::missing_goat2_helper_features(&features);
+        if !missing.is_empty() {
+            tracing::warn!(
+                target: "goat2_host::cua::live_frames",
+                "live frames refused: the helper is older than GOAT 2 needs (missing: {})",
+                missing.join(", ")
+            );
+        }
+        let can_frame = missing.is_empty() && features.iter().any(|f| f == "frames");
 
         if !can_frame {
             // An older helper generation without `frames`: close cleanly without sending an
