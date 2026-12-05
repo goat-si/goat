@@ -1682,6 +1682,10 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    // Nor a pinned reorder (ui_thread_control.more_commands/1 is missing).
+    send(&mut ws, json!({"type":"reorder_pinned_thread","reqId":"order","clientRequestId":"order-key","threadId":"t-remote","machine":remote(),"orderKey":"a0"})).await;
+    let refused = command_result(&mut ws, "order").await;
+    assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
     // Nor a side chat or fork of its threads (ui_thread_control.side_chat_fork/1 is missing).
     send(&mut ws, json!({"type":"fork_thread","reqId":"fork","clientRequestId":"fork-key","threadId":"t-remote","machine":remote()})).await;
     let refused = command_result(&mut ws, "fork").await;
@@ -1881,6 +1885,41 @@ async fn a_remote_thread_s_resend_hold_reaches_the_view_and_is_answered_on_its_m
             .all(|r| r.kind != goat2_contracts::RequestKind::Resend),
         "the hold closed on its machine"
     );
+    assert!(mesh.a.host.store().card(&id).is_none());
+    drop(ws);
+    mesh.close().await;
+}
+
+/// ui_thread_control.more_commands/1: a person's drag of a pinned thread that lives on another machine and Stop on its
+/// held Codex turn run on that machine (GOAT 1 addresses both to the thread's own environment).
+#[tokio::test]
+async fn pinned_reorder_and_held_turn_stop_of_a_remote_thread_run_on_its_machine() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    mesh.b
+        .host
+        .command(serde_json::from_value(json!({"type":"pin_thread","reqId":"pin","clientRequestId":"pin","threadId":id,"orderKey":"m0"})).unwrap())
+        .await
+        .unwrap();
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"reorder_pinned_thread","reqId":"order","clientRequestId":"order-key","threadId":id,"machine":remote(),"orderKey":"a0"})).await;
+    let ordered = command_result(&mut ws, "order").await;
+    assert_eq!(ordered["ok"], true, "{ordered}");
+    assert_eq!(
+        mesh.b
+            .host
+            .store()
+            .card(&id)
+            .unwrap()
+            .pin_order_key
+            .as_deref(),
+        Some("a0")
+    );
+    // No held turn there: the owner answers "none" (this host, which has no such thread, would say thread_not_found).
+    send(&mut ws, json!({"type":"stop_held_turn","reqId":"held","clientRequestId":"held-key","threadId":id,"machine":remote(),"nativeTurnId":"turn-x"})).await;
+    let held = command_result(&mut ws, "held").await;
+    assert_eq!(held["ok"], true, "{held}");
+    assert_eq!(held["value"]["stopHeldTurnOutcome"], "none", "{held}");
     assert!(mesh.a.host.store().card(&id).is_none());
     drop(ws);
     mesh.close().await;

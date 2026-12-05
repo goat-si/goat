@@ -827,6 +827,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_remote_skills: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_SIDE_CHAT_FORK].
     supports_ui_side_chat_fork: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_MORE_THREAD_COMMANDS].
+    supports_ui_more_thread_commands: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -1053,6 +1055,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_SIDE_CHAT_FORK),
+        supports_ui_more_thread_commands: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_MORE_THREAD_COMMANDS),
         deadline,
     })
 }
@@ -5109,6 +5116,16 @@ pub(crate) async fn ui_thread_control(
             return Err(outdated(
                 "Update the remote machine to answer its secret requests from here",
             ));
+        }
+        Some(ThreadCommandKind::MoreCommand) if !client.supports_ui_more_thread_commands => {
+            return Err(outdated(&format!(
+                "Update GOAT 2 on {} to reorder its pinned threads or stop its held Codex turns from another machine",
+                if machine.name.trim().is_empty() {
+                    &machine.node_id
+                } else {
+                    &machine.name
+                }
+            )));
         }
         Some(ThreadCommandKind::SideChatFork) if !client.supports_ui_side_chat_fork => {
             // GOAT 1 creates a side chat or fork in the thread's own environment

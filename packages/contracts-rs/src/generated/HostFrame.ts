@@ -113,6 +113,11 @@ remoteDeleteArchive?: boolean,
  */
 remoteSideChatFork?: boolean,
 /**
+ * This host forwards `reorder_pinned_thread` and `stop_held_turn` naming another machine to
+ * that machine (a host before this field refuses the `machine` field). Omitted when false.
+ */
+remoteMoreThreadCommands?: boolean,
+/**
  * True when this host's `delete_thread` keeps a 7-day recovery receipt (Recently deleted),
  * false when it deletes permanently (`GOAT2_SOFT_DELETE_RECEIPTS=0`), so delete dialogs say
  * which before they ask. Absent from a host before this field (it soft-deletes by default).

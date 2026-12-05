@@ -8336,6 +8336,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteMoreThreadCommands`; a host before it refuses the field)."
+        },
         "nativeTurnId": {
           "maxLength": 256,
           "minLength": 1,
@@ -8835,6 +8839,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteMoreThreadCommands`; a host before it refuses the field)."
         },
         "orderKey": {
           "maxLength": 128,

@@ -273,3 +273,40 @@ it("a remote thread's resend hold shows Resend and Drop, and Drop is answered on
   const resolve = transport.sent.find((f) => f.type === "resolve_request") as Record<string, unknown> | undefined;
   expect(resolve).toMatchObject({ threadId: "desk-b", requestId: "resend:r1", outcome: "dropped", machine: { nodeId: "macmini-node" } });
 });
+
+it("a remote thread's held Codex turn shows Stop that turn, and Stop runs on its machine (S4)", async () => {
+  // jsdom has no layout for Range (the confirmation dialog measures its anchor).
+  Range.prototype.getBoundingClientRect ??= () => ({ x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, toJSON: () => ({}) }) as DOMRect;
+  Range.prototype.getClientRects ??= () => ({ length: 0, item: () => null, [Symbol.iterator]: [][Symbol.iterator] }) as unknown as DOMRectList;
+  const card = startedCard({ id: "held-r", title: "Held on macmini", machine: MACHINE, status: "running", activeRunId: "run-1",
+    startHold: { runId: "run-1", reason: "unowned_turn", nativeTurnId: "native-42" } } as Partial<ThreadCard>);
+  const { host, transport, client } = mountThreadColumn({ card });
+  const cards = transport.sent.find((frame) => frame.type === "subscribe_cards");
+  if (!cards || cards.type !== "subscribe_cards") throw new Error("missing card subscription");
+  const statusSub = transport.sent.find((f) => f.type === "subscribe_host_status") as (ClientFrame & { subId: string }) | undefined;
+  await act(async () => {
+    transport.emit({ type: "card_changed", subId: cards.subId, card });
+    if (statusSub) transport.emit({ type: "host_status", subId: statusSub.subId, remoteThreadCommands: true, remoteMoreThreadCommands: true } as unknown as HostFrame);
+    client.retryThreadView(threadKey(card.id, MACHINE));
+    await Promise.resolve();
+  });
+  const sub = transport.sent.find((frame) => frame.type === "subscribe_thread" && frame.machine?.nodeId === MACHINE.nodeId);
+  if (!sub || sub.type !== "subscribe_thread") throw new Error("missing remote subscription");
+  await act(async () => {
+    transport.emit({ type: "thread_event", subId: sub.subId, threadId: card.id, machine: MACHINE, line: {
+      v: 1, seq: 1, at: "2026-12-05T06:00:00Z", type: "input.accepted", inputId: "in1", text: "go", from: { kind: "user" }, clientRequestId: "c1", mode: "followup", startsRun: true,
+    } } as unknown as HostFrame);
+    transport.emit({ type: "thread_caught_up", subId: sub.subId, threadId: card.id, machine: MACHINE, cursor: { epoch: "e1", seq: 1 } } as unknown as HostFrame);
+    await Promise.resolve();
+  });
+  // What the person sees: the hold banner with its Stop (it was hidden for a thread on another machine).
+  expect(host.textContent).toContain("Waiting for another Codex turn");
+  const stop = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Stop that turn");
+  expect(stop, "Stop that turn is offered").toBeDefined();
+  await act(async () => { stop!.click(); await Promise.resolve(); });
+  const confirm = [...document.body.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Stop turn");
+  expect(confirm).toBeDefined();
+  await act(async () => { confirm!.click(); await Promise.resolve(); });
+  const sent = transport.sent.find((f) => f.type === "stop_held_turn") as Record<string, unknown> | undefined;
+  expect(sent).toMatchObject({ threadId: "held-r", nativeTurnId: "native-42", machine: { nodeId: "macmini-node" } });
+});

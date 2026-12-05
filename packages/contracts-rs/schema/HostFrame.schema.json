@@ -22822,6 +22822,10 @@
           "description": "This host forwards `mark_read` naming another machine to that machine (a host before this\nfield ignores `machine` and would mark a same-id local thread). Omitted when false.",
           "type": "boolean"
         },
+        "remoteMoreThreadCommands": {
+          "description": "This host forwards `reorder_pinned_thread` and `stop_held_turn` naming another machine to\nthat machine (a host before this field refuses the `machine` field). Omitted when false.",
+          "type": "boolean"
+        },
         "remotePanels": {
           "description": "This host routes remote-thread Files, terminal and Git/Version Control frames to the\nthread's owning machine over authenticated peer links.",
           "type": "boolean"

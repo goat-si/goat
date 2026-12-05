@@ -389,6 +389,17 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "title",
             "sideChatOf",
         ],
+        // ui_thread_control.more_commands/1.
+        Some("reorder_pinned_thread") => {
+            &["type", "reqId", "clientRequestId", "threadId", "orderKey"]
+        }
+        Some("stop_held_turn") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "nativeTurnId",
+        ],
         Some("fork_thread") => &[
             "type",
             "reqId",
@@ -796,6 +807,9 @@ mod tests {
             json!({"type":"pin_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}),
             json!({"type":"get_turn_item", "reqId":"r", "clientRequestId":"c", "threadId":"t", "itemId":"it"}),
             json!({"type":"revert_checkpoint", "reqId":"r", "clientRequestId":"c", "threadId":"t", "turn": 1, "restoreFiles": true}),
+            // ui_thread_control.more_commands/1.
+            json!({"type":"reorder_pinned_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t", "orderKey":"a0"}),
+            json!({"type":"stop_held_turn", "reqId":"r", "clientRequestId":"c", "threadId":"t", "nativeTurnId":"turn-1"}),
         ] {
             let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame": frame}});
             assert!(

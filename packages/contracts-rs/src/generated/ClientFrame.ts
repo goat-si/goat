@@ -566,7 +566,12 @@ attachments?: Array<ChatAttachmentInput>, mode?: StartMode, workspaceStrategy?: 
  * `not_available` (passing: a resend with the same `clientRequestId` runs again),
  * never by starting a thread without its project.
  */
-projectId?: ProjectId, contextRecords?: Array<ComposerContextRecord>, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "stop_held_turn", reqId: string, clientRequestId: string, threadId: ThreadId, nativeTurnId: string, } | { "type": "stop_agents", reqId: string, clientRequestId: string, threadId: ThreadId,
+projectId?: ProjectId, contextRecords?: Array<ComposerContextRecord>, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "stop_held_turn", reqId: string, clientRequestId: string, threadId: ThreadId, nativeTurnId: string,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteMoreThreadCommands`; a host before it refuses the field).
+ */
+machine?: MachineRef, } | { "type": "stop_agents", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
@@ -628,7 +633,12 @@ machine?: MachineRef, orderKey?: string, } | { "type": "unpin_thread", reqId: st
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
  */
-machine?: MachineRef, } | { "type": "reorder_pinned_thread", reqId: string, clientRequestId: string, threadId: ThreadId, orderKey: string, } | { "type": "delete_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+machine?: MachineRef, } | { "type": "reorder_pinned_thread", reqId: string, clientRequestId: string, threadId: ThreadId, orderKey: string,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteMoreThreadCommands`; a host before it refuses the field).
+ */
+machine?: MachineRef, } | { "type": "delete_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * Machine that owns the thread; omitted for this host.
  */

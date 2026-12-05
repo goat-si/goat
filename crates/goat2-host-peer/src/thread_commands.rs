@@ -24,6 +24,8 @@ pub enum ThreadCommandKind {
     /// `ui_thread_control.side_chat_fork/1`. The owner creates the side chat or fork next to the
     /// thread and keeps its own receipt; the sending host keeps none.
     SideChatFork,
+    /// reorder_pinned_thread, stop_held_turn: `ui_thread_control.more_commands/1`.
+    MoreCommand,
 }
 
 macro_rules! forwarded {
@@ -72,6 +74,10 @@ macro_rules! forwarded {
             }
             | ClientFrame::ForkThread { machine: $bind, .. } => {
                 $body(ThreadCommandKind::SideChatFork)
+            }
+            ClientFrame::ReorderPinnedThread { machine: $bind, .. }
+            | ClientFrame::StopHeldTurn { machine: $bind, .. } => {
+                $body(ThreadCommandKind::MoreCommand)
             }
             _ => $none,
         }
@@ -140,6 +146,14 @@ mod tests {
             (
                 serde_json::json!({"type": "fork_thread", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine}),
                 ThreadCommandKind::SideChatFork,
+            ),
+            (
+                serde_json::json!({"type": "reorder_pinned_thread", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "orderKey": "a0"}),
+                ThreadCommandKind::MoreCommand,
+            ),
+            (
+                serde_json::json!({"type": "stop_held_turn", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "nativeTurnId": "turn-1"}),
+                ThreadCommandKind::MoreCommand,
             ),
         ] {
             let mut f = frame(json);
