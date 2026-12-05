@@ -178,6 +178,28 @@ fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, Mapp
     Ok(out)
 }
 
+#[cfg(test)]
+mod recovery_mapping_tests {
+    use super::*;
+
+    #[test]
+    fn recovery_evidence_is_not_silently_discarded() {
+        let update = serde_json::json!({"runId":"r", "generation":1, "previousRequestId":"arm", "requestId":"clear", "recovery":null});
+        let mut standalone = update.clone();
+        standalone["type"] = "limit_recovery.updated".into();
+        let event: LogEvent = serde_json::from_value(standalone).unwrap();
+        assert!(matches!(
+            map_log_event("t", &event),
+            Err(MappingError::Unmapped(_))
+        ));
+        let event: LogEvent = serde_json::from_value(serde_json::json!({"type":"input.accepted", "inputId":"i", "from":{"kind":"system"}, "mode":"followup", "text":"continue", "clientRequestId":"wake", "limitRecoveryConsumed":update})).unwrap();
+        assert!(matches!(
+            map_log_event("t", &event),
+            Err(MappingError::Unmapped(_))
+        ));
+    }
+}
+
 /// Replace each raw archive time in `thread.archived` with `a1`, `a2`, ... in first-seen order
 /// across all threads, so threads archived in one cascade share a stamp. Run it once over the
 /// whole trace, in observation order, after [AliasMap::map] left the raw times in place.
