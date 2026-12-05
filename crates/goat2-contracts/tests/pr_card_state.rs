@@ -308,6 +308,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
             max_runs: None,
         },
         folders_not_responding: Vec::new(),
+        bot_stall_alerts: false,
         phones: None,
         push: false,
         workspace_files_thread_scope: false,
