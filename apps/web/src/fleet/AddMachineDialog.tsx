@@ -1,3 +1,4 @@
+import { localizeHostError } from "../i18n/hostErrors";
 // Add a machine over SSH (lane goat2_ssh_fleet_connect): pick an ~/.ssh/config, Pen or known_hosts host or type an
 // address, review the host key once, and GOAT installs itself there and joins it to this fleet.
 // GOAT 1 parity @ 916b5ccc1b2: ConnectionEnvironmentsSection.tsx:1496-1751 (fields, "Connect"), HandoffReview.tsx:19-92
@@ -266,7 +267,7 @@ export function AddMachineDialog({ port, onClose }: { readonly port: AddMachineP
 
         {phase.kind === "failed" ? (
           <>
-            <div role="alert" style={text(13, INK)}>{phase.result.message ?? webT("fleet.add.failedGeneric")}</div>
+            <div role="alert" style={text(13, INK)}>{phase.result.message ? localizeHostError(phase.result.message) : webT("fleet.add.failedGeneric")}</div>
             {phase.result.fix ? (
               <code style={{ ...text(13, INK), backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", borderRadius: 8, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", overflowWrap: "anywhere", padding: "8px 10px" }}>
                 {phase.result.fix}
