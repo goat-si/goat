@@ -12,8 +12,8 @@ import type {
 } from "./release-types.ts";
 import {
   assertCommonReportMatch, checkBundledPenVersion, checkEntitlementsProblems, checkExpectedBundledKey,
-  checkInfoPlistProblems, extractReportBundledKeySha, inspectElfArch, inspectHostBinariesArch,
-  inspectLinuxDesktopTree, inspectMachOArch, inspectNsisInstaller, inspectPeMachine, inspectWindowsStagedAppDir,
+  checkInfoPlistProblems, extractReportBundledKeySha, inspectHostBinariesArch,
+  inspectLinuxDesktopTree, inspectMachOArch, inspectNsisInstaller, inspectWindowsStagedAppDir,
   isPlainObject, parseVerifyReport, publicKeyPemSha256, readBundledPublicKeySha256,
   validateHostVersionStdout, validateLinuxDesktopTarEntries, validateMacZipListingEntries, validateReportInputsExact,
   validateWindowsZipListingLines, verifyBundledKeysMatchSigningPolicy,
@@ -21,6 +21,7 @@ import {
 import { MACOS_SERVER_NODE_MAX_MINOS_VERSION, auditLinuxTreeElfFloors, auditMacTreeMachOFloors } from "./verify-abi-floor.ts";
 import { checkServerPieces } from "./verify-server-archive.ts";
 import { removeTempTree } from "./temp-cleanup.ts";
+import { checkRegularFile, verifyCuaDriverFiles } from "./cua-artifacts.ts";
 
 export { parseXmlPlist } from "./release-types.ts";
 export { checkEntitlementsProblems, checkInfoPlistProblems } from "./verify-binary-format.ts";
@@ -62,69 +63,6 @@ async function collectExpectedArtifacts(
     }
   }
   return { inputs, present };
-}
-
-async function checkRegularFile(filePath: string, label: string, item: string, problems: string[]): Promise<boolean> {
-  try {
-    const st = await lstat(filePath);
-    if (!st.isFile() || st.isSymbolicLink()) {
-      problems.push(`${label}: ${item} is not a regular file`);
-      return false;
-    }
-    return true;
-  } catch {
-    problems.push(`${label}: missing ${item}`);
-    return false;
-  }
-}
-
-async function verifyCuaDriverFiles(params: {
-  readonly binDir: string;
-  readonly label: string;
-  readonly prefix: string;
-  readonly platform: CrossPlatform;
-  readonly arch: CrossArch;
-  readonly problems: string[];
-  readonly checks: string[];
-}): Promise<boolean> {
-  const { binDir, label, prefix, platform, arch, problems, checks } = params;
-  const binaries = new Set(rt.serverCuaDriverBinaries(platform));
-  let driverBinOk = false;
-  for (const rel of rt.serverCuaDriverEntries(platform)) {
-    const full = join(binDir, rel);
-    const display = prefix ? `${prefix}/${rel}` : rel;
-    if (!(await checkRegularFile(full, label, display, problems))) continue;
-    if (binaries.has(rel)) {
-      if (platform === "linux") {
-        const st = await lstat(full);
-        if ((st.mode & 0o111) === 0) {
-          problems.push(`${label}: ${display} is not executable`);
-          continue;
-        }
-        const elf = await inspectElfArch(full);
-        if (!elf.ok) { problems.push(`${label}: ${display}: ${elf.error}`); continue; }
-        if (elf.arch !== arch) { problems.push(`${label}: ${display}: ELF arch mismatch (expected ${arch}, got ${elf.arch})`); continue; }
-        checks.push(`${label}: ${display} ELF arch (${elf.arch})`);
-        if (rel === "cua-driver") driverBinOk = true;
-      } else {
-        const pe = await inspectPeMachine(full);
-        if (!pe.ok) { problems.push(`${label}: ${display}: ${pe.error}`); continue; }
-        if (pe.machine !== arch) { problems.push(`${label}: ${display}: PE arch mismatch (expected ${arch}, got ${pe.machine})`); continue; }
-        checks.push(`${label}: ${display} PE arch (${pe.machine})`);
-        if (rel === "cua-driver.exe") driverBinOk = true;
-      }
-    } else {
-      if (platform === "linux" && rel === "wayland-helper/install.sh") {
-        const st = await lstat(full);
-        if ((st.mode & 0o111) === 0) {
-          problems.push(`${label}: ${display} is not executable`);
-          continue;
-        }
-      }
-      checks.push(`${label}: ${display}`);
-    }
-  }
-  return driverBinOk;
 }
 
 async function readXmlDict(
@@ -581,10 +519,7 @@ export async function verifyPlatformArtifacts(
             const exeName = options.channel === "nightly" ? "goat2-desktop-nightly" : "goat2-desktop"; // archived exe: macOS fuse policy
             const { checkDesktopFuses } = await import("./desktop-fuses.ts");
             await checkDesktopFuses({ platform: "linux", appDir: appRoot, exeName, label: desktopName, problems, checks });
-            const desktopCuaOk = await verifyCuaDriverFiles({
-              binDir: join(appRoot, "resources", "bin"), label: desktopName, prefix: "resources/bin",
-              platform: "linux", arch, problems, checks,
-            });
+            const desktopCuaOk = await verifyCuaDriverFiles({ binDir: join(appRoot, "resources", "bin"), label: desktopName, prefix: "resources/bin", platform: "linux", arch, problems, checks });
             if (tree.smokeReady) {
               const resBin = join(appRoot, "resources", "bin");
               const hostVer = await runner(join(resBin, "goat2-host"), ["version"]);
@@ -624,10 +559,7 @@ export async function verifyPlatformArtifacts(
         const exeName = `${options.channel === "nightly" ? "GOAT 2 (Nightly)" : "GOAT 2"}.exe`; // installed exe: fuses + integrity
         const { checkDesktopFuses } = await import("./desktop-fuses.ts");
         await checkDesktopFuses({ platform: "windows", appDir: stagedAppDir, exeName, label: `${desktopName} installed ${exeName}`, problems, checks });
-        await verifyCuaDriverFiles({
-          binDir: join(stagedAppDir, "resources", "bin"), label: "staged-app-dir", prefix: "resources/bin",
-          platform: "windows", arch, problems, checks,
-        });
+        await verifyCuaDriverFiles({ binDir: join(stagedAppDir, "resources", "bin"), label: "staged-app-dir", prefix: "resources/bin", platform: "windows", arch, problems, checks });
       }
     }
   }
@@ -687,9 +619,7 @@ export async function verifyPlatformArtifacts(
               ...(expectedPubSha256 !== undefined ? [{ sha256: expectedPubSha256, source: "--expect-public-key-file" }] : []),
             ],
           });
-          await verifyCuaDriverFiles({
-            binDir: rootDir, label: cliName, prefix: "", platform, arch, problems, checks,
-          });
+          await verifyCuaDriverFiles({ binDir: rootDir, label: cliName, prefix: "", platform, arch, problems, checks });
           if (platform === "linux") {
             await auditLinuxTreeElfFloors({ rootDir, label: cliName, arch, problems, checks });
           }

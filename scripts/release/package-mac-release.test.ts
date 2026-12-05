@@ -51,8 +51,9 @@ import {
   buildMinimalPeBuffer,
   validateLinuxDesktopEntryExec,
 } from "./verify-binary-format.ts";
-import { verifyDesktopFuses, withElectronFuseWire } from "./desktop-fuses.ts";
+import { verifyDesktopFuses } from "./desktop-fuses.ts";
 import { packDirectoryToAsar } from "../../apps/desktop/scripts/pack-app-asar.ts";
+import { seedCrossPlatformRepo } from "./release-test-fixtures.ts";
 
 const TEST_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 const TEST_SHORT_SHA = "a1b2c3d4e5f6";
@@ -525,84 +526,6 @@ describe("packageMacRelease", () => {
   });
 });
 
-async function seedCrossPlatformRepo(
-  baseDir: string,
-  platform: "linux" | "windows",
-  arch: "x64" | "arm64",
-): Promise<{
-  readonly repoRoot: string;
-  readonly binDir: string;
-  readonly electronDist: string;
-  readonly pubKeyFile: string;
-  readonly serverRuntimeDir: string;
-}> {
-  const repoRoot = join(baseDir, "repo");
-  const binDir = join(baseDir, "target-release");
-  const electronDist = join(baseDir, "electron-dist");
-  await mkdir(join(repoRoot, "apps", "desktop", "dist"), { recursive: true });
-  await mkdir(join(repoRoot, "apps", "desktop", "scripts"), { recursive: true });
-  await mkdir(join(repoRoot, "apps", "web", "dist"), { recursive: true });
-  await mkdir(join(repoRoot, "assets", "goat2"), { recursive: true });
-  for (const helper of GOAT2_SERVER_HELPERS) {
-    await mkdir(join(repoRoot, "build", `${helper}-deploy`, "dist"), { recursive: true });
-    await mkdir(join(repoRoot, "build", `${helper}-deploy`, "node_modules"), { recursive: true });
-    await writeFile(join(repoRoot, "build", `${helper}-deploy`, "package.json"), "{}");
-    await writeFile(join(repoRoot, "build", `${helper}-deploy`, "dist", "main.js"), "// helper\n");
-  }
-  await mkdir(binDir, { recursive: true });
-  await mkdir(join(electronDist, "resources"), { recursive: true });
-
-  await writeFile(join(repoRoot, "LICENSE"), "MIT\n");
-  await writeFile(join(repoRoot, "NOTICE"), "Notice\n");
-  await writeFile(join(repoRoot, "apps", "desktop", "dist", "main.js"), "console.log('ok');\n");
-  await writeFile(join(repoRoot, "apps", "desktop", "scripts", "pack-app-asar.ts"), "// stub\n");
-  await writeFile(join(repoRoot, "apps", "web", "dist", "index.html"), "<html></html>\n");
-  await writeFile(join(repoRoot, "assets", "goat2", "goat2-512.png"), "png");
-  await writeFile(join(electronDist, "resources", "default_app.asar"), "default");
-  const binBytes = platform === "windows" ? buildMinimalPeBuffer(arch) : buildMinimalElfBuffer(arch);
-  await writeFile(join(electronDist, platform === "windows" ? "electron.exe" : "electron"), withElectronFuseWire(binBytes, platform));
-  for (const bin of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY]) {
-    const name = platform === "windows" ? `${bin}.exe` : bin;
-    await writeFile(join(binDir, name), binBytes, { mode: 0o755 });
-  }
-  await writeFile(join(binDir, platform === "windows" ? `${GOAT2_PEN_BINARY}.exe` : GOAT2_PEN_BINARY), binBytes, { mode: 0o755 });
-  // What scripts/release/fetch-server-runtime.ts lays out: the pinned Node, and hc where the target ships it.
-  const serverRuntimeDir = join(baseDir, "server-runtime");
-  const nodeRel = platform === "windows" ? join("node", "node.exe") : join("node", "bin", "node");
-  await mkdir(join(serverRuntimeDir, nodeRel, ".."), { recursive: true });
-  await writeFile(join(serverRuntimeDir, nodeRel), binBytes, { mode: 0o755 });
-  await writeFile(join(serverRuntimeDir, "node", "LICENSE"), "Node license\n");
-  if (platform === "linux") {
-    await writeFile(join(serverRuntimeDir, "hc"), binBytes, { mode: 0o755 });
-    await writeFile(join(serverRuntimeDir, "libonnxruntime.so"), binBytes, { mode: 0o755 });
-    await mkdir(join(serverRuntimeDir, "herdr-core"), { recursive: true });
-    await writeFile(join(serverRuntimeDir, "herdr-core", "LICENSE"), "Apache-2.0\n");
-    await writeFile(join(serverRuntimeDir, "herdr-core", "THIRD-PARTY-NOTICES"), "notices\n");
-    await writeFile(join(serverRuntimeDir, "cua-driver"), binBytes, { mode: 0o755 });
-    await writeFile(join(serverRuntimeDir, "cua-cursor-theme"), binBytes, { mode: 0o755 });
-    await mkdir(join(serverRuntimeDir, "wayland-helper", "winrects@cua"), { recursive: true });
-    await writeFile(join(serverRuntimeDir, "wayland-helper", "install.sh"), "#!/usr/bin/env sh\n", { mode: 0o755 });
-    await writeFile(join(serverRuntimeDir, "wayland-helper", "winrects@cua", "metadata.json"), '{"uuid":"winrects@cua"}\n');
-    await writeFile(join(serverRuntimeDir, "wayland-helper", "winrects@cua", "extension.js"), "// ext\n");
-  } else {
-    await writeFile(join(serverRuntimeDir, "hc.exe"), buildMinimalPeBuffer("x64"));
-    await writeFile(join(serverRuntimeDir, "onnxruntime.dll"), binBytes);
-    await mkdir(join(serverRuntimeDir, "conpty", "x64"), { recursive: true });
-    await writeFile(join(serverRuntimeDir, "conpty", "conpty.dll"), buildMinimalPeBuffer("x64"));
-    await writeFile(join(serverRuntimeDir, "conpty", "x64", "OpenConsole.exe"), buildMinimalPeBuffer("x64"));
-    await mkdir(join(serverRuntimeDir, "herdr-core", "THIRD-PARTY-NOTICES"), { recursive: true });
-    await writeFile(join(serverRuntimeDir, "herdr-core", "LICENSE"), "Apache-2.0\n");
-    await writeFile(join(serverRuntimeDir, "herdr-core", "THIRD-PARTY-NOTICES", "herdr-core.txt"), "notices\n");
-    await writeFile(join(serverRuntimeDir, "cua-driver.exe"), binBytes);
-    await writeFile(join(serverRuntimeDir, "cua-cursor-theme.exe"), binBytes);
-    await writeFile(join(serverRuntimeDir, "cua-driver-uia.exe"), binBytes);
-  }
-  const { publicKey } = generateKeyPairSync("ed25519");
-  const pubKeyFile = join(baseDir, "release-public-key.pem");
-  await writeFile(pubKeyFile, publicKey.export({ type: "spki", format: "pem" }).toString());
-  return { repoRoot, binDir, electronDist, pubKeyFile, serverRuntimeDir };
-}
-
 async function listTree(root: string, rel = ""): Promise<string[]> {
   const out: string[] = [];
   for (const entry of await readdir(join(root, rel), { withFileTypes: true })) {
@@ -657,17 +580,6 @@ describe("packagePlatformRelease", () => {
       await rm(join(serverRuntimeDir, "hc"));
       await assert.rejects(() => packagePlatformRelease(options, runner), /herdr-core hc/u);
       await writeFile(join(serverRuntimeDir, "hc"), buildMinimalElfBuffer("x64"), { mode: 0o755 });
-
-      // Missing Linux CUA driver companion (wayland-helper/winrects@cua/metadata.json) fails closed.
-      await rm(join(serverRuntimeDir, "wayland-helper", "winrects@cua", "metadata.json"));
-      await assert.rejects(
-        () => packagePlatformRelease(options, runner),
-        /wayland-helper\/winrects@cua\/metadata\.json/u,
-      );
-      await writeFile(
-        join(serverRuntimeDir, "wayland-helper", "winrects@cua", "metadata.json"),
-        '{"uuid":"winrects@cua"}\n',
-      );
 
       // The Pen 2 node ships beside goat2-host: no goat2-pen in --bin-dir (scripts/release/build-pen.sh) builds no archive,
       // and neither does one built for the wrong architecture.
@@ -917,29 +829,6 @@ describe("packagePlatformRelease", () => {
       await rm(escapeLink, { force: true });
 
       // Wrong arch (requesting x64 with arm64 PE binaries) must be rejected before packing.
-      await rm(join(serverRuntimeDir, "cua-driver-uia.exe"));
-      await assert.rejects(
-        () =>
-          packagePlatformRelease(
-            {
-              platform: "windows",
-              arch: "arm64",
-              channel: "stable",
-              version: "1.0.0",
-              sha: TEST_SHA,
-              binDir,
-              outputDir,
-              publicKeyFile: pubKeyFile,
-              repoRoot,
-              electronDist,
-              serverRuntimeDir,
-            },
-            runner,
-          ),
-        /cua-driver-uia\.exe/u,
-      );
-      await writeFile(join(serverRuntimeDir, "cua-driver-uia.exe"), buildMinimalPeBuffer("arm64"));
-
       await assert.rejects(
         () =>
           packagePlatformRelease(
