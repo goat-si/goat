@@ -46,7 +46,7 @@ export function formatWorkspaceFileReadError(error: unknown): string {
   const meta = readErrorMeta(error);
   const tag = meta.reason ?? meta.failure;
 
-  if (tag === "remote_unsupported" || tag === "thread_not_found") {
+  if (tag === "remote_unsupported" || tag === "remote_outdated" || tag === "thread_not_found") {
     if (
       meta.message &&
       !RAW_TAG_PATTERN.test(meta.message) &&
@@ -135,10 +135,16 @@ export function formatWorkspaceFileReadError(error: unknown): string {
 }
 
 function trimTrailingSlashes(path: string): string {
-  if (path === "/" || /^[A-Za-z]:[\\/]+$/.test(path)) {
+  if (/^\/+$/.test(path)) return "/";
+  if (/^[A-Za-z]:[\\/]+$/.test(path)) {
     return path.replace(/\\+$/, "\\").replace(/\/+$/, "/");
   }
   return path.replace(/[\\/]+$/, "");
+}
+
+/** Returns true when a path starts with a POSIX root, Windows drive root, or UNC prefix. */
+export function isAbsoluteWorkspacePath(path: string): boolean {
+  return path.startsWith("/") || path.startsWith("\\") || /^[A-Za-z]:[\\/]/.test(path);
 }
 
 /** Joins a tree base directory (relative or absolute host path) with a child directory path. */

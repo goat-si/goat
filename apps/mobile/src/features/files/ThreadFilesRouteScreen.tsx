@@ -698,8 +698,11 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const renderInspector = (headerInset: number) =>
     fileInspector.supported && environmentId !== null && cwd !== null ? (
       <ThreadFileNavigatorPane
-        cwd={directoryPath ?? cwd}
-        threadId={threadId}
+        cwd={directoryPath === null || isRemoteThread ? cwd : directoryPath}
+        {...(directoryPath !== null && isRemoteThread
+          ? { rootDirectoryPath: directoryInsideWorkspace ?? directoryPath }
+          : {})}
+        threadId={directoryPath !== null && !isRemoteThread ? null : threadId}
         environmentId={environmentId}
         headerInset={headerInset}
         projectName={directoryPath ?? projectName}

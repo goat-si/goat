@@ -2,7 +2,6 @@ import { Button } from "./ui/Button";
 import * as Dialog from "./ui/Dialog";
 import { useEffect, useEffectEvent } from "react";
 import { Modal, View } from "react-native";
-import ImageViewing from "react-native-image-viewing";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { openAttachmentInViewer } from "../lib/attachmentDownload";
@@ -114,15 +113,5 @@ export function FilePreview(props: FilePreviewViewerProps) {
   if ("images" in source) return null;
   if (source.kind === "pdf") return <PdfDocumentPreview {...props} source={source} />;
   if (source.kind !== "image") return <DocumentPreview {...props} source={source} />;
-  if (source.actionsSource) return <MediaImagePreview {...props} source={source} />;
-  return (
-    <ImageViewing
-      images={source.gallery?.map((item) => ({ uri: item.uri })) ?? [{ uri: source.uri }]}
-      imageIndex={Math.max(0, source.gallery?.findIndex((item) => item.uri === source.uri) ?? 0)}
-      visible
-      onRequestClose={props.onRequestClose}
-      swipeToCloseEnabled={false}
-      doubleTapToZoomEnabled
-    />
-  );
+  return <MediaImagePreview {...props} source={source} />;
 }

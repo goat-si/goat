@@ -1,5 +1,6 @@
 import { useAtomMount, useAtomSubscribe } from "@effect/atom-react";
 import {
+  isAbsoluteWorkspacePath,
   joinWorkspaceDirectoryPath,
   stripWorkspaceDirectoryPrefix,
 } from "@goat/client-runtime/file-preview";
@@ -110,7 +111,7 @@ function normalizeListedEntries(
   if (baseDirectory.length === 0) return entries;
   return entries.flatMap((entry) => {
     const stripped = stripWorkspaceDirectoryPrefix(entry.path, baseDirectory);
-    if (stripped.length === 0 || stripped === entry.path && entry.path.startsWith("/")) {
+    if (stripped.length === 0 || (stripped === entry.path && isAbsoluteWorkspacePath(entry.path))) {
       return [];
     }
     return stripped === entry.path ? [entry] : [{ ...entry, path: stripped }];

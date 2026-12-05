@@ -356,3 +356,45 @@ export async function shareGeneratedAttachment(input: {
     cached.preview.dispose();
   }
 }
+
+const DATA_IMAGE_BASE64_RE = /^data:image\/[^;,]+(?:;[^;,]*)*;base64,(.+)$/i;
+
+export async function copyImageAttachmentToClipboard(input: {
+  readonly uri: string;
+  readonly attachment: AttachmentFileMetadata;
+  readonly signal: AbortSignal;
+  readonly environmentId?: EnvironmentId;
+}): Promise<void> {
+  if (input.signal.aborted) return;
+  let base64: string;
+  const dataMatch = DATA_IMAGE_BASE64_RE.exec(input.uri);
+  if (dataMatch && dataMatch[1]) {
+    base64 = dataMatch[1];
+  } else {
+    const { File } = await import("expo-file-system");
+    const cached = await createCachedAttachmentFile(input.attachment);
+    try {
+      if (input.signal.aborted) return;
+      if (/^(file|content):/i.test(input.uri)) {
+        await new File(input.uri).copy(cached.file);
+      } else {
+        await downloadRemoteAttachmentToFile({
+          url: input.uri,
+          destination: cached.file,
+          signal: input.signal,
+          environmentId: input.environmentId,
+        });
+      }
+      if (input.signal.aborted) return;
+      base64 = await cached.file.base64();
+    } finally {
+      cached.preview.dispose();
+    }
+  }
+  if (input.signal.aborted) return;
+  const Clipboard = await import("expo-clipboard");
+  await Clipboard.setImageAsync(base64);
+  void import("expo-haptics")
+    .then((Haptics) => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light))
+    .catch(() => undefined);
+}

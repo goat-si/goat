@@ -18,16 +18,30 @@ type MediaImagePreviewProps = {
 const ImagePreviewContext = createContext<MediaImagePreviewProps | null>(null);
 
 function ImagePreviewHeader(header: { readonly imageIndex: number }) {
-  const props = useContext(ImagePreviewContext)!;
-  const source = props.source.gallery?.[header.imageIndex] ?? props.source;
+  const props = useContext(ImagePreviewContext);
   const insets = useSafeAreaInsets();
-  const mediaActions = useMediaActions(source.actionsSource, props.onRequestClose);
+  const gallery = props?.source.gallery ?? (props ? [props.source] : []);
+  const source = gallery[header.imageIndex] ?? props?.source;
+  const mediaActions = useMediaActions(source?.actionsSource, props?.onRequestClose);
+  if (!props || !source) return null;
+  const totalCount = gallery.length;
   return (
     <View className="bg-black/70" style={{ paddingTop: insets.top }}>
       <View className="flex-row items-center gap-2 px-3">
         <AppText className="flex-1 text-base text-white" numberOfLines={2}>
           {source.name ?? "Image"}
         </AppText>
+        {totalCount > 1 ? (
+          <View
+            accessible
+            accessibilityLabel={`Image ${header.imageIndex + 1} of ${totalCount}`}
+            className="rounded-full bg-black/60 px-2.5 py-1"
+          >
+            <AppText className="text-xs font-goat-medium text-white/90 tabular-nums">
+              {`${header.imageIndex + 1} / ${totalCount}`}
+            </AppText>
+          </View>
+        ) : null}
         <MediaActionsMenu media={mediaActions} inModal />
         <Pressable
           accessibilityRole="button"
@@ -60,7 +74,7 @@ export function MediaImagePreview(props: MediaImagePreviewProps) {
         visible
         presentationStyle="fullScreen"
         onRequestClose={props.onRequestClose}
-        swipeToCloseEnabled={false}
+        swipeToCloseEnabled
         doubleTapToZoomEnabled
         HeaderComponent={ImagePreviewHeader}
       />

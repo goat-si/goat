@@ -7,6 +7,7 @@ const mock = vi.hoisted(() => {
   const emit = (event: string, payload: Record<string, unknown>) => {
     for (const listener of listeners.get(event) ?? []) listener(payload);
   };
+  let thumbnailAspectRatio: number | null = null;
   const player = {
     status: "readyToPlay" as "readyToPlay" | "error",
     playing: false,
@@ -23,7 +24,18 @@ const mock = vi.hoisted(() => {
       return { remove: () => listeners.get(event)?.delete(listener) };
     },
   };
-  return { player, emit, listeners, refresh: vi.fn<() => Promise<string | null>>() };
+  return {
+    player,
+    emit,
+    listeners,
+    refresh: vi.fn<() => Promise<string | null>>(),
+    get thumbnailAspectRatio() {
+      return thumbnailAspectRatio;
+    },
+    set thumbnailAspectRatio(value: number | null) {
+      thumbnailAspectRatio = value;
+    },
+  };
 });
 vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
 vi.mock("expo", async () => {
@@ -50,7 +62,9 @@ vi.mock("expo-audio", () => ({
 vi.mock("expo-video", () => ({ useVideoPlayer: () => mock.player, VideoView: () => <video /> }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
-  View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  View: ({ children, style }: { children: ReactNode; style?: unknown }) => (
+    <div data-style={style ? JSON.stringify(style) : undefined}>{children}</div>
+  ),
   Pressable: ({
     children,
     onPress,
@@ -69,7 +83,17 @@ vi.mock("react-native", () => ({
 vi.mock("./ui/AppText", () => ({ AppText: "span" }));
 vi.mock("./ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("./ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => "Loading video" }));
-vi.mock("./VideoThumbnailImage", () => ({ VideoThumbnailImage: () => null }));
+vi.mock("./VideoThumbnailImage", async () => {
+  const { useEffect } = await import("react");
+  return {
+    VideoThumbnailImage: ({ onAspectRatio }: { onAspectRatio?: (ratio: number) => void }) => {
+      useEffect(() => {
+        if (mock.thumbnailAspectRatio !== null) onAspectRatio?.(mock.thumbnailAspectRatio);
+      }, [onAspectRatio]);
+      return null;
+    },
+  };
+});
 vi.mock("./MediaActionsMenu", () => ({
   MediaActionsMenu: ({ children }: { children: ReactNode }) => children,
 }));
@@ -77,7 +101,7 @@ vi.mock("../state/mediaActions", () => ({
   useMediaActions: () => ({ sharing: false, actions: [] }),
 }));
 
-import { MediaVideoPlayer } from "./MediaVideoPlayer";
+import { MediaVideoPlayer, clampVideoAspectRatio } from "./MediaVideoPlayer";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -112,6 +136,7 @@ beforeEach(async () => {
     playbackRate: 1,
   });
   mock.refresh.mockReset().mockResolvedValue(original);
+  mock.thumbnailAspectRatio = null;
   mock.player.play.mockReset().mockImplementation(() => {
     mock.player.playing = true;
     mock.emit("playingChange", { isPlaying: true });
@@ -185,4 +210,42 @@ it("keeps a failed automatic renewal retryable and retains position for the manu
   );
   expect(mock.player.currentTime).toBe(75);
   expect(mock.player.playing).toBe(true);
+});
+
+it("shows pre-playback Retry button when unavailable and adapts inline aspect ratio to portrait thumbnails", async () => {
+  expect(clampVideoAspectRatio(null)).toBeCloseTo(16 / 9);
+  expect(clampVideoAspectRatio(0.2)).toBeCloseTo(9 / 16);
+  expect(clampVideoAspectRatio(4)).toBeCloseTo(16 / 9);
+  expect(clampVideoAspectRatio(0.75)).toBeCloseTo(0.75);
+
+  const onRetry = vi.fn();
+  await act(async () =>
+    root.render(
+      <MediaVideoPlayer
+        uri={null}
+        unavailable
+        onRetry={onRetry}
+        name="Unavailable Clip"
+        thumbnailKey="unavail-clip"
+      />,
+    ),
+  );
+  const retryButton = container.querySelector<HTMLButtonElement>('button[aria-label="Retry video"]');
+  expect(retryButton).not.toBeNull();
+  await act(async () => retryButton?.click());
+  expect(onRetry).toHaveBeenCalledOnce();
+
+  mock.thumbnailAspectRatio = 0.75;
+  await act(async () =>
+    root.render(
+      <MediaVideoPlayer
+        uri="https://host/api/assets/portrait.mp4"
+        name="Portrait Clip"
+        thumbnailKey="portrait-clip"
+      />,
+    ),
+  );
+  const styled = container.querySelector<HTMLDivElement>("[data-style]");
+  expect(styled?.getAttribute("data-style")).toContain('"aspectRatio":0.75');
+  expect(styled?.getAttribute("data-style")).toContain('"maxWidth":270');
 });

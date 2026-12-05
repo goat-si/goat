@@ -83,7 +83,7 @@ const failureOf = (error: HostError): ProjectFileFailure => {
   return "operation_failed";
 };
 
-const FILE_ERROR_CODES = new Set(["not_found", "permission_denied", "payload_too_large", "failed_precondition"]);
+const FILE_ERROR_CODES = new Set(["not_found", "permission_denied", "payload_too_large"]);
 const FILE_ERROR_REASONS = new Set([
   "not_found",
   "permission_denied",

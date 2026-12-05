@@ -80,9 +80,9 @@ function LoadedMediaVideo(props: {
     pendingRestore.current ??= {
       currentTime: Number.isFinite(player.currentTime) ? player.currentTime : 0,
       playing: wasPlaying.current,
-      volume: player.volume,
+      volume: Number.isFinite(player.volume) ? player.volume : 1,
       muted: player.muted,
-      playbackRate: player.playbackRate,
+      playbackRate: Number.isFinite(player.playbackRate) && player.playbackRate > 0 ? player.playbackRate : 1,
     };
   });
   useEffect(() => {
@@ -193,6 +193,23 @@ function LoadedMediaVideo(props: {
   );
 }
 
+const MIN_INLINE_VIDEO_ASPECT_RATIO = 9 / 16;
+const MAX_INLINE_VIDEO_ASPECT_RATIO = 16 / 9;
+const DEFAULT_INLINE_VIDEO_ASPECT_RATIO = 16 / 9;
+const MAX_INLINE_VIDEO_WIDTH = 480;
+const MAX_INLINE_VIDEO_HEIGHT = 360;
+
+export function clampVideoAspectRatio(ratio: number | null | undefined): number {
+  if (ratio === null || ratio === undefined || !Number.isFinite(ratio) || ratio <= 0) {
+    return DEFAULT_INLINE_VIDEO_ASPECT_RATIO;
+  }
+  return Math.min(MAX_INLINE_VIDEO_ASPECT_RATIO, Math.max(MIN_INLINE_VIDEO_ASPECT_RATIO, ratio));
+}
+
+export function resolveInlineVideoMaxWidth(aspectRatio: number): number {
+  return Math.min(MAX_INLINE_VIDEO_WIDTH, Math.round(MAX_INLINE_VIDEO_HEIGHT * aspectRatio));
+}
+
 interface MediaVideoPlayerProps {
   readonly uri: string | null;
   readonly resolvePlaybackUri?: () => Promise<string | null>;
@@ -201,6 +218,7 @@ interface MediaVideoPlayerProps {
   readonly thumbnailVisible?: boolean;
   readonly visible?: boolean;
   readonly unavailable?: boolean;
+  readonly onRetry?: () => void;
   readonly expanded?: boolean;
   readonly autoPlay?: boolean;
   readonly paused?: boolean;
@@ -211,6 +229,7 @@ interface MediaVideoPlayerProps {
 function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
   const mediaActions = useMediaActions(props.actionsSource);
   const [playbackUri, setPlaybackUri] = useState<string | null>(props.expanded ? props.uri : null);
+  const [inlineAspectRatio, setInlineAspectRatio] = useState(DEFAULT_INLINE_VIDEO_ASPECT_RATIO);
   // Keep an opened player mounted while signing or reconnecting temporarily has no usable URL.
   if (playbackUri === null && props.expanded && props.uri !== null) setPlaybackUri(props.uri);
 
@@ -218,7 +237,15 @@ function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
     <View
       collapsable={false}
       className="overflow-hidden rounded-[10px] bg-black"
-      style={props.expanded ? { flex: 1 } : { width: "100%", maxWidth: 480, aspectRatio: 16 / 9 }}
+      style={
+        props.expanded
+          ? { flex: 1 }
+          : {
+              width: "100%",
+              maxWidth: resolveInlineVideoMaxWidth(inlineAspectRatio),
+              aspectRatio: inlineAspectRatio,
+            }
+      }
     >
       {playbackUri ? (
         <LoadedMediaVideo
@@ -230,49 +257,68 @@ function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
           onPlaybackStart={props.onPlaybackStart}
         />
       ) : (
-        <MediaActionsMenu media={mediaActions} inModal={props.expanded} style={{ flex: 1 }}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Play ${props.name}`}
-            accessibilityHint={
-              mediaActions.actions.length > 0 ? "Touch and hold for media actions" : undefined
-            }
-            accessibilityState={{ disabled: props.uri === null || props.unavailable === true }}
-            // Stays pressable so the long-press menu still opens on a failed or unsigned tile.
-            onPress={() => {
-              if (props.uri !== null && !props.unavailable) {
-                props.onPlaybackStart?.();
-                setPlaybackUri(props.uri);
+        <View className="flex-1">
+          <MediaActionsMenu media={mediaActions} inModal={props.expanded} style={{ flex: 1 }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Play ${props.name}`}
+              accessibilityHint={
+                mediaActions.actions.length > 0 ? "Touch and hold for media actions" : undefined
               }
-            }}
-            className="flex-1 items-center justify-center px-4"
-          >
-            {!props.unavailable ? (
-              <VideoThumbnailImage
-                cacheKey={props.thumbnailKey}
-                source={props.thumbnailVisible === false ? null : props.uri}
-                contentFit="contain"
-              />
-            ) : null}
-            {props.unavailable ? (
-              <AppText className="text-sm text-white/80">Video unavailable</AppText>
-            ) : props.uri === null ? (
-              <AppActivityIndicator color="#ffffff" accessibilityLabel="Loading video" />
-            ) : (
-              <View className="size-12 items-center justify-center rounded-full bg-black/60">
-                <SymbolView name="play" size={28} tintColor="#ffffff" type="monochrome" />
-              </View>
-            )}
-            {props.uri !== null && !props.unavailable ? (
-              <AppText
-                className="absolute right-2 bottom-2 max-w-[75%] rounded bg-black/60 px-2 py-1 text-right text-xs text-white"
-                numberOfLines={1}
+              accessibilityState={{ disabled: props.uri === null || props.unavailable === true }}
+              // Stays pressable so the long-press menu still opens on a failed or unsigned tile.
+              onPress={() => {
+                if (props.uri !== null && !props.unavailable) {
+                  props.onPlaybackStart?.();
+                  setPlaybackUri(props.uri);
+                }
+              }}
+              className={
+                props.unavailable && props.onRetry
+                  ? "flex-1 items-center justify-center px-4 pb-12"
+                  : "flex-1 items-center justify-center px-4"
+              }
+            >
+              {!props.unavailable ? (
+                <VideoThumbnailImage
+                  cacheKey={props.thumbnailKey}
+                  source={props.thumbnailVisible === false ? null : props.uri}
+                  contentFit="contain"
+                  onAspectRatio={(ratio) => setInlineAspectRatio(clampVideoAspectRatio(ratio))}
+                />
+              ) : null}
+              {props.unavailable ? (
+                <AppText className="text-center text-sm text-white/80">Video unavailable</AppText>
+              ) : props.uri === null ? (
+                <AppActivityIndicator color="#ffffff" accessibilityLabel="Loading video" />
+              ) : (
+                <View className="size-12 items-center justify-center rounded-full bg-black/60">
+                  <SymbolView name="play" size={28} tintColor="#ffffff" type="monochrome" />
+                </View>
+              )}
+              {props.uri !== null && !props.unavailable ? (
+                <AppText
+                  className="absolute right-2 bottom-2 max-w-[75%] rounded bg-black/60 px-2 py-1 text-right text-xs text-white"
+                  numberOfLines={1}
+                >
+                  {props.name}
+                </AppText>
+              ) : null}
+            </Pressable>
+          </MediaActionsMenu>
+          {props.unavailable && props.onRetry ? (
+            <View className="absolute inset-x-0 bottom-3 items-center">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Retry video"
+                onPress={() => props.onRetry?.()}
+                className="min-h-11 justify-center px-4"
               >
-                {props.name}
-              </AppText>
-            ) : null}
-          </Pressable>
-        </MediaActionsMenu>
+                <AppText className="text-sm text-white">Retry</AppText>
+              </Pressable>
+            </View>
+          ) : null}
+        </View>
       )}
     </View>
   );

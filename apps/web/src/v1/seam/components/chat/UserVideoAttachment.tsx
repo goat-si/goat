@@ -101,7 +101,7 @@ export function UserVideoAttachment({ file }: { readonly file: ChatFileAttachmen
                 disabled={retrying}
                 onClick={() => void handleRetrySource()}
               >
-                <RotateCwIcon />
+                <RotateCwIcon aria-hidden />
                 {retrying ? t("search.retrying") : t("status.action.retry")}
               </Button>
             ) : null}
