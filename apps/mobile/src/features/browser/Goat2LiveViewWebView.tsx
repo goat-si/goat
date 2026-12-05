@@ -451,6 +451,7 @@ export function Goat2LiveViewWebView({
           allowsInlineMediaPlayback
           allowsPictureInPictureMediaPlayback={allowPictureInPicture}
           mediaPlaybackRequiresUserAction={false}
+          keyboardDisplayRequiresUserAction={false}
           style={{ flex: 1, backgroundColor: background }}
           onError={() => setWebViewError(String(gt("Browser viewer could not load.")))}
           onHttpError={() => setWebViewError(String(gt("Browser viewer could not load.")))}
