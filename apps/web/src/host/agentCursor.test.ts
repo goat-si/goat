@@ -3,6 +3,7 @@ import { HostClient } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import type { ClientFrame, HostFrame } from "./wire.ts";
+import { noteBrowserOwner, notePersonInput, reloadPersonHoldsForTests, usePersonHeldBrowserTabs } from "../v1/seam/goat2/browser/personHold.ts";
 import {
   isBrowserTabCursorTargetId,
   isDesktopComputerUseCursor,
@@ -206,3 +207,56 @@ it("accepts owners only for the current local subscription, orders them, and cle
     expect(late).toEqual([]);
     offReplay(); off(); unwatch();
   });
+
+it("preserves a pending takeover across a same-host reconnect and handles a restarted epoch", () => {
+  reloadPersonHoldsForTests();
+  const t = new ScriptedTransport();
+  const client = new HostClient(t, { outbox: memoryStorage(), cache: null, demo: null });
+  const off = client.subscribeBrowserOwners(noteBrowserOwner);
+  t.open();
+  const unwatch = client.watchThread("t-c");
+  const sub = () => {
+    const found = t.sent.findLast((f) => f.type === "subscribe_thread" && f.threadId === "t-c");
+    if (!found || found.type !== "subscribe_thread") throw new Error("missing subscription");
+    return found.subId;
+  };
+  const emit = (owner: string, sequence: number) => t.emit({ type: "browser_tab_owner", subId: sub(), threadId: "t-c", tabId: "tab", generation: 1, sequence, owner });
+  const ready = (ownerEpoch: string) => t.emit({ type: "browser_tab_owners_caught_up", subId: sub(), threadId: "t-c", ownerEpoch });
+  emit("agent", 100); ready("host-1");
+  notePersonInput("t-c", "tab", "human");
+  notePersonInput("t-c", "tab", "none");
+  t.close(); t.open();
+  emit("agent", 100); ready("host-1");
+  expect(usePersonHeldBrowserTabs.getState().local.tab).toBeDefined();
+  emit("person", 101); emit("agent", 102);
+  expect(usePersonHeldBrowserTabs.getState().local.tab).toBeUndefined();
+  notePersonInput("t-c", "tab", "human");
+  notePersonInput("t-c", "tab", "none");
+  t.close(); t.open();
+  emit("person", 1); ready("host-2"); emit("agent", 2);
+  expect(usePersonHeldBrowserTabs.getState().local.tab).toBeUndefined();
+  unwatch(); off(); client.close(); reloadPersonHoldsForTests();
+});
+
+it("fences stale listener state before replaying a restarted host to a late subscriber", () => {
+  reloadPersonHoldsForTests();
+  const t = new ScriptedTransport();
+  const client = new HostClient(t, { outbox: memoryStorage(), cache: null, demo: null });
+  t.open();
+  const unwatch = client.watchThread("t-c");
+  const off = client.subscribeBrowserOwners(noteBrowserOwner);
+  const sub = () => {
+    const found = t.sent.findLast((f) => f.type === "subscribe_thread" && f.threadId === "t-c");
+    if (!found || found.type !== "subscribe_thread") throw new Error("missing subscription");
+    return found.subId;
+  };
+  const emit = (owner: string, sequence: number) => t.emit({ type: "browser_tab_owner", subId: sub(), threadId: "t-c", tabId: "tab", generation: 1, sequence, owner });
+  const ready = (ownerEpoch: string) => t.emit({ type: "browser_tab_owners_caught_up", subId: sub(), threadId: "t-c", ownerEpoch });
+  emit("agent", 1); ready("host-1");
+  notePersonInput("t-c", "tab", "human"); emit("person", 2); notePersonInput("t-c", "tab", "none");
+  off(); t.close(); t.open();
+  emit("agent", 100); ready("host-2");
+  const offAgain = client.subscribeBrowserOwners(noteBrowserOwner);
+  expect(usePersonHeldBrowserTabs.getState().local.tab).toBeDefined();
+  unwatch(); offAgain(); client.close(); reloadPersonHoldsForTests();
+});
