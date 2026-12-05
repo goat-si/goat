@@ -9,7 +9,7 @@ use std::{
 };
 use tokio::{
     io::{Interest, unix::AsyncFd},
-    sync::Notify,
+    sync::{Notify, watch},
     task::JoinSet,
 };
 
@@ -73,7 +73,7 @@ async fn monitor(mut fd: AsyncFd<File>, kind: Kind, notify: Arc<Notify>) {
 
 /// Watch system and current leaf and constrained cgroup PSI and cgroup memory events. Missing or
 /// inaccessible sources are nonfatal. Dropping this future aborts all monitors and closes fds.
-pub async fn watch(notify: Arc<Notify>) {
+pub async fn watch(notify: Arc<Notify>, coverage: watch::Sender<crate::PressureEventCoverage>) {
     let mut tasks = JoinSet::new();
     let mut failures = 0usize;
     let mut add =
@@ -95,7 +95,24 @@ pub async fn watch(notify: Arc<Notify>) {
     if failures > 0 {
         tracing::debug!(failures, "some Linux memory event sources unavailable");
     }
-    while tasks.join_next().await.is_some() {}
+    // Linux samples sysfs power at each maintenance tick; no native power event is required.
+    coverage.send_replace(crate::PressureEventCoverage {
+        essential: failures == 0,
+        power: true,
+    });
+    watch_tasks(tasks, notify, coverage).await;
+}
+
+async fn watch_tasks(
+    mut tasks: JoinSet<()>,
+    notify: Arc<Notify>,
+    coverage: watch::Sender<crate::PressureEventCoverage>,
+) {
+    while tasks.join_next().await.is_some() {
+        tracing::debug!("Linux memory event source stopped");
+        coverage.send_replace(crate::PressureEventCoverage::default());
+        notify.notify_one();
+    }
     std::future::pending::<()>().await;
 }
 
@@ -156,6 +173,28 @@ mod tests {
         assert!(file.stream_position().unwrap() > 0);
     }
 
+    #[tokio::test]
+    async fn lost_registration_disables_coverage_and_wakes_sampler() {
+        let notify = Arc::new(Notify::new());
+        let (tx, mut rx) = watch::channel(crate::PressureEventCoverage {
+            essential: true,
+            power: true,
+        });
+        let (end, wait) = tokio::sync::oneshot::channel::<()>();
+        let mut tasks = JoinSet::new();
+        tasks.spawn(async move {
+            let _ = wait.await;
+        });
+        let watcher = tokio::spawn(watch_tasks(tasks, notify.clone(), tx));
+        end.send(()).unwrap();
+        rx.changed().await.unwrap();
+        assert!(!rx.borrow().essential);
+        tokio::time::timeout(Duration::from_secs(2), notify.notified())
+            .await
+            .unwrap();
+        watcher.abort();
+    }
+
     #[test]
     fn trigger_bytes_include_kernel_required_terminator() {
         assert_eq!(TRIGGERS, ["some 200000 2000000\n", "full 400000 2000000\n"]);
@@ -164,7 +203,8 @@ mod tests {
     #[tokio::test]
     async fn native_registration_and_teardown_smoke() {
         let notify = Arc::new(Notify::new());
-        let task = tokio::spawn(watch(notify));
+        let (coverage, _) = watch::channel(crate::PressureEventCoverage::default());
+        let task = tokio::spawn(watch(notify, coverage));
         tokio::task::yield_now().await;
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());

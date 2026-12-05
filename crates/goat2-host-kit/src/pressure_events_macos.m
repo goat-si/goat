@@ -32,7 +32,7 @@
 
 // The writer is transferred to this registration. Individual registration failures do not
 // disable the remaining sources; the periodic sampler remains authoritative.
-void *goat_pressure_start(int writer_fd) {
+void *goat_pressure_start(int writer_fd, int *coverage) {
     int one = 1;
     if (setsockopt(writer_fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) != 0) {
         close(writer_fd); return NULL;
@@ -60,6 +60,7 @@ void *goat_pressure_start(int writer_fd) {
                                  ^(__unused int t) { [writer wake:'P']; }) == NOTIFY_STATUS_OK) {
         watch.powerToken = token;
     }
+    *coverage = (watch.memory && watch.thermal ? 1 : 0) | (watch.powerToken >= 0 ? 2 : 0);
     return (__bridge_retained void *)watch;
 }
 

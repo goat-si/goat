@@ -12,6 +12,12 @@ pub mod net;
 pub mod owner_acl;
 pub mod power;
 pub mod pressure;
+/// Registration status for native pressure hints. Missing essential hints require fast sampling.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PressureEventCoverage {
+    pub essential: bool,
+    pub power: bool,
+}
 #[cfg(target_os = "linux")]
 pub mod pressure_events;
 #[cfg(windows)]

@@ -8,7 +8,7 @@ use std::{
     },
     thread,
 };
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::{
@@ -126,11 +126,15 @@ impl MemoryState {
 
 // Low is level-signalled, so wait for it only while clear. While low is
 // active, bounded rechecks detect recovery even when high never signals.
-fn monitor(stop: Handle, low: Handle, notify: Arc<Notify>, mut observed: impl FnMut(bool)) {
+fn monitor(stop: Handle, low: Handle, notify: Arc<Notify>, mut observed: impl FnMut(bool)) -> bool {
     let mut state = MemoryState::default();
     loop {
         // SAFETY: low lives for the worker; a zero-time wait does not retain it.
-        let signalled = unsafe { WaitForSingleObject(low.raw(), 0) } == WAIT_OBJECT_0;
+        let result = unsafe { WaitForSingleObject(low.raw(), 0) };
+        if result != WAIT_OBJECT_0 && result != WAIT_TIMEOUT {
+            return false;
+        }
+        let signalled = result == WAIT_OBJECT_0;
         if state.update(signalled) {
             notify.notify_one();
         }
@@ -141,10 +145,10 @@ fn monitor(stop: Handle, low: Handle, notify: Arc<Notify>, mut observed: impl Fn
         // SAFETY: all handles remain open until this wait has returned.
         let result = unsafe { WaitForMultipleObjects(count, handles.as_ptr(), 0, timeout) };
         if result == WAIT_OBJECT_0 {
-            break;
+            return true;
         }
         if result != WAIT_TIMEOUT && !(WAIT_OBJECT_0 + 1..WAIT_OBJECT_0 + count).contains(&result) {
-            break;
+            return false;
         }
     }
 }
@@ -163,7 +167,11 @@ impl Drop for Worker {
         }
     }
 }
-fn start_memory(notify: Arc<Notify>) -> Option<Worker> {
+fn start_memory(
+    notify: Arc<Notify>,
+    coverage: watch::Sender<crate::PressureEventCoverage>,
+    power: bool,
+) -> Option<Worker> {
     // SAFETY: unnamed manual-reset event with default security.
     let stop = Handle::new(unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) })?;
     // A separate event keeps ownership in the worker while the caller can signal it.
@@ -190,10 +198,33 @@ fn start_memory(notify: Arc<Notify>) -> Option<Worker> {
     // SAFETY: native registrations have no pointer arguments.
     let low =
         Handle::new(unsafe { CreateMemoryResourceNotification(LowMemoryResourceNotification) })?;
+    coverage.send_replace(crate::PressureEventCoverage {
+        essential: true,
+        power,
+    });
+    let lost_coverage = coverage.clone();
     let thread = thread::Builder::new()
         .name("goat-pressure-windows".into())
-        .spawn(move || monitor(worker_stop, low, notify, |_| {}))
-        .ok()?;
+        .spawn(move || {
+            if !monitor(worker_stop, low, notify.clone(), |_| {}) {
+                tracing::debug!("Windows memory event wait failed");
+                lost_coverage.send_replace(crate::PressureEventCoverage {
+                    essential: false,
+                    power,
+                });
+                notify.notify_one();
+            }
+        });
+    let thread = match thread {
+        Ok(thread) => thread,
+        Err(_) => {
+            coverage.send_replace(crate::PressureEventCoverage {
+                essential: false,
+                power,
+            });
+            return None;
+        }
+    };
     Some(Worker {
         stop,
         thread: Some(thread),
@@ -201,9 +232,12 @@ fn start_memory(notify: Arc<Notify>) -> Option<Worker> {
 }
 
 /// Dropping the watcher stops the wait before closing its handles.
-pub async fn watch(notify: Arc<Notify>) {
+pub async fn watch(notify: Arc<Notify>, coverage: watch::Sender<crate::PressureEventCoverage>) {
     let _power = Power::register(&notify);
-    let _memory = start_memory(notify);
+    let _memory = start_memory(notify, coverage.clone(), _power.is_some());
+    if _memory.is_none() {
+        tracing::debug!("Windows memory event registration unavailable");
+    }
     std::future::pending::<()>().await;
 }
 
@@ -359,7 +393,8 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), second.notified())
                 .await
                 .expect("second initial power callback");
-            let memory = start_memory(first).expect("memory registration");
+            let (coverage, _) = watch::channel(crate::PressureEventCoverage::default());
+            let memory = start_memory(first, coverage, true).expect("memory registration");
             drop(a);
             drop(memory);
             drop(b);

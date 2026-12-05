@@ -9,6 +9,16 @@ pub(super) struct Schedule {
 }
 
 impl Schedule {
+    pub(super) fn sampled_with_coverage(
+        &mut self,
+        now: Instant,
+        active: bool,
+        pressure: bool,
+        battery: Option<bool>,
+        coverage: bool,
+    ) {
+        self.sampled(now, active, pressure || !coverage, battery);
+    }
     pub(super) fn new(now: Instant, fixed: Option<Duration>) -> Self {
         Self {
             deadline: now,
@@ -150,6 +160,20 @@ pub(super) async fn wait_for_sample<T>(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn missing_or_lost_coverage_keeps_fast_cadence() {
+        let now = Instant::now();
+        let mut s = Schedule::new(now, None);
+        s.sampled_with_coverage(now, false, false, Some(true), false);
+        assert_eq!(s.interval(), Duration::from_secs(30));
+        s.sampled_with_coverage(now, false, false, Some(true), true);
+        assert_eq!(s.interval(), Duration::from_secs(300));
+        s.sampled_with_coverage(now, false, false, None, true);
+        assert_eq!(s.interval(), Duration::from_secs(120));
+        s.sampled_with_coverage(now, false, false, Some(true), false);
+        assert_eq!(s.interval(), Duration::from_secs(30));
+    }
 
     #[test]
     fn adaptive_schedule_transitions_and_coalesces_hints() {

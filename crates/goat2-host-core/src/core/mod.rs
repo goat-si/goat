@@ -5209,10 +5209,12 @@ impl Host {
             self.spawn_disk_monitor(clock_origin);
         }
         let events = self.inner.pressure_refresh.clone();
+        let (coverage_tx, coverage_rx) =
+            tokio::sync::watch::channel(goat2_host_kit::PressureEventCoverage::default());
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if adaptive {
             let events = events.clone();
-            let watcher = tokio::spawn(goat2_host_kit::pressure_events::watch(events));
+            let watcher = tokio::spawn(goat2_host_kit::pressure_events::watch(events, coverage_tx));
             self.track(&watcher);
         }
         let task = tokio::spawn(async move {
@@ -5274,7 +5276,14 @@ impl Host {
                                 .pressure
                                 .has_pending_stalls(std::time::SystemTime::now()));
                     was_active = *active.borrow_and_update() > 0;
-                    schedule.sampled(tokio::time::Instant::now(), was_active, pending, battery);
+                    let coverage = *coverage_rx.borrow();
+                    schedule.sampled_with_coverage(
+                        tokio::time::Instant::now(),
+                        was_active,
+                        pending,
+                        if coverage.power { battery } else { None },
+                        coverage.essential,
+                    );
                     if host.new_run_pressure_held() {
                         schedule.cap_hard_hold(tokio::time::Instant::now());
                     }

@@ -7,11 +7,11 @@ use std::{
 };
 use tokio::{
     io::{Interest, unix::AsyncFd},
-    sync::Notify,
+    sync::{Notify, watch},
 };
 
 unsafe extern "C" {
-    fn goat_pressure_start(writer: libc::c_int) -> *mut libc::c_void;
+    fn goat_pressure_start(writer: libc::c_int, coverage: *mut libc::c_int) -> *mut libc::c_void;
     fn goat_pressure_stop(handle: *mut libc::c_void);
 }
 
@@ -25,28 +25,44 @@ impl Drop for Registration {
     }
 }
 
-fn register() -> io::Result<(Registration, AsyncFd<UnixStream>)> {
+fn register() -> io::Result<(
+    Registration,
+    AsyncFd<UnixStream>,
+    crate::PressureEventCoverage,
+)> {
     let (socket, writer) = goat2_engine_api::spawn_guard::unix_stream_pair()?;
     socket.set_nonblocking(true)?;
     writer.set_nonblocking(true)?;
     // SAFETY: ownership of the writer descriptor transfers to the native registration,
     // including on failure. The callback never accesses Rust state.
-    let handle = unsafe { goat_pressure_start(writer.into_raw_fd()) };
+    let mut bits = 0;
+    let handle = unsafe { goat_pressure_start(writer.into_raw_fd(), &mut bits) };
     if handle.is_null() {
         return Err(io::Error::last_os_error());
     }
     let registration = Registration(handle);
     // SAFETY: UnixStream owns a stable descriptor until the AsyncFd is dropped.
     let fd = unsafe { AsyncFd::register_with_interest(socket, Interest::READABLE) }?;
-    Ok((registration, fd))
+    Ok((
+        registration,
+        fd,
+        crate::PressureEventCoverage {
+            essential: bits & 1 != 0,
+            power: bits & 2 != 0,
+        },
+    ))
 }
 
 /// Watch for OS hints until dropped. Failure leaves the periodic sampler in charge.
-pub async fn watch(notify: Arc<Notify>) {
-    let Ok((_registration, fd)) = register() else {
+pub async fn watch(notify: Arc<Notify>, coverage: watch::Sender<crate::PressureEventCoverage>) {
+    let Ok((_registration, fd, registered)) = register() else {
         tracing::debug!("macOS pressure event registration unavailable");
         return;
     };
+    if !registered.essential || !registered.power {
+        tracing::debug!(?registered, "macOS pressure event sources incomplete");
+    }
+    coverage.send_replace(registered);
     loop {
         let Ok(mut ready) = fd.readable().await else {
             break;
@@ -60,6 +76,9 @@ pub async fn watch(notify: Arc<Notify>) {
             Err(_) => continue,
         }
     }
+    tracing::debug!("macOS pressure event reader stopped");
+    coverage.send_replace(crate::PressureEventCoverage::default());
+    notify.notify_one();
 }
 
 #[cfg(test)]
@@ -126,8 +145,8 @@ mod tests {
     #[tokio::test]
     async fn native_initial_and_foundation_wakes_and_repeated_teardown() {
         for _ in 0..10 {
-            let (first, fd) = register().unwrap();
-            let (second, other) = register().unwrap();
+            let (first, fd, _) = register().unwrap();
+            let (second, other, _) = register().unwrap();
             wake(&fd, b'I').await;
             wake(&other, b'I').await;
             post_thermal();
