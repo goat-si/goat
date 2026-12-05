@@ -2573,18 +2573,20 @@ fn abs_path(unix: &str) -> String {
     }
 }
 
-/// The catalog's worktree examples name Unix paths ("/example"). On Windows their repo/path gets a
-/// drive so the example is a valid call there too; every other example is sent as written.
+/// The catalog's worktree and project.clone examples name Unix paths ("/example"). On Windows their
+/// absolute-path fields get a drive so the example is a valid call there too; every other example
+/// is sent as written.
 fn os_example_args(path: &str, args: &Value) -> Value {
     let mut args = args.clone();
-    if matches!(
-        path,
-        "worktree.inventory" | "worktree.remove" | "worktree.cleanup"
-    ) {
-        for field in ["repo", "path"] {
-            if let Some(value) = args.get(field).and_then(Value::as_str) {
-                args[field] = json!(abs_path(value));
-            }
+    let fields: &[&str] = match path {
+        "worktree.inventory" | "worktree.cleanup" => &["repo"],
+        "worktree.remove" => &["path"],
+        "project.clone" => &["targetDir"],
+        _ => &[],
+    };
+    for field in fields {
+        if let Some(value) = args.get(*field).and_then(Value::as_str) {
+            args[*field] = json!(abs_path(value));
         }
     }
     args
@@ -4125,8 +4127,8 @@ async fn worktree_cleanup_validates_and_replays() {
     );
 }
 
-/// On Windows a path without a drive ("/a") is not absolute: worktree calls naming one are refused
-/// before they reach the host, as a relative path is on every OS.
+/// On Windows a path without a drive ("/a") is not absolute: worktree and project.clone calls naming
+/// one are refused before they reach the host, as a relative path is on every OS.
 #[tokio::test]
 async fn worktree_paths_that_are_not_absolute_are_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -4140,6 +4142,10 @@ async fn worktree_paths_that_are_not_absolute_are_refused() {
             ("worktree.remove", json!({"clientRequestId":"k", "path":p})),
             ("worktree.cleanup", json!({"clientRequestId":"k", "repo":p})),
             ("worktree.inventory", json!({"repo":p})),
+            (
+                "project.clone",
+                json!({"repository":"https://github.com/o/r.git", "targetDir":p, "clientRequestId":"k"}),
+            ),
         ] {
             let result = call(&url, "good", "goat_call", json!({"path":path, "args":args})).await;
             assert_eq!(
