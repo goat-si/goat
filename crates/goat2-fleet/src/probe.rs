@@ -8,7 +8,7 @@
 //! available memory is what Activity Monitor leaves out of Memory Used (v1 read free + inactive +
 //! speculative pages), and the kernel's pressure level and the VM counters come along so pressure
 //! can be judged by them; on Linux MemAvailable capped by the limited cgroups this process runs in
-//! (v1 read its own cgroup only), plus PSI (the machine's, and the tightest cgroup's); on Windows
+//! (v1 read its own cgroup only), plus PSI (the machine's and every limited cgroup's); on Windows
 //! Task Manager's Available (v1 read Node's os.freemem(), the same ullAvailPhys), the commit charge
 //! against its limit and Windows' own low-memory event, plus CPU and disk, which v1 read through
 //! Node and GOAT 2 did not read on Windows at all.
@@ -344,16 +344,13 @@ mod sys {
             machine.0,
             machine.1,
         );
-        // The tightest limited cgroup stalls on its own limit while the machine may not.
-        let cgroup_psi = levels
+        // A limited cgroup stalls on its own limit while the machine may not: every limited
+        // level's PSI counts, with the machine's.
+        let psi = levels
             .iter()
-            .min_by_key(|(l, _)| l.available())
-            .and_then(|(_, dir)| std::fs::read_to_string(dir.join("memory.pressure")).ok())
-            .and_then(|t| crate::memory::Psi::parse(&t));
-        let psi = match (system_psi, cgroup_psi) {
-            (Some(a), Some(b)) => Some(a.worst(b)),
-            (a, b) => a.or(b),
-        };
+            .filter_map(|(_, dir)| std::fs::read_to_string(dir.join("memory.pressure")).ok())
+            .filter_map(|t| crate::memory::Psi::parse(&t))
+            .fold(system_psi, |acc, p| Some(acc.map_or(p, |a| a.worst(p))));
         Some(MemoryReading {
             available,
             total,
@@ -363,12 +360,10 @@ mod sys {
         })
     }
 
-    /// Every cgroup v2 level from this process's own up to the root that has a memory limit
-    /// (GOAT 1 read only its own, HostResources.ts:97-103,184-200 @916b5ccc1b2), with its folder.
-    /// Assumes the usual cgroup2 mount at /sys/fs/cgroup.
+    /// This process's limited cgroup v2 levels ([crate::memory::cgroup_levels]), from the usual
+    /// cgroup2 mount at /sys/fs/cgroup.
     #[cfg(target_os = "linux")]
     fn cgroup_levels() -> Vec<(crate::memory::CgroupLevel, std::path::PathBuf)> {
-        let root = Path::new("/sys/fs/cgroup");
         let Some(own) = std::fs::read_to_string("/proc/self/cgroup")
             .ok()
             .and_then(|t| {
@@ -378,26 +373,7 @@ mod sys {
         else {
             return Vec::new();
         };
-        let mut dir = root.join(own.trim_start_matches('/'));
-        let mut levels = Vec::new();
-        // A cgroup path is short; the bound only guards against a strange mount.
-        for _ in 0..64 {
-            if dir == root || !dir.starts_with(root) {
-                break;
-            }
-            let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
-            if let Some(level) = crate::memory::CgroupLevel::parse(
-                &read("memory.max"),
-                &read("memory.current"),
-                &read("memory.stat"),
-            ) {
-                levels.push((level, dir.clone()));
-            }
-            if !dir.pop() {
-                break;
-            }
-        }
-        levels
+        crate::memory::cgroup_levels(Path::new("/sys/fs/cgroup"), &own)
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]

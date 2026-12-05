@@ -207,3 +207,33 @@ fn a_limited_cgroup_caps_available_memory_as_docker_and_the_kubelet_count_it() {
     let system = Psi::parse(&block(LINUX_CGROUP, "/proc/pressure/memory")).unwrap();
     assert_eq!(cgroup.worst(system).some_avg60, 0.01);
 }
+
+#[test]
+fn cgroup_levels_are_read_from_the_own_cgroup_up_to_the_mount_root() {
+    let write = |dir: &std::path::Path, max: &str, current: &str| {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("memory.max"), max).unwrap();
+        std::fs::write(dir.join("memory.current"), current).unwrap();
+        std::fs::write(dir.join("memory.stat"), "anon 1\ninactive_file 100\n").unwrap();
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    // A container with its own cgroup namespace: /proc/self/cgroup reads 0::/ and its limit is
+    // at the mount root (review: the walk used to stop before reading the root).
+    write(root, "4000\n", "1100\n");
+    let levels = cgroup_levels(root, "/");
+    assert_eq!(levels.len(), 1);
+    assert_eq!(levels[0].0.available(), 3000);
+    // A host: the limit sits on a slice above the own cgroup, nothing at the leaf or the root.
+    let host = tempfile::tempdir().unwrap();
+    let slice = host.path().join("system.slice/pod");
+    write(&slice, "8000\n", "2100\n");
+    write(&slice.join("agent/workload"), "max\n", "2000\n");
+    std::fs::create_dir_all(host.path().join("system.slice")).unwrap();
+    let levels = cgroup_levels(host.path(), "/system.slice/pod/agent/workload\n");
+    assert_eq!(levels.len(), 1, "{levels:?}");
+    assert_eq!(levels[0].1, slice);
+    assert_eq!(levels[0].0.available(), 6000);
+    // No cgroup file at all (cgroup v1, or not Linux): no levels.
+    assert!(cgroup_levels(&host.path().join("missing"), "/x").is_empty());
+}

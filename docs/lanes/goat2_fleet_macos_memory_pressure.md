@@ -135,7 +135,7 @@ checked against system_cmds `vm_stat.c` by hand.
 - That estimate counts active file cache as used. On pen-cc-03 (Cursor Cloud KVM VM, the GOAT host in a 15.7 GB
   cgroup) it left 4.7 GB while MemAvailable said 12.4 GB, because 7.4 GB of the cgroup was active file cache. So the
   lane shows the capped number (what Docker and the kubelet show) and judges pressure by the machine's MemAvailable
-  plus the worse of the machine's and the tightest cgroup's PSI: a cgroup really short of memory stalls on its
+  plus the worst of the machine's and every limited cgroup's PSI: a cgroup really short of memory stalls on its
   limit, and that is what raises the level.
 - In a VM, guest MemAvailable and PSI describe the guest only; host-side reclaim of the VM's memory or a balloon
   can slow it without guest PSI moving.
@@ -183,7 +183,7 @@ Sources: Aside research run 2026-12-05.
 |---|---|---|---|
 | available memory shown | physical - (App Memory + Wired + Compressed), as Activity Monitor | MemAvailable, capped by a limited cgroup (limit - (usage - inactive_file)) | ullAvailPhys, Task Manager's Available |
 | elevated | kernel level warn, or swap traffic >= 16 MiB/s | MemAvailable <= 10% (v1), or PSI some avg60 >= 10% | Available <= 10% (v1), or commit >= 90% of its limit |
-| critical | kernel level critical, or swap traffic >= 128 MiB/s | MemAvailable <= 5% (v1), or PSI full avg10 >= 20% (the machine's or the tightest cgroup's) | Available <= 5% (v1), commit >= 97%, or Windows' low-memory event |
+| critical | kernel level critical, or swap traffic >= 128 MiB/s | MemAvailable <= 5% (v1), or PSI full avg10 >= 20% (the machine's or any limited cgroup's) | Available <= 5% (v1), commit >= 97%, or Windows' low-memory event |
 | never a signal | free pages, inactive pages, file cache, swap file size | the cgroup estimate (it counts active cache as used) | hard faults alone, paging file size |
 
 Every reading still has to hold for v1's sustain time (3 minutes) before the level rises, and everything has to
@@ -244,8 +244,8 @@ and pressure reasons keep `signal: "memory"`.
 ## 6b. What changed (slice 2, Rust: Linux cgroups and Windows, stacked on slice 1)
 
 - `crates/goat2-fleet/src/probe.rs` Linux: walks every cgroup v2 level from the host's own up to the root and caps
-  available and total memory by the tightest limited level (`memory::CgroupLevel`, `cgroup_memory`); PSI is the worse
-  of `/proc/pressure/memory` and that level's `memory.pressure`; the machine's own MemAvailable/MemTotal ride along
+  available and total memory by the tightest limited level (`memory::CgroupLevel`, `cgroup_memory`); PSI is the worst
+  of `/proc/pressure/memory` and every limited level's `memory.pressure`; the machine's own MemAvailable/MemTotal ride along
   as `Reading::machine_memory`, and pressure judges those (plus PSI), never the cache-counting estimate.
 - `crates/goat2-fleet/src/probe.rs` Windows (new `cfg(windows)` module, `windows-sys` for goat2-fleet with the
   FileSystem, Memory and SystemInformation features): Available and the commit charge/limit from

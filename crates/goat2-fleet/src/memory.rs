@@ -342,6 +342,35 @@ pub fn cgroup_memory(levels: &[CgroupLevel], available: u64, total: u64) -> (u64
     })
 }
 
+/// Every cgroup v2 level that has a memory limit, from `own` (the path in /proc/self/cgroup's
+/// `0::<path>` line) up to and including the mount `root`, with its folder (GOAT 1 read only its
+/// own level, HostResources.ts:97-103,184-200 @916b5ccc1b2). The root counts: inside a container
+/// with its own cgroup namespace the path is `/` and the container's limit sits at the mount root
+/// (the host's real root has no memory.max, so nothing is read there). Unreadable levels are
+/// skipped.
+pub fn cgroup_levels(root: &std::path::Path, own: &str) -> Vec<(CgroupLevel, std::path::PathBuf)> {
+    let mut dir = root.join(own.trim().trim_start_matches('/'));
+    let mut levels = Vec::new();
+    // A cgroup path is short; the bound only guards against a strange path.
+    for _ in 0..64 {
+        if !dir.starts_with(root) {
+            break;
+        }
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+        if let Some(level) = CgroupLevel::parse(
+            &read("memory.max"),
+            &read("memory.current"),
+            &read("memory.stat"),
+        ) {
+            levels.push((level, dir.clone()));
+        }
+        if dir == root || !dir.pop() {
+            break;
+        }
+    }
+    levels
+}
+
 impl Psi {
     /// The worse of two readings, field by field (the machine's and a limited cgroup's).
     pub fn worst(self, other: Psi) -> Psi {
