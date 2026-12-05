@@ -91,6 +91,10 @@ pub enum FakeCall {
         thread_id: ThreadId,
         turn_id: String,
     },
+    StopHeldTurn {
+        thread_id: ThreadId,
+        native_turn_id: String,
+    },
     Answer {
         thread_id: ThreadId,
         key: String,
@@ -1601,6 +1605,18 @@ impl EngineSession for FakeSession {
             });
         }
         Ok(())
+    }
+
+    async fn stop_held_turn(
+        &self,
+        native_turn_id: &str,
+    ) -> Result<goat2_contracts::StopHeldTurnOutcome, EngineError> {
+        let mut shared = self.engine.shared.lock().expect("fake");
+        shared.calls.push(FakeCall::StopHeldTurn {
+            thread_id: self.thread_id.clone(),
+            native_turn_id: native_turn_id.to_owned(),
+        });
+        Ok(goat2_contracts::StopHeldTurnOutcome::Stopping)
     }
 
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {

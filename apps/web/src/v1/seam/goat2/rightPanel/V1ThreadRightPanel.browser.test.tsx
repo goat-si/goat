@@ -75,9 +75,24 @@ it("keeps tabs at 192px when there is room, and the top row holds only tabs, +, 
   const buttons = [...bar.querySelectorAll<HTMLElement>("button")].filter((button) => !button.closest('[role="tab"]'));
   expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
     "Add panel surface",
-    "Toggle right panel",
     "Restore panel size",
+    "Toggle right panel",
   ]);
+});
+
+it("keeps the panel toggle last when open and hides maximize when closed", async () => {
+  await page.viewport(1280, 800);
+  openTerminals(1);
+  useRightPanelStore.getState().setMaximized(ref, false);
+  const row = await mount(1100);
+  const bar = row.querySelector<HTMLElement>("[data-right-panel-tabbar]")!;
+  const controls = () => [...bar.querySelectorAll<HTMLButtonElement>("button")]
+    .filter((button) => !button.closest('[role="tab"]'))
+    .map((button) => button.getAttribute("aria-label"));
+  expect(controls().slice(-2)).toEqual(["Maximize panel", "Toggle right panel"]);
+  await userEvent.click(bar.querySelector<HTMLButtonElement>('[aria-label="Toggle right panel"]')!);
+  await expect.poll(() => row.querySelector('[aria-label="Maximize panel"]')).toBeNull();
+  expect(row.querySelector('[data-right-panel-tabbar]')).toBeNull();
 });
 
 it("closes a tab on middle click and opens a tab only on Enter after arrow focus", async () => {

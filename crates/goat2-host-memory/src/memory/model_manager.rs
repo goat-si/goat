@@ -7,7 +7,8 @@
 //!   verification, symlink rejection, and atomic `sync_all` + rename promotion.
 //! - Live status broadcasting (`watch::Receiver<MemorySemanticStatus>`) with aggregate progress
 //!   across all manifest artifacts, proxy/offline error classification, metered-network deferral,
-//!   and 10-minute idle auto-unload that never unloads while any session is active.
+//!   and idle auto-unload a fixed time after the last embedding call, whether or not engine
+//!   sessions are active (PERF-P0-01: a busy host always has one, so the model never unloaded).
 
 pub use goat2_memory::semantic::BEKKO_MODEL_ID;
 use std::collections::HashSet;
@@ -375,7 +376,7 @@ impl AsyncRead for DuplexErrorReader {
     }
 }
 
-/// Manages download, SHA-256 verification, prewarm, status broadcasting, and 10-minute idle
+/// Manages download, SHA-256 verification, prewarm, status broadcasting, and idle
 /// auto-unload for `hotchpotch/bekko-embedding-v1-a8m`.
 pub struct BekkoModelManager {
     model_dir: PathBuf,
@@ -401,7 +402,7 @@ pub struct BekkoModelManager {
 
 impl BekkoModelManager {
     /// Creates a new model manager using the default Bekko `a8m` manifest, `reqwest` byte source,
-    /// and 10-minute idle auto-unload timeout.
+    /// and the idle auto-unload timeout (`MEMORY_SEMANTIC_IDLE_UNLOAD_SECS` after the last embedding).
     pub fn new(data_dir: PathBuf, enabled: bool) -> Arc<Self> {
         let manifest = BekkoModelManifest::default_manifest();
         let source: Arc<dyn BekkoByteSource> = match ReqwestBekkoByteSource::new() {
@@ -519,11 +520,15 @@ impl BekkoModelManager {
         }
         self.touch_used();
         let guard = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.is_ready() {
+        let out = if guard.is_ready() {
             f(Some(&*guard as &dyn Embedder))
         } else {
             f(None)
-        }
+        };
+        // Stamp the end of the use too, before the lock is released: an embedding longer than
+        // the idle timeout is not idle the moment it finishes.
+        self.touch_used();
+        out
     }
 
     /// Returns `<data_dir>/models/bekko-embedding-v1-a8m/<rev>/`.
@@ -636,23 +641,23 @@ impl BekkoModelManager {
         detect_os_metered_network().await
     }
 
-    /// Records that an engine session became active, preventing idle unload while active.
+    /// Records that an engine session became active. Sessions do not keep the model loaded: only
+    /// embedding use does (the service rewarms the model on a session start).
     pub fn on_session_started(&self) {
         self.active_sessions.fetch_add(1, Ordering::SeqCst);
         self.touch_used();
     }
 
-    /// Records that an engine session ended; starts the idle countdown once count reaches 0.
+    /// Records that an engine session ended. Not an embedding use: the idle countdown keeps running.
     pub fn on_session_ended(&self) {
         let _ = self
             .active_sessions
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
                 Some(cur.saturating_sub(1))
             });
-        self.touch_used();
     }
 
-    /// Current active session count preventing idle unload.
+    /// Current active engine session count (status only; it does not hold the model).
     pub fn active_sessions(&self) -> usize {
         self.active_sessions.load(Ordering::SeqCst)
     }
@@ -934,6 +939,8 @@ impl BekkoModelManager {
                     Err(err) => Err((guard.semantic_state(), err.to_string())),
                 }
             };
+            // Parsing tokenizer.json peaks near 400 MB and glibc keeps that heap after the parse.
+            goat2_host_kit::heap::release_free_heap();
             return match loaded {
                 Ok(ram_bytes) => {
                     self.loaded.store(true, Ordering::SeqCst);
@@ -983,6 +990,7 @@ impl BekkoModelManager {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .unload();
+        goat2_host_kit::heap::release_free_heap();
         let enabled = self.is_enabled();
         let installed = check_manifest_installed_sync(&self.model_dir, &self.manifest);
         self.update_status(|st| {
@@ -997,13 +1005,10 @@ impl BekkoModelManager {
         })
     }
 
-    /// Unloads the model ONLY when loaded, `active_sessions == 0`, and `idle_unload_after` has
-    /// elapsed since the last use. Returns `true` if the model was unloaded.
+    /// Unloads the model ONLY when loaded and `idle_unload_after` has elapsed since the last
+    /// embedding use, active engine sessions or not. Returns `true` if the model was unloaded.
     pub fn maybe_unload_if_idle(&self) -> bool {
         if !self.loaded.load(Ordering::SeqCst) {
-            return false;
-        }
-        if self.active_sessions.load(Ordering::SeqCst) > 0 {
             return false;
         }
         let elapsed = self
@@ -1025,9 +1030,6 @@ impl BekkoModelManager {
         if !self.loaded.load(Ordering::SeqCst) {
             return false;
         }
-        if self.active_sessions.load(Ordering::SeqCst) > 0 {
-            return false;
-        }
         let elapsed = self
             .last_used_at
             .lock()
@@ -1039,9 +1041,19 @@ impl BekkoModelManager {
         let Ok(mut guard) = self.embedder.try_lock() else {
             return false;
         };
+        // An embedding may have run and finished between the check above and the lock.
+        let elapsed = self
+            .last_used_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .elapsed();
+        if elapsed < self.idle_unload_after {
+            return false;
+        }
         self.loaded.store(false, Ordering::SeqCst);
         guard.unload();
         drop(guard);
+        goat2_host_kit::heap::release_free_heap();
         let enabled = self.is_enabled();
         let installed = check_manifest_installed_sync(&self.model_dir, &self.manifest);
         self.update_status(|st| {
@@ -1936,6 +1948,32 @@ mod tests {
         }
     }
 
+    /// Fake backend whose embeddings take `delay` (a long index batch).
+    #[derive(Default)]
+    struct SlowInferenceBackend {
+        inner: FakeInferenceBackend,
+        delay: Duration,
+    }
+
+    impl BekkoInferenceBackend for SlowInferenceBackend {
+        fn load(&self, model: &Path, tokenizer: &Path) -> Result<u64, goat2_memory::MemoryError> {
+            self.inner.load(model, tokenizer)
+        }
+        fn unload(&self) {
+            self.inner.unload();
+        }
+        fn is_loaded(&self) -> bool {
+            self.inner.is_loaded()
+        }
+        fn embed_batch(
+            &self,
+            texts: &[String],
+        ) -> Result<Vec<Vec<f32>>, goat2_memory::MemoryError> {
+            std::thread::sleep(self.delay);
+            self.inner.embed_batch(texts)
+        }
+    }
+
     fn build_test_manifest(
         model_bytes: &[u8],
         tok_bytes: &[u8],
@@ -2294,8 +2332,10 @@ mod tests {
         assert_eq!(metered_source.calls(), 0);
     }
 
+    /// PERF-P0-01: the model unloads a fixed idle time after its last embedding use whether or not
+    /// engine sessions run (a busy host always has one), and a session ending is not a use.
     #[tokio::test(start_paused = true)]
-    async fn ten_minute_idle_auto_unload_respects_active_sessions() {
+    async fn idle_unload_follows_the_last_embedding_use_even_while_sessions_run() {
         let dir = tempdir().unwrap();
         let model_bytes = b"onnx-weights".to_vec();
         let tok_bytes = b"tokenizer".to_vec();
@@ -2334,38 +2374,94 @@ mod tests {
         );
         mgr.download().await.unwrap();
         mgr.set_inference_backend(Arc::new(FakeInferenceBackend::default()));
+        let idle = Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS);
         mgr.prewarm();
         assert!(mgr.is_vector_ready());
-        assert_eq!(mgr.status().ram_bytes, BEKKO_ESTIMATED_RAM_BYTES);
 
-        // Start a session and advance past 10 minutes: MUST NOT unload while active_sessions > 0.
+        // An embedding call restarts the countdown; an active session does not stop it.
         mgr.on_session_started();
-        tokio::time::advance(Duration::from_secs(
-            goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS + 120,
-        ))
-        .await;
+        tokio::time::advance(idle - Duration::from_secs(1)).await;
         assert!(!mgr.maybe_unload_if_idle());
-        assert!(mgr.is_vector_ready());
-        assert_eq!(mgr.status().state, MemorySemanticState::ReadyWarm);
+        mgr.with_ready_embedder(|emb| assert!(emb.is_some(), "warm embedder"));
+        tokio::time::advance(idle - Duration::from_secs(1)).await;
+        assert!(!mgr.maybe_unload_if_idle());
 
-        // End session: countdown starts fresh, so before 10 min it MUST stay warm.
+        // A session ending is not an embedding use: the countdown keeps running.
         mgr.on_session_ended();
-        tokio::time::advance(Duration::from_secs(
-            goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS - 1,
-        ))
-        .await;
-        assert!(!mgr.maybe_unload_if_idle());
-        assert!(mgr.is_vector_ready());
-
-        // Advance past 10 min with 0 active sessions: MUST unload to ReadyUnloaded, 0 RAM.
         tokio::time::advance(Duration::from_secs(2)).await;
         assert!(mgr.maybe_unload_if_idle());
         assert!(!mgr.is_vector_ready());
         assert_eq!(mgr.status().state, MemorySemanticState::ReadyUnloaded);
         assert_eq!(mgr.status().ram_bytes, 0);
+        assert!(!mgr.maybe_unload_if_idle(), "already unloaded");
 
-        // Calling again when already unloaded returns false.
-        assert!(!mgr.maybe_unload_if_idle());
+        // Rewarmed while a session runs, then unused: it unloads with the session still active.
+        mgr.on_session_started();
+        mgr.prewarm();
+        assert!(mgr.is_vector_ready());
+        tokio::time::advance(idle + Duration::from_secs(1)).await;
+        assert!(mgr.maybe_unload_if_idle_nonblocking());
+        assert!(!mgr.is_vector_ready());
+        assert_eq!(mgr.active_sessions(), 1);
+    }
+
+    /// An embedding that outlasts the idle timeout counts as a use until it ends: the reaper must
+    /// not unload the model the moment it finishes (review round 1, P2).
+    #[tokio::test]
+    async fn embedding_longer_than_the_idle_timeout_is_not_idle_when_it_ends() {
+        let dir = tempdir().unwrap();
+        let model_bytes = b"onnx-weights".to_vec();
+        let tok_bytes = b"tokenizer".to_vec();
+        let notice_bytes = b"MIT".to_vec();
+        let manifest = build_test_manifest(&model_bytes, &tok_bytes, &notice_bytes);
+
+        let mut files = HashMap::new();
+        files.insert(
+            manifest.artifacts[0].url.clone(),
+            MockArtifactData {
+                bytes: model_bytes,
+                fail_after_first_open: None,
+            },
+        );
+        files.insert(
+            manifest.artifacts[1].url.clone(),
+            MockArtifactData {
+                bytes: tok_bytes,
+                fail_after_first_open: None,
+            },
+        );
+        files.insert(
+            manifest.artifacts[2].url.clone(),
+            MockArtifactData {
+                bytes: notice_bytes,
+                fail_after_first_open: None,
+            },
+        );
+
+        let mgr = BekkoModelManager::with_manifest_and_source(
+            dir.path().to_path_buf(),
+            true,
+            manifest,
+            Arc::new(MockByteSource::new(files)),
+            Duration::from_millis(200),
+        );
+        mgr.download().await.unwrap();
+        mgr.set_inference_backend(Arc::new(SlowInferenceBackend {
+            delay: Duration::from_millis(400),
+            ..Default::default()
+        }));
+        mgr.prewarm();
+        assert!(mgr.is_vector_ready());
+        mgr.with_ready_embedder(|emb| {
+            emb.expect("warm embedder")
+                .embed(&["a long index batch".to_owned()])
+                .expect("embed")
+        });
+        assert!(
+            !mgr.maybe_unload_if_idle_nonblocking(),
+            "a use that just ended is not idle"
+        );
+        assert!(mgr.is_vector_ready());
     }
 
     #[tokio::test(start_paused = true)]

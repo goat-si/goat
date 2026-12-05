@@ -197,7 +197,7 @@ interface CardWatcher {
 
 /** Trailing debounce window for synchronous localStorage cache writes (avoids main-thread stalls on reconnect bursts). */
 export const LOCAL_STORAGE_CACHE_DEBOUNCE_MS = 2_000;
-/** Maximum cards persisted to localStorage cache (keeps waiting, pinned, bot, and most recently updated cards). */
+/** Maximum cards persisted to localStorage cache (keeps waiting, running, pinned, bot, and most recently updated cards). */
 export const CACHE_CARDS_MAX = 200;
 /** Maximum thread transcripts persisted to localStorage cache (never serializes up-to-200 InboxBridge watches). */
 export const CACHE_THREADS_MAX = 8;
@@ -1467,20 +1467,24 @@ export class HostClient {
       this.cardsShared = true;
     } else {
       const priority: ThreadCard[] = [];
+      const running: ThreadCard[] = [];
       const rest: ThreadCard[] = [];
       for (const c of cardList) {
         if (c.kind === "bot" || Boolean(c.pinnedAt) || c.status === "needs_you" || (c.openAsks ?? 0) > 0 || (c.openResends ?? 0) > 0) {
           priority.push(c);
+        } else if (c.status === "running") {
+          // Running work next (docs/lanes/goat2_fleet_scale_100.md W5): at 100 machines the first paint after a
+          // restart shows the threads in flight, not only the newest idle ones; waiting ones still come first.
+          running.push(c);
         } else {
           rest.push(c);
         }
       }
       const byRecent = (a: ThreadCard, b: ThreadCard) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id);
       priority.sort(byRecent);
+      running.sort(byRecent);
       rest.sort(byRecent);
-      const selected = priority.length >= CACHE_CARDS_MAX
-        ? priority.slice(0, CACHE_CARDS_MAX)
-        : [...priority, ...rest.slice(0, CACHE_CARDS_MAX - priority.length)];
+      const selected = [...priority, ...running, ...rest].slice(0, CACHE_CARDS_MAX);
       cards = Object.fromEntries(selected.map((c) => [threadKey(c.id, c.machine), c]));
     }
     const lines: Record<string, LogLine[]> = {};

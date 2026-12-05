@@ -1,5 +1,8 @@
 // Seam (lane F, wp7 / Wave 3-3): replaces v1 apps/web/src/components/chatMarkdownServerConfig.ts @916b5cc.
 // Exposes live desktop editor availability, platform (`isMacOS`), and file-manager reveal label from window.goat2Desktop.
+// pullRequestsEnabled follows the host's forge capability (host_status.forge), as v1 reads the environment's
+// pullRequests capability (chatMarkdownServerConfig.ts @916b5cc): with it, a pull request link in a message gets v1's
+// hover card (lane goat2_pr_presentation_parity S5, seam pullRequest/PullRequestLinkPreview.tsx).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { EditorId, EnvironmentId, ExecutionEnvironmentPlatformOs } from "@goat/contracts";
 import { Atom } from "effect/reactivity";
@@ -12,6 +15,8 @@ import {
   readDesktopAvailableEditorsSnapshot,
   type DesktopAvailableEditorsSnapshot,
 } from "../state/shell";
+import { timelineHostAtom } from "../goat2/timeline/hostItems";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 
 export interface MarkdownServerConfigFields {
   readonly isMacOS: boolean;
@@ -40,11 +45,12 @@ function detectPlatformOs(): ExecutionEnvironmentPlatformOs {
 export function buildMarkdownServerConfigFields(
   snapshot: DesktopAvailableEditorsSnapshot,
   os: ExecutionEnvironmentPlatformOs = detectPlatformOs(),
+  pullRequestsEnabled = false,
 ): MarkdownServerConfigFields {
   const hasFileManager = snapshot.editors.includes("file-manager");
   return {
     isMacOS: os === "darwin",
-    pullRequestsEnabled: false,
+    pullRequestsEnabled,
     availableEditors: snapshot.editors.length > 0 ? snapshot.editors : NO_MARKDOWN_EDITORS,
     revealInFileManagerLabel: hasFileManager
       ? snapshot.revealKind !== null
@@ -78,18 +84,50 @@ export const markdownServerConfigFieldsAtom = Atom.family((environmentId: Enviro
         revealInFileManagerLabel: undefined,
       };
     }
-    const initial = buildMarkdownServerConfigFields(readDesktopAvailableEditorsSnapshot(), os);
+    let snapshot = readDesktopAvailableEditorsSnapshot();
+    let forge = false;
+    let current = buildMarkdownServerConfigFields(snapshot, os, forge);
     let live = true;
-    get.addFinalizer(() => {
-      live = false;
-    });
-    void loadDesktopAvailableEditors().then((loaded) => {
+    const update = () => {
       if (!live) return;
-      const next = buildMarkdownServerConfigFields(loaded, detectPlatformOs());
-      if (!sameMarkdownServerConfigFields(initial, next)) {
+      const next = buildMarkdownServerConfigFields(snapshot, detectPlatformOs(), forge);
+      if (!sameMarkdownServerConfigFields(current, next)) {
+        current = next;
         get.setSelf(next);
       }
+    };
+    // The timeline host lives in the app registry (installTimelineHost, in a layout effect that can run after the first
+    // markdown render); a component's own registry may not hold it. Follow the app registry's host as it is installed or
+    // replaced, and the host's forge capability.
+    let watchedClient: unknown;
+    let stopForge: (() => void) | null = null;
+    const watchHost = () => {
+      if (!live) return;
+      const client = get(timelineHostAtom) ?? appAtomRegistry.get(timelineHostAtom);
+      if (client === watchedClient) return;
+      watchedClient = client;
+      stopForge?.();
+      stopForge = null;
+      forge = false;
+      if (client !== null && typeof client.watchForgeCapability === "function") {
+        stopForge = client.watchForgeCapability((flag) => {
+          forge = flag === true;
+          update();
+        });
+      }
+      update();
+    };
+    watchHost();
+    const stopHost = appAtomRegistry.subscribe(timelineHostAtom, watchHost);
+    get.addFinalizer(() => {
+      live = false;
+      stopHost();
+      stopForge?.();
     });
-    return initial;
+    void loadDesktopAvailableEditors().then((loaded) => {
+      snapshot = loaded;
+      update();
+    });
+    return current;
   }).pipe(Atom.withLabel("markdown-server-config-fields")),
 );

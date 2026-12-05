@@ -213,7 +213,7 @@ export function SourceControlSettingsMain() {
 
           {isRemoteScope ? (
             <div data-forge-providers-remote-only="" style={text(12, MUTED)}>
-              {`Git CLI detection runs directly on ${targetLabel}. Worktree defaults below apply to ${targetLabel}.`}
+              {webT("settings.sourceControl.remoteOnly", { target: targetLabel })}
             </div>
           ) : null}
 

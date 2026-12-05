@@ -169,7 +169,11 @@ type Daemon struct {
 	// cfgSave, versionsSave and acctSave serialize persistence of config.json, versions.json, and
 	// account_state.json/entitlement.token from snapshot to file.
 	cfgSave, versionsSave, acctSave sync.Mutex
-	cfg                             state.Config
+	// acctGen counts sign-ins on this node (signInEndsRequestLocked); acctSave guards it.
+	acctGen uint64
+	// logoutMu runs account sign-outs one at a time (accountLogout); taken before acctSave.
+	logoutMu sync.Mutex
+	cfg      state.Config
 
 	direct directState
 
@@ -274,11 +278,14 @@ type Daemon struct {
 	testHooks struct {
 		holdLift            atomic.Pointer[func()] // a sign-in's reconcile is about to lift the deletion hold
 		deleteBeforeUplinks atomic.Pointer[func()] // a deletion cleared local state and is about to disconnect
+		signOutRequest      atomic.Pointer[func()] // a pending request's sign-out is about to take acctSave
 	}
 	// reachChecks counts reachLoop's rechecks (tests wait on it instead of sleeping).
 	reachChecks atomic.Int64
-	exitErr     error
-	wg          sync.WaitGroup
+	// signOutChecks counts signOutLoop's checks (tests wait on it instead of sleeping).
+	signOutChecks atomic.Int64
+	exitErr       error
+	wg            sync.WaitGroup
 }
 
 // spawn runs f in a goroutine that Run waits for before it returns.
@@ -496,6 +503,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 		ln.Close()
 		os.Remove(d.st.Path("control.sock"))
 	}()
+	// After the socket exists and before the first uplink: a goat2-pen logout that found no socket left this request
+	// (signout.go), and this daemon loaded its account in New, maybe before that logout ran.
+	d.honourSignOutRequest(ctx)
 	started := d.now()
 	d.writeDaemonJSON(started)
 	// A redirect file left by a daemon that died holds a token nobody serves.
@@ -523,6 +533,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.spawn(func() { d.forgetLoop(ctx) })
 	d.spawn(func() { d.wakeLoop(ctx) })
 	d.spawn(func() { d.reachLoop(ctx) })
+	d.spawn(func() { d.signOutLoop(ctx) })
 	d.writeKnownHosts()
 	if d.opt.Ready != nil {
 		d.opt.Ready()

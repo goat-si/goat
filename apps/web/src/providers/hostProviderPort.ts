@@ -5,6 +5,7 @@ import type { HostClient, ProviderFeedState } from "../host/client.ts";
 import type { ClientFrame, MachineRef } from "@goat2/contracts-rs";
 import type { ProviderPortMethod, ProviderPortShape, ProviderPortStream } from "../v1/seam/goat2/surfaces.types.ts";
 import type { ProviderAuthState, ProviderCommandBody, ProviderCommandValue, ProviderInstallState, ServerProviderEntry } from "./wire.ts";
+import { webT } from "../i18n/index.ts";
 
 export type HostProviderMethod = ProviderPortMethod | "goat2.deleteProviderInstance";
 export type HostProviderCommandBody =
@@ -42,25 +43,25 @@ export const PROVIDER_LIFECYCLE_CAPABILITIES: Readonly<
     method: "server.updateProvider",
     supported: false,
     hostCommand: "update_provider",
-    reason: "Updating a provider's CLI from GOAT is not available yet; update it from your terminal or reinstall when offered.",
+    get reason() { return webT("providers.lifecycle.updateProvider"); },
   }),
   "server.uninstallAcpRegistryManagedBinary": Object.freeze({
     method: "server.uninstallAcpRegistryManagedBinary",
     supported: false,
     hostCommand: "uninstall_acp_registry_managed_binary",
-    reason: "Uninstalling a managed registry binary from GOAT is not available yet; Delete agent removes the GOAT entry only.",
+    get reason() { return webT("providers.lifecycle.uninstallBinary"); },
   }),
   "providerInstall.remove": Object.freeze({
     method: "providerInstall.remove",
     supported: false,
     hostCommand: "provider_install_remove",
-    reason: "Removing a managed provider CLI from GOAT is not available yet.",
+    get reason() { return webT("providers.lifecycle.removeCli"); },
   }),
   "providerAuth.complete": Object.freeze({
     method: "providerAuth.complete",
     supported: false,
     hostCommand: "provider_auth_complete",
-    reason: "Manual sign-in callback completion is not available in GOAT yet; finish signing in in your browser or the provider's own CLI.",
+    get reason() { return webT("providers.lifecycle.authComplete"); },
   }),
 });
 
@@ -93,10 +94,10 @@ export function getProviderLifecycleCapability(method: HostProviderMethod): Prov
 
 /** Methods without a GOAT 2 command, and why (shown to the person if a screen ever calls one). */
 export const UNSERVED: Readonly<Partial<Record<ProviderPortMethod, string>>> = Object.freeze({
-  "server.updateProvider": PROVIDER_LIFECYCLE_CAPABILITIES["server.updateProvider"].reason,
-  "server.uninstallAcpRegistryManagedBinary": PROVIDER_LIFECYCLE_CAPABILITIES["server.uninstallAcpRegistryManagedBinary"].reason,
-  "providerInstall.remove": PROVIDER_LIFECYCLE_CAPABILITIES["providerInstall.remove"].reason,
-  "providerAuth.complete": PROVIDER_LIFECYCLE_CAPABILITIES["providerAuth.complete"].reason,
+  get "server.updateProvider"() { return PROVIDER_LIFECYCLE_CAPABILITIES["server.updateProvider"].reason; },
+  get "server.uninstallAcpRegistryManagedBinary"() { return PROVIDER_LIFECYCLE_CAPABILITIES["server.uninstallAcpRegistryManagedBinary"].reason; },
+  get "providerInstall.remove"() { return PROVIDER_LIFECYCLE_CAPABILITIES["providerInstall.remove"].reason; },
+  get "providerAuth.complete"() { return PROVIDER_LIFECYCLE_CAPABILITIES["providerAuth.complete"].reason; },
 });
 
 type Obj = Record<string, unknown>;
@@ -172,7 +173,7 @@ export interface HostProviderPort extends Omit<ProviderPortShape, "call"> {
 
 export type PortProviderState = ProviderFeedState | (Omit<ProviderFeedState, "status"> & { readonly status: "disposed" });
 
-const CLOSED = "The provider connection was closed.";
+const closedMessage = () => webT("providers.port.closed");
 
 const REMOTE_ALLOWED_PROVIDER_METHODS = new Set<HostProviderMethod>([
   "server.refreshProviders",
@@ -182,7 +183,7 @@ const REMOTE_ALLOWED_PROVIDER_METHODS = new Set<HostProviderMethod>([
 
 function remoteProviderMethodUnsupportedMessage(machine: MachineRef): string {
   const label = machine.name.trim() || machine.nodeId;
-  return `Interactive sign-in, install, and registry flows run directly on ${label}. Open GOAT on ${label} to run this step.`;
+  return webT("providers.port.remoteOnly", { machine: label });
 }
 
 /**
@@ -286,7 +287,7 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
     },
     subscribe: (listener) => listen(listener),
     call: async (method, payload) => {
-      if (disposed) throw new Error(CLOSED);
+      if (disposed) throw new Error(closedMessage());
       if (isUnservedProviderMethod(method)) {
         throw new ProviderLifecycleUnsupportedError(PROVIDER_LIFECYCLE_CAPABILITIES[method]);
       }
@@ -294,12 +295,12 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
         throw new Error(remoteProviderMethodUnsupportedMessage(targetMachine));
       }
       const body = toCommand(method, payload);
-      if (!body) throw new Error(`GOAT does not serve ${method}.`);
+      if (!body) throw new Error(webT("providers.port.notServed", { method }));
       const before = frames;
       const r = await send(body);
-      if (!r.ok) throw new Error(r.error?.message ?? "The host refused this request.");
+      if (!r.ok) throw new Error(r.error?.message ?? webT("providers.port.refused"));
       if (method === "server.refreshProviders") {
-        if (frames === before || !latest) throw new Error("The host did not send its provider list for the refresh.");
+        if (frames === before || !latest) throw new Error(webT("providers.port.noRefreshList"));
         return { providers: latest };
       }
       if (method === "goat2.deleteProviderInstance") return undefined;
@@ -328,7 +329,7 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
       stateListeners.clear();
       refusedListeners.clear();
       listeners.clear();
-      for (const abort of [...inFlight]) abort(new Error(CLOSED));
+      for (const abort of [...inFlight]) abort(new Error(closedMessage()));
     },
   };
 }
