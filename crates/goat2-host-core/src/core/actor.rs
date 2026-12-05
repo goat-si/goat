@@ -1739,6 +1739,8 @@ struct Actor {
     /// subagent id -> the turn it belongs to. The engine is not idle-stopped while any runs
     /// (v1 keeps background subagents alive).
     live_subagents: std::collections::HashMap<String, LiveSubagent>,
+    /// Monotonic rank emitted to `AppEngine::on_turn_ended` so stale turn-end notifications are ignored.
+    turn_end_rank: u64,
     tx: mpsc::UnboundedSender<Msg>,
     /// A new engine session of a bot thread: its first turn carries the brief.
     brief_due: Option<goat2_contracts::EngineRef>,
@@ -1833,6 +1835,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         forgotten: false,
         continuations: Vec::new(),
         progress_wake_inputs: std::collections::HashSet::new(),
+        turn_end_rank: 0,
         tx: tx.clone(),
         brief_due: None,
         deferred_bot_switch,
@@ -8659,6 +8662,8 @@ impl Actor {
                     _ => None,
                 };
                 if is_terminal(status) {
+                    let subagent_session_key =
+                        format!("{}:subagent:{subagent_id}", self.id.as_str());
                     // Ended, but its finished item comes separately: keep its origin and the
                     // idle protection until that item is recorded, or until the grace runs out.
                     // A subagent first heard of at its end gets the same hold.
@@ -8669,7 +8674,15 @@ impl Actor {
                                 origin: turn_id.or(running),
                                 ended: None,
                             });
+                    let first_end = live.ended.is_none();
                     live.ended.get_or_insert_with(Instant::now);
+                    if first_end {
+                        self.notify_app_turn_ended(
+                            &subagent_session_key,
+                            crate::screen::app_port::TurnEndReason::SubagentStop,
+                        )
+                        .await;
+                    }
                     if matches!(self.phase, Phase::Idle)
                         && self.live_subagents.values().all(|s| s.ended.is_some())
                     {
@@ -9054,6 +9067,19 @@ impl Actor {
             .collect()
     }
 
+    async fn notify_app_turn_ended(
+        &mut self,
+        session_key: &str,
+        reason: crate::screen::app_port::TurnEndReason,
+    ) {
+        if let Some(app_engine) = self.host.inner.opts.app_engine.clone() {
+            self.turn_end_rank = self.turn_end_rank.saturating_add(1);
+            app_engine
+                .on_turn_ended(session_key, self.turn_end_rank, reason)
+                .await;
+        }
+    }
+
     /// Ends a run whose turn never started (the engine declined or refused the start) the way
     /// [Actor::finish_run] ends a running one. The run was published for MCP before the start
     /// was answered, so an agent may have acted for it: a write in progress commits first under
@@ -9073,6 +9099,9 @@ impl Actor {
         let fenced = fence.lock_owned().await;
         self.host.inner.screen.cancel(self.id.as_str());
         self.host.finish_cursor_run(run_id.as_str());
+        let session_key = self.id.as_str().to_owned();
+        self.notify_app_turn_ended(&session_key, crate::screen::app_port::TurnEndReason::Stop)
+            .await;
         self.host.runtime_update(&self.id, |rt| {
             if rt.active_run.as_ref() == Some(run_id) {
                 rt.active_run = None;
@@ -9146,6 +9175,15 @@ impl Actor {
             (_, outcome) => (outcome, reason),
         };
         self.host.finish_cursor_run(run.run_id.as_str());
+        if !run.stopping {
+            let session_key = self.id.as_str().to_owned();
+            let end_reason = if outcome == RunOutcome::Interrupted {
+                crate::screen::app_port::TurnEndReason::Interrupt
+            } else {
+                crate::screen::app_port::TurnEndReason::Stop
+            };
+            self.notify_app_turn_ended(&session_key, end_reason).await;
+        }
         self.workspace_hold = None;
         // Publish the end alongside the phase change, before any async cleanup.
         self.host.runtime_update(&self.id, |rt| {
@@ -9908,6 +9946,14 @@ impl Actor {
         // second engine interrupt that fails would stop the whole session.
         let already = std::mem::replace(&mut run.stopping, true);
         self.host.runtime_update(&self.id, |rt| rt.stopping = true);
+        if !already {
+            let session_key = self.id.as_str().to_owned();
+            self.notify_app_turn_ended(
+                &session_key,
+                crate::screen::app_port::TurnEndReason::Interrupt,
+            )
+            .await;
+        }
         if !already && turn_id.is_empty() {
             self.finish_run(RunOutcome::Interrupted, reason).await;
         } else if !already {
@@ -9996,6 +10042,14 @@ impl Actor {
                 }
                 let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
                 self.stop_wait_children_with_hold(&run_id, cascade_hold);
+                if !already_stopping {
+                    let session_key = self.id.as_str().to_owned();
+                    self.notify_app_turn_ended(
+                        &session_key,
+                        crate::screen::app_port::TurnEndReason::Stop,
+                    )
+                    .await;
+                }
                 if turn_id.is_empty() {
                     self.finish_run(RunOutcome::Interrupted, Some("stopped".to_owned()))
                         .await;
@@ -10089,6 +10143,12 @@ impl Actor {
                 }
                 self.stop_wait_children(&run_id);
                 if !already_stopping {
+                    let session_key = self.id.as_str().to_owned();
+                    self.notify_app_turn_ended(
+                        &session_key,
+                        crate::screen::app_port::TurnEndReason::Interrupt,
+                    )
+                    .await;
                     if turn_id.is_empty() {
                         self.finish_run(
                             RunOutcome::Interrupted,
@@ -16579,6 +16639,223 @@ kind: project
             ),
             "orphaned bot worker must fail closed on shared memory: {orphan_read:?}"
         );
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn app_engine_receives_monotonic_on_turn_ended_for_stop_interrupt_and_subagent_stop() {
+        use std::collections::BTreeMap;
+        use std::time::Duration;
+
+        use crate::api::WsHost;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::screen::app_port::{TurnEndReason, fake::FakeApp};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use goat2_contracts::{
+            ClientFrame, InputMode, ModelSelection, ThreadKind, ThreadStatus, TurnItemStatus,
+        };
+        use goat2_engine_api::{EngineEvent, EngineFactory};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().to_path_buf();
+        let (store, _) = LaneAStore::open(&data).unwrap();
+        let store = Arc::new(store);
+        let fake = FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        });
+        let app = Arc::new(FakeApp::new());
+        let mut opts = crate::core::HostOptions::new(data.clone(), 1, "t".into(), "/tmp".into());
+        opts.memory_sample = Duration::from_secs(3600);
+        opts.app_engine = Some(app.clone());
+        let factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::from([(
+            "pi".to_owned(),
+            Arc::new(fake.clone()) as Arc<dyn EngineFactory>,
+        )]);
+        let host = crate::core::Host::open_with_factories(
+            opts,
+            store,
+            factories,
+            StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+
+        let tid = host
+            .command(ClientFrame::StartThread {
+                interaction_mode: None,
+                attachments: None,
+                context_records: None,
+                machine: None,
+                req_id: "turn-end-start".into(),
+                client_request_id: "turn-end-start".into(),
+                kind: ThreadKind::User,
+                title: Some("turn-end-test".into()),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: "pi".into(),
+                    model: "test-model".into(),
+                    options: None,
+                }),
+                runtime_mode: None,
+                cwd: Some("/tmp".into()),
+                text: Some("first".into()),
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap()
+            .thread_id
+            .expect("thread_id");
+
+        let wait_calls = |want: usize| {
+            let app = app.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        let calls = app.turn_ended_calls();
+                        if calls.len() >= want {
+                            return calls;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("expected on_turn_ended calls")
+            }
+        };
+
+        // Wait for the first turn to be accepted, emit a terminal SubagentUpdate, then finish it.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !fake.emit(
+                &tid,
+                EngineEvent::SubagentUpdate {
+                    turn_id: None,
+                    subagent_id: "sub-1".into(),
+                    status: TurnItemStatus::Completed,
+                    title: None,
+                    progress: None,
+                },
+            ) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("emit subagent completion");
+        let after_sub = wait_calls(1).await;
+        assert_eq!(after_sub[0].0, format!("{}:subagent:sub-1", tid.as_str()));
+        assert_eq!(after_sub[0].2, TurnEndReason::SubagentStop);
+
+        assert!(fake.finish_turn(&tid, "done"));
+        let after_done = wait_calls(2).await;
+        assert_eq!(after_done[1].0, tid.as_str());
+        assert_eq!(after_done[1].2, TurnEndReason::Stop);
+        assert!(after_done[1].1 > after_done[0].1);
+
+        // Wait until idle, then start a second turn and Interrupt it.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host
+                .store()
+                .card(&tid)
+                .is_none_or(|c| c.status != ThreadStatus::Idle)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("first turn idle");
+        host.command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "req-int".into(),
+            client_request_id: "req-int".into(),
+            thread_id: tid.clone(),
+            text: "second".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            model_override: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host
+                .store()
+                .card(&tid)
+                .is_none_or(|c| c.status != ThreadStatus::Running)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("second turn active");
+        let _ = crate::core::commands::ask(&host, &tid, |reply| Msg::Interrupt {
+            run_id: None,
+            hold: false,
+            reason: Some("user_interrupt".into()),
+            stopped_by: None,
+            cascade: false,
+            reply,
+        })
+        .await
+        .unwrap();
+        let after_int = wait_calls(3).await;
+        assert_eq!(after_int[2].0, tid.as_str());
+        assert_eq!(after_int[2].2, TurnEndReason::Interrupt);
+        assert!(after_int[2].1 > after_int[1].1);
+
+        // Wait until idle, then start a third turn and Stop it.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host
+                .store()
+                .card(&tid)
+                .is_none_or(|c| c.status != ThreadStatus::Idle)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("second turn settled");
+        host.command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "req-stop".into(),
+            client_request_id: "req-stop".into(),
+            thread_id: tid.clone(),
+            text: "third".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            model_override: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host
+                .store()
+                .card(&tid)
+                .is_none_or(|c| c.status != ThreadStatus::Running)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("third turn active");
+        let _ = crate::core::commands::ask(&host, &tid, |reply| Msg::Stop {
+            hold: true,
+            reply: Some(reply),
+        })
+        .await
+        .unwrap();
+        let after_stop = wait_calls(4).await;
+        assert_eq!(after_stop[3].0, tid.as_str());
+        assert_eq!(after_stop[3].2, TurnEndReason::Stop);
+        assert!(after_stop[3].1 > after_stop[2].1);
 
         host.shutdown().await;
     }
