@@ -1963,3 +1963,180 @@ async fn each_run_waits_for_its_own_report() {
     assert_eq!(dead, want, "both run 1s: {alerts:?}");
     host.shutdown().await;
 }
+
+// --- Pre-activation blockers (goat2_bot_redesign.md, GOAT2_BOT_WATCHDOG) ---------------------
+
+/// The runs of `t` whose ended entries still wait for their reports, sorted.
+fn pending_runs(host: &Host, t: &ThreadId) -> Vec<String> {
+    work_ledger::with(host, |l| {
+        let mut runs: Vec<String> = l
+            .entries
+            .iter()
+            .filter(|e| e.thread_id.as_ref() == Some(t) && e.state == WorkState::Ended)
+            .filter_map(|e| e.run.as_ref().map(|r| r.run_id.clone()))
+            .collect();
+        runs.sort();
+        runs
+    })
+}
+
+/// The host's `child.reported` line for run `run` of a registered worker, on its bot's log.
+fn child_reported(host: &Host, bot_thread: &ThreadId, child: &ThreadId, run: Option<&str>) {
+    host.append(
+        bot_thread,
+        vec![LogEvent::ChildReported(ChildReported {
+            child_thread_id: child.clone(),
+            child_run_id: run.map(RunId::new),
+            status: ChildResultStatus::Completed,
+            summary: "done".into(),
+            child_cursor: ThreadCursor {
+                epoch: host.store().thread_epoch(child).unwrap(),
+                seq: 1,
+            },
+        })],
+    )
+    .unwrap();
+}
+
+fn silent_deaths(alerts: &[WatchdogAlert]) -> Vec<ThreadId> {
+    let mut dead: Vec<ThreadId> = alerts
+        .iter()
+        .filter_map(|a| match a {
+            WatchdogAlert::SilentDeath { thread_id, .. } => Some(thread_id.clone()),
+            _ => None,
+        })
+        .collect();
+    dead.sort();
+    dead
+}
+
+/// Blocker 1: a registered worker's run is settled by the `child.reported` line of that run
+/// (`childRunId`), never by its absence from the bot's unreported list.
+#[tokio::test]
+async fn a_registered_workers_run_is_settled_only_by_its_own_child_reported_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let now = watchdog::now_ms();
+
+    // Run 1 reports; run 2 does not. Run 1's line must not settle run 2.
+    let (_, bot_thread, stale) = worker(&host, "Stale report");
+    let run1 = running_since_now(&stale, "run-1");
+    watchdog::observe(&host, &run1, now);
+    child_reported(&host, &bot_thread, &stale.id, Some("run-1"));
+    watchdog::observe(&host, &ended(&run1, LatestRunOutcome::Completed), now + 1);
+    assert!(
+        work_ledger::with(&host, |l| l.entry_for_thread(&stale.id).is_none()),
+        "run 1 reported: done"
+    );
+    tick_ms().await;
+    let run2 = running_since_now(&stale, "run-2");
+    watchdog::observe(&host, &run2, now + 2);
+    watchdog::observe(&host, &ended(&run2, LatestRunOutcome::Completed), now + 3);
+    assert_eq!(
+        pending_runs(&host, &stale.id),
+        ["run-2"],
+        "run 1's report is not run 2's"
+    );
+
+    // And the other way: run 2's line settles run 2 and leaves run 1 waiting.
+    let (_, _, vice) = worker(&host, "Vice versa");
+    let run1 = running_since_now(&vice, "run-1");
+    watchdog::observe(&host, &run1, now);
+    watchdog::observe(&host, &ended(&run1, LatestRunOutcome::Failed), now + 1);
+    assert_eq!(pending_runs(&host, &vice.id), ["run-1"]);
+    tick_ms().await;
+    let run2 = running_since_now(&vice, "run-2");
+    watchdog::observe(&host, &run2, now + 2);
+    child_reported(&host, &bot_thread, &vice.id, Some("run-2"));
+    watchdog::observe(&host, &ended(&run2, LatestRunOutcome::Completed), now + 3);
+    assert!(
+        watchdog::tick(&host, now + 4).is_empty(),
+        "inside the grace"
+    );
+    assert_eq!(
+        pending_runs(&host, &vice.id),
+        ["run-1"],
+        "run 2's report is not run 1's"
+    );
+
+    // The exact run's line settles its pending run, also when it lands inside the grace.
+    let (_, _, exact) = worker(&host, "Exact report");
+    let run1 = running_since_now(&exact, "run-1");
+    watchdog::observe(&host, &run1, now);
+    watchdog::observe(&host, &ended(&run1, LatestRunOutcome::Completed), now + 1);
+    assert_eq!(pending_runs(&host, &exact.id), ["run-1"]);
+    child_reported(&host, &bot_thread, &exact.id, Some("run-1"));
+    assert!(watchdog::tick(&host, now + 4).is_empty());
+    assert!(pending_runs(&host, &exact.id).is_empty(), "settled");
+
+    let alerts = watchdog::tick(&host, now + 3 * MIN);
+    let mut want = vec![stale.id.clone(), vice.id.clone()];
+    want.sort();
+    assert_eq!(silent_deaths(&alerts), want, "{alerts:?}");
+    host.shutdown().await;
+}
+
+/// Blocker 2: a catch-up judges every unreported run of the gap, each bounded by the next
+/// run's start; a newer run (ended and reported, or running now) does not hide an older one.
+#[tokio::test]
+async fn catch_up_judges_each_unreported_run_of_a_gap() {
+    use crate::api::OriginReportStatus::Completed;
+    use goat2_contracts::RunOutcome;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let now = watchdog::now_ms();
+    watchdog::reconcile(&host, now);
+
+    // Unseen: run 1 dies unreported, run 2 runs and reports. One idle card.
+    let (bot_thread, idle) = launched(&host, "Idle gap");
+    whole_run(
+        &host,
+        &idle.id,
+        "run-1",
+        finished("run-1", RunOutcome::Failed, false),
+    );
+    tick_ms().await;
+    whole_run(
+        &host,
+        &idle.id,
+        "run-2",
+        finished("run-2", RunOutcome::Completed, false),
+    );
+    child_report(&host, &bot_thread, &idle.id, Completed, Some("run-2")).await;
+    watchdog::observe(&host, &host.store().card(&idle.id).unwrap(), now + 1);
+    assert_eq!(
+        pending_runs(&host, &idle.id),
+        ["run-1"],
+        "run 2's report does not hide run 1"
+    );
+
+    // A tracked worker: run 1 dies unreported and run 2 is running when its card arrives.
+    let (_, busy) = launched(&host, "Active gap");
+    watchdog::observe(&host, &running_since_now(&busy, "run-1"), now);
+    tick_ms().await;
+    whole_run(
+        &host,
+        &busy.id,
+        "run-1",
+        finished("run-1", RunOutcome::Failed, false),
+    );
+    tick_ms().await;
+    started_line(&host, &busy.id, "run-2");
+    watchdog::observe(&host, &running_since_now(&busy, "run-2"), now + 1);
+    assert_eq!(
+        pending_runs(&host, &busy.id),
+        ["run-1"],
+        "the running run 2 does not hide run 1"
+    );
+    work_ledger::with(&host, |l| {
+        let e = l.entry_for_thread(&busy.id).expect("run 2 holds the lane");
+        assert_eq!(e.state, WorkState::Running);
+        assert_eq!(e.run.as_ref().map(|r| r.run_id.as_str()), Some("run-2"));
+    });
+
+    let alerts = watchdog::tick(&host, watchdog::now_ms() + 3 * MIN);
+    let mut want = vec![idle.id.clone(), busy.id.clone()];
+    want.sort();
+    assert_eq!(silent_deaths(&alerts), want, "{alerts:?}");
+    host.shutdown().await;
+}

@@ -740,7 +740,9 @@ impl WorkLedger {
 
     /// A worker run that ended unseen (stream lag) or after another run of the same worker, and
     /// whose report is missing: its own ended entry (keyed by thread and run), so the
-    /// silent-death grace applies to it until its report or its alert.
+    /// silent-death grace applies to it until its report or its alert. `checked`: launcher log
+    /// lines already searched for its report. A live entry that still names this run does not
+    /// stop it: that entry moves on to the worker's next run.
     pub fn record_ended(
         &mut self,
         bot: &BotId,
@@ -748,9 +750,11 @@ impl WorkLedger {
         thread: &ThreadId,
         run: RunWatch,
         ended_at_ms: i64,
+        checked: u64,
     ) {
         if self.entries.iter().any(|e| {
             e.thread_id.as_ref() == Some(thread)
+                && e.state == WorkState::Ended
                 && e.run.as_ref().is_some_and(|r| r.run_id == run.run_id)
         }) {
             return;
@@ -775,7 +779,7 @@ impl WorkLedger {
             asks: BTreeMap::new(),
             run: Some(run),
             last_card_seq: 0,
-            report_checked_seq: 0,
+            report_checked_seq: checked,
         });
     }
 

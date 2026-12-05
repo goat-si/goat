@@ -421,12 +421,37 @@ pub(crate) fn is_final_report(
     })
 }
 
-/// Whether the bot has the worker's result. A registered child (`parent`) is off the parent's
-/// unreported list (its `child.reported` line is written). A launched thread has no child
-/// registration: its result is a final report ([is_final_report]) from it on the launcher's
-/// log, written at or after its run started. The log is read newest first, back to the run's
-/// start and never below `checked` (lines an earlier call already searched); with no start
-/// time known every final report of the worker counts. Returns whether it was seen and the
+/// Whether a registered child's `child.reported` line is the result of `run`: the line names
+/// this run (`childRunId`; the host writes one per run end, [crate::core::actor]). A line that
+/// names no run (a restart's or a not-started settlement) is tied to `run` by its time only,
+/// under the same rule as an `origin.report` ([is_final_report]). With no run known, every
+/// line of the child counts.
+pub(crate) fn is_child_report_of(
+    r: &goat2_contracts::ChildReported,
+    run: Option<&work_ledger::RunWatch>,
+    at_ms: Option<i64>,
+) -> bool {
+    let Some(run) = run else {
+        return true;
+    };
+    match &r.child_run_id {
+        Some(id) => id.as_str() == run.run_id,
+        None => {
+            run.start_exact
+                && run
+                    .until_ms
+                    .is_none_or(|until| at_ms.is_some_and(|at| at < until))
+        }
+    }
+}
+
+/// Whether the bot has the worker's result for `run`. A registered child (`parent`): the
+/// `child.reported` line of exactly this run on the parent's log ([is_child_report_of]); being
+/// off the parent's unreported list says nothing about which run reported. A launched thread
+/// has no child registration: its result is a final report ([is_final_report]) from it on the
+/// launcher's log, written at or after its run started. The log is read newest first, back to
+/// the run's start and never below `checked` (lines an earlier call already searched); with no
+/// start time known every line of the worker is searched. Returns whether it was seen and the
 /// newest launcher seq searched.
 fn report_seen(
     host: &Host,
@@ -435,13 +460,7 @@ fn report_seen(
     run: Option<&work_ledger::RunWatch>,
     checked: u64,
 ) -> (bool, u64) {
-    if card.parent.is_some() {
-        let seen = host
-            .store()
-            .fold(parent)
-            .is_some_and(|f| !f.running_child_ids.contains(&card.id));
-        return (seen, 0);
-    }
+    let registered = card.parent.is_some();
     let since = run.and_then(|r| r.started_at_ms);
     let Some(newest) = host.store().last_seq(parent) else {
         return (false, checked);
@@ -465,10 +484,18 @@ fn report_seen(
             {
                 return (false, newest);
             }
-            if let LogEvent::InputAccepted(a) = &line.event
-                && matches!(&a.from, InputSource::Child { thread_id } if thread_id == &card.id)
-                && is_final_report(a, run, rfc3339_ms(&line.at))
-            {
+            let at = rfc3339_ms(&line.at);
+            let found = match &line.event {
+                LogEvent::ChildReported(r) if registered => {
+                    r.child_thread_id == card.id && is_child_report_of(r, run, at)
+                }
+                LogEvent::InputAccepted(a) if !registered => {
+                    matches!(&a.from, InputSource::Child { thread_id } if thread_id == &card.id)
+                        && is_final_report(a, run, at)
+                }
+                _ => false,
+            };
+            if found {
                 return (true, newest);
             }
         }
@@ -792,10 +819,14 @@ pub(crate) static FAIL_LOG_READS: std::sync::LazyLock<
 
 /// Runs of a worker the supervisor did not see end (the cards stream lagged, was reset, or
 /// coalesced a whole run into one card): every person stop among them still blocks the work,
-/// and the latest, when the worker is not running again, is checked for its report (silent
-/// death). Run ends already handled are skipped ([WorkLedger::ended_runs]). Only runs that
-/// ended at or after `since_ms - CATCH_UP_SLACK_MS` count. Returns false when the log could not
-/// be read (the caller keeps its cursor and tries again).
+/// and every other run among them is checked for its own report (silent death), its window
+/// closed by the start of the run after it, or of the run the card shows now. A newer run,
+/// reported or running, never hides an older one. A tracked worker that is idle now ends its
+/// live entry with its latest run; any other unreported run gets its own ended entry
+/// ([WorkLedger::record_ended]). The run the card still shows as active is judged when it ends.
+/// Run ends already handled are skipped ([WorkLedger::ended_runs]). Only runs that ended at or
+/// after `since_ms - CATCH_UP_SLACK_MS` count. Returns false when the log could not be read (the
+/// caller keeps its cursor and tries again).
 fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> bool {
     let Some((bot, parent)) = worker_bot(host, card) else {
         return true;
@@ -807,34 +838,46 @@ fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> bool 
             return false;
         }
     };
+    let active = card.active_run_id.as_ref().map(ToString::to_string);
+    // The run the card shows started after the last run end found (unless the log already
+    // shows it ended: the card is older than the log).
+    let active_start = run_of(card)
+        .and_then(|r| r.started_at_ms)
+        .filter(|_| !ends.iter().any(|e| Some(&e.run_id) == active.as_ref()));
     let latest_id = ends.last().map(|e| e.run_id.clone());
-    let fresh: Vec<RunEnd> = work_ledger::with(host, |l| {
+    let windows: Vec<Option<i64>> = (0..ends.len())
+        .map(|i| {
+            ends.get(i + 1)
+                .map_or(active_start, |next| next.started_at_ms)
+        })
+        .collect();
+    let fresh: Vec<(RunEnd, Option<i64>)> = work_ledger::with(host, |l| {
         ends.into_iter()
-            .filter(|e| !l.run_end_seen(&card.id, &e.run_id))
+            .zip(windows)
+            .filter(|(e, _)| !l.run_end_seen(&card.id, &e.run_id))
             .collect()
     });
     if fresh.is_empty() {
         return true;
     }
-    // The latest run, unless the worker runs again or it was a person stop: did its result
-    // reach the bot?
-    let judged = fresh
-        .last()
-        .filter(|e| {
-            Some(&e.run_id) == latest_id.as_ref() && !e.by_person && card.active_run_id.is_none()
-        })
-        .map(|e| {
+    // Each run that ended without the person stopping it: did its own result reach the bot?
+    let judged: Vec<(work_ledger::RunWatch, bool, u64)> = fresh
+        .iter()
+        .filter(|(e, _)| !e.by_person && Some(&e.run_id) != active.as_ref())
+        .map(|(e, until_ms)| {
             let watch = work_ledger::RunWatch {
                 run_id: e.run_id.clone(),
                 started_at_ms: e.started_at_ms,
                 start_exact: e.start_exact,
-                until_ms: None,
+                until_ms: *until_ms,
             };
             let (reported, scanned) = report_seen(host, &parent, card, Some(&watch), 0);
             (watch, reported, scanned)
-        });
+        })
+        .collect();
+    let idle = card.active_run_id.is_none();
     work_ledger::with(host, |l| {
-        for e in &fresh {
+        for (e, _) in &fresh {
             l.remember_run_end(&card.id, &e.run_id);
             // Each later run bounds the earlier ones still waiting for their reports.
             if let Some(start) = e.started_at_ms {
@@ -846,18 +889,18 @@ fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> bool 
                 }
             }
         }
-        if let Some((watch, reported, scanned)) = judged {
-            if l.has_live(&card.id) {
-                // A tracked running worker: this run's end decides its live entry (lane freed,
-                // done or waiting for its report). Earlier runs' ended entries stay as they are.
+        for (watch, reported, scanned) in judged {
+            let latest = Some(&watch.run_id) == latest_id.as_ref();
+            if latest && idle && l.has_live(&card.id) {
+                // A tracked worker, idle now: its latest run's end decides its live entry (lane
+                // freed, done or waiting for its report).
                 l.set_run(&card.id, watch);
                 l.set_report_checked(&card.id, scanned);
                 if let Some(p) = l.ended(&card.id, reported, now_ms) {
                     enqueue_promotion(l, p, now_ms);
                 }
             } else if !reported {
-                l.record_ended(&bot, &card.title, &card.id, watch, now_ms);
-                l.set_report_checked(&card.id, scanned);
+                l.record_ended(&bot, &card.title, &card.id, watch, now_ms, scanned);
             }
         }
     });
