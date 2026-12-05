@@ -62,6 +62,8 @@ pub const MESH_CAP_UI_SIDE_CHAT_FORK: &str = "ui_thread_control.side_chat_fork/1
 /// Peer accepts a person's `reorder_pinned_thread` and `stop_held_turn` for its own threads through
 /// [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_MORE_THREAD_COMMANDS: &str = "ui_thread_control.more_commands/1";
+/// Peer accepts workspace status, restore, change, and handoff over thread control.
+pub const MESH_CAP_UI_THREAD_WORKSPACE: &str = "ui_thread_control.workspace/1";
 /// Peer mints asset URLs for its own threads' files for a person on another machine
 /// (`ui_asset_open`) and serves their bytes by chunks (`ui_asset_read`).
 pub const MESH_CAP_UI_ASSETS: &str = "ui_assets/1";
@@ -107,7 +109,7 @@ pub const MESH_CAP_OPENCODEX_CHILD_SYNC: &str = "opencodex.child_sync/1";
 /// (`ThreadCard.botWorkKind`, S1b). Older `remote_dispatch/1` peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so the field is sent only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_work_kind/1";
-pub const MESH_CAPABILITIES: [&str; 38] = [
+pub const MESH_CAPABILITIES: [&str; 39] = [
     "cards",
     "host_status",
     "usage",
@@ -131,6 +133,7 @@ pub const MESH_CAPABILITIES: [&str; 38] = [
     MESH_CAP_UI_SECRET_ANSWERS,
     MESH_CAP_UI_SIDE_CHAT_FORK,
     MESH_CAP_UI_MORE_THREAD_COMMANDS,
+    MESH_CAP_UI_THREAD_WORKSPACE,
     MESH_CAP_UI_ASSETS,
     MESH_CAP_UI_REMOTE_SKILLS,
     MESH_CAP_UI_REMOTE_PREVIEW,

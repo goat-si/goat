@@ -4425,6 +4425,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "The thread's machine when it runs on another one (host status `remoteThreadWorkspace`)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -4454,6 +4458,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "The thread's machine when it runs on another one (host status `remoteThreadWorkspace`)."
         },
         "mode": {
           "$ref": "#/$defs/WorkspaceRestoreMode"
@@ -10479,6 +10487,10 @@
           "minLength": 1,
           "pattern": "\\S",
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "The thread's machine when it runs on another one (host status `remoteThreadWorkspace`)."
         },
         "reqId": {
           "maxLength": 256,

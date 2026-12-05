@@ -800,6 +800,13 @@ async fn change_thread_workspace(
     restrict_workspace: bool,
 ) -> Executed {
     use goat2_contracts::{ThreadEnvMode, ThreadWorkspace, WorkspaceStrategy, WorktreePreparation};
+    let _change = crate::worktree::wiring::WorkspaceChangeGuard::acquire(host, thread_id)
+        .ok_or_else(|| {
+            Refused::passing(
+                Reason::ThreadRunning,
+                "Another workspace change is in progress",
+            )
+        })?;
     let card = host
         .inner
         .store
@@ -1734,6 +1741,12 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
     handle_for_connection(host, 0, None, frame, false).await
 }
 
+/// Apply phone workspace authorization on the owner before looking up command receipts.
+pub(crate) async fn handle_remote_phone_workspace(host: &Host, frame: Command) -> CommandReply {
+    authorize_phone_workspace_change(host, &frame).await?;
+    handle_for_connection(host, 0, None, frame, true).await
+}
+
 pub(crate) async fn handle_for_connection(
     host: &Host,
     conn_id: u64,
@@ -1905,13 +1918,14 @@ fn is_remote_control(host: &Host, frame: &Command) -> bool {
 async fn remote_control_command(
     host: &Host,
     frame: Command,
+    from_phone: bool,
 ) -> Result<crate::api::CommandValue, Refused> {
     let Some(machine) = goat2_host_peer::thread_commands::thread_command_machine(&frame)
         .map(|(machine, _)| machine.clone())
     else {
         return Err(command_error(Reason::InvalidRequest, "not a remote command").into());
     };
-    crate::mcp::remote_dispatch::ui_thread_control(host, &machine, frame)
+    crate::mcp::remote_dispatch::ui_thread_control(host, &machine, frame, from_phone)
         .await
         .map_err(Refused::passing_error)
 }
@@ -1954,7 +1968,7 @@ async fn remote_side_chat_fork(
             "clientRequestId is empty",
         )));
     }
-    Ok(Box::pin(remote_control_command(host, frame))
+    Ok(Box::pin(remote_control_command(host, frame, false))
         .await
         .map_err(|refused| refused.error))
 }
@@ -1977,7 +1991,7 @@ async fn remote_secret_answer(host: &Host, frame: Command, from_run: bool) -> Co
             "clientRequestId is empty",
         ));
     }
-    Box::pin(remote_control_command(host, frame))
+    Box::pin(remote_control_command(host, frame, false))
         .await
         .map_err(|refused| refused.error)
 }
@@ -1991,6 +2005,28 @@ async fn handle_merge_back_inner(
     restrict_workspace: bool,
 ) -> CommandReply {
     let command_label = super::command_lock::command_label(&frame);
+    // Workspace operations belong to the target host, including their read reservations,
+    // idempotency receipts and phone authorization. Never consult a colliding local thread.
+    if caller_run.is_none()
+        && matches!(
+            frame,
+            Command::GetThreadWorkspaceStatus { .. }
+                | Command::RestoreThreadWorkspace { .. }
+                | Command::ChangeThreadWorkspace { .. }
+                | Command::HandoffWorktree { .. }
+        )
+        && is_remote_control(host, &frame)
+    {
+        if frame.client_request_id().is_none_or(str::is_empty) {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                "clientRequestId is empty",
+            ));
+        }
+        return Box::pin(remote_control_command(host, frame, restrict_workspace))
+            .await
+            .map_err(|refused| refused.error);
+    }
     if caller_run.is_none()
         && let Err(error) = require_local_thread_for_command(host, &frame)
     {
@@ -2841,6 +2877,7 @@ async fn handle_merge_back_inner(
             // git, a snapshot and a folder move (P5-W): never under the command lock.
             | Command::RemoveWorktree { .. }
             | Command::RestoreThreadWorkspace { .. }
+            | Command::HandoffWorktree { .. }
             | Command::ChangeThreadWorkspace { .. }
             | Command::RevertCheckpoint { .. }
             // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
@@ -2973,7 +3010,7 @@ async fn handle_merge_back_inner(
         pause_test_memory(&key).await;
     }
     let executed = if remote_control && caller_run.is_none() {
-        Box::pin(remote_control_command(host, frame)).await
+        Box::pin(remote_control_command(host, frame, false)).await
     } else {
         match caller_run {
             Some(caller) if matches!(frame, Command::SendInput { .. }) => {
@@ -7437,10 +7474,25 @@ async fn execute_8(
             )
             .await
         }
-        Command::HandoffWorktree { .. } => Err(Refused::passing(
-            Reason::NotAvailable,
-            "this command is not available in this host build yet",
-        )),
+        Command::HandoffWorktree {
+            thread_id,
+            branch,
+            base_ref,
+            start_from_origin,
+            run_setup_script,
+            continuation_prompt,
+            ..
+        } => Box::pin(crate::mcp::part5_ops::person_worktree_handoff(
+            host,
+            &thread_id,
+            branch,
+            base_ref,
+            start_from_origin,
+            run_setup_script,
+            continuation_prompt,
+        ))
+        .await
+        .map_err(Refused::from),
         // C5-15 project commands for the UI (lane P5-P), over the projects module on a blocking thread.
         Command::CreateProject { .. }
         | Command::UpdateProject { .. }
@@ -10171,7 +10223,12 @@ impl WsHost for Host {
         command: Command,
     ) -> CommandReply {
         let trace = crate::send_trace::current();
-        let result = match authorize_phone_workspace_change(self, &command).await {
+        let authorization = if is_remote_control(self, &command) {
+            Ok(())
+        } else {
+            authorize_phone_workspace_change(self, &command).await
+        };
+        let result = match authorization {
             Ok(()) => handle_for_connection(self, conn_id, Some(conn_alive), command, true).await,
             Err(error) => Err(error),
         };

@@ -220,6 +220,7 @@ async fn get_status(
 ) -> goat2_contracts::storage_cleanup::ThreadWorkspaceStatus {
     let key = format!("status-{}", uuid::Uuid::new_v4().simple());
     host.command(ClientFrame::GetThreadWorkspaceStatus {
+        machine: None,
         req_id: key.clone(),
         client_request_id: key,
         thread_id: thread_id.clone(),
@@ -238,12 +239,89 @@ async fn restore_cmd(
     mode: WorkspaceRestoreMode,
 ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
     host.command(ClientFrame::RestoreThreadWorkspace {
+        machine: None,
         req_id: format!("req-{}", uuid::Uuid::new_v4().simple()),
         client_request_id: key.to_string(),
         thread_id: thread_id.clone(),
         mode,
     })
     .await
+}
+
+#[tokio::test]
+async fn person_handoff_creates_a_managed_worktree_and_replays() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open_host(dir.path()).await;
+    let (repo, _) = make_repo_with_origin(dir.path());
+    let command = "echo setup-ok; echo ran >> .setup-runs";
+    std::fs::write(
+        repo.join("goat.json"),
+        serde_json::json!({"scripts": [{
+            "name":"Prepare", "command":command, "runOnWorktreeCreate":true, "async":false
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    git(&repo, &["add", "goat.json"]);
+    git(&repo, &["commit", "-qm", "configure handoff setup"]);
+    git(&repo, &["push", "-q", "origin", "main"]);
+    let script = goat2_host::worktree::setup_script::ProjectScriptSpec {
+        id: "Prepare".into(),
+        name: "Prepare".into(),
+        command: command.into(),
+        run_on_worktree_create: true,
+        run_async: Some(false),
+    };
+    goat2_host::worktree::setup_script::approve_project_setup_script(
+        &t.data, &repo, &repo, &script,
+    )
+    .unwrap();
+    let project_id = register_project(&t.host, &repo).await;
+    let start: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "start_thread", "reqId": "start-handoff", "clientRequestId": "start-handoff",
+        "kind": "user", "title": "Handoff", "cwd": repo.to_string_lossy(),
+        "projectId": project_id, "modelSelection": test_model(), "runtimeMode": "full-access"
+    }))
+    .unwrap();
+    let id = t.host.command(start).await.unwrap().thread_id.unwrap();
+    let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "handoff_worktree", "reqId": "handoff", "clientRequestId": "handoff",
+        "threadId": id, "branch": "feature/handoff", "baseRef": "main", "startFromOrigin": true
+    }))
+    .unwrap();
+    let first = t
+        .host
+        .command(frame.clone())
+        .await
+        .unwrap()
+        .worktree_handoff
+        .unwrap();
+    let second = t
+        .host
+        .command(frame)
+        .await
+        .unwrap()
+        .worktree_handoff
+        .unwrap();
+    assert_eq!(first, second);
+    let path = PathBuf::from(first.worktree_path.as_str());
+    assert!(first.started_from_origin);
+    assert_eq!(
+        std::fs::read_to_string(path.join(".setup-runs")).unwrap(),
+        "ran\n"
+    );
+    let setup = serde_json::to_value(first.setup_script).unwrap();
+    assert_eq!(setup["status"], "completed");
+    assert_eq!(setup["exitCode"], 0);
+    assert!(setup["outputTail"].as_str().unwrap().contains("setup-ok"));
+    assert!(path.is_dir());
+    assert_eq!(git(&path, &["branch", "--show-current"]), "feature/handoff");
+    let records = goat2_host::worktree::managed_record::load(dir.path()).unwrap();
+    assert!(
+        records
+            .iter()
+            .any(|record| goat2_host::worktree::managed_record::owns(record, &path))
+    );
 }
 
 #[tokio::test]

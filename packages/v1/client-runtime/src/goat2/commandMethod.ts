@@ -1135,7 +1135,7 @@ const REMOTE_FORWARDED_COMMANDS: ReadonlyArray<string> = [
   "thread.settle", "thread.unsettle", "thread.auto-settle.set", "thread.snooze", "thread.unsnooze", "thread.pin", "thread.unpin",
   "thread.runtime-mode.set", "thread.interaction-mode.set", "thread.model-selection.set", "prepared-run.retry", "queue.resume",
   "subagent.stop", "queued-run.edit", "queued-run.cancel", "queued-run.reorder", "queued-message.promote-to-steer", "checkpoint.rollback",
-  // Rename and title regeneration only: a worktree or branch change of a remote thread is refused below.
+  // Rename and title regeneration; workspace-only metadata updates use their own capability below.
   "thread.metadata.update",
 ];
 
@@ -1200,10 +1200,12 @@ export function dispatchGoat2Command(
     // With host status remoteThreadCommands the paired host also forwards these (REMOTE_THREAD_OPS since
     // "remoteThreadCommands"); the body check below still refuses anything the table does not route.
     const forwarded = wire.remoteThreadCommands() === true ? REMOTE_FORWARDED_COMMANDS : [];
-    if (input.type === "thread.metadata.update" && (input.worktreePath !== undefined || input.branch !== undefined)) {
+    const workspaceChange = input.type === "thread.metadata.update" && (input.worktreePath !== undefined || input.branch !== undefined);
+    // A combined rename and move needs two writes; keep it refused rather than silently dropping either part.
+    if (workspaceChange && (input.title !== undefined || input.regenerateTitle === true)) {
       return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
     }
-    if (!deleteOrArchive && ![...REMOTE_CONTROL_COMMANDS, ...forwarded].includes(input.type)) {
+    if (!workspaceChange && !deleteOrArchive && ![...REMOTE_CONTROL_COMMANDS, ...forwarded].includes(input.type)) {
       return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
     }
     // Attachments are draft uploads on the paired host; it carries their bytes to the thread's machine before the send
@@ -1211,7 +1213,7 @@ export function dispatchGoat2Command(
     return buildCommandBody(wire, input).pipe(
       Effect.flatMap((body) => {
         // Only frames the host forwards to the thread's machine leave here (REMOTE_THREAD_OPS, shared with web).
-        const op = remoteThreadOp(body.type, { remoteThreadCommands: wire.remoteThreadCommands(), remoteSecretAnswers: wire.remoteSecretAnswers(), remoteAssets: wire.remoteAssets(), remoteSkills: wire.remoteSkills() });
+        const op = remoteThreadOp(body.type, { remoteThreadCommands: wire.remoteThreadCommands(), remoteThreadWorkspace: wire.remoteThreadWorkspace(), remoteSecretAnswers: wire.remoteSecretAnswers(), remoteAssets: wire.remoteAssets(), remoteSkills: wire.remoteSkills() });
         if (op?.remote !== "owner") {
           const target = wireThread(threadId, wire);
           const message = op?.remote === "unsupported"

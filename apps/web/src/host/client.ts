@@ -527,6 +527,7 @@ export class HostClient {
   private remoteSideChatForkSupported: boolean | null = null;
   /** The host forwards reorder_pinned_thread and stop_held_turn for another machine's thread (host_status remoteMoreThreadCommands). */
   private remoteMoreThreadCommandsSupported: boolean | null = null;
+  private remoteThreadWorkspaceSupported: boolean | null = null;
   /** The host marks checkpoint-reverted turns itself (host_status checkpointRevertMarkers, backlog P1.md:318). */
   private checkpointRevertMarkersSupported: boolean | null = null;
   /** The host relays a remote thread's live preview frames from its machine (host_status remotePreview). */
@@ -705,6 +706,7 @@ export class HostClient {
       this.remoteSkillsSupported = event === "status" ? typed?.remoteSkills === true : null;
       this.remoteSideChatForkSupported = event === "status" ? typed?.remoteSideChatFork === true : null;
       this.remoteMoreThreadCommandsSupported = event === "status" ? typed?.remoteMoreThreadCommands === true : null;
+      this.remoteThreadWorkspaceSupported = event === "status" ? typed?.remoteThreadWorkspace === true : null;
       this.checkpointRevertMarkersSupported = event === "status" ? typed?.checkpointRevertMarkers === true : null;
       this.remotePreviewSupported = event === "status" ? typed?.remotePreview === true : null;
       // A remote card's preview that waited for this host's status starts once the host relays it.
@@ -2376,7 +2378,7 @@ export class HostClient {
 
   /** The host status flags REMOTE_THREAD_OPS reads ("since"). */
   private remoteHostCapabilities() {
-    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported, remoteSideChatFork: this.remoteSideChatForkSupported, remoteMoreThreadCommands: this.remoteMoreThreadCommandsSupported };
+    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported, remoteSideChatFork: this.remoteSideChatForkSupported, remoteMoreThreadCommands: this.remoteMoreThreadCommandsSupported, remoteThreadWorkspace: this.remoteThreadWorkspaceSupported };
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath).

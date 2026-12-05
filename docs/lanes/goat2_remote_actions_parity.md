@@ -113,6 +113,15 @@ Land each row through Desk B on `goat2_remote_actions_parity_w2_s<N>`, in order.
 
 S1–S3 each need a closed per-operation RPC field list, negotiated peer capability, host flag and client owner entry. Each slice needs GOAT 1 file and line references, red-first tests and independent review on the head integrated with current goat2.
 
+GOAT 1 at `916b5ccc1b2` looks up and restores the thread’s workspace in its own environment
+(`apps/server/src/orchestration-v2/goat/ThreadWorkspaceService.ts:192–236,394–446`).
+Workspace changes carry the expected branch and path (`packages/contracts/src/orchestrationV2.ts:3032–3041`).
+Handoff accepts a branch and optional setup and continuation inputs (`packages/contracts/src/worktreeMcp.ts:7–31`).
+The owner records the workspace and continuation, then reports setup and continuation outcomes
+(`apps/server/src/mcp/WorktreeMcpService.ts:281–318,337–392`).
+
 **Open item (coordinator decision, 2026-12-05).** Browser/desktop owners P3-B/P3-U own `handoff_take_over`. The host validates a screen handoff request and returns `not_available` until the screen owner is wired. Wave 2 S2 covers worktree removal only.
 
 **Open item (P3-R).** Wave 2 defers `mcp_app_request`. In the production Rust host at `99a6882cc93`, `core/commands.rs` classifies the frame, and host-ws has no handler for its tool, resource or context operations. Remote app views depend on that local backend.
+
+**Open item (handoff setup output).** GOAT 1 returns a live terminal ID for a started setup script (`packages/contracts/src/worktreeMcp.ts:34–38`). Wave 2 uses the GOAT 2 approved setup runner and reports completion with exit status and a short output tail, or a background start. Attaching that output to a terminal view is deferred.

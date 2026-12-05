@@ -24805,6 +24805,10 @@
           "description": "True when this host resolves remote `@thread` composer context records\n(`ComposerContextRecord::Thread.machine`) through cross-host peer reads. Omitted when\nfalse, as a host before this field sends.",
           "type": "boolean"
         },
+        "remoteThreadWorkspace": {
+          "description": "This host forwards workspace status, restore, change and handoff to the thread's machine.\nOmitted when false; older hosts refuse the machine field.",
+          "type": "boolean"
+        },
         "screenRelay": {
           "description": "True when this host serves the screen relay to the desktop (P3-S; GOAT2_SCREEN_RELAY on\nand relay protocol 2). The desktop attaches only when this is true. Omitted when false,\nas a host before this field sends.",
           "type": "boolean"

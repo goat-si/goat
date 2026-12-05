@@ -21,6 +21,36 @@ pub use goat2_host_worktree::thread_cwd::{
     thread_cwd_on_card,
 };
 
+/// Reserve a target on its owning host until handoff (including setup and continuation)
+/// or switching to an existing checkout finishes. Independent hosts may reuse thread IDs.
+pub(crate) struct WorkspaceChangeGuard {
+    key: (PathBuf, ThreadId),
+}
+
+static WORKSPACE_CHANGES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<(PathBuf, ThreadId)>>,
+> = std::sync::LazyLock::new(Default::default);
+
+impl WorkspaceChangeGuard {
+    pub(crate) fn acquire(host: &crate::core::Host, id: &ThreadId) -> Option<Self> {
+        let key = (host.options().data_dir.clone(), id.clone());
+        let acquired = WORKSPACE_CHANGES
+            .lock()
+            .expect("workspace changes")
+            .insert(key.clone());
+        acquired.then(|| Self { key })
+    }
+}
+
+impl Drop for WorkspaceChangeGuard {
+    fn drop(&mut self) {
+        WORKSPACE_CHANGES
+            .lock()
+            .expect("workspace changes")
+            .remove(&self.key);
+    }
+}
+
 /// The engine config a session starts with: its folder is the worktree when the thread has one
 /// (`engine.cwd = worktreePath ?? root`, PRD part5/worktree §2).
 pub fn engine_in_workspace(card: &ThreadCard) -> EngineConfig {

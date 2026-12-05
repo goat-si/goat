@@ -29,7 +29,7 @@ export type MachineScopedFrameType = FrameTypeWithKey<"machine">;
  */
 export interface RemoteOwnerOp { readonly remote: "owner"; readonly since?: RemoteHostCapability; readonly what?: string }
 /** Host status flags that turn on more forwarded frames. */
-export type RemoteHostCapability = "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands";
+export type RemoteHostCapability = "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace";
 /** Deliberately served by the connected host for any thread (say why). */
 export interface RemoteLocalOp { readonly remote: "local"; readonly why: string }
 /** Not available for a thread on another machine yet; `what` names the action for the person ("Renaming"). */
@@ -98,8 +98,10 @@ export const REMOTE_THREAD_OPS = {
   revert_checkpoint: cmd("Reverting a checkpoint of"), memory_turn_receipt: no("Reading memory receipts of"),
   subscribe_preview_frames: { remote: "owner", since: "remotePreview", what: "Watching the live preview of" },
   // workspace and worktree
-  get_thread_workspace_status: no("Reading the workspace status of"), restore_thread_workspace: no("Restoring the workspace of"),
-  change_thread_workspace: OWNER, handoff_worktree: no("Handing off the worktree of"),
+  get_thread_workspace_status: { remote: "owner", since: "remoteThreadWorkspace", what: "Reading the workspace status of" },
+  restore_thread_workspace: { remote: "owner", since: "remoteThreadWorkspace", what: "Restoring the workspace of" },
+  change_thread_workspace: { remote: "owner", since: "remoteThreadWorkspace", what: "Changing the workspace of" },
+  handoff_worktree: { remote: "owner", since: "remoteThreadWorkspace", what: "Handing off the worktree of" },
   remove_worktree: no("Removing the worktree of"), handoff_take_over: no("Taking over"),
   // thread organization
   // Created on the thread's machine (goat2-host-peer thread_commands.rs SideChatFork, ui_thread_control.side_chat_fork/1);

@@ -70,6 +70,7 @@ import { useManualCompaction } from "./useManualCompaction.ts";
 import { deriveStatusBanners, StatusBanners } from "./StatusBanners.tsx";
 import { useWebLocale, webT } from "../i18n/index.ts";
 import { WorkspaceRestoreBanner } from "@v1/surfaces";
+import { WorktreeHandoff } from "./WorktreeHandoff";
 import { createStopAgentsPort } from "../agents/stopAgents.ts";
 import { AgentHistoryRecovery } from "../agents/agentHistory.ts";
 import { AgentDetail, agentName, type LoadAgentDetail } from "../agents/AgentDetail.tsx";
@@ -1909,7 +1910,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         </div>
       )}
       <div ref={attachComposerArea} data-chat-composer-area="" style={{ display: "flex", flexDirection: "column", flexShrink: 0, paddingInlineStart: card ? "var(--chat-lane-inset-start, 0px)" : 0, paddingInlineEnd: card ? "var(--chat-lane-inset-end, 0px)" : 0 }}>
-        <StatusBanners items={statusBanners} maxWidth={672} paddingInline="clamp(16px, 4.5cqi, 48px)" workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={card.id} threadId={card.id} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
+        <StatusBanners items={statusBanners} maxWidth={672} paddingInline="clamp(16px, 4.5cqi, 48px)" workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={threadKey(card.id, card.machine)} threadId={threadKey(card.id, card.machine)} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
+        {card && card.workspace && !card.workspace.worktreePath && !running && !card.archivedAt && <WorktreeHandoff key={threadKey(card.id, card.machine)} threadId={threadKey(card.id, card.machine)} command={body => client.command(body)} />}
         {notice && <div role="alert" data-side-chat-notice="" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <button type="button" aria-label={webT("thread.dismiss", undefined, locale)} onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.dismiss", undefined, locale)}</button>
         </div>}

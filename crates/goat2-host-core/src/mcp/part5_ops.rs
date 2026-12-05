@@ -64,42 +64,6 @@ pub use goat2_host_ports::mcp::part5_ops::*;
 // The router half (`PART5_PATHS`, `validate`, `dispatch`) lives in goat2-host-mcp (PART_HOT Wave 2 W2-mcp).
 // goat2-host re-exports it beside this half at `goat2_host::mcp::part5_ops` (PART_HOT Wave 2 W2-core).
 
-/// Per-target-thread in-flight fence preventing concurrent `worktree.handoff` calls (e.g. parent
-/// and child) from racing or double-binding the same thread.
-static HANDOFF_IN_FLIGHT: OnceLock<Mutex<HashSet<ThreadId>>> = OnceLock::new();
-
-struct HandoffGuard {
-    thread_id: ThreadId,
-}
-
-impl HandoffGuard {
-    fn acquire(thread_id: &ThreadId) -> Result<Self, Box<SurfaceError>> {
-        let set = HANDOFF_IN_FLIGHT.get_or_init(|| Mutex::new(HashSet::new()));
-        let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
-        if !guard.insert(thread_id.clone()) {
-            return Err(Box::new(SurfaceError::new(
-                ErrorCode::Conflict,
-                "handoff_in_progress",
-                format!("A worktree handoff is already in progress for thread '{thread_id}'."),
-                true,
-            )));
-        }
-        Ok(Self {
-            thread_id: thread_id.clone(),
-        })
-    }
-}
-
-impl Drop for HandoffGuard {
-    fn drop(&mut self) {
-        if let Some(set) = HANDOFF_IN_FLIGHT.get() {
-            set.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&self.thread_id);
-        }
-    }
-}
-
 /// Per-key in-flight fence preventing concurrent approved `project.delete` calls from racing.
 static PROJECT_DELETE_IN_FLIGHT: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
@@ -739,32 +703,20 @@ async fn cleanup_created_worktree(
     branch: Option<&str>,
     created_branch: bool,
 ) {
-    let _ = git
+    // Only Git may remove the checkout it registered. On a refused removal leave
+    // the directory and its branch for recovery.
+    let removed = git
         .run(
             "part5.worktree_cleanup",
             repo_root,
-            &["worktree", "remove", "--force", wt_path],
-            GitOptions {
-                allow_non_zero_exit: true,
-                ..Default::default()
-            },
+            &["worktree", "remove", "--force", "--", wt_path],
+            GitOptions::default(),
         )
         .await;
-    if Path::new(wt_path).exists() {
-        let _ = tokio::fs::remove_dir_all(wt_path).await;
-        let _ = git
-            .run(
-                "part5.worktree_prune",
-                repo_root,
-                &["worktree", "prune"],
-                GitOptions {
-                    allow_non_zero_exit: true,
-                    ..Default::default()
-                },
-            )
-            .await;
-    }
-    if created_branch && let Some(branch_name) = branch.map(str::trim).filter(|b| !b.is_empty()) {
+    if removed.is_ok()
+        && created_branch
+        && let Some(branch_name) = branch.filter(|b| !b.is_empty())
+    {
         let _ = git
             .run(
                 "part5.branch_cleanup",
@@ -792,43 +744,157 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
         Err(err) => return (*err).into(),
     };
 
+    let bound = match bind_worktree(
+        host,
+        Some(caller),
+        &card.id,
+        args.branch,
+        args.base_ref,
+        args.start_from_origin,
+    )
+    .await
+    {
+        Ok(bound) => bound,
+        Err(error) => return *error,
+    };
+    SurfaceResult::ok(json!({
+        "threadId": card.id,
+        "workspaceRoot": bound.workspace.root,
+        "worktreePath": bound.workspace.worktree_path,
+        "branch": bound.workspace.branch,
+        "baseRef": bound.workspace.base_ref,
+        "managed": bound.workspace.managed,
+        "bound": true,
+        "sessionDetached": bound.session_detached,
+        "sessionRestartOnNextTurn": true,
+    }))
+}
+
+struct BoundWorktree {
+    // Keep a rebind, cleanup or restore from moving the target during setup and continuation.
+    _change: crate::worktree::wiring::WorkspaceChangeGuard,
+    _checkout: crate::worktree::lease::SharedHold,
+    workspace: goat2_contracts::ThreadWorkspace,
+    card: ThreadCard,
+    session_detached: bool,
+    started_from_origin: bool,
+}
+
+pub(crate) async fn person_worktree_handoff(
+    host: &Host,
+    thread_id: &ThreadId,
+    branch: goat2_contracts::GitRefName,
+    base_ref: Option<goat2_contracts::GitRefName>,
+    start_from_origin: Option<bool>,
+    run_setup_script: Option<bool>,
+    continuation_prompt: Option<goat2_contracts::ContinuationPrompt>,
+) -> crate::api::CommandReply {
+    if continuation_prompt
+        .as_ref()
+        .is_some_and(|prompt| prompt.as_str().len() > goat2_contracts::limits::BLOB_THRESHOLD_BYTES)
+    {
+        return Err(crate::api::command_error(
+            crate::api::Reason::PayloadTooLarge,
+            "Continuation prompt is larger than 64 KB",
+        ));
+    }
+    let bound = bind_worktree(
+        host,
+        None,
+        thread_id,
+        Some(branch.as_str().to_owned()),
+        base_ref.map(|v| v.as_str().to_owned()),
+        start_from_origin,
+    )
+    .await
+    .map_err(|err| match *err {
+        SurfaceResult::Error { error } => goat2_contracts::CommandError {
+            code: error.code,
+            reason: error.reason,
+            message: error.message,
+            retryable: error.retryable,
+            details: error.details,
+        },
+        _ => crate::api::command_error(
+            crate::api::Reason::Internal,
+            "Unexpected worktree handoff result",
+        ),
+    })?;
+    let result = Box::pin(crate::worktree::handoff_person::finish(
+        host,
+        &bound.card,
+        &bound.workspace,
+        bound.started_from_origin,
+        run_setup_script,
+        continuation_prompt,
+    ))
+    .await?;
+    Ok(goat2_contracts::CommandValue {
+        worktree_handoff: Some(result),
+        ..Default::default()
+    })
+}
+
+async fn bind_worktree(
+    host: &Host,
+    caller: Option<&Caller>,
+    thread_id: &ThreadId,
+    branch: Option<String>,
+    base_ref: Option<String>,
+    start_from_origin: Option<bool>,
+) -> Result<BoundWorktree, Box<SurfaceResult>> {
     // Acquire per-target-thread RAII fence BEFORE checking `already_bound` and BEFORE calling
     // `prepare(...)` so concurrent handoffs on the same thread (e.g. parent + child) cannot race
     // or double-bind.
-    let _handoff_guard = match HandoffGuard::acquire(&card.id) {
-        Ok(g) => g,
-        Err(err) => return (*err).into(),
-    };
+    let change = crate::worktree::wiring::WorkspaceChangeGuard::acquire(host, thread_id)
+        .ok_or_else(|| {
+            Box::new(SurfaceResult::err(
+                ErrorCode::Conflict,
+                "handoff_in_progress",
+                format!("A workspace change is in progress for thread '{thread_id}'."),
+                true,
+            ))
+        })?;
 
     // Re-read card under the per-target-thread fence.
-    let card = match host.store().card(&card.id) {
+    let card = match host.store().card(thread_id) {
         Some(c) => c,
         None => {
-            return SurfaceResult::err(
+            return Err(Box::new(SurfaceResult::err(
                 ErrorCode::NotFound,
                 "thread_not_found",
-                format!("Thread '{}' was not found.", card.id),
+                format!("Thread '{thread_id}' was not found."),
                 false,
-            );
+            )));
         }
     };
+    if caller.is_none()
+        && (card.archived_at.is_some() || crate::worktree::restore::card_is_busy(host, &card))
+    {
+        return Err(Box::new(SurfaceResult::err(
+            ErrorCode::Conflict,
+            "thread_busy",
+            "Finish the turn before handing off the workspace",
+            false,
+        )));
+    }
     if card
         .workspace
         .as_ref()
         .and_then(|w| w.worktree_path.as_deref())
         .is_some_and(|p| !p.trim().is_empty())
     {
-        return SurfaceResult::err(
+        return Err(Box::new(SurfaceResult::err(
             ErrorCode::Conflict,
             "already_bound",
             "Thread is already bound to a worktree.",
             false,
-        );
+        )));
     }
 
     // Check caller run liveness before git I/O, then release across git worktree creation.
-    if let Err(e) = host.fence(caller).await {
-        return *e;
+    if let Some(caller) = caller {
+        drop(host.fence(caller).await?);
     }
 
     let workspace_root = card
@@ -841,28 +907,28 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
     let git = WorktreeGit::default();
 
     let Some(toplevel) = git_read(&git, &root_path, &["rev-parse", "--show-toplevel"]).await else {
-        return SurfaceResult::err(
+        return Err(Box::new(SurfaceResult::err(
             ErrorCode::FailedPrecondition,
             "not_a_git_repo",
             "Thread workspace is not a git repository.",
             false,
-        );
+        )));
     };
     let repo_root = PathBuf::from(toplevel.trim());
 
     let mut branch_existed_before = false;
-    if let Some(branch) = args.branch.as_deref() {
+    if let Some(branch) = branch.as_deref() {
         let trimmed = branch.trim();
         let valid = git_read(&git, &repo_root, &["check-ref-format", "--branch", trimmed])
             .await
             .is_some();
         if !valid {
-            return SurfaceResult::err(
+            return Err(Box::new(SurfaceResult::err(
                 ErrorCode::InvalidRequest,
                 "invalid_branch",
                 format!("Invalid git branch name '{trimmed}'."),
                 false,
-            );
+            )));
         }
         let ref_name = format!("refs/heads/{trimmed}");
         branch_existed_before = git_read(
@@ -874,7 +940,7 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
         .is_some();
     }
 
-    let base_ref = match args.base_ref.as_deref().map(str::trim) {
+    let base_ref = match base_ref.as_deref().map(str::trim) {
         Some(explicit) => {
             let verify_arg = format!("{explicit}^{{commit}}");
             if git_read(
@@ -885,12 +951,12 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
             .await
             .is_none()
             {
-                return SurfaceResult::err(
+                return Err(Box::new(SurfaceResult::err(
                     ErrorCode::InvalidRequest,
                     "invalid_base_ref",
                     format!("Base ref '{explicit}' could not be resolved to a commit."),
                     false,
-                );
+                )));
             }
             explicit.to_owned()
         }
@@ -909,30 +975,34 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
                     .await
                     .is_none()
                 {
-                    return SurfaceResult::err(
+                    return Err(Box::new(SurfaceResult::err(
                         ErrorCode::FailedPrecondition,
                         "empty_repository",
                         "Repository has no commits yet; create an initial commit before handing off to a worktree.",
                         false,
-                    );
+                    )));
                 }
                 "HEAD".to_owned()
             }
         },
     };
 
-    let start_from_origin = args.start_from_origin.unwrap_or(false);
+    let start_from_origin = start_from_origin.unwrap_or(false);
     let mut strategy_json = json!({
         "type": "worktree",
         "baseRef": base_ref,
         "startFromOrigin": start_from_origin,
     });
-    if let Some(branch) = args.branch.as_deref().map(str::trim) {
+    if let Some(branch) = branch.as_deref().map(str::trim) {
         strategy_json["branch"] = json!(branch);
     }
     let strategy: WorkspaceStrategy = match serde_json::from_value(strategy_json) {
         Ok(s) => s,
-        Err(err) => return invalid_params(format!("invalid worktree strategy: {err}")),
+        Err(err) => {
+            return Err(Box::new(invalid_params(format!(
+                "invalid worktree strategy: {err}"
+            ))));
+        }
     };
 
     let project_title = repo_root
@@ -953,7 +1023,12 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
     };
 
     let created_branch = !branch_existed_before;
-    let prepared = match prepare(&git, &req).await {
+    let preparation = if caller.is_some() {
+        prepare(&git, &req).await
+    } else {
+        crate::worktree::prepare::prepare_deferred_setup(&git, &req).await
+    };
+    let prepared = match preparation {
         Ok(p) => p,
         Err(failure) => {
             if let Some(created) = &failure.created {
@@ -973,7 +1048,12 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
                 R::InvalidInput => (ErrorCode::InvalidRequest, "invalid_params"),
                 _ => (ErrorCode::FailedPrecondition, "worktree_prepare_failed"),
             };
-            return SurfaceResult::err(code, reason, failure.error, false);
+            return Err(Box::new(SurfaceResult::err(
+                code,
+                reason,
+                failure.error,
+                false,
+            )));
         }
     };
 
@@ -983,20 +1063,33 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
         .clone()
         .unwrap_or_else(|| prepared.workspace.root.clone());
     let prepared_branch = prepared.workspace.branch.clone();
+    let checkout =
+        crate::worktree::lease::try_share(Path::new(&worktree_path)).map_err(|reason| {
+            Box::new(SurfaceResult::err(
+                ErrorCode::Conflict,
+                "in_use",
+                reason,
+                true,
+            ))
+        })?;
 
-    let fenced = match host.fence(caller).await {
-        Ok(guard) => guard,
-        Err(e) => {
-            cleanup_created_worktree(
-                &git,
-                &repo_root,
-                &worktree_path,
-                prepared_branch.as_deref(),
-                created_branch,
-            )
-            .await;
-            return *e;
+    let fenced = if let Some(caller) = caller {
+        match host.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => {
+                cleanup_created_worktree(
+                    &git,
+                    &repo_root,
+                    &worktree_path,
+                    prepared_branch.as_deref(),
+                    created_branch,
+                )
+                .await;
+                return Err(e);
+            }
         }
+    } else {
+        host.fence_lock(thread_id).lock_owned().await
     };
 
     // Re-check binding under both the target-thread handoff fence and the caller run fence.
@@ -1016,18 +1109,59 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
             created_branch,
         )
         .await;
-        return SurfaceResult::err(
+        return Err(Box::new(SurfaceResult::err(
             ErrorCode::Conflict,
             "already_bound",
             "Thread is already bound to a worktree.",
             false,
-        );
+        )));
     }
 
-    if let Err(err) = host.append(
-        &card.id,
-        vec![workspace_changed(prepared.workspace.clone())],
-    ) {
+    let data_dir = &host.options().data_dir;
+    let path = Path::new(&worktree_path);
+    let busy = caller.is_none() && crate::worktree::restore::card_is_busy(host, &card);
+    let mut recorded = false;
+    let mut refused = None;
+    let appended = host.append_decided(thread_id, |current| {
+        if current.workspace != card.workspace
+            || current.resolved_cwd() != card.resolved_cwd()
+            || current.archived_at.is_some()
+            || (caller.is_none()
+                && (busy || current.active_run_id.is_some() || current.status != card.status))
+        {
+            refused = Some(SurfaceResult::err(
+                ErrorCode::Conflict,
+                "stale_workspace",
+                "The thread or its workspace changed during handoff",
+                false,
+            ));
+            return vec![];
+        }
+        if crate::worktree::managed_record::insert(data_dir, path, &repo_root, thread_id.as_str())
+            .is_err()
+        {
+            refused = Some(SurfaceResult::err(
+                ErrorCode::Internal,
+                "store_write_failed",
+                "Could not record ownership of the new worktree",
+                false,
+            ));
+            return vec![];
+        }
+        recorded = true;
+        vec![workspace_changed(prepared.workspace.clone())]
+    });
+    if appended.is_err() || refused.is_some() {
+        if recorded {
+            crate::worktree::managed_record::retire(data_dir, path).map_err(|_| {
+                Box::new(SurfaceResult::err(
+                    ErrorCode::Internal,
+                    "store_write_failed",
+                    "Could not retire the unbound worktree record",
+                    false,
+                ))
+            })?;
+        }
         drop(fenced);
         cleanup_created_worktree(
             &git,
@@ -1037,12 +1171,14 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
             created_branch,
         )
         .await;
-        return SurfaceResult::err(
-            ErrorCode::Internal,
-            "store_write_failed",
-            format!("Created worktree but failed to bind thread workspace: {err}"),
-            false,
-        );
+        return Err(Box::new(refused.unwrap_or_else(|| {
+            SurfaceResult::err(
+                ErrorCode::Internal,
+                "store_write_failed",
+                "Could not bind the new workspace",
+                false,
+            )
+        })));
     }
 
     // Release caller run fence BEFORE asking the target actor to detach any idle session (avoids
@@ -1055,17 +1191,14 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
     // new worktree cwd.
     let session_detached = host.stop_idle_session_for_workspace(&card.id).await.is_ok();
 
-    SurfaceResult::ok(json!({
-        "threadId": card.id,
-        "workspaceRoot": prepared.workspace.root,
-        "worktreePath": worktree_path,
-        "branch": prepared.workspace.branch,
-        "baseRef": prepared.workspace.base_ref,
-        "managed": prepared.workspace.managed,
-        "bound": true,
-        "sessionDetached": session_detached,
-        "sessionRestartOnNextTurn": true,
-    }))
+    Ok(BoundWorktree {
+        _change: change,
+        _checkout: checkout,
+        workspace: prepared.workspace,
+        card,
+        session_detached,
+        started_from_origin: prepared.started_from_origin,
+    })
 }
 
 // ------------------------------------------------------------------ 3. project.clone

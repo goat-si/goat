@@ -126,7 +126,15 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * envelopes small. JSON Schema counts code points rather than UTF-16 units; serde is
  * authoritative.
  */
-export type ClientFrame = { "type": "get_machine_new_thread_options", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "locate_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_fleet_summary", subId: string, } | { "type": "subscribe_fleet_usage", subId: string, } | { "type": "subscribe_phones", subId: string, } | { "type": "subscribe_storage_cleanup", subId: string, } | { "type": "run_storage_cleanup", reqId: string, clientRequestId: string, } | { "type": "respond_worktree_cleanup_preview", reqId: string, clientRequestId: string, previewId: CleanupPreviewId, response: CleanupPreviewResponse, } | { "type": "list_worktrees", reqId: string, clientRequestId: string, repo?: string, } | { "type": "remove_worktree", reqId: string, clientRequestId: string, path?: string, threadId?: ThreadId, force?: boolean, deleteBranch?: boolean, deleteUnsavedBranch?: boolean, } | { "type": "get_thread_workspace_status", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "restore_thread_workspace", reqId: string, clientRequestId: string, threadId: ThreadId, mode: WorkspaceRestoreMode, } | { "type": "revert_checkpoint", reqId: string, clientRequestId: string, threadId: ThreadId,
+export type ClientFrame = { "type": "get_machine_new_thread_options", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "locate_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_fleet_summary", subId: string, } | { "type": "subscribe_fleet_usage", subId: string, } | { "type": "subscribe_phones", subId: string, } | { "type": "subscribe_storage_cleanup", subId: string, } | { "type": "run_storage_cleanup", reqId: string, clientRequestId: string, } | { "type": "respond_worktree_cleanup_preview", reqId: string, clientRequestId: string, previewId: CleanupPreviewId, response: CleanupPreviewResponse, } | { "type": "list_worktrees", reqId: string, clientRequestId: string, repo?: string, } | { "type": "remove_worktree", reqId: string, clientRequestId: string, path?: string, threadId?: ThreadId, force?: boolean, deleteBranch?: boolean, deleteUnsavedBranch?: boolean, } | { "type": "get_thread_workspace_status", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one (host status `remoteThreadWorkspace`).
+ */
+machine?: MachineRef, } | { "type": "restore_thread_workspace", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one (host status `remoteThreadWorkspace`).
+ */
+machine?: MachineRef, mode: WorkspaceRestoreMode, } | { "type": "revert_checkpoint", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
@@ -708,7 +716,11 @@ machine?: MachineRef, title: string, } | { "type": "change_thread", reqId: strin
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
  */
-machine?: MachineRef, modelSelection?: ModelSelection, runtimeMode?: RuntimeModeKnown, interactionMode?: ProviderInteractionModeKnown, followUpMode?: FollowUpModeKnown, } | { "type": "change_thread_workspace", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, workspaceStrategy: WorkspaceStrategy, expectedWorktreePath?: AbsoluteWorktreePath | null, expectedBranch?: GitRefName | null, } | { "type": "handoff_worktree", reqId: string, clientRequestId: string, threadId: ThreadId, branch: GitRefName, baseRef?: GitRefName, startFromOrigin?: boolean, runSetupScript?: boolean, continuationPrompt?: string, } | { "type": "edit_queued", reqId: string, clientRequestId: string, threadId: ThreadId,
+machine?: MachineRef, modelSelection?: ModelSelection, runtimeMode?: RuntimeModeKnown, interactionMode?: ProviderInteractionModeKnown, followUpMode?: FollowUpModeKnown, } | { "type": "change_thread_workspace", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, workspaceStrategy: WorkspaceStrategy, expectedWorktreePath?: AbsoluteWorktreePath | null, expectedBranch?: GitRefName | null, } | { "type": "handoff_worktree", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one (host status `remoteThreadWorkspace`).
+ */
+machine?: MachineRef, branch: GitRefName, baseRef?: GitRefName, startFromOrigin?: boolean, runSetupScript?: boolean, continuationPrompt?: string, } | { "type": "edit_queued", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).

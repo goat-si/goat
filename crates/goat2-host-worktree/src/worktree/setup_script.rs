@@ -1679,7 +1679,31 @@ pub async fn run_setup_script_cancellable(
     worktree: &Path,
     opts: &SetupScriptEnvOptions<'_>,
     on_line: Arc<dyn Fn(&str) + Send + Sync>,
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
+) -> std::io::Result<SetupCompletion> {
+    run_setup_script_notifying(
+        shell,
+        script,
+        project_root,
+        worktree,
+        opts,
+        on_line,
+        cancel,
+        None,
+    )
+    .await
+}
+
+#[cfg(unix)]
+pub async fn run_setup_script_notifying(
+    shell: &Path,
+    script: &ProjectScriptSpec,
+    project_root: &Path,
+    worktree: &Path,
+    opts: &SetupScriptEnvOptions<'_>,
+    on_line: Arc<dyn Fn(&str) + Send + Sync>,
     mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    started_notify: Option<tokio::sync::oneshot::Sender<()>>,
 ) -> std::io::Result<SetupCompletion> {
     if cancel.as_ref().is_some_and(|c| *c.borrow()) {
         return Err(setup_stopped());
@@ -1709,6 +1733,9 @@ pub async fn run_setup_script_cancellable(
     // The person's own setup commands (often npm or pnpm): no inspector from the host's environment.
     goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
     let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())?;
+    if let Some(notify) = started_notify {
+        let _ = notify.send(());
+    }
     // The command holds the parent's copies of the pipe's write end; without them the reader sees
     // the end of output once the script (and anything it left running) closes its own.
     drop(cmd);

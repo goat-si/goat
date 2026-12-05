@@ -11,6 +11,15 @@ struct PanelEnvelope {
 }
 
 #[test]
+fn workspace_change_cannot_arrive_through_the_old_panel_surface() {
+    let frame = json!({"type":"change_thread_workspace","reqId":"r","clientRequestId":"c","threadId":"t","workspaceStrategy":{"type":"root"}});
+    assert!(serde_json::from_value::<PanelEnvelope>(json!({"frame":frame.clone()})).is_err());
+    let command: ClientFrame = serde_json::from_value(frame).unwrap();
+    assert!(panel_thread_id(&command).is_none());
+    assert!(panel_machine(&command).is_none());
+}
+
+#[test]
 fn deserialize_ui_thread_panel_accepts_valid_thread_scoped_frames() {
     let valid_frames = [
         json!({

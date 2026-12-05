@@ -29,6 +29,7 @@ import {
   dispatchGoat2Command,
   forkGoat2Thread,
   getGoat2TurnItem,
+  handoffGoat2Worktree,
   isGoat2SendOutcomeUnknown,
   launchGoat2Thread,
 } from "./commandMethod.ts";
@@ -1382,6 +1383,48 @@ describe("GOAT 2 command methods", () => {
 });
 
 describe("remote thread commands at the wire (REMOTE_THREAD_OPS)", () => {
+  it("gates all remote workspace frames on host status and forwards them without the panel capability", async () => {
+    const remoteId = "goat2-remote:peer-1:thread-1";
+    const frames = [
+      { type: "get_thread_workspace_status", threadId: remoteId },
+      { type: "restore_thread_workspace", threadId: remoteId, mode: "restore" },
+      { type: "change_thread_workspace", threadId: remoteId, workspaceStrategy: { type: "root" } },
+      { type: "handoff_worktree", threadId: remoteId, branch: "topic" },
+    ] as const;
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status" });
+      const refused = [];
+      for (const body of frames) refused.push(yield* Effect.flip(wire.command(body)));
+      const before = host.sent.filter(f => frames.some(body => body.type === f.type));
+      host.push({ type: "host_status", remoteThreadWorkspace: true, remotePanels: false });
+      for (const body of frames) yield* wire.command(body);
+      return { refused, before, sent: host.sent, flag: wire.remoteThreadWorkspace() };
+    })));
+    expect(result.before).toEqual([]);
+    for (const error of result.refused) expect(error).toMatchObject({ reason: "remote_unsupported", message: expect.stringContaining("peer-1") });
+    expect(result.flag).toBe(true);
+    for (const body of frames) expect(result.sent.find(f => f.type === body.type)).toMatchObject({ type: body.type, threadId: "thread-1", machine: { nodeId: "peer-1" } });
+  });
+
+  it("dispatches a guarded remote workspace change only with workspace forwarding", async () => {
+    const remoteId = ThreadId.make("goat2-remote:peer-1:thread-1");
+    const input = { type: "thread.metadata.update", commandId: cid("move"), threadId: remoteId, branch: "topic", worktreePath: "/remote/topic", expectedWorktreePath: null, expectedBranch: "main" } as Parameters<typeof dispatchGoat2Command>[1];
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status" });
+      const refused = yield* Effect.flip(dispatchGoat2Command(wire, input));
+      const before = host.sent.filter(f => f.type === "change_thread_workspace");
+      host.push({ type: "host_status", remoteThreadWorkspace: true, remotePanels: false });
+      yield* dispatchGoat2Command(wire, input);
+      yield* handoffGoat2Worktree(wire, { threadId: remoteId, branch: "handoff" });
+      return { refused, before, sent: host.sent };
+    })));
+    expect(result.before).toEqual([]);
+    expect((result.refused as OrchestrationV2DispatchCommandError).message).toContain("peer-1");
+    expect(result.sent.find(f => f.type === "change_thread_workspace")).toMatchObject({ threadId: "thread-1", machine: { nodeId: "peer-1" }, workspaceStrategy: { type: "existing_worktree", worktreePath: "/remote/topic", branch: "topic" }, expectedWorktreePath: null, expectedBranch: "main" });
+    expect(result.sent.find(f => f.type === "handoff_worktree")).toMatchObject({ threadId: "thread-1", machine: { nodeId: "peer-1" }, branch: "handoff" });
+  });
   it("forwards PR read frames to the owning machine", async () => {
     const sent = await run(scoped((host, wire) => Effect.gen(function* () {
       for (const type of ["pull_request_timeline", "pull_request_diff", "pull_request_diff_file_contents", "pull_request_linked_threads"]) {

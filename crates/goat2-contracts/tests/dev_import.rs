@@ -85,6 +85,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_delete_archive: false,
         remote_side_chat_fork: false,
         remote_more_thread_commands: false,
+        remote_thread_workspace: false,
         soft_delete_receipts: None,
         remote_settings: false,
         keybindings: false,

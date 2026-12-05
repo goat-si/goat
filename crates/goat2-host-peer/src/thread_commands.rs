@@ -26,6 +26,8 @@ pub enum ThreadCommandKind {
     SideChatFork,
     /// reorder_pinned_thread, stop_held_turn: `ui_thread_control.more_commands/1`.
     MoreCommand,
+    /// Workspace status, restore, change and worktree handoff.
+    Workspace,
 }
 
 macro_rules! forwarded {
@@ -78,6 +80,12 @@ macro_rules! forwarded {
             ClientFrame::ReorderPinnedThread { machine: $bind, .. }
             | ClientFrame::StopHeldTurn { machine: $bind, .. } => {
                 $body(ThreadCommandKind::MoreCommand)
+            }
+            ClientFrame::GetThreadWorkspaceStatus { machine: $bind, .. }
+            | ClientFrame::RestoreThreadWorkspace { machine: $bind, .. }
+            | ClientFrame::ChangeThreadWorkspace { machine: $bind, .. }
+            | ClientFrame::HandoffWorktree { machine: $bind, .. } => {
+                $body(ThreadCommandKind::Workspace)
             }
             _ => $none,
         }
@@ -154,6 +162,22 @@ mod tests {
             (
                 serde_json::json!({"type": "stop_held_turn", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "nativeTurnId": "turn-1"}),
                 ThreadCommandKind::MoreCommand,
+            ),
+            (
+                serde_json::json!({"type":"get_thread_workspace_status","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine}),
+                ThreadCommandKind::Workspace,
+            ),
+            (
+                serde_json::json!({"type":"restore_thread_workspace","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"mode":"restore"}),
+                ThreadCommandKind::Workspace,
+            ),
+            (
+                serde_json::json!({"type":"change_thread_workspace","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"workspaceStrategy":{"type":"root"}}),
+                ThreadCommandKind::Workspace,
+            ),
+            (
+                serde_json::json!({"type":"handoff_worktree","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"branch":"topic"}),
+                ThreadCommandKind::Workspace,
             ),
         ] {
             let mut f = frame(json);

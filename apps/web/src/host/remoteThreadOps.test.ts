@@ -125,6 +125,29 @@ describe("HostClient remote thread guard", () => {
     } as unknown as HostFrame);
   }
 
+  it("gates workspace actions on remoteThreadWorkspace and scopes them to the owner", async () => {
+    const { transport, client } = connected();
+    const frames = [
+      { type: "get_thread_workspace_status", threadId: "t-remote" },
+      { type: "restore_thread_workspace", threadId: "t-remote", mode: "restore" },
+      { type: "change_thread_workspace", threadId: "t-remote", workspaceStrategy: { type: "root" } },
+      { type: "handoff_worktree", threadId: "t-remote", branch: "feature" },
+    ] as const;
+    const refused = frames.map(frame => client.command(frame));
+    expect(transport.sent.filter(f => frames.some(frame => frame.type === f.type))).toHaveLength(0);
+    for (const pending of refused) {
+      const result = await pending;
+      expect(result).toMatchObject({ ok: false, error: { reason: "remote_unsupported" } });
+    }
+    expect(transport.sent.filter(f => frames.some(frame => frame.type === f.type))).toHaveLength(0);
+    hostStatus(transport, { remoteThreadWorkspace: true });
+    for (const frame of frames) void client.command(frame);
+    expect(transport.sent.filter(f => frames.some(frame => frame.type === f.type))).toMatchObject(
+      frames.map(frame => ({ type: frame.type, threadId: "t-remote", machine: { nodeId: "mbp-hub" } })),
+    );
+    client.close();
+  });
+
   it("sends archive and delete of a thread on another machine to that machine, once the host forwards them", async () => {
     const { transport, client } = connected();
     // No host_status yet (or a host before remoteDeleteArchive): an update message, nothing sent.

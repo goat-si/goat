@@ -1189,6 +1189,7 @@ pub(crate) struct PeerRpcClient {
     supports_ui_side_chat_fork: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_MORE_THREAD_COMMANDS].
     supports_ui_more_thread_commands: bool,
+    supports_ui_thread_workspace: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC].
     supports_opencodex_child_sync: bool,
     deadline: tokio::time::Instant,
@@ -1442,6 +1443,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_MORE_THREAD_COMMANDS),
+        supports_ui_thread_workspace: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_THREAD_WORKSPACE),
         deadline,
     })
 }
@@ -5351,7 +5357,10 @@ pub async fn handle_peer_rpc_with_access(
             )
             .await
         }
-        PeerRpcBody::UiThreadControl { frame } => {
+        PeerRpcBody::UiThreadControl {
+            mut frame,
+            from_phone,
+        } => {
             if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
                 return PeerRpcResponse::err(
                     req_id,
@@ -5360,6 +5369,44 @@ pub async fn handle_peer_rpc_with_access(
                     "Peer is not permitted to control threads on this machine",
                     false,
                 );
+            }
+            if from_phone
+                && !matches!(
+                    frame,
+                    goat2_contracts::ClientFrame::GetThreadWorkspaceStatus { .. }
+                        | goat2_contracts::ClientFrame::RestoreThreadWorkspace { .. }
+                        | goat2_contracts::ClientFrame::ChangeThreadWorkspace { .. }
+                        | goat2_contracts::ClientFrame::HandoffWorktree { .. }
+                )
+            {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::InvalidRequest,
+                    "invalid_request",
+                    "Phone origin is only supported for workspace controls",
+                    false,
+                );
+            }
+            // Keep each owner's receipts and fresh-read reservations separate from its local UI
+            // and from every other authenticated peer. Inputs are length framed before hashing.
+            match &mut frame {
+                goat2_contracts::ClientFrame::GetThreadWorkspaceStatus {
+                    client_request_id,
+                    ..
+                }
+                | goat2_contracts::ClientFrame::RestoreThreadWorkspace {
+                    client_request_id, ..
+                }
+                | goat2_contracts::ClientFrame::ChangeThreadWorkspace {
+                    client_request_id, ..
+                }
+                | goat2_contracts::ClientFrame::HandoffWorktree {
+                    client_request_id, ..
+                } => {
+                    *client_request_id =
+                        peer_workspace_request_id(&peer.node_id, client_request_id);
+                }
+                _ => {}
             }
             // Delete and archive: owner-trusted (full) peers only (D-2026-12-03-B). Fails closed
             // without an access policy too.
@@ -5419,7 +5466,14 @@ pub async fn handle_peer_rpc_with_access(
                 },
                 other => other,
             };
-            let reply = Box::pin(WsHost::command(host, frame)).await;
+            let reply = if from_phone {
+                Box::pin(crate::core::commands::handle_remote_phone_workspace(
+                    host, frame,
+                ))
+                .await
+            } else {
+                Box::pin(WsHost::command(host, frame)).await
+            };
             return encode_ui_reply(req_id, reply);
         }
         PeerRpcBody::UiThreadPanel { frame } => {
@@ -6117,10 +6171,19 @@ fn caller_authority_ended() -> Option<goat2_contracts::CommandError> {
     })
 }
 
+fn peer_workspace_request_id(peer_node_id: &str, request_id: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update((peer_node_id.len() as u64).to_be_bytes());
+    hash.update(peer_node_id.as_bytes());
+    hash.update(request_id.as_bytes());
+    format!("peer-workspace:{:x}", hash.finalize())
+}
+
 pub(crate) async fn ui_thread_control(
     host: &Host,
     machine: &MachineRef,
     mut frame: goat2_contracts::ClientFrame,
+    from_phone: bool,
 ) -> crate::api::CommandReply {
     let surface_error = |result: SurfaceResult| match result {
         SurfaceResult::Error { error } => goat2_contracts::CommandError {
@@ -6137,7 +6200,14 @@ pub(crate) async fn ui_thread_control(
         .map_err(|result| {
             let mut error = surface_error(result);
             if error.reason == "remote_outdated" {
-                error.message = "Update the remote machine to control its threads".into();
+                error.message = format!(
+                    "Update GOAT 2 on {}",
+                    if machine.name.trim().is_empty() {
+                        &machine.node_id
+                    } else {
+                        &machine.name
+                    }
+                );
             }
             error
         })?;
@@ -6151,7 +6221,14 @@ pub(crate) async fn ui_thread_control(
         return Err(goat2_contracts::CommandError {
             code: ErrorCode::FailedPrecondition,
             reason: "remote_outdated".into(),
-            message: "Update the remote machine to control its threads".into(),
+            message: format!(
+                "Update GOAT 2 on {}",
+                if machine.name.trim().is_empty() {
+                    &machine.node_id
+                } else {
+                    &machine.name
+                }
+            ),
             retryable: false,
             details: None,
         });
@@ -6167,6 +6244,16 @@ pub(crate) async fn ui_thread_control(
     // An older peer would refuse the frame shape; say so instead of an opaque refusal (checked before the
     // machine is cleared, so nothing is sent).
     match goat2_host_peer::thread_commands::thread_command_machine(&frame).map(|(_, kind)| kind) {
+        Some(ThreadCommandKind::Workspace) if !client.supports_ui_thread_workspace => {
+            return Err(outdated(&format!(
+                "Update GOAT 2 on {}",
+                if machine.name.trim().is_empty() {
+                    &machine.node_id
+                } else {
+                    &machine.name
+                }
+            )));
+        }
         Some(ThreadCommandKind::MarkRead) if !client.supports_ui_mark_read => {
             return Err(outdated(
                 "Update the remote machine to share read state with it",
@@ -6329,6 +6416,11 @@ pub(crate) async fn ui_thread_control(
         // The transfer had its own deadlines; the message gets a full one of its own.
         client.deadline = tokio::time::Instant::now() + host.inner.remote_dispatch.rpc_timeout();
     }
+    let from_phone = from_phone
+        && matches!(
+            goat2_host_peer::thread_commands::thread_command_machine(&frame),
+            Some((_, ThreadCommandKind::Workspace))
+        );
     clear_thread_command_machine(&mut frame);
     if let Some(ended) = caller_authority_ended() {
         return Err(ended);
@@ -6343,7 +6435,7 @@ pub(crate) async fn ui_thread_control(
     } else {
         "The remote machine may have applied this command; retry with the same request key"
     };
-    let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiThreadControl { frame })
+    let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiThreadControl { frame, from_phone })
         .await
         .map_err(|result| {
             if matches!(&result, SurfaceResult::Error { error } if error.reason == "payload_too_large" || (error.code == ErrorCode::Internal && error.reason == "internal")) {

@@ -229,6 +229,7 @@ fn a_restore_paused_after_its_checks_starts_no_setup_script_once_its_thread_is_d
             let (host, thread_id) = (host.clone(), thread_id.clone());
             async move {
                 host.command(ClientFrame::RestoreThreadWorkspace {
+                    machine: None,
                     req_id: "restore-1".into(),
                     client_request_id: "restore-1".into(),
                     thread_id,

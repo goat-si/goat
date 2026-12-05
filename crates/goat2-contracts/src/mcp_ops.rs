@@ -2771,6 +2771,23 @@ pub enum WorktreeMcpSetupScriptStatus {
     rename_all_fields = "camelCase"
 )]
 pub enum WorktreeMcpSetupScriptStatusKnown {
+    /// A completed setup script; the output is redacted and bounded like a preparation log.
+    Completed {
+        script_name: ProjectText,
+        #[schemars(range(min = -2147483648, max = 2147483647))]
+        exit_code: i32,
+        #[serde(with = "worktree_setup_output_tail")]
+        #[ts(as = "String")]
+        #[schemars(
+            with = "String",
+            length(max = 6000),
+            description = "At most 6000 UTF-16 units, 40 lines and 300 UTF-16 units per line; JSON Schema counts Unicode code points."
+        )]
+        output_tail: String,
+    },
+    StartedInBackground {
+        script_name: ProjectText,
+    },
     Started {
         script_name: ProjectText,
         terminal_id: ProjectText,
@@ -2856,6 +2873,33 @@ pub enum WorktreeMcpSetupScriptStatusKnown {
     },
 }
 
+mod worktree_setup_output_tail {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    fn valid(value: &str) -> bool {
+        value.encode_utf16().count() <= 6000
+            && value.split('\n').count() <= 40
+            && value
+                .split('\n')
+                .all(|line| line.encode_utf16().count() <= 300)
+    }
+
+    pub fn serialize<S: Serializer>(value: &str, serializer: S) -> Result<S::Ok, S::Error> {
+        if !valid(value) {
+            return Err(serde::ser::Error::custom("invalid setup output tail"));
+        }
+        serializer.serialize_str(value)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        if !valid(&value) {
+            return Err(serde::de::Error::custom("invalid setup output tail"));
+        }
+        Ok(value)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
 #[schemars(transform = setupscript_unknown_schema)]
 pub struct WorktreeMcpSetupScriptStatusUnknown {
@@ -2873,7 +2917,7 @@ impl<'de> Deserialize<'de> for WorktreeMcpSetupScriptStatusUnknown {
             .ok_or_else(|| de::Error::custom("invalid input"))?;
         if matches!(
             status.as_str(),
-            "started" | "no-script" | "skipped" | "failed"
+            "started" | "no-script" | "skipped" | "failed" | "completed" | "started-in-background"
         ) {
             return Err(de::Error::custom("invalid input"));
         }
@@ -2886,7 +2930,7 @@ impl<'de> Deserialize<'de> for WorktreeMcpSetupScriptStatusUnknown {
 
 fn setupscript_unknown_schema(schema: &mut schemars::Schema) {
     if let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) {
-        properties.insert("status".into(), serde_json::json!({"type":"string", "not":{"enum":["started", "no-script", "skipped", "failed"]}}));
+        properties.insert("status".into(), serde_json::json!({"type":"string", "not":{"enum":["started", "no-script", "skipped", "failed", "completed", "started-in-background"]}}));
     }
 }
 
@@ -2895,7 +2939,14 @@ impl<'de> Deserialize<'de> for WorktreeMcpSetupScriptStatus {
         let value =
             serde_json::Value::deserialize(d).map_err(|_| de::Error::custom("invalid input"))?;
         match value.get("status").and_then(|s| s.as_str()) {
-            Some("started" | "no-script" | "skipped" | "failed") => serde_json::from_value(value)
+            Some(
+                "started"
+                | "no-script"
+                | "skipped"
+                | "failed"
+                | "completed"
+                | "started-in-background",
+            ) => serde_json::from_value(value)
                 .map(Self::Known)
                 .map_err(|_| de::Error::custom("invalid input")),
             Some(_) => serde_json::from_value(value)
