@@ -386,6 +386,18 @@ export function startSidebarThreadOnBranch(
   currentPalettePort()?.openNewThread();
 }
 
+/** v1 checkThreadOperations (Sidebar.tsx:678-688, 1834-1842 @ 916b5ccc1b2) before a pinned reorder: every remote pin
+ * it writes must be one this host forwards (host_status remoteMoreThreadCommands), else nothing is written and the
+ * person is told, so a drag across machines never half-applies (review P2 of S4). */
+export function pinnedReorderAllowed(
+  client: Partial<Pick<HostClient, "remoteMoreThreadCommands">> | null,
+  machines: ReadonlyArray<{ readonly nodeId: string } | null | undefined>,
+): boolean {
+  if (!machines.some(Boolean) || client?.remoteMoreThreadCommands?.() === true) return true;
+  toastManager.add({ type: "error", title: webT("sidebar.threadActionUnavailable.title"), description: webT("sidebar.threadActionUnavailable.description") });
+  return false;
+}
+
 /** Stops a running delegated subagent child via live host `stop_thread`, toasting on failure (v1 Sidebar.tsx:2331-2358). */
 export async function stopDelegatedChildThread(input: {
   readonly client: Pick<HostClient, "command"> | null;
