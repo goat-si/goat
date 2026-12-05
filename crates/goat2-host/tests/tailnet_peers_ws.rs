@@ -19,8 +19,8 @@ use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::identity::IdentityProbes;
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
-use goat2_host::tailnet::GoatProbe;
 use goat2_host::ws::phone::phone_frame_allowed;
+use goat2_host_core::tailnet::GoatProbe;
 
 /// A tailnet whose devices come and go between reads.
 struct Tailnet(Arc<Mutex<Vec<TailnetDevice>>>);
