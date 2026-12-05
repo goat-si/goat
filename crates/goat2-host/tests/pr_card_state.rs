@@ -259,6 +259,7 @@ async fn start_ws_host(
         service: Some(ForgeService::new(backend)),
         helper: None,
         pr_driver: Some(driver),
+        text_generator: None,
         credential_source: None,
         poll: ForgePollCadence {
             open_interval: Duration::from_secs(600),

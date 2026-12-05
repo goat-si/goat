@@ -2472,6 +2472,7 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
         service: Some(ForgeService::new(Arc::new(RemoteWatchBackend(detail)))),
         helper: None,
         pr_driver: None,
+        text_generator: None,
         credential_source: None,
         poll: ForgePollCadence {
             open_interval: Duration::from_secs(600),

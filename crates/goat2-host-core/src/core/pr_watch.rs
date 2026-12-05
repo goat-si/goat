@@ -1560,6 +1560,7 @@ mod tests {
             service: Some(ForgeService::new(backend.clone())),
             helper: None,
             pr_driver: None,
+            text_generator: None,
             credential_source: None,
             poll: ForgePollCadence {
                 open_interval: Duration::from_secs(600),
@@ -1581,6 +1582,7 @@ mod tests {
             NewThread {
                 project_id: None,
                 kind: ThreadKind::User,
+                bot_work_kind: None,
                 side_chat_of: None,
                 title: "Race test".into(),
                 bot_id: None,
