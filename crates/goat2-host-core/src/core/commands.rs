@@ -3163,10 +3163,15 @@ async fn send_with_attachments(
                 None | Some(goat2_contracts::WorktreePreparation::Ready)
             )
         })
-        && let Err(err) = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+        && let Err(err) = crate::worktree::wiring::resolve_thread_cwd(&card).await
     {
         match err {
             crate::worktree::wiring::WorktreeCwdError::WorktreePreparing => {}
+            crate::worktree::wiring::WorktreeCwdError::NotResponding(err) => {
+                return Err(Refused::passing_error(
+                    goat2_host_ports::ws::remote_panel::validate::fs_gate_error(err),
+                ));
+            }
             crate::worktree::wiring::WorktreeCwdError::WorktreeMissing { .. }
             | crate::worktree::wiring::WorktreeCwdError::WorktreeUnreadable { .. } => {
                 return Err(Refused::passing_error(CommandError {
@@ -4444,8 +4449,9 @@ async fn execute_0(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     "The thread workspace is not ready.",
                 ));
             }
-            let cwd =
-                crate::worktree::wiring::resolve_existing_thread_cwd(&card).map_err(|_| {
+            let cwd = crate::worktree::wiring::resolve_thread_cwd(&card)
+                .await
+                .map_err(|_| {
                     Refused::passing(Reason::NotAvailable, "The thread workspace is unavailable.")
                 })?;
             if cwd.trim().is_empty() {
@@ -5100,7 +5106,7 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             };
 
             let cwd = if restore_files {
-                match crate::worktree::wiring::resolve_existing_thread_cwd(&card) {
+                match crate::worktree::wiring::resolve_thread_cwd(&card).await {
                     Ok(path) => path,
                     Err(err) => {
                         return Err(Refused::passing(
@@ -5114,8 +5120,17 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             } else {
                 card.resolved_cwd().to_owned()
             };
-            let canonical_cwd =
-                std::fs::canonicalize(&cwd).unwrap_or_else(|_| std::path::PathBuf::from(&cwd));
+            let probe_cwd = cwd.clone();
+            let canonical_cwd = goat2_host_worktree::fs_gate::probe(cwd.clone(), move || {
+                std::fs::canonicalize(&probe_cwd)
+                    .unwrap_or_else(|_| std::path::PathBuf::from(&probe_cwd))
+            })
+            .await
+            .map_err(|err| {
+                Refused::passing_error(goat2_host_ports::ws::remote_panel::validate::fs_gate_error(
+                    err,
+                ))
+            })?;
             let check_idle = || -> Result<(), RestoreCheckpointError> {
                 let Some(fresh) = host.inner.store.card(&thread_id) else {
                     return Err(RestoreCheckpointError::Busy(
@@ -7370,7 +7385,9 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     "forge is not available on this host",
                 ));
             };
-            let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card);
+            let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card)
+                .await
+                .map_err(Refused::passing_error)?;
             let enriched = if forge.serves_forge()
                 && let Some(cwd) = thread_cwd.clone()
             {
@@ -7447,7 +7464,9 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     "forge is not available on this host",
                 ));
             };
-            let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card);
+            let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card)
+                .await
+                .map_err(Refused::passing_error)?;
             forge.unlink_thread_pr(&thread_id, &pull_request);
             let status = forge
                 .thread_pull_request(&thread_id, thread_cwd, false)

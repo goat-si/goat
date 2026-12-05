@@ -20,7 +20,11 @@ use crate::store::{LaneAStore, ThreadStore};
 
 const STUCK_REQUESTS: usize = 8;
 
-fn created(title: &str, cwd: &std::path::Path, workspace: Option<ThreadWorkspace>) -> ThreadCreated {
+fn created(
+    title: &str,
+    cwd: &std::path::Path,
+    workspace: Option<ThreadWorkspace>,
+) -> ThreadCreated {
     let mut card: ThreadCard = serde_json::from_str(include_str!(
         "../../../../goat2-contracts/tests/fixtures/thread_card/example.json"
     ))
@@ -202,7 +206,11 @@ fn a_stuck_thread_folder_does_not_stop_unrelated_requests() {
         None,
     ));
     assert_eq!(reply.unwrap_err().reason, "workspace_not_responding");
-    assert!(again.elapsed() < Duration::from_secs(1), "{:?}", again.elapsed());
+    assert!(
+        again.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        again.elapsed()
+    );
 
     drop(folder);
     rt.block_on(host.shutdown());

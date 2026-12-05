@@ -1210,9 +1210,10 @@ impl Host {
                 .cards()
                 .into_iter()
                 .filter(|card| card.kind == ThreadKind::User || card.workspace.is_some())
+                // From the cards alone (no disk access here: one folder that never answers must not
+                // hold this request); the workspace reads below confine with the disk off the workers.
                 .filter_map(|card| {
-                    crate::worktree::wiring::resolve_existing_thread_cwd(&card)
-                        .ok()
+                    crate::worktree::wiring::thread_cwd_candidate(&card)
                         .filter(|p| !p.trim().is_empty())
                 })
                 .map(std::path::PathBuf::from)
@@ -1249,7 +1250,7 @@ impl Host {
                     "Pass projectId or threadId: this MCP client is not running inside a GOAT thread.",
                 )));
             };
-            return Ok((root, known));
+            return Ok(order_known_roots(root, known));
         }
         let caller_card = self.inner.store.card(&caller.thread_id).ok_or_else(|| {
             Box::new(err(
@@ -1268,9 +1269,10 @@ impl Host {
             .cards()
             .into_iter()
             .filter(|card| card.kind == ThreadKind::User || card.workspace.is_some())
+            // From the cards alone (no disk access here: one folder that never answers must not hold
+            // this request); the workspace reads below confine with the disk off the workers.
             .filter_map(|card| {
-                crate::worktree::wiring::resolve_existing_thread_cwd(&card)
-                    .ok()
+                crate::worktree::wiring::thread_cwd_candidate(&card)
                     .filter(|p| !p.trim().is_empty())
             })
             .map(std::path::PathBuf::from)
@@ -1305,7 +1307,7 @@ impl Host {
                 "Thread has no workspace",
             )));
         };
-        Ok((root, known))
+        Ok(order_known_roots(root, known))
     }
 
     fn workspace_write_root(
@@ -1861,19 +1863,21 @@ impl Host {
         if let Some(secrets) = self.secret_requests() {
             self.inner.screen.set_secret_requests(secrets.clone());
         }
-        let upload_roots: Vec<std::path::PathBuf> = self
+        let upload_card = self
             .inner
             .store
             .card(&caller.thread_id)
-            .filter(|card| card.workspace.is_some() || card.kind == ThreadKind::User)
-            .and_then(|card| {
-                crate::worktree::wiring::resolve_existing_thread_cwd(&card)
-                    .ok()
-                    .filter(|p| !p.trim().is_empty())
-            })
-            .map(std::path::PathBuf::from)
-            .into_iter()
-            .collect();
+            .filter(|card| card.workspace.is_some() || card.kind == ThreadKind::User);
+        let upload_roots: Vec<std::path::PathBuf> = match upload_card {
+            Some(card) => crate::worktree::wiring::resolve_thread_cwd(&card)
+                .await
+                .ok()
+                .filter(|p| !p.trim().is_empty())
+                .map(std::path::PathBuf::from)
+                .into_iter()
+                .collect(),
+            None => Vec::new(),
+        };
         let outcome = self
             .inner
             .screen
@@ -2831,7 +2835,7 @@ impl McpHost for Host {
                     .is_some_and(|p| !p.trim().is_empty())
         });
         let cwd = if has_worktree {
-            match crate::worktree::wiring::resolve_existing_thread_cwd(&card) {
+            match crate::worktree::wiring::resolve_thread_cwd(&card).await {
                 Ok(path) => path,
                 Err(e @ crate::worktree::wiring::WorktreeCwdError::WorktreeMissing { .. }) => {
                     return err(ErrorCode::Unavailable, "worktree_missing", e.to_string());
@@ -3172,6 +3176,9 @@ impl McpHost for Host {
                 Ok(v) => v,
                 Err(e) => return *e,
             };
+        if let Err(refusal) = workspace_root_answers(&root).await {
+            return refusal;
+        }
         let data_dir = self.inner.opts.data_dir.clone();
         match tokio::task::spawn_blocking(move || {
             if !crate::files::file_io::known_workspace(&root, &known) {
@@ -3343,6 +3350,9 @@ impl McpHost for Host {
             Ok(root) => root,
             Err(e) => return *e,
         };
+        if let Err(refusal) = workspace_root_answers(&root).await {
+            return refusal;
+        }
         let internal_dir = self.inner.opts.data_dir.clone();
         match tokio::task::spawn_blocking(move || {
             if !file_io::known_workspace(&root, &known) {
@@ -3511,6 +3521,9 @@ impl McpHost for Host {
                 Ok(v) => v,
                 Err(e) => return *e,
             };
+        if let Err(refusal) = workspace_root_answers(&root).await {
+            return refusal;
+        }
         let internal_dir = self.inner.opts.data_dir.clone();
         let result = tokio::task::spawn_blocking(move || {
             if !file_io::known_workspace(&root, &known) {
@@ -3615,6 +3628,9 @@ impl McpHost for Host {
                 Ok(v) => v,
                 Err(e) => return *e,
             };
+        if let Err(refusal) = workspace_root_answers(&root).await {
+            return refusal;
+        }
         let data_dir = self.inner.opts.data_dir.clone();
         let result = tokio::task::spawn_blocking(move || {
             if !crate::files::file_io::known_workspace(&root, &known) {
@@ -4572,7 +4588,7 @@ impl McpHost for Host {
             .unwrap_or_else(|| clamp_chars(args.task.lines().next().unwrap_or("Task").trim(), 80));
         let child_cwd = match args.cwd.clone() {
             Some(explicit) => explicit,
-            None => match crate::worktree::wiring::resolve_existing_thread_cwd(&parent) {
+            None => match crate::worktree::wiring::resolve_thread_cwd(&parent).await {
                 Ok(cwd) => cwd,
                 Err(e) => {
                     return err(ErrorCode::Unavailable, "worktree_missing", e.to_string());
@@ -9565,6 +9581,38 @@ pub(crate) fn render_permits() -> &'static std::sync::Arc<tokio::sync::Semaphore
             crate::html_render::RENDERS_AT_ONCE,
         ))
     })
+}
+
+/// The MCP workspace roots with the ones holding `root` first and those whose folder is known not
+/// to answer left out, so the confinement check in the blocking task neither waits on a stuck
+/// unrelated folder nor reaches one before the match.
+fn order_known_roots(
+    root: String,
+    known: Vec<std::path::PathBuf>,
+) -> (String, Vec<std::path::PathBuf>) {
+    let mut known: Vec<std::path::PathBuf> = known
+        .into_iter()
+        .filter(|path| !goat2_host_worktree::fs_gate::is_not_responding(path))
+        .collect();
+    known.sort_by_key(|path| !std::path::Path::new(&root).starts_with(path));
+    (root, known)
+}
+
+/// The MCP workspace root's folder answers a bounded disk check (fs_gate) before the workspace
+/// tool's blocking task touches it: a folder that never answers refuses the call within the
+/// probe bound instead of holding a blocking thread and the call forever.
+async fn workspace_root_answers(root: &str) -> Result<(), SurfaceResult> {
+    let probe = std::path::PathBuf::from(root);
+    goat2_host_worktree::fs_gate::probe(root, move || probe.is_dir())
+        .await
+        .map(|_| ())
+        .map_err(|failure| {
+            err(
+                ErrorCode::Unavailable,
+                "workspace_not_responding",
+                failure.to_string(),
+            )
+        })
 }
 
 #[cfg(test)]

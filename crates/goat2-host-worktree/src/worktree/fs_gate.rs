@@ -1,13 +1,358 @@
-//! Bounded filesystem probes for request paths (P0 2026-12-05, macmini). Red step: only the test
-//! hook (a folder whose probes hang) and the bounds the regression test names.
+//! Bounded filesystem probes for request paths (P0 2026-12-05, macmini).
+//!
+//! A folder whose reads never return (a wedged USB volume, a stuck NFS or FUSE mount, or on macOS
+//! an open that waits for a privacy (TCC) approval nobody answers) must never park an async
+//! runtime worker: on macmini one parked worker per peer panel request stopped `/health` and
+//! every peer request until SIGKILL. Every probe of a thread's folder on a request path runs here:
+//! off the workers, bounded in time, a few at a time per folder, and a folder that timed out
+//! answers "not responding" at once for a while instead of stacking more stuck threads.
 
-use std::time::Duration;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
+
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// How long one probe of a folder may take before the request answers "not responding".
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// At most this many probes of one folder run at once.
+/// At most this many probes of one folder run at once, so a stuck folder holds at most this many
+/// blocking threads however many requests name it.
 pub const PROBES_PER_FOLDER: usize = 2;
+
+/// At most this many probes run at once on the whole host (all folders), so stuck folders can
+/// never use up tokio's blocking pool.
+pub const PROBES_IN_FLIGHT: usize = 64;
+
+/// After a probe timed out, the folder answers "not responding" at once for this long (and for as
+/// long as the stuck probe has not returned).
+pub const NOT_RESPONDING_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Why a bounded probe gave up.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FsGateError {
+    /// The folder did not answer within [PROBE_TIMEOUT] (or did not answer recently).
+    #[error(
+        "The workspace folder is not responding ({path}): the disk, network share or permission prompt it waits on did not answer within 5 seconds. Try again later."
+    )]
+    NotResponding { path: String },
+    /// Too many probes waited for this folder (or for the host) to finish in time.
+    #[error(
+        "The workspace folder is busy ({path}): too many folder checks are waiting. Try again shortly."
+    )]
+    Busy { path: String },
+}
+
+/// A folder that is answering "not responding" right now (diagnostics, host status).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotRespondingFolder {
+    pub path: PathBuf,
+    /// When the first probe that is still stuck (or the last one that timed out) started waiting.
+    pub since: SystemTime,
+    /// Probes that timed out and have not returned yet (each holds one blocking thread).
+    pub stuck_probes: usize,
+}
+
+struct Folder {
+    permits: Arc<Semaphore>,
+    stuck: usize,
+    until: Option<Instant>,
+    since: Option<SystemTime>,
+}
+
+impl Folder {
+    fn new() -> Self {
+        Self {
+            permits: Arc::new(Semaphore::new(PROBES_PER_FOLDER)),
+            stuck: 0,
+            until: None,
+            since: None,
+        }
+    }
+
+    fn not_responding(&self, now: Instant) -> bool {
+        self.stuck > 0 || self.until.is_some_and(|until| now < until)
+    }
+
+    fn idle(&self, now: Instant) -> bool {
+        !self.not_responding(now) && self.permits.available_permits() == PROBES_PER_FOLDER
+    }
+}
+
+/// One probe's progress; changed only under the gate's lock.
+#[derive(Default)]
+struct Op {
+    started: AtomicBool,
+    finished: AtomicBool,
+    timed_out: AtomicBool,
+}
+
+struct Gate {
+    folders: Mutex<HashMap<PathBuf, Folder>>,
+    in_flight: Arc<Semaphore>,
+}
+
+fn gate() -> &'static Gate {
+    static GATE: OnceLock<Gate> = OnceLock::new();
+    GATE.get_or_init(|| Gate {
+        folders: Mutex::new(HashMap::new()),
+        in_flight: Arc::new(Semaphore::new(PROBES_IN_FLIGHT)),
+    })
+}
+
+fn display(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+impl Gate {
+    fn lock(&self) -> MutexGuard<'_, HashMap<PathBuf, Folder>> {
+        self.folders.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The folder's permits, or "not responding" at once while it is known not to answer.
+    fn admit(&self, key: &Path) -> Result<Arc<Semaphore>, FsGateError> {
+        let now = Instant::now();
+        let mut folders = self.lock();
+        if folders.len() > 256 {
+            folders.retain(|_, folder| !folder.idle(now));
+        }
+        let folder = folders.entry(key.to_path_buf()).or_insert_with(Folder::new);
+        if folder.not_responding(now) {
+            return Err(FsGateError::NotResponding { path: display(key) });
+        }
+        Ok(folder.permits.clone())
+    }
+
+    /// The answer when the deadline passed before the probe could start.
+    fn late(&self, key: &Path) -> FsGateError {
+        let now = Instant::now();
+        if self
+            .lock()
+            .get(key)
+            .is_some_and(|folder| folder.not_responding(now))
+        {
+            FsGateError::NotResponding { path: display(key) }
+        } else {
+            FsGateError::Busy { path: display(key) }
+        }
+    }
+
+    fn started(&self, op: &Op) {
+        let _folders = self.lock();
+        op.started.store(true, Ordering::SeqCst);
+    }
+
+    fn finished(&self, key: &Path, op: &Op) {
+        let mut folders = self.lock();
+        op.finished.store(true, Ordering::SeqCst);
+        if op.timed_out.load(Ordering::SeqCst)
+            && let Some(folder) = folders.get_mut(key)
+        {
+            folder.stuck = folder.stuck.saturating_sub(1);
+            if folder.stuck == 0 && folder.until.is_none_or(|until| Instant::now() >= until) {
+                folder.since = None;
+            }
+        }
+    }
+
+    /// The deadline passed: a started probe marks the folder not responding. `None` when the
+    /// probe finished in the meantime (its result is ready).
+    fn timed_out(&self, key: &Path, op: &Op) -> Option<FsGateError> {
+        let mut folders = self.lock();
+        if op.finished.load(Ordering::SeqCst) {
+            return None;
+        }
+        if !op.started.load(Ordering::SeqCst) {
+            return Some(FsGateError::Busy { path: display(key) });
+        }
+        op.timed_out.store(true, Ordering::SeqCst);
+        let folder = folders.entry(key.to_path_buf()).or_insert_with(Folder::new);
+        folder.stuck += 1;
+        folder.until = Some(Instant::now() + NOT_RESPONDING_BACKOFF);
+        folder
+            .since
+            .get_or_insert_with(|| SystemTime::now() - PROBE_TIMEOUT);
+        drop(folders);
+        tracing::warn!(
+            path = %key.display(),
+            timeout_secs = PROBE_TIMEOUT.as_secs(),
+            "workspace folder is not responding; its requests fail fast until it answers"
+        );
+        Some(FsGateError::NotResponding { path: display(key) })
+    }
+}
+
+/// Runs the probe's bookkeeping when the blocking closure ends, also when it panics.
+struct Finish {
+    key: PathBuf,
+    op: Arc<Op>,
+}
+
+impl Drop for Finish {
+    fn drop(&mut self) {
+        gate().finished(&self.key, &self.op);
+    }
+}
+
+/// Run a blocking filesystem probe of `path` off the async workers, bounded by [PROBE_TIMEOUT].
+///
+/// At most [PROBES_PER_FOLDER] probes of one folder (and [PROBES_IN_FLIGHT] on the host) run at
+/// once. A probe that does not return in time marks the folder not responding: later probes of it
+/// answer [FsGateError::NotResponding] at once until the stuck probe returns and the backoff ends.
+pub async fn probe<T, F>(path: impl AsRef<Path>, f: F) -> Result<T, FsGateError>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    let gate = gate();
+    let key = path.as_ref().to_path_buf();
+    let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
+    let permits = gate.admit(&key)?;
+    let folder_permit = match tokio::time::timeout_at(deadline, permits.acquire_owned()).await {
+        Ok(Ok(permit)) => permit,
+        _ => return Err(gate.late(&key)),
+    };
+    let slot = match tokio::time::timeout_at(deadline, gate.in_flight.clone().acquire_owned()).await
+    {
+        Ok(Ok(slot)) => slot,
+        _ => return Err(gate.late(&key)),
+    };
+    let op = Arc::new(Op::default());
+    let finish = Finish {
+        key: key.clone(),
+        op: op.clone(),
+    };
+    let mut task = tokio::task::spawn_blocking(move || run(finish, (folder_permit, slot), f));
+    let joined = match tokio::time::timeout_at(deadline, &mut task).await {
+        Ok(joined) => joined,
+        Err(_) => match gate.timed_out(&key, &op) {
+            Some(err) => return Err(err),
+            None => task.await,
+        },
+    };
+    match joined {
+        Ok(value) => Ok(value),
+        Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+        Err(_) => Err(FsGateError::Busy {
+            path: display(&key),
+        }),
+    }
+}
+
+/// [probe] for a caller that cannot await: blocks the calling thread for at most [PROBE_TIMEOUT]
+/// while the probe runs on its own thread. Async request paths use [probe].
+pub fn probe_blocking<T, F>(path: impl AsRef<Path>, f: F) -> Result<T, FsGateError>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    let gate = gate();
+    let key = path.as_ref().to_path_buf();
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let permits = gate.admit(&key)?;
+    let acquire = |semaphore: &Arc<Semaphore>| -> Option<OwnedSemaphorePermit> {
+        let mut pause = Duration::from_millis(1);
+        loop {
+            match semaphore.clone().try_acquire_owned() {
+                Ok(permit) => return Some(permit),
+                Err(tokio::sync::TryAcquireError::Closed) => return None,
+                Err(tokio::sync::TryAcquireError::NoPermits) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return None;
+                    }
+                    std::thread::sleep(pause.min(deadline - now));
+                    pause = (pause * 2).min(Duration::from_millis(50));
+                }
+            }
+        }
+    };
+    let Some(folder_permit) = acquire(&permits) else {
+        return Err(gate.late(&key));
+    };
+    let Some(slot) = acquire(&gate.in_flight) else {
+        return Err(gate.late(&key));
+    };
+    let op = Arc::new(Op::default());
+    let finish = Finish {
+        key: key.clone(),
+        op: op.clone(),
+    };
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let job = move || {
+        let _ = tx.send(run(finish, (folder_permit, slot), f));
+    };
+    // Inside a runtime the probe takes a pooled blocking thread; elsewhere a thread of its own.
+    let spawned = match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            drop(handle.spawn_blocking(job));
+            true
+        }
+        Err(_) => std::thread::Builder::new()
+            .name("goat2-fs-probe".into())
+            .spawn(job)
+            .is_ok(),
+    };
+    if !spawned {
+        return Err(FsGateError::Busy {
+            path: display(&key),
+        });
+    }
+    let wait = deadline.saturating_duration_since(Instant::now());
+    match rx.recv_timeout(wait) {
+        Ok(value) => Ok(value),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => match gate.timed_out(&key, &op) {
+            Some(err) => Err(err),
+            None => rx.recv().map_err(|_| FsGateError::Busy {
+                path: display(&key),
+            }),
+        },
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(FsGateError::Busy {
+            path: display(&key),
+        }),
+    }
+}
+
+fn run<T>(
+    finish: Finish,
+    permits: (OwnedSemaphorePermit, OwnedSemaphorePermit),
+    f: impl FnOnce() -> T,
+) -> T {
+    gate().started(&finish.op);
+    maybe_block(&finish.key);
+    let value = f();
+    drop(finish);
+    drop(permits);
+    value
+}
+
+/// Whether probes of `path` answer "not responding" at once right now.
+pub fn is_not_responding(path: impl AsRef<Path>) -> bool {
+    let now = Instant::now();
+    gate()
+        .lock()
+        .get(path.as_ref())
+        .is_some_and(|folder| folder.not_responding(now))
+}
+
+/// Every folder answering "not responding" right now, oldest first.
+pub fn not_responding_folders() -> Vec<NotRespondingFolder> {
+    let now = Instant::now();
+    let mut out: Vec<NotRespondingFolder> = gate()
+        .lock()
+        .iter()
+        .filter(|(_, folder)| folder.not_responding(now))
+        .map(|(path, folder)| NotRespondingFolder {
+            path: path.clone(),
+            since: folder.since.unwrap_or_else(SystemTime::now),
+            stuck_probes: folder.stuck,
+        })
+        .collect();
+    out.sort_by_key(|f| f.since);
+    out
+}
 
 /// Test hook: a folder whose probes block until released, standing in for a hung disk.
 #[cfg(any(test, feature = "test-support"))]
@@ -52,12 +397,20 @@ pub mod test_hooks {
     impl StuckFolder {
         /// How many probes reached the folder so far.
         pub fn entered(&self) -> usize {
-            self.shared.0.lock().unwrap_or_else(|e| e.into_inner()).entered
+            self.shared
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entered
         }
 
         /// How many probes are blocked in the folder right now.
         pub fn parked(&self) -> usize {
-            self.shared.0.lock().unwrap_or_else(|e| e.into_inner()).parked
+            self.shared
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .parked
         }
 
         /// Wait (bounded) until at least `n` probes have reached the folder.
@@ -127,3 +480,184 @@ pub(crate) use test_hooks::maybe_block;
 #[cfg(not(any(test, feature = "test-support")))]
 #[inline(always)]
 pub(crate) fn maybe_block(_path: &std::path::Path) {}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::test_hooks::stick;
+    use super::*;
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    fn is_dir(path: &Path) -> impl FnOnce() -> bool + Send + 'static {
+        let path = path.to_path_buf();
+        move || path.is_dir()
+    }
+
+    /// Six requests for a folder that never answers: the one worker keeps serving, every request
+    /// answers within the bound, at most PROBES_PER_FOLDER threads stay parked, and the next
+    /// request answers at once.
+    #[test]
+    fn a_stuck_folder_answers_in_time_and_holds_few_threads() {
+        let rt = runtime();
+        let dir = tempfile::tempdir().unwrap();
+        let stuck = dir.path().join("stuck");
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&stuck).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let folder = stick(&stuck);
+        let started = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        for _ in 0..6 {
+            let (tx, stuck) = (tx.clone(), stuck.clone());
+            rt.spawn(async move {
+                let _ = tx.send(probe(&stuck, is_dir(&stuck)).await);
+            });
+        }
+        // Wait (bounded) until a probe is parked in the folder, then arm the deadlines below.
+        assert!(folder.wait_entered(1, Duration::from_secs(10)));
+        let (other_tx, other_rx) = mpsc::channel();
+        let probe_other = other.clone();
+        rt.spawn(async move {
+            let _ = other_tx.send(probe(&probe_other, is_dir(&probe_other)).await);
+        });
+        assert_eq!(
+            other_rx.recv_timeout(Duration::from_secs(3)),
+            Ok(Ok(true)),
+            "another folder must answer while one is stuck"
+        );
+        let mut not_responding = 0;
+        for _ in 0..6 {
+            let answer = rx
+                .recv_timeout(
+                    (PROBE_TIMEOUT + Duration::from_secs(10)).saturating_sub(started.elapsed()),
+                )
+                .expect("a probe of the stuck folder never answered");
+            match answer {
+                Err(FsGateError::NotResponding { .. }) => not_responding += 1,
+                Err(FsGateError::Busy { .. }) => {}
+                Ok(value) => panic!("a stuck probe answered {value}"),
+            }
+        }
+        assert!(not_responding >= 1);
+        assert!(
+            folder.parked() <= PROBES_PER_FOLDER,
+            "{} parked",
+            folder.parked()
+        );
+        assert!(is_not_responding(&stuck));
+        let listed = not_responding_folders();
+        assert!(
+            listed
+                .iter()
+                .any(|f| f.path == stuck && f.stuck_probes >= 1),
+            "{listed:?}"
+        );
+
+        let again = Instant::now();
+        let answer = rt.block_on(probe(&stuck, is_dir(&stuck)));
+        assert!(
+            matches!(answer, Err(FsGateError::NotResponding { .. })),
+            "{answer:?}"
+        );
+        assert!(
+            again.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            again.elapsed()
+        );
+
+        // Released, the stuck probes return and stop counting (the backoff still answers).
+        drop(folder);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while not_responding_folders()
+            .iter()
+            .any(|f| f.path == stuck && f.stuck_probes > 0)
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the released probes never returned"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            is_not_responding(&stuck),
+            "the backoff holds after the probes returned"
+        );
+        rt.shutdown_timeout(Duration::from_secs(5));
+    }
+
+    /// The blocking form, called from plain threads and from inside a runtime, is bounded the same.
+    #[test]
+    fn probe_blocking_is_bounded_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let stuck = dir.path().join("stuck");
+        std::fs::create_dir_all(&stuck).unwrap();
+        assert_eq!(probe_blocking(&stuck, is_dir(&stuck)), Ok(true));
+        let folder = stick(&stuck);
+        let started = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        for _ in 0..4 {
+            let (tx, stuck) = (tx.clone(), stuck.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(probe_blocking(&stuck, is_dir(&stuck)));
+            });
+        }
+        assert!(folder.wait_entered(1, Duration::from_secs(10)));
+        for _ in 0..4 {
+            let answer = rx
+                .recv_timeout(
+                    (PROBE_TIMEOUT + Duration::from_secs(10)).saturating_sub(started.elapsed()),
+                )
+                .expect("a blocking probe of the stuck folder never answered");
+            assert!(answer.is_err(), "{answer:?}");
+        }
+        assert!(
+            folder.parked() <= PROBES_PER_FOLDER,
+            "{} parked",
+            folder.parked()
+        );
+        let rt = runtime();
+        let again = Instant::now();
+        let inside = rt.block_on(async {
+            let stuck = stuck.clone();
+            tokio::task::spawn_blocking(move || probe_blocking(&stuck, is_dir(&stuck)))
+                .await
+                .unwrap()
+        });
+        assert!(
+            matches!(inside, Err(FsGateError::NotResponding { .. })),
+            "{inside:?}"
+        );
+        assert!(again.elapsed() < Duration::from_secs(1));
+        drop(folder);
+        rt.shutdown_timeout(Duration::from_secs(5));
+    }
+
+    /// A probe's own panic reaches its caller and leaves no stuck mark or held permit behind.
+    #[test]
+    fn a_panicking_probe_releases_its_folder() {
+        let rt = runtime();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        for _ in 0..PROBES_PER_FOLDER + 1 {
+            let path = path.clone();
+            let joined = rt.block_on(async move {
+                tokio::spawn(
+                    async move { probe(&path, || -> bool { panic!("probe panic") }).await },
+                )
+                .await
+            });
+            assert!(joined.unwrap_err().is_panic());
+        }
+        assert_eq!(rt.block_on(probe(&path, is_dir(&path))), Ok(true));
+        assert!(!is_not_responding(&path));
+        rt.shutdown_timeout(Duration::from_secs(5));
+    }
+}

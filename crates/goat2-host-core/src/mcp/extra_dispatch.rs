@@ -1106,7 +1106,7 @@ async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
     if let Err(res) = enforce_extra_write_approval(host, caller, "pull_request.link").await {
         return res;
     }
-    let cwd = match crate::worktree::wiring::resolve_existing_thread_cwd(&card) {
+    let cwd = match crate::worktree::wiring::resolve_thread_cwd(&card).await {
         Ok(path) => PathBuf::from(path),
         Err(err) => {
             return SurfaceResult::err(
@@ -1397,7 +1397,7 @@ async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -> SurfaceRe
                     })
                 }) {
                 Some(found) => found,
-                None => match crate::worktree::wiring::resolve_existing_thread_cwd(&card) {
+                None => match crate::worktree::wiring::resolve_thread_cwd(&card).await {
                     Ok(path) => (PathBuf::from(path), fallback_pr_summary(&parsed)),
                     Err(err) => {
                         return SurfaceResult::err(
@@ -1595,7 +1595,7 @@ async fn handle_pr_detail(
     };
     let cwd = match linked.as_ref().map(|(c, _)| c.clone()) {
         Some(c) => c,
-        None => match crate::worktree::wiring::resolve_existing_thread_cwd(&card) {
+        None => match crate::worktree::wiring::resolve_thread_cwd(&card).await {
             Ok(path) => PathBuf::from(path),
             Err(err) => {
                 return SurfaceResult::err(
