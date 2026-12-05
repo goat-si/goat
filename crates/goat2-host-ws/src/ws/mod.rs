@@ -13975,6 +13975,39 @@ mod tests {
         assert!(frames[0].get("gap").is_none(), "{}", frames[0]);
     }
 
+    #[tokio::test]
+    async fn browser_owner_metadata_is_forwarded_only_for_agent() {
+        let (_dir, host, url) = setup().await;
+        host.screen_relay.set_environment("env".into());
+        let credential = host.screen_relay.credential_for_host_json().to_owned();
+        let mut desktop = connect(&url).await;
+        write(&mut desktop, json!({"type":"desktop_screen_attach","reqId":"a","version":2,"epoch":"0123456789abcdef0123456789abcdef","relayCredential":credential})).await;
+        assert_eq!(read_until(&mut desktop, |f| f["type"] == "command_result").await["ok"], true);
+        let mut subscriber = connect(&url).await;
+        write(&mut subscriber, json!({"type":"subscribe_thread","subId":"s","threadId":"t"})).await;
+        read_until(&mut subscriber, |f| f["type"] == "browser_tab_owners_caught_up").await;
+        for (controller, owner) in [("agent", "agent"), ("human", "person"), ("none", "unknown")] {
+            write(&mut desktop, json!({"type":"screen_tab_event", "threadKey":"env:t", "tabRef":{"threadId":"env:t", "tabId":"tab", "generation":1}, "kind":"state", "controller":controller, "title":"Example", "url":"https://example.test/"})).await;
+            let received = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let message = subscriber.next().await.unwrap().unwrap();
+                    let frame: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+                    if frame["type"] == "browser_tab_owner" { break frame; }
+                }
+            }).await;
+            assert!(received.is_ok(), "desktop owner event must reach the subscriber");
+            let received = received.unwrap();
+            assert_eq!(received["owner"], owner);
+            if controller == "agent" {
+                assert_eq!(received["title"], "Example");
+                assert_eq!(received["url"], "https://example.test/");
+            } else {
+                assert!(received.get("title").is_none());
+                assert!(received.get("url").is_none());
+            }
+        }
+    }
+
     /// P3-S relay: desktop_screen_attach is answered from the raw frame, credential first and
     /// then version (a missing credential is not_authorized, never a parse error), and nothing of
     /// the frame is echoed. Replies count only from the attached connection, and a newer attach
