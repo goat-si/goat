@@ -1,5 +1,6 @@
 import { useAtomMount } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
+import { useMemo } from "react";
 import { providerWorkspaceSnapshotRefresh } from "../../state/provider-workspace-snapshot-refresh";
 import { resolveThreadProviderSkills } from "@goat/client-runtime/providerSkills";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreenProps";
@@ -29,6 +30,7 @@ const idleTranscriptRefresh = Atom.make(undefined);
 export function useThreadTranscriptSkills(input: TranscriptSkillsInput, withoutComposer: boolean) {
   const { environmentId, selectedThread, serverConfig } = input;
   const { instanceId } = selectedThread.modelSelection;
+  const { projectId } = selectedThread;
   const cwd = threadWorkspaceCwd({
     threadCwd: input.threadCwd,
     projectWorkspaceRoot: input.projectWorkspaceRoot,
@@ -43,5 +45,8 @@ export function useThreadTranscriptSkills(input: TranscriptSkillsInput, withoutC
       ? providerWorkspaceSnapshotRefresh({ environmentId, instanceId, cwd })
       : idleTranscriptRefresh,
   );
-  return resolveThreadProviderSkills(serverConfig, instanceId, cwd, selectedThread.projectId);
+  return useMemo(
+    () => resolveThreadProviderSkills(serverConfig, instanceId, cwd, projectId),
+    [serverConfig, instanceId, cwd, projectId],
+  );
 }

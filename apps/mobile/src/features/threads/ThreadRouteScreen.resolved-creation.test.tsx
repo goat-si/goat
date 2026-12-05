@@ -280,9 +280,32 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
 vi.mock("../../state/use-thread-selection", () => ({
   useThreadSelection: () => mocks.selection,
 }));
-vi.mock("../../state/use-thread-detail", () => ({
-  useSelectedThreadDetailState: () => mocks.detailState,
-}));
+vi.mock("../../state/use-thread-detail", async () => {
+  const { EMPTY_THREAD_DETAIL_META, selectThreadDetailMeta } = await import(
+    "../../state/thread-detail-meta"
+  );
+  return {
+    useSelectedThreadDetailState: () => mocks.detailState,
+    useSelectedThreadDetailMeta: () =>
+      selectThreadDetailMeta(
+        {
+          sequence: 0,
+          ...mocks.detailState,
+        } as Parameters<typeof selectThreadDetailMeta>[0],
+        EMPTY_THREAD_DETAIL_META,
+      ),
+    useSelectedThreadProjection: () => {
+      const data = Option.getOrNull(mocks.detailState.data);
+      return data === null
+        ? null
+        : {
+            environmentId:
+              mocks.selection.selectedThreadDetailRef?.environmentId ?? EnvironmentId.make("env-1"),
+            projection: data,
+          };
+    },
+  };
+});
 vi.mock("../../state/session", () => ({
   readEnvironmentScope: () => true,
   useEnvironmentScope: () => true,

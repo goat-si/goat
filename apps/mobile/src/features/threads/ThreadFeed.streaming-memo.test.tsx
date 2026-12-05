@@ -350,4 +350,143 @@ describe("ThreadFeed streaming row memoization", () => {
       await act(async () => root.unmount());
     }
   });
+
+  it("isolates unsettledTurnId, copiedRowId, dispatchingMessageId, and expandedWorkRows per row", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+    const feed = buildThreadFeed([
+      projected(
+        {
+          ...userMessage("2026-06-20T00:00:01.000Z"),
+          id: TurnItemId.make("u-iso-1"),
+          runId: RunId.make("run-iso-1"),
+          messageId: MessageId.make("m-iso-u1"),
+          text: "First prompt",
+        },
+        0,
+      ),
+      projected(
+        {
+          ...assistantMessage("2026-06-20T00:00:02.000Z"),
+          id: TurnItemId.make("a-iso-1"),
+          runId: RunId.make("run-iso-1"),
+          messageId: MessageId.make("m-iso-a1"),
+          text: "First answer",
+        },
+        1,
+      ),
+      projected(
+        {
+          ...assistantMessage("2026-06-20T00:00:03.000Z"),
+          id: TurnItemId.make("a-iso-2"),
+          runId: RunId.make("run-iso-2"),
+          messageId: MessageId.make("m-iso-a2"),
+          text: "Second answer",
+        },
+        2,
+      ),
+    ]);
+    const renderCounts = new Map<string, number>();
+    const appearanceKey = { theme: "dark" };
+    const latestRun: ThreadFeedLatestRun = {
+      runId: RunId.make("run-iso-2"),
+      status: "completed",
+      startedAt: "2026-06-20T00:00:03.000Z",
+      completedAt: "2026-06-20T00:00:04.000Z",
+    };
+
+    function Harness(props: {
+      readonly unsettledTurnId: RunId | null;
+      readonly copiedRowId: string | null;
+      readonly dispatchingMessageId: MessageId | null;
+      readonly canEditPending?: boolean;
+      readonly expandedWorkRows: Record<string, boolean>;
+    }) {
+      const failedRunIds = failedFeedRunIds(feed, latestRun);
+      const terminalAssistantMessageIds = computeTerminalAssistantMessageIds(feed);
+      const compactionLabelsByEntryId = threadFeedCompactionLabels(feed);
+      return (
+        <div>
+          {feed.map((entry, index) => {
+            const isolation = deriveIsolatedFeedRowProps(entry, {
+              failedRunIds,
+              terminalAssistantMessageIds,
+              compactionLabelsByEntryId,
+              unsettledTurnId: props.unsettledTurnId,
+              copiedRowId: props.copiedRowId,
+              dispatchingMessageId: props.dispatchingMessageId,
+              canEditPending: props.canEditPending,
+              expandedWorkRows: props.expandedWorkRows,
+            });
+            return (
+              <IsolatedFeedEntry
+                key={entry.id}
+                entry={entry}
+                index={index}
+                appearanceKey={appearanceKey}
+                {...isolation}
+                render={() => {
+                  renderCounts.set(entry.id, (renderCounts.get(entry.id) ?? 0) + 1);
+                  return <span>{entry.id}</span>;
+                }}
+              />
+            );
+          })}
+        </div>
+      );
+    }
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <Harness
+            unsettledTurnId={null}
+            copiedRowId={null}
+            dispatchingMessageId={null}
+            canEditPending={true}
+            expandedWorkRows={{}}
+          />,
+        ),
+      );
+      expect(renderCounts.get(feed[0]!.id)).toBe(1);
+      expect(renderCounts.get(feed[1]!.id)).toBe(1);
+      expect(renderCounts.get(feed[2]!.id)).toBe(1);
+
+      // Flipping unsettledTurnId to run-iso-2 and toggling canEditPending re-renders ONLY feed[2] (run-iso-2), not historical non-pending rows.
+      await act(async () =>
+        root.render(
+          <Harness
+            unsettledTurnId={RunId.make("run-iso-2")}
+            copiedRowId="other-work-row"
+            dispatchingMessageId={MessageId.make("other-pending")}
+            canEditPending={false}
+            expandedWorkRows={{ "message:other": true }}
+          />,
+        ),
+      );
+      expect(renderCounts.get(feed[0]!.id)).toBe(1);
+      expect(renderCounts.get(feed[1]!.id)).toBe(1);
+      expect(renderCounts.get(feed[2]!.id)).toBe(2);
+
+      // Expanding feed[0] re-renders ONLY feed[0].
+      await act(async () =>
+        root.render(
+          <Harness
+            unsettledTurnId={RunId.make("run-iso-2")}
+            copiedRowId={null}
+            dispatchingMessageId={null}
+            canEditPending={true}
+            expandedWorkRows={{ "message:m-iso-u1": true }}
+          />,
+        ),
+      );
+      expect(renderCounts.get(feed[0]!.id)).toBe(2);
+      expect(renderCounts.get(feed[1]!.id)).toBe(1);
+      expect(renderCounts.get(feed[2]!.id)).toBe(2);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
 });

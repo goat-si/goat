@@ -8,7 +8,7 @@ import {
   type RuntimeSubagent,
 } from "@goat/client-runtime/state/subagentRuntime";
 import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@goat/contracts";
-import type { EnvironmentThread } from "@goat/client-runtime/state/shell";
+import type { EnvironmentThreadStructure } from "@goat/client-runtime/state/shell";
 import { Atom } from "effect/reactivity";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
@@ -23,10 +23,10 @@ import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
 const FOLDED_SCRIPT_LINES = 10;
 
-const NO_THREAD_ATOM = Atom.make<EnvironmentThread | null>(null);
+const NO_THREAD_ATOM = Atom.make<EnvironmentThreadStructure | null>(null);
 
 export function useWorkflowOpening(ref: ScopedThreadRef | null) {
-  const threadAtom = ref === null ? NO_THREAD_ATOM : environmentThreadDetails.threadAtom(ref);
+  const threadAtom = ref === null ? NO_THREAD_ATOM : environmentThreadDetails.quietThreadAtom(ref);
   // Selected as a primitive so an ordinary thread's updates never change the result.
   const parentId = useAtomValue(threadAtom, (thread) =>
     thread === null
@@ -42,7 +42,7 @@ export function useWorkflowOpening(ref: ScopedThreadRef | null) {
   const parentSubagents = useAtomValue(
     ref === null || parentId === null
       ? NO_THREAD_ATOM
-      : environmentThreadDetails.threadAtom(scopeThreadRef(ref.environmentId, parentId)),
+      : environmentThreadDetails.quietThreadAtom(scopeThreadRef(ref.environmentId, parentId)),
     (parent) => (parentId === null ? null : (parent?.projection.subagents ?? null)),
   );
   return projection === null

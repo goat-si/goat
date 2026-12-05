@@ -233,7 +233,10 @@ vi.mock("@goat/client-runtime/state/session", () => ({
 }));
 vi.mock("../state/entities", () => ({
   useThreadShell: () => null,
+  useQuietThreadShell: () => null,
   useThreadShells: () => [],
+  useQuietThreadShells: () => [],
+  useAssistantMessageText: () => null,
   useProject: () => null,
   useProjects: () => {
     React.useSyncExternalStore(

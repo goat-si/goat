@@ -1,9 +1,10 @@
 import type { OrchestrationV2ThreadProjection, TurnItemId } from "@goat/contracts";
+import type { ThreadStructure } from "./models.ts";
 
-type Projection = OrchestrationV2ThreadProjection;
+type Projection = OrchestrationV2ThreadProjection | ThreadStructure;
 
-export interface V2ItemSupport {
-  readonly item: Projection["turnItems"][number] | null;
+export interface V2ItemSupport<Item = Projection["turnItems"][number]> {
+  readonly item: Item | null;
   readonly run: Projection["runs"][number] | null;
   readonly attempts: ReadonlyArray<Projection["attempts"][number]>;
   readonly node: Projection["nodes"][number] | null;
@@ -17,7 +18,7 @@ export interface V2ItemSupport {
   readonly contextTransfer: Projection["contextTransfers"][number] | null;
 }
 
-export const EMPTY_V2_ITEM_SUPPORT: V2ItemSupport = Object.freeze({
+export const EMPTY_V2_ITEM_SUPPORT: V2ItemSupport<never> = Object.freeze({
   item: null,
   run: null,
   attempts: Object.freeze([]),
@@ -32,7 +33,10 @@ export const EMPTY_V2_ITEM_SUPPORT: V2ItemSupport = Object.freeze({
   contextTransfer: null,
 });
 
-export function resolveV2ItemSupport(projection: Projection, itemId: TurnItemId): V2ItemSupport {
+export function resolveV2ItemSupport<P extends Projection>(
+  projection: P,
+  itemId: TurnItemId,
+): V2ItemSupport<P["turnItems"][number]> {
   const item =
     projection.turnItems.find((candidate) => candidate.id === itemId) ??
     projection.visibleTurnItems.find((candidate) => candidate.sourceItemId === itemId)?.item ??
