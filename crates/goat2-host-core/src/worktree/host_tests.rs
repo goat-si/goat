@@ -291,6 +291,36 @@ async fn carry_record_and_cleanup_failures_keep_launch_owned_snapshot_for_retry(
             Some(oid.as_str())
         );
         assert_eq!(saved.created.is_some(), kind == "cleanup");
+        let receipt_dir = dir.path().join("worktree-ownership");
+        let receipt_count = || {
+            std::fs::read_dir(&receipt_dir)
+                .map(|entries| entries.count())
+                .unwrap_or(0)
+        };
+        assert_eq!(receipt_count(), usize::from(kind == "cleanup"));
+        let expected = if kind == "cleanup" {
+            super::ownership_receipt::Ownership::Confirmed
+        } else {
+            super::ownership_receipt::Ownership::Unknown
+        };
+        assert_eq!(
+            super::ownership_receipt::check(
+                dir.path(),
+                &id,
+                &root,
+                failure.created.as_deref().unwrap()
+            ),
+            expected
+        );
+        assert_eq!(
+            super::ownership_receipt::check(
+                dir.path(),
+                &id,
+                dir.path(),
+                failure.created.as_deref().unwrap()
+            ),
+            super::ownership_receipt::Ownership::Unknown
+        );
         req.resume = Some(*failure.created.unwrap());
         req.planned_branch = saved.planned_branch;
         let prepared = super::prepare::prepare_with(&git, &req, &|p| {
@@ -298,6 +328,11 @@ async fn carry_record_and_cleanup_failures_keep_launch_owned_snapshot_for_retry(
         })
         .await
         .unwrap();
+        assert_eq!(
+            receipt_count(),
+            usize::from(kind == "cleanup"),
+            "resuming must not mint a receipt"
+        );
         assert_eq!(
             std::fs::read(
                 Path::new(prepared.workspace.worktree_path.as_ref().unwrap()).join("README.md")

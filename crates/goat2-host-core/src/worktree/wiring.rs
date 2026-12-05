@@ -757,6 +757,17 @@ pub fn record_progress(
             launch.planned_branch = Some(created.branch.clone());
             launch.created = Some(created.clone());
         }
+        PrepareProgress::FreshCreated {
+            checkout,
+            project_root,
+        } => {
+            if launch.created.as_ref() != Some(checkout) {
+                return Err(std::io::Error::other(
+                    "fresh checkout does not match recorded launch",
+                ));
+            }
+            super::ownership_receipt::record(data_dir, id, project_root, checkout)?;
+        }
         PrepareProgress::SnapshotConsumed { reference, oid } => {
             let recorded_oid = launch.extras.carry_snapshot_oid.as_ref().or_else(|| {
                 launch

@@ -99,6 +99,11 @@ pub enum PrepareProgress {
     Planned { branch: String },
     /// Git made the worktree.
     Created(CreatedCheckout),
+    /// This invocation successfully added a checkout, as opposed to resuming one.
+    FreshCreated {
+        checkout: CreatedCheckout,
+        project_root: PathBuf,
+    },
     /// The carried snapshot ref was consumed after the checkout was durably recorded.
     SnapshotConsumed { reference: String, oid: String },
 }
@@ -683,6 +688,16 @@ async fn prepare_with_approval_inner(
             // Recorded before the lock goes, so the checkout is never unowned; the creation lock
             // is released before the setup script, so cancelling a long setup leaves no lock.
             let recorded = on_progress(PrepareProgress::Created(checkout.clone()));
+            let recorded = recorded.and_then(|()| {
+                if created.existing != Some(super::create::ExistingBranch::Reused) {
+                    on_progress(PrepareProgress::FreshCreated {
+                        checkout: checkout.clone(),
+                        project_root: req.project_root.clone(),
+                    })
+                } else {
+                    Ok(())
+                }
+            });
             release_worktree(git, &req.project_root, &created).await;
             if let Err(e) = recorded {
                 // Not continued unrecorded: the failure carries the checkout to the card, where
