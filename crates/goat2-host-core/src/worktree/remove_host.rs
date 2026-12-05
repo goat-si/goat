@@ -348,6 +348,11 @@ async fn host_remove_worktree_with_path_inner(
         )));
     };
     let shown = facts.entry.path.display().to_string();
+    let expected_managed = ctx
+        .managed_records
+        .iter()
+        .find(|r| r.worktree_path == facts.entry.path)
+        .cloned();
     if request.cleanup {
         if sweep_blocker(&facts).is_some() {
             return Err(RemoveRefusal::InUse(
@@ -458,6 +463,12 @@ async fn host_remove_worktree_with_path_inner(
             &input,
             None,
             async move || {
+                if expected_managed
+                    .as_ref()
+                    .is_some_and(|r| !super::managed_record::owns(r, &path))
+                {
+                    return Some("managed worktree identity changed".into());
+                }
                 if let Some(reason) = holder_now(host, &path) {
                     return Some(if cleanup {
                         "worktree is in use".into()

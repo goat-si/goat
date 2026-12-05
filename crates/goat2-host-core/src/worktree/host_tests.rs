@@ -1051,6 +1051,87 @@ mod inventory_fix_tests {
 mod removal_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn worktree_replaced_or_symlinked_path_is_refused() {
+        use crate::worktree::{
+            managed_record,
+            remove_host::{RemoveRequest, host_remove_worktree},
+        };
+        let f = fixture().await;
+        let wt = worktree(&f, "original").await;
+        managed_record::insert(&f.data, &wt, &f.root, "thread").unwrap();
+        sh(&f.root, &["worktree", "remove", wt.to_str().unwrap()]);
+        sh(
+            &f.root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "replacement",
+                wt.to_str().unwrap(),
+                "main",
+            ],
+        );
+        let host = empty_host(&f).await;
+        let request = RemoveRequest {
+            path: Some(wt.clone()),
+            ..Default::default()
+        };
+        assert!(host_remove_worktree(&host, &request).await.is_err());
+        assert!(wt.exists());
+        sh(&f.root, &["worktree", "remove", wt.to_str().unwrap()]);
+        let other = worktree(&f, "other").await;
+        std::os::unix::fs::symlink(&other, &wt).unwrap();
+        assert!(host_remove_worktree(&host, &request).await.is_err());
+        assert!(other.exists());
+    }
+
+    #[tokio::test]
+    async fn worktree_second_start_does_not_revive_retired_record() {
+        let f = fixture().await;
+        let wt = worktree(&f, "retired").await;
+        let id = goat2_contracts::ThreadId::from("thr_retired");
+        let host = worktree_thread_host(&f, &wt, "retired", &id).await;
+        crate::worktree::managed_record::retire(&f.data, &wt).unwrap();
+        host.shutdown().await;
+        drop(host);
+        let (store, _) = crate::store::LaneAStore::open(&f.data).unwrap();
+        let host = crate::core::Host::open(
+            crate::core::HostOptions::new(
+                f.data.clone(),
+                2,
+                "token".into(),
+                f.root.display().to_string(),
+            ),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(
+                crate::engine::fake::FakeScript::default(),
+            )),
+            crate::stall::StallRecorder::open(&f.data).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        assert!(
+            crate::worktree::managed_record::load(&f.data)
+                .unwrap()
+                .is_empty()
+        );
+        host.shutdown().await;
+    }
+
+    #[test]
+    fn worktree_legacy_array_record_remains_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("worktrees")).unwrap();
+        std::fs::write(dir.path().join("worktrees/managed.json"), br#"[{"worktreePath":"/old","mainCheckout":"/repo","threadId":"thread","createdAt":1}]"#).unwrap();
+        let records = crate::worktree::managed_record::load(dir.path()).unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(!crate::worktree::managed_record::owns(
+            &records[0],
+            Path::new("/old")
+        ));
+    }
+
     async fn empty_host(f: &Fixture) -> crate::core::Host {
         let (store, _) = crate::store::LaneAStore::open(&f.data).unwrap();
         let opts = crate::core::HostOptions::new(
@@ -1175,10 +1256,30 @@ mod removal_tests {
         let root = repo(dir.path(), "project");
         let path = dir.path().join("current");
         let stale = dir.path().join("stale");
-        std::fs::create_dir_all(&path).unwrap();
-        std::fs::create_dir_all(&stale).unwrap();
+        sh(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "current",
+                path.to_str().unwrap(),
+                "main",
+            ],
+        );
+        sh(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "stale",
+                stale.to_str().unwrap(),
+                "main",
+            ],
+        );
         insert(dir.path(), &stale, &root, "stale").unwrap();
-        std::fs::remove_dir(&stale).unwrap();
+        sh(&root, &["worktree", "remove", stale.to_str().unwrap()]);
         let entries = vec![
             (path.clone(), root.clone(), "current".into()),
             (stale.clone(), root.clone(), "missing".into()),

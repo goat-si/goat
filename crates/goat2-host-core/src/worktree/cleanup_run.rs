@@ -933,6 +933,17 @@ pub async fn run(
                 continue;
             }
             let path = d.facts.entry.path.clone();
+            let expected_managed = match super::managed_record::load(&host.inner.opts.data_dir) {
+                Ok(records) => records.into_iter().find(|r| r.worktree_path == path),
+                Err(_) => {
+                    counts.kept += 1;
+                    entries.push(entry(
+                        StorageCleanupOutcome::Kept,
+                        "cannot read managed worktree ownership".into(),
+                    ));
+                    continue;
+                }
+            };
             let expected_head = d.facts.head.clone();
             let expected_owner = d.owner.as_ref().map(|c| c.id.as_str().to_string());
             let input = RemovalInput {
@@ -960,6 +971,12 @@ pub async fn run(
                 &input,
                 None,
                 async || {
+                    if expected_managed
+                        .as_ref()
+                        .is_some_and(|r| !super::managed_record::owns(r, &path))
+                    {
+                        return Some("managed worktree identity changed".into());
+                    }
                     // Fresh facts under the exclusive workspace lease right before the move (v1
                     // blockedSinceCheck / removalSettingsChanged): settings, threads (busy, live
                     // session, pinned, shared or new owner), project roots, HEAD commit, and local
@@ -973,6 +990,12 @@ pub async fn run(
                     let Ok(ctx) = host_context(host) else {
                         return Some("its threads could not be read".into());
                     };
+                    if !matches!(
+                        super::inventory::scan_one(&git, &ctx, &path).await,
+                        Ok(Some(_))
+                    ) {
+                        return Some("worktree ownership changed".into());
+                    }
                     if contains_project(&ctx.project_roots, &path) {
                         return Some("contains a project checkout".into());
                     }

@@ -329,13 +329,17 @@ async fn facts_of(
             branch: record.branch.clone(),
             main,
             missing,
-            managed: ctx
+            managed: !ctx
                 .managed_records
                 .iter()
-                .any(|r| real(&r.worktree_path) == key)
-                || managed_roots
+                .any(|r| r.worktree_path == path && !super::managed_record::owns(r, &path))
+                && (ctx
+                    .managed_records
                     .iter()
-                    .any(|root| is_managed_worktree_location(root, &key)),
+                    .any(|r| super::managed_record::owns(r, &path))
+                    || managed_roots
+                        .iter()
+                        .any(|root| is_managed_worktree_location(root, &key))),
             threads: holders
                 .iter()
                 .map(|t| InventoryThread {
@@ -426,6 +430,15 @@ async fn registered(git: &Git, ctx: &InventoryContext, repo: &Path) -> Result<()
             "repo must be an absolute path.".into(),
         ));
     }
+    if ctx
+        .managed_records
+        .iter()
+        .any(|r| r.worktree_path == repo && !super::managed_record::owns(r, repo))
+    {
+        return Err(InventoryError::InvalidRequest(
+            "managed worktree identity changed".into(),
+        ));
+    }
     let Some(repository) = repository_of(git, repo).await else {
         return Err(InventoryError::InvalidRequest(format!(
             "{} is not inside a git repository.",
@@ -438,7 +451,7 @@ async fn registered(git: &Git, ctx: &InventoryContext, repo: &Path) -> Result<()
         }
     }
     for record in &ctx.managed_records {
-        if real(&record.worktree_path) == real(repo)
+        if super::managed_record::owns(record, repo)
             && repository_of(git, &record.main_checkout).await.as_ref() == Some(&repository)
         {
             return Ok(());
@@ -485,7 +498,7 @@ pub async fn scan_with(
             scanned.retain(|f| {
                 ctx.managed_records
                     .iter()
-                    .any(|r| real(&r.worktree_path) == real(&f.entry.path))
+                    .any(|r| super::managed_record::owns(r, &f.entry.path))
             });
         }
         return Ok(scanned);
@@ -519,7 +532,7 @@ pub async fn scan_with(
         facts.extend(scanned.into_iter().filter(|f| {
             ctx.managed_records
                 .iter()
-                .any(|r| real(&r.worktree_path) == real(&f.entry.path))
+                .any(|r| super::managed_record::owns(r, &f.entry.path))
         }));
         seen.insert(repository);
     }
