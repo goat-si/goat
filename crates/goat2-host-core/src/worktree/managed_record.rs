@@ -114,24 +114,44 @@ fn read_unlocked(data: &Path) -> io::Result<Records> {
 
 /// Adopt only cards whose checkout and Git administration agree with the card.
 /// Called on a blocking worker, once per data directory.
-pub fn adopt_once(data: &Path, cards: Vec<goat2_contracts::ThreadCard>) -> io::Result<()> {
+pub fn adopt_once(
+    data: &Path,
+    cards: Vec<goat2_contracts::ThreadCard>,
+    deadline: std::time::Instant,
+) -> io::Result<()> {
     use super::directory::is_managed_worktree_location;
     use goat2_contracts::ThreadEnvMode;
-    let _guard = LOCK.lock().unwrap();
-    let mut file = read_unlocked(data)?;
-    if file.adoption_complete {
+    // The file is atomically replaced. This unlocked read avoids probing again on restart;
+    // the authoritative check and update happen under LOCK after all probes finish.
+    let initial = read_unlocked(data)?;
+    if initial.adoption_complete {
         return Ok(());
     }
+    let mut candidates = Vec::new();
     let root = data.join("worktrees");
     let handle = tokio::runtime::Handle::current();
     let git = super::git::Git::default();
     for card in cards {
+        if std::time::Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "worktree adoption timed out",
+            ));
+        }
         let Some(ws) = card.workspace else { continue };
         let (Some(path), Some(branch)) = (ws.worktree_path, ws.branch) else {
             continue;
         };
         let path = PathBuf::from(path);
         let source = PathBuf::from(ws.root);
+        // Do not resurrect an ownership record retired while this scan is running.
+        if initial
+            .records
+            .iter()
+            .any(|record| record.worktree_path == path)
+        {
+            continue;
+        }
         let check = || -> Option<ManagedRecord> {
             if !ws.managed
                 || ws.mode != ThreadEnvMode::Worktree
@@ -193,15 +213,35 @@ pub fn adopt_once(data: &Path, cards: Vec<goat2_contracts::ThreadCard>) -> io::R
             })
         };
         if let Some(record) = check() {
-            if !file
-                .records
-                .iter()
-                .any(|existing| existing.worktree_path == record.worktree_path)
-            {
-                file.records.push(record);
-            }
+            candidates.push(record);
         } else {
             tracing::debug!("skipped unverified pre-existing managed worktree");
+        }
+    }
+    if std::time::Instant::now() >= deadline {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "worktree adoption timed out",
+        ));
+    }
+    let _guard = LOCK.lock().unwrap();
+    if std::time::Instant::now() >= deadline {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "worktree adoption timed out",
+        ));
+    }
+    let mut file = read_unlocked(data)?;
+    if file.adoption_complete {
+        return Ok(());
+    }
+    for record in candidates {
+        if !file
+            .records
+            .iter()
+            .any(|existing| existing.worktree_path == record.worktree_path)
+        {
+            file.records.push(record);
         }
     }
     file.adoption_complete = true;

@@ -998,6 +998,8 @@ pub struct Inner {
     shutdown_lock: tokio::sync::Mutex<()>,
     #[cfg(test)]
     merge_shutdown: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(crate) adoption_done: Arc<tokio::sync::Notify>,
     /// Per-thread lock held from a log write until its lines and card are broadcast, so live
     /// subscribers (whose cursor skips anything at or below the last seq they sent) see one
     /// thread's lines in seq order whichever task wrote them (actor, commands, auto-settle).
@@ -1606,6 +1608,8 @@ impl Host {
                 shutdown_lock: tokio::sync::Mutex::new(()),
                 #[cfg(test)]
                 merge_shutdown: tokio::sync::Notify::new(),
+                #[cfg(test)]
+                adoption_done: Arc::new(tokio::sync::Notify::new()),
                 publish_order: Mutex::new(HashMap::new()),
                 keys: Mutex::new(None),
                 dev_import_lock: Mutex::new(()),
@@ -1618,12 +1622,26 @@ impl Host {
         {
             let data = host.inner.opts.data_dir.clone();
             let store = host.inner.store.clone();
-            tokio::task::spawn_blocking(move || {
-                if let Err(error) =
-                    crate::worktree::managed_record::adopt_once(&data, store.cards())
-                {
-                    tracing::debug!(%error, "managed worktree adoption failed");
+            #[cfg(test)]
+            let adoption_done = host.inner.adoption_done.clone();
+            tokio::spawn(async move {
+                let timeout = std::time::Duration::from_secs(30);
+                let deadline = std::time::Instant::now() + timeout;
+                let task = tokio::task::spawn_blocking(move || {
+                    crate::worktree::managed_record::adopt_once(&data, store.cards(), deadline)
+                });
+                match tokio::time::timeout(timeout, task).await {
+                    Ok(Ok(Ok(()))) => {}
+                    Ok(Ok(Err(error))) => {
+                        tracing::debug!(%error, "managed worktree adoption failed")
+                    }
+                    Ok(Err(error)) => {
+                        tracing::debug!(%error, "managed worktree adoption worker failed")
+                    }
+                    Err(_) => tracing::debug!("managed worktree adoption timed out"),
                 }
+                #[cfg(test)]
+                adoption_done.notify_one();
             });
         }
         // Files of a thread on another machine are read from it over the peer link (H3).

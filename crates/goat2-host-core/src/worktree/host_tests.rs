@@ -1087,52 +1087,81 @@ mod inventory_fix_tests {
 mod removal_tests {
     use super::*;
 
-    fn adoption_card(root: &Path, wt: &Path, branch: &str) -> goat2_contracts::ThreadCard {
-        let mut card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
-            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
-        ))
-        .unwrap();
-        card.workspace = Some(
-            serde_json::from_value(serde_json::json!({
-                "mode": "worktree", "root": root, "worktreePath": wt, "branch": branch,
+    fn seed_adoption_cards(f: &Fixture, cards: &[(&str, &Path, &str)]) {
+        use crate::store::{LaneAStore, ThreadStore};
+        use goat2_contracts::{
+            EngineConfig, FollowUpMode, ThreadCreated, ThreadId, ThreadKind, ThreadWorkspace,
+        };
+        let (store, _) = LaneAStore::open(&f.data).unwrap();
+        for (id, path, branch) in cards {
+            let workspace: ThreadWorkspace = serde_json::from_value(serde_json::json!({
+                "mode": "worktree", "root": f.root, "worktreePath": path, "branch": branch,
                 "baseRef": null, "managed": true, "preparation": null
             }))
-            .unwrap(),
-        );
-        card
+            .unwrap();
+            let engine: EngineConfig = serde_json::from_value(serde_json::json!({
+                "providerInstanceId": "codex", "modelSelection": {"instanceId": "codex", "model": "test"},
+                "runtimeMode": "full-access", "cwd": f.root
+            })).unwrap();
+            store
+                .create(
+                    &ThreadId::from(*id),
+                    ThreadCreated {
+                        kind: ThreadKind::User,
+                        title: (*id).into(),
+                        project_id: None,
+                        bot_id: None,
+                        parent: None,
+                        launched_by: None,
+                        side_chat_of: None,
+                        forked_from: None,
+                        engine_ref: None,
+                        workspace: Some(workspace),
+                        client_request_id: None,
+                        request_hash: None,
+                        engine,
+                        follow_up_mode: FollowUpMode::Steer,
+                        bot_work_kind: None,
+                    },
+                )
+                .unwrap();
+        }
+    }
+
+    async fn wait_for_adoption(data: &Path) {
+        for _ in 0..200 {
+            if let Ok(bytes) = std::fs::read(data.join("worktrees/managed.json"))
+                && serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["adoptionComplete"]
+                    == true
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("startup did not finish managed worktree adoption");
     }
 
     #[tokio::test]
-    async fn worktree_adoption_checks_identity_and_never_revives_retired_records() {
+    async fn worktree_adoption_host_removes_and_restart_does_not_revive() {
         use crate::worktree::{
             managed_record,
             remove_host::{RemoveRequest, host_remove_worktree},
         };
         let f = fixture().await;
         let wt = worktree(&f, "adopted").await;
-        let card = adoption_card(&f.root, &wt, "adopted");
-        let data = f.data.clone();
-        let saved = card.clone();
-        tokio::task::spawn_blocking(move || managed_record::adopt_once(&data, vec![saved]))
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(
-            managed_record::load(&f.data)
-                .unwrap()
-                .iter()
-                .any(|r| managed_record::owns(r, &wt))
+        let retired = worktree(&f, "retired").await;
+        seed_adoption_cards(
+            &f,
+            &[
+                ("thr_adopted", &wt, "adopted"),
+                ("thr_retired", &retired, "retired"),
+            ],
         );
-        managed_record::retire(&f.data, &wt).unwrap();
-        let data = f.data.clone();
-        let saved = card.clone();
-        tokio::task::spawn_blocking(move || managed_record::adopt_once(&data, vec![saved]))
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(managed_record::load(&f.data).unwrap().is_empty());
-        managed_record::insert(&f.data, &wt, &f.root, "thread").unwrap();
         let host = empty_host(&f).await;
+        wait_for_adoption(&f.data).await;
+        let records = managed_record::load(&f.data).unwrap();
+        assert!(records.iter().any(|r| managed_record::owns(r, &wt)));
+        assert!(records.iter().any(|r| managed_record::owns(r, &retired)));
         host_remove_worktree(
             &host,
             &RemoveRequest {
@@ -1142,21 +1171,29 @@ mod removal_tests {
         )
         .await
         .unwrap();
-        let data = f.data.clone();
-        tokio::task::spawn_blocking(move || managed_record::adopt_once(&data, vec![card]))
-            .await
-            .unwrap()
-            .unwrap();
+        assert!(!wt.exists());
+        managed_record::retire(&f.data, &retired).unwrap();
+        drop(host);
+        let host2 = empty_host(&f).await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            host2.inner.adoption_done.notified(),
+        )
+        .await
+        .unwrap();
+        assert!(retired.exists());
         assert!(managed_record::load(&f.data).unwrap().is_empty());
     }
 
     #[tokio::test]
-    async fn worktree_adoption_refuses_unverified_cards() {
+    async fn worktree_adoption_host_refuses_unverified_cards() {
         use crate::worktree::managed_record;
         let f = fixture().await;
+        let valid = worktree(&f, "valid").await;
         let wrong = worktree(&f, "wrong").await;
         let linked = worktree(&f, "linked").await;
         let broken = worktree(&f, "broken").await;
+        let missing_link = worktree(&f, "missing-link").await;
         let gone = worktree(&f, "gone").await;
         let outside = f._dir.path().join("outside");
         sh(
@@ -1172,27 +1209,37 @@ mod removal_tests {
         );
         let alias = linked.parent().unwrap().join("alias");
         std::os::unix::fs::symlink(&linked, &alias).unwrap();
-        let gitfile = std::fs::read_to_string(broken.join(".git")).unwrap();
-        let admin = PathBuf::from(gitfile.trim().strip_prefix("gitdir: ").unwrap());
+        let admin = |path: &Path| {
+            let gitfile = std::fs::read_to_string(path.join(".git")).unwrap();
+            PathBuf::from(gitfile.trim().strip_prefix("gitdir: ").unwrap())
+        };
         std::fs::write(
-            admin.join("gitdir"),
+            admin(&broken).join("gitdir"),
             outside.join(".git").to_string_lossy().as_bytes(),
         )
         .unwrap();
+        std::fs::remove_file(admin(&missing_link).join("gitdir")).unwrap();
         sh(&f.root, &["worktree", "remove", gone.to_str().unwrap()]);
-        let cards = vec![
-            adoption_card(&f.root, &wrong, "different"),
-            adoption_card(&f.root, &alias, "linked"),
-            adoption_card(&f.root, &broken, "broken"),
-            adoption_card(&f.root, &gone, "gone"),
-            adoption_card(&f.root, &outside, "outside"),
-        ];
-        let data = f.data.clone();
-        tokio::task::spawn_blocking(move || managed_record::adopt_once(&data, cards))
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(managed_record::load(&f.data).unwrap().is_empty());
+        seed_adoption_cards(
+            &f,
+            &[
+                ("thr_valid", &valid, "valid"),
+                ("thr_wrong", &wrong, "different"),
+                ("thr_alias", &alias, "linked"),
+                ("thr_broken", &broken, "broken"),
+                ("thr_missing_link", &missing_link, "missing-link"),
+                ("thr_gone", &gone, "gone"),
+                ("thr_outside", &outside, "outside"),
+            ],
+        );
+        let _host = empty_host(&f).await;
+        wait_for_adoption(&f.data).await;
+        let records = managed_record::load(&f.data).unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(managed_record::owns(&records[0], &valid));
+        for path in [&wrong, &alias, &broken, &missing_link, &gone, &outside] {
+            assert!(!records.iter().any(|r| r.worktree_path == *path));
+        }
     }
 
     #[tokio::test]
