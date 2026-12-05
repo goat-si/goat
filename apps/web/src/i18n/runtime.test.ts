@@ -92,6 +92,13 @@ describe("GOAT 2 web catalogs load on first use", () => {
     expect(calls).toBe(1);
     expect(error).toHaveBeenCalledTimes(1);
     expect(view.container.textContent).toBe("Inbox");
+    // Renders and t() calls while the retry waits start no load of their own (light check d00f50e044e P3).
+    for (let i = 0; i < 5; i++) {
+      expect(getWebLocale()).toBe("en");
+      expect(t("nav.inbox", undefined, "de")).toBe("Inbox");
+    }
+    await settle();
+    expect(calls).toBe(1);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);

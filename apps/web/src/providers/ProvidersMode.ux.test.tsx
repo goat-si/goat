@@ -205,6 +205,26 @@ describe("ProvidersMode language", () => {
       act(() => setWebLocaleForTest(null));
     }
   });
+
+  it("rebuilds the Add a provider catalog when the language changes (light check d00f50e044e P2)", async () => {
+    await loadWebLocale("ko");
+    try {
+      act(() => setWebLocaleForTest("en"));
+      const { container } = mountProvidersMode({ initialUi: { settingsSearch: { view: "add" } } });
+      const catalog = () => container.querySelector("[data-provider-catalog]")?.textContent ?? "";
+      const badges = [
+        ["Added", "추가됨"],
+        ["Installed", "설치됨"],
+        ["Not installed", "설치 안 됨"],
+        ["Cloud", "클라우드"],
+      ].filter(([english]) => catalog().includes(english!));
+      expect(badges.length).toBeGreaterThan(0);
+      act(() => setWebLocaleForTest("ko"));
+      for (const [, korean] of badges) expect(catalog()).toContain(korean);
+    } finally {
+      act(() => setWebLocaleForTest(null));
+    }
+  });
 });
 
 describe("ProvidersMode UX requirements", () => {

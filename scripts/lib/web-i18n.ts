@@ -151,8 +151,31 @@ export function checkWebI18n(repoRoot: string): WebI18nReport {
 export const V1_SEAM = WEB_SRC + "/v1/seam";
 export const V1_CATALOGS = WEB_SRC + "/v1/i18n/translations";
 
-const GT_CALL = /\b(?:gt|msg)\(\s*"((?:[^"\\]|\\.)*)"/g;
-const T_ELEMENT = /<T>([^<{]+)<\/T>/g;
+// gt("..."), gt('...'), gt(`...`) and the same for msg(); the quote that opens the text closes it.
+const GT_CALL = /\b(?:gt|msg)\(\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1/g;
+const T_ELEMENT = /<T>([\s\S]*?)<\/T>/g;
+
+/**
+ * The gt-react text in one GOAT 2 seam source that GOAT 1's catalog (its English values, known) cannot translate. Text
+ * with values or markup (a template literal with ${...}, <T> with {..} or child elements) cannot be matched to a catalog
+ * entry here, so it counts too: GOAT 2 text with values goes through webT and its {placeholders}.
+ */
+export function untranslatableGtText(source: string, known: ReadonlySet<string>): string[] {
+  const out: string[] = [];
+  for (const match of source.matchAll(GT_CALL)) {
+    const quote = match[1] ?? "";
+    // Undo the JS string escapes so the text matches GOAT 1's catalog value.
+    const text = (match[2] ?? "").replace(/\\(["'`\\])/g, "$1");
+    if (quote === "`" && text.includes("${")) out.push(text);
+    else if (/[A-Za-z]{2,}/.test(text) && !known.has(text)) out.push(text);
+  }
+  for (const match of source.matchAll(T_ELEMENT)) {
+    const inner = (match[1] ?? "").replace(/\s+/g, " ").trim();
+    if (/[{<]/.test(inner)) out.push(inner);
+    else if (/[A-Za-z]{2,}/.test(inner) && !known.has(inner)) out.push(inner);
+  }
+  return out;
+}
 
 /**
  * English that GOAT 2 seam code (apps/web/src/v1/seam) hands to GOAT 1's gt-react (gt("..."), msg("..."), <T>...</T>)
@@ -166,15 +189,7 @@ export function untranslatableGtStrings(repoRoot: string): Array<{ readonly file
   const out: Array<{ readonly file: string; readonly text: string }> = [];
   for (const file of sourceFiles(NodePath.join(repoRoot, V1_SEAM))) {
     const relative = NodePath.relative(repoRoot, file).split(NodePath.sep).join("/");
-    const source = NodeFS.readFileSync(file, "utf8");
-    const texts = [
-      // Undo the JS string escapes (\" and \\) so the text matches GOAT 1's catalog value.
-      ...[...source.matchAll(GT_CALL)].map((match) => (match[1] ?? "").replace(/\\(["\\])/g, "$1")),
-      ...[...source.matchAll(T_ELEMENT)].map((match) => (match[1] ?? "").trim()),
-    ];
-    for (const text of texts) {
-      if (/[A-Za-z]{2,}/.test(text) && !known.has(text)) out.push({ file: relative, text });
-    }
+    for (const text of untranslatableGtText(NodeFS.readFileSync(file, "utf8"), known)) out.push({ file: relative, text });
   }
   return out;
 }
