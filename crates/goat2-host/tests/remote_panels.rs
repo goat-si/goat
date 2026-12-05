@@ -1118,7 +1118,7 @@ async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
         .await;
         assert_eq!(reply["ok"], true, "{reply}");
         assert_eq!(
-            git(remote_repo.path(), &["branch", "--show-current"]),
+            git(remote_repo.as_path(), &["branch", "--show-current"]),
             branch
         );
     }

@@ -340,6 +340,9 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         remote_thread_context: false,
         ssh_connect: false,
         machine_identity: false,
+        decision_free_text: false,
+        fleet_usage: false,
+        keybindings: false,
         dev_import: None,
         pull_request_methods: Vec::new(),
     };
