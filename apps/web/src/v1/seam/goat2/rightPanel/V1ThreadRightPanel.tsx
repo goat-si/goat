@@ -35,7 +35,7 @@ import {
   SURFACE_DISABLED_REASONS,
   type RightPanelLauncherSurface,
 } from "../../../components/rightPanelSurfaceAvailability";
-import { PanelLayoutControls } from "../../../components/chat/PanelLayoutControls";
+import { PanelLayoutControls, RightPanelMaximizeControl } from "../../../components/chat/PanelLayoutControls";
 import { usePreviewPanelInlineSize } from "../../../hooks/usePreviewPanelInlineSize";
 import { useMediaQuery } from "../../../hooks/useMediaQuery";
 import { useStableCallback } from "../../../hooks/useStableCallback";
@@ -493,6 +493,7 @@ function PresentRightPanel(
   };
   const layoutControls = open ? (
     <div className="mr-px flex items-center gap-0.5">
+      <RightPanelMaximizeControl maximized={maximized} onToggle={panel.toggleMaximized} />
       <PanelLayoutControls
         showThreadPanelControl={false}
         showTerminalControl={false}
@@ -505,8 +506,6 @@ function PresentRightPanel(
         rightPanelAvailable
         rightPanelOpen={open}
         rightPanelShortcutLabel={shortcutLabelForCommand(keybindings, "rightPanel.toggle")}
-        rightPanelMaximized={maximized}
-        onToggleMaximized={panel.toggleMaximized}
         onToggleTerminal={terminalDrawer.toggle}
         onToggleThreadPanel={() => {}}
         onToggleRightPanel={panel.toggle}

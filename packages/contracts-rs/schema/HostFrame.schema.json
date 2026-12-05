@@ -2783,16 +2783,25 @@
     },
     "ContentStreamKind": {
       "description": "Kind of content streamed for an unfinished item (v1 RuntimeContentStreamKind).",
-      "enum": [
-        "assistant_text",
-        "reasoning_text",
-        "reasoning_summary_text",
-        "plan_text",
-        "command_output",
-        "file_change_output",
-        "unknown"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "assistant_text",
+            "reasoning_text",
+            "reasoning_summary_text",
+            "plan_text",
+            "command_output",
+            "file_change_output",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "widget_html",
+          "description": "Path B: `html.render` tool argument `html` streaming fragment delta.",
+          "type": "string"
+        }
+      ]
     },
     "ContextCapabilities": {
       "description": "v1 `OrchestrationV2ContextCapabilities`.",
@@ -6287,7 +6296,7 @@
     },
     "HtmlRenderReference": {
       "additionalProperties": true,
-      "description": "v1 `HtmlRenderReference`: an html-render frame stored as a thread attachment.",
+      "description": "Clean-slate `HtmlRenderReference`: an html-render widget stored as a thread attachment.",
       "properties": {
         "attachmentId": {
           "description": "The id `create_asset_url` takes.",
@@ -6297,24 +6306,8 @@
           "format": "double",
           "type": "number"
         },
-        "heights": {
-          "description": "Measured heights as `[width, height]` pairs.",
-          "items": {
-            "maxItems": 2,
-            "minItems": 2,
-            "prefixItems": [
-              {
-                "format": "double",
-                "type": "number"
-              },
-              {
-                "format": "double",
-                "type": "number"
-              }
-            ],
-            "type": "array"
-          },
-          "type": "array"
+        "mode": {
+          "$ref": "#/$defs/WidgetDisplayMode"
         },
         "title": {
           "type": "string"
@@ -6322,8 +6315,7 @@
       },
       "required": [
         "attachmentId",
-        "title",
-        "height"
+        "title"
       ],
       "type": "object"
     },
@@ -21053,6 +21045,14 @@
         }
       },
       "type": "object"
+    },
+    "WidgetDisplayMode": {
+      "description": "Display width mode for an inline HTML widget (`inline` <= 728px desktop / mobile,\n`wide` 1024px desktop).",
+      "enum": [
+        "inline",
+        "wide"
+      ],
+      "type": "string"
     },
     "WorkspaceEntry": {
       "description": "v1 `ProjectEntry`: a child of the listed folder. A symbolic link is listed with the kind of\nits target, and only when that target is inside the workspace and outside `.git`.",

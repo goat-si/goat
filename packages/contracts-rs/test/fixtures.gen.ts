@@ -7680,16 +7680,7 @@ export const log_event__item_dynamic_tool_output_meta = {
       "htmlRender": {
         "attachmentId": "att-html-1",
         "height": 480,
-        "heights": [
-          [
-            640,
-            520
-          ],
-          [
-            1024,
-            480
-          ]
-        ],
+        "mode": "wide",
         "title": "Report"
       },
       "isError": true,
@@ -9325,16 +9316,7 @@ export const log_line__item_dynamic_tool_output_meta = {
       "htmlRender": {
         "attachmentId": "att-html-1",
         "height": 480,
-        "heights": [
-          [
-            640,
-            520
-          ],
-          [
-            1024,
-            480
-          ]
-        ],
+        "mode": "wide",
         "title": "Report"
       },
       "isError": true,
@@ -14586,16 +14568,7 @@ export const turn_item__item_dynamic_tool_output_meta = {
     "htmlRender": {
       "attachmentId": "att-html-1",
       "height": 480,
-      "heights": [
-        [
-          640,
-          520
-        ],
-        [
-          1024,
-          480
-        ]
-      ],
+      "mode": "wide",
       "title": "Report"
     },
     "isError": true,
@@ -15157,16 +15130,7 @@ export const turn_item_body__item_dynamic_tool_output_meta = {
     "htmlRender": {
       "attachmentId": "att-html-1",
       "height": 480,
-      "heights": [
-        [
-          640,
-          520
-        ],
-        [
-          1024,
-          480
-        ]
-      ],
+      "mode": "wide",
       "title": "Report"
     },
     "isError": true,

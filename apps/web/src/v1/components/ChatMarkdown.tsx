@@ -171,6 +171,12 @@ import {
   type MarkdownSourceProps,
 } from "./chat/markdownSourceProps";
 import { MarkdownMermaidCodeBlock } from "./chat/MarkdownMermaidCodeBlock";
+import {
+  LiveVisualFrame,
+  type LiveVisualFixRequest,
+  type LiveVisualFollowUpRequest,
+} from "./chat/LiveVisualFrame";
+import { parseLiveHtmlFenceMeta } from "@goat/shared/htmlRender";
 import { MarkdownTable } from "./chat/MarkdownTable";
 import { MarkdownDetails } from "./chat/MarkdownDetails";
 import {
@@ -231,6 +237,8 @@ interface ChatMarkdownProps {
   parseRawHtml?: boolean;
   onUseArtifactTemplate?: ((template: CodexArtifactTemplate) => void) | undefined;
   onRunShellCommand?: ((command: string) => void) | undefined;
+  onFixVisual?: ((request: LiveVisualFixRequest) => void) | undefined;
+  onVisualFollowUp?: ((request: LiveVisualFollowUpRequest) => void) | undefined;
   imageBaseDir?: string | undefined;
   workspaceMutationId?: string | null | undefined;
   onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
@@ -322,6 +330,9 @@ function useChatMarkdownState({
   skills = EMPTY_MARKDOWN_SKILLS,
   onUseArtifactTemplate,
   onRunShellCommand,
+  onFixVisual,
+  onVisualFollowUp,
+  streamingId,
   imageBaseDir,
   workspaceMutationId,
   onImageExpand,
@@ -760,6 +771,9 @@ function useChatMarkdownState({
     onTaskListChange,
     onUseArtifactTemplate,
     onRunShellCommand,
+    onFixVisual,
+    onVisualFollowUp,
+    streamingId,
     openChangeRequestLink,
     openDeferredMarkdownLink,
     openExternalLinkInPreview,
@@ -786,6 +800,7 @@ const ChatMarkdownRendererContext = React.createContext<
 >(null!);
 // Isolate streamed source text from the renderer context; only offset-based renderers need it.
 const ChatMarkdownTextContext = React.createContext("");
+const ChatMarkdownBlockIndexContext = React.createContext(0);
 // A quote card is a block. These say nothing else shares its paragraph or list item on that side.
 const LIST_MARKER = String.raw`(?:[-*+]|\d+[.)])[ \t]+`;
 const CITATION_LEADS_BLOCK = new RegExp(
@@ -878,6 +893,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
   input: function MarkdownInput({ node: _node, type, checked, disabled: _disabled, ...props }) {
     const { onTaskListChange } = use(ChatMarkdownRendererContext);
     const text = use(ChatMarkdownTextContext);
+    const blockIndex = use(ChatMarkdownBlockIndexContext);
     if (type !== "checkbox" || !onTaskListChange) {
       return (
         <input
@@ -929,6 +945,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       renderContextReference,
     } = use(ChatMarkdownRendererContext);
     const text = use(ChatMarkdownTextContext);
+    const blockIndex = use(ChatMarkdownBlockIndexContext);
     const citation = href ? parseAssistantCitationHref(href) : null;
     const before = node?.position?.start.offset;
     const after = node?.position?.end.offset;
@@ -1409,10 +1426,15 @@ const CHAT_MARKDOWN_COMPONENTS = {
       expandMedia,
       isStreaming,
       onRunShellCommand,
+      onFixVisual,
+      onVisualFollowUp,
+      streamingId,
+      threadRef,
       inline,
       mathEnabled,
     } = use(ChatMarkdownRendererContext);
     const text = use(ChatMarkdownTextContext);
+    const blockIndex = use(ChatMarkdownBlockIndexContext);
     const codeBlock = extractCodeBlock(children);
     if (!codeBlock) {
       return <pre {...props}>{children}</pre>;
@@ -1427,7 +1449,8 @@ const CHAT_MARKDOWN_COMPONENTS = {
     ) {
       return <MarkdownMath tex={codeBlock.code} display focusable={!inline} />;
     }
-    const fenceTitle = extractFenceTitle(extractPreCodeMeta(node));
+    const fenceMeta = extractPreCodeMeta(node);
+    const fenceTitle = extractFenceTitle(fenceMeta);
     const highlightedCode = (
       <RenderErrorBoundary
         resetKeys={[codeBlock.code, language, diffThemeName, isStreaming]}
@@ -1449,6 +1472,29 @@ const CHAT_MARKDOWN_COMPONENTS = {
         </Suspense>
       </RenderErrorBoundary>
     );
+    if (language === "live-html" && !inline) {
+      const { mode, title } = parseLiveHtmlFenceMeta(fenceMeta);
+      const isFinal = !isStreaming || isClosedCodeFence(node, text, codeBlock.code);
+      const offset = node?.position?.start.offset ?? 0;
+      const visualId = `live-html:${streamingId ?? threadRef?.threadId ?? "inline"}:${blockIndex}:${offset}`;
+      return (
+        <RenderErrorBoundary
+          resetKeys={[visualId, isFinal]}
+          fallback={highlightedCode}
+        >
+          <LiveVisualFrame
+            id={visualId}
+            html={codeBlock.code}
+            isFinal={isFinal}
+            mode={mode}
+            title={title ?? fenceTitle ?? undefined}
+            threadRef={threadRef}
+            onFixVisual={onFixVisual}
+            onFollowUp={onVisualFollowUp}
+          />
+        </RenderErrorBoundary>
+      );
+    }
     if (language === "mermaid") {
       return (
         <MarkdownMermaidCodeBlock
@@ -1600,20 +1646,21 @@ function ChatMarkdown({
       <ChatMarkdownRendererContext value={componentState}>
         <MarkdownEnvironmentContext value={componentState.environmentId}>
           {blocks.map((source, index) => (
-            <MarkdownSource
-              // oxlint-disable-next-line react/no-array-index-key -- streamed blocks only change at the end
-              key={index}
-              text={source}
-              remarkPlugins={remarkPlugins}
-              rehypePlugins={
-                parseRawHtml
-                  ? CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS
-                  : CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS
-              }
-              shared={!uncachedPlugins}
-              // Every block before the last is finished, so its parse can be reused.
-              cache={!props.isStreaming || index < blocks.length - 1}
-            />
+            // oxlint-disable-next-line react/no-array-index-key -- streamed blocks only change at the end
+            <ChatMarkdownBlockIndexContext key={index} value={index}>
+              <MarkdownSource
+                text={source}
+                remarkPlugins={remarkPlugins}
+                rehypePlugins={
+                  parseRawHtml
+                    ? CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS
+                    : CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS
+                }
+                shared={!uncachedPlugins}
+                // Every block before the last is finished, so its parse can be reused.
+                cache={!props.isStreaming || index < blocks.length - 1}
+              />
+            </ChatMarkdownBlockIndexContext>
           ))}
         </MarkdownEnvironmentContext>
       </ChatMarkdownRendererContext>

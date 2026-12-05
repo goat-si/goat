@@ -63,9 +63,9 @@ export function visibleFleetMachines(
 }
 
 /**
- * What the phone shows of a machine: who it is, whether it is online, and whether it has work (which decides its hold).
- * A reading-only change (lastSeenAt, CPU, a count that stays above zero) of any machine used to republish the whole
- * list and re-render every list reading it (PERF fleet).
+ * What the phone shows of a machine: who it is, whether it is online, and its running and waiting counts (which decide
+ * its hold and its fleet row). A reading-only change (lastSeenAt, CPU) of any machine used to republish the whole list
+ * and re-render every list reading it (PERF fleet).
  */
 function sameMembers(a: ReadonlyArray<FleetMachine>, b: ReadonlyArray<FleetMachine>): boolean {
   if (a.length !== b.length) return false;
@@ -78,6 +78,8 @@ function sameMembers(a: ReadonlyArray<FleetMachine>, b: ReadonlyArray<FleetMachi
       left?.machine.nodeId !== right?.machine.nodeId ||
       left?.machine.name !== right?.machine.name ||
       left?.state !== right?.state ||
+      leftMachine?.work?.running !== rightMachine?.work?.running ||
+      leftMachine?.work?.attention !== rightMachine?.work?.attention ||
       (leftMachine !== undefined && rightMachine !== undefined && fleetMachineBusy(leftMachine) !== fleetMachineBusy(rightMachine))
     )
       return false;

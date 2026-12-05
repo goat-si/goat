@@ -310,8 +310,12 @@ fn first_open_tag(scan: &str, name: &[u8]) -> Option<usize> {
     None
 }
 
-/// v1 htmlRender.ts:425-437 bootstrapMarkup and :466-485 injectHtmlRenderBootstrap; bootstrap is
-/// v1's style and script markup.
+/// Clean-slate bootstrap injector & fragment wrapper:
+/// - Full HTML documents (`<!doctype>`, `<html>`, or `<head>`) receive `<meta charset>`,
+///   `<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">`,
+///   and `bootstrap` inside `<head>`.
+/// - Raw HTML fragments are auto-wrapped into a canonical `<!doctype html><html><head>...`
+///   document with `<div id="goat-viz-root">{fragment}</div>`.
 pub(crate) fn inject_bootstrap(html: &str, bootstrap: &str) -> String {
     let scan = blank_non_markup(html);
     let mut markup = String::new();
@@ -319,8 +323,11 @@ pub(crate) fn inject_bootstrap(html: &str, bootstrap: &str) -> String {
         markup.push_str(r#"<meta charset="utf-8">"#);
     }
     if !has_viewport(&scan) {
-        markup.push_str(r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#);
+        markup.push_str(
+            r#"<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">"#,
+        );
     }
+    markup.push_str(r#"<meta http-equiv="x-dns-prefetch-control" content="off">"#);
     markup.push_str(bootstrap);
     if let Some(at) = first_open_tag(&scan, b"head") {
         return format!("{}{markup}{}", &html[..at], &html[at..]);
@@ -336,10 +343,12 @@ pub(crate) fn inject_bootstrap(html: &str, bootstrap: &str) -> String {
         let at = close + 1;
         return format!("{}<head>{markup}</head>{}", &html[..at], &html[at..]);
     }
-    format!("<!doctype html><head>{markup}</head>{html}")
+    format!(
+        "<!doctype html><html><head>{markup}</head><body><div id=\"goat-viz-root\">{html}</div></body></html>"
+    )
 }
 
-/// v1 HtmlRender.ts:53 HTML_DOCUMENT_START `/^\s*<(?:!doctype\s+html|html)[\s>]/i`.
+/// True when `text` starts with a full HTML document declaration (`<!doctype html>` or `<html>`).
 pub(crate) fn starts_like_html_document(text: &str) -> bool {
     let b = text.as_bytes();
     let mut i = skip_spaces(text, 0);
@@ -361,133 +370,24 @@ pub(crate) fn starts_like_html_document(text: &str) -> bool {
     b.get(i) == Some(&b'>') || space_len(text, i) > 0
 }
 
-/// v1 HtmlRender.ts:111-126 CSS_SOURCE and rejectViewportHeight: the first viewport-height unit in a stylesheet
-/// or a style attribute (comments skipped, scripts not), as written.
-pub(crate) fn find_viewport_height(html: &str) -> Option<String> {
-    let b = html.as_bytes();
-    let n = b.len();
-    let mut i = 0;
-    while i < n {
-        if b[i] == b'<' {
-            if b[i..].starts_with(b"<!--") {
-                i = find(b, i + 4, b"-->").map_or(n, |p| p + 3);
-                continue;
-            }
-            if starts_ci(b, i, b"<style") && !b.get(i + 6).is_some_and(|c| is_word(*c)) {
-                let (css, end) = match find_byte(b, i + 6, b'>') {
-                    None => ("", n),
-                    Some(gt) => match raw_close(html, gt + 1, b"style") {
-                        Some(end) => {
-                            let close = html[..end].rfind("</").expect("closing tag");
-                            (&html[gt + 1..close], end)
-                        }
-                        None => (&html[gt + 1..], n),
-                    },
-                };
-                if let Some(found) = viewport_unit(css) {
-                    return Some(found);
-                }
-                i = end;
-                continue;
-            }
-        }
-        let sl = space_len(html, i);
-        if sl > 0
-            && starts_ci(b, i + sl, b"style")
-            && let Some((value, end)) = style_attribute(html, i + sl + 5)
-        {
-            if let Some(found) = viewport_unit(value) {
-                return Some(found);
-            }
-            i = end;
-            continue;
-        }
-        i += 1;
+/// True when a local `.html` file looks like an HTML document or fragment (starts with a tag or
+/// HTML comment after whitespace/BOM, with no NUL bytes), rejecting renamed `.env`/key files.
+pub(crate) fn starts_like_html_fragment(text: &str) -> bool {
+    let b = text.as_bytes();
+    if b.contains(&0) {
+        return false;
     }
-    None
-}
-
-/// After `style`: `\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s>]+))`.
-fn style_attribute(s: &str, p: usize) -> Option<(&str, usize)> {
-    let b = s.as_bytes();
-    let k = skip_spaces(s, p);
-    if b.get(k) != Some(&b'=') {
-        return None;
+    if starts_like_html_document(text) {
+        return true;
     }
-    let k = skip_spaces(s, k + 1);
-    match b.get(k) {
-        Some(&q @ (b'"' | b'\'')) => Some(match find_byte(b, k + 1, q) {
-            Some(c) => (&s[k + 1..c], c + 1),
-            None => (&s[k + 1..], b.len()),
-        }),
-        _ => {
-            let mut e = k;
-            while e < b.len() && b[e] != b'>' && space_len(s, e) == 0 {
-                e += s[e..].chars().next().map_or(1, char::len_utf8);
-            }
-            (e > k).then(|| (&s[k..e], e))
-        }
+    let i = skip_spaces(text, 0);
+    if b.get(i) != Some(&b'<') {
+        return false;
     }
-}
-
-/// v1 HtmlRender.ts:116-117 VIEWPORT_HEIGHT_UNIT
-/// `/(?<![\w.+/]|[\w-]-)(?:\d+(?:\.\d+)?|\.\d+)[sld]?v(?:h|b|max)(?![\w-])/i`.
-pub(crate) fn viewport_unit(css: &str) -> Option<String> {
-    let b = css.as_bytes();
-    let digit = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
-    for p in 0..b.len() {
-        if !(b[p].is_ascii_digit() || b[p] == b'.') {
-            continue;
-        }
-        if p > 0 {
-            let prev = b[p - 1];
-            if is_word(prev) || matches!(prev, b'.' | b'+' | b'/') {
-                continue;
-            }
-            if prev == b'-' && p > 1 && (is_word(b[p - 2]) || b[p - 2] == b'-') {
-                continue;
-            }
-        }
-        let mut k = p;
-        if b[p] == b'.' {
-            if !digit(p + 1) {
-                continue;
-            }
-            k += 1;
-            while digit(k) {
-                k += 1;
-            }
-        } else {
-            while digit(k) {
-                k += 1;
-            }
-            if b.get(k) == Some(&b'.') && digit(k + 1) {
-                k += 1;
-                while digit(k) {
-                    k += 1;
-                }
-            }
-        }
-        if matches!(b.get(k), Some(b's' | b'S' | b'l' | b'L' | b'd' | b'D')) {
-            k += 1;
-        }
-        if !matches!(b.get(k), Some(b'v' | b'V')) {
-            continue;
-        }
-        k += 1;
-        if matches!(b.get(k), Some(b'h' | b'H' | b'b' | b'B')) {
-            k += 1;
-        } else if starts_ci(b, k, b"max") {
-            k += 3;
-        } else {
-            continue;
-        }
-        if b.get(k).is_some_and(|c| is_word(*c) || *c == b'-') {
-            continue;
-        }
-        return Some(css[p..k].to_string());
+    if b[i..].starts_with(b"<!--") {
+        return true;
     }
-    None
+    b.get(i + 1).is_some_and(u8::is_ascii_alphabetic)
 }
 
 /// v1 HTML_TAG_END `(?:[^"'<>]|"[^"]*(?:"|$)|'[^']*(?:'|$))*(?:>|$)` from p. Memoized by the quote
@@ -770,49 +670,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn viewport_units_follow_v1() {
-        for (css, found) in [
-            ("height:100vh", Some("100vh")),
-            ("min-height: -50svh", Some("50svh")),
-            ("x: calc(1.5dvh + 2px)", Some("1.5dvh")),
-            ("width:.5vmax", Some(".5vmax")),
-            ("width:10vmin", None),
-            (".h-100vmax{}", None),
-            ("url(data:image/png;base64,AA+1vhB)", None),
-            ("a1vh", None),
-            ("10vhx", None),
-            ("10VH", Some("10VH")),
-        ] {
-            assert_eq!(viewport_unit(css).as_deref(), found, "{css}");
-        }
-    }
-
-    #[test]
-    fn style_sources_are_stylesheets_and_attributes_outside_comments() {
-        assert_eq!(
-            find_viewport_height("<!-- <style>p{height:100vh}</style> --><p>100vh</p>"),
-            None
-        );
-        assert_eq!(
-            find_viewport_height("<style>p{height:100vh}</style>").as_deref(),
-            Some("100vh")
-        );
-        assert_eq!(
-            find_viewport_height(r#"<div style="min-height: 80dvh">"#).as_deref(),
-            Some("80dvh")
-        );
-        assert_eq!(
-            find_viewport_height("<div style=height:5lvh>").as_deref(),
-            Some("5lvh")
-        );
-        assert_eq!(
-            find_viewport_height(r#"<script>el.innerHTML='<b style="height:9vh">'</script>"#)
-                .as_deref(),
-            Some("9vh")
-        );
-    }
-
-    #[test]
     fn local_images_skip_comments_but_not_scripts() {
         let html = r#"<!-- <img src="/a.png"> --><img src="/b.PNG"><script>x='<!--';y="/c.svg"</script><div style="background:url( /d.webp )">"#;
         let found: Vec<_> = find_local_images(html)
@@ -838,34 +695,41 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_goes_after_head_outside_inert_content() {
+    fn bootstrap_goes_after_head_or_wraps_raw_fragment() {
         let b = "<B>";
         assert_eq!(
             inject_bootstrap(
                 r#"<!doctype html><html><!-- <head> --><head lang="en"><meta charset=utf-8><meta name="viewport" content="x"></head>"#,
                 b
             ),
-            r#"<!doctype html><html><!-- <head> --><head lang="en"><B><meta charset=utf-8><meta name="viewport" content="x"></head>"#
+            r#"<!doctype html><html><!-- <head> --><head lang="en"><meta http-equiv="x-dns-prefetch-control" content="off"><B><meta charset=utf-8><meta name="viewport" content="x"></head>"#
         );
         assert_eq!(
             inject_bootstrap("<html><body>x</body></html>", b),
-            r#"<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><B></head><body>x</body></html>"#
+            r#"<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="x-dns-prefetch-control" content="off"><B></head><body>x</body></html>"#
         );
         assert!(
             inject_bootstrap("<!DOCTYPE html><p>x", b).starts_with("<!DOCTYPE html><head><meta")
         );
-        assert!(inject_bootstrap("<p>x", b).starts_with("<!doctype html><head><meta"));
+        assert_eq!(
+            inject_bootstrap("<p>x</p>", b),
+            r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="x-dns-prefetch-control" content="off"><B></head><body><div id="goat-viz-root"><p>x</p></div></body></html>"#
+        );
         assert!(
             inject_bootstrap("<template><head></template><header>", b)
-                .starts_with("<!doctype html><head>")
+                .starts_with("<!doctype html><html><head>")
         );
     }
 
     #[test]
-    fn html_document_start() {
+    fn html_document_and_fragment_starts() {
         assert!(starts_like_html_document("\u{feff}  <!DOCTYPE  html>"));
         assert!(starts_like_html_document("<html lang=en>"));
         assert!(!starts_like_html_document("<!doctypehtml>"));
         assert!(!starts_like_html_document("SECRET=<html>"));
+        assert!(starts_like_html_fragment("<div class=\"card\">hi</div>"));
+        assert!(starts_like_html_fragment("\u{feff}  <!-- c --><svg></svg>"));
+        assert!(!starts_like_html_fragment("SECRET=<html>"));
+        assert!(!starts_like_html_fragment("<div>\0</div>"));
     }
 }

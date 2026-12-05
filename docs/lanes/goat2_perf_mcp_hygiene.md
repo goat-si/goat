@@ -198,3 +198,20 @@ lazy or idle option (3.4), so the only place to add one is the launch itself. Pr
   and no stateful capabilities; `lazy_reclaim` stays opt-in. Rollback: switch off; the next session launches
   directly.
 - The owner decides after reading this; no slice 2 code is written in this lane.
+
+### 3.6 Decision (coordinator, 2026-12-05): deferred
+
+Slice 1 landed as `0715fa972` (in the train ending at goat2 `53accadd754`) and ships in Nightly .9. Slice 2 is parked
+with this section's design intact; no proxy code is written.
+
+Reopen trigger: after Nightly .9 has run on the fleet for a day, read `mcpServers` from `host.diagnostics` on each
+host. The lane comes back with those numbers and this proxy plan (exempt list and per-server opt-in as in 3.3) if
+either holds:
+
+- a stdio server has processes in **5 or more live sessions** and averages **at most 1 call per session**, or
+- MCP server RSS is **above 500 MB on one host**.
+
+Known slice 1 limits to fix forward before relying on those numbers (review `thr_32c9ae9cc7ddb7799a8c9e9b03e658e2`,
+P2): a session registered during a scan can be dropped from telemetry until its next registration; argument matching
+accepts extra leading arguments; a child matching several servers is set aside before the ambiguity check; the state
+lock is held during the process-tree walk.

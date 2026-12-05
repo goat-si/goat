@@ -30,6 +30,7 @@ import {
   summarizePullRequestChecks,
 } from "./pullRequestPresentation.tsx";
 import { isThreadPrDiscoveryHeld } from "./threadPrDiscoveryHold.ts";
+import { V1ThreadPrRows } from "./V1ThreadPrRows.tsx";
 
 const CHECKS_STATE_LABEL_KEYS: Readonly<Partial<Record<PullRequestChecksState, WebTranslationKey>>> = {
   passing: "threadPr.checks.passingLabel",
@@ -63,6 +64,8 @@ export interface V1ThreadPrChipProps {
   readonly cwd: string | null;
   readonly currentBranch?: string | null;
   readonly onOpenPullRequest: (summary: PullRequestSummary) => void;
+  /** "rows": GOAT 1's details-card pull request rows (ThreadDetailsPrRows); "chip" (default): the compact chip. */
+  readonly layout?: "chip" | "rows";
 }
 
 interface ChipPrEntry {
@@ -91,6 +94,7 @@ export function V1ThreadPrChip({
   cwd,
   currentBranch: explicitCurrentBranch,
   onOpenPullRequest,
+  layout = "chip",
 }: V1ThreadPrChipProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
@@ -424,57 +428,15 @@ export function V1ThreadPrChip({
     }
   };
 
-  return (
-    <V1Boundary style={{ display: "inline-flex", alignItems: "center", flexShrink: 0 }}>
-      <div
-        data-thread-pr-chip=""
-        data-thread-pr-count={String(linkedPullRequests.length)}
-        className="inline-flex shrink-0 items-center overflow-hidden rounded-full border border-border/70 bg-muted/40 text-xs text-foreground"
-      >
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <button
-                type="button"
-                data-thread-pr-chip-open=""
-                aria-label={openChipAriaLabel}
-                onClick={() => onOpenPullRequest(primaryEffective)}
-                className="inline-flex h-6 cursor-pointer items-center gap-1.5 px-2 transition-colors hover:bg-accent/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-              />
-            }
-          >
-            <span
-              aria-hidden="true"
-              data-thread-pr-worst-dot={worstStatus.tone}
-              className={cn("size-2 shrink-0 rounded-full", worstStatus.dotClassName)}
-            />
-            <span className="font-mono tabular-nums font-medium">#{primaryEffective.number}</span>
-            {extraCount > 0 ? (
-              <span
-                data-thread-pr-extra-count={String(extraCount)}
-                className="font-mono tabular-nums text-muted-foreground"
-              >
-                · +{extraCount}
-              </span>
-            ) : null}
-          </TooltipTrigger>
-          <TooltipPopup side="bottom">
-            {extraCount > 0
-              ? webT("threadPr.chipTooltipMulti", {
-                  number: primaryEffective.number,
-                  extra: extraCount,
-                  status: worstStatus.label,
-                })
-              : webT("threadPr.chipTooltipSingle", {
-                  number: primaryEffective.number,
-                  title: primaryEffective.title,
-                })}
-          </TooltipPopup>
-        </Tooltip>
-
-        <span aria-hidden className="h-3.5 w-px bg-border/70" />
-
-        <Popover open={activePopoverOpen} onOpenChange={setPopoverOpen}>
+  const popoverNode = (
+        <Popover
+          open={activePopoverOpen}
+          onOpenChange={(nextOpen) => {
+            // Rows: the chevron sits on the current pull request's line, so it always opens on that pull request.
+            if (nextOpen && layout === "rows") setSelectedKeyEntry({ scope: currentScope, key: primaryKey });
+            setPopoverOpen(nextOpen);
+          }}
+        >
           <PopoverTrigger
             render={
               <button
@@ -486,9 +448,11 @@ export function V1ThreadPrChip({
               />
             }
           >
-            <span className="hidden sm:inline whitespace-nowrap text-muted-foreground">
-              {chipStatusText}
-            </span>
+            {layout === "rows" ? null : (
+              <span className="hidden sm:inline whitespace-nowrap text-muted-foreground">
+                {chipStatusText}
+              </span>
+            )}
             <ChevronDownIcon aria-hidden className="size-3 text-muted-foreground" />
           </PopoverTrigger>
           <PopoverPopup
@@ -674,6 +638,70 @@ export function V1ThreadPrChip({
             </div>
           </PopoverPopup>
         </Popover>
+  );
+
+  if (layout === "rows") {
+    return (
+      <V1ThreadPrRows
+        pullRequests={linkedPullRequests.map((pr) => detailsByKey[pullRequestKey(summaryToRef(pr))]?.summary ?? pr)}
+        detailsByKey={detailsByKey}
+        onOpenPullRequest={onOpenPullRequest}
+        moreControl={popoverNode}
+      />
+    );
+  }
+
+  return (
+    <V1Boundary style={{ display: "inline-flex", alignItems: "center", flexShrink: 0 }}>
+      <div
+        data-thread-pr-chip=""
+        data-thread-pr-count={String(linkedPullRequests.length)}
+        className="inline-flex shrink-0 items-center overflow-hidden rounded-full border border-border/70 bg-muted/40 text-xs text-foreground"
+      >
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                data-thread-pr-chip-open=""
+                aria-label={openChipAriaLabel}
+                onClick={() => onOpenPullRequest(primaryEffective)}
+                className="inline-flex h-6 cursor-pointer items-center gap-1.5 px-2 transition-colors hover:bg-accent/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+              />
+            }
+          >
+            <span
+              aria-hidden="true"
+              data-thread-pr-worst-dot={worstStatus.tone}
+              className={cn("size-2 shrink-0 rounded-full", worstStatus.dotClassName)}
+            />
+            <span className="font-mono tabular-nums font-medium">#{primaryEffective.number}</span>
+            {extraCount > 0 ? (
+              <span
+                data-thread-pr-extra-count={String(extraCount)}
+                className="font-mono tabular-nums text-muted-foreground"
+              >
+                · +{extraCount}
+              </span>
+            ) : null}
+          </TooltipTrigger>
+          <TooltipPopup side="bottom">
+            {extraCount > 0
+              ? webT("threadPr.chipTooltipMulti", {
+                  number: primaryEffective.number,
+                  extra: extraCount,
+                  status: worstStatus.label,
+                })
+              : webT("threadPr.chipTooltipSingle", {
+                  number: primaryEffective.number,
+                  title: primaryEffective.title,
+                })}
+          </TooltipPopup>
+        </Tooltip>
+
+        <span aria-hidden className="h-3.5 w-px bg-border/70" />
+
+        {popoverNode}
       </div>
     </V1Boundary>
   );
