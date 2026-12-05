@@ -73,18 +73,17 @@ impl Measurement {
     }
 }
 
-// Apple does not yet have a mount-identity guard for this scanner.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn scan(_root: &File, _limits: ScanLimits) -> Measurement {
     Measurement::new(ScanStatus::Unsupported)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn scan(root: &File, limits: ScanLimits) -> Measurement {
     unix::scan(root, limits)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
     use super::*;
     use std::{
@@ -121,37 +120,116 @@ mod unix {
         }) {
             return Err(io::Error::from_raw_os_error(errno));
         }
-        #[repr(C)]
-        struct OpenHow {
-            flags: u64,
-            mode: u64,
-            resolve: u64,
+        #[cfg(target_os = "linux")]
+        {
+            #[repr(C)]
+            struct OpenHow {
+                flags: u64,
+                mode: u64,
+                resolve: u64,
+            }
+            const RESOLVE_NO_XDEV: u64 = 0x01;
+            const RESOLVE_NO_SYMLINKS: u64 = 0x04;
+            let how = OpenHow {
+                flags: (flags | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64,
+                mode: 0,
+                resolve: RESOLVE_NO_XDEV | RESOLVE_NO_SYMLINKS,
+            };
+            let child = unsafe {
+                libc::syscall(
+                    libc::SYS_openat2,
+                    fd,
+                    name.as_ptr(),
+                    &how,
+                    std::mem::size_of::<OpenHow>(),
+                )
+            };
+            if child < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(unsafe { OwnedFd::from_raw_fd(child as libc::c_int) })
         }
-        const RESOLVE_NO_XDEV: u64 = 0x01;
-        const RESOLVE_NO_SYMLINKS: u64 = 0x04;
-        let how = OpenHow {
-            flags: (flags | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64,
-            mode: 0,
-            resolve: RESOLVE_NO_XDEV | RESOLVE_NO_SYMLINKS,
+        #[cfg(target_os = "macos")]
+        {
+            let child = unsafe {
+                libc::openat(
+                    fd,
+                    name.as_ptr(),
+                    flags | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+                )
+            };
+            if child < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(unsafe { OwnedFd::from_raw_fd(child) })
+        }
+    }
+    #[cfg(any(target_os = "macos", test))]
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) struct MountIdentity {
+        fsid: [i32; 2],
+        mount_point: Vec<u8>,
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_mount_identity() {
+        let root = MountIdentity {
+            fsid: [1, 2],
+            mount_point: b"/".to_vec(),
         };
-        let child = unsafe {
-            libc::syscall(
-                libc::SYS_openat2,
-                fd,
-                name.as_ptr(),
-                &how,
-                std::mem::size_of::<OpenHow>(),
-            )
-        };
-        if child < 0 {
+        assert_eq!(
+            root,
+            MountIdentity {
+                fsid: [1, 2],
+                mount_point: b"/".to_vec()
+            }
+        );
+        assert_ne!(
+            root,
+            MountIdentity {
+                fsid: [1, 2],
+                mount_point: b"/other".to_vec()
+            }
+        );
+        assert_ne!(
+            root,
+            MountIdentity {
+                fsid: [1, 3],
+                mount_point: b"/".to_vec()
+            }
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mount_identity(fd: libc::c_int) -> io::Result<MountIdentity> {
+        let mut s: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatfs(fd, &mut s) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(unsafe { OwnedFd::from_raw_fd(child as libc::c_int) })
+        // Darwin's fsid_t consists of two i32s; libc keeps its fields private.
+        let fsid = unsafe { std::mem::transmute::<libc::fsid_t, [i32; 2]>(s.f_fsid) };
+        let end = s
+            .f_mntonname
+            .iter()
+            .position(|&c| c == 0)
+            .ok_or_else(|| io::Error::other("unterminated mount point"))?;
+        let mount_point = s.f_mntonname[..end]
+            .iter()
+            .map(|&c| c as u8)
+            .collect::<Vec<_>>();
+        if mount_point.is_empty() {
+            return Err(io::Error::other("empty mount point"));
+        }
+        Ok(MountIdentity { fsid, mount_point })
     }
     fn errno_clear() {
         #[cfg(target_os = "linux")]
         unsafe {
             *libc::__errno_location() = 0;
+        }
+        #[cfg(target_os = "macos")]
+        unsafe {
+            *libc::__error() = 0;
         }
     }
     #[cfg(test)]
@@ -194,12 +272,35 @@ mod unix {
             report.status = ScanStatus::Partial;
             return report;
         }
+        #[cfg(target_os = "macos")]
+        let mount = match mount_identity(root.as_raw_fd()) {
+            Ok(mount) => mount,
+            Err(_) => {
+                report.status = ScanStatus::Partial;
+                return report;
+            }
+        };
         let Ok(dir) = open_confined(root.as_raw_fd(), c".", libc::O_RDONLY | libc::O_DIRECTORY)
         else {
             report.status = ScanStatus::Partial;
             return report;
         };
-        walk(dir, 0, None, None, s.st_dev, &limits, &mut report);
+        #[cfg(target_os = "macos")]
+        if mount_identity(dir.as_raw_fd()).ok().as_ref() != Some(&mount) {
+            report.status = ScanStatus::Partial;
+            return report;
+        }
+        walk(
+            dir,
+            0,
+            None,
+            None,
+            s.st_dev,
+            #[cfg(target_os = "macos")]
+            &mount,
+            &limits,
+            &mut report,
+        );
         report
     }
     fn walk(
@@ -208,6 +309,7 @@ mod unix {
         category_in: Option<Category>,
         thread: Option<OsString>,
         device: libc::dev_t,
+        #[cfg(target_os = "macos")] mount: &MountIdentity,
         limits: &ScanLimits,
         out: &mut Measurement,
     ) {
@@ -256,6 +358,7 @@ mod unix {
                 continue;
             }
             let fd = unsafe { libc::dirfd(stream.0) };
+            #[cfg(target_os = "linux")]
             let entry_fd = match open_confined(fd, name, libc::O_PATH) {
                 Ok(entry) => entry,
                 Err(_) => {
@@ -263,12 +366,32 @@ mod unix {
                     continue;
                 }
             };
+            #[cfg(target_os = "linux")]
             let s = match stat(entry_fd.as_raw_fd()) {
                 Ok(s) => s,
                 Err(_) => {
                     out.status = ScanStatus::Partial;
                     continue;
                 }
+            };
+            // XNU mount_common rejects non-directory mount points (ENOTDIR),
+            // so nofollow metadata is sufficient for regular files. Never open
+            // an unknown entry: it could be replaced by a device or FIFO.
+            #[cfg(target_os = "macos")]
+            let s = {
+                #[cfg(test)]
+                if DENY.with(|d| d.borrow().0.iter().any(|n| n == bytes)) {
+                    out.status = ScanStatus::Partial;
+                    continue;
+                }
+                let mut s: libc::stat = unsafe { std::mem::zeroed() };
+                if unsafe { libc::fstatat(fd, name.as_ptr(), &mut s, libc::AT_SYMLINK_NOFOLLOW) }
+                    != 0
+                {
+                    out.status = ScanStatus::Partial;
+                    continue;
+                }
+                s
             };
             if s.st_mode & libc::S_IFMT == libc::S_IFLNK {
                 continue;
@@ -320,7 +443,19 @@ mod unix {
                     }
                     match open_confined(fd, name, libc::O_RDONLY | libc::O_DIRECTORY) {
                         Ok(child) => match stat(child.as_raw_fd()) {
-                            Ok(opened) if opened.st_dev == device && opened.st_ino == s.st_ino => {
+                            Ok(opened)
+                                if opened.st_dev == device && opened.st_ino == s.st_ino && {
+                                    #[cfg(target_os = "macos")]
+                                    {
+                                        mount_identity(child.as_raw_fd()).ok().as_ref()
+                                            == Some(mount)
+                                    }
+                                    #[cfg(target_os = "linux")]
+                                    {
+                                        true
+                                    }
+                                } =>
+                            {
                                 if depth == 1 && cat == Category::Threads {
                                     if let Some(id) = &child_thread {
                                         out.threads.entry(id.clone()).or_default();
@@ -332,6 +467,8 @@ mod unix {
                                     Some(cat),
                                     child_thread,
                                     device,
+                                    #[cfg(target_os = "macos")]
+                                    mount,
                                     limits,
                                     out,
                                 )
@@ -347,10 +484,15 @@ mod unix {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink, time::Duration};
+
+    #[test]
+    fn mount_identity_requires_both_fields() {
+        unix::test_mount_identity();
+    }
 
     fn limits(entries: usize) -> ScanLimits {
         ScanLimits {
