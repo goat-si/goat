@@ -863,7 +863,7 @@ async fn helper_frame_source_speaks_v1_frames_protocol_and_stops_cleanly() {
     let body = format!(
         r#"#!/bin/sh
 printf '%s' "$GOAT2_CUA_PRIVATE_MODE" > "{env_file}"
-printf '%s\n' '{{"type":"hello","protocol":1,"pid":'"$$"',"bundleId":"si.goat.goat2.dev.computer-use","features":["watch","frames","framesPrivacy","captureCheck"]}}'
+printf '%s\n' '{{"type":"hello","protocol":1,"pid":'"$$"',"bundleId":"si.goat.goat2.dev.computer-use","features":["watch","frames","framesPrivacy","captureCheck","sessions","overlayAck"]}}'
 touch "{ready}"
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "{log}"
@@ -1022,7 +1022,7 @@ if [ -f "{count}" ]; then
 fi
 n=$((n + 1))
 printf '%s' "$n" > "{count}"
-printf '%s\n' '{{"type":"hello","protocol":1,"pid":'"$$"',"bundleId":"si.goat.goat2.dev.computer-use","features":["watch","frames","framesPrivacy"]}}'
+printf '%s\n' '{{"type":"hello","protocol":1,"pid":'"$$"',"bundleId":"si.goat.goat2.dev.computer-use","features":["watch","frames","framesPrivacy","sessions","overlayAck"]}}'
 if [ "$n" -eq 1 ]; then
   touch "{ready1}"
 else
@@ -1132,7 +1132,7 @@ async fn helper_frame_source_immediately_supersedes_old_frames_id() {
     let jpeg = valid_jpeg_b64();
     let body = format!(
         r#"#!/bin/sh
-printf '%s\n' '{{"type":"hello","protocol":1,"pid":'"$$"',"bundleId":"si.goat.goat2.dev.computer-use","features":["watch","frames","framesPrivacy"]}}'
+printf '%s\n' '{{"type":"hello","protocol":1,"pid":'"$$"',"bundleId":"si.goat.goat2.dev.computer-use","features":["watch","frames","framesPrivacy","sessions","overlayAck"]}}'
 touch "{ready}"
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
@@ -1410,8 +1410,7 @@ async fn hub_publishes_stop_immediately_while_helper_set_targets_is_hung() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn helper_without_frames_privacy_feature_returns_unsupported_without_sending_frames_rpc() {
+async fn assert_frames_refused_for_hello_features(features: &str) {
     let dir = tempfile::tempdir().expect("tempdir");
     let ready_file = dir.path().join("ready");
     let log_file = dir.path().join("requests.jsonl");
@@ -1419,12 +1418,13 @@ async fn helper_without_frames_privacy_feature_returns_unsupported_without_sendi
     // Older helper (e.g. pinned v1 shared helper) advertises `frames` without `framesPrivacy`.
     let body = format!(
         r#"#!/bin/sh
-printf '%s\n' '{{"type":"hello","protocol":1,"pid":'"$$"',"bundleId":"si.goat.goat2.dev.computer-use","features":["watch","frames","captureCheck"]}}'
+printf '%s\n' '{{"type":"hello","protocol":1,"pid":'"$$"',"bundleId":"si.goat.goat2.dev.computer-use","features":{features}}}'
 touch "{ready}"
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "{log}"
 done
 "#,
+        features = features,
         ready = ready_file.display(),
         log = log_file.display(),
     );
@@ -1460,8 +1460,27 @@ done
     let logged = std::fs::read_to_string(&log_file).unwrap_or_default();
     assert!(
         logged.is_empty(),
-        "helper lacking framesPrivacy must never receive a frames RPC: {logged}"
+        "helper with features {features} must never receive a frames RPC: {logged}"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn helper_without_frames_privacy_feature_returns_unsupported_without_sending_frames_rpc() {
+    // GOAT 1's helper (v1 main.swift:888-889): frames without framesPrivacy, bare overlay acks.
+    assert_frames_refused_for_hello_features(r#"["watch","frames","captureCheck","sessions"]"#)
+        .await;
+}
+
+/// Review r1 P1: a previous GOAT 2 generation with frames + framesPrivacy but without
+/// overlayAck is refused by live frames as it is at driver start.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_older_goat2_generation_without_overlay_ack_gets_no_frames_rpc() {
+    assert_frames_refused_for_hello_features(
+        r#"["watch","frames","framesPrivacy","captureCheck","sessions"]"#,
+    )
+    .await;
 }
 
 #[tokio::test]
