@@ -570,6 +570,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
                     stopped_by: None,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )
@@ -590,6 +591,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
                     stopped_by: None,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )

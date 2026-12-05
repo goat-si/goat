@@ -147,6 +147,7 @@ async fn bot_caller(host: &Host, key: &str) -> Caller {
                 goat: false,
             },
             model_selection: selection(),
+            approved_fallbacks: None,
         })
         .await
         .expect("create bot");
