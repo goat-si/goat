@@ -310,3 +310,30 @@ func TestABindOnOneMemberReachesAGatedMemberWithoutPairingAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Review r2 P1: a goat2-pen logout whose control calls did not reach a running daemon (a dial failure does not prove
+// none runs) leaves the request; the running daemon finds it, signs out and leaves the relay, without a restart.
+func TestARunningDaemonTheLogoutCouldNotReachSignsOutThroughTheRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "solo")
+	if _, err := mesh.Found(st, id, "solo", 1); err != nil {
+		t.Fatal(err)
+	}
+	n := gatedOn(t, ctx, st, 20*time.Millisecond)
+	n.d.SetLocalAccountState(&LocalAccountState{AccountID: testSub})
+	if err := rs.WaitOnline(ctx, n.d.NodeID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := RequestSignOut(st); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, "the running daemon never took the request", func() bool { return !SignOutPending(st) })
+	if n.d.signedIn() || halted(n) != "signed-out" {
+		t.Fatalf("after the request: signed in %v, halted %q", n.d.signedIn(), halted(n))
+	}
+	eventually(t, 10*time.Second, "the signed-out solo node stayed on the relay", func() bool { return !rs.Online(n.d.NodeID()) })
+}

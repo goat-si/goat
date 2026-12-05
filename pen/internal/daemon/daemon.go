@@ -526,6 +526,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.spawn(func() { d.forgetLoop(ctx) })
 	d.spawn(func() { d.wakeLoop(ctx) })
 	d.spawn(func() { d.reachLoop(ctx) })
+	d.spawn(func() { d.signOutLoop(ctx) })
 	d.writeKnownHosts()
 	if d.opt.Ready != nil {
 		d.opt.Ready()

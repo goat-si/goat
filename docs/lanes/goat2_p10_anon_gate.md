@@ -63,7 +63,7 @@ for now; land the fixes below. The strict PRD flip is a follow-up (next section 
 
 | Path | Before | After |
 |---|---|---|
-| `goat2-pen logout` (`cli/login.go:432`, `signOutDaemon`) | deletes `login.json`; daemon stays signed in and on the relay | also signs the daemon out (`account.logout` op). With no socket answering it writes `signout.pending` (`daemon.RequestSignOut`, `daemon/signout.go`) and asks the socket once more; every daemon `Run` honours the request after its socket exists and before its first uplink (`daemon/daemon.go:501`), as a full `AccountLogout` (push devices revoked). A sign-in on the node, or any successful sign-out, removes the request. `login.json` goes last, so a refused logout can run again. Without `login.json` it still signs the daemon out and says so when the daemon held an account (`AccountLogoutResult.hadAccount`). A solo gated node leaves the relay |
+| `goat2-pen logout` (`cli/login.go:432`, `signOutDaemon`) | deletes `login.json`; daemon stays signed in and on the relay | also signs the daemon out (`account.logout` op). When no call reaches a daemon (a dial failure does not prove none runs) it writes `signout.pending` (`daemon.RequestSignOut`, `daemon/signout.go`), asks the socket once more, and waits up to 2 s for a daemon to take the request, else says it is pending. A starting daemon honours the request after its socket exists and before its first uplink (`daemon/daemon.go:501`); a running one checks every second (`signOutLoop`). Either way it is a full `AccountLogout` (push devices revoked). A sign-in on the node, or any successful sign-out, removes the request. `login.json` goes last, so a refused logout can run again. Without `login.json` it still signs the daemon out and says so when the daemon held an account (`AccountLogoutResult.hadAccount`). A solo gated node leaves the relay |
 | daemon logout / unbind, gated (`daemon/account.go:1326-1340`) | stops every uplink, recheck reopens them | stops them only when the node is no longer allowed the relay; a member still meant to be reached keeps them (and redials once without the entitlement when it had one) |
 | env-only daemon options (`cli/common.go:156`) | gate off unless the env says on | gate on unless the env says off (same default as the flag and the host) |
 | `startDetached` helper (`cli/up.go:215`) | gate off | gate on (the `up` default) |
@@ -88,6 +88,8 @@ Red first (fail on the base, pass after):
   account it loaded before the logout`).
 - Review r1 P2: `daemon/anonymous_gate_test.go` `TestAPendingSignOutRevokesThePushDevicesAndDialsNoUplinkAtTheNextStart`
   and `TestASignInEndsAPendingSignOutSoARestartKeepsIt` (new API; no base to fail on).
+- Review r2 P1: `TestARunningDaemonTheLogoutCouldNotReachSignsOutThroughTheRequest`: red on the round 2 head
+  `34f458ac8b` (`the running daemon never took the request`, with only `SignOutPending` added so it compiles).
 - `cli/up_test.go` `TestDaemonOptionsWiresZeroRelayAnonymousAndPushRevoker`: red on the base (`ZeroRelayAnonymous
   defaulted to false`).
 
@@ -115,3 +117,11 @@ failed; a daemon loads its account in `New` before `Run` takes `daemon.lock` and
 cleanup could leave a starting daemon signed in with its relay uplink. P2: the offline cleanup dropped
 `PushDeviceIDs` without `OnPushRevoke`. P3: "not signed in" printed after a real sign-out. All three fixed as above
 (the persisted request replaces the offline cleanup).
+
+Review round 2 (gpt-6.1-terra xhigh, fresh, static: the shared review lock was held): CHANGES at `34f458ac8b`. P1: a
+running daemon whose socket the logout could not reach (full backlog, dial timeout) never read the request, which only
+`Run` checked at start. Fixed: `signOutLoop` checks every second, and the CLI waits up to 2 s for a daemon to take the
+request before it reports it pending. P2: a daemon that checked just before the CLI wrote the request may dial its
+uplinks with the account before the CLI's second call is served (control is served after `startUplinks`). That daemon
+started before the logout; it signs out when the second call or its loop reaches it, as any running daemon does. The
+comments no longer claim "before its first uplink" for that case.

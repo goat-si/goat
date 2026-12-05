@@ -469,14 +469,15 @@ func RunLogout(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "not signed in")
 	}
 	if pending {
-		fmt.Fprintln(stdout, "the pen daemon is not running; it signs out when it next starts")
+		fmt.Fprintln(stdout, "no pen daemon answered; it signs out as soon as one runs")
 	}
 	return 0
 }
 
 // signOutDaemon ends the daemon's own sign-in (its account and entitlement): left alone, the daemon stayed signed in
-// and kept its relay uplinks after goat2-pen logout. With no daemon answering it leaves a request every daemon start
-// honours before its first uplink (pending), then asks once more, for a daemon that started serving meanwhile.
+// and kept its relay uplinks after goat2-pen logout. When no call reaches a daemon it leaves a request (daemon/signout.go)
+// that a starting daemon honours before its first uplink and a running one within a second, asks once more, and waits
+// up to signOutAnswer for a daemon to take it; pending reports one nobody took (no daemon runs, or none answers yet).
 func signOutDaemon(st *state.Store) (hadAccount, pending bool, err error) {
 	call := func() error {
 		var r daemon.AccountLogoutResult
@@ -493,8 +494,19 @@ func signOutDaemon(st *state.Store) (hadAccount, pending bool, err error) {
 	if err := call(); !errors.Is(err, daemon.ErrNotRunning) {
 		return hadAccount, false, err // that daemon answered; its sign-out removed the request (a failed one keeps it)
 	}
-	return false, true, nil
+	deadline := time.Now().Add(signOutAnswer)
+	for daemon.SignOutPending(st) {
+		if !time.Now().Before(deadline) {
+			return false, true, nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return false, false, nil // a daemon the socket did not reach signed out through the request
 }
+
+// signOutAnswer is how long goat2-pen logout waits for a daemon its calls did not reach to take the request: twice the
+// running daemon's check interval.
+const signOutAnswer = 2 * time.Second
 
 // noMembers explains the ways on when the account's mesh has no machine to join through: the
 // registry keeps one mesh per account, so founding another needs the account reset first.

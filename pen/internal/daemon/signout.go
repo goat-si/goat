@@ -9,20 +9,37 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/state"
 )
 
-// signOutRequestFile asks the daemon to sign this node out when it next runs: goat2-pen logout leaves it when no daemon
-// answered on the control socket (review r1 of goat2_p10_anon_gate, P1). Deleting the account files then is not
-// enough: a daemon loads its account in New, before Run takes daemon.lock and opens the socket, so one that was
-// starting would keep the account in memory, and its relay uplinks, until a restart.
+// signOutRequestFile asks the daemon to sign this node out: goat2-pen logout leaves it when no control call reached a
+// daemon (goat2_p10_anon_gate review r1 P1, r2 P1). Deleting the account files then is not enough: a daemon loads its
+// account in New, before Run takes daemon.lock and opens the socket, so one that was starting would keep the account
+// in memory and its relay uplinks; and a dial failure does not prove no daemon runs (a full listen backlog, a dial
+// timeout), so a running one must find the request too.
 const signOutRequestFile = "signout.pending"
 
-// signOutPushWait bounds the push revocation a start-time sign-out runs before the daemon's first uplink.
+// signOutPushWait bounds the push revocation a request's sign-out runs (at start before the first uplink, or in the
+// loop).
 const signOutPushWait = 5 * time.Second
 
-// RequestSignOut records a sign-out no daemon answered. Every Run honours it once its control socket exists and before
-// its first uplink, and the caller asks the socket once more after writing it: a daemon that checked before the write
-// already serves that second request, and one that checks after it sees the file.
+// signOutEvery is how often a running daemon looks for a request.
+const signOutEvery = time.Second
+
+// RequestSignOut records a sign-out no control call delivered. Every Run honours it once its control socket exists and
+// before its first uplink, and then every signOutEvery while it runs; a sign-out (by request, control op or a replicated
+// unbind) or a sign-in on the node ends it. A daemon that started before the write and is serving may have dialed its
+// uplinks with the account by then: it signs out when the caller's next call or its own loop reaches it.
 func RequestSignOut(st *state.Store) error {
 	return st.WriteAtomic(signOutRequestFile, []byte("1\n"), 0o600)
+}
+
+// SignOutPending reports a request no daemon has answered yet.
+func SignOutPending(st *state.Store) bool {
+	_, err := os.Stat(st.Path(signOutRequestFile))
+	return !errors.Is(err, os.ErrNotExist)
+}
+
+// signOutLoop honours a request a running daemon's control socket never delivered.
+func (d *Daemon) signOutLoop(ctx context.Context) {
+	d.every(ctx, signOutEvery, func() { d.honourSignOutRequest(ctx) })
 }
 
 // honourSignOutRequest runs a pending sign-out: the same AccountLogout a running daemon does, push revocation included,

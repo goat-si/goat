@@ -138,7 +138,7 @@ func TestLogoutWithNoDaemonRunningSignsTheDaemonOutAtItsNextStart(t *testing.T) 
 	if code := RunLogout(nil, &out, &errOut); code != 0 {
 		t.Fatalf("logout: %s", errOut.String())
 	}
-	if !strings.Contains(out.String(), "signs out when it next starts") {
+	if !strings.Contains(out.String(), "signs out as soon as one runs") {
 		t.Fatalf("logout output: %s", out.String())
 	}
 	if _, err := os.Stat(st.Path(loginFile)); !errors.Is(err, os.ErrNotExist) {
