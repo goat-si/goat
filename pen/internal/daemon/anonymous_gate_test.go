@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -70,7 +71,7 @@ func halted(n *node) string {
 // Review r1 P2: a sign-out no daemon answered (goat2-pen logout, RequestSignOut) runs at the next start as a full
 // AccountLogout: the push devices of the account it removes are revoked, and no uplink dials before it.
 func TestAPendingSignOutRevokesThePushDevicesAndDialsNoUplinkAtTheNextStart(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // bounds every wait on ctx
 	defer cancel()
 	rs := relaytest.New()
 	defer rs.Close()
@@ -119,7 +120,7 @@ func TestAPendingSignOutRevokesThePushDevicesAndDialsNoUplinkAtTheNextStart(t *t
 
 // A sign-in after a goat2-pen logout that is still pending ends the request, so a later restart keeps the sign-in.
 func TestASignInEndsAPendingSignOutSoARestartKeepsIt(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // bounds every wait on ctx
 	defer cancel()
 	rs := relaytest.New()
 	defer rs.Close()
@@ -146,7 +147,7 @@ func TestASignInEndsAPendingSignOutSoARestartKeepsIt(t *testing.T) {
 }
 
 func TestASoloAnonymousNodeMakesNoRelayUplinkAttemptAtStartAfterLogoutUnbindOrRestart(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // bounds every wait on ctx
 	defer cancel()
 	rs := relaytest.New()
 	defer rs.Close()
@@ -201,7 +202,7 @@ func TestASoloAnonymousNodeMakesNoRelayUplinkAttemptAtStartAfterLogoutUnbindOrRe
 }
 
 func TestASignedInNodeKeepsItsRelayAcrossARestartWithTheGateOn(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // bounds every wait on ctx
 	defer cancel()
 	rs := relaytest.New()
 	defer rs.Close()
@@ -229,7 +230,7 @@ func TestASignedInNodeKeepsItsRelayAcrossARestartWithTheGateOn(t *testing.T) {
 // The owner's fleet case (2026-12-04 rule kept by the coordinator's 2026-12-05 decision): an unbound mesh with
 // several members keeps its relay, and a logout on one member must not knock that member off it until a recheck.
 func TestALogoutKeepsTheRelayUplinksOfAMemberThatIsMeantToBeReached(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // bounds every wait on ctx
 	defer cancel()
 	rs := relaytest.New()
 	defer rs.Close()
@@ -279,7 +280,7 @@ func TestALogoutKeepsTheRelayUplinksOfAMemberThatIsMeantToBeReached(t *testing.T
 // Anonymous -> account: a bind on one member reaches the others over the mesh, nobody pairs again, and a gated member
 // keeps its identity, mesh, members and relay through the bind and a restart.
 func TestABindOnOneMemberReachesAGatedMemberWithoutPairingAgain(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // bounds every wait on ctx
 	defer cancel()
 	rs := relaytest.New()
 	defer rs.Close()
@@ -315,7 +316,7 @@ func TestABindOnOneMemberReachesAGatedMemberWithoutPairingAgain(t *testing.T) {
 // Review r2 P1: a goat2-pen logout whose control calls did not reach a running daemon (a dial failure does not prove
 // none runs) leaves the request; the running daemon finds it, signs out and leaves the relay, without a restart.
 func TestARunningDaemonTheLogoutCouldNotReachSignsOutThroughTheRequest(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // bounds every wait on ctx
 	defer cancel()
 	rs := relaytest.New()
 	defer rs.Close()
@@ -342,7 +343,7 @@ func TestARunningDaemonTheLogoutCouldNotReachSignsOutThroughTheRequest(t *testin
 // Delta check P1: the loop saw a pending request, then a sign-in ended it before the loop's sign-out ran. The sign-out
 // must not clear the newer sign-in.
 func TestASignInThatLandsWhileTheLoopIsAboutToHonourARequestSurvivesIt(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // bounds every wait on ctx
 	defer cancel()
 	rs := relaytest.New()
 	defer rs.Close()
@@ -354,7 +355,9 @@ func TestASignInThatLandsWhileTheLoopIsAboutToHonourARequestSurvivesIt(t *testin
 	n := gatedOn(t, ctx, st, 20*time.Millisecond)
 	n.d.SetLocalAccountState(&LocalAccountState{AccountID: "acct-old"})
 	paused, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
+	var once, released sync.Once
+	releaseHook := func() { released.Do(func() { close(release) }) }
+	t.Cleanup(releaseHook) // runs before the daemon's own cleanup (LIFO), so a failed test never wedges its stop
 	hook := func() { once.Do(func() { close(paused); <-release }) }
 	n.d.testHooks.signOutRequest.Store(&hook)
 	if err := RequestSignOut(st); err != nil {
@@ -367,7 +370,7 @@ func TestASignInThatLandsWhileTheLoopIsAboutToHonourARequestSurvivesIt(t *testin
 	}
 	checks := n.d.signOutChecks.Load()
 	n.d.SetLocalAccountState(&LocalAccountState{AccountID: "acct-new"}) // the sign-in, while the loop is paused
-	close(release)
+	releaseHook()
 	eventually(t, 10*time.Second, "the paused check never finished", func() bool { return n.d.signOutChecks.Load() > checks })
 	n.d.mu.Lock()
 	acct := n.d.localAcct
@@ -381,4 +384,55 @@ func TestASignInThatLandsWhileTheLoopIsAboutToHonourARequestSurvivesIt(t *testin
 	if err := rs.WaitOnline(ctx, n.d.NodeID()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Delta check 2 P2: a sign-out whose account-file removal fails still revokes the push devices it cleared from memory and
+// tears the relay down, then reports the error and keeps the request for a retry.
+func TestASignOutThatCannotRemoveTheAccountFileStillRevokesAndTearsDown(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // bounds every wait on ctx
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "solo")
+	if _, err := mesh.Found(st, id, "solo", 1); err != nil {
+		t.Fatal(err)
+	}
+	revoked := make(chan []string, 1)
+	n := startDaemonNoWait(t, ctx, Options{Store: st, MDNSDisabled: true, ZeroRelayAnonymous: true, ReachEvery: 20 * time.Millisecond,
+		OnPushRevoke: func(_ context.Context, _ string, devices []string) error { revoked <- devices; return nil }})
+	n.d.SetLocalAccountState(&LocalAccountState{AccountID: testSub, PushDeviceIDs: []string{"dev-1"}})
+	if err := rs.WaitOnline(ctx, n.d.NodeID()); err != nil {
+		t.Fatal(err)
+	}
+	// account_state.json becomes a non-empty folder: removing it fails.
+	p := st.Path(accountStateFile)
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(p, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := RequestSignOut(st); err != nil {
+		t.Fatal(err)
+	}
+	var out AccountLogoutResult
+	if err := Call(st, Request{Op: "account.logout"}, &out); err == nil {
+		t.Fatal("the logout reported success although account_state.json stayed")
+	}
+	select {
+	case devices := <-revoked:
+		if len(devices) != 1 || devices[0] != "dev-1" {
+			t.Fatalf("revoked %v", devices)
+		}
+	default:
+		t.Fatal("the failed sign-out never revoked the push devices it cleared")
+	}
+	if n.d.signedIn() || halted(n) != "signed-out" {
+		t.Fatalf("after the failed sign-out: signed in %v, halted %q", n.d.signedIn(), halted(n))
+	}
+	if !SignOutPending(st) {
+		t.Fatal("the failed sign-out ended the request")
+	}
+	os.RemoveAll(p) // let the loop's retry succeed so the daemon stops cleanly
 }

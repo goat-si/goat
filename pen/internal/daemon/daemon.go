@@ -171,7 +171,9 @@ type Daemon struct {
 	cfgSave, versionsSave, acctSave sync.Mutex
 	// acctGen counts sign-ins on this node (signInEndsRequestLocked); acctSave guards it.
 	acctGen uint64
-	cfg     state.Config
+	// logoutMu runs account sign-outs one at a time (accountLogout); taken before acctSave.
+	logoutMu sync.Mutex
+	cfg      state.Config
 
 	direct directState
 

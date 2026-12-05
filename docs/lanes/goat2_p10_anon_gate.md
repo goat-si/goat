@@ -136,3 +136,11 @@ request vanished before the push revocation and relay teardown, so `goat2-pen lo
 up. Fixed: a sign-out removes the request after the teardown, and only when no sign-in came since it cleared the
 account (a request still there then asks for a newer sign-out); the running-daemon test's `halted` check now follows
 that milestone.
+
+Fresh delta check 2 (gpt-6.1-terra xhigh) at `ebd47fabf4`: no P0/P1 (static only: the shared review lock was held by
+another review, so it ran no tests). Fixed forward: P2, concurrent sign-outs could end a request while another's push
+revocation still ran: `logoutMu` runs sign-outs one at a time. P2, a failed write of the cleared account files returned
+before push revocation and lost the devices: revocation and teardown now run first, then the error, request kept;
+red-first `TestASignOutThatCannotRemoveTheAccountFileStillRevokesAndTearsDown` (fails on `ebd47fabf4`: `never revoked
+the push devices`). P3: the new tests bound every wait (`context.WithTimeout`), and the pause hook is released on every
+path.

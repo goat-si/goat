@@ -86,7 +86,7 @@ func signedOutFiles(t *testing.T, st *state.Store) {
 // goat2-pen logout signs the daemon out too: its account goes, and a solo node (nobody is meant to
 // reach it) leaves the relay. Before, it removed login.json only and the daemon kept both, and the relay.
 func TestLogoutSignsTheDaemonOutAndASoloGatedNodeLeavesTheRelay(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // bounds every wait on ctx
 	defer cancel()
 	rs := relaytest.New()
 	defer rs.Close()
@@ -127,7 +127,7 @@ func offRelay(t *testing.T, rs *relaytest.Server, nodeID, what string) {
 
 // With no daemon running, goat2-pen logout leaves a sign-out request; the next start honours it before any uplink.
 func TestLogoutWithNoDaemonRunningSignsTheDaemonOutAtItsNextStart(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // bounds every wait on ctx
 	defer cancel()
 	rs := relaytest.New()
 	defer rs.Close()
@@ -160,7 +160,7 @@ func TestLogoutWithNoDaemonRunningSignsTheDaemonOutAtItsNextStart(t *testing.T) 
 // Review r1 P1: a daemon loads its account in New, before Run takes daemon.lock and opens its socket. A logout that
 // finds no socket in that window must still sign that daemon out before its first uplink.
 func TestLogoutWhileTheDaemonIsStartingSignsItOutBeforeItsFirstUplink(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // bounds every wait on ctx
 	defer cancel()
 	rs := relaytest.New()
 	defer rs.Close()

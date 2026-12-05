@@ -1286,6 +1286,9 @@ func (d *Daemon) AccountLogoutContext(ctx context.Context) (AccountLogoutResult,
 // accountLogout signs out. requested signs out only for a pending goat2-pen logout request (signout.go), decided under
 // acctSave like every sign-in, which ends a request in the same hold: a sign-in that came first leaves no request to
 // honour, and one that comes after wins. ran reports a sign-out that ran.
+// Sign-outs run one at a time (logoutMu), push revocation and teardown included, so one cannot end a request while
+// another's revocation still runs. A failed write of the cleared account files still revokes and tears down (the node is
+// signed out in memory) and then returns the error, keeping any request for a retry.
 func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLogoutResult, ran bool, _ error) {
 	var accountID string
 	var pushDevices []string
@@ -1295,6 +1298,8 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 			(*h)()
 		}
 	}
+	d.logoutMu.Lock()
+	defer d.logoutMu.Unlock()
 	d.acctSave.Lock()
 	if requested && !SignOutPending(d.st) {
 		d.acctSave.Unlock()
@@ -1317,9 +1322,7 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 	acctErr := d.persistLocalAccountState(nil)
 	entErr := d.persistEntitlementToken(nil)
 	d.acctSave.Unlock()
-	if err := errors.Join(acctErr, entErr); err != nil {
-		return AccountLogoutResult{}, true, err
-	}
+	persistErr := errors.Join(acctErr, entErr)
 	if len(pushDevices) > 0 && d.opt.OnPushRevoke != nil {
 		if accountID == "" {
 			if v := d.view(); v != nil && v.Account != nil {
@@ -1353,6 +1356,9 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 		}
 	} else if hadEnt {
 		d.redialUplinks()
+	}
+	if persistErr != nil {
+		return AccountLogoutResult{}, true, persistErr
 	}
 	// After the teardown, so a goat2-pen logout waiting on the request returns only once the relay is down; and only
 	// when no sign-in came since this one cleared the account (a request left now asks for a newer sign-out).
