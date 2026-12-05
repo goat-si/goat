@@ -576,8 +576,7 @@ struct Turn {
     held_for_interrupt: Option<Value>,
     saw_text: bool,
     auth_failure: bool,
-    rate_limits: HashMap<String, Option<String>>,
-    assistant_rate_limit: Option<(Option<String>, Option<String>)>,
+    rate_limits: HashMap<Option<String>, Option<String>>,
     held_result: Option<Value>,
     /// A result Claude sent before a queued steer ran; the turn continues.
     absorbed_result: bool,
@@ -644,13 +643,28 @@ impl Turn {
             saw_text: false,
             auth_failure: false,
             rate_limits: HashMap::new(),
-            assistant_rate_limit: None,
             held_result: None,
             absorbed_result: false,
             prompt_started: prompt_uuid.is_none(),
             prompt_uuid,
             run_id,
             started_reported: false,
+        }
+    }
+
+    fn record_rate_limit(&mut self, kind: Option<String>, reset: Option<String>) {
+        use std::collections::hash_map::Entry;
+        match self.rate_limits.entry(kind) {
+            Entry::Vacant(entry) => {
+                entry.insert(reset);
+            }
+            Entry::Occupied(mut entry) => {
+                let merged = match (entry.get(), reset) {
+                    (Some(previous), Some(next)) => Some(previous.clone().max(next)),
+                    _ => None,
+                };
+                entry.insert(merged);
+            }
         }
     }
 }
@@ -1995,22 +2009,14 @@ impl Inner {
                         let kind = info
                             .get("rateLimitType")
                             .and_then(Value::as_str)
-                            .unwrap_or("unknown")
-                            .to_string();
+                            .map(str::to_owned);
                         let status = info.get("status").and_then(Value::as_str);
                         if status == Some("rejected") && !overage_allowed(info) {
-                            turn.rate_limits.insert(kind, limit_reset(info));
+                            turn.record_rate_limit(kind, limit_reset(info));
                         } else if matches!(status, Some("allowed" | "allowed_warning"))
                             || overage_allowed(info)
                         {
                             turn.rate_limits.remove(&kind);
-                            if turn.assistant_rate_limit.as_ref().is_some_and(
-                                |(assistant_kind, _)| {
-                                    assistant_kind.as_deref() == Some(kind.as_str())
-                                },
-                            ) {
-                                turn.assistant_rate_limit = None;
-                            }
                         }
                     }
                     let merged_windows = self.usage_cache.lock().ok().and_then(|mut cache| {
@@ -2732,33 +2738,27 @@ impl Inner {
             if error == "authentication_failed" {
                 turn.auth_failure = true;
             }
-            turn.assistant_rate_limit = if error == "rate_limit" {
+            if error == "rate_limit" {
                 let info = message.pointer("/api_error_params/rate_limit_info");
-                Some(
-                    match info.filter(|i| {
-                        i.get("status").and_then(Value::as_str) == Some("rejected")
-                            && !overage_allowed(i)
-                    }) {
-                        Some(info) => (
-                            Some(
-                                info.get("rateLimitType")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("unknown")
-                                    .to_string(),
-                            ),
-                            limit_reset(info),
-                        ),
-                        None => (None, None),
-                    },
-                )
-            } else {
-                None
-            };
+                if let Some(info) =
+                    info.filter(|i| i.get("status").and_then(Value::as_str) == Some("rejected"))
+                {
+                    let kind = info
+                        .get("rateLimitType")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    if overage_allowed(info) {
+                        turn.rate_limits.remove(&kind);
+                    } else {
+                        turn.record_rate_limit(kind, limit_reset(info));
+                    }
+                } else {
+                    turn.record_rate_limit(None, None);
+                }
+            }
             if body.get("model").and_then(Value::as_str) == Some("<synthetic>") {
                 return;
             }
-        } else {
-            turn.assistant_rate_limit = None;
         }
         self.track_snapshot_usage(state, &body);
         let Some(turn_id) = state.turn.as_ref().map(|t| t.id.clone()) else {
@@ -3267,13 +3267,10 @@ impl Inner {
         let subtype = message.get("subtype").and_then(Value::as_str);
         let terminal = message.get("terminal_reason").and_then(Value::as_str);
         let usage_limit = !auth_failure
-            && (!turn.rate_limits.is_empty() || turn.assistant_rate_limit.is_some())
+            && !turn.rate_limits.is_empty()
             && (subtype != Some("success") || status.is_none() || status == Some(429))
             && (terminal.is_none() || matches!(terminal, Some("api_error" | "blocking_limit")));
-        let mut resets: Vec<Option<String>> = turn.rate_limits.values().cloned().collect();
-        if let Some((_, reset)) = &turn.assistant_rate_limit {
-            resets.push(reset.clone());
-        }
+        let resets: Vec<Option<String>> = turn.rate_limits.values().cloned().collect();
         let saw_text = turn.saw_text;
         let mut outcome = result_outcome(message, interrupted, usage_limit, resets);
         if auth_failure && !matches!(outcome, TurnOutcome::Interrupted) {
@@ -6240,7 +6237,6 @@ mod tool_redaction_tests {
             saw_text: false,
             auth_failure: false,
             rate_limits: HashMap::new(),
-            assistant_rate_limit: None,
             held_result: None,
             absorbed_result: false,
             prompt_uuid: None,
@@ -6499,6 +6495,123 @@ mod tool_redaction_tests {
             inner.on_message(&mut state, &json!({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1800000000}}));
             inner.on_message(&mut state, &json!({"type":"assistant","error":"rate_limit","message":{"model":"<synthetic>"},"api_error_params":{"rate_limit_info":assistant_info}}));
             inner.on_message(&mut state, &json!({"type":"result","subtype":"success","is_error":true,"api_error_status":429,"terminal_reason":"api_error","result":"limited"}));
+            let outcome = drain_events(&mut events)
+                .into_iter()
+                .find_map(|e| match e {
+                    EngineEvent::TurnFinished { outcome, .. } => Some(outcome),
+                    _ => None,
+                })
+                .unwrap();
+            let TurnOutcome::ProviderFailed { failure } = outcome else {
+                panic!("expected provider failure")
+            };
+            assert_eq!(
+                failure.reset_at.as_ref().and_then(|v| v.as_deref()),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_blocking_observations_survive_until_matching_allow() {
+        let event = |kind: &str, reset: Option<i64>| json!({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":kind,"resetsAt":reset}});
+        let assistant = |kind: &str, reset: Option<i64>| json!({"type":"assistant","error":"rate_limit","message":{"model":"<synthetic>"},"api_error_params":{"rate_limit_info":{"status":"rejected","rateLimitType":kind,"resetsAt":reset}}});
+        let allowed = |kind: &str| json!({"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":kind}});
+        for (frames, expected) in [
+            (
+                vec![
+                    event("five_hour", Some(1800007200)),
+                    event("five_hour", Some(1800000000)),
+                ],
+                Some("2027-01-15T10:00:00.000Z"),
+            ),
+            (
+                vec![
+                    event("five_hour", Some(1800000000)),
+                    event("five_hour", Some(1800007200)),
+                ],
+                Some("2027-01-15T10:00:00.000Z"),
+            ),
+            (
+                vec![
+                    event("five_hour", None),
+                    event("five_hour", Some(1800000000)),
+                ],
+                None,
+            ),
+            (
+                vec![
+                    event("five_hour", Some(1800000000)),
+                    event("five_hour", None),
+                ],
+                None,
+            ),
+            (
+                vec![
+                    assistant("five_hour", Some(1800007200)),
+                    assistant("five_hour", Some(1800000000)),
+                ],
+                Some("2027-01-15T10:00:00.000Z"),
+            ),
+            (
+                vec![
+                    assistant("five_hour", Some(1800000000)),
+                    assistant("five_hour", Some(1800007200)),
+                ],
+                Some("2027-01-15T10:00:00.000Z"),
+            ),
+            (
+                vec![
+                    assistant("five_hour", None),
+                    assistant("five_hour", Some(1800000000)),
+                ],
+                None,
+            ),
+            (
+                vec![
+                    assistant("five_hour", Some(1800000000)),
+                    assistant("five_hour", None),
+                ],
+                None,
+            ),
+            (
+                vec![
+                    assistant("five_hour", Some(1800007200)),
+                    assistant("seven_day", Some(1800000000)),
+                ],
+                Some("2027-01-15T10:00:00.000Z"),
+            ),
+            (
+                vec![
+                    assistant("seven_day", Some(1800000000)),
+                    assistant("five_hour", Some(1800007200)),
+                ],
+                Some("2027-01-15T10:00:00.000Z"),
+            ),
+            (
+                vec![
+                    assistant("five_hour", None),
+                    assistant("seven_day", Some(1800000000)),
+                    allowed("seven_day"),
+                    event("seven_day", Some(1800000000)),
+                ],
+                None,
+            ),
+            (
+                vec![
+                    event("five_hour", None),
+                    assistant("seven_day", Some(1800000000)),
+                    allowed("five_hour"),
+                ],
+                Some("2027-01-15T08:00:00.000Z"),
+            ),
+        ] {
+            let (inner, mut events, _) = setup_can_use_tool_inner(PermissionMode::Default);
+            let mut state = inner.state.lock().unwrap();
+            for frame in frames {
+                inner.on_message(&mut state, &frame);
+            }
+            inner.on_message(&mut state,&json!({"type":"result","subtype":"success","is_error":true,"api_error_status":429,"terminal_reason":"api_error","result":"limited"}));
             let outcome = drain_events(&mut events)
                 .into_iter()
                 .find_map(|e| match e {
