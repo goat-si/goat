@@ -56,18 +56,31 @@ would keep sending memory after the person turned it off. That rule is replaced 
   (`run.finished` failed, reason "memory was turned off: ..."), its inputs are declined in their send window (back to
   the front of the queue, no resend request), the session stops, and the inputs run on the fresh session. A refusal
   for the turn's own memory only (recall, brief notes) still resends without it on the same session.
-- Steers carry no session memory in any engine (Codex `turn/steer` has no additionalContext; Claude, ACP, SDK and Pi
-  write instructions once at start), so a running turn finishes on its session; the Codex adopting steer is part of
-  `start_turn` and is covered by the Codex slice's gate.
+- Steers carry no session memory in Codex, Claude and ACP (Codex `turn/steer` has no additionalContext; Claude and
+  ACP write instructions once at start), so a running turn finishes on its session; the Codex adopting steer is part
+  of `start_turn` and is covered by the Codex slice's gate. The SDK helper and Pi steers do reach the provider with
+  the session's memory (OpenCode 1.x `system` with every prompt, Pi's system prompt with every model call) and go
+  through the session's gate (sections below); a refused steer is `Declined` and the host queues it again as a
+  followup.
 - Policy generations are per thread (`MemoryService::policy_generation_for` = the host-wide turn-off counter plus that
   thread's ceiling version), so a child launch recording its own ceiling never restarts another thread's session or
   drops its recall.
 
 ## Engines still ungated (actor-side check only)
 
-None. Every production driver declares `send_gate_support` (`production_engines_declare_their_send_gate_support`):
-codex, claudeAgent, the ACP drivers, and since branch `goat2_p0_send_gate_sdk` pi, omo, cursor, opencode and muse.
-The fake engine (tests) was the only gated one in the contract slice.
+OpenCode (coordinator decision 2026-12-04, review R1 of `goat2_p0_send_gate_sdk`). Every other production driver
+declares `send_gate_support` (`production_engines_declare_their_send_gate_support`): codex, claudeAgent, the ACP
+drivers, and since branch `goat2_p0_send_gate_sdk` pi, omo, cursor and muse. The fake engine (tests) was the only
+gated one in the contract slice.
+
+Why OpenCode is not: a restarted OpenCode 2 session overwrites the server-side `goat` instructions entry only before
+its first prompt (`apps/engine-helper/src/engines/opencode2/session.ts:823` before `:847`), but work the OpenCode 2
+server runs between a memory pause and that restart can still read the old entry, so gating the helper's stdin does
+not fence it. The helper reports support per driver (`HelperFactory::send_gate_support`: false for
+`EngineDriver::Opencode`, and a session reports its factory's value; pinned by
+`opencode_alone_of_the_helper_engines_declares_no_send_gate_support`), and the actor keeps its own check right before
+the call. The OpenCode gating code stays in place. The fix is its own contract-first slice: a host-to-helper clear or
+replace of the session's instructions when memory goes off; then OpenCode flips back to true.
 
 Codex is gated (branch `goat2_p0_send_gate_codex_v2`): the transport's writer task takes the permit right before it
 writes a gated frame (`Connection::request_value_gated`, the gate rides on the outbox frame), holds it across
@@ -135,7 +148,10 @@ arguments. A turn's memory (recall, brief notes) goes only in its user frame.
 - A gated write stuck in `write_all` (a CLI that stops reading its stdin) keeps its permit, so it holds the host's
   send fence until that write ends or the child exits; a memory-off or ceiling change waits for it up to
   `SEND_FENCE_PAUSE_BOUND` (5 s) and is then refused (`SendFenceBusy`, nothing changed) until that child exits.
-  The same holds for the Codex writer. GOAT 1 recalls a steer Claude has not read yet
+  The same holds for the Codex writer, the ACP writer and the JSONL writer of the SDK helper and Pi (a gated
+  `initialize`, `turn.start` or `turn.steer`, a Pi prompt). A stop of a helper or Pi session does not wait for
+  such a write: `close_input` waits for the writer at most `CLOSE_INPUT_BOUND` (2 s), then the stop goes on to
+  the kill, which ends the write and drops its permit. GOAT 1 recalls a steer Claude has not read yet
   (`ClaudeAdapterV2.ts:10047-10056`, cited from the review, not re-read on this machine); porting that recall would
   re-send steer text, so steers would then need the gate as well.
 
@@ -173,6 +189,9 @@ ACP review R1 fix-forward (branch `goat2_p0_send_gate_sdk`):
 
 - The writer forgets a gated id as unwritten right before it writes the line (`GatedRequests::writing`), so a caller
   whose deadline passes mid-write keeps its `$/cancel_request` (the agent may read the request from its first byte).
+  Fix forward of the SDK review R1 (P3): it does so as soon as the permit is granted, before it checks that the
+  caller still waits, so a cancel that arrives between that check and the write is not dropped for a line that is
+  then written. A cancel for a line skipped by that check now goes out for an id the agent never saw (harmless).
 - An answer that fails before the writer's verdict (`failed_before_verdict`) is `Unknown` unless the writer refused
   the prompt or ended without writing it: with no verdict yet the writer may be mid-write, and a write that failed
   part way may have reached the agent.
@@ -190,7 +209,8 @@ ACP review R1 fix-forward (branch `goat2_p0_send_gate_sdk`):
   tool is called, not by this send gate: a tool result is an answer to the agent's own call, written after the
   pause like any other tool result only if the server allows it then.
 
-The SDK helper (cursor, opencode, muse; omo goes through Pi) is gated (branch `goat2_p0_send_gate_sdk`). Where memory
+The SDK helper (cursor and muse; opencode keeps its gating code but declares no support, see "Engines still
+ungated"; omo goes through Pi) is gated (branch `goat2_p0_send_gate_sdk`). Where memory
 goes: the session's instructions reach the helper only in the `initialize` request on stdin (`helper.rs`
 `initialize_params`; launch arguments and environment carry none); a turn's memory only in its `turn.start`
 inputs. The helper keeps the instructions and hands them to the provider with turn starts (audit of
@@ -203,16 +223,21 @@ inputs. The helper keeps the instructions and hands them to the provider with tu
   engine's output ended) is never written: caller and writer settle that with one compare-and-swap (waiting ->
   abandoned / waiting -> writing), so the answer is exact: `NotSent` (Declined) when it was never written, Unknown
   once its write began. A write, once begun, always finishes in the task (no half record on stdin when a caller
-  goes away).
+  goes away). A caller that takes its permit itself (Pi) hands it to the writer with the record
+  (`Connection::send_with_permit`); the writer drops it after that record's write and flush, also when the caller
+  goes away first.
 - `start_gated`: a gate that already refuses starts no helper (`NotAllowed(SEND_REFUSED)`, the permit of that
   check is dropped before the spawn); `initialize` goes out gated; refused there, the helper is stopped and the start
   is `NotAllowed(SEND_REFUSED)`, never retried. The session keeps the gate.
 - `start_turn_gated`: `turn.start` goes out under the turn's gate or, without one, the session's own (the ungated
   resend above included). Refused or never written: `Declined` with nothing written, no retry; a stop while it waits
   (`close_input` ends the writer) declines it without waiting for the permit.
-- Steers stay ungated: the host appends recall only to a turn start, and a steer adds nothing to the instructions
-  the running turn already uses (OpenCode 1.x repeats the same `system` with a steer's prompt; a running turn
-  finishes on its session). `turn.continue` ignores its gate: Muse and both OpenCode generations replay a wake
+- `turn.steer` goes out under the session's gate (review R1 P2-1): OpenCode 1.x sends `system: appendSystemPrompt`
+  with every `promptAsync`, steers included (`opencode/session.ts:636`, steer path `:761-772`), and a steer the
+  helper accepts after the agent went idle, before the driver settled the turn, starts a new memory-bearing
+  provider call. Refused or never written: `SteerResult::Declined` with nothing written; the host queues the input
+  again as a followup, and the withdraw/restart path takes the next turn. `turn.continue` ignores its gate: Muse
+  and both OpenCode generations replay a wake
   they already ran (no prompt, no instructions; OpenCode 1.x accepts only its "OpenCode background work" input),
   Cursor offers none.
 
@@ -231,13 +256,25 @@ Pi sends its system prompt with every model call, so every turn start carries th
   Refused: `Declined(SEND_REFUSED)` with nothing written or changed (a held wake stays held and offered, the preamble
   stays for the next prompt), no retry. A stop while it waits (`close_input`) declines it; the pump (dialog answers,
   probes) and `answer_request` keep writing while it waits.
-- Steers stay ungated (as for the helper), and a continuation writes nothing to Pi.
+- A steer is a `prompt` with streamingBehavior `steer`, so it carries the system prompt to every model call it
+  starts (review R1 P2-1): it goes out under the session's gate, the permit taken like a turn start's (never while
+  waiting for the state lock). Refused (or Pi gone while it waits): `SteerResult::Declined` with nothing written or
+  recorded. Both the turn start and the steer hand their permit to the JSONL writer with the record
+  (`send_with_permit`), which holds it across the write and flush only. A continuation writes nothing to Pi.
 
 ## Limit
 
 For engines that hand the write to a child process (the Cursor/OpenCode/Muse helper, the Claude and Pi CLIs) the
 fence covers the host-to-child handoff (stdin record, launch arguments), not the child's own network send to the
 provider. A child that buffers a prompt it already received may still send it after a pause.
+
+GOAT 1 parity gap (tracked follow-up: a helper-to-host `canDeliverMemory` check). GOAT 1 rechecks at the real
+provider call inside its adapter: Cursor `packages/provider-cursor/src/server/adapter.ts:1285-1303`, OpenCode 1.x
+`packages/provider-opencode/src/server/adapter.ts:2714`, OpenCode 2 `packages/provider-opencode/src/server/v2/adapter.ts:3287-3307`
+(cited from the review R1, not re-read on this machine). GOAT 2 fences the stdin handoff to the helper, so a pause
+that lands after the helper read a `turn.start` or `turn.steer` and before it calls the provider does not stop
+that call. Closing it needs the helper to ask the host right before each provider call that carries memory (a
+protocol change, its own slice).
 
 Audit of the helper engines (`apps/engine-helper/src/engines/*`, 2026-12-04): none sends memory to the provider on
 its own; each sends the instructions it got in `initialize` only while handling a `turn.start` (or a steer into a
