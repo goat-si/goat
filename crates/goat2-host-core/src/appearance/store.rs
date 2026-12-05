@@ -90,6 +90,13 @@ impl AppearanceStore {
             serde_json::from_value(serde_json::Value::Object(value))
                 .map_err(|_| "invalid client preferences".to_owned())?;
         if preferences
+            .onboarding_completed_at
+            .as_deref()
+            .is_some_and(|v| chrono::DateTime::parse_from_rfc3339(v).is_err())
+        {
+            return Err("invalid client preferences".into());
+        }
+        if preferences
             .default_model_selection
             .as_ref()
             .is_some_and(|v| !goat2_contracts::project_ops::valid_client_model_selection(v))
@@ -104,6 +111,13 @@ impl AppearanceStore {
         patch: goat2_contracts::ClientPreferencesPatch,
     ) -> Result<goat2_contracts::ClientPreferences, String> {
         self.read_preferences()?;
+        if patch
+            .onboarding_completed_at
+            .as_deref()
+            .is_some_and(|v| chrono::DateTime::parse_from_rfc3339(v).is_err())
+        {
+            return Err("invalid onboarding timestamp".into());
+        }
         if patch
             .default_model_selection
             .as_ref()
@@ -680,9 +694,16 @@ mod client_preferences_tests {
             serde_json::to_value(store.read_preferences().unwrap()).unwrap(),
             json!({})
         );
-        let patch: ClientPreferencesPatch = serde_json::from_value(json!({"onboardingCompletedAt":"now","defaultModelSelection":{"instanceId":"codex","model":"gpt-5"}})).unwrap();
+        let patch: ClientPreferencesPatch = serde_json::from_value(json!({"onboardingCompletedAt":"2026-12-05T00:00:00Z","defaultModelSelection":{"instanceId":"codex","model":"gpt-5"}})).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let invalid = serde_json::from_value(json!({"onboardingCompletedAt":"now"})).unwrap();
+        assert!(store.update_preferences(invalid).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
         let saved = store.update_preferences(patch).unwrap();
-        assert_eq!(saved.onboarding_completed_at.as_deref(), Some("now"));
+        assert_eq!(
+            saved.onboarding_completed_at.as_deref(),
+            Some("2026-12-05T00:00:00Z")
+        );
         let reopened = AppearanceStore::open(dir.path());
         assert_eq!(reopened.read_preferences().unwrap(), saved);
         let disk: serde_json::Value =
@@ -712,6 +733,7 @@ mod client_preferences_tests {
         for body in [
             "broken",
             r#"{"version":1,"settings":{"onboardingCompletedAt":7}}"#,
+            r#"{"version":1,"settings":{"onboardingCompletedAt":"now"}}"#,
             r#"{"version":1,"settings":{"defaultModelSelection":{"instanceId":"codex","model":""}}}"#,
         ] {
             let dir = tempfile::tempdir().unwrap();

@@ -10144,6 +10144,23 @@ impl WsHost for Host {
         &self,
         patch: goat2_contracts::ClientPreferencesPatch,
     ) -> Result<goat2_contracts::ClientPreferences, Box<crate::api::CommandError>> {
+        if patch
+            .onboarding_completed_at
+            .as_deref()
+            .is_some_and(|value| chrono::DateTime::parse_from_rfc3339(value).is_err())
+            || patch
+                .default_model_selection
+                .as_ref()
+                .and_then(|value| value.as_ref())
+                .is_some_and(|value| {
+                    !goat2_contracts::project_ops::valid_client_model_selection(value)
+                })
+        {
+            return Err(Box::new(crate::api::command_error(
+                crate::api::Reason::InvalidParams,
+                "invalid client preferences",
+            )));
+        }
         self.inner
             .appearance
             .update_preferences(patch)
