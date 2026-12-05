@@ -237,6 +237,40 @@ it("does not enable merge when authoritative inputs are missing", async () => {
   show({ detail: { ...PR_DETAIL, headSha: undefined, summary: { ...PR_OPEN, mergeability: undefined, checksState: undefined } } as typeof PR_DETAIL });
   await expect.element(page.getByRole("button", { name: "Merge pull request" })).toBeDisabled();
 });
+it("makes auto-merge the primary action while checks are pending", async () => {
+  const caps = { ...permissions, autoMergeEnabled: false, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "enable-auto-merge"], expectedHeadMergeMethods: ["squash"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "enable-auto-merge"] } };
+  const detail = { ...PR_DETAIL, summary: { ...PR_OPEN, checksState: "pending" as const }, checks: [{ name: "build", status: "pending" as const, description: null, url: null }] };
+  const { action } = show({ detail, caps });
+  await page.getByLabelText("Merge method").selectOptions("squash");
+  await page.getByRole("button", { name: "Auto-merge (squash and merge)" }).click({ timeout: 2500 });
+  await page.getByRole("button", { name: "Confirm auto-merge?" }).click();
+  await expect.poll(() => action.mock.calls.length).toBe(1);
+  expect(action.mock.calls[0]?.[0]).toMatchObject({ input: { action: "enable-auto-merge", mergeMethod: "squash", headSha: "deadbeef1234" } });
+  expect(document.querySelector('[aria-label="Merge pull request"]')).toBeNull();
+});
+it("keeps merge disabled with a reason when pending checks cannot enable auto-merge", async () => {
+  const detail = { ...PR_DETAIL, summary: { ...PR_OPEN, checksState: "pending" as const }, checks: [{ name: "build", status: "pending" as const, description: null, url: null }] };
+  show({ detail, caps: { ...permissions, autoMergeEnabled: false, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "enable-auto-merge"] } } });
+  const merge = page.getByRole("button", { name: "Merge pull request" });
+  await expect.element(merge).toBeDisabled();
+  await expect.element(merge).toHaveAttribute("aria-description", "Merge unavailable until mergeability, checks, head and merge methods are known and ready.");
+  await page.getByTestId("pr-merge-tooltip").hover();
+  await expect.element(page.getByText("Merge unavailable until mergeability, checks, head and merge methods are known and ready.")).toBeVisible();
+  expect(document.querySelector('[aria-label^="Auto-merge ("]')).toBeNull();
+});
+it.each(["checks", "unrecognized checks", "auto-merge"] as const)("does not promote auto-merge when %s state is unknown", async (missing) => {
+  const detail = { ...PR_DETAIL, summary: { ...PR_OPEN, checksState: missing === "checks" ? undefined : missing === "unrecognized checks" ? "unknown" : "pending" }, checks: [] };
+  const added = ["enable-auto-merge"];
+  show({ detail, caps: { ...permissions, ...(missing !== "auto-merge" ? { autoMergeEnabled: false } : {}), capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, ...added] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, ...added] } } });
+  await expect.element(page.getByRole("button", { name: "Merge pull request" })).toBeDisabled();
+  expect(document.querySelector('[aria-label^="Auto-merge ("]')).toBeNull();
+});
+it("promotes auto-merge for failing checks as in GOAT 1", async () => {
+  const detail = { ...PR_DETAIL, summary: { ...PR_OPEN, checksState: "failing" as const }, checks: [{ name: "build", status: "failure" as const, description: null, url: null }] };
+  const added = ["enable-auto-merge"];
+  show({ detail, caps: { ...permissions, autoMergeEnabled: false, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, ...added] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, ...added] } } });
+  await expect.element(page.getByRole("button", { name: "Auto-merge (merge)" })).toBeVisible();
+});
 it("keeps uncertainty and a draft while discarding a late detail response", async () => {
   const world = demoWorld();
   world.forgePullRequests = { host: PR_OPEN.host, repository: PR_OPEN.repository, items: [PR_OPEN] };
