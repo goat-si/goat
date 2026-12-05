@@ -7003,3 +7003,83 @@ async fn organize_on_an_older_peer_is_refused_before_sending() {
     );
     a.host.shutdown().await;
 }
+
+/// Review P1 (round 1): an archive cascades to the thread's side chats, which have their own
+/// runtime mode. A side chat above the caller's mode refuses the whole call (nothing changes);
+/// once it is within the caller's mode the cascade archives it with the thread.
+#[tokio::test]
+async fn organize_with_host_never_archives_a_side_chat_above_the_caller() {
+    let (a, b) = linked_pair().await;
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "orgs-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (tid, _) = remote_launch_running(&a, &b, &coord, "orgs-launch-1").await;
+    let side = b
+        .host
+        .command(ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: "req-orgs-side".into(),
+            client_request_id: "orgs-side".into(),
+            kind: ThreadKind::User,
+            title: Some("Side chat".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: Some(tid.clone()),
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            }),
+            runtime_mode: Some(RuntimeMode::FullAccess),
+            cwd: Some("/tmp".into()),
+            text: Some("side".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert_eq!(
+        b.host.store().card(&side).unwrap().side_chat_of.as_ref(),
+        Some(&tid)
+    );
+    let archive = |key: &str| {
+        organize(serde_json::json!({
+            "action": "archive", "threadId": tid, "host": "peer-b", "clientRequestId": key,
+        }))
+    };
+    let above = surface_error(a.host.thread_organize(&coord, archive("orgs-1")).await);
+    assert_eq!(above.reason, "runtime_mode_escalation_denied", "{above:?}");
+    assert!(above.message.contains(side.as_str()), "{}", above.message);
+    assert!(b.host.store().card(&tid).unwrap().archived_at.is_none());
+    assert!(b.host.store().card(&side).unwrap().archived_at.is_none());
+    // A person lowers the side chat's mode: the archive now takes both.
+    b.host
+        .command(ClientFrame::ChangeThread {
+            machine: None,
+            req_id: "orgs-lower".into(),
+            client_request_id: "orgs-lower".into(),
+            thread_id: side.clone(),
+            model_selection: None,
+            runtime_mode: Some(RuntimeMode::Auto),
+            interaction_mode: None,
+            follow_up_mode: None,
+        })
+        .await
+        .unwrap();
+    unwrap_ok(a.host.thread_organize(&coord, archive("orgs-2")).await);
+    assert!(b.host.store().card(&tid).unwrap().archived_at.is_some());
+    assert!(b.host.store().card(&side).unwrap().archived_at.is_some());
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}

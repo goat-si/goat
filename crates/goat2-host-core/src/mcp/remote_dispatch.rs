@@ -338,7 +338,9 @@ struct LaunchReceipt {
 #[serde(rename_all = "camelCase")]
 struct OrganizeReceipt {
     fingerprint: String,
-    response: Value,
+    /// None while pending: reserved before the change, not yet recorded as done.
+    #[serde(default)]
+    response: Option<Value>,
     /// Unix seconds when it was recorded.
     at: i64,
 }
@@ -378,6 +380,8 @@ struct DispatchState {
     persisted: PersistedState,
     watchers: HashMap<ThreadId, AbortHandle>,
     in_flight_launches: HashMap<String, (String, watch::Receiver<Option<SurfaceResult>>)>,
+    /// Peer organize keys being applied now ([OrganizeInFlight]).
+    in_flight_organize: HashSet<String>,
     /// Tracks whether a local launched thread's finished run was already delivered to a live
     /// `thread.wait` caller so `deliver_local_run_completion` skips a duplicate wake input.
     local_run_wait_delivered: HashMap<(ThreadId, RunId), bool>,
@@ -829,6 +833,7 @@ impl RemoteDispatchService {
                 persisted,
                 watchers: HashMap::new(),
                 in_flight_launches: HashMap::new(),
+                in_flight_organize: HashSet::new(),
                 local_run_wait_delivered: HashMap::new(),
                 local_run_wait_resolvers: HashMap::new(),
                 viewed_threads: HashMap::new(),
@@ -7644,39 +7649,21 @@ async fn handle_remote_organize(
             );
         }
     };
-    let svc = &host.inner.remote_dispatch;
-    {
-        let state = svc.state.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(receipt) = state.persisted.organize_receipts.get(&receipt_key) {
-            if receipt.fingerprint != fingerprint {
-                return SurfaceResult::err(
-                    ErrorCode::Conflict,
-                    "idempotency_mismatch",
-                    "clientRequestId already used with a different organize action",
-                    false,
-                );
-            }
-            let mut value = receipt.response.clone();
-            if let Some(obj) = value.as_object_mut() {
-                obj.insert("deduplicated".to_owned(), json!(true));
-            }
-            return SurfaceResult::ok(value);
-        }
+    // mark_unread changes nothing here, so it needs no key.
+    enum Act {
+        Op(OrganizeOp),
+        Direct(goat2_contracts::ThreadOrganizeInput),
     }
-    let refused = |r: crate::core::actor::Refusal| {
-        let e = crate::api::command_error(r.code, r.message);
-        SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
-    };
-    let op = match input {
-        In::Settle { .. } => OrganizeOp::Settle {
+    let act = match input {
+        In::Settle { .. } => Act::Op(OrganizeOp::Settle {
             settled_at: None,
             expected_latest_run_id: None,
-        },
-        In::Unsettle { .. } => OrganizeOp::Unsettle,
-        In::Snooze { snoozed_until, .. } => OrganizeOp::Snooze {
+        }),
+        In::Unsettle { .. } => Act::Op(OrganizeOp::Unsettle),
+        In::Snooze { snoozed_until, .. } => Act::Op(OrganizeOp::Snooze {
             snoozed_until: snoozed_until.0,
-        },
-        In::Unsnooze { .. } => OrganizeOp::Unsnooze,
+        }),
+        In::Unsnooze { .. } => Act::Op(OrganizeOp::Unsnooze),
         In::MarkUnread { .. } => {
             return SurfaceResult::err(
                 ErrorCode::FailedPrecondition,
@@ -7685,37 +7672,100 @@ async fn handle_remote_organize(
                 false,
             );
         }
-        other => {
-            let result = host.apply_outside_client_organize(&card.id, other, &ceiling);
-            return record_organize_receipt(host, receipt_key, fingerprint, &card.id, result);
-        }
+        other => Act::Direct(other),
     };
-    let result = match host.organize_with_ceiling(&card.id, op, ceiling).await {
-        Ok(organized) => SurfaceResult::ok(json!({ "sequence": organized.applied_seq })),
-        Err(r) => refused(r),
+    let reserved = match reserve_organize_receipt(host, &receipt_key, fingerprint) {
+        Ok(reserved) => reserved,
+        Err(answer) => return *answer,
     };
-    record_organize_receipt(host, receipt_key, fingerprint, &card.id, result)
+    let result = match act {
+        Act::Direct(action) => host.apply_outside_client_organize(&card.id, action, &ceiling),
+        Act::Op(op) => match host.organize_with_ceiling(&card.id, op, ceiling).await {
+            Ok(organized) => SurfaceResult::ok(json!({ "sequence": organized.applied_seq })),
+            Err(r) => {
+                let e = crate::api::command_error(r.code, r.message);
+                SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
+            }
+        },
+    };
+    finish_organize_receipt(host, reserved, &card.id, result)
 }
 
-/// Keeps a peer organize's successful answer for its key (a refusal is not kept: the same call runs
-/// again once its cause is gone, as a UI launch's refusal), pruning old and surplus receipts.
-fn record_organize_receipt(
-    host: &Host,
+/// A peer organize key being applied here. Dropped without [finish_organize_receipt] (the RPC was
+/// cancelled mid-change), its pending receipt stays: the key then answers unknown_outcome.
+struct OrganizeInFlight {
+    host: Host,
     key: String,
-    fingerprint: String,
-    thread_id: &ThreadId,
-    result: SurfaceResult,
-) -> SurfaceResult {
-    let SurfaceResult::Ok { value, .. } = &result else {
-        return result;
-    };
-    let mut value = value.clone();
-    if let Some(obj) = value.as_object_mut() {
-        obj.insert("threadId".to_owned(), json!(thread_id));
+}
+
+impl Drop for OrganizeInFlight {
+    fn drop(&mut self) {
+        let mut state = self
+            .host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        state.in_flight_organize.remove(&self.key);
     }
+}
+
+fn receipt_store_unavailable() -> Box<SurfaceResult> {
+    Box::new(SurfaceResult::err(
+        ErrorCode::Unavailable,
+        "receipt_store_unavailable",
+        "This machine cannot record the call's clientRequestId right now, so nothing was changed; try again later",
+        true,
+    ))
+}
+
+/// Answers a key seen before (its recorded result, in_progress while it runs, unknown_outcome
+/// when an earlier run never recorded its end, idempotency_mismatch for another action), or
+/// durably reserves it as pending before anything changes: a crash after the change then leaves
+/// a pending receipt, never a second change. Storage that cannot be written refuses the call.
+fn reserve_organize_receipt(
+    host: &Host,
+    key: &str,
+    fingerprint: String,
+) -> Result<OrganizeInFlight, Box<SurfaceResult>> {
     let svc = &host.inner.remote_dispatch;
-    let now = chrono::Utc::now().timestamp();
     let mut state = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(receipt) = state.persisted.organize_receipts.get(key) {
+        if receipt.fingerprint != fingerprint {
+            return Err(Box::new(SurfaceResult::err(
+                ErrorCode::Conflict,
+                "idempotency_mismatch",
+                "clientRequestId already used with a different organize action",
+                false,
+            )));
+        }
+        return Err(Box::new(match &receipt.response {
+            Some(response) => {
+                let mut value = response.clone();
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("deduplicated".to_owned(), json!(true));
+                }
+                SurfaceResult::ok(value)
+            }
+            None if state.in_flight_organize.contains(key) => SurfaceResult::err(
+                ErrorCode::Conflict,
+                "in_progress",
+                "This clientRequestId is still being applied on this machine; read the thread before trying again",
+                true,
+            ),
+            None => SurfaceResult::err(
+                ErrorCode::UnknownOutcome,
+                "unknown_outcome",
+                "An earlier call with this clientRequestId may have changed the thread before its result was recorded; read the thread with host before trying again with a new clientRequestId",
+                false,
+            ),
+        }));
+    }
+    if svc.persist_blocked || svc.state_path.is_none() {
+        return Err(receipt_store_unavailable());
+    }
+    let now = chrono::Utc::now().timestamp();
     let receipts = &mut state.persisted.organize_receipts;
     receipts.retain(|_, r| now.saturating_sub(r.at) < ORGANIZE_RECEIPT_HOLD_SECS);
     while receipts.len() >= MAX_ORGANIZE_RECEIPTS {
@@ -7729,15 +7779,62 @@ fn record_organize_receipt(
         receipts.remove(&oldest);
     }
     receipts.insert(
-        key,
+        key.to_owned(),
         OrganizeReceipt {
             fingerprint,
-            response: value.clone(),
+            response: None,
             at: now,
         },
     );
-    svc.persist_locked(&state.persisted);
-    SurfaceResult::ok(value)
+    if svc.persist_ui_locked(&state.persisted).is_err() {
+        state.persisted.organize_receipts.remove(key);
+        return Err(receipt_store_unavailable());
+    }
+    state.in_flight_organize.insert(key.to_owned());
+    Ok(OrganizeInFlight {
+        host: host.clone(),
+        key: key.to_owned(),
+    })
+}
+
+/// Records a peer organize's end for its key: a success is kept and replayed; a refusal drops the
+/// reservation, so the same call runs again once its cause is gone (as a UI launch's refusal).
+fn finish_organize_receipt(
+    host: &Host,
+    reserved: OrganizeInFlight,
+    thread_id: &ThreadId,
+    result: SurfaceResult,
+) -> SurfaceResult {
+    let svc = &host.inner.remote_dispatch;
+    let result = match result {
+        SurfaceResult::Ok { mut value, .. } => {
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("threadId".to_owned(), json!(thread_id));
+            }
+            SurfaceResult::ok(value)
+        }
+        other => other,
+    };
+    {
+        let mut state = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+        match &result {
+            SurfaceResult::Ok { value, .. } => {
+                if let Some(receipt) = state.persisted.organize_receipts.get_mut(&reserved.key) {
+                    receipt.response = Some(value.clone());
+                }
+            }
+            _ => {
+                state.persisted.organize_receipts.remove(&reserved.key);
+            }
+        }
+        // The change already happened: a failed write keeps the receipt in memory for this host
+        // start, and after a restart the pending one on disk answers unknown_outcome.
+        if let Err(error) = svc.persist_ui_locked(&state.persisted) {
+            tracing::warn!(%error, "a peer organize receipt could not be recorded");
+        }
+    }
+    drop(reserved);
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9168,6 +9265,122 @@ mod unit_tests {
             .count();
         assert_eq!(inputs_after, 1, "refused sends must not admit any input");
 
+        host.shutdown().await;
+    }
+
+    fn organize_test_host(dir: &std::path::Path) -> Host {
+        let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
+        Host::open(
+            crate::core::HostOptions::new(
+                dir.to_path_buf(),
+                1,
+                "ui-token".into(),
+                dir.display().to_string(),
+            ),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(
+                crate::engine::fake::FakeScript::default(),
+            )),
+            crate::stall::StallRecorder::open(dir).unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn reason(answer: Box<SurfaceResult>) -> String {
+        match *answer {
+            SurfaceResult::Error { error } => error.reason,
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
+
+    /// Review P2 (round 1): a peer organize key is reserved on disk before the change. While it
+    /// runs a repeat answers in_progress; a run that ended without recording (cancelled RPC, crash)
+    /// leaves it pending, which answers unknown_outcome, also after a restart; a recorded success
+    /// replays; another action under the key is refused.
+    #[tokio::test]
+    async fn peer_organize_receipts_are_reserved_before_the_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = organize_test_host(dir.path());
+        let thread = ThreadId::from("thr_target");
+        let running = reserve_organize_receipt(&host, "k-run", "fp".into()).unwrap();
+        let again = reserve_organize_receipt(&host, "k-run", "fp".into())
+            .err()
+            .unwrap();
+        assert_eq!(reason(again), "in_progress");
+        // Cancelled mid-change: the pending receipt stays.
+        drop(running);
+        let lost = reserve_organize_receipt(&host, "k-run", "fp".into())
+            .err()
+            .unwrap();
+        assert_eq!(reason(lost), "unknown_outcome");
+        let reopened = RemoteDispatchService::open(Some(dir.path()), None);
+        assert!(
+            reopened
+                .state
+                .lock()
+                .unwrap()
+                .persisted
+                .organize_receipts
+                .get("k-run")
+                .is_some_and(|r| r.response.is_none()),
+            "the pending receipt is on disk before the change"
+        );
+        // A recorded success replays; another action under the key is refused.
+        let done = reserve_organize_receipt(&host, "k-done", "fp".into()).unwrap();
+        let answer = finish_organize_receipt(
+            &host,
+            done,
+            &thread,
+            SurfaceResult::ok(json!({ "sequence": 7 })),
+        );
+        assert!(matches!(answer, SurfaceResult::Ok { .. }), "{answer:?}");
+        let replay = *reserve_organize_receipt(&host, "k-done", "fp".into())
+            .err()
+            .unwrap();
+        let SurfaceResult::Ok { value, .. } = replay else {
+            panic!("expected the recorded result, got {replay:?}");
+        };
+        assert_eq!(value["sequence"], 7);
+        assert_eq!(value["threadId"], "thr_target");
+        assert_eq!(value["deduplicated"], true);
+        let other = reserve_organize_receipt(&host, "k-done", "other".into())
+            .err()
+            .unwrap();
+        assert_eq!(reason(other), "idempotency_mismatch");
+        // A refusal drops the reservation: the same call may run again.
+        let refused = reserve_organize_receipt(&host, "k-refused", "fp".into()).unwrap();
+        finish_organize_receipt(
+            &host,
+            refused,
+            &thread,
+            SurfaceResult::err(ErrorCode::PermissionDenied, "not_allowed", "no", false),
+        );
+        assert!(reserve_organize_receipt(&host, "k-refused", "fp".into()).is_ok());
+        host.shutdown().await;
+    }
+
+    /// Review P2 (round 1): a peer that cannot write its receipt store refuses the call before
+    /// changing anything, and keeps no reservation.
+    #[tokio::test]
+    async fn peer_organize_refuses_when_its_receipt_store_cannot_be_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = organize_test_host(dir.path());
+        // The temporary file the store writes through is a folder: every write fails.
+        std::fs::create_dir_all(dir.path().join("remote-dispatch").join("state.json.tmp")).unwrap();
+        let refused = reserve_organize_receipt(&host, "k", "fp".into())
+            .err()
+            .unwrap();
+        assert_eq!(reason(refused), "receipt_store_unavailable");
+        assert!(
+            host.inner
+                .remote_dispatch
+                .state
+                .lock()
+                .unwrap()
+                .persisted
+                .organize_receipts
+                .is_empty()
+        );
         host.shutdown().await;
     }
 }

@@ -974,6 +974,37 @@ impl Host {
                 "restore the bot before unarchiving its session thread",
             );
         }
+        // An archive or unarchive of a main thread also changes its side chats, which are threads
+        // with their own runtime mode: each one the cascade would change must be within the ceiling
+        // too, or nothing is changed. The cascade checks each again under its own card lock.
+        if matches!(action, In::Archive { .. } | In::Unarchive { .. })
+            && let Some(main) = self.inner.store.card(id)
+            && main.side_chat_of.is_none()
+        {
+            let archiving = matches!(action, In::Archive { .. });
+            if let Some(side) = self.inner.store.cards().into_iter().find(|side| {
+                side.side_chat_of.as_ref() == Some(id)
+                    && if archiving {
+                        side.archived_at.is_none()
+                    } else {
+                        main.archived_at.is_some() && side.archived_at == main.archived_at
+                    }
+                    && crate::bot::routing::exceeds(ceiling, &side.engine.runtime_mode)
+            }) {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "runtime_mode_escalation_denied",
+                    format!(
+                        "Side chat {} of thread {} runs in {} mode, above caller ceiling {}; nothing was changed.",
+                        side.id,
+                        id,
+                        side.engine.runtime_mode.as_str(),
+                        ceiling.as_str()
+                    ),
+                    false,
+                );
+            }
+        }
         let mut refused: Option<SurfaceResult> = None;
         let mut noop = false;
         let mut archive_side_chats: Option<(bool, Option<String>)> = None;
@@ -1083,35 +1114,40 @@ impl Host {
             if archived {
                 if let Some(at) = stamp {
                     for side in sides {
-                        if side.archived_at.is_none() {
-                            let appended = self.append(
-                                &side.id,
-                                vec![LogEvent::ThreadChanged(Box::new(
-                                    goat2_contracts::ThreadChanged {
-                                        archived_at: Some(Some(at.clone())),
-                                        ..Default::default()
-                                    },
-                                ))],
-                            );
-                            if appended.is_ok() {
-                                closed.push(side.id);
+                        // A side chat raised above the ceiling since the check is left alone.
+                        let appended = self.append_decided(&side.id, |card| {
+                            if card.archived_at.is_some()
+                                || crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode)
+                            {
+                                return Vec::new();
                             }
+                            vec![LogEvent::ThreadChanged(Box::new(
+                                goat2_contracts::ThreadChanged {
+                                    archived_at: Some(Some(at.clone())),
+                                    ..Default::default()
+                                },
+                            ))]
+                        });
+                        if matches!(appended, Ok(Some(_))) {
+                            closed.push(side.id);
                         }
                     }
                 }
             } else if let Some(at) = stamp {
                 for side in sides {
-                    if side.archived_at.as_ref() == Some(&at) {
-                        let _ = self.append(
-                            &side.id,
-                            vec![LogEvent::ThreadChanged(Box::new(
-                                goat2_contracts::ThreadChanged {
-                                    archived_at: Some(None),
-                                    ..Default::default()
-                                },
-                            ))],
-                        );
-                    }
+                    let _ = self.append_decided(&side.id, |card| {
+                        if card.archived_at.as_ref() != Some(&at)
+                            || crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode)
+                        {
+                            return Vec::new();
+                        }
+                        vec![LogEvent::ThreadChanged(Box::new(
+                            goat2_contracts::ThreadChanged {
+                                archived_at: Some(None),
+                                ..Default::default()
+                            },
+                        ))]
+                    });
                 }
             }
         }
