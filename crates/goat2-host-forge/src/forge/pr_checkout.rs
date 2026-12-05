@@ -908,7 +908,7 @@ async fn checkout_worktree(
                 path: Some(path.clone()),
                 worktrees_directory: String::new(),
                 default_dir: default_dir.to_path_buf(),
-                home: std::env::var_os("HOME").map(PathBuf::from),
+                home: crate::worktree::home_path::host_home(),
                 submodules: None,
                 skip_setup_hook: true,
                 reuse_existing_branch: false,
