@@ -474,6 +474,7 @@ async fn dispatched_ledger_restores_only_recent_bound_devices() {
         remote_peer_node_id: REMOTE_PEN_NODE.into(),
         remote_peer_name: "Remote Box".into(),
         remote_thread_id: Some("remote".into()),
+        remote_device_id: None,
         work_kind: crate::mcp::remote_dispatch::RemoteWorkKind::Task,
         notify_on_completion: true,
         report_delivery: crate::api::ReportDeliveryMode::Wake,

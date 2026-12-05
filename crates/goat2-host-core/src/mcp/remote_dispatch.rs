@@ -313,6 +313,10 @@ pub struct DispatchedThread {
     pub remote_peer_node_id: String,
     pub remote_peer_name: String,
     pub remote_thread_id: Option<ThreadId>,
+    /// The device id the peer's verified mesh hello named at launch (absent on records written
+    /// before it existed: those map their Pen node through the bindings).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_device_id: Option<String>,
     pub work_kind: RemoteWorkKind,
     pub notify_on_completion: bool,
     pub report_delivery: ReportDeliveryMode,
@@ -362,6 +366,11 @@ struct DispatchState {
     /// per subscription. The machines they launched children on keep a card link
     /// ([RemoteDispatchService::refresh_child_machines]).
     viewed_threads: HashMap<ThreadId, usize>,
+    /// Threads on other machines a person has open through this host (forwarded thread
+    /// subscriptions), by view: each machine their `thread_created` items named, with the latest
+    /// launch time (microseconds). At most [MAX_CHILD_MACHINES] machines per view.
+    remote_views: HashMap<u64, HashMap<String, i64>>,
+    next_remote_view: u64,
 }
 
 /// One open view of a thread ([RemoteDispatchService::view_thread]); dropping it closes the view.
@@ -391,6 +400,101 @@ impl Drop for ThreadViewGuard {
             }
         };
         if last && let Some(inner) = self.host.upgrade() {
+            svc.refresh_child_machines(&Host { inner });
+        }
+    }
+}
+
+/// One open view of a thread on another machine ([RemoteDispatchService::open_remote_view]);
+/// dropping it closes the view.
+pub struct RemoteViewHandle {
+    svc: std::sync::Weak<RemoteDispatchService>,
+    host: std::sync::Weak<crate::core::Inner>,
+    id: u64,
+}
+
+/// Record that remote view `id` saw a launch onto `machine` at `at_micros`, and refresh the mesh
+/// when that changed its machines. A machine this host's mesh has no binding for is ignored (it
+/// could never be linked, and must not take one of the view's places).
+fn note_remote_launch(
+    svc: &RemoteDispatchService,
+    host: &Host,
+    id: u64,
+    machine: &MachineRef,
+    at_micros: i64,
+) {
+    let links = host
+        .inner
+        .pen_links
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if !links.is_some_and(|links| links.is_bound_device(&machine.node_id)) {
+        return;
+    }
+    let changed = {
+        let mut state = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(view) = state.remote_views.get_mut(&id) else {
+            return;
+        };
+        match view.get(&machine.node_id).copied() {
+            Some(at) if at >= at_micros => false,
+            Some(_) => {
+                view.insert(machine.node_id.clone(), at_micros);
+                true
+            }
+            None if view.len() < MAX_CHILD_MACHINES => {
+                view.insert(machine.node_id.clone(), at_micros);
+                true
+            }
+            None => {
+                // Full: a newer launch replaces the view's oldest machine.
+                let oldest = view
+                    .iter()
+                    .min_by_key(|(device, at)| (**at, (*device).clone()))
+                    .map(|(device, at)| (device.clone(), *at));
+                match oldest {
+                    Some((device, at)) if at < at_micros => {
+                        view.remove(&device);
+                        view.insert(machine.node_id.clone(), at_micros);
+                        true
+                    }
+                    _ => false,
+                }
+            }
+        }
+    };
+    if changed {
+        svc.refresh_child_machines(host);
+    }
+}
+
+fn rfc3339_micros(at: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(at).map_or(0, |t| t.timestamp_micros())
+}
+
+impl crate::api::RemoteThreadView for RemoteViewHandle {
+    fn launched_on(&self, machine: &MachineRef, at: &str) {
+        let (Some(svc), Some(inner)) = (self.svc.upgrade(), self.host.upgrade()) else {
+            return;
+        };
+        note_remote_launch(&svc, &Host { inner }, self.id, machine, rfc3339_micros(at));
+    }
+}
+
+impl Drop for RemoteViewHandle {
+    fn drop(&mut self) {
+        let Some(svc) = self.svc.upgrade() else {
+            return;
+        };
+        let had_machines = svc
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remote_views
+            .remove(&self.id)
+            .is_some_and(|view| !view.is_empty());
+        if had_machines && let Some(inner) = self.host.upgrade() {
             svc.refresh_child_machines(&Host { inner });
         }
     }
@@ -440,9 +544,14 @@ impl RemoteDispatchService {
     /// coordinator keeps every machine it ever launched onto wanted, but the mesh links them in this
     /// order, so a child launched just now is never starved by its parent's old ones.
     fn child_machines(&self, links: &PenLinks) -> Vec<String> {
-        let mut launches: Vec<(i64, String)> = {
+        // (launch time, Pen node of a ledger launch | device id named by a viewed remote thread).
+        enum Target {
+            Node(String),
+            Device(String),
+        }
+        let mut launches: Vec<(i64, Target)> = {
             let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            state
+            let ledger = state
                 .persisted
                 .dispatched
                 .values()
@@ -450,25 +559,119 @@ impl RemoteDispatchService {
                 .map(|entry| {
                     let at = chrono::DateTime::parse_from_rfc3339(&entry.created_at)
                         .map_or(0, |t| t.timestamp_micros());
-                    (at, entry.remote_peer_node_id.clone())
-                })
-                .collect()
+                    let target = match &entry.remote_device_id {
+                        Some(device) => Target::Device(device.clone()),
+                        None => Target::Node(entry.remote_peer_node_id.clone()),
+                    };
+                    (at, target)
+                });
+            let remote = state.remote_views.values().flat_map(|view| {
+                view.iter()
+                    .map(|(device, at)| (*at, Target::Device(device.clone())))
+            });
+            ledger.chain(remote).collect()
         };
-        launches.sort_by(|a, b| b.cmp(a));
-        let mut seen = HashSet::new();
+        launches.sort_by_key(|launch| std::cmp::Reverse(launch.0));
+        let mut seen_nodes = HashSet::new();
         let mut devices = Vec::new();
-        for (_, node) in launches {
+        for (_, target) in launches {
             if devices.len() == MAX_CHILD_MACHINES {
                 break;
             }
-            if seen.insert(node.clone())
-                && let Some(device) = links.bound_device_for_node(&node)
+            let device = match target {
+                // Only a machine this host's mesh is bound to can be linked or take a place.
+                Target::Device(device) => links.is_bound_device(&device).then_some(device),
+                Target::Node(node) => seen_nodes
+                    .insert(node.clone())
+                    .then(|| links.bound_device_for_node(&node))
+                    .flatten(),
+            };
+            if let Some(device) = device
                 && !devices.contains(&device)
             {
                 devices.push(device);
             }
         }
         devices
+    }
+
+    /// Open a view of a thread on another machine ([crate::api::WsHost::open_remote_thread_view]).
+    pub fn open_remote_view(self: &Arc<Self>, host: &Host) -> RemoteViewHandle {
+        let id = {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.next_remote_view += 1;
+            let id = state.next_remote_view;
+            state.remote_views.insert(id, HashMap::new());
+            id
+        };
+        RemoteViewHandle {
+            svc: Arc::downgrade(self),
+            host: Arc::downgrade(&host.inner),
+            id,
+        }
+    }
+
+    /// The machines `thread_id` (a thread of this host) launched children on that are among
+    /// `devices` (the asking viewer's bound machines), newest first, at most [MAX_CHILD_MACHINES], as
+    /// `{machine, at}` ([crate::api::WsHost::thread_child_machines]). Each is the launch's verified
+    /// device id (or, for older records, its Pen node's binding) and machine name, with the launch
+    /// time as written. Filtering by the viewer's machines first means machines it cannot link never
+    /// take a place.
+    pub fn thread_child_machines(
+        &self,
+        host: &Host,
+        thread_id: &ThreadId,
+        devices: &[String],
+    ) -> Vec<Value> {
+        let wanted: HashSet<&str> = devices.iter().map(String::as_str).collect();
+        let mut launches: Vec<(i64, Option<String>, String, String, String)> = {
+            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            state
+                .persisted
+                .dispatched
+                .values()
+                .filter(|entry| &entry.origin_thread_id == thread_id)
+                .map(|entry| {
+                    (
+                        rfc3339_micros(&entry.created_at),
+                        entry.remote_device_id.clone(),
+                        entry.remote_peer_node_id.clone(),
+                        entry.remote_peer_name.clone(),
+                        entry.created_at.clone(),
+                    )
+                })
+                .collect()
+        };
+        launches.sort_by_key(|launch| std::cmp::Reverse(launch.0));
+        let links = host
+            .inner
+            .pen_links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for (_, device, node, name, at) in launches {
+            if out.len() == MAX_CHILD_MACHINES {
+                break;
+            }
+            let Some(device) = device.or_else(|| {
+                links
+                    .as_ref()
+                    .and_then(|links| links.bound_device_for_node(&node))
+            }) else {
+                continue;
+            };
+            let Ok(machine) =
+                serde_json::from_value::<MachineRef>(json!({"nodeId": device, "name": name}))
+            else {
+                continue;
+            };
+            if wanted.contains(machine.node_id.as_str()) && seen.insert(machine.node_id.clone()) {
+                out.push(json!({"machine": machine, "at": at}));
+            }
+        }
+        out
     }
 
     /// Compute and hand the launched-child machines to `links` as one step ([Self::child_refresh]).
@@ -609,6 +812,8 @@ impl RemoteDispatchService {
                 local_run_wait_delivered: HashMap::new(),
                 local_run_wait_resolvers: HashMap::new(),
                 viewed_threads: HashMap::new(),
+                remote_views: HashMap::new(),
+                next_remote_view: 0,
             }),
             attachments: Default::default(),
             child_refresh: Mutex::new(()),
@@ -2883,6 +3088,7 @@ async fn launch_on_remote_peer(
                 remote_peer_node_id: peer_node_id.clone(),
                 remote_peer_name: peer_name.clone(),
                 remote_thread_id: None,
+                remote_device_id: Some(peer_device_id.clone()),
                 work_kind,
                 notify_on_completion,
                 report_delivery,
@@ -3032,6 +3238,7 @@ async fn launch_on_remote_peer(
                 remote_peer_node_id: peer_node_id.clone(),
                 remote_peer_name: peer_name.clone(),
                 remote_thread_id: remote_thread_id.clone(),
+                remote_device_id: Some(peer_device_id.clone()),
                 work_kind,
                 notify_on_completion,
                 report_delivery,
