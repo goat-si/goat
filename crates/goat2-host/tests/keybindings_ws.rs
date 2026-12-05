@@ -127,6 +127,15 @@ async fn keybindings_are_read_saved_to_the_data_dir_file_and_pushed_to_every_win
     let got_b = until(&mut b, |f| f["reqId"] == "g2").await;
     assert_eq!(got_b["value"]["keybindings"], rules);
 
+    // ifAbsent (a browser profile moving its old shortcuts) never overwrites a file that exists.
+    send(&mut b, json!({"type": "keybindings_save", "reqId": "s1b", "clientRequestId": "c2b", "ifAbsent": true,
+        "rules": [{"command": "diff.toggle", "key": "mod+shift+y"}]})).await;
+    let kept = until(&mut b, |f| f["reqId"] == "s1b").await;
+    assert_eq!(kept["ok"], true, "{kept}");
+    assert_eq!(kept["value"]["keybindings"], rules);
+    let unchanged: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(unchanged, on_disk);
+
     // A blank key is refused and nothing changes on disk.
     send(
         &mut a,

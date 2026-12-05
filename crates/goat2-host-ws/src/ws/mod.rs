@@ -1841,10 +1841,10 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 };
                                 send(&tx, reply);
                             }
-                            ClientFrame::KeybindingsSave { req_id, rules, .. } => {
+                            ClientFrame::KeybindingsSave { req_id, rules, if_absent, .. } => {
                                 // A whole-file write of at most 256 short rules: answered inline, in
                                 // arrival order, so two windows' saves land in the order they were sent.
-                                let reply = match app.host.save_keybindings(rules) {
+                                let reply = match app.host.save_keybindings(rules, if_absent.unwrap_or(false)) {
                                     Ok(saved) => HostFrame::command_ok(
                                         req_id,
                                         goat2_contracts::CommandValue {

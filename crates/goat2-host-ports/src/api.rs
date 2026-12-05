@@ -155,11 +155,12 @@ pub trait WsHost: Send + Sync + 'static {
     fn keybindings_config_path(&self) -> Option<String> {
         None
     }
-    /// Replace this machine's custom keyboard shortcuts (`keybindings_save`): the saved rules, or why
-    /// nothing was written.
+    /// Replace this machine's custom keyboard shortcuts (`keybindings_save`; with `if_absent` only when
+    /// the file does not exist yet): the rules now saved, or why nothing was written.
     fn save_keybindings(
         &self,
         _rules: Vec<goat2_contracts::KeybindingEntry>,
+        _if_absent: bool,
     ) -> Result<Vec<goat2_contracts::KeybindingEntry>, Box<CommandError>> {
         Err(Box::new(command_error(
             Reason::NotAvailable,

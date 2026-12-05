@@ -122,15 +122,38 @@ impl AppearanceStore {
         &self,
         rules: Vec<KeybindingEntry>,
     ) -> Result<Vec<KeybindingEntry>, KeybindingsSaveError> {
+        self.save_keybindings(rules, false)
+    }
+
+    /// [Self::replace_keybindings]; with `if_absent` it writes only when the file does not exist yet
+    /// and otherwise returns the rules already saved (`keybindings_save` `ifAbsent`). A save always
+    /// leaves the file in place, even of an empty list, so a later `if_absent` knows the person saved.
+    pub fn save_keybindings(
+        &self,
+        rules: Vec<KeybindingEntry>,
+        if_absent: bool,
+    ) -> Result<Vec<KeybindingEntry>, KeybindingsSaveError> {
         if let Some(why) = goat2_contracts::keybindings_bounds_error(&rules) {
             return Err(KeybindingsSaveError::Invalid(why));
         }
-        self.update_keybindings(|current| *current = rules)
+        self.update_keybindings_when(if_absent, true, |current| *current = rules)
             .map_err(KeybindingsSaveError::NotSaved)
     }
 
     pub fn update_keybindings(
         &self,
+        change: impl FnOnce(&mut Vec<KeybindingEntry>),
+    ) -> Result<Vec<KeybindingEntry>, String> {
+        self.update_keybindings_when(false, false, change)
+    }
+
+    /// [Self::update_keybindings], checked and written under one write lock: with `only_if_absent`
+    /// nothing changes when the file already exists (the rules in it are returned); with
+    /// `create_file` an unchanged list is still written when the file does not exist yet.
+    fn update_keybindings_when(
+        &self,
+        only_if_absent: bool,
+        create_file: bool,
         change: impl FnOnce(&mut Vec<KeybindingEntry>),
     ) -> Result<Vec<KeybindingEntry>, String> {
         if let Some(why) = &self.keybindings.frozen {
@@ -141,10 +164,14 @@ impl AppearanceStore {
             .write_lock
             .lock()
             .expect("keybindings write");
+        let file_exists = self.keybindings.path.exists();
+        if only_if_absent && file_exists {
+            return Ok(self.read_keybindings());
+        }
         let current = self.read_keybindings();
         let mut next = current.clone();
         change(&mut next);
-        if next == current {
+        if next == current && (file_exists || !create_file) {
             return Ok(next);
         }
         let envelope = KeybindingsFile {
@@ -468,6 +495,52 @@ mod tests {
         assert_eq!(store.read_keybindings(), rules);
 
         assert_eq!(store.replace_keybindings(Vec::new()).unwrap(), Vec::new());
+        assert_eq!(
+            AppearanceStore::open(dir.path()).read_keybindings(),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn if_absent_writes_only_into_a_missing_file_and_an_empty_save_still_creates_it() {
+        let rule = |key: &str| KeybindingEntry {
+            key: key.into(),
+            command: "sidebar.toggle".into(),
+            when: None,
+        };
+        // A missing file takes the moved rules.
+        let dir = tempfile::tempdir().unwrap();
+        let store = AppearanceStore::open(dir.path());
+        assert_eq!(
+            store
+                .save_keybindings(vec![rule("mod+shift+l")], true)
+                .unwrap(),
+            vec![rule("mod+shift+l")]
+        );
+        // Once the file exists, ifAbsent answers what is saved and writes nothing.
+        let before = std::fs::read(store.keybindings_path()).unwrap();
+        assert_eq!(
+            store
+                .save_keybindings(vec![rule("mod+shift+q")], true)
+                .unwrap(),
+            vec![rule("mod+shift+l")]
+        );
+        assert_eq!(std::fs::read(store.keybindings_path()).unwrap(), before);
+
+        // A person who cleared every custom shortcut has a file with none: a stale profile's move is refused.
+        let dir = tempfile::tempdir().unwrap();
+        let store = AppearanceStore::open(dir.path());
+        assert_eq!(
+            store.save_keybindings(Vec::new(), false).unwrap(),
+            Vec::new()
+        );
+        assert!(store.keybindings_path().exists());
+        assert_eq!(
+            store
+                .save_keybindings(vec![rule("mod+shift+l")], true)
+                .unwrap(),
+            Vec::new()
+        );
         assert_eq!(
             AppearanceStore::open(dir.path()).read_keybindings(),
             Vec::new()

@@ -1238,6 +1238,7 @@ export const client_frame__keybindings_get = {
 
 export const client_frame__keybindings_save = {
   "clientRequestId": "kb-save-1",
+  "ifAbsent": true,
   "reqId": "req-kb-2",
   "rules": [
     {

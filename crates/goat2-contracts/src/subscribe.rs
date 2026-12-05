@@ -929,7 +929,10 @@ pub enum ClientFrame {
     /// `value.keybindingsConfigPath`, and sends `keybindings_updated` to every local UI connection.
     /// Rules outside [crate::keybindings_bounds_error]'s bounds are refused `invalid_params`, and a
     /// file the host cannot safely overwrite (newer schema, unreadable) `not_available`; nothing is
-    /// written then. Local UI connections only, sent only when `host_status.keybindings` is true.
+    /// written then. With `ifAbsent: true` the host writes only when the file does not exist yet (a
+    /// browser profile moving the shortcuts it kept before the host did) and otherwise answers the rules
+    /// already in the file, unchanged. Local UI connections only, sent only when
+    /// `host_status.keybindings` is true.
     #[serde(deserialize_with = "closed_keybindings_save")]
     #[schemars(extend("additionalProperties" = false))]
     KeybindingsSave {
@@ -941,6 +944,10 @@ pub enum ClientFrame {
         client_request_id: String,
         #[schemars(length(max = 256))]
         rules: Vec<crate::KeybindingEntry>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        if_absent: Option<bool>,
     },
     /// Subscribe to the whole list of live projects in stored order. Sent on subscribe and change.
     #[serde(deserialize_with = "closed_subscribe_projects")]
@@ -9010,11 +9017,12 @@ closed_frame!(closed_keybindings_get, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String
 }, |r: Raw| (r.req_id, r.client_request_id));
-closed_frame!(closed_keybindings_save, (String, String, Vec<crate::KeybindingEntry>), {
+closed_frame!(closed_keybindings_save, (String, String, Vec<crate::KeybindingEntry>, Option<bool>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
-    rules: Vec<crate::KeybindingEntry>
-}, |r: Raw| (r.req_id, r.client_request_id, r.rules));
+    rules: Vec<crate::KeybindingEntry>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] if_absent: Option<bool>
+}, |r: Raw| (r.req_id, r.client_request_id, r.rules, r.if_absent));
 closed_frame!(closed_cancel_project_clone, (String, String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,

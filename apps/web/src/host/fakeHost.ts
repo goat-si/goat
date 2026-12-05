@@ -322,11 +322,19 @@ export class FakeHost implements Transport {
   private appearanceSyncSupported = true;
   /** Settings > Shortcuts' custom rules as goat2-host keeps them in <dataDir>/keybindings.json (P6-K). */
   private keybindings: KeybindingEntry[] = [];
+  /** Whether <dataDir>/keybindings.json exists (any save creates it, even of an empty list). */
+  private keybindingsFileExists = false;
   private keybindingsServed = true;
 
   /** The custom keybindings the fake host holds (tests). */
   getKeybindings(): ReadonlyArray<KeybindingEntry> {
     return this.keybindings;
+  }
+
+  /** Tests: the host file as another window left it (`null`: no file yet). */
+  setKeybindingsFile(rules: ReadonlyArray<KeybindingEntry> | null): void {
+    this.keybindingsFileExists = rules !== null;
+    this.keybindings = rules === null ? [] : rules.map((rule) => ({ ...rule }));
   }
 
   /** Whether host_status advertises keybindings and the frames are answered (an older host: false). */
@@ -1521,6 +1529,10 @@ export class FakeHost implements Transport {
           rule.key.trim() === "" || rule.key.length > 64 || rule.command.trim() === "" || rule.command.length > 64 ||
           (rule.when !== undefined && (rule.when.trim() === "" || rule.when.length > 256)));
         if (bad) return { type: "command_result", ok: false, error: { code: "invalid_request", reason: "invalid_params", message: "keybinding outside the bounds", retryable: false } };
+        if (frame.ifAbsent === true && this.keybindingsFileExists) {
+          return this.ok({ keybindings: [...this.keybindings], keybindingsConfigPath: FAKE_KEYBINDINGS_PATH });
+        }
+        this.keybindingsFileExists = true;
         this.keybindings = frame.rules.map((rule) => ({ ...rule }));
         const rules = [...this.keybindings];
         // goat2-host pushes keybindings_updated to every local window after the write, after the answer.

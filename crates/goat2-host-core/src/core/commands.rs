@@ -9325,11 +9325,12 @@ impl WsHost for Host {
     fn save_keybindings(
         &self,
         rules: Vec<goat2_contracts::KeybindingEntry>,
+        if_absent: bool,
     ) -> Result<Vec<goat2_contracts::KeybindingEntry>, Box<crate::api::CommandError>> {
         use crate::appearance::KeybindingsSaveError;
         self.inner
             .appearance
-            .replace_keybindings(rules)
+            .save_keybindings(rules, if_absent)
             .map_err(|error| match error {
                 KeybindingsSaveError::Invalid(why) => Box::new(crate::api::command_error(
                     crate::api::Reason::InvalidParams,
