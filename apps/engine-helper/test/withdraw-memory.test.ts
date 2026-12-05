@@ -12,6 +12,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { EngineEvent, InitializeParams, TurnSettings } from "../src/protocol.ts";
 import { OpenCode2Session, type OpenCode2Delay } from "../src/engines/opencode2/session.ts";
+import { GoatInstructionsEntry } from "../src/engines/opencode2/goatEntry.ts";
 import { opencodeEngine } from "../src/engines/opencode/index.ts";
 import { museEngine } from "../src/engines/muse/index.ts";
 import { scriptedRuntime } from "./fakes/opencode2-session.ts";
@@ -33,14 +34,32 @@ const entryPuts = (fake: ReturnType<typeof scriptedRuntime>) => fake.calls.filte
 test("OpenCode 2 rewrites its goat instructions entry with the replacement, or clears it", async () => {
   const fake = scriptedRuntime(); const session = await OpenCode2Session.fromRuntime(fake.runtime, v2Params, host());
   try {
+    const atStart = entryPuts(fake).length;
     await session.withdrawMemory(PLAIN);
-    assert.deepEqual(entryPuts(fake), [{ sessionID: session.engineRef, key: "goat", value: "GOAT rules" }]);
+    assert.deepEqual(entryPuts(fake).slice(atStart), [{ sessionID: session.engineRef, key: "goat", value: "GOAT rules" }]);
     await session.withdrawMemory(null);
     assert.deepEqual(entryPuts(fake).at(-1), { sessionID: session.engineRef, key: "goat", value: "" });
     // A later turn writes the entry from the replacement, never from the instructions it started with.
+    const beforeTurn = entryPuts(fake).length;
     assert.equal((await session.startTurn(input("i", "hello"), v2Settings)).status, "accepted");
-    assert.ok(entryPuts(fake).every((put) => !put.value.includes("goat_memory")), JSON.stringify(entryPuts(fake)));
+    assert.ok(entryPuts(fake).slice(beforeTurn).every((put) => !put.value.includes("goat_memory")), JSON.stringify(entryPuts(fake)));
   } finally { await session.shutdown(); }
+});
+
+// Review R1 P2-1: an earlier session (a host restart, a withdrawal the host could not finish) may
+// have left memory in the server session's entry; a new or resumed session overwrites it at once.
+test("OpenCode 2 writes its goat entry when a session starts or resumes, memory-free without memory", async () => {
+  for (const [params, value] of [
+    [{ ...v2Params, instructions: null }, ""],
+    [{ ...v2Params, resume: "native-1", instructions: null }, ""],
+    [{ ...v2Params, resume: "native-1", instructions: PLAIN }, "GOAT rules"],
+    [v2Params, MEMORY],
+  ] as const) {
+    const fake = scriptedRuntime(); const session = await OpenCode2Session.fromRuntime(fake.runtime, params, host());
+    try {
+      assert.deepEqual(entryPuts(fake), [{ sessionID: session.engineRef, key: "goat", value }], JSON.stringify(params));
+    } finally { await session.shutdown(); }
+  }
 });
 
 test("OpenCode 2 writes the replacement after an entry write already in flight", async () => {
@@ -55,8 +74,48 @@ test("OpenCode 2 writes the replacement after an entry write already in flight",
     held.release();
     await withdrawn;
     assert.equal((await turn).status, "accepted");
-    assert.deepEqual(entryPuts(fake).map((put) => put.value), [MEMORY, "GOAT rules"], "the replacement lands last");
+    assert.deepEqual(entryPuts(fake).map((put) => put.value).slice(-2), [MEMORY, "GOAT rules"], "the replacement lands last");
   } finally { await session.shutdown(); }
+});
+
+// Review R1 P2-2: a write the helper gave up on (aborted at its bound) may still reach the server
+// after the withdrawal's write. The withdrawal then writes the replacement again after a short
+// settle, inside its 10 s bound.
+test("OpenCode 2 writes the replacement again when an aborted earlier write lands after it", async () => {
+  let server = "";
+  const puts: Array<{ value: string; land: () => void }> = [];
+  const putReached: Array<() => void> = [];
+  const runtime = { client: { session: { instructions: { entry: { put(input: { value: string }) {
+    // The server applies each write when `land` runs; an abort on the client side does not stop it.
+    const { promise, resolve } = Promise.withResolvers<void>();
+    puts.push({ value: input.value, land: () => { server = input.value; resolve(); } });
+    for (const wake of putReached.splice(0)) wake();
+    return promise;
+  } } } } } };
+  const reached = (count: number) => new Promise<void>((resolve) => { const check = () => (puts.length >= count ? resolve() : putReached.push(check)); check(); });
+  const delays: Array<{ milliseconds: number; resolve: () => void }> = [];
+  const wait: OpenCode2Delay = (milliseconds, signal) => new Promise<void>((resolve, reject) => {
+    delays.push({ milliseconds, resolve });
+    signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
+  });
+  const entry = new GoatInstructionsEntry(runtime as never, "native-1");
+  const turnStart = new AbortController();
+  const write = entry.write(MEMORY, turnStart.signal);
+  await reached(1);
+  turnStart.abort();
+  await assert.rejects(write);
+  const withdrawn = entry.replace("GOAT rules", wait, new AbortController().signal);
+  await reached(2);
+  puts[1]!.land();
+  for (let i = 0; i < 5; i += 1) await tick();
+  // The aborted turn-start write reaches the server only now.
+  puts[0]!.land();
+  for (let i = 0; i < 5; i += 1) await tick();
+  const settle = delays.find((entry) => entry.milliseconds < 10_000);
+  if (settle) { settle.resolve(); await reached(3); puts[2]!.land(); }
+  await withdrawn;
+  assert.equal(server, "GOAT rules", `the replacement is what the server keeps: ${JSON.stringify(puts.map((put) => put.value))}`);
+  assert.ok(delays.some((entry) => entry.milliseconds === 10_000), "still bounded at 10 s");
 });
 
 test("OpenCode 2 bounds the entry write at 10 seconds and answers an error", async () => {
@@ -164,6 +223,10 @@ test("session.withdraw_memory refuses malformed instructions", async () => {
   try {
     await h.request("initialize", cursorInit);
     assert.equal((await h.request("session.withdraw_memory", { instructions: "text" })).error?.code, "bad_request");
+    assert.equal((await h.request("session.withdraw_memory", { instructions: [] })).error?.code, "bad_request");
+    // Review R1 P3: params that are not an object never read as "no instructions".
+    assert.equal((await h.request("session.withdraw_memory", [])).error?.code, "bad_request");
+    assert.equal((await h.request("session.withdraw_memory", [{ instructions: PLAIN }])).error?.code, "bad_request");
   } finally { h.child.kill(); await rm(dir, { recursive: true, force: true }); }
 });
 
