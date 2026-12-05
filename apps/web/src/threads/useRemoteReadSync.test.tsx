@@ -9,7 +9,12 @@ import type { CommandBody, CommandResult, ThreadCard } from "../host/wire.ts";
 const sent: CommandBody[] = [];
 let answers: Array<(r: CommandResult) => void> = [];
 let support: boolean | null = true;
+let hostCards: Record<string, ThreadCard> = {};
+const listeners = new Set<() => void>();
+const notify = () => { for (const listener of listeners) listener(); };
 const fakeClient = {
+  getSnapshot: () => ({ state: { cards: hostCards } }),
+  subscribe: (callback: () => void) => { listeners.add(callback); return () => listeners.delete(callback); },
   command: (body: CommandBody) => {
     sent.push(body);
     return new Promise<CommandResult>((resolve) => answers.push(resolve));
@@ -36,8 +41,9 @@ describe("useRemoteReadSync", () => {
   it("sends every pending remote read through the cap, from the app shell, as earlier sends finish", async () => {
     const cards = Object.fromEntries(Array.from({ length: 6 }, (_, i) => ["k" + i, card("t" + i)]));
     const positions = Object.fromEntries(Object.keys(cards).map((k) => [k, { seq: 3, excerpt: "" }]));
+    hostCards = cards;
     function Shell() {
-      useRemoteReadSync(cards, positions);
+      useRemoteReadSync(positions);
       return null;
     }
     const host = document.createElement("div");
@@ -56,12 +62,37 @@ describe("useRemoteReadSync", () => {
   });
 });
 
+it("reacts to a new remote card without rendering the shell and unsubscribes on unmount", async () => {
+  hostCards = {};
+  const positions = { early: { seq: 2, excerpt: "" }, late: { seq: 2, excerpt: "" } };
+  let renders = 0;
+  function Shell() {
+    renders++;
+    useRemoteReadSync(positions);
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(createElement(Shell)));
+  expect(sent).toHaveLength(0);
+  hostCards = { early: card("first-arrival") };
+  act(notify);
+  expect(sent).toEqual([expect.objectContaining({ type: "mark_read", threadId: "first-arrival" })]);
+  expect(renders).toBe(1);
+  act(() => root.unmount());
+  expect(listeners.size).toBe(0);
+  hostCards = { ...hostCards, late: card("after-unmount") };
+  act(notify);
+  await act(async () => answers.shift()?.({ type: "command_result", reqId: "r", ok: true }));
+  expect(sent).toHaveLength(1);
+});
+
 describe("useRemoteReadSync and this device's own host", () => {
   it("sends nothing until its host says it forwards remote read marks, and tells the person once when it does not", async () => {
     const cards = { h0: card("h0"), h1: card("h1") };
     const positions = { h0: { seq: 3, excerpt: "" }, h1: { seq: 3, excerpt: "" } };
+    hostCards = cards;
     function Shell({ tick }: { tick: number }) {
-      useRemoteReadSync(cards, tick > 1 ? { ...positions } : positions);
+      useRemoteReadSync(tick > 1 ? { ...positions } : positions);
       return null;
     }
     const host = document.createElement("div");
@@ -76,6 +107,7 @@ describe("useRemoteReadSync and this device's own host", () => {
     expect(toast).not.toHaveBeenCalled();
     // An older host (it would ignore the machine and mark a same-id local thread): nothing goes out, one note.
     support = false;
+    act(notify);
     await act(async () => root.render(createElement(Shell, { tick: 1 })));
     await act(async () => root.render(createElement(Shell, { tick: 2 })));
     expect(sent).toEqual([]);

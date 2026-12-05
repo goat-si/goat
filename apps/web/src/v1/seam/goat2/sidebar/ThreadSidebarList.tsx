@@ -1,5 +1,7 @@
 // GOAT 2 seam (lane F, wp8 / thread sidebar, structure/72): the thread sidebar's list drawn with v1's SortableThreadRow,
 // SidebarLaunchGroup, Priority holds, Snoozed & Threads shelves, and createSidebarListMotion. Cards become v1 shells in cardShell.ts.
+import { useListProps, type ShownProps } from "./useSidebarListProps.ts";
+export { VISIBLE_CARDS_INTERVAL_MS } from "./useSidebarListProps.ts";
 import { goat2PerfHook } from "../../../../host/perfHook.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
@@ -153,92 +155,6 @@ const noop = () => {};
 const returnFalse = () => false;
 const threadIdOf = (ref: ScopedThreadRef) => ref.threadId as string;
 const NO_PROJECTS: ReadonlyArray<WireProject> = [];
-
-/** At most one card update of the list per this many ms while the window is visible (any other prop goes through at once). */
-export const VISIBLE_CARDS_INTERVAL_MS = 100;
-
-/** The props the list draws (PRD perf.md #14, mesh-30): a hidden window keeps the list as it was and draws it again, once,
- * when it shows (nothing resubscribes or clears); a visible window takes a change of any prop but cards at once, and
- * new cards at most every VISIBLE_CARDS_INTERVAL_MS, the latest winning. Callbacks are passed as stable wrappers that
- * call the caller's latest one, so a caller that makes new functions on every render (ThreadMode) neither counts as a
- * change nor makes the list draw again. */
-function useListProps(props: ThreadSidebarListProps): ShownProps {
-  const [hidden, setHidden] = useState(() => typeof document !== "undefined" && document.visibilityState === "hidden");
-  useEffect(() => {
-    // When the window shows again the rest of the app draws first; the list takes its new cards in a task of its own
-    // (the interval timer), so the return is two shorter tasks instead of one long one (mesh-30 return phase).
-    const update = () => {
-      const nowHidden = document.visibilityState === "hidden";
-      if (!nowHidden) shownAt.current = performance.now();
-      setHidden(nowHidden);
-    };
-    document.addEventListener("visibilitychange", update);
-    return () => document.removeEventListener("visibilitychange", update);
-  }, []);
-  const latest = useRef(props);
-  useLayoutEffect(() => {
-    latest.current = props;
-  });
-  const wrappers = useRef(new Map<string, (...args: never[]) => unknown>());
-  const stable = {} as Record<string, unknown>;
-  for (const [key, value] of Object.entries(props)) {
-    if (typeof value !== "function") {
-      stable[key] = value;
-      continue;
-    }
-    let wrapper = wrappers.current.get(key);
-    if (wrapper === undefined) {
-      wrapper = (...args: never[]) => (latest.current[key as keyof ThreadSidebarListProps] as (...a: never[]) => unknown)(...args);
-      wrappers.current.set(key, wrapper);
-    }
-    stable[key] = wrapper;
-  }
-  const next = stable as unknown as ThreadSidebarListProps;
-  const held = useRef(next);
-  const shownAt = useRef(0);
-  // Set by the timer: the interval is up, take the pending cards (whatever the clock says; a frozen test clock included).
-  const flush = useRef(false);
-  const [, wake] = useState(0);
-  let due = false;
-  // A hidden window still takes them when the person's read action asks (flush): the read must settle against its card.
-  if (!hidden || flush.current) {
-    const keys = new Set([...Object.keys(next), ...Object.keys(held.current)]) as Set<keyof ThreadSidebarListProps>;
-    const changed = [...keys].filter((k) => !Object.is(next[k], held.current[k]));
-    if (changed.length === 0) flush.current = false;
-    if (changed.length > 0) {
-      const now = performance.now();
-      // A change of any other prop (the open thread, the fold, providers) is the person's or the host's and is drawn at
-      // once, with the latest cards: the list never shows a new selection over cards older than the props beside it.
-      const cardsOnly = changed.length === 1 && changed[0] === "cards";
-      if (!cardsOnly || flush.current || now - shownAt.current >= VISIBLE_CARDS_INTERVAL_MS) {
-        if (changed.includes("cards")) shownAt.current = now;
-        held.current = next;
-        flush.current = false;
-      } else due = true;
-    }
-  }
-  // New cards that had to wait are drawn when the interval is up (a re-render that takes the latest props).
-  useEffect(() => {
-    if (!due) return;
-    const timer = setTimeout(() => {
-      flush.current = true;
-      wake((n) => n + 1);
-    }, Math.min(VISIBLE_CARDS_INTERVAL_MS, Math.max(0, VISIBLE_CARDS_INTERVAL_MS - (performance.now() - shownAt.current))));
-    return () => clearTimeout(timer);
-  });
-  // The person's own read actions (Clear read, Mark all read) take pending cards at once: their read marks change the
-  // cards, and v1's Priority holds decide on the card the list has when the action settles.
-  const takePendingCards = useCallback(() => {
-    flush.current = true;
-    wake((n) => n + 1);
-  }, []);
-  return { ...held.current, takePendingCards };
-}
-
-/** The list's props plus how it asks for pending cards now. */
-type ShownProps = ThreadSidebarListProps & { readonly takePendingCards: () => void };
-
-
 
 export function ThreadSidebarList(props: ThreadSidebarListProps) {
   return <ThreadSidebarListShown {...useListProps(props)} />;

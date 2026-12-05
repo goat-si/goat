@@ -315,8 +315,12 @@ export function resetDesktopBridgesForTest(): void {
   openFileInThreadHandler = null;
 }
 
-export interface UseDesktopBridgesOptions {
-  readonly cards: Readonly<Record<string, ThreadCard>>;
+type DesktopCards = Readonly<Record<string, ThreadCard>>;
+
+export type UseDesktopBridgesOptions = (
+  | { readonly cards: DesktopCards }
+  | { readonly readCards: () => DesktopCards; readonly hasRunningLocal: boolean }
+) & {
   readonly rows: ReadonlyArray<{ readonly botId: string; readonly threadId: string | null }>;
   readonly activeThreadId: string | null;
   readonly setUi: (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void;
@@ -332,7 +336,7 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
   const latestRef = useRef(options);
   latestRef.current = options;
 
-  const hasRunningLocal = hasActiveLocalRunningThread(options.cards);
+  const hasRunningLocal = "cards" in options ? hasActiveLocalRunningThread(options.cards) : options.hasRunningLocal;
 
   useEffect(() => {
     const bridge = readGoat2DesktopBridge();
@@ -363,7 +367,9 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
 
     if (bridge.onOpenFile) {
       const unsubscribe = bridge.onOpenFile((filePath) => {
-        const { cards, activeThreadId, setUi } = latestRef.current;
+        const options = latestRef.current;
+        const { activeThreadId, setUi } = options;
+        const cards = "cards" in options ? options.cards : options.readCards();
         const match = resolveOpenFileTarget(filePath, cards, activeThreadId);
         if (match) {
           setUi({ mode: "threads", threadId: match.threadId });

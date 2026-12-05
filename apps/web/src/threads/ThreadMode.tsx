@@ -28,8 +28,8 @@ import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
 import type { ThreadCard, TurnItem } from "../host/wire.ts";
 import { threadScopedCardsEqual } from "./threadScopedCards.ts";
-import { quietCardsEqual } from "./quietCards.ts";
-import { createListCardsProjector, listCardOf, marksOf } from "./listCards.ts";
+import { SidebarCardsFlushContext, useSidebarCards } from "./useSidebarCards.ts";
+import { listCardOf, marksOf } from "./listCards.ts";
 export { listCardsOf } from "./listCards.ts";
 import { cardsSettled, FENCED_TEXT, preparationFailed, type TranscriptEntry, type WorkStep } from "../host/store.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../host/pendingTimeline.ts";
@@ -963,12 +963,15 @@ const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = Object.freeze({});
 /** The sidebar list with its own cards subscription (PERF-P0-05): a card change re-renders the list, not ThreadMode. */
 function ThreadSidebarCards({ ui, manualUnread, showBotConversations, ...props }: Omit<ComponentProps<typeof ThreadSidebarList>, "cards"> & { ui: UiState; manualUnread: ReadonlySet<string>; showBotConversations: boolean }) {
   // GOAT 1 quiet shells (quietCards.ts): a running thread's routine frame keeps the cards the sidebar has.
-  const cards = useHostSelector((s) => s.state.cards, quietCardsEqual);
   const client = useClient();
-  const projector = useMemo(() => createListCardsProjector(), []);
+  const visualInputs: unknown[] = [ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations];
+  for (const [key, value] of Object.entries(props)) {
+    if (typeof value !== "function") visualInputs.push(key, value);
+  }
+  const { cards, flush, project } = useSidebarCards(client, visualInputs);
   // Read state is decided on the live cards whenever the list is derived (a read mark, a non-quiet frame).
-  const listCards = useMemo(() => projector(cards, ui, manualUnread, showBotConversations, client.getSnapshot().state.cards), [cards, client, projector, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
-  return <ThreadSidebarList cards={listCards} {...props} />;
+  const listCards = useMemo(() => project(cards, ui, manualUnread, showBotConversations, client.getSnapshot().state.cards), [cards, client, project, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
+  return <SidebarCardsFlushContext.Provider value={flush}><ThreadSidebarList cards={listCards} {...props} /></SidebarCardsFlushContext.Provider>;
 }
 
 export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenComputerUseSettings, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef, splitPane }: {

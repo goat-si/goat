@@ -71,9 +71,8 @@ it('loads the profiled world: 140 cards, 11 running, with folded launches', () =
   expect(document.querySelector('[data-sidebar-row="' + perfLaunchedId(0, 0) + '"]')).toBeNull()
 })
 
-// Where an update may start: the sidebar's own cards subscription, and the workspace's effect-only card sync (renders
-// nothing). Everything else (the workspace, the thread screen, the timeline, app-root coordinators) must not wake.
-const ALLOWED_ORIGINS = new Set(['ThreadSidebarCards', 'WorkspaceCardSync'])
+// A changed visible row wakes the sidebar. Read synchronization observes the host without a React render.
+const ALLOWED_ORIGINS = new Set(['ThreadSidebarCards'])
 const THREAD_SCREEN = ['Workspace', 'ThreadMode', 'ThreadColumn', 'UserMessageRow', 'AssistantMessageTimelineRow', 'MarkdownParagraph']
 const ROWS = ['SidebarRowItem', 'SidebarThreadHoverPreview', 'SortableThreadRow', 'SidebarThreadRow']
 const rendered = (counts: RenderCounts, names: ReadonlyArray<string>) => names.reduce((n, name) => n + (counts.byName.get(name) ?? 0), 0)

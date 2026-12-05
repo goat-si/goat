@@ -150,12 +150,16 @@ describe("useDesktopBridges", () => {
       }),
     };
 
+    let liveCards: Record<string, ThreadCard> = {};
     mountHook({
-      cards,
+      readCards: () => liveCards,
+      hasRunningLocal: false,
       rows: [],
       activeThreadId: "t-root",
       setUi,
     });
+    // The map changed after the component mounted. Opening a file reads the latest workspaces.
+    liveCards = cards;
 
     // Active thread matches /repo/README.md
     act(() => openFileListener!("/repo/README.md"));
