@@ -840,6 +840,21 @@ export const client_frame__change_thread_workspace = {
   }
 } satisfies ClientFrame;
 
+export const client_frame__client_settings_get = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "type": "client_settings_get"
+} satisfies ClientFrame;
+
+export const client_frame__client_settings_update = {
+  "clientRequestId": "c",
+  "patch": {
+    "onboardingStartedAt": "2026-12-05T00:00:00Z"
+  },
+  "reqId": "r",
+  "type": "client_settings_update"
+} satisfies ClientFrame;
+
 export const client_frame__clone_project = {
   "clientRequestId": "key",
   "destinationPath": "/home/me/repo",
