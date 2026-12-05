@@ -3,6 +3,6 @@ import type { StorageCleanupApprovalStatus } from "./StorageCleanupApprovalStatu
 import type { ThreadId } from "./ThreadId.ts";
 
 /**
- * Ticket identifies a request for a person; it is not itself approval.
+ * Ticket identifies a request and its verified person-approval status.
  */
 export type StorageCleanupApproval = { status: StorageCleanupApprovalStatus, approvalToken: string, planHash: string, requestId: string, threadId: ThreadId, expiresAt: string, };

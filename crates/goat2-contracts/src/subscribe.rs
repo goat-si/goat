@@ -7181,10 +7181,13 @@ pub struct StorageCleanupCandidates {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StorageCleanupApprovalStatus {
+    /// A person must still approve this request.
     NeedsHuman,
+    /// The host verified that the person already accepted this request.
+    Approved,
 }
 
-/// Ticket identifies a request for a person; it is not itself approval.
+/// Ticket identifies a request and its verified person-approval status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StorageCleanupApproval {

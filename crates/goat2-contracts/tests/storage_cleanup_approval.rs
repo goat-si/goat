@@ -38,6 +38,7 @@ fn response_values_are_typed_bounded_and_safe() {
     for fixture in [
         include_str!("fixtures/host_frame/storage_cleanup_candidates.json"),
         include_str!("fixtures/host_frame/storage_cleanup_approval.json"),
+        include_str!("fixtures/host_frame/storage_cleanup_approved.json"),
         include_str!("fixtures/host_frame/storage_cleanup_execution.json"),
     ] {
         let value: serde_json::Value = serde_json::from_str(fixture).unwrap();
@@ -45,6 +46,13 @@ fn response_values_are_typed_bounded_and_safe() {
         assert_eq!(serde_json::to_value(frame).unwrap(), value);
         assert!(schema.is_valid(&value));
     }
+    let mut unknown: serde_json::Value = serde_json::from_str(include_str!(
+        "fixtures/host_frame/storage_cleanup_approved.json"
+    ))
+    .unwrap();
+    unknown["value"]["storageCleanupApproval"]["status"] = json!("future");
+    assert!(serde_json::from_value::<HostFrame>(unknown.clone()).is_err());
+    assert!(!schema.is_valid(&unknown));
     let mut value: serde_json::Value = serde_json::from_str(include_str!(
         "fixtures/host_frame/storage_cleanup_candidates.json"
     ))

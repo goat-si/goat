@@ -1,0 +1,15 @@
+{
+  "type": "command_result",
+  "reqId": "r",
+  "ok": true,
+  "value": {
+    "storageCleanupApproval": {
+      "approvalToken": "ticket-1",
+      "planHash": "hash-1",
+      "requestId": "request-1",
+      "threadId": "thread-1",
+      "expiresAt": "2026-12-05T12:00:00Z",
+      "status": "approved"
+    }
+  }
+}

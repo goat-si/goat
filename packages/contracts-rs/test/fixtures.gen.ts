@@ -7060,6 +7060,22 @@ export const host_frame__storage_cleanup_approval = {
   }
 } satisfies HostFrame;
 
+export const host_frame__storage_cleanup_approved = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "storageCleanupApproval": {
+      "approvalToken": "ticket-1",
+      "expiresAt": "2026-12-05T12:00:00Z",
+      "planHash": "hash-1",
+      "requestId": "request-1",
+      "status": "approved",
+      "threadId": "thread-1"
+    }
+  }
+} satisfies HostFrame;
+
 export const host_frame__storage_cleanup_candidates = {
   "ok": true,
   "reqId": "r",

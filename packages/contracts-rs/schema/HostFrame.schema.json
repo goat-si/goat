@@ -18779,7 +18779,7 @@
     },
     "StorageCleanupApproval": {
       "additionalProperties": false,
-      "description": "Ticket identifies a request for a person; it is not itself approval.",
+      "description": "Ticket identifies a request and its verified person-approval status.",
       "properties": {
         "approvalToken": {
           "maxLength": 256,
@@ -18817,10 +18817,18 @@
       "type": "object"
     },
     "StorageCleanupApprovalStatus": {
-      "enum": [
-        "needs_human"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "const": "needs_human",
+          "description": "A person must still approve this request.",
+          "type": "string"
+        },
+        {
+          "const": "approved",
+          "description": "The host verified that the person already accepted this request.",
+          "type": "string"
+        }
+      ]
     },
     "StorageCleanupCandidate": {
       "additionalProperties": false,
