@@ -886,6 +886,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::StopAgents { .. }
         | ClientFrame::ResumeQueue { .. }
         | ClientFrame::RetryThread { .. }
+        | ClientFrame::UpdateLimitRecovery { .. }
         | ClientFrame::ForkThread { .. }
         | ClientFrame::MergeBack { .. }
         | ClientFrame::ArchiveThread { .. }

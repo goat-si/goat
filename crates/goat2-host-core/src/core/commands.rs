@@ -2968,7 +2968,9 @@ async fn handle_merge_back_inner(
     if matches!(frame, Command::FleetUpdateCheck { .. }) {
         pause_test_memory(&key).await;
     }
-    let executed = if remote_control && caller_run.is_none() {
+    let executed = if caller_run.is_some() && matches!(frame, Command::UpdateLimitRecovery { .. }) {
+        Err(command_error(Reason::NotAllowed, "usage-limit recovery requires a person").into())
+    } else if remote_control && caller_run.is_none() {
         Box::pin(remote_control_command(host, frame)).await
     } else {
         match caller_run {
@@ -4350,6 +4352,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::HandoffWorktree { .. }
         | Command::MarkRead { .. }
         | Command::OpenProjectFolder { .. }
+        | Command::UpdateLimitRecovery { .. }
         | Command::RetryThread { .. }
         | Command::UpdateProject { .. } => 8,
         Command::RemoveMcpServer { .. }
@@ -7270,6 +7273,41 @@ async fn execute_8(
         }
         Command::MarkRead { thread_id, seq, .. } => {
             crate::bot::commands::mark_read(host, &thread_id, seq).map_err(Refused::from)
+        }
+        Command::UpdateLimitRecovery {
+            thread_id,
+            expected_run_id,
+            reset_at,
+            action,
+            client_request_id,
+            machine,
+            ..
+        } => {
+            if machine.is_some() {
+                return Err(command_error(
+                    Reason::NotAllowed,
+                    "usage-limit recovery target was not routed",
+                )
+                .into());
+            }
+            if reset_at.is_none()
+                && !matches!(action, goat2_contracts::LimitRecoveryAction::ResumeNow)
+            {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "resetAt is required for this action",
+                )
+                .into());
+            }
+            host.update_limit_recovery(
+                &thread_id,
+                expected_run_id,
+                reset_at,
+                action,
+                client_request_id,
+            )
+            .await?;
+            Ok(thread_value(&thread_id))
         }
         Command::RetryThread {
             thread_id,

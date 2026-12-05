@@ -13,6 +13,9 @@
 //!   running (v1 `ChildNeedsStop.ts`, `orchestrationV2.ts:3231-3242`). The next user input or
 //!   `resume_queue` releases the hold.
 
+#[path = "actor_limit_recovery.rs"]
+mod actor_limit_recovery;
+
 #[path = "actor/limit_continuation.rs"]
 mod limit_continuation;
 
@@ -891,6 +894,13 @@ pub enum Msg {
     /// actor so it cannot race with an in-flight `InterruptWithCeiling` / `InputWithCeiling` /
     /// `OrganizeWithCeiling`.
     ChangeThread(Box<goat2_contracts::ThreadChanged>, Reply<()>),
+    UpdateLimitRecovery {
+        expected_run_id: RunId,
+        reset_at: Option<goat2_contracts::IsoDateTime>,
+        action: goat2_contracts::LimitRecoveryAction,
+        request_id: String,
+        reply: Reply<()>,
+    },
     /// Promote a child thread by detaching it from its parent into a top-level thread.
     Promote(Reply<goat2_contracts::ThreadCard>),
     /// The thread's own agent settles it during its turn: arm a settle for when `run_id` ends
@@ -1008,6 +1018,7 @@ impl std::fmt::Debug for Msg {
             Msg::Queue(..) => "queue",
             Msg::Organize(..) | Msg::OrganizeWithCeiling(..) => "organize",
             Msg::ChangeThread(..) => "change_thread",
+            Msg::UpdateLimitRecovery { .. } => "update_limit_recovery",
             Msg::Promote(..) => "promote",
             Msg::ArmSettleAfter { .. } => "arm_settle_after",
             Msg::Delete(_) => "delete",
@@ -1907,6 +1918,7 @@ fn refuse_deleted(msg: Msg) {
             drop(reply.send(Err(gone())))
         }
         Msg::ChangeThread(_, reply) => drop(reply.send(Err(gone()))),
+        Msg::UpdateLimitRecovery { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Promote(reply) => drop(reply.send(Err(gone()))),
         Msg::ArmSettleAfter { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Delete(reply) => drop(reply.send(Err(gone()))),
@@ -2734,6 +2746,18 @@ impl Actor {
             } => {
                 let result = self
                     .interrupt_with_ceiling(run_id, hold, reason, stopped_by, ceiling)
+                    .await;
+                let _ = reply.send(result);
+            }
+            Msg::UpdateLimitRecovery {
+                expected_run_id,
+                reset_at,
+                action,
+                request_id,
+                reply,
+            } => {
+                let result = self
+                    .update_limit_recovery(expected_run_id, reset_at, action, request_id)
                     .await;
                 let _ = reply.send(result);
             }
@@ -5138,6 +5162,7 @@ impl Actor {
                     RunOutcome::Interrupted,
                     Some("provider switched".to_owned()),
                     false,
+                    None,
                 )
                 .await;
             }
@@ -8238,15 +8263,17 @@ impl Actor {
                     if let Some(run_id) = self.active_run_id() {
                         self.host.refuse_start_gate(&self.id, &run_id);
                     }
-                    let (outcome, reason) = match outcome {
-                        TurnOutcome::Done => (RunOutcome::Completed, None),
-                        TurnOutcome::Failed { reason } => (RunOutcome::Failed, Some(reason)),
-                        TurnOutcome::ProviderFailed { failure } => {
-                            (RunOutcome::Failed, Some(failure.message))
-                        }
-                        TurnOutcome::Interrupted => (RunOutcome::Interrupted, None),
+                    let (outcome, reason, failure) = match outcome {
+                        TurnOutcome::Done => (RunOutcome::Completed, None, None),
+                        TurnOutcome::Failed { reason } => (RunOutcome::Failed, Some(reason), None),
+                        TurnOutcome::ProviderFailed { failure } => (
+                            RunOutcome::Failed,
+                            Some(failure.message.clone()),
+                            Some(failure),
+                        ),
+                        TurnOutcome::Interrupted => (RunOutcome::Interrupted, None, None),
                     };
-                    self.finish_run(outcome, reason).await;
+                    self.finish_run_inner(outcome, reason, true, failure).await;
                 }
             }
             // Bound by the event-forwarding task as soon as it arrives (it can precede the
@@ -8789,7 +8816,7 @@ impl Actor {
 
     /// End the active run: `run.finished`, engine requests closed, checkpoint, child report.
     async fn finish_run(&mut self, outcome: RunOutcome, reason: Option<String>) {
-        self.finish_run_inner(outcome, reason, true).await;
+        self.finish_run_inner(outcome, reason, true, None).await;
     }
 
     async fn finish_run_inner(
@@ -8797,6 +8824,7 @@ impl Actor {
         outcome: RunOutcome,
         reason: Option<String>,
         start_next: bool,
+        provider_failure: Option<goat2_contracts::ProviderFailure>,
     ) {
         if !matches!(self.phase, Phase::Running(_)) {
             return;
@@ -9061,7 +9089,50 @@ impl Actor {
         // it starts a stream again (on_engine's turn check). Nothing is awaited from here to the
         // append.
         self.host.stream_clear(&self.id);
-        let appended = self.append(events);
+        let appended = if outcome == RunOutcome::Failed
+            && let Some(failure) = provider_failure
+            && failure.class == goat2_contracts::ProviderFailureClass::UsageLimit
+        {
+            let settings = self.host.inner.settings.get();
+            let reset_at = failure.reset_at.flatten().map(goat2_contracts::IsoDateTime);
+            let run_id = run.run_id.clone();
+            let generation = self.host.inner.opts.host_generation;
+            self.write_on_card(|card| {
+                let mut events = events.clone();
+                let now = crate::thread_actions::rules::now_ms();
+                let valid = reset_at.as_ref().and_then(|at| crate::thread_actions::rules::parse_ms(&at.0)).filter(|at| *at > now);
+                let owned = card.archived_at.is_some()
+                    || card.settled_override == Some(goat2_contracts::SettledOverride::Settled)
+                    || card.handoff_pending.is_some()
+                    || card.goal.as_ref().is_some_and(|goal| matches!(goal.status, goat2_contracts::ProviderGoalStatus::Active | goat2_contracts::ProviderGoalStatus::UsageLimited));
+                let snooze = !owned && settings.snooze_limited_threads && valid.is_some_and(|reset| {
+                    card.snoozed_until.as_deref().is_none_or(|until| crate::thread_actions::rules::parse_ms(until).is_some_and(|until| until < reset))
+                });
+                let request_id = format!("limit-failure:{run_id}");
+                let recovery = goat2_contracts::LimitRecovery {
+                    run_id: run_id.clone(), generation, reset_at: reset_at.clone(),
+                    auto_resume: !owned && valid.is_some() && settings.auto_resume_limited_threads,
+                    snooze, request_id: request_id.clone(),
+                };
+                let mut additions = Vec::new();
+                if snooze {
+                    additions.push(LogEvent::ThreadChanged(Box::new(goat2_contracts::ThreadChanged {
+                        snoozed_until: Some(Some(reset_at.as_ref().expect("valid reset").0.clone())),
+                        snoozed_at: Some(Some(crate::util::now_rfc3339())),
+                        ..Default::default()
+                    })));
+                }
+                additions.push(LogEvent::LimitRecoveryUpdated(goat2_contracts::LimitRecoveryUpdated {
+                    run_id: run_id.clone(), generation, previous_request_id: None, request_id,
+                    recovery: Some(recovery),
+                }));
+                let position = events.iter().position(|event| matches!(event, LogEvent::RunFinished(_))).expect("terminal event") + 1;
+                events.splice(position..position, additions);
+                events
+            }).ok()
+        } else {
+            self.append(events)
+        };
         self.host.inner.memory.end_turn_receipt(&self.id);
         if self.host.inner.memory.receipts().has_receipts(&self.id) {
             self.host
@@ -10252,6 +10323,27 @@ impl Actor {
                             starts_run: None,
                         })
                     }));
+                    if matches!(
+                        op,
+                        crate::thread_actions::OrganizeOp::Snooze { .. }
+                            | crate::thread_actions::OrganizeOp::Unsnooze
+                    )
+                        && let Some(mut recovery) = card.limit_recovery.clone()
+                        && recovery.snooze
+                    {
+                        let previous_request_id = recovery.request_id.clone();
+                        recovery.snooze = false;
+                        recovery.request_id = new_id("limit_manual_snooze");
+                        events.push(LogEvent::LimitRecoveryUpdated(
+                            goat2_contracts::LimitRecoveryUpdated {
+                                run_id: recovery.run_id.clone(),
+                                generation: recovery.generation,
+                                previous_request_id: Some(previous_request_id),
+                                request_id: recovery.request_id.clone(),
+                                recovery: Some(recovery),
+                            },
+                        ));
+                    }
                     if let Some(change) = &plan.change {
                         events.push(LogEvent::ThreadChanged(Box::new(change.clone())));
                     }

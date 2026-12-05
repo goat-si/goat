@@ -19,6 +19,7 @@ pub(crate) mod fork;
 pub(crate) mod handoff;
 pub mod inbox_feed;
 pub mod instructions;
+mod limit_recovery;
 pub mod mcp_ops;
 #[cfg(all(test, unix))]
 mod mcp_telemetry_tests;
@@ -883,6 +884,7 @@ pub struct Inner {
     pub stall: StallRecorder,
     pub mcp_url: OnceLock<String>,
     pub cards_tx: broadcast::Sender<CardUpdate>,
+    limit_recovery_sweep_lock: tokio::sync::Mutex<()>,
     /// Relays the store's cards to `cards_tx` in cardSeq order ([card_forward]).
     pub card_forward: card_forward::CardForward,
     live: Mutex<HashMap<ThreadId, LiveThread>>,
@@ -1629,6 +1631,7 @@ impl Host {
                 stall,
                 mcp_url: OnceLock::new(),
                 cards_tx,
+                limit_recovery_sweep_lock: tokio::sync::Mutex::new(()),
                 card_forward: Default::default(),
                 live: Mutex::new(HashMap::new()),
                 actors: Mutex::new(HashMap::new()),
@@ -2152,6 +2155,7 @@ impl Host {
         }
         self.spawn_memory_sampler();
         crate::thread_actions::timers::start(self);
+        limit_recovery::start(self);
         self.spawn_pressure_monitor();
         self.spawn_route_monitor();
         self.spawn_fleet_work();

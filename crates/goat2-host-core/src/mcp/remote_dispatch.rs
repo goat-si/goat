@@ -1160,6 +1160,7 @@ pub(crate) struct PeerRpcClient {
     supports_ui_side_chat_fork: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_MORE_THREAD_COMMANDS].
     supports_ui_more_thread_commands: bool,
+    supports_ui_limit_recovery: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC].
     supports_opencodex_child_sync: bool,
     deadline: tokio::time::Instant,
@@ -1403,6 +1404,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_MORE_THREAD_COMMANDS),
+        supports_ui_limit_recovery: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_LIMIT_RECOVERY),
         deadline,
     })
 }
@@ -5190,6 +5196,20 @@ pub async fn handle_peer_rpc_with_access(
             .await
         }
         PeerRpcBody::UiThreadControl { frame } => {
+            if matches!(
+                frame,
+                goat2_contracts::ClientFrame::UpdateLimitRecovery { .. }
+            ) && !access
+                .is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads))
+            {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Peer is not permitted to control threads on this machine",
+                    false,
+                );
+            }
             if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
                 return PeerRpcResponse::err(
                     req_id,
@@ -5990,6 +6010,11 @@ pub(crate) async fn ui_thread_control(
     // An older peer would refuse the frame shape; say so instead of an opaque refusal (checked before the
     // machine is cleared, so nothing is sent).
     match goat2_host_peer::thread_commands::thread_command_machine(&frame).map(|(_, kind)| kind) {
+        Some(ThreadCommandKind::LimitRecovery) if !client.supports_ui_limit_recovery => {
+            return Err(outdated(
+                "Update the remote machine to manage usage-limit recovery",
+            ));
+        }
         Some(ThreadCommandKind::MarkRead) if !client.supports_ui_mark_read => {
             return Err(outdated(
                 "Update the remote machine to share read state with it",
