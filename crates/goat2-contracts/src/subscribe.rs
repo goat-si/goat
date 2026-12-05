@@ -1791,6 +1791,24 @@ pub enum ClientFrame {
         client_request_id: String,
         bot_id: BotId,
     },
+    ListBotProposals {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    ResolveBotProposal {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        proposal_id: String,
+        accept: bool,
+    },
     ListBotNotes {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -6744,6 +6762,12 @@ impl ClientFrame {
             | Self::ListBotNotes {
                 client_request_id, ..
             }
+            | Self::ListBotProposals {
+                client_request_id, ..
+            }
+            | Self::ResolveBotProposal {
+                client_request_id, ..
+            }
             | Self::ListBotWork {
                 client_request_id, ..
             }
@@ -7239,6 +7263,9 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub bot: Option<BotProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot_proposals: Option<Vec<crate::BotProposal>>,
     /// Result of create_phone_invite (R-D). Holds the invite secret: local UI socket only, never logged. Absent-only.
     #[serde(
         default,
@@ -8390,6 +8417,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         ssh_connect: bool,
+        /// This host supports listing and resolving bot proposals.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        bot_proposals: bool,
         /// True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).
         /// Omitted when false, as a host before this field sends.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -9219,6 +9250,11 @@ pub enum HostFrame {
     BotChanged {
         sub_id: String,
         bot: Box<BotProfile>,
+    },
+    /// A proposed bot changed state (on the `subscribe_cards` stream).
+    BotProposalChanged {
+        sub_id: String,
+        proposal: Box<crate::BotProposal>,
     },
     /// A bot was removed (on the `subscribe_cards` stream).
     BotRemoved { sub_id: String, bot_id: BotId },

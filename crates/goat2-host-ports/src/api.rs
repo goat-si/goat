@@ -522,6 +522,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_ssh_connect(&self) -> bool {
         false
     }
+    /// This host supports bot proposal review commands.
+    fn serves_bot_proposals(&self) -> bool {
+        false
+    }
     /// This host answers `identity_read` and `identity_set` (owner and machine name, first run): sent as
     /// `host_status.machineIdentity`.
     fn serves_machine_identity(&self) -> bool {
@@ -674,6 +678,10 @@ pub struct HostDiagnosticsArgs {
 /// effects. Every method returns the v1 three-shape envelope.
 #[async_trait]
 pub trait McpHost: Send + Sync + 'static {
+    /// Whether bot proposal tools are enabled on this host.
+    fn bot_proposals_enabled(&self) -> bool {
+        false
+    }
     /// Resolve a bearer token. `None` = unknown or revoked token (HTTP 401).
     fn grant(&self, token: &str) -> Option<McpGrant>;
     /// Where keyed call outcomes are kept across restarts (`<dataDir>/mcp-keys/mcp-keys.sqlite`); None
@@ -925,6 +933,26 @@ pub trait McpHost: Send + Sync + 'static {
             ErrorCode::Unavailable,
             "not_supported",
             "no bot notes here",
+            false,
+        )
+    }
+    /// A bot reads pending proposals.
+    async fn bot_proposals(&self, caller: &Caller, args: BotProposalsArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no bot proposals here",
+            false,
+        )
+    }
+    /// A bot proposes a member bot for review.
+    async fn bot_propose(&self, caller: &Caller, args: BotProposeArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no bot proposals here",
             false,
         )
     }
