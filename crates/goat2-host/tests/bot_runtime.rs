@@ -4970,9 +4970,9 @@ async fn a_start_in_progress_when_the_tools_narrow_never_runs_its_turn() {
     assert!(!running(&t, &id));
 }
 
-/// Coordinator 2026-12-05: bot tool limits have a host switch (GOAT2_BOT_TOOLS, on by default
-/// since S1b). Off: host_status.botTools is false and update_bot.tools is refused (the bot is
-/// unchanged); the rest of update_bot works as before.
+/// Coordinator 2026-12-05: bot tool limits have a host switch (GOAT2_BOT_TOOLS, off by default
+/// until the remote half is closed). Off: host_status.botTools is false and update_bot.tools is
+/// refused (the bot is unchanged); the rest of update_bot works as before.
 #[tokio::test]
 async fn with_the_switch_off_bot_tools_are_not_offered_or_kept() {
     let t = setup_opts(|o| {
@@ -5006,10 +5006,10 @@ fn tools_on(o: &mut HostOptions) {
 }
 
 #[test]
-fn bot_tools_are_on_by_default_since_s1b() {
+fn bot_tools_are_off_unless_the_switch_is_set() {
     let o = HostOptions::new("/tmp/x".into(), 1, "t".into(), "/tmp".into());
     assert_eq!(
         o.bot_tools_enabled,
-        std::env::var("GOAT2_BOT_TOOLS").as_deref() != Ok("0")
+        std::env::var("GOAT2_BOT_TOOLS").as_deref() == Ok("1")
     );
 }

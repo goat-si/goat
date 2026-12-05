@@ -253,9 +253,10 @@ pub struct HostOptions {
     /// commands, MCP thread.start/thread.launch/task.create, remote launch/task), `default`/`inherit` are accepted,
     /// a thread saved in Plan is served and run as default, and providers report Plan unsupported. Tests turn it on.
     pub plan_mode_enabled: bool,
-    /// The host switch for bot tool limits (lane goat2_p7_host_events, coordinator 2026-12-05): on
-    /// by default since S1b fences a narrowed bot's remote work too; `GOAT2_BOT_TOOLS=0` turns it
-    /// off. Off: `host_status.botTools` is false and `update_bot.tools` is refused.
+    /// The host switch for bot tool limits (`GOAT2_BOT_TOOLS=1`; lane goat2_p7_host_events,
+    /// coordinator 2026-12-05): off by default. S1b cancels a narrowed bot's remote work, but two
+    /// races around a launch in flight are still open (S1b review R2), so it stays off until they
+    /// close. Off: `host_status.botTools` is false and `update_bot.tools` is refused.
     pub bot_tools_enabled: bool,
     pub data_dir: PathBuf,
     pub clone_allowed_roots: Option<Vec<PathBuf>>,
@@ -503,7 +504,7 @@ impl HostOptions {
             stop_agents_wait: Duration::from_secs(10),
             provider_handoff: true,
             plan_mode_enabled: false,
-            bot_tools_enabled: std::env::var(crate::bot::tools::SWITCH_ENV).as_deref() != Ok("0"),
+            bot_tools_enabled: std::env::var(crate::bot::tools::SWITCH_ENV).as_deref() == Ok("1"),
             auto_settle_after: Some(Duration::from_millis(
                 (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
                     * crate::thread_actions::rules::DAY_MS) as u64,
