@@ -275,13 +275,7 @@ async fn overflow_requeues_run(warm: bool, hard: bool) {
             Some((100_000_000_000, 200_000_000_000))
         }
     });
-    let t = setup_with_policy(
-        Some(reader),
-        Some(1),
-        Duration::from_secs(30),
-        Some(true),
-    )
-    .await;
+    let t = setup_with_policy(Some(reader), Some(1), Duration::from_secs(30), Some(true)).await;
     let id = start_thread(&t, "overflow-pending").await;
     if warm {
         eventually("first run", || running(&t, &id)).await;
@@ -425,13 +419,7 @@ async fn pressure_requeues_after_start_slot(hard: bool) {
             Some((1_000_000_000, 200_000_000_000))
         }
     });
-    let t = setup_with_policy(
-        Some(reader),
-        Some(2),
-        Duration::from_secs(30),
-        Some(true),
-    )
-    .await;
+    let t = setup_with_policy(Some(reader), Some(2), Duration::from_secs(30), Some(true)).await;
     t.fake.hold_starts(true);
     let first = start_thread(&t, "overflow-slot-first").await;
     eventually("first engine holds slot", || t.fake.starts_in_flight() == 1).await;
