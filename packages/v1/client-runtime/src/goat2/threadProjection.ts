@@ -62,6 +62,8 @@ import {
   type ChildSubagentDraft,
 } from "./threadProjectionSubagents.ts";
 import {
+  createGoat2ResultWatermarks,
+  isSessionResult,
   selectProjectedUserNotified,
   type Goat2UserNotifiedDraft,
 } from "./threadProjectionUserNotified.ts";
@@ -777,6 +779,23 @@ const makeBaseItem = (id: string, threadId: string, runId: string | null, ordina
   ordinal, status, title, startedAt, completedAt, updatedAt,
 });
 
+/**
+ * An engine's own user_message for a person's input (Muse, ACP and OpenCode pass one through carrying the host
+ * input id) replaces the projected input row, which held the read time (run.started / input.delivered). An engine
+ * only echoes a message it took into a run, so the echo keeps that input's run and read time when the engine left
+ * them out (no runId, not completed, or no completedAt), and the bot chat can say "Read".
+ */
+function withEchoReadTime(item: TurnItem, lineRunId: string, input: Goat2InputDraft | undefined): TurnItem {
+  if (!isKnownTurnItem(item) || item.type !== "user_message") return item;
+  if (item.createdBy === "agent" || item.createdBy === "system") return item;
+  if (item.runId !== null && item.status === "completed" && item.completedAt !== null) return item;
+  const readAt =
+    input?.readAt != null
+      ? DateTime.formatIso(input.readAt)
+      : (item.completedAt ?? item.startedAt ?? item.updatedAt);
+  return { ...item, runId: item.runId ?? input?.runId ?? lineRunId, status: "completed", completedAt: readAt };
+}
+
 /** Projects a GOAT 2 thread state into a schema-validated v1 OrchestrationV2ThreadProjection. */
 export function projectGoat2Thread(
   state: Goat2ThreadState,
@@ -798,6 +817,11 @@ export function projectGoat2Thread(
   const requests = new Map<string, RequestDraft>();
   const completedByKey = new Map<string, { readonly seq: number; readonly runId: string; readonly item: TurnItem }>();
   const coveredUserInputIds = new Set<string>();
+  // Bot threads: completed assistant messages met after their run's delivered result (threadProjectionUserNotified.ts).
+  const resultWatermarks = createGoat2ResultWatermarks();
+  // A trimmed log's fold (capLines) or a subscription's checkpoint still names the active run and its messages.
+  if (state.checkpointFold !== null) resultWatermarks.seedFold(state.checkpointFold);
+  const postResultCompletedKeys = new Set<string>();
   const childCardsById = new Map<string, ThreadCard>(
     (options?.childCards ?? []).map((card) => [
       card.machine ? encodeRemoteMachineThreadId(card.machine.nodeId, card.id) : card.id,
@@ -951,6 +975,7 @@ export function projectGoat2Thread(
     }
     const at = applyMetaLine(meta, line, threadId);
     const prevRunId = currentRunId;
+    resultWatermarks.observe(line);
     switch (line.type) {
       case "checkpoint":
         if (latestUsage === undefined && line.card.contextUsage !== undefined) latestUsage = line.card.contextUsage;
@@ -992,6 +1017,14 @@ export function projectGoat2Thread(
         const key = `${line.runId}\u0000${line.item.id}`;
         const prev = completedByKey.get(key);
         completedByKey.set(key, { seq: prev?.seq ?? line.seq, runId: line.runId, item: line.item });
+        if (
+          prev === undefined &&
+          isKnownTurnItem(line.item) &&
+          line.item.type === "assistant_message" &&
+          resultWatermarks.hides(line.runId)
+        ) {
+          postResultCompletedKeys.add(key);
+        }
         if (isKnownTurnItem(line.item)) {
           if (line.item.type === "assistant_message" && line.item.text.length > 0) meta.latestAnswerExcerpt = line.item.text.slice(0, 160);
           if (line.item.type === "user_message") {
@@ -1098,6 +1131,7 @@ export function projectGoat2Thread(
             ...(line.source !== undefined ? { source: line.source } : {}),
             text,
             at,
+            ...(isSessionResult(line) && resultWatermarks.hides(line.runId) ? { answersRun: true } : {}),
           });
         }
         break;
@@ -1221,10 +1255,15 @@ export function projectGoat2Thread(
     (typeof effectiveCard?.botId === "string" && effectiveCard.botId.trim().length > 0) ||
     effectiveCard?.kind === "bot" ||
     isGoatBotSessionThreadId(threadId);
+  // After a run's delivered result its assistant text is turn-closing chatter: completed ones met after the result,
+  // and live ones while the run's result stands (no steer since).
+  const hiddenAfterResult = (key: string) => isBotThread && postResultCompletedKeys.has(key);
+  const liveAfterResult = (runId: string | null) => isBotThread && resultWatermarks.hides(runId);
   const completedAssistantTextsByRun = new Map<string, Array<string>>();
   const activeStreamingTexts: Array<string> = [];
   if (isBotThread && userNotifiedLines.length > 0) {
-    for (const entry of completedByKey.values()) {
+    for (const [key, entry] of completedByKey) {
+      if (hiddenAfterResult(key)) continue;
       if (!isKnownTurnItem(entry.item) || entry.item.type !== "assistant_message") continue;
       const trimmed = entry.item.text.trim();
       if (trimmed.length === 0) continue;
@@ -1235,10 +1274,17 @@ export function projectGoat2Thread(
     if (!fenced) {
       for (const [rawId, text] of Object.entries(state.streaming)) {
         const kind = state.streamKinds[rawId] ?? "assistant_text";
-        if (kind === "assistant_text" && text.trim().length > 0) activeStreamingTexts.push(text.trim());
+        if (kind === "assistant_text" && text.trim().length > 0 && !liveAfterResult(activeRunId)) {
+          activeStreamingTexts.push(text.trim());
+        }
       }
       for (const item of Object.values(state.running)) {
-        if (isKnownTurnItem(item) && item.type === "assistant_message" && item.text.trim().length > 0) {
+        if (
+          isKnownTurnItem(item) &&
+          item.type === "assistant_message" &&
+          item.text.trim().length > 0 &&
+          !liveAfterResult(item.runId ?? activeRunId)
+        ) {
           activeStreamingTexts.push(item.text.trim());
         }
       }
@@ -1260,7 +1306,9 @@ export function projectGoat2Thread(
     | { readonly kind: "child"; readonly seq: number; readonly draft: ChildSubagentDraft }
     | { readonly kind: "interrupt_result"; readonly seq: number; readonly runId: string; readonly at: DateTime.Utc };
   const timeline: Array<SeqEntry> = [
-    ...[...completedByKey.values()].map((e) => ({ kind: "completed" as const, ...e })),
+    ...[...completedByKey]
+      .filter(([key]) => !hiddenAfterResult(key))
+      .map(([, e]) => ({ kind: "completed" as const, ...e })),
     ...[...inputs.values()]
       .filter(
         (i) =>
@@ -1294,13 +1342,15 @@ export function projectGoat2Thread(
       });
       if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: true });
     } else if (entry.kind === "completed") {
+      let source = entry.item;
       if (isKnownTurnItem(entry.item) && entry.item.type === "user_message") {
-        const matchedInput = inputs.get(entry.item.messageId);
+        const matchedInput = inputs.get(entry.item.messageId) ?? inputs.get(entry.item.id);
         if (matchedInput?.isChildWake === true) continue;
+        source = withEchoReadTime(entry.item, entry.runId, matchedInput);
       }
-      const targetId = allocId(entry.item.id, entry.runId);
-      const matched = requestForItem(entry.item, entry.runId);
-      const source = matched && isKnownTurnItem(entry.item) && entry.item.type === "user_input_request" ? { ...entry.item, requestId: matched.opened.requestId } : entry.item;
+      const targetId = allocId(source.id, entry.runId);
+      const matched = requestForItem(source, entry.runId);
+      if (matched && isKnownTurnItem(source) && source.type === "user_input_request") source = { ...source, requestId: matched.opened.requestId };
       const projected = projectTurnItem(scopeRemoteTurnItem(targetId === source.id ? source : { ...source, id: targetId }, threadId));
       if (projected === null) continue;
       const out = state.toolOutput[entry.item.id];
@@ -1330,6 +1380,8 @@ export function projectGoat2Thread(
         messageId: itemId,
         text: entry.notified.text,
         streaming: false,
+        // The result that answers the run in full is its final answer (v1 marks it `final_answer`; zen keeps it).
+        ...(entry.notified.answersRun === true ? { phase: "final_answer" } : {}),
       });
       if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: true });
     } else if (entry.kind === "child") {
@@ -1397,6 +1449,10 @@ export function projectGoat2Thread(
   const handledOutputs = new Set<string>();
   if (!fenced) {
     for (const [rawId, rItem] of Object.entries(state.running)) {
+      if (isKnownTurnItem(rItem) && rItem.type === "assistant_message" && liveAfterResult(rItem.runId ?? activeRunId)) {
+        handledStreaming.add(rawId);
+        continue;
+      }
       const targetId = allocId(rawId, rItem.runId ?? activeRunId);
       const liveText = state.streaming[rawId];
       const matched = requestForItem(rItem, rItem.runId ?? activeRunId);
@@ -1417,6 +1473,7 @@ export function projectGoat2Thread(
     for (const [rawId, text] of Object.entries(state.streaming)) {
       if (handledStreaming.has(rawId)) continue;
       const kind = state.streamKinds[rawId] ?? "assistant_text";
+      if (kind === "assistant_text" && liveAfterResult(activeRunId)) continue;
       const itemId = allocId(rawId, activeRunId);
       maxOrdinal += 1;
       const base = makeBaseItem(itemId, threadId, activeRunId, maxOrdinal, "running", activeRun?.startedAt ?? effectiveUpdatedAt, null, effectiveUpdatedAt);
@@ -1735,5 +1792,13 @@ export function projectGoat2Thread(
     environmentId: options?.environmentId,
     threadId,
   });
+  if (isBotThread) botThreadProjections.add(projection);
   return projection;
+}
+
+const botThreadProjections = new WeakSet<OrchestrationV2ThreadProjection>();
+
+/** Whether `projectGoat2Thread` read this projection's thread as a bot's (its bot id, card kind or session id). */
+export function isGoat2BotThreadProjection(projection: OrchestrationV2ThreadProjection): boolean {
+  return botThreadProjections.has(projection);
 }

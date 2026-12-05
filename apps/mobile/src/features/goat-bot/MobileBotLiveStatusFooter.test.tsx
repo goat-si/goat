@@ -86,7 +86,9 @@ vi.mock("../settings/appearance/useScaledTextRole", () => ({
   useScaledTextRole: () => ({ fontSize: 13, lineHeight: 18 }),
 }));
 
-import { deriveMobileBotLiveStatus } from "./mobileBotLiveStatus";
+import * as DateTime from "effect/DateTime";
+
+import { deriveMobileBotLiveStatus, mobileBotDeliveredResultAt } from "./mobileBotLiveStatus";
 import { MobileBotLiveStatusFooter } from "./MobileBotLiveStatusFooter";
 
 let unmount: (() => Promise<void>) | null = null;
@@ -215,6 +217,67 @@ it("derives all 5 live status states without leaking raw tool names", () => {
       activityWait: null,
     }),
   ).toBeNull();
+});
+
+// Live repro 2026-12-06 00:22 KST: after the bot's goat_send_to_user result, "• • • Thinking" stayed under the answer
+// while the model closed its turn.
+const time = (second: number) => DateTime.makeUnsafe(Date.parse("2026-12-06T00:22:00.000Z") + second * 1000);
+const turnItem = (id: string, type: string, second: number, extra: Record<string, unknown> = {}) =>
+  ({
+    position: 0,
+    visibility: "local",
+    sourceThreadId: "bot",
+    sourceItemId: id,
+    item: { id, type, runId: "run-1", status: "completed", startedAt: time(second), completedAt: time(second), ...extra },
+  }) as unknown as OrchestrationV2ProjectedTurnItem;
+const person = (id: string, second: number, extra: Record<string, unknown> = {}) =>
+  turnItem(id, "user_message", second, { inputIntent: "turn_start", ...extra });
+const result = (second: number) =>
+  ({
+    ...turnItem("user-notified:9", "assistant_message", second, { phase: "final_answer", streaming: false }),
+    visibility: "synthetic",
+  }) as OrchestrationV2ProjectedTurnItem;
+const sendCall = turnItem("send", "dynamic_tool", 2);
+
+it("finds the active run's delivered result, reopened by a steer, new words or a later tool", () => {
+  const answered = [person("in-1", 1), result(3), sendCall];
+  expect(mobileBotDeliveredResultAt(answered, "run-1")).toBe(DateTime.toEpochMillis(time(3)));
+  expect(mobileBotDeliveredResultAt(answered, "run-2")).toBeNull();
+  expect(mobileBotDeliveredResultAt([person("in-1", 1), turnItem("ack", "assistant_message", 2, { streaming: false })], "run-1")).toBeNull();
+  // The engine's own final answer is not a delivered goat_send_to_user result.
+  expect(
+    mobileBotDeliveredResultAt([person("in-1", 1), turnItem("codex", "assistant_message", 2, { phase: "final_answer", streaming: false })], "run-1"),
+  ).toBeNull();
+  expect(mobileBotDeliveredResultAt([...answered, person("in-2", 4, { inputIntent: "steer" })], "run-1")).toBeNull();
+  expect(mobileBotDeliveredResultAt([...answered, turnItem("c-2", "command_execution", 5)], "run-1")).toBeNull();
+  // A follow-up still waiting in the queue does not reopen the run.
+  expect(
+    mobileBotDeliveredResultAt([...answered, person("in-3", 4, { status: "pending", inputIntent: "queued_turn", runId: "in-3" })], "run-1"),
+  ).toBe(DateTime.toEpochMillis(time(3)));
+});
+
+it("stays quiet after a delivered result, and says Working only for a tool started after it", () => {
+  const status = (visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>, resultDeliveredAt: number | null) =>
+    deriveMobileBotLiveStatus({
+      chatRunStatus: "running",
+      hasPendingRequest: false,
+      turnsWaitingCount: 0,
+      reading: false,
+      streamingReplyCount: 0,
+      visibleTurnItems,
+      activeBackgroundCount: 0,
+      activityWait: null,
+      resultDeliveredAt,
+    });
+  const at = DateTime.toEpochMillis(time(3));
+  expect(status([result(3)], at)).toBeNull();
+  expect(status([result(3), turnItem("send", "dynamic_tool", 2, { status: "running" })], at)).toBeNull();
+  expect(status([result(3), turnItem("later", "command_execution", 5, { status: "running" })], at)).toEqual({
+    kind: "phase",
+    phase: "working",
+    label: "Working",
+  });
+  expect(status([], null)).toEqual({ kind: "phase", phase: "thinking", label: "Thinking" });
 });
 
 it("renders bare borderless bouncing dots + phase label and stops motion when reduced motion or !inView", async () => {

@@ -1,0 +1,11 @@
+# gh (GitHub CLI) release archives scripts/release/ensure-gh.sh may download when gh is not on PATH.
+# Lines copied verbatim from the official gh_2.106.1_checksums.txt of the cli/cli release v2.106.1, fetched over
+# HTTPS from https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_checksums.txt on 2026-12-05
+# (that file's sha256 ab339c5bf27a31b17ea7f705aaaa649e96bdc5a490ae169ccf0fc66b13fe5484 equals the asset digest the
+# GitHub releases API reports for it). Bump together with GH_VERSION in ensure-gh.sh.
+1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d  gh_2.106.1_linux_amd64.tar.gz
+b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024  gh_2.106.1_linux_arm64.tar.gz
+58e9120d5a62718d5e9f467478e58177fe27a5764c421181742bcd10d961a5ba  gh_2.106.1_macOS_amd64.zip
+629e8b6ea3d0e915091e65ef6477515c839885eba7c188383dc8773702c746d1  gh_2.106.1_macOS_arm64.zip
+13a7ffb0aee8d0a172a6749916dd6d7b6b5013d4c3b08ef0533c6be769f61425  gh_2.106.1_windows_amd64.zip
+b52787c41fe94a0b38b33c703e24214fc74b05181f9f64d3c628e720e6867396  gh_2.106.1_windows_arm64.zip

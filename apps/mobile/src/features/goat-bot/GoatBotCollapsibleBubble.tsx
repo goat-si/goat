@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
+import { hasGoatBotLiveVisual } from "./goatBotLiveVisuals";
 
 export const GOAT_BOT_COLLAPSE_MAX_CHARS = 500;
 export const GOAT_BOT_COLLAPSE_MAX_LINES = 12;
@@ -10,6 +11,7 @@ export const GOAT_BOT_COLLAPSE_MAX_HEIGHT = 240;
 /**
  * Long non-streaming bot replies (over ~500 chars or 12 lines, headings or not) fold cleanly
  * in-place with a subtle fade and a neutral Show more toggle.
+ * A reply holding a live visual never folds: the fold would clip the chart or page.
  */
 export function shouldCollapseGoatBotBubble(input: {
   readonly text: string;
@@ -17,8 +19,10 @@ export function shouldCollapseGoatBotBubble(input: {
 }): boolean {
   if (input.streaming === true) return false;
   const trimmed = input.text.trim();
-  if (trimmed.length > GOAT_BOT_COLLAPSE_MAX_CHARS) return true;
-  return trimmed.split("\n").length > GOAT_BOT_COLLAPSE_MAX_LINES;
+  const long =
+    trimmed.length > GOAT_BOT_COLLAPSE_MAX_CHARS ||
+    trimmed.split("\n").length > GOAT_BOT_COLLAPSE_MAX_LINES;
+  return long && !hasGoatBotLiveVisual(trimmed);
 }
 
 export function GoatBotCollapsibleBubble(props: {

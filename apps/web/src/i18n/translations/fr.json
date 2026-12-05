@@ -3250,6 +3250,8 @@
   "settings.projects.scripts.addFailed": "Échec de l’ajout du script",
   "settings.projects.scripts.removeConfirm": "Retirer le script « {name} » ?\n\nCela retire le script de « {project} ».",
   "settings.projects.scripts.removeFailed": "Échec du retrait du script « {name} »",
+  "settings.projects.scripts.disableRepositoryActions": "Désactiver les actions du dépôt pour ce projet",
+  "settings.projects.scripts.repositoryActionsUpdateFailed": "Impossible de mettre à jour les actions du dépôt",
   "settings.projects.scripts.title": "Scripts",
   "settings.projects.scripts.description": "Commandes enregistrées sur ce projet pour la configuration des arbres de travail, la clôture, les vérifications automatiques et les exécutions rapides.",
   "settings.projects.scripts.add": "Ajouter un script",

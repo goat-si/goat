@@ -49,6 +49,20 @@ describe("botAnswers", () => {
     expect(answerFor(answers, "m-2")?.key).toBe("m-2");
     expect(answerFor(answers, "nope")).toBeUndefined();
   });
+
+  it("leaves out the run's turn-closing chatter after its delivered result, and keeps replies to a steer", () => {
+    const at = (seq: number) => "2026-11-30T00:00:0" + seq + ".000Z";
+    const answer = (seq: number, id: string, text: string) =>
+      makeLine(seq, at(seq), { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", id, at(seq), { type: "assistant_message", messageId: "m-" + id, text, streaming: false }) });
+    const answers = botAnswers([
+      makeLine(0, at(0), { type: "run.started", runId: "r", inputIds: ["i-1"], generation: 1, engineRef: null }),
+      makeLine(1, at(1), { type: "user.notified", runId: "r", kind: "result", source: "session", text: "안녕하세요! GOAT입니다." }),
+      answer(2, "a-1", "전송했습니다."),
+      makeLine(3, at(3), { type: "input.delivered", inputId: "i-2", runId: "r", as: "steer", outcome: "accepted" }),
+      answer(4, "a-2", "Reply to the steer."),
+    ]);
+    expect(answers.map((a) => a.text)).toEqual(["안녕하세요! GOAT입니다.", "Reply to the steer."]);
+  });
 });
 
 describe("reply quote", () => {
@@ -84,6 +98,15 @@ describe("isLongBotBubble", () => {
     const structuredDoc = "# Title\n\n## One\n\n" + "Detail text here. ".repeat(20) + "\n\n## Two\n\n" + "More detail here. ".repeat(20);
     expect(isLongBotBubble(structuredDoc)).toBe(true);
     expect(isLongBotBubble("# Note\n\n## A\n\nShort.")).toBe(false);
+  });
+
+  it("never folds a bubble holding a live visual (live-html or chart-json), long or not", () => {
+    const notes = Array.from({ length: 16 }, (_, i) => `Line ${i + 1}`).join("\n");
+    expect(isLongBotBubble(["```live-html", "<div>chart</div>", "```", notes].join("\n"))).toBe(false);
+    expect(isLongBotBubble(["```chart-json title=\"Orders\"", "{}", "```", notes].join("\n"))).toBe(false);
+    expect(isLongBotBubble(["```html", "<div>chart</div>", "```", notes].join("\n"))).toBe(true);
+    // A visual quoted inside another fence is code, not a visual.
+    expect(isLongBotBubble(["````md", "```live-html", "<b>x</b>", "```", "````", notes].join("\n"))).toBe(true);
   });
 });
 

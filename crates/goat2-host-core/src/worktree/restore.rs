@@ -41,7 +41,8 @@ use super::directory::{
 };
 use super::git::{Git, GitOptions, QUICK_TIMEOUT, complete};
 use super::setup_script::{
-    ProjectScriptSpec, default_shell, resolve_setup_script, run_setup_script,
+    ProjectScriptSpec, SetupScriptEnvOptions, SetupScriptGuardOptions, default_shell,
+    resolve_project_setup_with_source, run_setup_script_guarded_with_started,
 };
 use super::snapshot::{SnapshotRow, now_ms, sync_dir_after_rename};
 use super::wiring::workspace_changed;
@@ -1614,16 +1615,55 @@ pub(crate) fn verify_restore_setup_script(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_async_setup(
+async fn run_restore_setup(
+    data_dir: &Path,
+    shell: &Path,
+    script: &ProjectScriptSpec,
+    file_source: bool,
+    project_root: &Path,
+    worktree: &Path,
+    on_line: Arc<dyn Fn(&str) + Send + Sync>,
+    started_tx: Option<tokio::sync::oneshot::Sender<std::io::Result<()>>>,
+) -> std::io::Result<super::setup_script::SetupCompletion> {
+    let home = std::env::var_os("HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let scratch = home.as_deref().and_then(|h| {
+        super::directory::resolve_worktree_scratch_dir(Some(h), worktree, worktree).ok()
+    });
+    let opts = SetupScriptEnvOptions {
+        scratch_dir: scratch.as_deref(),
+        home: home.as_deref(),
+    };
+    run_setup_script_guarded_with_started(
+        shell,
+        script,
+        project_root,
+        worktree,
+        &opts,
+        on_line,
+        SetupScriptGuardOptions {
+            cancel: None,
+            file_policy_data_dir: file_source.then_some(data_dir),
+            started_tx,
+        },
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn spawn_async_setup(
     host: crate::core::Host,
     since: crate::projects::scripts::ScriptEpochs,
     thread_id: ThreadId,
     data_dir: PathBuf,
     script: ProjectScriptSpec,
     stop_on_settle: bool,
+    file_source: bool,
     project_root: PathBuf,
     worktree_path: PathBuf,
-) {
+) -> WorkspaceSetupScript {
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let shell = host
         .inner
         .opts
@@ -1637,6 +1677,7 @@ fn spawn_async_setup(
                 script = %script.name,
                 "async restore setup script skipped: worktree became busy"
             );
+            let _ = started_tx.send(Err(std::io::Error::other("worktree became busy")));
             return;
         };
         if let Err(reason) =
@@ -1648,13 +1689,14 @@ fn spawn_async_setup(
                 reason = %reason,
                 "async restore setup script refused"
             );
+            let _ = started_tx.send(Err(std::io::Error::other(reason)));
             return;
         }
         if stop_on_settle {
             match host
                 .inner
                 .project_scripts
-                .spawn_tracked_script(
+                .spawn_tracked_setup_script(
                     since,
                     thread_id,
                     worktree_path.to_string_lossy().into_owned(),
@@ -1663,10 +1705,12 @@ fn spawn_async_setup(
                     &script.command,
                     &project_root,
                     true,
+                    file_source.then_some(&script),
                 )
                 .await
             {
                 Ok(handle) => {
+                    let _ = started_tx.send(Ok(()));
                     // Hold `_hold` (the shared worktree lease) until the tracked setup script
                     // exits or is terminated on settle, and log non-zero exits like the
                     // non-tracked path.
@@ -1687,12 +1731,24 @@ fn spawn_async_setup(
                         error = %e,
                         "async restore tracked setup script did not start"
                     );
+                    let _ = started_tx.send(Err(e));
                 }
             }
             return;
         }
         let on_line: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_| {});
-        match run_setup_script(&shell, &script, &project_root, &worktree_path, on_line).await {
+        match run_restore_setup(
+            &data_dir,
+            &shell,
+            &script,
+            file_source,
+            &project_root,
+            &worktree_path,
+            on_line,
+            Some(started_tx),
+        )
+        .await
+        {
             Ok(done) if done.exit_code == Some(0) => {}
             Ok(done) => tracing::warn!(
                 worktree = %worktree_path.display(),
@@ -1708,6 +1764,17 @@ fn spawn_async_setup(
             ),
         }
     });
+    match started_rx.await {
+        Ok(Ok(())) => WorkspaceSetupScript::Started,
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "async restore setup did not start");
+            WorkspaceSetupScript::Failed
+        }
+        Err(_) => {
+            tracing::warn!("async restore setup ended before reporting start");
+            WorkspaceSetupScript::Failed
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2339,7 +2406,7 @@ async fn restore_in_place(
     )
     .await;
 
-    let (restored_from, head_sha, async_setup, setup_status) = match outcome {
+    let (restored_from, head_sha, async_setup, mut setup_status) = match outcome {
         Ok(ok) => ok,
         Err(mut err) => {
             if let Some(aside) = aside_path.as_deref()
@@ -2370,23 +2437,25 @@ async fn restore_in_place(
     ) {
         tracing::warn!(thread = %thread_id, %error, "could not record the restored worktree's ownership");
     }
-    if let Some(script) = async_setup {
+    if let Some((script, file_source)) = async_setup {
         let stop_on_settle = loaded
             .project_scripts
             .iter()
             .find(|s| s.id.as_str() == script.id)
             .and_then(|s| s.stop_on_settle)
             .unwrap_or(false);
-        spawn_async_setup(
+        setup_status = spawn_async_setup(
             host.clone(),
             since,
             thread_id.clone(),
             host.inner.opts.data_dir.clone(),
             script,
             stop_on_settle,
+            file_source,
             loaded.project_root.clone(),
             loaded.worktree_path.clone(),
-        );
+        )
+        .await;
     }
 
     Ok(ThreadWorkspaceRestoreResult {
@@ -2411,7 +2480,7 @@ async fn restore_folder(
     (
         WorkspaceRestoredFrom,
         String,
-        Option<ProjectScriptSpec>,
+        Option<(ProjectScriptSpec, bool)>,
         WorkspaceSetupScript,
     ),
     RestoreError,
@@ -2593,11 +2662,35 @@ async fn restore_folder(
             .map_err(|e| RestoreError::failed(RestoreErrorKind::VerifyFailed, e))?;
     }
 
-    let setup_script = resolve_setup_script(&loaded.project_scripts, &loaded.worktree_path);
-    let mut async_setup: Option<ProjectScriptSpec> = None;
+    let setup_script = match resolve_project_setup_with_source(
+        data_dir,
+        &loaded.project_root,
+        &loaded.worktree_path,
+    ) {
+        Ok(script) => script,
+        Err(e) => {
+            if !lenient {
+                handle_post_apply_failure(
+                    git,
+                    data_dir,
+                    &loaded.project_root,
+                    &loaded.worktree_path,
+                    &loaded.branch,
+                    &state,
+                    archived_path,
+                )
+                .await;
+            }
+            return Err(RestoreError::failed(
+                RestoreErrorKind::SetupFailed,
+                format!("Could not resolve setup script: {e}"),
+            ));
+        }
+    };
+    let mut async_setup: Option<(ProjectScriptSpec, bool)> = None;
     let setup_status = match &setup_script {
         None => WorkspaceSetupScript::None,
-        Some(script) if script.is_async() => {
+        Some((script, file_source)) if script.is_async() => {
             if let Err(msg) = verify_restore_setup_script(
                 data_dir,
                 &loaded.project_root,
@@ -2618,10 +2711,10 @@ async fn restore_folder(
                 }
                 return Err(RestoreError::failed(RestoreErrorKind::SetupFailed, msg));
             }
-            async_setup = Some(script.clone());
+            async_setup = Some((script.clone(), *file_source));
             WorkspaceSetupScript::Started
         }
-        Some(script) => {
+        Some((script, file_source)) => {
             let setup_err = match verify_restore_setup_script(
                 data_dir,
                 &loaded.project_root,
@@ -2632,12 +2725,15 @@ async fn restore_folder(
                 Ok(()) => {
                     let shell = default_shell();
                     let on_line: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_| {});
-                    let run_result = run_setup_script(
+                    let run_result = run_restore_setup(
+                        data_dir,
                         &shell,
                         script,
+                        *file_source,
                         &loaded.project_root,
                         &loaded.worktree_path,
                         on_line,
+                        None,
                     )
                     .await;
                     match run_result {
@@ -3035,20 +3131,28 @@ async fn start_fresh(
         .map_err(|e| kept_note(RestoreErrorKind::VerifyFailed, e))?;
     }
 
-    let setup_script = resolve_setup_script(&loaded.project_scripts, &new_path);
-    let mut async_setup: Option<ProjectScriptSpec> = None;
-    let setup_status = match &setup_script {
+    let setup_script =
+        resolve_project_setup_with_source(&data_dir, &loaded.project_root, &new_path).map_err(
+            |e| {
+                kept_note(
+                    RestoreErrorKind::SetupFailed,
+                    format!("Could not resolve setup script: {e}"),
+                )
+            },
+        )?;
+    let mut async_setup: Option<(ProjectScriptSpec, bool)> = None;
+    let mut setup_status = match &setup_script {
         None => WorkspaceSetupScript::None,
-        Some(script) if script.is_async() => {
+        Some((script, file_source)) if script.is_async() => {
             if let Err(msg) =
                 verify_restore_setup_script(&data_dir, &loaded.project_root, &new_path, script)
             {
                 return Err(kept_note(RestoreErrorKind::SetupFailed, msg));
             }
-            async_setup = Some(script.clone());
+            async_setup = Some((script.clone(), *file_source));
             WorkspaceSetupScript::Started
         }
-        Some(script) => {
+        Some((script, file_source)) => {
             if let Err(msg) =
                 verify_restore_setup_script(&data_dir, &loaded.project_root, &new_path, script)
             {
@@ -3056,7 +3160,18 @@ async fn start_fresh(
             }
             let shell = default_shell();
             let on_line: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_| {});
-            match run_setup_script(&shell, script, &loaded.project_root, &new_path, on_line).await {
+            match run_restore_setup(
+                &data_dir,
+                &shell,
+                script,
+                *file_source,
+                &loaded.project_root,
+                &new_path,
+                on_line,
+                None,
+            )
+            .await
+            {
                 Ok(done) if done.exit_code == Some(0) => WorkspaceSetupScript::Started,
                 Ok(done) => {
                     let code = done
@@ -3174,23 +3289,25 @@ async fn start_fresh(
     }
     drop(new_lease);
     drop(_prev_lease);
-    if let Some(script) = async_setup {
+    if let Some((script, file_source)) = async_setup {
         let stop_on_settle = loaded
             .project_scripts
             .iter()
             .find(|s| s.id.as_str() == script.id)
             .and_then(|s| s.stop_on_settle)
             .unwrap_or(false);
-        spawn_async_setup(
+        setup_status = spawn_async_setup(
             host.clone(),
             since,
             thread_id.clone(),
             data_dir.clone(),
             script,
             stop_on_settle,
+            file_source,
             loaded.project_root.clone(),
             new_path.clone(),
-        );
+        )
+        .await;
     }
 
     Ok(ThreadWorkspaceRestoreResult {
@@ -3207,4 +3324,58 @@ async fn start_fresh(
         setup_script: setup_status,
         started_from: Some(started_from),
     })
+}
+
+#[cfg(all(test, unix))]
+mod repository_policy_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn captured_repository_setup_is_refused_after_policy_change() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        let data = temp.path().join("data");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(root.join("goat.json"), r#"{"scripts":[{"name":"setup","command":"touch sentinel","runOnWorktreeCreate":true,"async":false}]}"#).unwrap();
+        let mut project = serde_json::json!({
+            "id":"p", "title":"p", "workspaceRoot":root.to_str().unwrap(),
+            "defaultModelSelection":null, "scripts":[], "createdAt":"2026-01-01T00:00:00Z",
+            "updatedAt":"2026-01-01T00:00:00Z", "deletedAt":null
+        });
+        let write_project = |p: &serde_json::Value| {
+            std::fs::write(
+                data.join("projects.json"),
+                serde_json::json!({"version":1,"projects":[p]}).to_string(),
+            )
+            .unwrap();
+        };
+        write_project(&project);
+        let (script, file_source) = resolve_project_setup_with_source(&data, &root, &root)
+            .unwrap()
+            .unwrap();
+        assert!(file_source);
+        super::super::setup_script::approve_project_setup_script(&data, &root, &root, &script)
+            .unwrap();
+        project["repositoryActionsEnabled"] = false.into();
+        write_project(&project);
+        assert!(
+            resolve_project_setup_with_source(&data, &root, &root)
+                .unwrap()
+                .is_none()
+        );
+        let result = run_restore_setup(
+            &data,
+            Path::new("/bin/sh"),
+            &script,
+            file_source,
+            &root,
+            &root,
+            Arc::new(|_| {}),
+            None,
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(!root.join("sentinel").exists());
+    }
 }

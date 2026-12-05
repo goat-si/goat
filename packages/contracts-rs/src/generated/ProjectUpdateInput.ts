@@ -9,7 +9,7 @@ import type { ThreadEnvModeKnown } from "./ThreadEnvModeKnown.ts";
  * `project.update` parameters (tools.ts:108; `ProjectUpdatePayload` project.ts:203-222). Omitted fields
  * stay unchanged. The result is the updated [Project].
  */
-export type ProjectUpdateInput = { projectId: ProjectId, title?: string, workspaceRoot?: string, defaultModelSelection?: ClosedModelSelection | null, autoPull?: boolean,
+export type ProjectUpdateInput = { projectId: ProjectId, title?: string, workspaceRoot?: string, defaultModelSelection?: ClosedModelSelection | null, autoPull?: boolean, repositoryActionsEnabled?: boolean,
 /**
  * v1 `ProjectIconOverride`: only the known kinds are accepted from a tool.
  */
