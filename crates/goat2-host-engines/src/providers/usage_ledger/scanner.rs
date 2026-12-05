@@ -23,7 +23,8 @@ use super::pricing::calculate_cost;
 use super::pricing_catalog::{PricingCatalog, calculate_cost_with_catalog};
 use super::provider_scanners::{
     parse_antigravity_line, parse_cursor_line, parse_gemini_chat_json, parse_gemini_line,
-    parse_grok_line, parse_opencode_message_file, scan_cursor_sqlite_db, scan_opencode_sqlite_db,
+    parse_grok_line, parse_opencode_message_file, parse_pi_line, scan_cursor_sqlite_db,
+    scan_opencode_sqlite_db,
 };
 use super::types::{ScanStats, TokenCounts, UsageEvent, UsageLedgerConfig, UsageProvider};
 
@@ -100,6 +101,20 @@ pub fn scan_all_with_pricing(
         &mut seen_keys,
         &mut discovered,
     );
+    let pi_ok = discover_jsonl_files(
+        &config.effective_pi_dir(),
+        UsageProvider::Pi,
+        config.max_dir_depth,
+        &mut seen_keys,
+        &mut discovered,
+    );
+    let omo_ok = discover_jsonl_files(
+        &config.effective_omo_dir(),
+        UsageProvider::Omo,
+        config.max_dir_depth,
+        &mut seen_keys,
+        &mut discovered,
+    );
 
     discovered.sort_by(|a, b| a.key.cmp(&b.key));
     stats.files_discovered = discovered.len();
@@ -119,6 +134,8 @@ pub fn scan_all_with_pricing(
             Some(UsageProvider::OpenCode) => opencode_ok,
             Some(UsageProvider::Cursor) => cursor_ok,
             Some(UsageProvider::Grok) => grok_ok,
+            Some(UsageProvider::Pi) => pi_ok,
+            Some(UsageProvider::Omo) => omo_ok,
             _ => true,
         };
         if root_ok {
@@ -1414,6 +1431,8 @@ fn scan_file(
             | UsageProvider::Antigravity
             | UsageProvider::Cursor
             | UsageProvider::Grok
+            | UsageProvider::Pi
+            | UsageProvider::Omo
     ) {
         Some(cursor.build_dedup_index())
     } else {
@@ -1502,6 +1521,9 @@ fn scan_file(
                         &session_fallback,
                         fallback_mtime,
                     ),
+                    UsageProvider::Pi | UsageProvider::Omo => {
+                        parse_pi_line(&value, &mut cursor.parser, provider, &session_fallback)
+                    }
                     UsageProvider::OpenCode | UsageProvider::Other => None,
                 };
 

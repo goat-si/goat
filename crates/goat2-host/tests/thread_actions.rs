@@ -1213,6 +1213,7 @@ async fn send_text(t: &T, id: &ThreadId, key: &str) {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -2102,6 +2103,7 @@ async fn an_end_of_turn_settle_leaves_the_thread_active_after_a_failure_or_a_ste
                 mode: mode.clone(),
                 attachments: None,
                 workspace_strategy: None,
+                model_override: None,
             })
         };
         let steer_call = |from: usize| {
@@ -2427,6 +2429,7 @@ async fn timer_wake_woke_at_persists_through_restart_clears_on_mark_read_and_ski
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -2830,6 +2833,7 @@ async fn deleting_a_running_thread_stops_it_and_removes_its_card_everywhere() {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap_err();
@@ -2904,6 +2908,7 @@ async fn a_command_racing_a_delete_is_refused_and_starts_nothing() {
                     mode: goat2_contracts::InputMode::Followup,
                     attachments: None,
                     workspace_strategy: None,
+                    model_override: None,
                 }));
                 let _ = tx.send(result);
             });
@@ -2955,6 +2960,7 @@ async fn a_failed_delete_hands_the_thread_to_a_fresh_actor() {
                         mode: goat2_contracts::InputMode::Collect,
                         attachments: None,
                         workspace_strategy: None,
+                        model_override: None,
                     })
                     .await;
                 match result {
@@ -2993,6 +2999,7 @@ async fn a_failed_delete_hands_the_thread_to_a_fresh_actor() {
             mode: goat2_contracts::InputMode::Collect,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
