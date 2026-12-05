@@ -1,3 +1,4 @@
+import { desktopText, getDesktopLocale } from "../i18n/desktopText.ts";
 // Native macOS permission guide window that floats beside System Settings while the user
 // enables Accessibility or Screen Recording for the active GOAT helper app.
 // @effect-diagnostics globalTimers:off -- Poll TCC only while the native permission helper is open.
@@ -15,10 +16,7 @@ const CUA_UNANSWERED_AFTER = 2;
 const MAC_PERMISSION_HELPER_CHANNEL = IPC_CHANNELS.MAC_PERMISSION_HELPER;
 
 export type MacPermission = "accessibility" | "screen-recording";
-const MAC_PERMISSION_TITLES: Record<MacPermission, string> = {
-  accessibility: "Accessibility",
-  "screen-recording": "Screen Recording",
-};
+const macPermissionTitle = (permission: MacPermission) => desktopText(permission === "accessibility" ? "permissionAccessibility" : "permissionScreenRecording");
 
 /**
  * Structured, secret-free telemetry entry emitted for every permission grant read.
@@ -101,14 +99,14 @@ export interface MacPermissionTarget {
 }
 
 function helperHtml(permission: MacPermission, icon: string, name: string) {
-  const title = MAC_PERMISSION_TITLES[permission];
+  const title = macPermissionTitle(permission);
   const label = escapeHtml(name);
-  const waiting = `Drag ${label} into the list, then turn it on`;
+  const waiting = escapeHtml(desktopText("permissionDrag", { name }));
   // The page runs no script: the preload swaps the header between these two lines.
-  const unanswered = `${label} is not answering. See GOAT for why.`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+  const unanswered = escapeHtml(desktopText("permissionUnanswered", { name }));
+  return `<!doctype html><html lang="${getDesktopLocale()}"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
-<title>Set up ${title}</title><style>
+<title>${escapeHtml(desktopText("permissionSetup", { permission: title }))}</title><style>
 :root { color-scheme: light dark; --base: #fff; --row: #e7e7e7; --text: #292929; --line: #e3e3e3; }
 @media (prefers-color-scheme: dark) { :root { --base: #242424; --row: #383838; --text: #f5f5f5; --line: #484848; } }
 * { box-sizing: border-box; }
@@ -125,9 +123,9 @@ button:focus-visible { outline: 2px solid #007aff; outline-offset: -2px; }
 #app:active { cursor: grabbing; }
 img { width: 32px; height: 32px; pointer-events: none; }
 </style></head><body><main id="panel">
-<button id="close" aria-label="Close permission helper">×</button>
+<button id="close" aria-label="${escapeHtml(desktopText("permissionClose"))}">×</button>
 <header id="status" role="status" data-waiting="${waiting}" data-unanswered="${unanswered}">${waiting}</header>
-<button id="app" draggable="true" aria-label="Drag ${label} to System Settings, or click to reveal in Finder"><img src="${escapeHtml(icon)}" alt="" draggable="false">${label}<span>Click to show in Finder</span></button>
+<button id="app" draggable="true" aria-label="${escapeHtml(desktopText("permissionDragAria", { name }))}"><img src="${escapeHtml(icon)}" alt="" draggable="false">${label}<span>${escapeHtml(desktopText("permissionReveal"))}</span></button>
 </main></body></html>`;
 }
 
@@ -233,7 +231,7 @@ export class MacPermissionHelper {
         .map((iconPath) => this.electron.nativeImage.createFromPath(iconPath))
         .find((image) => !image.isEmpty());
     if (generation !== this.generation || expired?.()) return false;
-    if (!appIcon) throw new Error("The packaged GOAT icon is missing.");
+    if (!appIcon) throw new Error(desktopText("permissionIconMissing"));
     const icon = appIcon.resize({ width: 64, height: 64 });
     const window = new this.electron.BrowserWindow({
       width: 560,
@@ -250,7 +248,7 @@ export class MacPermissionHelper {
       fullscreenable: false,
       alwaysOnTop: true,
       skipTaskbar: true,
-      title: `Set up ${MAC_PERMISSION_TITLES[permission]}`,
+      title: desktopText("permissionSetup", { permission: macPermissionTitle(permission) }),
       webPreferences: { preload, sandbox: true, contextIsolation: true, nodeIntegration: false },
     });
     this.window = window;

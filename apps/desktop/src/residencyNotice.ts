@@ -1,50 +1,18 @@
+import { desktopText, desktopPluralId, DESKTOP_TEXT_EN } from "./i18n/desktopText.ts";
 // Pure state and policy helpers for desktop menu-bar residency and active-run quit confirmation.
 
-export type ResidencyLocale = "en" | "ko";
+export type ResidencyLocale = "en" | "de" | "es" | "fr" | "ja" | "ko" | "pt-BR" | "ru" | "zh";
 
-export const FIRST_CLOSE_NOTICE_TEXT =
-  "GOAT is still running in the menu bar · Change in Settings" as const;
-
-export const QUIT_KEEP_BACKGROUND_ACTION = "Keep running in background" as const;
-export const QUIT_CONFIRM_ACTION = "Quit" as const;
-
-interface ResidencyCopy {
-  readonly firstCloseNotice: string;
-  readonly quitTitleOne: string;
-  readonly quitTitleMany: (count: number) => string;
-  readonly quitTitleUnknown: string;
-  readonly primaryAction: string;
-  readonly destructiveAction: string;
-}
-
-const RESIDENCY_COPY: Readonly<Record<ResidencyLocale, ResidencyCopy>> = {
-  en: {
-    firstCloseNotice: FIRST_CLOSE_NOTICE_TEXT,
-    quitTitleOne: "1 run will stop",
-    quitTitleMany: (count) => `${count} runs will stop`,
-    quitTitleUnknown: "Active runs may stop",
-    primaryAction: QUIT_KEEP_BACKGROUND_ACTION,
-    destructiveAction: QUIT_CONFIRM_ACTION,
-  },
-  ko: {
-    firstCloseNotice: "GOAT가 메뉴 막대에서 계속 실행 중이에요 · 설정에서 변경",
-    quitTitleOne: "실행 중인 작업 1개가 중단돼요",
-    quitTitleMany: (count) => `실행 중인 작업 ${count}개가 중단돼요`,
-    quitTitleUnknown: "실행 중인 작업이 중단될 수 있어요",
-    primaryAction: "백그라운드에서 계속 실행",
-    destructiveAction: "종료",
-  },
-};
+export const FIRST_CLOSE_NOTICE_TEXT = DESKTOP_TEXT_EN.residencyNotice;
+export const QUIT_KEEP_BACKGROUND_ACTION = DESKTOP_TEXT_EN.residencyKeep;
+export const QUIT_CONFIRM_ACTION = DESKTOP_TEXT_EN.residencyQuit;
 
 export function normalizeResidencyLocale(raw?: string | null): ResidencyLocale {
-  if (!raw) {
-    return "en";
-  }
-  const normalized = raw.trim().toLowerCase();
-  if (normalized === "ko" || normalized.startsWith("ko-") || normalized.startsWith("ko_")) {
-    return "ko";
-  }
-  return "en";
+  const value = raw?.trim().toLowerCase().replaceAll("_", "-") ?? "";
+  if (/^zh-(hant|tw|hk|mo)(?:-|$)/.test(value)) return "en";
+  if (value === "pt-br" || value.startsWith("pt-")) return "pt-BR";
+  const base = value.split("-")[0];
+  return (["en", "de", "es", "fr", "ja", "ko", "ru", "zh"] as const).find((item) => item === base) ?? "en";
 }
 
 export interface ResidencyNoticeState {
@@ -64,7 +32,7 @@ export interface WindowCloseResidencyInput {
   readonly firstCloseNoticeShown: boolean;
   /** Whether this app owns a live local host process. */
   readonly hostOwnedLive: boolean;
-  /** Optional display locale ("en" | "ko" or BCP-47 tag); defaults to "en". */
+  /** Legacy locale hint; the active renderer catalog now controls native copy. */
   readonly locale?: ResidencyLocale | string | null | undefined;
 }
 
@@ -84,15 +52,15 @@ export type WindowCloseResidencyDecision =
 
 export function decideWindowCloseResidency(
   input: WindowCloseResidencyInput,
-  locale?: ResidencyLocale | string | null,
+  _locale?: ResidencyLocale | string | null,
 ): WindowCloseResidencyDecision {
   if (input.residencyEnabled) {
-    const copy = RESIDENCY_COPY[normalizeResidencyLocale(locale ?? input.locale)];
+
     return {
       action: "hide_to_menu_bar",
       keepHostAlive: true,
       showFirstCloseNotice: !input.firstCloseNoticeShown,
-      noticeText: copy.firstCloseNotice,
+      noticeText: desktopText("residencyNotice"),
     };
   }
 
@@ -111,7 +79,7 @@ export interface ActiveRunQuitInput {
   readonly isExplicitQuit: boolean;
   /** True when this app owns a live local host process that quitting would stop. */
   readonly hostOwnedLive: boolean;
-  /** Optional display locale ("en" | "ko" or BCP-47 tag); defaults to "en". */
+  /** Legacy locale hint; the active renderer catalog now controls native copy. */
   readonly locale?: ResidencyLocale | string | null | undefined;
 }
 
@@ -130,7 +98,7 @@ export type ActiveRunQuitDecision =
 
 export function decideActiveRunQuitPrompt(
   input: ActiveRunQuitInput,
-  locale?: ResidencyLocale | string | null,
+  _locale?: ResidencyLocale | string | null,
 ): ActiveRunQuitDecision {
   if (!input.isExplicitQuit || !input.hostOwnedLive) {
     return { shouldPrompt: false, action: "quit" };
@@ -140,7 +108,7 @@ export function decideActiveRunQuitPrompt(
     return { shouldPrompt: false, action: "quit" };
   }
 
-  const copy = RESIDENCY_COPY[normalizeResidencyLocale(locale ?? input.locale)];
+
 
   if (
     input.activeRunCount === null ||
@@ -150,9 +118,9 @@ export function decideActiveRunQuitPrompt(
     return {
       shouldPrompt: true,
       activeRunCount: null,
-      title: copy.quitTitleUnknown,
-      primaryAction: copy.primaryAction,
-      destructiveAction: copy.destructiveAction,
+      title: desktopText("residencyQuitUnknown"),
+      primaryAction: desktopText("residencyKeep"),
+      destructiveAction: desktopText("residencyQuit"),
     };
   }
 
@@ -164,9 +132,9 @@ export function decideActiveRunQuitPrompt(
   return {
     shouldPrompt: true,
     activeRunCount: normalizedCount,
-    title: normalizedCount === 1 ? copy.quitTitleOne : copy.quitTitleMany(normalizedCount),
-    primaryAction: copy.primaryAction,
-    destructiveAction: copy.destructiveAction,
+    title: desktopText(desktopPluralId("residencyQuit", normalizedCount), { count: normalizedCount }),
+    primaryAction: desktopText("residencyKeep"),
+    destructiveAction: desktopText("residencyQuit"),
   };
 }
 

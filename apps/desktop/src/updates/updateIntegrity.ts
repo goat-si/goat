@@ -1,3 +1,4 @@
+import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { createHash, createPublicKey, createVerify, timingSafeEqual, verify } from "node:crypto";
 import { lstat, open, readdir, readFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
@@ -30,7 +31,7 @@ const DEFAULT_MAX_IN_MEMORY_ED25519_BYTES = 256 * 1024 * 1024; // 256 MiB
 export function parseSha512Hex(raw: unknown): string | null {
   if (raw === undefined) return null;
   if (typeof raw !== "string" || raw.trim().length === 0) {
-    throw new Error("Update manifest sha512 checksum is invalid.");
+    throw new UpdateDiagnostic("updateSha512Invalid");
   }
   const trimmed = raw.trim();
   if (SHA512_HEX_RE.test(trimmed)) {
@@ -43,15 +44,13 @@ export function parseSha512Hex(raw: unknown): string | null {
   ) {
     return decoded.toString("hex");
   }
-  throw new Error(
-    "Update manifest sha512 must be a 128-character hex string or base64-encoded 64-byte digest.",
-  );
+  throw new UpdateDiagnostic("updateDiagnostic47");
 }
 
 export function parseSignatureBytes(raw: unknown): Buffer | null {
   if (raw === undefined) return null;
   if (typeof raw !== "string" || raw.trim().length === 0) {
-    throw new Error("Update manifest signature must be a non-empty string.");
+    throw new UpdateDiagnostic("updateDiagnostic48");
   }
   const trimmed = raw.trim();
   if (/^[0-9a-f]+$/iu.test(trimmed) && trimmed.length % 2 === 0 && trimmed.length >= 64) {
@@ -59,7 +58,7 @@ export function parseSignatureBytes(raw: unknown): Buffer | null {
   }
   const decoded = Buffer.from(trimmed, "base64");
   if (decoded.length < 32 || decoded.length > 4096) {
-    throw new Error("Update manifest signature is malformed.");
+    throw new UpdateDiagnostic("updateDiagnostic49");
   }
   return decoded;
 }
@@ -179,7 +178,7 @@ export async function verifyDetachedSignatureFile(
 
   if (oneShotKeys.length > 0) {
     if (fileSizeBytes > maxEd25519Bytes) {
-      throw new Error("Update artifact exceeds maximum in-memory size for Ed25519 verification.");
+      throw new UpdateDiagnostic("updateDiagnostic50");
     }
     const data = await readFile(filePath);
     for (const key of oneShotKeys) {

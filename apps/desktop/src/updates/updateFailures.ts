@@ -1,3 +1,5 @@
+import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import { desktopText } from "../i18n/desktopText.ts";
 // Adapted from apps/desktop/src/updates/updateFailures.ts:30-109 @ 916b5ccc1b2.
 export class UpdaterRequestStalledError extends Error {}
 function errorTag(cause: unknown): string {
@@ -8,22 +10,22 @@ function errorTag(cause: unknown): string {
 
 function redactMessage(message: string): string {
   return (message.split(/[\r\n]/, 1)[0] ?? "")
-    .replace(/\b(?:https?|file):\/\/[^\s"'<>]+/gi, "[redacted URL]")
-    .replace(/\b(?:Bearer|Basic)\s+[^\s,;]+/gi, "[redacted credential]")
+    .replace(/\b(?:https?|file):\/\/[^\s"'<>]+/gi, () => desktopText("updateRedactedUrl"))
+    .replace(/\b(?:Bearer|Basic)\s+[^\s,;]+/gi, () => desktopText("updateRedactedCredential"))
     .replace(
       /\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*[:=].*$/gi,
-      "[redacted header]",
+      () => desktopText("updateRedactedHeader"),
     )
     .replace(
       /\b[\w-]*(?:token|password|secret|credential|api[_-]?key)[\w-]*\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
-      "[redacted credential]",
+      () => desktopText("updateRedactedCredential"),
     )
     .slice(0, 512)
     .replace(/\p{Surrogate}$/u, "");
 }
 
 function summarizeCause(cause: unknown, depth: number): string {
-  if (depth >= 3) return "[truncated cause]";
+  if (depth >= 3) return desktopText("updateTruncatedCause");
   if (typeof cause === "string") return redactMessage(cause);
   if (typeof cause !== "object" || cause === null) return errorTag(cause);
 
@@ -36,10 +38,10 @@ function summarizeCause(cause: unknown, depth: number): string {
     typeof error.code === "string" && /^[A-Z][A-Z0-9_]{0,127}$/.test(error.code)
       ? ` [${error.code}]`
       : "";
-  const message = typeof error.message === "string" ? `: ${redactMessage(error.message)}` : "";
-  const nested =
-    error.cause === undefined ? "" : `; caused by ${summarizeCause(error.cause, depth + 1)}`;
-  return `${errorTag(cause)}${code}${message}${nested}`;
+  const visibleMessage = cause instanceof UpdateDiagnostic ? cause.localizedMessage() : error.message;
+  const message = typeof visibleMessage === "string" ? `: ${redactMessage(visibleMessage)}` : "";
+  const current = `${errorTag(cause)}${code}${message}`;
+  return error.cause === undefined ? current : desktopText("updateNestedCause", { error: current, cause: summarizeCause(error.cause, depth + 1) });
 }
 
 export function describeUpdateErrorCause(cause: unknown): string {
@@ -53,7 +55,7 @@ export function describeUpdateErrorCause(cause: unknown): string {
 }
 
 export function checkFailureMessage(reason: string): string {
-  return `Could not check for updates: ${reason}`;
+  return desktopText("updateCheckReason", { reason });
 }
 
 /**
@@ -65,9 +67,9 @@ export function installFailureMessage(cause: unknown, fallback: string): string 
   switch (Object.getOwnPropertyDescriptor(cause, "code")?.value) {
     case "EACCES":
     case "EPERM":
-      return "The installer was denied access. Check the permissions on the app and its folder, or ask an administrator before retrying.";
+      return desktopText("updateAccessDenied");
     case "EROFS":
-      return "The installer encountered a read-only file system. Check that the installation location is writable before retrying.";
+      return desktopText("updateReadOnly");
     default:
       return fallback;
   }
@@ -75,8 +77,8 @@ export function installFailureMessage(cause: unknown, fallback: string): string 
 
 export function downloadFailureMessage(cause: unknown): string {
   return cause instanceof UpdaterRequestStalledError
-    ? `Download stopped: ${cause.message}.`
-    : `Download failed: ${describeUpdateErrorCause(cause)}`;
+    ? desktopText("updateDownloadStopped", { reason: cause.message })
+    : desktopText("updateDownloadFailed", { reason: describeUpdateErrorCause(cause) });
 }
 
 /**

@@ -1,3 +1,4 @@
+import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { DesktopUpdateInstallPolicy, DesktopUpdates, UpdateActionResult } from "./DesktopUpdates.ts";
 import { isDesktopUpdateChannel, isDesktopUpdateInstallPolicy } from "./FileUpdateStorage.ts";
@@ -81,20 +82,20 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
     async (event, channel: unknown): Promise<DesktopUpdateState> => {
       assertTrusted(event);
       if (!isDesktopUpdateChannel(channel)) {
-        throw new Error("Invalid desktop update channel.");
+        throw new UpdateDiagnostic("updateDiagnostic54");
       }
       if (options.buildDefaultChannel === "dev" && channel !== "dev") {
-        throw new Error("Cannot change the desktop update channel in a Dev build.");
+        throw new UpdateDiagnostic("updateDiagnostic55");
       }
       if (options.channelLocked === true && channel !== options.buildDefaultChannel) {
-        throw new Error("Cannot change the desktop update channel in a Nightly build.");
+        throw new UpdateDiagnostic("updateDiagnostic56");
       }
       if (
         options.buildDefaultChannel !== undefined &&
         options.buildDefaultChannel !== "dev" &&
         channel === "dev"
       ) {
-        throw new Error("Cannot switch a release or nightly build to the dev update channel.");
+        throw new UpdateDiagnostic("updateDiagnostic57");
       }
       const state = await updates.setChannel(channel);
       if (options.onChannelChanged !== undefined) {
@@ -113,7 +114,7 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
     async (event, policy: unknown): Promise<DesktopUpdateState> => {
       assertTrusted(event);
       if (!isDesktopUpdateInstallPolicy(policy)) {
-        throw new Error("Invalid desktop update install policy.");
+        throw new UpdateDiagnostic("updateDiagnostic58");
       }
       const state = updates.setInstallPolicy(policy);
       if (options.onInstallPolicyChanged !== undefined) {

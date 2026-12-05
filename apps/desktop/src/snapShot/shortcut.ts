@@ -1,3 +1,4 @@
+import { desktopText } from "../i18n/desktopText.ts";
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -30,7 +31,7 @@ export const DEFAULT_SNAPSHOT_SETTINGS: DesktopSnapShotSettings = Object.freeze(
 });
 
 const MAX_SHORTCUT_LENGTH = 64;
-const ALREADY_REGISTERED_ERROR = "Shortcut is already registered by another feature or application.";
+
 
 type CanonicalModifier = "CommandOrControl" | "Command" | "Control" | "Alt" | "Shift" | "Super";
 
@@ -98,12 +99,12 @@ export type SnapShotShortcutValidation =
   | { readonly ok: false; readonly message: string };
 
 export function validateSnapShotShortcut(raw: unknown): SnapShotShortcutValidation {
-  if (typeof raw !== "string") return { ok: false, message: "Shortcut must be a string." };
-  if (/[\u0000-\u001f\u007f]/u.test(raw)) return { ok: false, message: "Shortcut must not contain control characters." };
+  if (typeof raw !== "string") return { ok: false, message: desktopText("shortcutString") };
+  if (/[\u0000-\u001f\u007f]/u.test(raw)) return { ok: false, message: desktopText("shortcutControls") };
   const trimmed = raw.trim();
-  if (trimmed.length === 0) return { ok: false, message: "Shortcut cannot be empty." };
+  if (trimmed.length === 0) return { ok: false, message: desktopText("shortcutEmpty") };
   if (trimmed.length > MAX_SHORTCUT_LENGTH) {
-    return { ok: false, message: `Shortcut must be at most ${MAX_SHORTCUT_LENGTH} characters.` };
+    return { ok: false, message: desktopText("shortcutMaximum", { count: MAX_SHORTCUT_LENGTH }) };
   }
 
   const seenModifiers = new Set<CanonicalModifier>();
@@ -111,27 +112,27 @@ export function validateSnapShotShortcut(raw: unknown): SnapShotShortcutValidati
 
   for (const part of trimmed.split("+")) {
     const token = part.trim();
-    if (token.length === 0) return { ok: false, message: "Shortcut contains an empty key segment." };
+    if (token.length === 0) return { ok: false, message: desktopText("shortcutEmptySegment") };
     const modifier = MODIFIER_ALIASES.get(token.toLowerCase());
     if (modifier !== undefined) {
-      if (seenModifiers.has(modifier)) return { ok: false, message: `Duplicate modifier in shortcut: ${modifier}.` };
+      if (seenModifiers.has(modifier)) return { ok: false, message: desktopText("shortcutDuplicate", { modifier }) };
       seenModifiers.add(modifier);
       continue;
     }
     const parsedKey = normalizeKeyToken(token);
-    if (parsedKey === null) return { ok: false, message: `Unsupported shortcut key: ${token}.` };
+    if (parsedKey === null) return { ok: false, message: desktopText("shortcutUnsupported", { key: token }) };
     if (parsedKey.kind === "escape") {
       return {
         ok: false,
-        message: "Escape is reserved for stopping Computer Use and cannot be used as a SnapShot shortcut.",
+        message: desktopText("shortcutEscape"),
       };
     }
-    if (keyInfo !== null) return { ok: false, message: "Shortcut must contain exactly one non-modifier key." };
+    if (keyInfo !== null) return { ok: false, message: desktopText("shortcutSingleKey") };
     keyInfo = parsedKey;
   }
 
-  if (keyInfo === null) return { ok: false, message: "Shortcut must include a key in addition to modifiers." };
-  if (seenModifiers.size === 0) return { ok: false, message: "Shortcut must include at least one modifier key." };
+  if (keyInfo === null) return { ok: false, message: desktopText("shortcutMissingKey") };
+  if (seenModifiers.size === 0) return { ok: false, message: desktopText("shortcutMissingModifier") };
 
   const orderedModifiers = MODIFIER_ORDER.filter((mod) => seenModifiers.has(mod));
   const accelerator = `${orderedModifiers.join("+")}+${keyInfo.key}`;
@@ -139,7 +140,7 @@ export function validateSnapShotShortcut(raw: unknown): SnapShotShortcutValidati
   if (orderedModifiers.length === 1 && orderedModifiers[0] === "Shift" && keyInfo.typingConflictWithShift) {
     return {
       ok: false,
-      message: `Shortcut "${accelerator}" conflicts with normal typing. Add Command, Control, or Alt.`,
+      message: desktopText("shortcutTypingConflict", { shortcut: accelerator }),
     };
   }
 
@@ -149,22 +150,22 @@ export function validateSnapShotShortcut(raw: unknown): SnapShotShortcutValidati
       (onlyMod === "CommandOrControl" || onlyMod === "Command" || onlyMod === "Control" || onlyMod === "Super") &&
       RESERVED_PRIMARY_KEYS.has(keyInfo.key)
     ) {
-      return { ok: false, message: `Shortcut "${accelerator}" is reserved for standard system or app commands.` };
+      return { ok: false, message: desktopText("shortcutSystemCommand", { shortcut: accelerator }) };
     }
     if (
       (onlyMod === "CommandOrControl" || onlyMod === "Command" || onlyMod === "Super") &&
       RESERVED_COMMAND_SYSTEM_KEYS.has(keyInfo.key)
     ) {
-      return { ok: false, message: `Shortcut "${accelerator}" is reserved by the operating system.` };
+      return { ok: false, message: desktopText("shortcutReserved", { shortcut: accelerator }) };
     }
     if (onlyMod === "Control" && keyInfo.key === "Space") {
-      return { ok: false, message: `Shortcut "${accelerator}" is reserved by the operating system.` };
+      return { ok: false, message: desktopText("shortcutReserved", { shortcut: accelerator }) };
     }
     if (onlyMod === "Alt" && keyInfo.key === "Tab") {
-      return { ok: false, message: `Shortcut "${accelerator}" is reserved by the operating system.` };
+      return { ok: false, message: desktopText("shortcutReserved", { shortcut: accelerator }) };
     }
     if (onlyMod === "Super" && keyInfo.key === "L") {
-      return { ok: false, message: `Shortcut "${accelerator}" is reserved by the operating system.` };
+      return { ok: false, message: desktopText("shortcutReserved", { shortcut: accelerator }) };
     }
   }
 
@@ -172,11 +173,11 @@ export function validateSnapShotShortcut(raw: unknown): SnapShotShortcutValidati
     seenModifiers.has("CommandOrControl") || seenModifiers.has("Command") || seenModifiers.has("Super");
 
   if (orderedModifiers.length === 2 && hasCommandLike && seenModifiers.has("Shift") && keyInfo.key === "Q") {
-    return { ok: false, message: `Shortcut "${accelerator}" is reserved by macOS for logging out.` };
+    return { ok: false, message: desktopText("shortcutLogout", { shortcut: accelerator }) };
   }
 
   if (orderedModifiers.length === 2 && hasCommandLike && seenModifiers.has("Control") && keyInfo.key === "Q") {
-    return { ok: false, message: `Shortcut "${accelerator}" is reserved by macOS for locking the screen.` };
+    return { ok: false, message: desktopText("shortcutLock", { shortcut: accelerator }) };
   }
 
   if (
@@ -186,7 +187,7 @@ export function validateSnapShotShortcut(raw: unknown): SnapShotShortcutValidati
     (orderedModifiers.length === 2 || (orderedModifiers.length === 3 && seenModifiers.has("Control"))) &&
     RESERVED_MAC_SCREENSHOT_KEYS.has(keyInfo.key)
   ) {
-    return { ok: false, message: `Shortcut "${accelerator}" conflicts with macOS built-in screenshot shortcuts.` };
+    return { ok: false, message: desktopText("shortcutScreenshot", { shortcut: accelerator }) };
   }
 
   return { ok: true, accelerator };
@@ -200,23 +201,23 @@ export function parseSnapShotSettingsPatch(
   raw: unknown,
 ): { readonly ok: true; readonly patch: DesktopSnapShotSettingsPatch } | { readonly ok: false; readonly message: string } {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    return { ok: false, message: "SnapShot settings patch must be an object." };
+    return { ok: false, message: desktopText("snapshotPatchObject") };
   }
   const record = raw as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (!ALLOWED_SETTINGS_PATCH_KEYS.has(key)) return { ok: false, message: `Unexpected SnapShot setting: ${key}.` };
+    if (!ALLOWED_SETTINGS_PATCH_KEYS.has(key)) return { ok: false, message: desktopText("snapshotUnexpectedSetting", { key }) };
   }
   const enabled = record["enabled"];
-  if (enabled !== undefined && typeof enabled !== "boolean") return { ok: false, message: "enabled must be a boolean." };
+  if (enabled !== undefined && typeof enabled !== "boolean") return { ok: false, message: desktopText("snapshotEnabledBoolean") };
   const includeAccessibility = record["includeAccessibility"];
   if (includeAccessibility !== undefined && typeof includeAccessibility !== "boolean") {
-    return { ok: false, message: "includeAccessibility must be a boolean." };
+    return { ok: false, message: desktopText("snapshotAccessibilityBoolean") };
   }
   const playSound = record["playSound"];
-  if (playSound !== undefined && typeof playSound !== "boolean") return { ok: false, message: "playSound must be a boolean." };
+  if (playSound !== undefined && typeof playSound !== "boolean") return { ok: false, message: desktopText("snapshotSoundBoolean") };
   const defaultMode = record["defaultMode"];
   if (defaultMode !== undefined && !isDesktopSnapShotCaptureMode(defaultMode)) {
-    return { ok: false, message: "defaultMode must be interactive or window." };
+    return { ok: false, message: desktopText("snapshotModeInvalid") };
   }
   const rawShortcut = record["shortcut"];
   let normalizedShortcut: string | undefined;
@@ -368,8 +369,8 @@ export class SnapShotShortcutManager {
     }
 
     if (conflict) {
-      this.#lastError = ALREADY_REGISTERED_ERROR;
-      return { registered: false, error: ALREADY_REGISTERED_ERROR };
+      this.#lastError = desktopText("shortcutAlreadyRegistered");
+      return { registered: false, error: desktopText("shortcutAlreadyRegistered") };
     }
 
     try {
@@ -382,11 +383,11 @@ export class SnapShotShortcutManager {
         return { registered: true, error: null };
       }
       this.#registeredAccelerator = null;
-      this.#lastError = "Could not register shortcut. It may be in use by another application.";
+      this.#lastError = desktopText("shortcutRegistrationUnavailable");
       return { registered: false, error: this.#lastError };
     } catch (error) {
       this.#registeredAccelerator = null;
-      this.#lastError = `Failed to register shortcut: ${error instanceof Error ? error.message : String(error)}`;
+      this.#lastError = desktopText("shortcutRegistrationFailed", { error: error instanceof Error ? error.message : String(error) });
       return { registered: false, error: this.#lastError };
     }
   }

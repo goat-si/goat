@@ -1,3 +1,4 @@
+import { desktopText, desktopPluralId, type DesktopTranslator } from "../i18n/desktopText.ts";
 import type { TrayBot, TrayMenuPayload, TrayThread } from './trayMenuPayload.ts';
 
 export interface TrayMenuActions {
@@ -17,7 +18,7 @@ export interface TrayMenuItem {
   submenu?: TrayMenuItem[];
   click?: () => void;
 }
-export function trayLabel(text: string, limit = 40, fallback = 'Untitled thread'): string {
+export function trayLabel(text: string, limit = 40, fallback = desktopText("trayUntitledThread")): string {
   const chars = Array.from(text.replace(/\s+/g, ' ').trim());
   const short = chars.length > limit ? `${chars.slice(0, limit - 1).join('').trimEnd()}…` : chars.join('');
   return (short || fallback).replaceAll('&', '&&');
@@ -27,18 +28,18 @@ function orderTrayBots(bots: readonly TrayBot[]): TrayBot[] {
   const pinnedBots = bots.filter((bot) => bot.role !== 'main');
   return [...mainBots, ...pinnedBots];
 }
-export function trayMenuTemplate(menu: TrayMenuPayload, actions: TrayMenuActions, platform: NodeJS.Platform): TrayMenuItem[] {
+export function trayMenuTemplate(menu: TrayMenuPayload, actions: TrayMenuActions, platform: NodeJS.Platform, t: DesktopTranslator = desktopText): TrayMenuItem[] {
   const item = (thread: TrayThread): TrayMenuItem => ({
-    label: trayLabel(thread.title),
+    label: trayLabel(thread.title, 40, t("trayUntitledThread")),
     ...(platform === 'darwin' && thread.project !== null ? { sublabel: thread.project } : {}),
     click: () => actions.openThread(thread),
   });
   const botItem = (bot: TrayBot): TrayMenuItem => {
     const sublabel = platform === 'darwin'
-      ? (bot.role === 'main' ? 'Main bot' : bot.pinned ? 'Pinned' : undefined)
+      ? (bot.role === 'main' ? t("trayMainBot") : bot.pinned ? t("trayPinned") : undefined)
       : undefined;
     return {
-      label: trayLabel(bot.name, 40, 'Untitled bot'),
+      label: trayLabel(bot.name, 40, t("trayUntitledBot")),
       ...(sublabel !== undefined ? { sublabel } : {}),
       click: () => actions.openBot(bot),
     };
@@ -49,25 +50,25 @@ export function trayMenuTemplate(menu: TrayMenuPayload, actions: TrayMenuActions
   const threads = menu.recentThreads;
   return [
     ...(activeComputerUseCount > 0 ? [
-      { label: `Stop all computer use (${activeComputerUseCount})`, click: actions.stopAllComputerUse },
+      { label: t(desktopPluralId("trayStopComputerUse", activeComputerUseCount), { count: activeComputerUseCount }), click: actions.stopAllComputerUse },
       { type: 'separator' as const },
     ] : []),
-    { label: `Needs you ${menu.needsYou}`, click: actions.inbox },
+    { label: t(desktopPluralId("trayNeedsYou", menu.needsYou), { count: menu.needsYou }), click: actions.inbox },
     ...(bots.length ? [
       { type: 'separator' as const },
-      { label: 'Bots', enabled: false },
+      { label: t("trayBots"), enabled: false },
       ...bots.map(botItem),
     ] : []),
     ...(threads.length ? [
       { type: 'separator' as const },
-      { label: 'Recent threads', enabled: false },
+      { label: t("trayRecentThreads"), enabled: false },
       ...threads.slice(0, 5).map(item),
-      ...(threads.length > 5 ? [{ label: 'More', submenu: threads.slice(5).map(item) }] : []),
+      ...(threads.length > 5 ? [{ label: t("trayMore"), submenu: threads.slice(5).map(item) }] : []),
     ] : []),
     { type: 'separator' },
-    { label: 'Open', click: actions.openApp },
-    { label: 'New Thread', click: actions.newThread },
+    { label: t("trayOpen"), click: actions.openApp },
+    { label: t("trayNewThread"), click: actions.newThread },
     { type: 'separator' },
-    { label: 'Quit', click: actions.quit },
+    { label: t("trayQuit"), click: actions.quit },
   ];
 }

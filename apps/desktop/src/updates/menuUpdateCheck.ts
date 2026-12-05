@@ -1,3 +1,4 @@
+import { desktopText, type DesktopTranslator } from "../i18n/desktopText.ts";
 // Adapted from apps/desktop/src/window/DesktopApplicationMenu.ts:68-162 @ 916b5ccc1b2 (checkForUpdatesFromMenu,
 // handleCheckForUpdatesMenuClick): every "Check for Updates…" from the app menu ends in a native dialog, so the person
 // sees the result without opening Settings › About (GOAT 1 #3989, P1-04.3 item 1). GOAT 2 differences: the updater is a
@@ -9,6 +10,7 @@ import type { DesktopUpdateState } from "./updateMachine.ts";
 
 export interface MenuUpdateCheckDeps {
   readonly displayName: string;
+  readonly translate?: DesktopTranslator;
   readonly updates: {
     check(): Promise<{ checked: boolean; state: DesktopUpdateState }>;
     download(): Promise<UpdateActionResult>;
@@ -19,44 +21,43 @@ export interface MenuUpdateCheckDeps {
 
 export async function checkForUpdatesFromMenu(deps: MenuUpdateCheckDeps): Promise<void> {
   const { displayName, updates, showMessageBox } = deps;
-  const describe = (version: string | null) =>
-    version === null ? `A new version of ${displayName}` : `${displayName} ${version}`;
+  const t = deps.translate ?? desktopText;
   const result = await updates.check();
   const state = result.state;
 
   if (state.status === "disabled" || (!result.checked && !state.enabled)) {
     await showMessageBox({
       type: "info",
-      title: "Updates unavailable",
-      message: "Automatic updates are not available right now.",
+      title: t("updateUnavailable"),
+      message: t("updateUnavailableMessage"),
       ...(state.message ? { detail: state.message } : {}),
-      buttons: ["OK"],
+      buttons: [t("ok")],
     });
     return;
   }
   if (state.status === "checking") {
     await showMessageBox({
       type: "info",
-      title: "Checking for updates",
-      message: `${displayName} is already checking for updates.`,
-      buttons: ["OK"],
+      title: t("updateChecking"),
+      message: t("updateAlreadyChecking", { name: displayName }),
+      buttons: [t("ok")],
     });
     return;
   }
   if (state.status === "up-to-date") {
     await showMessageBox({
       type: "info",
-      title: "You're up to date!",
-      message: `${displayName} ${state.currentVersion} is currently the newest version available.`,
-      buttons: ["OK"],
+      title: t("updateUpToDate"),
+      message: t("updateNewest", { name: displayName, version: state.currentVersion }),
+      buttons: [t("ok")],
     });
   } else if (state.status === "available") {
     const { response } = await showMessageBox({
       type: "info",
-      title: "Update available",
-      message: `${describe(state.availableVersion)} is available.`,
-      detail: `You're running ${displayName} ${state.currentVersion}.`,
-      buttons: ["Download", "Later"],
+      title: t("updateAvailable"),
+      message: state.availableVersion === null ? t("updateAvailableGeneric", { name: displayName }) : t("updateAvailableVersion", { name: displayName, version: state.availableVersion }),
+      detail: t("updateRunningVersion", { name: displayName, version: state.currentVersion }),
+      buttons: [t("download"), t("later")],
       defaultId: 0,
       cancelId: 1,
     });
@@ -64,17 +65,18 @@ export async function checkForUpdatesFromMenu(deps: MenuUpdateCheckDeps): Promis
   } else if (state.status === "downloading") {
     await showMessageBox({
       type: "info",
-      title: "Update downloading",
-      message: `${describe(state.availableVersion)} is already downloading.`,
-      buttons: ["OK"],
+      title: t("updateDownloading"),
+      message: state.availableVersion === null ? t("updateDownloadingGeneric", { name: displayName }) : t("updateDownloadingVersion", { name: displayName, version: state.availableVersion }),
+      buttons: [t("ok")],
     });
   } else if (state.status === "downloaded") {
+    const readyVersion = state.downloadedVersion ?? state.availableVersion;
     const { response } = await showMessageBox({
       type: "info",
-      title: "Update ready",
-      message: `${describe(state.downloadedVersion ?? state.availableVersion)} is ready to install.`,
-      detail: `${displayName} will restart to install it. Any running tasks will be interrupted.`,
-      buttons: ["Restart", "Later"],
+      title: t("updateReady"),
+      message: readyVersion === null ? t("updateReadyGeneric", { name: displayName }) : t("updateReadyVersion", { name: displayName, version: readyVersion }),
+      detail: t("updateRestartWarning", { name: displayName }),
+      buttons: [t("restart"), t("later")],
       defaultId: 0,
       cancelId: 1,
     });
@@ -84,19 +86,19 @@ export async function checkForUpdatesFromMenu(deps: MenuUpdateCheckDeps): Promis
     if (!install.accepted || (!install.completed && (errorContext === "install" || errorContext === "download"))) {
       await showMessageBox({
         type: "warning",
-        title: "Update installation failed",
-        message: "Could not install the update.",
-        detail: message ?? "Please try again later.",
-        buttons: ["OK"],
+        title: t("updateInstallFailed"),
+        message: t("updateInstallFailedMessage"),
+        detail: message ?? t("updateTryLater"),
+        buttons: [t("ok")],
       });
     }
   } else if (state.status === "error") {
     await showMessageBox({
       type: "warning",
-      title: "Update check failed",
-      message: "Could not check for updates.",
-      detail: state.message ?? "An unknown error occurred. Please try again later.",
-      buttons: ["OK"],
+      title: t("updateCheckFailed"),
+      message: t("updateCheckFailedMessage"),
+      detail: state.message ?? t("updateUnknownError"),
+      buttons: [t("ok")],
     });
   }
 }

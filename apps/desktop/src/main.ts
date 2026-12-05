@@ -1,3 +1,4 @@
+import { desktopText, desktopPluralId, setDesktopUiStrings, DESKTOP_TEXT_EN, localizeHostBlocked, type DesktopTextId } from "./i18n/desktopText.ts";
 import {
   showPermissionGuide,
   closePermissionGuide,
@@ -67,7 +68,7 @@ import {
   stopComputerUseOnHost,
   type StopComputerUseOutcome,
 } from "./tray/stopComputerUse.ts";
-import { QUIT_BUTTONS, quitDialogText, quitPrompt } from "./quitPrompt.ts";
+import { quitButtons, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 import { applyEngineHelperEnv } from "./backend/engineHelperEnv.ts";
 import { applyForgeHelperEnv } from "./backend/forgeHelperEnv.ts";
 import { applySpeechHelperEnv } from "./backend/speechHelperEnv.ts";
@@ -510,22 +511,28 @@ runningWorkAdapterRef = runningWorkAdapter;
  * only when proven started by this app and idle (HostSupervisor.replaceAttached); with runs
  * in flight it offers to restart after they finish; otherwise it says why not and changes nothing.
  */
+const HOST_REASON_IDS = ["hostReasonStopping", "hostReasonNotAttached", "hostReasonChanged", "hostReasonCancelled", "hostReasonDetached", "hostReasonStopRefused", "hostReasonRecord", "hostReasonService", "hostReasonNoOwner", "hostReasonOtherOwner", "hostReasonNoToken", "hostReasonNoGroup", "hostReasonProcess", "hostReasonLog", "hostReasonHealth", "hostReasonWorkUnknown"] as const;
+function localizeHostReason(reason: string): string {
+  const id = HOST_REASON_IDS.find((key) => DESKTOP_TEXT_EN[key] === reason);
+  return id ? desktopText(id) : reason;
+}
+
 async function restartAttachedHost(win: BrowserWindow | undefined): Promise<void> {
   const show = (options: Electron.MessageBoxOptions) => (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
   const ownerId = hostEnv.GOAT2_APP_OWNER_ID ?? "";
   const notOurs = (reason: string) =>
     show({
       type: "info",
-      message: "GOAT can't restart this host",
+      message: desktopText("hostCannotRestart"),
       // The command names this app's own data dir: a bare goat2-host stop means ~/.goat2.
-      detail: `GOAT 2 attached to a host that was already running, and ${reason} Only a host this app started, with no run in flight, is restarted from here. Stop it with: goat2-host stop --data-dir '${DATA_DIR}' (or where it was started), and GOAT starts its own.`,
-      buttons: ["OK"],
+      detail: desktopText("hostCannotRestartDetail", { reason: localizeHostReason(reason), path: DATA_DIR }),
+      buttons: [desktopText("ok")],
     });
   if (supervisor.state.replaceQueued) {
     const { response } = await show({
       type: "info",
-      message: "The host restarts after the current runs finish",
-      buttons: ["Keep Waiting", "Cancel Restart"],
+      message: desktopText("hostRestartQueued"),
+      buttons: [desktopText("hostKeepWaiting"), desktopText("hostCancelRestart")],
       defaultId: 0,
       cancelId: 0,
     });
@@ -542,9 +549,9 @@ async function restartAttachedHost(win: BrowserWindow | undefined): Promise<void
   if (outcome.kind !== "busy") return;
   const { response } = await show({
     type: "question",
-    message: `${outcome.busyThreads} ${outcome.busyThreads === 1 ? "thread is" : "threads are"} running on this host`,
-    detail: "Restarting now would end that work. GOAT can restart the host as soon as the current runs finish.",
-    buttons: ["Restart After They Finish", "Cancel"],
+    message: desktopText(desktopPluralId("hostBusy", outcome.busyThreads), { count: outcome.busyThreads }),
+    detail: desktopText("hostRestartBusyDetail"),
+    buttons: [desktopText("hostRestartAfter"), desktopText("cancel")],
     defaultId: 0,
     cancelId: 1,
   });
@@ -567,25 +574,26 @@ function hostGaveUp(state: HostState): boolean {
   return state.phase === "crash-loop" || state.phase === "exited";
 }
 
-const HOST_SUFFIX: Partial<Record<HostState["phase"], string>> = {
-  starting: "host starting",
-  restarting: "host restarting",
-  blocked: "waiting for this machine's host",
-  stuck: "old host will not exit",
-  "crash-loop": "host stopped",
-  exited: "host not running",
-  stopping: "quitting",
+const HOST_SUFFIX: Partial<Record<HostState["phase"], DesktopTextId>> = {
+  starting: "hostStarting",
+  restarting: "hostRestarting",
+  blocked: "hostWaiting",
+  stuck: "hostStuck",
+  "crash-loop": "hostStopped",
+  exited: "hostNotRunning",
+  stopping: "hostQuitting",
 };
 
 // Deliberate difference from v1 (which lets the renderer title the window after the open thread):
 // the Dev build's title always carries the build and host state (lane G brief).
 function windowTitle(state: HostState): string {
+  const key = HOST_SUFFIX[state.phase];
   const suffix =
-    (state.phase === "blocked" && state.blockedBy !== null ? state.blockedBy : HOST_SUFFIX[state.phase]) ??
+    (state.phase === "blocked" && state.blockedBy !== null ? localizeHostBlocked(state.blockedBy) : key ? desktopText(key) : undefined) ??
     (state.mode === "attached" && state.replaceQueued
-      ? "host restarts after the current runs finish"
+      ? desktopText("hostQueuedSuffix")
       : state.mode === "attached" && state.updateNeeded
-        ? "host update needed: Restart GOAT Host…"
+        ? desktopText("hostUpdateNeeded")
         : undefined);
   return [DISPLAY_NAME, versionLabel, suffix].filter(Boolean).join(" · ");
 }
@@ -657,6 +665,7 @@ const trayPicks = createTrayPicks<TrayAction, TrayRenderer>(IPC_CHANNELS.TRAY_AC
 });
 const trayRenderers = new WeakMap<Electron.WebContents, { isDestroyed(): boolean; send(channel: string, action: TrayAction): void }>();
 let desktopTray: ReturnType<typeof installDesktopTray> | undefined;
+let refreshApplicationMenu: (() => void) | undefined;
 ipcMain.on(IPC_CHANNELS.TRAY_MENU, (event, value: unknown) => {
   if (!trustedInvoke(event)) return;
   const menu = parseTrayMenuPayload(value);
@@ -694,8 +703,8 @@ async function stopAllComputerUseFromMain(): Promise<StopComputerUseOutcome> {
 }
 
 function notifyTrayStopComputerUseFailed(action: TrayAction, reason: string): void {
-  const title = "Could not stop computer use";
-  const body = `Could not reach the GOAT host (${reason}). Opening GOAT to retry.`;
+  const title = desktopText("trayStopFailed");
+  const body = desktopText("trayStopFailedDetail", { reason });
   activateTrayWindow();
   // Intentionally queue stop retry for the newly opened window (fail-safe direction when direct stop failed).
   trayPicks.pick(action);
@@ -1031,6 +1040,12 @@ const trustedInvoke = (event: {
     return false;
   }
 };
+ipcMain.on(IPC_CHANNELS.UI_STRINGS, (event, payload: unknown) => {
+  if (!trustedInvoke(event) || !setDesktopUiStrings(payload)) return;
+  refreshApplicationMenu?.();
+  desktopTray?.refresh();
+  updateTitles(supervisor.state);
+});
 const desktopUpdaterBackend = createDesktopUpdaterBackend({
   appVersion: app.getVersion(),
   isPackaged: app.isPackaged,
@@ -1056,10 +1071,10 @@ const desktopUpdaterBackend = createDesktopUpdaterBackend({
     const win = mainWindow();
     const options: Electron.MessageBoxOptions = {
       type: "question",
-      message: "Install desktop update?",
+      message: desktopText("installUpdatePrompt"),
       detail:
-        "Work is still running on this machine. Restarting now will stop it, or GOAT can install automatically once running work finishes.",
-      buttons: ["Restart now", "Install when work finishes", "Later"],
+        desktopText("installUpdateDetail"),
+      buttons: [desktopText("restartNow"), desktopText("installAfterWork"), desktopText("later")],
       defaultId: 1,
       cancelId: 2,
     };
@@ -1164,7 +1179,7 @@ const browserSessions = createBrowserSessionManager<Electron.Session>({
       askForMediaAccess: (device) => systemPreferences.askForMediaAccess(device),
       showMediaBlocked: async (requester, message, detail) => {
         const owner = BrowserWindow.fromWebContents(requester.hostWebContents ?? requester);
-        const options = { type: "info" as const, buttons: ["OK"], message, detail };
+        const options = { type: "info" as const, buttons: [desktopText("ok")], message, detail };
         await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
       },
     });
@@ -1655,9 +1670,9 @@ if (!app.requestSingleInstanceLock()) {
       }
       const options = {
         type: "warning" as const,
-        message: "Restart the host?",
-        detail: "Work that is running ends, as when the app quits.",
-        buttons: ["Restart Host", "Cancel"],
+        message: desktopText("hostRestartPrompt"),
+        detail: desktopText("hostRestartDetail"),
+        buttons: [desktopText("hostRestartButton"), desktopText("cancel")],
         defaultId: 1,
         cancelId: 1,
       };
@@ -1665,7 +1680,7 @@ if (!app.requestSingleInstanceLock()) {
         if (response === 0) void hostEnvironmentReady.then(() => supervisor.restart());
       });
     };
-    configureApplicationMenu({
+    const applicationMenuActions = {
       displayName: DISPLAY_NAME,
       platform: process.platform,
       startHost,
@@ -1687,7 +1702,9 @@ if (!app.requestSingleInstanceLock()) {
         : {}),
       zoomMain,
       runMainContentsCommand,
-    });
+    };
+    refreshApplicationMenu = () => configureApplicationMenu(applicationMenuActions);
+    refreshApplicationMenu();
     desktopUpdaterBackend.configure();
     macSnapShotIpc.syncShortcut();
     const queuedStartupUrls = pendingOpenUrls.splice(0);
@@ -1803,7 +1820,7 @@ async function confirmQuitOnce(ask: boolean): Promise<"stop" | "keep" | "cancel"
   const options = {
     type: "question" as const,
     ...quitDialogText(prompt),
-    buttons: [...QUIT_BUTTONS],
+    buttons: quitButtons(),
     defaultId: 0,
     cancelId: 2,
   };
@@ -1834,9 +1851,9 @@ app.on("before-quit", (event) => {
       const win = mainWindow();
       const failed = {
         type: "warning" as const,
-        message: "GOAT 2 could not keep running in the background",
-        detail: "Nothing was stopped. Quit again to stop the work, or keep the app open.",
-        buttons: ["OK"],
+        message: desktopText("backgroundFailure"),
+        detail: desktopText("backgroundFailureDetail"),
+        buttons: [desktopText("ok")],
       };
       await (win ? dialog.showMessageBox(win, failed) : dialog.showMessageBox(failed));
       quitting = false;

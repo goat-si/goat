@@ -1,3 +1,4 @@
+import { desktopText } from "../i18n/desktopText.ts";
 // Right-click menu of browser guests: GOAT v1 apps/desktop/src/window/DesktopWindow.ts:66-79 (parseMailtoAddress)
 // and :492-588 (installContextMenu with isBrowserContents = true, did-attach-webview) @ 916b5ccc1b2, adapted to
 // plain Electron (no Effect services): ElectronShell.copyText -> clipboard.writeText, ElectronMenu.popupTemplate ->
@@ -60,7 +61,7 @@ export function installGuestContextMenu(
         });
       }
       if (params.dictionarySuggestions.length === 0) {
-        menuTemplate.push({ label: "No suggestions", enabled: false });
+        menuTemplate.push({ label: desktopText("noSuggestions"), enabled: false });
       }
       menuTemplate.push({ type: "separator" });
     }
@@ -68,7 +69,7 @@ export function installGuestContextMenu(
     if (parseSafeLinkUrl(params.linkURL) !== undefined) {
       menuTemplate.push(
         {
-          label: "Copy Link",
+          label: desktopText("copyLink"),
           click: () => {
             clipboard.writeText(params.linkURL);
           },
@@ -81,7 +82,7 @@ export function installGuestContextMenu(
     if (mailtoAddress !== undefined) {
       menuTemplate.push(
         {
-          label: "Copy Email Address",
+          label: desktopText("copyEmail"),
           click: () => {
             clipboard.writeText(mailtoAddress);
           },
@@ -92,7 +93,7 @@ export function installGuestContextMenu(
 
     if (params.mediaType === "image") {
       menuTemplate.push({
-        label: "Copy Image",
+        label: desktopText("copyImage"),
         click: () => {
           void copyContextMenuImage(contents, params).catch(() => log("failed to copy context-menu image"));
         },

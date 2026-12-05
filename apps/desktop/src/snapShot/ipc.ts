@@ -1,3 +1,4 @@
+import { desktopText } from "../i18n/desktopText.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import {
   MacSnapShotError,
@@ -140,11 +141,11 @@ function parseRect(
   raw: unknown,
 ): { readonly ok: true; readonly rect: MacSnapShotRect } | { readonly ok: false; readonly message: string } {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    return { ok: false, message: "rect must be an object with x, y, width, and height" };
+    return { ok: false, message: desktopText("rectObject") };
   }
   const record = raw as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (!ALLOWED_RECT_KEYS.has(key)) return { ok: false, message: `unexpected rect field: ${key}` };
+    if (!ALLOWED_RECT_KEYS.has(key)) return { ok: false, message: desktopText("rectUnknown", { key }) };
   }
   const { x, y, width, height } = record;
   if (
@@ -152,7 +153,7 @@ function parseRect(
     !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height) ||
     width <= 0 || height <= 0 || Math.round(width) <= 0 || Math.round(height) <= 0
   ) {
-    return { ok: false, message: "rect requires finite x, y and positive width, height rounding to >= 1" };
+    return { ok: false, message: desktopText("rectDimensions") };
   }
   return { ok: true, rect: { x, y, width, height } };
 }
@@ -161,36 +162,36 @@ export function parseMacSnapShotOptions(
   raw: unknown,
 ): { readonly ok: true; readonly options: MacSnapShotOptions } | { readonly ok: false; readonly message: string } {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    return { ok: false, message: "snapshot options must be an object" };
+    return { ok: false, message: desktopText("snapshotOptionsObject") };
   }
   const record = raw as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (!ALLOWED_OPTION_KEYS.has(key)) return { ok: false, message: `unexpected snapshot option: ${key}` };
+    if (!ALLOWED_OPTION_KEYS.has(key)) return { ok: false, message: desktopText("snapshotOptionUnknown", { key }) };
   }
 
   const mode = record["mode"];
   if (typeof mode !== "string" || !VALID_MODES.has(mode)) {
-    return { ok: false, message: "mode must be one of interactive, window, display, or rect" };
+    return { ok: false, message: desktopText("snapshotModeOption") };
   }
 
   const displayIndex = record["displayIndex"];
   if (displayIndex !== undefined && (typeof displayIndex !== "number" || !Number.isSafeInteger(displayIndex) || displayIndex <= 0)) {
-    return { ok: false, message: "displayIndex must be a positive safe integer" };
+    return { ok: false, message: desktopText("snapshotDisplayIndex") };
   }
 
   const windowId = record["windowId"];
   if (windowId !== undefined && (typeof windowId !== "number" || !Number.isSafeInteger(windowId) || windowId <= 0)) {
-    return { ok: false, message: "windowId must be a positive safe integer" };
+    return { ok: false, message: desktopText("snapshotWindowId") };
   }
 
   const includeShadow = record["includeShadow"];
   if (includeShadow !== undefined && typeof includeShadow !== "boolean") {
-    return { ok: false, message: "includeShadow must be a boolean" };
+    return { ok: false, message: desktopText("snapshotShadow") };
   }
 
   const includeContext = record["includeContext"];
   if (includeContext !== undefined && typeof includeContext !== "boolean") {
-    return { ok: false, message: "includeContext must be a boolean" };
+    return { ok: false, message: desktopText("snapshotContext") };
   }
 
   const timeoutMs = record["timeoutMs"];
@@ -198,7 +199,7 @@ export function parseMacSnapShotOptions(
     timeoutMs !== undefined &&
     (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_SNAPSHOT_TIMEOUT_MS)
   ) {
-    return { ok: false, message: `timeoutMs must be a positive finite number up to ${MAX_SNAPSHOT_TIMEOUT_MS}` };
+    return { ok: false, message: desktopText("snapshotTimeout", { count: MAX_SNAPSHOT_TIMEOUT_MS }) };
   }
 
   const rawRect = record["rect"];
@@ -208,7 +209,7 @@ export function parseMacSnapShotOptions(
     if (!rectResult.ok) return rectResult;
     parsedRect = rectResult.rect;
   } else if (mode === "rect") {
-    return { ok: false, message: "rect mode requires a valid rect" };
+    return { ok: false, message: desktopText("snapshotRectRequired") };
   }
 
   return {
@@ -403,10 +404,10 @@ export function installMacSnapShotIpc<TEvent extends MacSnapShotIpcEvent = MacSn
       return {
         ok: false,
         code: "MODE_NOT_ALLOWED",
-        message: "renderer snapshot IPC only permits interactive selection or interactive window picker mode",
+        message: desktopText("snapshotRendererMode"),
       };
     }
-    if (inFlight) return { ok: false, code: "CAPTURE_BUSY", message: "another screen capture is already in progress" };
+    if (inFlight) return { ok: false, code: "CAPTURE_BUSY", message: desktopText("snapshotCaptureBusy") };
     return runCapture(parsed.options, "composer");
   });
 

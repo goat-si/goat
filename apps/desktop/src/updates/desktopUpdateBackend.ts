@@ -1,3 +1,5 @@
+import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import { desktopText, type DesktopTextId } from "../i18n/desktopText.ts";
 import { createPublicKey } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
@@ -71,6 +73,7 @@ export type ReleasePublicKeyResolution =
   | {
       readonly ok: false;
       readonly reason: string;
+      readonly diagnostic?: UpdateDiagnostic;
     };
 
 export interface ResolveDesktopBundlePathInput {
@@ -145,7 +148,7 @@ function getErrnoCode(error: unknown): string | undefined {
 function spkiDerBufferToEd25519Pem(der: Buffer): string {
   const key = createPublicKey({ key: der, format: "der", type: "spki" });
   if (key.asymmetricKeyType !== "ed25519") {
-    throw new Error("Invalid Ed25519 release public key: key algorithm must be Ed25519.");
+    throw new UpdateDiagnostic("updateDiagnostic59");
   }
   return key.export({ type: "spki", format: "pem" }).toString();
 }
@@ -176,10 +179,10 @@ function extractEd25519PemFromBytes(bytes: Buffer): string | null {
 export function decodeEd25519PublicKeysToPem(raw: Buffer | string): readonly string[] {
   const rawBuffer = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, "utf8");
   if (rawBuffer.byteLength === 0) {
-    throw new Error("Invalid Ed25519 release public key: key is empty.");
+    throw new UpdateDiagnostic("updateDiagnostic60");
   }
   if (rawBuffer.byteLength > MAX_RELEASE_PUBLIC_KEY_BYTES) {
-    throw new Error("Invalid Ed25519 release public key: key exceeds maximum allowed size.");
+    throw new UpdateDiagnostic("updateDiagnostic61");
   }
 
   if (Buffer.isBuffer(raw)) {
@@ -192,7 +195,7 @@ export function decodeEd25519PublicKeysToPem(raw: Buffer | string): readonly str
   const text = Buffer.isBuffer(raw) ? raw.toString("utf8") : raw;
   const trimmed = text.trim();
   if (trimmed.length === 0) {
-    throw new Error("Invalid Ed25519 release public key: key is empty.");
+    throw new UpdateDiagnostic("updateDiagnostic60");
   }
 
   const normalizedPemText =
@@ -203,11 +206,11 @@ export function decodeEd25519PublicKeysToPem(raw: Buffer | string): readonly str
   if (normalizedPemText.includes("-----BEGIN PUBLIC KEY-----")) {
     const matches = normalizedPemText.match(PEM_PUBLIC_KEY_BLOCK_RE);
     if (matches === null || matches.length === 0) {
-      throw new Error("Invalid Ed25519 release public key: malformed PEM block.");
+      throw new UpdateDiagnostic("updateDiagnostic62");
     }
     const remainder = normalizedPemText.replace(PEM_PUBLIC_KEY_BLOCK_RE, "").trim();
     if (remainder.length > 0) {
-      throw new Error("Invalid Ed25519 release public key: unexpected content outside PEM block.");
+      throw new UpdateDiagnostic("updateDiagnostic63");
     }
     const keysPem: string[] = [];
     for (const block of matches) {
@@ -215,10 +218,10 @@ export function decodeEd25519PublicKeysToPem(raw: Buffer | string): readonly str
       try {
         keyObj = createPublicKey(block);
       } catch {
-        throw new Error("Invalid Ed25519 release public key: failed to parse SPKI PEM.");
+        throw new UpdateDiagnostic("updateDiagnostic64");
       }
       if (keyObj.asymmetricKeyType !== "ed25519") {
-        throw new Error("Invalid Ed25519 release public key: key algorithm must be Ed25519.");
+        throw new UpdateDiagnostic("updateDiagnostic59");
       }
       keysPem.push(keyObj.export({ type: "spki", format: "pem" }).toString());
     }
@@ -226,9 +229,7 @@ export function decodeEd25519PublicKeysToPem(raw: Buffer | string): readonly str
   }
 
   if (trimmed.includes("-----BEGIN ")) {
-    throw new Error(
-      "Invalid Ed25519 release public key: only Ed25519 SPKI public keys are accepted.",
-    );
+    throw new UpdateDiagnostic("updateDiagnostic65");
   }
 
   if (HEX_64_RE.test(trimmed)) {
@@ -246,12 +247,12 @@ export function decodeEd25519PublicKeysToPem(raw: Buffer | string): readonly str
     }
   }
 
-  throw new Error("Invalid Ed25519 release public key.");
+  throw new UpdateDiagnostic("updateDiagnostic66");
 }
 
 function readRegularBoundedKeyFile(
   filePath: string,
-  label: string,
+  labelId: DesktopTextId,
 ): { readonly kind: "missing" } | { readonly kind: "ok"; readonly keysPem: readonly string[] } {
   let info: ReturnType<typeof lstatSync>;
   try {
@@ -260,20 +261,20 @@ function readRegularBoundedKeyFile(
     if (getErrnoCode(error) === "ENOENT") {
       return { kind: "missing" };
     }
-    throw new Error(`${label} could not be inspected.`);
+    throw new UpdateDiagnostic("updateDiagnostic67", () => ({ v1: desktopText(labelId) }));
   }
   if (info.isSymbolicLink() || !info.isFile()) {
-    throw new Error(`${label} must be a regular non-symlink file.`);
+    throw new UpdateDiagnostic("updateDiagnostic68", () => ({ v1: desktopText(labelId) }));
   }
   if (info.size === 0) {
-    throw new Error(`${label} is empty.`);
+    throw new UpdateDiagnostic("updateDiagnostic69", () => ({ v1: desktopText(labelId) }));
   }
   if (info.size > MAX_RELEASE_PUBLIC_KEY_BYTES) {
-    throw new Error(`${label} exceeds maximum allowed size.`);
+    throw new UpdateDiagnostic("updateDiagnostic70", () => ({ v1: desktopText(labelId) }));
   }
   const raw = readFileSync(filePath);
   if (raw.byteLength === 0 || raw.byteLength > MAX_RELEASE_PUBLIC_KEY_BYTES) {
-    throw new Error(`${label} is empty or exceeds maximum allowed size.`);
+    throw new UpdateDiagnostic("updateDiagnostic71", () => ({ v1: desktopText(labelId) }));
   }
   return { kind: "ok", keysPem: decodeEd25519PublicKeysToPem(raw) };
 }
@@ -289,6 +290,18 @@ function readRegularBoundedKeyFile(
  *    - `GOAT2_RELEASE_PUBLIC_KEY` (inline Ed25519 public key).
  * 3. Otherwise fails closed (`ok: false`).
  */
+function authoredKeyFailure(id: DesktopTextId): Extract<ReleasePublicKeyResolution, { ok: false }> {
+  const diagnostic = new UpdateDiagnostic(id);
+  return { ok: false, reason: diagnostic.message, diagnostic };
+}
+function keyFailureFromError(error: unknown, fallback: DesktopTextId): Extract<ReleasePublicKeyResolution, { ok: false }> {
+  if (error instanceof UpdateDiagnostic) return { ok: false, reason: error.message, diagnostic: error };
+  return error instanceof Error ? { ok: false, reason: error.message } : authoredKeyFailure(fallback);
+}
+export function releasePublicKeyError(failure: Extract<ReleasePublicKeyResolution, { ok: false }>): Error {
+  return failure.diagnostic ? new UpdateDiagnostic(failure.diagnostic.textId, failure.diagnostic.textVars) : new Error(failure.reason);
+}
+
 export function resolveDesktopReleasePublicKeys(
   input: ResolveDesktopReleasePublicKeysInput = {},
 ): ReleasePublicKeyResolution {
@@ -297,32 +310,20 @@ export function resolveDesktopReleasePublicKeys(
   if (input.isPackaged === true) {
     const resourcesPath = trimNonEmpty(input.resourcesPath);
     if (resourcesPath === undefined) {
-      return {
-        ok: false,
-        reason: "Bundled Ed25519 release public key is missing in this packaged build.",
-      };
+      return authoredKeyFailure("updateBundledKeyMissing");
     }
     const bundledPath = join(resourcesPath, BUNDLED_RELEASE_PUBLIC_KEY_FILENAME);
     try {
       const bundled = readRegularBoundedKeyFile(
         bundledPath,
-        "Bundled release public key file",
+        "updateBundledKeyLabel",
       );
       if (bundled.kind === "ok") {
         return { ok: true, source: "bundled", keysPem: bundled.keysPem };
       }
-      return {
-        ok: false,
-        reason: "Bundled Ed25519 release public key is missing in this packaged build.",
-      };
+      return authoredKeyFailure("updateBundledKeyMissing");
     } catch (error) {
-      return {
-        ok: false,
-        reason:
-          error instanceof Error
-            ? error.message
-            : "Bundled release public key file is invalid.",
-      };
+      return keyFailureFromError(error, "updateBundledKeyInvalid");
     }
   }
 
@@ -331,23 +332,14 @@ export function resolveDesktopReleasePublicKeys(
     try {
       const fromFile = readRegularBoundedKeyFile(
         keyPath,
-        "Trusted release public key file",
+        "updateTrustedKeyLabel",
       );
       if (fromFile.kind === "missing") {
-        return {
-          ok: false,
-          reason: "Trusted release public key file is missing.",
-        };
+        return authoredKeyFailure("updateTrustedKeyMissing");
       }
       return { ok: true, source: "env-path", keysPem: fromFile.keysPem };
     } catch (error) {
-      return {
-        ok: false,
-        reason:
-          error instanceof Error
-            ? error.message
-            : "Trusted release public key file is invalid.",
-      };
+      return keyFailureFromError(error, "updateTrustedKeyInvalid");
     }
   }
 
@@ -360,19 +352,11 @@ export function resolveDesktopReleasePublicKeys(
         keysPem: decodeEd25519PublicKeysToPem(inlineKey),
       };
     } catch (error) {
-      return {
-        ok: false,
-        reason:
-          error instanceof Error ? error.message : "Invalid Ed25519 release public key.",
-      };
+      return keyFailureFromError(error, "updateDiagnostic66");
     }
   }
 
-  return {
-    ok: false,
-    reason:
-      "Trusted Ed25519 release public key is not configured (set GOAT2_RELEASE_PUBLIC_KEY_PATH or GOAT2_RELEASE_PUBLIC_KEY).",
-  };
+  return authoredKeyFailure("updateTrustedKeyNotConfigured");
 }
 
 /**
@@ -409,30 +393,28 @@ export async function validateVerifiedArtifactForInstall(
   const resolvedFile = resolve(downloadedFile);
   const prefix = resolvedCacheDir.endsWith(sep) ? resolvedCacheDir : `${resolvedCacheDir}${sep}`;
   if (!resolvedFile.startsWith(prefix)) {
-    throw new Error("Downloaded update artifact escapes the updater cache directory.");
+    throw new UpdateDiagnostic("updateDiagnostic72");
   }
 
   let fileStat: Awaited<ReturnType<typeof lstat>>;
   try {
     fileStat = await lstat(resolvedFile);
   } catch {
-    throw new Error("Downloaded update artifact is missing.");
+    throw new UpdateDiagnostic("updateDiagnostic73");
   }
   if (fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size <= 0) {
-    throw new Error("Downloaded update artifact must be a non-empty regular file.");
+    throw new UpdateDiagnostic("updateDiagnostic74");
   }
 
   const realCacheDir = await realpath(resolvedCacheDir);
   const realFile = await realpath(resolvedFile);
   const realPrefix = realCacheDir.endsWith(sep) ? realCacheDir : `${realCacheDir}${sep}`;
   if (!realFile.startsWith(realPrefix)) {
-    throw new Error("Downloaded update artifact real path escapes the updater cache directory.");
+    throw new UpdateDiagnostic("updateDiagnostic75");
   }
 
   if (!isAllowedInstallerFileName(resolvedFile, platform)) {
-    throw new Error(
-      `Refusing to launch unsupported desktop update artifact type for ${platform}.`,
-    );
+    throw new UpdateDiagnostic("updateDiagnostic76", { v1: String(platform) });
   }
 }
 
@@ -507,10 +489,10 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     ...(bundlePath !== undefined ? { bundlePath } : {}),
     requireSignature: true,
     trustedPublicKeysPem: releaseKeyResolution.ok ? releaseKeyResolution.keysPem : [],
-    ...(releaseKeyResolution.ok ? {} : { trustedPublicKeysError: releaseKeyResolution.reason }),
+    ...(releaseKeyResolution.ok ? {} : { trustedPublicKeysError: () => releasePublicKeyError(releaseKeyResolution) }),
     verifyDownloadedArtifact: async (downloadedFile) => {
       if (!releaseKeyResolution.ok) {
-        throw new Error(releaseKeyResolution.reason);
+        throw releasePublicKeyError(releaseKeyResolution);
       }
       await validateVerifiedArtifactForInstall(downloadedFile, cacheDir, platform);
     },
@@ -520,12 +502,12 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     installUpdate: async (downloadedFile, info) => {
       if (!releaseKeyResolution.ok) {
         quittingForUpdate = false;
-        throw new Error(releaseKeyResolution.reason);
+        throw releasePublicKeyError(releaseKeyResolution);
       }
       try {
         const openError = await options.openVerifiedArtifact(downloadedFile);
         if (typeof openError === "string" && openError.trim().length > 0) {
-          throw new Error(`Failed to open verified desktop update installer: ${openError.trim()}`);
+          throw new UpdateDiagnostic("updateDiagnostic77", { v1: String(openError.trim()) });
         }
       } catch (error) {
         quittingForUpdate = false;

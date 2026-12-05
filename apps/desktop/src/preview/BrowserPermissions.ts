@@ -1,3 +1,4 @@
+import { desktopText, DESKTOP_TEXT_EN } from "../i18n/desktopText.ts";
 // Permission handlers of the one guest session "persist:goat2-browser": GOAT v1 @ 916b5ccc1b2
 // apps/desktop/src/preview/BrowserSession.ts:44-83 (ALLOWED_PREVIEW_PERMISSIONS, NEVER_EXTERNAL_PROTOCOLS,
 // externalProtocolPromptUrl), :123-138 (truncateForPrompt, permissionOrigin), :376-396 (confirmOpenExternal),
@@ -43,20 +44,20 @@ export const mediaDeviceFor = (mediaType: string | undefined): MediaDevice | nul
 
 export const mediaRequestMessage = (devices: ReadonlyArray<MediaDevice>, origin: string): string =>
   devices.length === 2
-    ? `${origin} wants to use your camera and microphone`
+    ? desktopText("permissionCameraMicrophone", { origin })
     : devices[0] === "microphone"
-      ? `${origin} wants to use your microphone`
-      : `${origin} wants to use your camera`;
+      ? desktopText("permissionMicrophone", { origin })
+      : desktopText("permissionCamera", { origin });
 
 export const mediaBlockedMessage = (devices: ReadonlyArray<MediaDevice>): string =>
   devices.length === 2
-    ? "macOS blocked GOAT from using your camera and microphone"
+    ? desktopText("permissionBlockedCameraMicrophone")
     : devices[0] === "microphone"
-      ? "macOS blocked GOAT from using your microphone"
-      : "macOS blocked GOAT from using your camera";
+      ? desktopText("permissionBlockedMicrophone")
+      : desktopText("permissionBlockedCamera");
 
 export const MEDIA_BLOCKED_DETAIL =
-  "Allow GOAT in System Settings › Privacy & Security, then restart GOAT.";
+  DESKTOP_TEXT_EN.permissionBlockedDetail;
 
 // Electron's clipboard API uses clipboard-sanitized-write and checks both permission handlers.
 export const ALLOWED_PREVIEW_PERMISSIONS: ReadonlySet<string> = new Set([
@@ -480,9 +481,9 @@ export const installBrowserPermissions = (
         origin,
         canRememberOrigin: false,
         externalUrl: url,
-        buttons: ["Open", "Cancel"],
-        message: `Open this ${protocolName.slice(0, -1)} link?`,
-        detail: `A page in the browser wants to open another application:\n\n${truncateForPrompt(url)}`,
+        buttons: [desktopText("trayOpen"), desktopText("cancel")],
+        message: desktopText("permissionOpenExternal", { protocol: protocolName.slice(0, -1) }),
+        detail: desktopText("permissionExternalDetail", { url: truncateForPrompt(url) }),
       },
       (answer) => {
         const decision = normalizePromptAnswer(answer);
@@ -520,11 +521,11 @@ export const installBrowserPermissions = (
         kind: permission,
         origin,
         canRememberOrigin: true,
-        buttons: ["Allow", "Block"],
+        buttons: [desktopText("allow"), desktopText("block")],
         message:
           permission === "geolocation"
-            ? `${truncateForPrompt(origin)} wants to know your location`
-            : `${truncateForPrompt(origin)} wants to see text and images copied to the clipboard`,
+            ? desktopText("permissionLocation", { origin: truncateForPrompt(origin) })
+            : desktopText("permissionClipboard", { origin: truncateForPrompt(origin) }),
       },
       (answer) => {
         const stale = requester?.isDestroyed() === true;
@@ -578,7 +579,7 @@ export const installBrowserPermissions = (
           if (!systemGranted && !mediaRecoveryOpen && requester !== null) {
             mediaRecoveryOpen = true;
             void port
-              .showMediaBlocked(requester, mediaBlockedMessage(blocked), MEDIA_BLOCKED_DETAIL)
+              .showMediaBlocked(requester, mediaBlockedMessage(blocked), desktopText("permissionBlockedDetail"))
               .catch(() => undefined)
               .finally(() => {
                 mediaRecoveryOpen = false;
@@ -606,7 +607,7 @@ export const installBrowserPermissions = (
         origin,
         canRememberOrigin: true,
         mediaDevices: undecided,
-        buttons: ["Allow", "Block"],
+        buttons: [desktopText("allow"), desktopText("block")],
         message: mediaRequestMessage(undecided, truncateForPrompt(origin)),
       },
       (answer) => {

@@ -1,3 +1,4 @@
+import { desktopText, desktopPluralId, type DesktopTranslator } from "./i18n/desktopText.ts";
 // Whether quitting asks first (PRD /lifecycle "앱을 끌 때"), as a pure decision so it is tested on
 // its own. Only a confirmed zero lets a person's quit stop an owned host without asking: when the
 // count cannot be read, the work may be running, so the question is asked anyway.
@@ -21,18 +22,18 @@ export function quitPrompt(input: {
   return { kind: "count", busyThreads: input.work.busyThreads };
 }
 
-export const QUIT_BUTTONS = ["Keep Running in Background", "Quit and Stop", "Cancel"] as const;
+export function quitButtons(): string[] { return [desktopText("quitKeep"), desktopText("quitStop"), desktopText("cancel")]; }
 
-export function quitDialogText(prompt: Exclude<QuitPrompt, { kind: "none" }>): { message: string; detail: string } {
+export function quitDialogText(prompt: Exclude<QuitPrompt, { kind: "none" }>, t: DesktopTranslator = desktopText): { message: string; detail: string } {
   if (prompt.kind === "count") {
     const n = prompt.busyThreads;
     return {
-      message: `${n} ${n === 1 ? "thread" : "threads"} running on this Mac will stop`,
-      detail: "Keep GOAT 2 running in the background to let them finish, or quit and stop them.",
+      message: t(desktopPluralId("quitCount", n), { count: n }),
+      detail: t("quitDetail"),
     };
   }
   return {
-    message: "Work running on this Mac may stop",
-    detail: "GOAT 2 could not check whether threads are running. Keep it running in the background, or quit and stop it.",
+    message: t("quitUnknown"),
+    detail: t("quitUnknownDetail"),
   };
 }
