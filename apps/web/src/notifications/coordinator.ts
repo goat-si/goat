@@ -175,6 +175,28 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     for (const handle of pending.values()) handle.close();
     pending.clear();
   };
+  // The needs-you banners each thread has up (its thread banner and its bot ask banners). They close once the thread's
+  // card says no ask is open: answered here, on another device or by the agent, the host's card reaches every device
+  // (this machine's cards and the cards relayed from other machines), so the banner goes everywhere (PRD part6 done
+  // condition 8). v1 left a banner until focus or a mode change. A card carries ask counts, not request ids, so a banner
+  // stays while any ask of its thread is open.
+  const askBanners = new Map<string, NotificationHandle[]>();
+  const rememberAsk = (threadId: string, handle: NotificationHandle | null) => {
+    if (!handle) return;
+    const list = askBanners.get(threadId);
+    if (list) list.push(handle);
+    else askBanners.set(threadId, [handle]);
+  };
+  const closeAsks = (threadId: string) => {
+    const list = askBanners.get(threadId);
+    if (!list) return;
+    askBanners.delete(threadId);
+    for (const handle of list) {
+      handle.close();
+      for (const [tag, tracked] of pending) if (tracked === handle) pending.delete(tag);
+    }
+  };
+  const asking = (state: State) => state.status === "approval" || state.status === "input";
 
   let previous = new Map<string, State>();
   const asks = new Map<string, CardAskMemory>();
@@ -207,6 +229,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       deps.open(threadId);
     });
     if (handle && tracked) track(options.tag, handle);
+    return handle;
   };
 
   // Whether a thread banner may show now: banners on, the window not in front, permission (v1 :476-482).
@@ -245,7 +268,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     const { card, status } = state;
     // A usage limit shown as the newest request is not the ask this alert is about: its text is left out.
     const summary = (status === "approval" || status === "input") && card.needsYou?.kind !== "usage_limit" ? card.needsYou?.summary : undefined;
-    show(
+    const handle = show(
       threadNotificationTitle(kind, status),
       {
         body: summary ? summary + " · " + card.title : card.title,
@@ -256,6 +279,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       card.id,
       true,
     );
+    if (kind === "input" && asking(state)) rememberAsk(card.id, handle);
   };
 
   // v1 createGoatBotAttentionPresenter (GoatBotAttentionNotifier.tsx:23-58): no sound setting, shown unless the person is
@@ -273,7 +297,8 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     const event = botAttentionKind(route, card, kind, status);
     if (event === null) return;
     const identity = kind === "completion" ? String(state.completedAt) : (state.attention ?? "");
-    show(botAttentionTitle(route.botName, event), { tag: "goat2:" + card.id + ":" + event + ":" + identity }, card.id, false);
+    const handle = show(botAttentionTitle(route.botName, event), { tag: "goat2:" + card.id + ":" + event + ":" + identity }, card.id, false);
+    if (kind === "input" && asking(state)) rememberAsk(card.id, handle);
   };
 
   // Results (finished, failed, usage limit; a bot's finished or failed) the first pass after an outage finds are held
@@ -358,6 +383,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     gates.delete(threadId);
     asks.delete(threadId);
     announced.delete(threadId);
+    closeAsks(threadId);
   };
 
   /** The changed cards leave every other card's route as it was: each was seen before (no arrival, no departure of a
@@ -492,6 +518,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       previous = next;
     }
     if (changed.length === 0) return;
+    for (const [, state] of changed) if (!asking(state)) closeAsks(state.card.id);
     heldResults = afterOutage ? [] : null;
     for (const [prior, state, recreated] of changed) {
       const gate = gateFor(state.card.id);

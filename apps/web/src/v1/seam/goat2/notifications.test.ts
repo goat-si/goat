@@ -776,3 +776,72 @@ describe("notification preferences (P5-N)", () => {
     expect(command).toHaveBeenCalledWith({ type: "update_settings", goatBotAlerts: "needs_you" });
   });
 });
+
+describe("needs-you banners follow the request on every device (PRD part6 done condition 8)", () => {
+  it("an ask answered elsewhere closes its system notification here", () => {
+    const h = harness();
+    h.push(card("a"), card("b"));
+    h.push(card("a", ask("approval", "Run it")));
+    h.push(card("b", ask("question", "Which branch?")));
+    expect(h.shown.map((n) => [n.title, n.closed])).toEqual([["Approval needed", false], ["Input needed", false]]);
+    // Answered on another device: the host's card says the ask is closed; only that thread's banner goes.
+    h.push(card("a", { status: "running" }));
+    expect(h.shown.map((n) => n.closed)).toEqual([true, false]);
+  });
+
+  it("the banner stays while the thread still has an ask open, and closes with the last one", () => {
+    const h = harness();
+    h.push(card("a"));
+    h.push(card("a", ask("approval", "Run it", 1)));
+    h.push(card("a", ask("approval", "Run it again", 2)));
+    expect(h.shown).toHaveLength(2);
+    h.push(card("a", ask("approval", "Run it again", 1)));
+    expect(h.shown.map((n) => n.closed)).toEqual([true, false]);
+    h.push(card("a", { status: "idle" }));
+    expect(h.shown.map((n) => n.closed)).toEqual([true, true]);
+  });
+
+  it("an ask closed while this device was offline closes its banner when the cards are back", () => {
+    const h = harness();
+    h.push(card("a"));
+    h.push(card("a", ask("approval", "Run it")));
+    h.connection("closed");
+    h.push(card("a", { status: "running" }));
+    expect(h.shown[0]!.closed).toBe(false);
+    h.connection("open");
+    expect(h.shown[0]!.closed).toBe(true);
+  });
+
+  it("a bot's ask banner closes when the ask is answered elsewhere", () => {
+    const bots = { builder: { botId: "builder", name: "Builder", sessionThreadId: "bot" } as BotProfile };
+    const worker = (patch: Partial<ThreadCard> = {}) => card("w", { kind: "worker", parent: { threadId: "bot" } as ThreadCard["parent"], ...patch });
+    const h = harness({ bots });
+    h.push(card("bot", { kind: "bot", botId: "builder" }), worker());
+    h.push(worker(ask("approval", "Push?")));
+    expect(h.shown.map((n) => [n.title, n.closed])).toEqual([["Builder needs approval", false]]);
+    h.push(worker({ status: "running" }));
+    expect(h.shown[0]!.closed).toBe(true);
+  });
+
+  it("a deleted thread's ask banner closes", () => {
+    const h = harness();
+    h.push(card("a"));
+    h.push(card("a", ask("approval", "Run it")));
+    h.remove("a");
+    expect(h.shown[0]!.closed).toBe(true);
+  });
+
+  it("a request already closed when its card arrives never notifies, also after an outage", () => {
+    const h = harness();
+    h.push(card("a"));
+    // Opened and answered elsewhere while this device was away: the card it gets back has nothing open.
+    h.connection("closed");
+    h.push(card("a", ask("approval", "Run it")));
+    h.push(card("a", { status: "running" }));
+    h.connection("open");
+    // A card first seen after its ask closed.
+    h.push(card("late", { status: "running" }));
+    expect(h.shown).toHaveLength(0);
+    expect(h.sounds).toHaveLength(0);
+  });
+});

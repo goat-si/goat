@@ -1,6 +1,6 @@
 # Disk usage and disk pressure notifications from GOAT 1 at 916b5ccc1b2
 adapted:apps/web/src/components/settings/DiskUsageSettings.tsx 6f5dda5ddf63df406b240ff9e61070bc33aa892e6fff35479c75a633c1d59015
 apps/web/src/components/settings/DiskUsageSettings.logic.ts
-apps/web/src/components/DiskPressureNotificationCoordinator.tsx
+adapted:apps/web/src/components/DiskPressureNotificationCoordinator.tsx 1dbb04c1e1ba0b9316dfb4a7f173cc4c7b6f795de06a8a7c0f1b93ccf3db8fed  # GOAT 2 p6_health_ui: title, body and Free up space from the web catalog (diskWarning.*, 9 languages)
 apps/web/src/components/diskPressureNotifications.logic.ts
 apps/web/src/lib/formatBytes.ts

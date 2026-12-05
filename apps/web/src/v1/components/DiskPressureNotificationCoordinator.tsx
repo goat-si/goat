@@ -3,6 +3,7 @@ import type { EnvironmentId, HostDiskPressure } from "@goat/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 
+import { useWebLocale, webT } from "~/i18n/index";
 import { useClientSettings } from "../hooks/useSettings";
 import { formatBytes } from "../lib/formatBytes";
 import { useEnvironment, useEnvironmentIdentities } from "../state/environments";
@@ -60,19 +61,21 @@ function DiskNotice(props: { readonly environmentId: EnvironmentId; readonly lab
   const mode = useClientSettings((settings) => settings.notificationMode);
   const inApp = useClientSettings((settings) => settings.inAppNotificationsEnabled);
   const navigate = useNavigate();
+  // GOAT 2: the text speaks the chosen language (web catalog diskWarning.*); v1 had English only.
+  const locale = useWebLocale();
 
   useEffect(() => {
     if (value === null || level === null) return;
     const key = diskPressureStorageKey(props.environmentId);
     const title =
       level === "critical"
-        ? props.label + " is almost out of disk space"
-        : props.label + " is low on disk space";
-    const body =
-      formatBytes(value.availableBytes) +
-      " free of " +
-      formatBytes(value.totalBytes) +
-      ". Settings > Storage shows what GOAT can clean up.";
+        ? webT("diskWarning.criticalTitle", { name: props.label }, locale)
+        : webT("diskWarning.lowTitle", { name: props.label }, locale);
+    const body = webT(
+      "diskWarning.body",
+      { free: formatBytes(value.availableBytes), total: formatBytes(value.totalBytes) },
+      locale,
+    );
     const open = () =>
       void navigate({ to: "/settings/storage", search: { machine: props.environmentId } });
     /** Whether the person was shown the warning. */
@@ -84,7 +87,7 @@ function DiskNotice(props: { readonly environmentId: EnvironmentId; readonly lab
           description: body,
           data: { hideCopyButton: true },
           actionProps: {
-            children: "Free up space",
+            children: webT("diskWarning.freeUpSpace", undefined, locale),
             onClick: () => {
               toastManager.close(toastId);
               open();
@@ -131,7 +134,7 @@ function DiskNotice(props: { readonly environmentId: EnvironmentId; readonly lab
       document.removeEventListener("visibilitychange", attempt);
     };
     // Reruns as free space changes are harmless: the stored level keeps a notice from repeating.
-  }, [level, value, props.environmentId, props.label, inApp, mode, navigate]);
+  }, [level, value, props.environmentId, props.label, inApp, mode, navigate, locale]);
 
   return null;
 }
