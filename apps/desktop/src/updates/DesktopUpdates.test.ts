@@ -885,3 +885,20 @@ test("installation guidance follows the active native catalog and unsubscribes o
     assert.deepEqual(seen, ["읽기 전용 디스크예요"]);
   } finally { updates.dispose(); setDesktopUiStrings({ locale: "en", strings: {} }); }
 });
+
+test("a retained update failure follows a later native language change", async () => {
+  const { setDesktopUiStrings } = await import("../i18n/desktopText.ts");
+  const feed = new FakeUpdateFeed();
+  const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: feed, runningWork: new Work(), storage: new FakeUpdateStorage(), askInstall: async () => "now", autoDownload: false, detectBundleSwap: async () => true });
+  try {
+    updates.configure();
+    feed.check = async () => feed.emit("update-available", { version: "1.1.0" });
+    feed.download = async () => feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
+    await updates.check();
+    await updates.download();
+    await updates.install();
+    assert.match(updates.getState().message ?? "", /unexpected bundle or artifact swap/i);
+    assert.equal(setDesktopUiStrings({ locale: "ko", strings: { updateArtifactSwap: "업데이트 파일이 바뀌어 중단했어요." } }), true);
+    assert.equal(updates.getState().message, "업데이트 파일이 바뀌어 중단했어요.");
+  } finally { updates.dispose(); setDesktopUiStrings({ locale: "en", strings: {} }); }
+});
