@@ -5023,7 +5023,9 @@ async fn korean_greetings_answered_directly_get_exactly_one_session_result_each(
 }
 
 /// A reply already sent with goat_send_to_user {kind: "result"} is never sent again at the run's
-/// end, and a filler final message after it ("전송했습니다.") never reaches the person.
+/// end, and a filler final message after it ("전송했습니다.") never reaches the person. Nor does
+/// a distinct final answer after a mid-turn result: that is why the rules say a turn that sent a
+/// result by tool sends its later results by tool too.
 #[tokio::test]
 async fn a_result_sent_by_tool_is_not_sent_again_and_a_filler_final_message_stays_out() {
     let t = setup_quiet().await;
@@ -5039,6 +5041,19 @@ async fn a_result_sent_by_tool_is_not_sent_again_and_a_filler_final_message_stay
     assert_eq!(sent[0].kind, NotifyKind::Result);
     assert_eq!(sent[0].text, "안녕하세요! GOAT입니다.");
     assert_eq!(goat2_host::bot::guards::tracked(&t.host), (0, 0));
+    say(&t, &id, "tf-2", "how is the build").await;
+    eventually("running again", || running(&t, &id)).await;
+    reply(&t, &id, "The first half passed.").await;
+    t.fake.emit(&id, command_item(&t, &id, "cargo build"));
+    t.fake.finish_turn(&id, "The whole build passes.");
+    settled(&t, &id).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let texts: Vec<_> = notified(&t, &id).into_iter().map(|n| n.text).collect();
+    assert_eq!(
+        texts,
+        ["안녕하세요! GOAT입니다.", "The first half passed."],
+        "a final message after a tool result is not delivered"
+    );
 }
 
 /// The reading signal: a bot run's run.started, which names the person's message, is in the log
