@@ -52,6 +52,30 @@ func restartGated(t *testing.T, ctx context.Context, n *node) *node {
 	return gatedOn(t, ctx, n.st, 20*time.Millisecond)
 }
 
+// restartGatedUplinked restarts n like restartGated and waits, bounded by ctx, until the restarted daemon's own relay
+// uplink authenticated. WaitOnline right after a restart can still see the stopped daemon's uplink, which the relay
+// holds until it notices the socket closed, and a dial then races the new uplink (closed 4404).
+func restartGatedUplinked(t *testing.T, ctx context.Context, rs *relaytest.Server, n *node) *node {
+	t.Helper()
+	n.d.Stop()
+	<-n.done
+	n.done <- nil // the first node's cleanup waits on done again
+	// Once the relay ended every socket of the stopped daemon, none of them can authenticate any more: whatever
+	// uplink event is left is from before the restart. A socket the relay accepted but has not started yet cannot
+	// authenticate either: the relay sends its challenge only after OnSocketStart (relayserver acceptUplink), the
+	// uplink answers only after reading it (relay.Uplink runOnce), and the stopped daemon's uplink goroutines have
+	// all ended (Run waits for them before done).
+	if err := rs.WaitUplinkSocketsDone(ctx, n.d.NodeID()); err != nil {
+		t.Fatalf("the relay never ended the stopped daemon's uplink sockets: %v", err)
+	}
+	rs.DrainUplinks(n.d.NodeID())
+	r := gatedOn(t, ctx, n.st, 20*time.Millisecond)
+	if err := rs.NextUplink(ctx, r.d.NodeID()); err != nil {
+		t.Fatalf("the restarted daemon's uplink never authenticated: %v", err)
+	}
+	return r
+}
+
 // noNewDials waits for five more reach rechecks on n and fails when the relay saw another uplink dial meanwhile.
 func noNewDials(t *testing.T, n *node, dials *atomic.Int64, when string) {
 	t.Helper()
@@ -137,12 +161,9 @@ func TestASignInEndsAPendingSignOutSoARestartKeepsIt(t *testing.T) {
 	if _, err := os.Stat(st.Path(signOutRequestFile)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the sign-in left the request: %v", err)
 	}
-	n = restartGated(t, ctx, n)
+	n = restartGatedUplinked(t, ctx, rs, n)
 	if !n.d.signedIn() {
 		t.Fatal("a restart signed out a node that signed in after the logout")
-	}
-	if err := rs.WaitOnline(ctx, n.d.NodeID()); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -217,10 +238,7 @@ func TestASignedInNodeKeepsItsRelayAcrossARestartWithTheGateOn(t *testing.T) {
 	if err := rs.WaitOnline(ctx, n.d.NodeID()); err != nil {
 		t.Fatal(err)
 	}
-	n = restartGated(t, ctx, n)
-	if err := rs.WaitOnline(ctx, n.d.NodeID()); err != nil {
-		t.Fatal(err)
-	}
+	n = restartGatedUplinked(t, ctx, rs, n)
 	waitRechecks(t, n, 3)
 	if !rs.Online(n.d.NodeID()) || halted(n) != "" {
 		t.Fatalf("a signed-in node lost its relay after a restart: halted %q", halted(n))
@@ -298,12 +316,9 @@ func TestABindOnOneMemberReachesAGatedMemberWithoutPairingAgain(t *testing.T) {
 	f := loginFake(t)
 	bindTo(t, a, f, f.Key())
 	eventually(t, 10*time.Second, "the binding never reached b", func() bool { return b.d.view().Account != nil })
-	b = restartGated(t, ctx, b)
+	b = restartGatedUplinked(t, ctx, rs, b)
 	if b.d.NodeID() != nodeID || b.d.view().MeshID != meshID || len(b.d.view().Members) != 2 || b.d.view().Account == nil {
 		t.Fatal("the bind or the restart changed b's identity, mesh, members or binding")
-	}
-	if err := rs.WaitOnline(ctx, b.d.NodeID()); err != nil {
-		t.Fatal(err)
 	}
 	if err := dialMember(ctx, rs, a, b); err != nil {
 		t.Fatalf("a could not reach b after the bind: %v", err)

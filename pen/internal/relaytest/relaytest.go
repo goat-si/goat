@@ -43,6 +43,8 @@ type Server struct {
 	uplinks     map[string]chan struct{}
 	uplinkPings map[string]chan struct{}
 	clientMsgs  map[string]chan struct{}
+	// nodeSockets counts the started and not yet ended uplink sockets (role "node") of each nodeID.
+	nodeSockets map[string]int
 }
 
 // gate blocks callers of wait while it is held.
@@ -132,7 +134,8 @@ func NewUnstarted() *Server { return NewWithLimits(relayserver.DefaultLimits()) 
 // NewWithLimits builds an unstarted relay with custom timeouts.
 func NewWithLimits(l relayserver.Limits) *Server {
 	s := &Server{Relay: relayserver.New(l), online: map[string]chan struct{}{}, acks: map[string]chan uint64{},
-		uplinks: map[string]chan struct{}{}, uplinkPings: map[string]chan struct{}{}, clientMsgs: map[string]chan struct{}{}}
+		uplinks: map[string]chan struct{}{}, uplinkPings: map[string]chan struct{}{}, clientMsgs: map[string]chan struct{}{},
+		nodeSockets: map[string]int{}}
 	s.Relay.Hooks = relayserver.Hooks{
 		OnUplink: func(nodeID string) {
 			s.Log.Emit("uplink", "node", nodeID)
@@ -156,10 +159,22 @@ func NewWithLimits(l relayserver.Limits) *Server {
 		OnBadAck: func() { s.BadAcks.Add(1) },
 		OnSocketStart: func(nodeID, role string, control bool) {
 			s.open.Add(1)
+			if role == "node" {
+				s.mu.Lock()
+				s.nodeSockets[nodeID]++
+				s.mu.Unlock()
+			}
 			s.Log.Emit("socket_open", "role", role, "node", nodeID, "control", control)
 		},
 		OnSocketDone: func(nodeID, role string) {
 			s.Log.Emit("socket_close", "role", role, "node", nodeID)
+			if role == "node" {
+				s.mu.Lock()
+				if s.nodeSockets[nodeID]--; s.nodeSockets[nodeID] <= 0 {
+					delete(s.nodeSockets, nodeID)
+				}
+				s.mu.Unlock()
+			}
 			s.open.Add(-1)
 		},
 		OnRead: func(nodeID, role string, text bool, n int, sid uint32, kind string) {
@@ -310,6 +325,38 @@ func (s *Server) NextUplink(ctx context.Context, nodeID string) error {
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+// DrainUplinks forgets the uplink authentications of nodeID that no NextUplink has returned for yet, so the next
+// NextUplink waits for an uplink that authenticates from now on.
+func (s *Server) DrainUplinks(nodeID string) {
+	ch := s.uplinkChan(nodeID)
+	for {
+		select {
+		case <-ch:
+		default:
+			return
+		}
+	}
+}
+
+// WaitUplinkSocketsDone waits, bounded by ctx, until every uplink socket of nodeID that the relay started has ended
+// (handler, reader and writer). None of them can authenticate afterwards, so after a node stopped, a DrainUplinks
+// that follows leaves no event of its old uplinks for NextUplink.
+func (s *Server) WaitUplinkSocketsDone(ctx context.Context, nodeID string) error {
+	for {
+		s.mu.Lock()
+		n := s.nodeSockets[nodeID]
+		s.mu.Unlock()
+		if n == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }
 
