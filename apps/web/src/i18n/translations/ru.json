@@ -4407,5 +4407,8 @@
   "settings.storage.worktrees.confirmDescription": "Папка {path} будет перемещена в корзину GOAT. Незафиксированные изменения сначала сохраняются в снимок, и рабочее дерево можно восстановить из его треда. Ветки и история тредов сохраняются.",
   "settings.storage.worktrees.confirmForceAction": "Всё равно удалить",
   "settings.search.providerHealthChecks.title": "Проверки состояния провайдеров",
-  "settings.search.browserRecording.title": "Запись браузера"
+  "settings.search.browserRecording.title": "Запись браузера",
+  "browser.enginePill.builtin": "в браузере GOAT",
+  "browser.enginePill.named": "в {engine}",
+  "browser.enginePill.onDevice": "{engine} · {device}"
 }

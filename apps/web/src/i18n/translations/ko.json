@@ -4407,5 +4407,8 @@
   "settings.storage.worktrees.confirmDescription": "{path} 폴더는 GOAT 휴지통 폴더로 옮겨져요. 커밋하지 않은 변경 사항은 먼저 스냅샷으로 저장하니 나중에 스레드에서 워크트리를 복원할 수 있어요. 브랜치와 스레드 기록은 그대로 남아요.",
   "settings.storage.worktrees.confirmForceAction": "그래도 제거",
   "settings.search.providerHealthChecks.title": "프로바이더 상태 확인",
-  "settings.search.browserRecording.title": "브라우저 녹화"
+  "settings.search.browserRecording.title": "브라우저 녹화",
+  "browser.enginePill.builtin": "GOAT 브라우저에서",
+  "browser.enginePill.named": "{engine}에서",
+  "browser.enginePill.onDevice": "{engine} · {device}"
 }

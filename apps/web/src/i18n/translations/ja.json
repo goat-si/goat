@@ -4407,5 +4407,8 @@
   "settings.storage.worktrees.confirmDescription": "フォルダー {path} は GOAT のゴミ箱フォルダーに移動されます。未コミットの変更がある場合は、先にスナップショットを保存するため、スレッドからワークツリーを復元できます。ブランチとスレッド履歴は保持されます。",
   "settings.storage.worktrees.confirmForceAction": "それでも削除",
   "settings.search.providerHealthChecks.title": "プロバイダーのヘルスチェック",
-  "settings.search.browserRecording.title": "ブラウザー録画"
+  "settings.search.browserRecording.title": "ブラウザー録画",
+  "browser.enginePill.builtin": "GOAT ブラウザで",
+  "browser.enginePill.named": "{engine} で",
+  "browser.enginePill.onDevice": "{engine} · {device}"
 }

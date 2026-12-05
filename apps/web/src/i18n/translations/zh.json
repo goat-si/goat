@@ -4407,5 +4407,8 @@
   "settings.storage.worktrees.confirmDescription": "文件夹 {path} 将移到 GOAT 的废纸篓文件夹。任何未提交的更改会先保存为快照，你可以在对应线程中恢复工作树。分支和线程历史会保留。",
   "settings.storage.worktrees.confirmForceAction": "仍要移除",
   "settings.search.providerHealthChecks.title": "提供方健康检查",
-  "settings.search.browserRecording.title": "浏览器录制"
+  "settings.search.browserRecording.title": "浏览器录制",
+  "browser.enginePill.builtin": "在 GOAT 浏览器中",
+  "browser.enginePill.named": "在 {engine} 中",
+  "browser.enginePill.onDevice": "{engine} · {device}"
 }

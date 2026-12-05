@@ -4407,5 +4407,8 @@
   "settings.storage.worktrees.confirmDescription": "A pasta {path} vai para a lixeira do GOAT. Um snapshot das alterações sem commit é salvo antes, e você pode restaurar um worktree pela conversa dele. As branches e o histórico das conversas são preservados.",
   "settings.storage.worktrees.confirmForceAction": "Remover mesmo assim",
   "settings.search.providerHealthChecks.title": "Verificações de integridade do provedor",
-  "settings.search.browserRecording.title": "Gravação do navegador"
+  "settings.search.browserRecording.title": "Gravação do navegador",
+  "browser.enginePill.builtin": "no navegador do GOAT",
+  "browser.enginePill.named": "no {engine}",
+  "browser.enginePill.onDevice": "{engine} · {device}"
 }
