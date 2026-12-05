@@ -203,6 +203,7 @@
             "cpu",
             "memory",
             "disk",
+            "thermal",
             "event_loop"
           ],
           "type": "string"

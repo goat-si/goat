@@ -144,3 +144,40 @@ fn typescript_requires_nullable_fields() {
     let a = &generated["packages/contracts-rs/src/generated/HostAdmission.ts"];
     assert!(a.contains("maxRuns: number | null"));
 }
+
+#[test]
+fn thermal_is_known_and_roundtrips_as_an_open_reason() {
+    let value = json!({"signal":"thermal","level":"critical","message":"hot"});
+    let reason: HostPressureReason = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(reason.signal, goat2_contracts::HostPressureSignal::Thermal);
+    assert!(schema::<HostPressureReason>(&value));
+    assert_eq!(serde_json::to_value(reason).unwrap(), value);
+}
+
+#[test]
+fn older_open_reader_preserves_thermal_and_future_signals() {
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum OldKnown {
+        Load,
+        Cpu,
+        Memory,
+        Disk,
+        EventLoop,
+    }
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(untagged)]
+    enum OldSignal {
+        Known(OldKnown),
+        Unknown(String),
+    }
+    for signal in ["thermal", "future_signal"] {
+        let encoded = serde_json::to_string(signal).unwrap();
+        let old: OldSignal = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(old, OldSignal::Unknown(signal.to_owned()));
+        assert_eq!(serde_json::to_string(&old).unwrap(), encoded);
+        let current: goat2_contracts::HostPressureSignal = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(serde_json::to_string(&current).unwrap(), encoded);
+    }
+    assert!(serde_json::from_str::<goat2_contracts::HostPressureSignal>("42").is_err());
+}

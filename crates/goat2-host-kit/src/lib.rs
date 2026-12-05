@@ -23,4 +23,5 @@ pub mod pressure_events;
 pub mod settings;
 pub mod staging;
 pub mod stall;
+pub mod thermal;
 pub mod util;

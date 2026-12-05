@@ -6,7 +6,7 @@ use ts_rs::TS;
 use crate::{ProviderInstanceId, ThreadId};
 
 crate::open_enum! { pub enum HostPressureLevel { Ok => "ok", Elevated => "elevated", Critical => "critical", } }
-crate::open_enum! { pub enum HostPressureSignal { Load => "load", Cpu => "cpu", Memory => "memory", Disk => "disk", EventLoop => "event_loop", } }
+crate::open_enum! { pub enum HostPressureSignal { Load => "load", Cpu => "cpu", Memory => "memory", Disk => "disk", Thermal => "thermal", EventLoop => "event_loop", } }
 crate::open_enum! { pub enum HostPressureReasonLevel { Elevated => "elevated", Critical => "critical", } }
 // "unknown" on the wire: the host could not tell (no route it knows how to check, or the check itself failed).
 crate::open_enum! { pub enum ProviderRouteState { Ok => "ok", Unreachable => "unreachable", Undetermined => "unknown", } }
