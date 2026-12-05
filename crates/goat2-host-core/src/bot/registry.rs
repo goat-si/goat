@@ -31,6 +31,51 @@ struct BotRecord {
     profile: BotProfile,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_deferred_switch: Option<ModelSelection>,
+    /// Who chose `profile.default_model_selection` (absent in files written before it existed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_chosen_by: Option<ModelChooser>,
+}
+
+/// Who chose a bot's default model. Only a model the host picked by itself may be replaced by
+/// another model or provider when it is unavailable (see [crate::bot::models]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "by")]
+pub(crate) enum ModelChooser {
+    /// The host picked `selection` (the main bot's first start, or a catalog reconciliation that
+    /// moved such a pick). It holds only while the profile still names exactly this selection.
+    Host { selection: ModelSelection },
+    /// A person picked it: on create, `update_bot`, or a thread model change.
+    Person,
+}
+
+/// The main bot's first-start selection when no catalog is loaded yet.
+fn boot_fallback_selection() -> ModelSelection {
+    ModelSelection {
+        instance_id: ProviderInstanceId::new("codex"),
+        model: DEFAULT_CODEX_MODEL.to_owned(),
+        options: None,
+    }
+}
+
+/// Whether the host picked `bot`'s current default model by itself (nobody selected it).
+/// Profiles written before the provenance existed count as host-picked only for the main bot
+/// still on the first-start fallback (`codex` / `DEFAULT_CODEX_MODEL`, no options). An
+/// unreadable profile counts as selected by a person.
+pub(crate) fn default_model_chosen_by_host(host: &Host, bot: &BotProfile) -> bool {
+    let _write = WRITES.lock().expect("bot writes");
+    let Ok(record) = read_bot_record(&bot_path(host, &bot.bot_id)) else {
+        return false;
+    };
+    if record.profile.default_model_selection != bot.default_model_selection {
+        return false;
+    }
+    match record.model_chosen_by {
+        Some(ModelChooser::Host { selection }) => selection == bot.default_model_selection,
+        Some(ModelChooser::Person) => false,
+        None => {
+            bot.role == BotRole::Main && bot.default_model_selection == boot_fallback_selection()
+        }
+    }
 }
 
 /// The bot folder (`<dataDir>/bots/<botId>/`: notes, session record).
@@ -239,6 +284,27 @@ pub(crate) fn create_bot(
     model_selection: ModelSelection,
     role: BotRole,
 ) -> Result<BotProfile, StoreError> {
+    create_bot_chosen_by(
+        host,
+        name,
+        purpose,
+        face,
+        model_selection,
+        role,
+        ModelChooser::Person,
+    )
+}
+
+/// [create_bot] recording who chose `model_selection`.
+fn create_bot_chosen_by(
+    host: &Host,
+    name: String,
+    purpose: String,
+    face: BotFace,
+    model_selection: ModelSelection,
+    role: BotRole,
+    chosen_by: ModelChooser,
+) -> Result<BotProfile, StoreError> {
     let bot_id = if role == BotRole::Main {
         BotId::new("goat")
     } else {
@@ -288,6 +354,7 @@ pub(crate) fn create_bot(
         &BotRecord {
             profile: profile.clone(),
             pending_deferred_switch: None,
+            model_chosen_by: Some(chosen_by),
         },
     )?;
     host.inner.bots.lock().expect("bots").push(profile.clone());
@@ -311,11 +378,49 @@ pub(crate) fn update_bot(
 }
 
 /// [update_bot] when `change` returns true on the current profile (decided under the write
-/// lock); false leaves the profile as it is (returned unchanged).
+/// lock); false leaves the profile as it is (returned unchanged). A changed default model counts
+/// as picked by a person.
 pub(crate) fn update_bot_if(
     host: &Host,
     bot_id: &BotId,
     change: impl FnOnce(&mut BotProfile) -> bool,
+) -> Result<Option<BotProfile>, StoreError> {
+    update_bot_record_if(host, bot_id, change, |_| Some(ModelChooser::Person))
+}
+
+/// Write a catalog reconciliation: the default model becomes `next` while the profile still
+/// holds `old`. A host-picked default stays host-picked (as `next`); a person's stays theirs.
+pub(crate) fn update_bot_default_from_catalog(
+    host: &Host,
+    bot_id: &BotId,
+    old: &ModelSelection,
+    next: &ModelSelection,
+) -> Result<Option<BotProfile>, StoreError> {
+    update_bot_record_if(
+        host,
+        bot_id,
+        |b| {
+            if b.default_model_selection != *old {
+                return false;
+            }
+            b.default_model_selection = next.clone();
+            true
+        },
+        |chosen_by| match chosen_by {
+            Some(ModelChooser::Host { .. }) => Some(ModelChooser::Host {
+                selection: next.clone(),
+            }),
+            other => other,
+        },
+    )
+}
+
+/// [update_bot_if] with `chooser` deciding the provenance when the default model changes.
+fn update_bot_record_if(
+    host: &Host,
+    bot_id: &BotId,
+    change: impl FnOnce(&mut BotProfile) -> bool,
+    chooser: impl FnOnce(Option<ModelChooser>) -> Option<ModelChooser>,
 ) -> Result<Option<BotProfile>, StoreError> {
     let _write = WRITES.lock().expect("bot writes");
     let Some(mut profile) = host.bot(bot_id) else {
@@ -326,7 +431,14 @@ pub(crate) fn update_bot_if(
         return Ok(Some(profile));
     }
     profile.face = face_for(&profile.role, profile.face.clone());
-    let mut pending_deferred_switch = read_pending_deferred_switch_at(&bot_path(host, bot_id));
+    let stored = read_bot_record(&bot_path(host, bot_id)).ok();
+    let mut pending_deferred_switch = stored
+        .as_ref()
+        .and_then(|r| r.pending_deferred_switch.clone());
+    let mut model_chosen_by = stored.and_then(|r| r.model_chosen_by);
+    if profile.default_model_selection != old_selection {
+        model_chosen_by = chooser(model_chosen_by);
+    }
     if let Some(pending) = pending_deferred_switch.as_ref()
         && profile.default_model_selection != old_selection
         && pending.instance_id == profile.default_model_selection.instance_id
@@ -338,6 +450,7 @@ pub(crate) fn update_bot_if(
         &BotRecord {
             profile: profile.clone(),
             pending_deferred_switch,
+            model_chosen_by,
         },
     )?;
     {
@@ -438,11 +551,7 @@ pub(crate) fn initial_main_bot_selection(host: &Host) -> ModelSelection {
     {
         return selection;
     }
-    ModelSelection {
-        instance_id: ProviderInstanceId::new("codex"),
-        model: DEFAULT_CODEX_MODEL.to_owned(),
-        options: None,
-    }
+    boot_fallback_selection()
 }
 
 /// Load `bots/*.json`, reconcile each bot's persisted provider/model and deferred-switch state
@@ -557,7 +666,7 @@ pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
         tracing::warn!(why, "no main bot is created on this machine");
     } else if !has_main {
         let initial = initial_main_bot_selection(host);
-        create_bot(
+        create_bot_chosen_by(
             host,
             "GOAT".to_owned(),
             "Your main bot".to_owned(),
@@ -566,8 +675,9 @@ pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
                 color: "#0169CC".to_owned(),
                 goat: false,
             },
-            initial,
+            initial.clone(),
             BotRole::Main,
+            ModelChooser::Host { selection: initial },
         )?;
     }
     Ok(())
@@ -687,6 +797,7 @@ mod tests {
         let with_pending = BotRecord {
             profile: profile.clone(),
             pending_deferred_switch: Some(pending.clone()),
+            model_chosen_by: None,
         };
         let bytes = serde_json::to_vec_pretty(&with_pending).unwrap();
         let round_tripped: BotRecord = serde_json::from_slice(&bytes).unwrap();
