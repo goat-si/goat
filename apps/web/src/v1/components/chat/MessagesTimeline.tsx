@@ -796,8 +796,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           ...(alwaysRenderKeys.length === 0 ? {} : { keys: alwaysRenderKeys }),
         };
   const [minimapHitStripWidth, setMinimapHitStripWidth] = useState(0);
-  const [minimapCurrentIndex, setMinimapCurrentIndex] = useState<number | null>(null);
-  const [minimapAtEnd, setMinimapAtEnd] = useState(false);
+  const minimapPosition = useMemo(() => createMinimapPositionStore(), [listIdentityKey]);
   const handleAnchorReady = (info: { anchorIndex: number | undefined }) => {
     if (anchorMessageId !== null && info.anchorIndex !== undefined) {
       onAnchorReady(anchorMessageId, info.anchorIndex);
@@ -910,11 +909,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
       visibleEnd: currentRange.end,
       rowIndices: minimapRowIndices,
     });
-    setMinimapCurrentIndex((current) =>
-      current === nextCurrentIndex ? current : nextCurrentIndex,
-    );
     // The exact bottom, not the follow re-arm zone: Next can still scroll inside that zone.
-    setMinimapAtEnd(
+    minimapPosition.publish(
+      rows,
+      nextCurrentIndex,
       viewport !== undefined &&
         viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1,
     );
@@ -928,6 +926,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
       refreshMinimap();
     });
   });
+  // oxlint-disable-next-line goat/react-effect-budget -- replacement rows need a fresh position even when geometry does not change
+  useLayoutEffect(() => {
+    scheduleMinimapRefresh();
+  }, [rows, scheduleMinimapRefresh]);
   // oxlint-disable-next-line goat/react-effect-budget -- restored positions can settle without a scroll event
   useLayoutEffect(() => {
     const previous = memoryViewRef.current;
@@ -1417,11 +1419,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
               ListFooterComponent={timelineListFooter}
             />
             <TimelineMinimap
+              positionSource={minimapPosition}
+              positionData={rows}
+              currentIndex={null}
+              atEnd={false}
               items={minimapItems}
               hasPersistentGutter={minimapHasPersistentGutter}
               hitStripWidth={minimapHitStripWidth}
-              currentIndex={minimapCurrentIndex}
-              atEnd={minimapAtEnd}
               stripMap={minimapStripMap}
               onWheel={forwardMinimapWheel}
               onSelect={(item) => {
@@ -1439,6 +1443,24 @@ const ConversationTimeline = memo(function ConversationTimeline({
     </>
   );
 });
+// Scroll position changes independently of the timeline rows and their contexts.
+function createMinimapPositionStore() {
+  let snapshot: { data: unknown; index: number | null; atEnd: boolean } = { data: null, index: null, atEnd: false };
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => snapshot,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    publish: (data: unknown, index: number | null, atEnd: boolean) => {
+      if (snapshot.data === data && snapshot.index === index && snapshot.atEnd === atEnd) return;
+      snapshot = { data, index, atEnd };
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
 const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
   const isAssistantMessage = row.kind === "message" && row.message.role === "assistant";
   const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;

@@ -128,7 +128,7 @@ apps/web/src/components/ProjectMonogram.tsx
 apps/web/src/projectIdentity.ts
 apps/web/src/projectIconColors.ts
 # wp7 (owner 2026-11-29 direction: the whole thread view from v1): MessagesTimeline and its message rows
-adapted:apps/web/src/components/chat/MessagesTimeline.tsx 80e8f68fd7c9da931060d243760985e5fa4dcd86b7a0ea9b5ef542be563d11b9  # GOAT 2: memory activity in timeline work
+adapted:apps/web/src/components/chat/MessagesTimeline.tsx db4eb8887078c00681b3403b8631d83318de0670912860ac6121953391445f54  # GOAT 2: memory activity in timeline work
 adapted:apps/web/src/components/chat/TimelineAssistantRows.tsx 454f3d938a75e7b93c8f0aa23cec007a9115728b2dfe9781fd22b363c1349c6b  # GOAT 2: show the final-answer card with run-specific host diff statistics and checkpoint-reverted badge; goat2_chat_media_parity S2: render assistant_message attachments inline via MessageMediaGrid / InlineAudioPreview / file chips
 adapted:apps/web/src/components/chat/TimelineUserMessageRow.tsx cf379ca26b09f1f35c7e756f334d7473b8ed0b389915b7436eb3608a021c7292  # GOAT 2: composer action in the message footer; memory rendered as timeline work; focusable unavailable checkpoint controls while checkpoints load or fail; goat2_chat_media_parity S2: standalone natural-aspect-ratio and 2/3/4+ collage attachments via MessageMediaGrid
 adapted:apps/web/src/components/chat/TimelineUserMessageRow.logic.ts bee8166c8066339a0aa5ddad7d33c7a3a6335d7926f897a053f46a9b9e9d862c  # GOAT 2: a bare @path file mention links like a composer-picked file (seam/goat2/timeline/messageFileMentions.ts)
@@ -136,7 +136,7 @@ apps/web/src/components/chat/MessageCopyButton.tsx
 apps/web/src/components/chat/ThreadActivityAnnouncer.tsx
 apps/web/src/components/chat/TimelineHistoryControl.tsx
 apps/web/src/components/chat/TimelineListFooter.tsx
-apps/web/src/components/chat/TimelineMinimap.tsx
+adapted:apps/web/src/components/chat/TimelineMinimap.tsx 35f2a846b4c61a8977cb94067802f81ea4659d0f47b62366fedf0826eba8671c  # GOAT 2: subscribe to navigation availability, read live targets
 apps/web/src/components/chat/TimelineSentByLabel.tsx
 adapted:apps/web/src/components/chat/TurnThreadCards.tsx 21f5400d4c8cb6b86994e24d4f3da4c098f4b9386c066e2e858643081c50fd5e  # GOAT 2 (goat2_turn_thread_cards_remote d22aaf04cd): a card for a thread on another machine shows that machine's live card and opens it like the sidebar; goat2_mobile_dispatched_threads_vis: a reloaded turn reads the launch call's kept output to place its thread
 adapted:apps/web/src/components/chat/turnThreadTargets.ts 63271e7280414e1286beb53f94635399a72626c8d6fce7d15d54f702f5b113f3  # GOAT 2 (goat2_turn_thread_cards_remote d22aaf04cd): a card for a thread on another machine shows that machine's live card and opens it like the sidebar; goat2_mobile_dispatched_threads_vis: a reloaded turn reads the launch call's kept output to place its thread

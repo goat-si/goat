@@ -517,3 +517,20 @@ A single settled-row change in a section of 10,000 triggered 239,700 parses of u
 | Predominantly settled fixture, reset | 193 / 12 | 172 / 12 |
 
 The supplemental fixture retained all needs-you cards and approximately one other active row per hundred so the full startup, churn and reset checks could run. At the median it processed 216 → 300 publications. The default reset's 2 ms increase was within its baseline range of 171–174 ms. With the same real-epoch instrumentation on each revision, median partition time fell from 111.5 to 77.1 ms across partial lists during replay and from 25.6 to 23.6 ms after caught-up. The instrumented full reset fell from 820.8 to 724.6 ms; the complete caught-up-to-paint interval rose from 104.3 to 123.7 ms. The independent normal mesh run took 689.8 ms, with return/focus interactions 3.0/0.1 ms and visible long tasks 1/0/1/0/4.
+
+Slice 15 landed as `12d3f422813`. In the first minimap candidate, the minimap subscribed to the full {index, atEnd} snapshot independently of its parent. A three-run scroll comparison at 120 frames showed 219 → 204 commits and 11,736 → 11,669 renders. Median script time was 270 → 269 ms, total task time 665 → 663 ms, and p95 frame time 21.5 ms on both. Although the parent stayed quiet, every change of target still rendered the minimap. The initial candidate was held for a narrower subscription to the actual button states.
+
+### Q21 slice 16 — minimap navigation during scrolling
+
+The minimap now subscribes to whether Previous and Next are available. When someone clicks or focuses a navigation control, it reads the latest measured target for the current thread and rows. Replacing the row set disables unmeasured targets, and a new thread gets its own store. The strip geometry, direct scroll input and follow behavior still use the existing list measurements. The first closed-over implementation caused seven minimap renders while both buttons remained enabled. The final Chromium case observed zero such renders and navigation selected the newly current target. Another regression observed the prior thread's index and end flag on the first commit. The replacement store began unmeasured. Suspended navigation and abandonment were also exercised. Both lifted components passed reconstruction checks. Terra xhigh reviewed the first implementation and approved the final one at fae288f71f.
+
+| Production median of three on lidge | 12d3f422813 | fae288f71f |
+|---|---:|---:|
+| 120-frame scroll, main-thread ms / script ms | 704 / 276 | 633 / 248 |
+| 120-frame scroll, commits / renders | 219 / 11,736 | 145 / 10,710 |
+| 120-frame scroll, p50 / p95 ms | 17.6 / 21.6 | 17.7 / 21.7 |
+| Q5 240-frame scroll, main-thread ms / p50 / p95 | 2,227 / 17 / 20 | 2,097 / 17 / 18 |
+| Q5 churn main-thread ms / commits | 2,279 / 147 | 2,266 / 147 |
+| Q5 reset main-thread ms / commits | 175 / 12 | 175 / 12 |
+
+Each 120-frame run delivered 121 scroll events and moved at least 29,000 pixels. The virtual list's measured heights varied across sessions. Three focused Chromium cases and three Playwright navigation cases passed. The separate real mesh run reported 2.1/0.2 ms first interaction, 1/0/1/0/4 visible long tasks and a 761.2 ms complete reset (675.7 ms to caught-up and 85.5 ms to paint).
