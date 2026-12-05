@@ -19,7 +19,7 @@ set -euo pipefail
 # Rules come from origin/goat2, never from a stale checkout (scripts/lib/ops-fresh.sh).
 if [ -f "$(dirname "$0")/lib/ops-fresh.sh" ]; then . "$(dirname "$0")/lib/ops-fresh.sh"; ops_fresh_guard "$0" "$@"; fi
 
-protected=" goat2 goat2_owner goat2_review goat2_devbuild goat2-design "
+protected=" goat2 goat2_owner goat2_review goat2_shard goat2_devbuild goat2-design "
 # The target is resolved with pwd -P, so compare it with the physical HOME (macOS: /var is /private/var).
 home_real="$(cd "$HOME" 2>/dev/null && pwd -P)" || home_real="$HOME"
 

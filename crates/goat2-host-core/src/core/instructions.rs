@@ -639,7 +639,7 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
         ],
     },
     CatalogGroup {
-        label: "Device simulators",
+        label: "Devices (simulators, emulators & physical)",
         paths: &[
             "device.list",
             "device.open",
@@ -1215,6 +1215,54 @@ mod tests {
     use crate::skills::builtin::code_mode_skill_pointer;
     use std::collections::BTreeSet;
     use std::path::Path;
+
+    #[test]
+    fn device_catalog_describes_hands_free_contract() {
+        assert!(
+            MCP_CATALOG_GROUPS
+                .iter()
+                .any(|group| group.label == "Devices (simulators, emulators & physical)")
+        );
+        for path in [
+            "device.list",
+            "device.open",
+            "device.screenshot",
+            "device.close",
+        ] {
+            let entry = goat2_host_mcp_catalog::entry(path).expect("device entry");
+            let text = format!(
+                "{} {}",
+                entry["description"].as_str().unwrap(),
+                entry["guide"].as_str().unwrap()
+            );
+            for required in [
+                "iOS/iPadOS Simulators",
+                "Android Emulators/Physical ADB",
+                "Physical iPhone/iPad",
+                "decision.request",
+                "never be bypassed",
+                "Face ID",
+                "Touch ID",
+                "passcode",
+                "CAPTCHA",
+                "Never ask the user to tap or test manually",
+                "observe/snapshot",
+                "@eN",
+                "expected_observation_id",
+                "wait_stable",
+                "wait_auth",
+                "banner_guard",
+                "call_guard",
+                "IME-safe Korean/Unicode",
+                "observe_after",
+                "apps/icons",
+                "control_lock",
+                "operator-only resume",
+            ] {
+                assert!(text.contains(required), "{path} missing {required}");
+            }
+        }
+    }
 
     fn assert_backticked_paths_listed(text: &str, listed: impl Fn(&str) -> bool) {
         for line in text.lines() {
@@ -2238,10 +2286,13 @@ mod tests {
             "orchestration_with_options(native) exceeded Tier 1 2,200 B ratchet: {} bytes",
             native.len()
         );
-        // Pin Bot SESSION_RULES SHA-256 fingerprint so Tier 1 causes 0 live bot session rotations.
+        // Pin Bot SESSION_RULES SHA-256 fingerprint: a change rotates every live bot session once
+        // (rotation reason "rules"), so it must be deliberate. Last moved by the bot fast-reply
+        // lane (PRD bot 4.1: first-tool-call decision, 1-3 result bubbles, keep the earlier
+        // request on a new message).
         assert_eq!(
             crate::bot::brief::rules_fingerprint(),
-            "6eac487eb7324dfcf2d75826f5ca6c379e131c8a61cc6b96474e860020a3e84c",
+            "f010045da84d30a1936f7a6dff76ddea04fb83ef6e72919826133983fd01862e",
             "bot/brief.rs SESSION_RULES fingerprint changed — would rotate all live bot sessions!"
         );
         // Worktree guidance must appear once inside orchestration (- Workspaces:), not duplicated

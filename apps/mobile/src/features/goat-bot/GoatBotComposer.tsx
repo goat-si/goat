@@ -1,11 +1,16 @@
+import { useAtomValue } from "@effect/atom-react";
+import { replaceTextSelection } from "@goat/client-runtime/text-paste";
 import type { EnvironmentId } from "@goat/contracts";
+import { AsyncResult } from "effect/reactivity";
 import type { ComponentProps, ReactNode, RefObject } from "react";
-import { Platform, Pressable, TextInput, type TextInputInstance, View } from "react-native";
+import { Platform, View } from "react-native";
 import Animated, { FadeOut } from "react-native-reanimated";
 
 import { ComposerActionButton } from "../../components/ComposerToolbar";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import { themeColorWithAlpha } from "../../lib/mobileTheme";
+import { ComposerEditor, type ComposerEditorHandle } from "../../native/GoatComposerEditor";
+import { mobilePreferencesAtom } from "../../state/preferences";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useComposerTextRole } from "../settings/appearance/useScaledTextRole";
 import { ComposerSurface } from "../threads/ComposerSurface";
@@ -32,7 +37,7 @@ import { useGoatBotDictation, type GoatBotVoiceTarget } from "./useGoatBotDictat
  */
 export function GoatBotComposer(props: {
   readonly title: string;
-  readonly inputRef: RefObject<TextInputInstance | null>;
+  readonly inputRef: RefObject<ComposerEditorHandle | null>;
   readonly text: string;
   readonly onChangeText: (text: string) => void;
   /** The chat takes messages now; otherwise the box is read-only and Send is off. */
@@ -67,9 +72,13 @@ export function GoatBotComposer(props: {
     onChangeText: props.onChangeText,
   });
   const { voice, presentation, presented } = dictation;
-  const editable = props.editable && !voice.freezesEditor;
   const voiceAvailable = voice.isAvailable && props.voice !== null;
-  const verticalInset = compactEditor.editorProps.contentInsetVertical;
+  const canSubmit = props.canSend && !voice.blocksSubmission;
+  // Hardware Return follows Settings > Keyboard, as in a coding thread's composer.
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const enterBehavior = AsyncResult.isSuccess(preferences)
+    ? preferences.value.composerEnterBehavior
+    : undefined;
   return (
     <Animated.View
       className="gap-2 px-[12px]"
@@ -94,7 +103,12 @@ export function GoatBotComposer(props: {
       {props.children}
       <ComposerSurface
         animateLayout={false}
-        style={{ borderRadius: 27, borderCurve: "circular", overflow: "hidden", paddingVertical: 2 }}
+        style={{
+          borderRadius: 27,
+          borderCurve: "circular",
+          overflow: "hidden",
+          paddingVertical: 2,
+        }}
       >
         {props.attachments.length > 0 ? (
           <Animated.View
@@ -110,11 +124,7 @@ export function GoatBotComposer(props: {
           </Animated.View>
         ) : null}
         <View onLayout={compactEditor.onRowLayout}>
-          <ComposerDictationDraftContent
-            className="flex-row items-end pl-1 pr-1.5"
-            compact
-            hidden={presented}
-          >
+          <ComposerDictationDraftContent className="flex-row items-end" compact hidden={presented}>
             {props.plus}
             <Animated.View
               className="min-w-0 flex-1"
@@ -125,45 +135,36 @@ export function GoatBotComposer(props: {
                 compactEditor.isWide ? { flex: 0, width: 0 } : undefined,
               ]}
             />
+            {/* The coding composer's editor (ThreadComposer): it owns the vertical inset and reports
+                unpadded text height, so the empty line stays centered in the clipped slot. */}
             <Animated.View
               style={[
                 compactEditor.editorStyle,
                 Platform.OS === "android" && presented ? { display: "none" } : undefined,
               ]}
             >
-              <Pressable
-                accessible={false}
-                onPress={() => inputRef.current?.focus()}
-                style={{ flex: 1, justifyContent: compactEditor.isExpanded ? "flex-start" : "center" }}
-              >
-                <TextInput
-                  ref={inputRef}
-                  accessibilityLabel={`Message ${props.title}`}
-                  placeholder={`Message ${props.title}`}
-                  placeholderTextColorClassName="accent-placeholder"
-                  value={props.text}
-                  onChangeText={props.onChangeText}
-                  onSelectionChange={(event) =>
-                    dictation.onSelectionChange(event.nativeEvent.selection)
-                  }
-                  multiline
-                  editable={editable}
-                  accessibilityState={{ disabled: !editable }}
-                  scrollEnabled={compactEditor.editorProps.scrollEnabled}
-                  textAlignVertical={compactEditor.isExpanded ? "top" : "center"}
-                  onContentSizeChange={(event) =>
-                    compactEditor.editorProps.onContentSizeChange(event.nativeEvent.contentSize)
-                  }
-                  style={{
-                    flex: 1,
-                    paddingHorizontal: 0,
-                    paddingTop: verticalInset,
-                    paddingBottom: verticalInset,
-                    ...bodyText,
-                    color: foreground,
-                  }}
-                />
-              </Pressable>
+              <ComposerEditor
+                ref={inputRef}
+                multiline
+                value={props.text}
+                placeholder={`Message ${props.title}`}
+                editable={props.editable}
+                // Dictation locks typing but keeps focus and the keyboard, as in ThreadComposer.
+                readOnly={voice.freezesEditor}
+                onChangeText={props.onChangeText}
+                onSelectionChange={dictation.onSelectionChange}
+                // A bot chat has no context draft: copied GOAT context pastes as its plain text.
+                onPasteContext={(paste) => {
+                  if (!props.editable || voice.freezesEditor) return;
+                  const insertion = replaceTextSelection(paste);
+                  props.onChangeText(insertion.value);
+                  dictation.onSelectionChange({ start: insertion.cursor, end: insertion.cursor });
+                }}
+                enterBehavior={enterBehavior}
+                onSubmit={canSubmit ? () => props.onSend() : undefined}
+                {...compactEditor.editorProps}
+                textStyle={{ ...bodyText, color: foreground }}
+              />
             </Animated.View>
             <View
               className="min-w-0 shrink flex-row items-center"
@@ -188,7 +189,7 @@ export function GoatBotComposer(props: {
                   accessibilityLabel="Send message"
                   icon="arrow.up"
                   variant="primary"
-                  disabled={!props.canSend || voice.blocksSubmission}
+                  disabled={!canSubmit}
                   onPress={props.onSend}
                 />
               </View>
@@ -203,7 +204,7 @@ export function GoatBotComposer(props: {
           style={{ position: "absolute", bottom: 2, left: 0, right: 0 }}
         >
           <ComposerDictationToolbar showsDictation={presented} visible={presented}>
-            <View className="h-[44px] flex-row items-center pl-1 pr-1.5">
+            <View className="h-[44px] flex-row items-center">
               <ComposerDictationCancelAction presentation={presentation} onCancel={voice.cancel} />
               <ComposerDictationStatus
                 audioLevels={voice.audioLevels}
@@ -227,7 +228,7 @@ export function GoatBotComposer(props: {
                     accessibilityLabel="Send message"
                     icon="arrow.up"
                     variant="primary"
-                    disabled={!props.canSend || voice.blocksSubmission}
+                    disabled={!canSubmit}
                     onPress={props.onSend}
                   />
                 ) : null}

@@ -154,6 +154,7 @@ export interface AgentCursorFrameEvent {
   readonly subId: string;
   readonly machine?: MachineRef | undefined;
 }
+export type BrowserOwnerEvent = FrameOf<HostFrame, "browser_tab_owner" | "browser_tab_owners_caught_up"> | { type: "browser_tab_owners_reset"; threadId: string | null };
 
 type VcsAnswer = FrameOf<HostFrame, "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "error">;
 
@@ -593,6 +594,9 @@ export class HostClient {
   private lastAgentCursors = new Map<string, AgentCursorFrameEvent>();
   private threadAgentCursors = new Map<string, Map<string, AgentCursorSnapshot>>();
   private threadAgentCursorWatchers = new Map<string, Set<() => void>>();
+  private browserOwnerWatchers = new Set<(event: BrowserOwnerEvent) => void>();
+  private browserOwners = new Map<string, Map<string, FrameOf<HostFrame, "browser_tab_owner">>>();
+  private browserOwnersReady = new Map<string, string | undefined>();
   /** The host's settings, or null while unknown or refused (a host without the settings feed). */
   private lastSettings: HostSettings | null = null;
   /** Whether the connected host injects external MCP servers into engine sessions (W4-3 Slice 2). */
@@ -939,6 +943,7 @@ export class HostClient {
       this.set({ accessRefused: null });
     }
     const prev = this.snapshot;
+    if (prev.connection === "open" && s !== "open") this.clearBrowserOwners(null);
     const everConnected = prev.everConnected === true || s === "open";
     const disconnectCount =
       s === "closed" && prev.connection === "open" && !this.intentionallyClosed
@@ -1055,12 +1060,37 @@ export class HostClient {
       for (const waiter of this.agentPages.values()) { clearTimeout(waiter.timer); waiter.reject?.(new Error("Lost the connection to the host before it answered.")); }
       this.agentPages.clear();
       this.clearAllAgentCursorsInternal();
+      this.clearBrowserOwners(null);
     }
   }
 
   private onFrame(frame: HostFrame) {
     // A refused device takes nothing from that host until it is accepted again (a late frame of the old socket).
     if (this.snapshot.accessRefused) return;
+    if (frame.type === "browser_tab_owner" || frame.type === "browser_tab_owners_caught_up") {
+      if (this.snapshot.state.threads[frame.threadId]?.subId !== frame.subId) return;
+      if (frame.type === "browser_tab_owner") {
+        if (frame.machine !== undefined) return;
+        if (typeof frame.tabId !== "string" || !Number.isSafeInteger(frame.sequence) || frame.sequence < 1 || !Number.isSafeInteger(frame.generation) || frame.generation < 1 || typeof frame.owner !== "string") {
+          this.clearBrowserOwners(frame.threadId);
+          return;
+        }
+        const owners = this.browserOwners.get(frame.threadId) ?? new Map();
+        const previous = owners.get(frame.tabId);
+        if (previous && frame.sequence <= previous.sequence) return;
+        owners.set(frame.tabId, frame); // Keep closed records as sequence watermarks until the next replay.
+        this.browserOwners.set(frame.threadId, owners);
+      } else {
+        if (!this.browserOwners.has(frame.threadId)) this.browserOwners.set(frame.threadId, new Map());
+        this.browserOwnersReady.set(frame.threadId, frame.ownerEpoch);
+      }
+      for (const listener of [...this.browserOwnerWatchers]) listener(frame);
+      return;
+    }
+    if ((frame.type === "thread_caught_up" || frame.type === "thread_reset") && this.snapshot.state.threads[frame.threadId]?.subId === frame.subId) this.clearBrowserOwners(frame.threadId);
+    if (frame.type === "error" && frame.subId && frame.code === "owner_stream_lagged") {
+      for (const [id, view] of Object.entries(this.snapshot.state.threads)) if (view.subId === frame.subId) this.clearBrowserOwners(id);
+    }
     if (this.hostStatusFeed.onFrame(frame)) return;
     if (frame.type === "error" && (frame.code === "bad_frame" || frame.code === "unknown_frame") && frame.reqId === undefined && frame.subId === undefined) {
       const msg = typeof frame.message === "string" ? frame.message : "";
@@ -2031,6 +2061,7 @@ export class HostClient {
       const m = (this.watched.get(threadId) ?? 1) - 1;
       if (m > 0) { this.watched.set(threadId, m); return; }
       this.watched.delete(threadId);
+      this.clearBrowserOwners(threadId);
       this.clearThreadAgentCursorsInternal(threadId);
       const t = this.snapshot.state.threads[threadId];
       if (t?.subId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: t.subId });
@@ -2051,6 +2082,7 @@ export class HostClient {
   retryThreadView(threadId: string): void {
     const view = this.snapshot.state.threads[threadId];
     if (!view?.subId || this.snapshot.connection !== "open") return;
+    this.clearBrowserOwners(threadId);
     this.send({ type: "unsubscribe", subId: view.subId });
     const fresh = { ...emptyThread(threadId, `thread-${++this.subCounter}`), resetCount: view.resetCount + 1 };
     const next = this.subscribeThreadView(fresh);
@@ -4151,6 +4183,28 @@ export class HostClient {
     };
   }
 
+  subscribeBrowserOwners(listener: (event: BrowserOwnerEvent) => void): () => void {
+    this.browserOwnerWatchers.add(listener);
+    // A listener can outlive its previous subscription state while detached. Fence it before
+    // replaying records whose host epoch is not known until the replay marker arrives.
+    listener({ type: "browser_tab_owners_reset", threadId: null });
+    for (const [threadId, owners] of this.browserOwners) {
+      for (const owner of owners.values()) listener(owner);
+      if (this.browserOwnersReady.has(threadId)) {
+        const subId = this.snapshot.state.threads[threadId]?.subId;
+        const ownerEpoch = this.browserOwnersReady.get(threadId);
+        if (subId) listener({ type: "browser_tab_owners_caught_up", subId, threadId, ...(ownerEpoch ? { ownerEpoch } : {}) });
+      }
+    }
+    return () => this.browserOwnerWatchers.delete(listener);
+  }
+
+  private clearBrowserOwners(threadId: string | null): void {
+    if (threadId === null) { this.browserOwners.clear(); this.browserOwnersReady.clear(); }
+    else { this.browserOwners.delete(threadId); this.browserOwnersReady.delete(threadId); }
+    for (const listener of [...this.browserOwnerWatchers]) listener({ type: "browser_tab_owners_reset", threadId });
+  }
+
   /** Create a local Git branch, optionally checking it out. */
   gitCreateBranch(
     input: Omit<CommandBody<"git_create_branch">, "type">,
@@ -4306,6 +4360,7 @@ export class HostClient {
   close() {
     this.intentionallyClosed = true;
     this.clearAllAgentCursorsInternal();
+    this.clearBrowserOwners(null);
     if (this.snapshot.intentionallyClosed !== true) {
       this.set({ intentionallyClosed: true });
     }

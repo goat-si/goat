@@ -627,7 +627,8 @@ fn turn_scoped(event: &EngineEvent) -> Option<&str> {
         | EngineEvent::ItemStarted { turn_id, .. }
         | EngineEvent::ItemCompleted { turn_id, .. }
         | EngineEvent::RequestOpened { turn_id, .. }
-        | EngineEvent::ProviderRetry { turn_id, .. } => Some(turn_id),
+        | EngineEvent::ProviderRetry { turn_id, .. }
+        | EngineEvent::ToolWait { turn_id, .. } => Some(turn_id),
         EngineEvent::SubagentUpdate { turn_id, .. } => turn_id.as_deref(),
         // Not proof the turn ran (a turn that failed before it started also finishes), or not
         // turn content.
@@ -679,6 +680,7 @@ fn retarget_turn(event: &mut EngineEvent, host_turn: &dyn Fn(&str) -> Option<Str
         | EngineEvent::RequestOpened { turn_id, .. }
         | EngineEvent::SteerUpdated { turn_id, .. }
         | EngineEvent::ProviderRetry { turn_id, .. }
+        | EngineEvent::ToolWait { turn_id, .. }
         | EngineEvent::TurnFinished { turn_id, .. } => fix(turn_id),
         EngineEvent::AuthRequired { turn_id, .. }
         | EngineEvent::TokenUsage { turn_id, .. }
@@ -863,6 +865,16 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
         EngineEvent::StartHoldChanged { run_id, hold } => {
             EngineEvent::StartHoldChanged { run_id, hold }
         }
+        // Ids and a flag: no text to redact.
+        EngineEvent::ToolWait {
+            turn_id,
+            item_id,
+            waiting,
+        } => EngineEvent::ToolWait {
+            turn_id,
+            item_id,
+            waiting,
+        },
         EngineEvent::Exited { reason } => EngineEvent::Exited {
             reason: diagnostic(reason),
         },
@@ -3707,6 +3719,13 @@ impl Actor {
                 if let Some(id) = n.item.id() {
                     self.file_change_kinds.remove(id);
                 }
+                if let crate::protocol::server::ThreadItem::Sleep { id, .. } = &n.item {
+                    self.emit(EngineEvent::ToolWait {
+                        turn_id: n.turn_id.clone(),
+                        item_id: ItemId::new(id.as_str()),
+                        waiting: false,
+                    });
+                }
                 // What the command printed last streams before its completed item.
                 if let Some(id) = n.item.id().map(str::to_string) {
                     self.finish_output(&n.turn_id, &id);
@@ -3899,6 +3918,16 @@ impl Actor {
                 ordinal
             }
         };
+        // A `sleep` is no item of its own (v1 shows nothing for it), but the turn waits on it,
+        // up to minutes: the host counts it as in flight until its item/completed.
+        if matches!(n.item, ThreadItem::Sleep { .. }) {
+            self.emit(EngineEvent::ToolWait {
+                turn_id: n.turn_id.clone(),
+                item_id: ItemId::new(id),
+                waiting: true,
+            });
+            return;
+        }
         if !running {
             return;
         }
