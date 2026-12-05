@@ -5512,5 +5512,11 @@
   "composer.quotaExhausted": "{subject} ist aufgebraucht. Wechsle das Modell, um fortzufahren.",
   "composer.quotaExhaustedReset": "{subject} ist aufgebraucht. Zurücksetzung: {reset}. Wechsle das Modell, um fortzufahren.",
   "composer.quotaWarning": "{subject}: {used}% genutzt ({remaining}% übrig). Klicke, um das Modell zu wechseln.",
-  "composer.quotaWarningReset": "{subject}: {used}% genutzt ({remaining}% übrig). Zurücksetzung: {reset}. Klicke, um das Modell zu wechseln."
+  "composer.quotaWarningReset": "{subject}: {used}% genutzt ({remaining}% übrig). Zurücksetzung: {reset}. Klicke, um das Modell zu wechseln.",
+  "composer.categoryTabs": "Tabs",
+  "composer.categorySkillsDescription": "Alle installierten und integrierten Skills durchsuchen",
+  "composer.categoryAppsDescription": "Eine laufende oder installierte Anwendung erwähnen",
+  "composer.categoryFilesDescription": "Dateien und Ordner in diesem Arbeitsbereich suchen",
+  "composer.categoryThreadsDescription": "Auf einen anderen Gesprächs-Thread verweisen",
+  "composer.categoryTabsDescription": "Auf einen geöffneten Browser-Tab verweisen"
 }

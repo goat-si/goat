@@ -5512,5 +5512,11 @@
   "composer.quotaExhausted": "{subject} を使い切りました。続行するにはモデルを切り替えてください。",
   "composer.quotaExhaustedReset": "{subject} を使い切りました。リセット: {reset}。続行するにはモデルを切り替えてください。",
   "composer.quotaWarning": "{subject}: {used}% 使用済み（残り {remaining}%）。クリックしてモデルを切り替えます。",
-  "composer.quotaWarningReset": "{subject}: {used}% 使用済み（残り {remaining}%）。リセット: {reset}。クリックしてモデルを切り替えます。"
+  "composer.quotaWarningReset": "{subject}: {used}% 使用済み（残り {remaining}%）。リセット: {reset}。クリックしてモデルを切り替えます。",
+  "composer.categoryTabs": "タブ",
+  "composer.categorySkillsDescription": "インストール済みと組み込みのスキルをすべて表示",
+  "composer.categoryAppsDescription": "実行中またはインストール済みのアプリを参照",
+  "composer.categoryFilesDescription": "このワークスペースのファイルとフォルダーを検索",
+  "composer.categoryThreadsDescription": "別の会話スレッドを参照",
+  "composer.categoryTabsDescription": "開いているブラウザータブを参照"
 }

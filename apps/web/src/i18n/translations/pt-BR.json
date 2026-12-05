@@ -5512,5 +5512,11 @@
   "composer.quotaExhausted": "{subject} foi esgotado. Troque de modelo para continuar.",
   "composer.quotaExhaustedReset": "{subject} foi esgotado. Reinicia {reset}. Troque de modelo para continuar.",
   "composer.quotaWarning": "{subject}: {used}% usado ({remaining}% restante). Clique para trocar de modelo.",
-  "composer.quotaWarningReset": "{subject}: {used}% usado ({remaining}% restante). Reinicia {reset}. Clique para trocar de modelo."
+  "composer.quotaWarningReset": "{subject}: {used}% usado ({remaining}% restante). Reinicia {reset}. Clique para trocar de modelo.",
+  "composer.categoryTabs": "Abas",
+  "composer.categorySkillsDescription": "Explore todas as habilidades instaladas e integradas",
+  "composer.categoryAppsDescription": "Mencione um aplicativo em execução ou instalado",
+  "composer.categoryFilesDescription": "Pesquise arquivos e pastas neste espaço de trabalho",
+  "composer.categoryThreadsDescription": "Referencie outra conversa",
+  "composer.categoryTabsDescription": "Referencie uma aba aberta do navegador"
 }

@@ -5512,5 +5512,11 @@
   "composer.quotaExhausted": "{subject} est épuisé. Changez de modèle pour continuer.",
   "composer.quotaExhaustedReset": "{subject} est épuisé. Réinitialisation : {reset}. Changez de modèle pour continuer.",
   "composer.quotaWarning": "{subject} : {used}% utilisé ({remaining}% restant). Cliquez pour changer de modèle.",
-  "composer.quotaWarningReset": "{subject} : {used}% utilisé ({remaining}% restant). Réinitialisation : {reset}. Cliquez pour changer de modèle."
+  "composer.quotaWarningReset": "{subject} : {used}% utilisé ({remaining}% restant). Réinitialisation : {reset}. Cliquez pour changer de modèle.",
+  "composer.categoryTabs": "Onglets",
+  "composer.categorySkillsDescription": "Parcourir les compétences installées et intégrées",
+  "composer.categoryAppsDescription": "Mentionner une application en cours ou installée",
+  "composer.categoryFilesDescription": "Rechercher des fichiers et dossiers dans cet espace de travail",
+  "composer.categoryThreadsDescription": "Référencer un autre fil de conversation",
+  "composer.categoryTabsDescription": "Référencer un onglet ouvert du navigateur"
 }

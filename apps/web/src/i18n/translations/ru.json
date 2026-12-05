@@ -5512,5 +5512,11 @@
   "composer.quotaExhausted": "{subject} исчерпан. Смените модель, чтобы продолжить.",
   "composer.quotaExhaustedReset": "{subject} исчерпан. Сброс: {reset}. Смените модель, чтобы продолжить.",
   "composer.quotaWarning": "{subject}: использовано {used}% (осталось {remaining}%). Нажмите, чтобы сменить модель.",
-  "composer.quotaWarningReset": "{subject}: использовано {used}% (осталось {remaining}%). Сброс: {reset}. Нажмите, чтобы сменить модель."
+  "composer.quotaWarningReset": "{subject}: использовано {used}% (осталось {remaining}%). Сброс: {reset}. Нажмите, чтобы сменить модель.",
+  "composer.categoryTabs": "Вкладки",
+  "composer.categorySkillsDescription": "Просмотреть все установленные и встроенные навыки",
+  "composer.categoryAppsDescription": "Упомянуть запущенное или установленное приложение",
+  "composer.categoryFilesDescription": "Искать файлы и папки в рабочей области",
+  "composer.categoryThreadsDescription": "Сослаться на другой тред",
+  "composer.categoryTabsDescription": "Сослаться на открытую вкладку браузера"
 }

@@ -5512,5 +5512,11 @@
   "composer.quotaExhausted": "{subject} is exhausted. Switch models to continue.",
   "composer.quotaExhaustedReset": "{subject} is exhausted. Resets {reset}. Switch models to continue.",
   "composer.quotaWarning": "{subject}: {used}% used ({remaining}% left). Click to switch models.",
-  "composer.quotaWarningReset": "{subject}: {used}% used ({remaining}% left). Resets {reset}. Click to switch models."
+  "composer.quotaWarningReset": "{subject}: {used}% used ({remaining}% left). Resets {reset}. Click to switch models.",
+  "composer.categoryTabs": "Tabs",
+  "composer.categorySkillsDescription": "Browse all installed and built-in skills",
+  "composer.categoryAppsDescription": "Mention a running or installed application",
+  "composer.categoryFilesDescription": "Search files and folders in this workspace",
+  "composer.categoryThreadsDescription": "Reference another conversation thread",
+  "composer.categoryTabsDescription": "Reference an open browser tab"
 }

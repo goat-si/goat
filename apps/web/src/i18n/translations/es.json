@@ -5512,5 +5512,11 @@
   "composer.quotaExhausted": "{subject} se ha agotado. Cambia de modelo para continuar.",
   "composer.quotaExhaustedReset": "{subject} se ha agotado. Se restablece {reset}. Cambia de modelo para continuar.",
   "composer.quotaWarning": "{subject}: {used}% usado ({remaining}% restante). Haz clic para cambiar de modelo.",
-  "composer.quotaWarningReset": "{subject}: {used}% usado ({remaining}% restante). Se restablece {reset}. Haz clic para cambiar de modelo."
+  "composer.quotaWarningReset": "{subject}: {used}% usado ({remaining}% restante). Se restablece {reset}. Haz clic para cambiar de modelo.",
+  "composer.categoryTabs": "Pestañas",
+  "composer.categorySkillsDescription": "Explorar las habilidades instaladas e integradas",
+  "composer.categoryAppsDescription": "Mencionar una aplicación instalada o en ejecución",
+  "composer.categoryFilesDescription": "Buscar archivos y carpetas en este espacio de trabajo",
+  "composer.categoryThreadsDescription": "Hacer referencia a otro hilo de conversación",
+  "composer.categoryTabsDescription": "Hacer referencia a una pestaña abierta del navegador"
 }
