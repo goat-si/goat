@@ -15,9 +15,14 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/release/ensure-gh.sh"
 
 REPO="goat-si/goat-cu"
-TAG="cua-driver-rs-v0.73.1-goat.2"
-VERSION="0.73.1-goat.2"
-COMMIT="c4a51c8e331f1df79652bac5b080244dd1eeaeff"
+# TODO-AFTER-RELEASE: repin to goat-cu cua-driver-rs-v0.73.1-goat.3 (branch goat2_glibc228_linux:
+# Linux assets built against glibc 2.28). Fill COMMIT with the tag's commit and every SHA256 below
+# with the release's SHA256SUMS, then update crates/goat2-host-cua/src/cua/pin.rs, Cargo.toml's
+# cua-driver-contract rev and Cargo.lock to match. Until then this script refuses to run and
+# pin.rs's the_fetch_script_pins_the_same_release test fails, so this cannot land by accident.
+TAG="cua-driver-rs-v0.73.1-goat.3"
+VERSION="0.73.1-goat.3"
+COMMIT="TODO-AFTER-RELEASE-goat-cu-commit-of-tag"
 
 PLATFORM_OVERRIDE="${GOAT2_DRIVER_PLATFORM:-}"
 DEST_ARG=""
@@ -56,29 +61,34 @@ PLATFORM="${PLATFORM_OVERRIDE:-$(detect_platform)}"
 case "$PLATFORM" in
   darwin-universal)
     EXT=tar.gz
-    SHA256=5882a0a3313e8a7bae54d1ee42862bd00c5a3d2f53c69740aa7cd024d4958de7
+    SHA256=TODO-AFTER-RELEASE-darwin-universal-sha256
     ;;
   linux-arm64)
     EXT=tar.gz
-    SHA256=b749f8ad1fa224f181960bd41d1aba98da540c94e44c9bb604bcced0f6bc8dd9
+    SHA256=TODO-AFTER-RELEASE-linux-arm64-sha256
     ;;
   linux-x86_64)
     EXT=tar.gz
-    SHA256=f003d4f401edcb71d30304884dee70e7174549c3dcf5a856c152a1b9270daf3c
+    SHA256=TODO-AFTER-RELEASE-linux-x86_64-sha256
     ;;
   windows-x86_64)
     EXT=zip
-    SHA256=9f45747435afe6ee69b020a4c5b0a19a5521f97b8a26e639d6a3cee529a812b2
+    SHA256=TODO-AFTER-RELEASE-windows-x86_64-sha256
     ;;
   windows-arm64)
     EXT=zip
-    SHA256=4bf02b8f4aed62a4564448dac107744eb397adf551692cc532f2545dfbe6a3ea
+    SHA256=TODO-AFTER-RELEASE-windows-arm64-sha256
     ;;
   *)
     echo "fetch-cua-driver: unsupported platform '$PLATFORM'" >&2
     exit 2
     ;;
 esac
+
+if [[ "$COMMIT $SHA256" == *TODO-AFTER-RELEASE* ]]; then
+  echo "fetch-cua-driver: the $TAG pin is a placeholder (TODO-AFTER-RELEASE); fill in the released commit and digests" >&2
+  exit 1
+fi
 
 ARCHIVE="cua-driver-rs-${VERSION}-${PLATFORM}-binary.${EXT}"
 EXE=cua-driver
