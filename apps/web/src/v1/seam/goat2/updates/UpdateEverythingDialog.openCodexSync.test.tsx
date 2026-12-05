@@ -114,7 +114,13 @@ describe("OpenCodex sync in the Update dialog", () => {
     act(() => {
       transport.replyToLast("opencodex_sync", {
         opencodexSync: {
-          homeHost: "macstudio", syncedHosts: ["macstudio"], failedHosts: [], modelsLoaded: 14,
+          homeHost: "macstudio", syncedHosts: ["macstudio"], modelsLoaded: 14,
+          failedHosts: [
+            {
+              host: "elsewhere", role: "child", linkMismatch: "other_link",
+              error: "it is not on this Home's link any more (other_link); nothing was changed there",
+            },
+          ],
           deferredHosts: [
             { host: "cc-04", reason: "busy", busyThreads: 2 },
             { host: "laptop", reason: "not_fenced" },
@@ -127,9 +133,9 @@ describe("OpenCodex sync in the Update dialog", () => {
     });
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 
-    // The summary counts only the machines that synced.
-    expect(document.querySelector('[data-opencodex-sync-status="succeeded"]')?.textContent).toBe(
-      "Loaded 14 models on 1 host.",
+    // The summary counts the failure; each Child left out is named with why.
+    expect(document.querySelector('[data-opencodex-sync-status="partial"]')?.textContent).toBe(
+      "Loaded 14 models, but 1 host failed to sync.",
     );
     const line = (attr: string, value: string) =>
       document.querySelector('[data-opencodex-sync-' + attr + '="' + value + '"]')?.textContent;
@@ -141,6 +147,9 @@ describe("OpenCodex sync in the Update dialog", () => {
       "old-box was not synced: update OpenCodex on it to 2.93.0 or later first.",
     );
     expect(line("deferred", "a_reason_from_a_newer_host")).toBe("new-box was not synced: a_reason_from_a_newer_host");
+    expect(line("failed", "other_link")).toBe(
+      "elsewhere was not synced: it is not on this Home's link any more (other_link); nothing was changed there",
+    );
     expect(line("unknown", "timed_out")).toBe(
       "cc-05 did not answer, so the sync may have run there. Check it before you sync again.",
     );

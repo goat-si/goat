@@ -243,6 +243,10 @@ pub struct FleetUpdater {
     discoveries: DiscoveryCache,
     /// Reaches Children over Pen for the fenced sync (P1-03.1); unset, every Child is deferred as not fenced.
     child_syncer: std::sync::OnceLock<Arc<dyn super::opencodex_child_sync::ChildSyncer>>,
+    /// One `opencodex_sync` at a time (it runs outside the host's command lock).
+    sync_flight: tokio::sync::Mutex<()>,
+    /// One fenced Child sync at a time on this machine; a second request meanwhile is deferred as busy.
+    child_flight: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl FleetUpdater {
@@ -265,6 +269,8 @@ impl FleetUpdater {
             probe_semaphore,
             discoveries: Arc::new(Mutex::new(HashMap::new())),
             child_syncer: std::sync::OnceLock::new(),
+            sync_flight: tokio::sync::Mutex::new(()),
+            child_flight: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -287,15 +293,37 @@ impl FleetUpdater {
                 error: "the Home sent a malformed link id; nothing was changed".to_owned(),
             };
         }
+        // Another Home request is still syncing here: this one changes nothing.
+        let Ok(flight) = Arc::clone(&self.child_flight).try_lock_owned() else {
+            return OpenCodexChildSyncOutcome::Deferred {
+                reason: goat2_contracts::OpenCodexSyncDeferralKnown::Busy.into(),
+                busy_threads: None,
+            };
+        };
         let done = match self.backend.start_bound_child_sync(link_id).await {
             Ok(done) => done,
             Err(outcome) => return outcome,
         };
         let (answer, answered) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            let end = done.await;
+            // A hung ocx never holds this machine's work forever: past the ceiling admission reopens (the sync may
+            // still change the machine, and the Home already reads it as unknown).
+            let end = tokio::select! {
+                end = done => Some(end),
+                () = tokio::time::sleep(child::HOLD_CEILING) => None,
+            };
             drop(hold);
-            let _ = answer.send(end);
+            // The next Home request may start once this ocx is done (or past the ceiling).
+            drop(flight);
+            match end {
+                Some(end) => {
+                    let _ = answer.send(end);
+                }
+                None => tracing::warn!(
+                    ceiling_secs = child::HOLD_CEILING.as_secs(),
+                    "ocx sync still runs past the hold ceiling: new work is admitted again"
+                ),
+            }
         });
         match tokio::time::timeout(child::CHILD_SYNC_DEADLINE, answered).await {
             Err(_) => OpenCodexChildSyncOutcome::Unknown {
@@ -916,6 +944,7 @@ impl FleetUpdater {
     /// `models_loaded` reports the peak catalog size loaded across synced hosts (avoiding
     /// double-counting the same catalog across Home and Children).
     pub async fn opencodex_sync(&self, hosts: Option<Vec<String>>) -> OpenCodexSyncResult {
+        let _flight = self.sync_flight.lock().await;
         let filter_slice = hosts.as_deref().filter(|h| !h.is_empty());
         let discovered = self.backend.discover_targets(filter_slice).await;
         let targets = filter_targets(deduplicate_targets(discovered), filter_slice);
@@ -1093,16 +1122,16 @@ impl FleetUpdater {
                 None => Err("no OpenCodex Home".to_owned()),
             };
             let syncer = self.child_syncer.get().cloned();
-            let sync_sem = Arc::new(Semaphore::new(self.config.effective_max_concurrency()));
+            // All Children at once: each is one Pen request here and the work runs on the Child, so the whole phase
+            // ends within one Child's deadline (the web waits a little longer than that).
             let links = Arc::new(links);
             let mut child_set: JoinSet<(usize, super::opencodex_child_sync::ChildResult)> =
                 JoinSet::new();
+            let hosts: Vec<String> = children.iter().map(|c| c.host.clone()).collect();
             for (idx, child) in children.into_iter().enumerate() {
-                let sync_sem = Arc::clone(&sync_sem);
                 let links = Arc::clone(&links);
                 let syncer = syncer.clone();
                 child_set.spawn(async move {
-                    let _permit = sync_sem.acquire_owned().await;
                     let result =
                         super::opencodex_child_sync::sync_child(&child, &links, syncer.as_deref())
                             .await;
@@ -1114,9 +1143,23 @@ impl FleetUpdater {
                 match joined {
                     Ok(item) => child_outcomes.push(item),
                     Err(join_err) => {
-                        // The task may have sent the request: its outcome is unknown.
                         tracing::warn!(error = %join_err, "opencodex child sync task aborted");
                     }
+                }
+            }
+            // A task that ended without a result may have sent its request: that Child's outcome is unknown.
+            for (idx, host) in hosts.into_iter().enumerate() {
+                if !child_outcomes.iter().any(|(i, _)| *i == idx) {
+                    child_outcomes.push((
+                        idx,
+                        super::opencodex_child_sync::ChildResult::Unknown(
+                            goat2_contracts::OpenCodexHostSyncUnknown {
+                                host,
+                                cause: goat2_contracts::OpenCodexSyncUnknownCauseKnown::StreamLost
+                                    .into(),
+                            },
+                        ),
+                    ));
                 }
             }
             child_outcomes.sort_by_key(|(idx, _)| *idx);
@@ -3350,10 +3393,22 @@ impl FleetBackend for LiveFleetBackend {
         let path = login_path
             .map(|p| format!("PATH={}; export PATH\n", runtime_install::sh_quote(&p)))
             .unwrap_or_default();
-        // Older ocx binaries do not know `--json`; plain `ocx sync` then.
-        let script = format!(
-            "{path}{command} sync --json </dev/null 2>/dev/null || exec {command} sync </dev/null\n"
-        );
+        // P1-03.1: an OpenCodex Home's own sync also syncs every connected Child over SSH (its fan-out), with no GOAT
+        // fence. GOAT syncs each Child itself over Pen, so a Home that fans out syncs itself alone (GOAT 1
+        // OpenCodexSync.ts:225-231).
+        let probe =
+            format!("{path}{command} capabilities --contracts --json </dev/null 2>/dev/null\n");
+        let contracts = self
+            .run_runtime_script(target, &probe, self.command_timeout)
+            .await
+            .map_err(|e| format!("ocx capabilities on {}: {e}", where_label(target)))?;
+        let script = super::opencodex_child_sync::home_sync_script(
+            &path,
+            &command,
+            contracts.code,
+            &contracts.stdout,
+        )
+        .map_err(|e| format!("ocx on {}: {e}", where_label(target)))?;
         let out = self
             .run_runtime_script(target, &script, sync_timeout)
             .await
@@ -4721,6 +4776,56 @@ mod tests {
         let outcome = updater.run_bound_child_sync("lnk_x", Box::new(())).await;
         assert!(matches!(outcome, OpenCodexChildSyncOutcome::Failed { .. }));
         assert_eq!(backend.trace().len(), 2);
+    }
+
+    /// Review r1: one fenced sync at a time on a Child (a second Home request is busy, nothing runs), and a hung ocx
+    /// does not hold the machine's work past the ceiling.
+    #[tokio::test(start_paused = true)]
+    async fn a_child_runs_one_bound_sync_at_a_time_and_a_hung_one_releases_the_hold() {
+        let backend = Arc::new(MockFleetBackend::new(Vec::new()));
+        let (end, done) = tokio::sync::oneshot::channel();
+        *backend.bound_sync.lock().unwrap() = Some(done);
+        let updater = Arc::new(FleetUpdater::new(
+            Arc::clone(&backend) as Arc<dyn FleetBackend>
+        ));
+        let hold = Arc::new(());
+        let first = {
+            let updater = Arc::clone(&updater);
+            let hold = Arc::clone(&hold);
+            tokio::spawn(async move { updater.run_bound_child_sync(LINK_A, Box::new(hold)).await })
+        };
+        for _ in 0..100 {
+            if backend.trace().len() == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(backend.trace().len(), 1);
+        let second = updater.run_bound_child_sync(LINK_A, Box::new(())).await;
+        assert!(
+            matches!(&second, OpenCodexChildSyncOutcome::Deferred { reason, .. } if reason.as_str() == "busy"),
+            "{second:?}"
+        );
+        assert_eq!(backend.trace().len(), 1, "the second request ran nothing");
+        // ocx never ends: unknown at the deadline, and the hold goes at the ceiling.
+        assert!(matches!(
+            first.await.unwrap(),
+            OpenCodexChildSyncOutcome::Unknown { .. }
+        ));
+        assert_eq!(Arc::strong_count(&hold), 2);
+        tokio::time::sleep(super::super::opencodex_child_sync::HOLD_CEILING).await;
+        for _ in 0..100 {
+            if Arc::strong_count(&hold) == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            Arc::strong_count(&hold),
+            1,
+            "past the ceiling new work is admitted again"
+        );
+        drop(end);
     }
 
     fn home_and_children() -> Vec<MockTargetBehavior> {

@@ -511,8 +511,15 @@ export function UpdateEverythingDialog({
       }
     };
     const notSynced =
-      deferredHosts.length + unknownHosts.length > 0 ? (
+      failedHosts.length + deferredHosts.length + unknownHosts.length > 0 ? (
         <ul data-opencodex-sync-not-synced="" className="mt-1 list-none space-y-0.5 text-xs text-warning-foreground">
+          {failedHosts.map((entry) => (
+            <li key={"failed:" + entry.host} data-opencodex-sync-failed={entry.linkMismatch ?? "error"}>
+              {entry.error
+                ? t("fleetUpdates.dialog.syncDeferred", { host: entry.host, why: entry.error })
+                : entry.host}
+            </li>
+          ))}
           {deferredHosts.map((entry) => (
             <li key={"deferred:" + entry.host} data-opencodex-sync-deferred={entry.reason}>
               {t("fleetUpdates.dialog.syncDeferred", {

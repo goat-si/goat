@@ -23,12 +23,59 @@ use super::fleet_updater::FleetTarget;
 pub const EXPECT_LINK_FLOOR: [u64; 3] = [2, 93, 0];
 /// How long the Child waits for `ocx sync` (OpenCodex's own Child process timeout is five minutes).
 pub const CHILD_SYNC_DEADLINE: Duration = Duration::from_secs(300);
+/// The longest a Child keeps new work out for one sync; past it admission reopens even while `ocx` still runs.
+pub const HOLD_CEILING: Duration = Duration::from_secs(15 * 60);
 /// What the Home adds to [CHILD_SYNC_DEADLINE] for the dial and the answer.
 pub const RPC_MARGIN: Duration = Duration::from_secs(30);
 /// Most characters of a Child's failure the Home keeps.
 pub const MAX_ERROR_CHARS: usize = 2048;
 /// The exit code of a refused `--expect-link` (opencodex `src/cli/sync-expectation.ts`).
 pub const EXPECT_LINK_MISMATCH_EXIT: i32 = 5;
+
+/// The OpenCodex contract of a Home whose `ocx sync` also syncs its connected Children (opencodex
+/// `src/cli/sync-fanout.ts`); GOAT 1 `ocxContracts.ts` `syncHomeFanout`.
+pub const SYNC_HOME_FANOUT: &str = "sync.home-fanout/1";
+/// `ocx capabilities` exits so when it does not know the command: an OpenCodex older than contracts, which has no
+/// fan-out either (GOAT 1 `ocxContracts.ts` probeContracts).
+pub const UNKNOWN_COMMAND_EXIT: i32 = 64;
+
+/// The Home's own sync script, from its `ocx capabilities --contracts --json` (exit code and output). A Home that fans
+/// out syncs itself alone (`--local-only`) and never falls back to a plain sync, which would fan out; one without
+/// contracts cannot fan out and keeps the old `--json`, else plain, sync. An unreadable answer syncs nothing.
+pub fn home_sync_script(
+    path: &str,
+    command: &str,
+    code: Option<i32>,
+    contracts: &str,
+) -> Result<String, String> {
+    match code {
+        Some(UNKNOWN_COMMAND_EXIT) => Ok(format!(
+            "{path}{command} sync --json </dev/null 2>/dev/null || exec {command} sync </dev/null\n"
+        )),
+        Some(0) => {
+            let value: serde_json::Value =
+                serde_json::from_str(contracts.trim()).map_err(|_| {
+                    "its capabilities answer is not JSON; nothing was synced".to_owned()
+                })?;
+            let list = value
+                .get("contracts")
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| {
+                    "its capabilities answer names no contracts; nothing was synced".to_owned()
+                })?;
+            if list.iter().any(|c| c.as_str() == Some(SYNC_HOME_FANOUT)) {
+                Ok(format!(
+                    "{path}exec {command} sync --local-only --json </dev/null\n"
+                ))
+            } else {
+                Ok(format!(
+                    "{path}{command} sync --json </dev/null 2>/dev/null || exec {command} sync </dev/null\n"
+                ))
+            }
+        }
+        _ => Err("could not read its capabilities; nothing was synced".to_owned()),
+    }
+}
 
 /// An OpenCodex link id: `lnk_` and 16 lower-case hex digits.
 #[must_use]
@@ -63,7 +110,12 @@ pub fn supports_expect_link(version_text: &str) -> bool {
             None => {}
         }
     }
-    version >= EXPECT_LINK_FLOOR
+    // A prerelease of the floor (2.93.0-beta.1) may predate the flag, and OpenCodex ignores flags it does not know.
+    let prerelease = token
+        .split_once('+')
+        .map_or(token, |(v, _)| v)
+        .contains('-');
+    version > EXPECT_LINK_FLOOR || (version == EXPECT_LINK_FLOOR && !prerelease)
 }
 
 /// The reason of a refused `--expect-link`: the last stderr line `{"phase":"child_link_mismatch","reason":R}`.

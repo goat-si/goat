@@ -43,7 +43,16 @@ fn link_ids_and_the_expect_link_floor() {
         assert!(supports_expect_link(ok), "{ok}");
     }
     // An older or unreadable version never runs an unbound sync.
-    for old in ["2.92.0", "2.9.99", "", "unknown", "ocx", "2.x.0"] {
+    for old in [
+        "2.92.0",
+        "2.9.99",
+        "",
+        "unknown",
+        "ocx",
+        "2.x.0",
+        "2.93.0-beta.1",
+        "v2.93.0-rc.2+build",
+    ] {
         assert!(!supports_expect_link(old), "{old}");
     }
 }
@@ -274,6 +283,45 @@ async fn each_answer_lands_in_its_own_list() {
         assert_eq!(
             *fake.asked.lock().unwrap(),
             vec![("pen-child-a".to_owned(), LINK_A.to_owned())]
+        );
+    }
+}
+
+/// Review r1 P1: an OpenCodex Home's own sync also syncs every connected Child over SSH (its fan-out), unfenced. A Home
+/// that fans out syncs itself alone and never falls back to a plain sync.
+#[test]
+fn a_home_that_fans_out_syncs_itself_alone() {
+    let fanout = r#"{"contracts":["update.orchestrated/1","sync.home-fanout/1"]}"#;
+    let script = home_sync_script("PATH=x; export PATH\n", "'/bin/ocx'", Some(0), fanout).unwrap();
+    assert_eq!(
+        script,
+        "PATH=x; export PATH\nexec '/bin/ocx' sync --local-only --json </dev/null\n"
+    );
+    assert!(
+        !script.contains("||"),
+        "no fallback to a sync that fans out"
+    );
+    // Contracts without the fan-out, or an OpenCodex older than contracts (exit 64): no fan-out, the old sync.
+    for (code, out) in [
+        (Some(0), r#"{"contracts":["update.orchestrated/1"]}"#),
+        (Some(UNKNOWN_COMMAND_EXIT), ""),
+    ] {
+        let script = home_sync_script("", "ocx", code, out).unwrap();
+        assert!(
+            script.starts_with("ocx sync --json") && !script.contains("--local-only"),
+            "{script}"
+        );
+    }
+    // Anything else: nothing is synced.
+    for (code, out) in [
+        (Some(1), ""),
+        (None, ""),
+        (Some(0), "not json"),
+        (Some(0), "{}"),
+    ] {
+        assert!(
+            home_sync_script("", "ocx", code, out).is_err(),
+            "{code:?} {out}"
         );
     }
 }
