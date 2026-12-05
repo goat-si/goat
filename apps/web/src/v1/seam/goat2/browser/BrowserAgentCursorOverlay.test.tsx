@@ -20,6 +20,7 @@ import {
   reduceCursor,
   resetAgentCursorStoreForTests,
   selectAgentCursorForTab,
+  selectDesktopAgentCursor,
   useAgentCursorStore,
 } from "./agentCursorStore";
 import { BrowserAgentCursorOverlay } from "./BrowserAgentCursorOverlay";
@@ -132,6 +133,23 @@ describe("agentCursorStore ordering and single-cursor invariant", () => {
     );
     expect(selection.snapshot?.identity.targetId).toBe("runtime-tab-1");
     expect(selection.activeAgentCount).toBe(2);
+  });
+
+  it("gives an app card only its own run's visible app cursor, never a tab's or an older run's", () => {
+    const tab = JSON.stringify(["goat2-local", "t-1", null, "agent-tab"]);
+    applyAgentCursorFrame("t-1", makeSnap("moving", 5, { targetId: tab, runId: "run-now" }));
+    applyAgentCursorFrame("t-1", makeSnap("resting", 9, { targetId: "window:7", runId: "run-old", generation: 3 }));
+    const select = (runId: string) => selectDesktopAgentCursor(useAgentCursorStore.getState().byThreadId, "t-1", runId);
+    // Only a tab and an older run's window: the current run's app card draws nothing.
+    expect(select("run-now").snapshot).toBeNull();
+    applyAgentCursorFrame("t-1", makeSnap("acting", 2, { targetId: "window:42", runId: "run-now" }));
+    expect(select("run-now").snapshot?.identity.targetId).toBe("window:42");
+    expect(select("run-old").snapshot?.identity.targetId).toBe("window:7");
+    // A waiting cursor of the run wins over a newer one; a hidden one never shows.
+    applyAgentCursorFrame("t-1", makeSnap("thinking", 1, { targetId: "window:43", runId: "run-now", needsYou: true }));
+    expect(select("run-now").snapshot?.identity.targetId).toBe("window:43");
+    applyAgentCursorFrame("t-1", makeSnap("hidden", 2, { targetId: "window:43", runId: "run-now" }));
+    expect(select("run-now").snapshot?.identity.targetId).toBe("window:42");
   });
 });
 

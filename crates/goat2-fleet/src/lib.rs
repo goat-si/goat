@@ -12,6 +12,7 @@ pub mod memory;
 pub mod naming;
 pub mod placement;
 pub mod probe;
+pub mod usage;
 pub mod work;
 
 use goat2_contracts::{

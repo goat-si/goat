@@ -8,7 +8,8 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  */
 export type RequestResolved = { requestId: RequestId, outcome: RequestOutcome,
 /**
- * `decision` request: the chosen option id.
+ * `decision` request: the chosen option id; absent when the decision was answered in the
+ * answerer's own words (outcome `answered`, the words in `text`).
  */
 optionId?: string,
 /**

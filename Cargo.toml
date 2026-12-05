@@ -70,8 +70,8 @@ base64 = "0.22.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Computer use (lane P3-U): the typed request/result records of goat-cu's cua-driver, the
 # driver's own source of truth, pinned to the release commit of the driver binary the host runs
-# (cua::pin, tag cua-driver-rs-v0.69.0-goat.1). MIT; docs/PROVENANCE.md, docs/structure/40_deps.md.
-cua-driver-contract = { git = "https://github.com/goat-si/goat-cu", rev = "47b4f00f3bf3e1d96591de3e798e971123a42232" }
+# (cua::pin, tag cua-driver-rs-v0.73.1-goat.1). MIT; docs/PROVENANCE.md, docs/structure/40_deps.md.
+cua-driver-contract = { git = "https://github.com/goat-si/goat-cu", rev = "cc2ff677cb6521c06c38d71af933cdc7bed7ab32" }
 futures-util = "0.3"
 hmac = "0.12"
 # Files tab (lane P3-F, PRD part3/files.md decision 2): gitignore matching and folder watching.
@@ -104,7 +104,7 @@ unicode-normalization = "0.1"
 unicode-segmentation = "1"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security", "Win32_System_SystemInformation", "Win32_System_Registry"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 # Code moved out of goat2-host turns pub(crate) items pub (PART_HOT section 6); these lints would then flag
@@ -131,3 +131,10 @@ incremental = false
 
 [profile.dev.package."*"]
 debug = false
+
+# goat2-screen-cell caps the JS stack at 256 KiB (STACK_BYTES) and QuickJS measures it on the C stack. Unoptimized
+# MSVC frames of the QuickJS interpreter are so large that a cell calling one tab method already hit "Maximum call
+# stack size exceeded" in Windows dev/test builds (release builds were fine). Optimizing only the QuickJS C code keeps
+# dev and test cells within the same cap as the shipped build on every OS.
+[profile.dev.package.rquickjs-sys]
+opt-level = 2

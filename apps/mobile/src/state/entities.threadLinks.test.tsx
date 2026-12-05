@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
     titles: Record<string, string>;
     projectIds: Record<string, string | null>;
   },
+  index: new Map<string, { readonly title: string }>(),
 }));
 
 vi.mock("./threadLinkLookup", () => ({ useThreadLinkLookup: () => state.resolution }));
@@ -23,7 +24,7 @@ vi.mock("./threads", async () => {
     environmentThreadDetails: {},
     steadyNavigationThreadShellsAtom: Atom.make([]),
     environmentThreadShells: {
-      environmentThreadIndexAtom: () => Atom.make(new Map()),
+      environmentThreadIndexAtom: () => Atom.make(state.index),
       threadRefsAtom: Atom.make([]),
       threadShellAtom: () => noShell,
     },
@@ -59,6 +60,7 @@ vi.mock("../native/ProjectChipIconImages", () => ({
   projectGlyphKey: () => "",
 }));
 
+import { encodeRemoteMachineThreadId } from "../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 import { useContextChipIcons, useLiveThreadLinkLabels } from "./entities";
 
 const environmentId = EnvironmentId.make("environment-1");
@@ -122,4 +124,16 @@ it("labels and icons an unheld thread link from the lookup's answer", () => {
   const unanswered = read({ checked: new Set(), titles: {}, projectIds: {} });
   expect(unanswered.labels).toBe(markdown);
   expect(unanswered.icons?.has(href)).toBe(false);
+});
+
+it("labels a link with the title of the thread another machine relays under its own id", () => {
+  state.index = new Map([
+    [encodeRemoteMachineThreadId("node-cc-03", "unheld"), { title: "Remote worker" }],
+  ]);
+  try {
+    const relayed = read({ checked: new Set(), titles: {}, projectIds: {} });
+    expect(relayed.labels).toBe(`See [Remote worker](${href}).`);
+  } finally {
+    state.index = new Map();
+  }
 });

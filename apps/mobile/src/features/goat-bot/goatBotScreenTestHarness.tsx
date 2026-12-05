@@ -5,6 +5,7 @@ import { vi } from "vite-plus/test";
 
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { GoatBotAttachmentPickTarget } from "./GoatBotComposerAttachments";
+import type { MobileBotLiveStatus } from "./mobileBotLiveStatus";
 
 // The GoatBotScreen DOM harness: native modules, the session, the list and the composer, mocked
 // once for the screen's appearance and unread suites.
@@ -14,6 +15,7 @@ const appearance = vi.hoisted(() => ({
 }));
 const screenSession = vi.hoisted(() => ({
   activity: null as GoatBotActivity | null,
+  liveStatus: null as MobileBotLiveStatus | null,
   faceShell: null as unknown,
   rows: [] as GoatBotRow[],
   supportsTaskThreads: false,
@@ -664,6 +666,7 @@ vi.mock("./useMobileGoatBotSession", () => ({
       onRetryAvailability: screenSession.retryAvailability,
       replyingSince: null,
       activity: screenSession.activity,
+      liveStatus: screenSession.liveStatus,
       supportsTaskThreads: screenSession.supportsTaskThreads,
       homeConnected: screenSession.homeConnected,
       homeListsWork: screenSession.homeListsWork,

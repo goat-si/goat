@@ -14,6 +14,7 @@ mod support;
 
 fn spec(model: &ModelSelection, launch: Option<LaunchSpec>) -> SessionSpec {
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::from("opencode2-test"),
         engine: EngineConfig {
             interaction_mode: None,
@@ -92,6 +93,11 @@ async fn v2_probe_capabilities_and_turn_cross_the_helper() {
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::from("input"),
                 text: "hello".into(),
                 attachments: vec![],

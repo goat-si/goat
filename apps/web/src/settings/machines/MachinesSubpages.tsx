@@ -630,7 +630,9 @@ export function MachinesRelaySubpage({
                           ? webT("settings.machines.detailsRouteLan")
                           : machine.status.directRoute === "tailscale"
                             ? webT("settings.machines.detailsRouteDirectMesh")
-                            : webT("settings.machines.directRoute");
+                            : machine.status.path != null
+                              ? webT("settings.machines.detailsRouteConnected")
+                              : "—";
                   return (
                     <div
                       key={id}

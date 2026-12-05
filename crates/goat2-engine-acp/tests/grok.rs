@@ -51,6 +51,7 @@ async fn start_with(
         log.to_string_lossy().into_owned(),
     );
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: "t".into(),
         engine: EngineConfig {
             interaction_mode: None,
@@ -122,6 +123,11 @@ async fn send(session: &Session, text: &str) -> String {
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: "i".into(),
                 text: text.into(),
                 attachments: vec![],
@@ -1057,6 +1063,7 @@ async fn initialize_rejects_protocol_version_above_two() {
     ]
     .into();
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: "t".into(),
         engine: EngineConfig {
             interaction_mode: None,
@@ -1120,6 +1127,7 @@ async fn grok_session_receives_search_tool_and_acp_mcp_call_fallback_hint() {
     let orchestration =
         "## GOAT orchestration\n\nFind GOAT paths with `goat_describe`; run them via `goat_call`.";
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: "t".into(),
         engine: EngineConfig {
             interaction_mode: None,
@@ -1167,6 +1175,11 @@ async fn grok_session_receives_search_tool_and_acp_mcp_call_fallback_hint() {
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: goat2_contracts::InputId::new("in-1"),
                 text: "hello".into(),
                 attachments: vec![],

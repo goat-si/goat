@@ -1657,7 +1657,10 @@
           "description": "Result of `git_delete_branch`. Absent-only; null is invalid."
         },
         "gitInit": {
-          "$ref": "#/$defs/GitInitResult",
+          "$ref": "#/$defs/GitInitResult"
+        },
+        "gitPreparePullRequestThread": {
+          "$ref": "#/$defs/GitPreparePullRequestThreadResult",
           "description": "Result of `git_init`. Absent-only; null is invalid."
         },
         "gitPull": {
@@ -1702,6 +1705,17 @@
               "type": "null"
             }
           ]
+        },
+        "keybindings": {
+          "description": "Result of `keybindings_get` and `keybindings_save`: this machine's custom keyboard shortcuts,\nin file order. Absent-only; null is invalid.",
+          "items": {
+            "$ref": "#/$defs/KeybindingEntry"
+          },
+          "type": "array"
+        },
+        "keybindingsConfigPath": {
+          "description": "With `keybindings`: the file that holds them on this machine (`<dataDir>/keybindings.json`),\nshown in Settings > Shortcuts. Absent-only; null is invalid.",
+          "type": "string"
         },
         "listRefs": {
           "anyOf": [
@@ -2018,12 +2032,36 @@
           "$ref": "#/$defs/PullRequestSummary",
           "description": "Result of `pull_request_get` (P3-G). Absent-only; null is invalid."
         },
+        "pullRequestAction": {
+          "$ref": "#/$defs/PullRequestActionResult"
+        },
+        "pullRequestCapabilities": {
+          "$ref": "#/$defs/PullRequestPermissionsResult"
+        },
         "pullRequestDetail": {
           "$ref": "#/$defs/PullRequestDetail",
           "description": "Result of `pull_request_get` when `includeDetail` is true (P3-G). Absent-only; null is invalid."
         },
+        "pullRequestDiff": {
+          "$ref": "#/$defs/PullRequestDiffResult"
+        },
+        "pullRequestDiffFileContents": {
+          "$ref": "#/$defs/PullRequestDiffFileContentsResult"
+        },
+        "pullRequestLabelCandidates": {
+          "$ref": "#/$defs/PullRequestLabelCandidateList"
+        },
+        "pullRequestLinkedThreads": {
+          "$ref": "#/$defs/PullRequestLinkedThreads"
+        },
         "pullRequestList": {
           "$ref": "#/$defs/PullRequestListResult"
+        },
+        "pullRequestReviewerCandidates": {
+          "$ref": "#/$defs/PullRequestReviewerCandidateList"
+        },
+        "pullRequestTimeline": {
+          "$ref": "#/$defs/PullRequestActivity"
         },
         "purgedDeleteReceiptId": {
           "description": "Result of `purge_delete_receipt`: id of the permanently removed recovery receipt.",
@@ -4537,6 +4575,36 @@
       ],
       "type": "object"
     },
+    "FleetMachineUsage": {
+      "description": "One machine's provider limits for `subscribe_fleet_usage` (`fleet_usage` and `fleet_usage_delta`).\nOnly machines with at least one provider reading are listed. `state` is the machine's state as\nthe fleet shows it; `lastSeenAt` is when this host last heard from it (absent for this machine\nitself), so a reading from a machine gone offline keeps showing with its age. `providers` is\nsorted by instance id, at most [MAX_FLEET_USAGE_PROVIDERS].",
+      "properties": {
+        "lastSeenAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "providers": {
+          "items": {
+            "$ref": "#/$defs/FleetProviderUsage"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/MachineState"
+        }
+      },
+      "required": [
+        "machine",
+        "state",
+        "providers"
+      ],
+      "type": "object"
+    },
     "FleetMachineWork": {
       "description": "Counts maintained by the host. Each thread counts once: attention wins over running.\nAttention means openAsks + openResends > 0 (usage_limit excluded); running means a live run.\nAgent rows use card.engine.providerInstanceId, with labels supplied by the providers feed.\nAgents are sorted by running descending, then instanceId ascending; at most 32 are sent.",
       "properties": {
@@ -4564,6 +4632,36 @@
         "running",
         "attention",
         "agents"
+      ],
+      "type": "object"
+    },
+    "FleetProviderUsage": {
+      "description": "One provider instance's latest limits on one machine, as that machine's host reported them in\nits status (`PeerHostStatus.providers[].usage`, or this host's own providers list). The\naccount is [crate::ProviderWireUsage::account_key]; a UI merges readings across machines only\non equal keys (docs/lanes/goat2_p6_fleet_usage.md section 3).",
+      "properties": {
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "driver": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "instanceId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "usage": {
+          "$ref": "#/$defs/ProviderWireUsage"
+        }
+      },
+      "required": [
+        "instanceId",
+        "driver",
+        "usage"
       ],
       "type": "object"
     },
@@ -5517,6 +5615,33 @@
         }
       ]
     },
+    "GitPreparePullRequestThreadResult": {
+      "additionalProperties": false,
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "isOnPullRequestHead": {
+          "type": "boolean"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/GitResolvedPullRequest"
+        },
+        "worktreePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pullRequest",
+        "branch",
+        "worktreePath",
+        "isOnPullRequestHead"
+      ],
+      "type": "object"
+    },
     "GitPullResult": {
       "additionalProperties": false,
       "description": "GOAT v1 `VcsPullResult`, `packages/contracts/src/git.ts:358-363` at 064e2b2814d.",
@@ -5589,6 +5714,41 @@
       "minLength": 1,
       "pattern": "[^\\u0009-\\u000d\\u0020]",
       "type": "string"
+    },
+    "GitResolvedPullRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "baseBranch": {
+          "type": "string"
+        },
+        "headBranch": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestState"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "title",
+        "url",
+        "baseBranch",
+        "headBranch",
+        "state"
+      ],
+      "type": "object"
     },
     "GitStackedAction": {
       "description": "v1 `GitStackedAction` (`packages/contracts/src/git.ts:18-25` @ 916b5ccc1b2). Closed input enum.",
@@ -6445,6 +6605,16 @@
           "description": "Whether the agent cursor overlay is shown during screen automation (default true).",
           "type": "boolean"
         },
+        "sidebarAutoSettleKeepPullRequests": {
+          "default": false,
+          "description": "Keep threads with a linked pull request out of inactivity auto-settlement (v1\n`sidebarAutoSettleKeepPullRequests`, `packages/contracts/src/settings.ts:1274` @\n`064e2b2814d`). Default false.",
+          "type": "boolean"
+        },
+        "sidebarAutoSettleOnMerge": {
+          "default": true,
+          "description": "Auto-settle a thread once its linked pull request merges (v1 `sidebarAutoSettleOnMerge`,\n`packages/contracts/src/settings.ts:1277` @ `064e2b2814d`). Default true.",
+          "type": "boolean"
+        },
         "snoozeLimitedThreads": {
           "default": false,
           "description": "Snooze a thread that hit a provider usage limit until the limit resets (C5-32; v1\n`snoozeLimitedThreads`, snoozePresets.ts:44, used by UsageLimitRecoveryWorker.ts:102). Default\nfalse.",
@@ -7114,6 +7284,28 @@
     "ItemId": {
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
+    },
+    "KeybindingEntry": {
+      "description": "One custom keyboard shortcut entry in `<dataDir>/keybindings.json` (GOAT 1 `KeybindingRule`:\n`key` like `mod+shift+k`, a command id, an optional `when` condition). The UI owns the grammar\nof `key` and `when`; the host keeps rules in order and checks only the bounds\n([keybindings_bounds_error]).",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "when": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "key"
+      ],
+      "type": "object"
     },
     "LastTitleRegeneration": {
       "properties": {
@@ -12650,8 +12842,19 @@
       ]
     },
     "ProviderWireUsage": {
-      "description": "Provider usage safe for a providers frame. Account identifiers never cross the wire.",
+      "description": "Provider usage safe for a providers frame. Account identifiers never cross the wire: the\naccount appears only as [Self::account_key] (an opaque hash) and [Self::account_label] (a\nmasked email), both computed by the host that runs the provider ([usage_account_identity]).",
       "properties": {
+        "accountKey": {
+          "description": "Which provider account these limits belong to (lane goat2_p6_fleet_usage): an opaque key the\nhost running the provider computes with [usage_account_identity] from its own sign-in data\nonly. Readings from several machines are one account exactly when their keys are equal; a\nUI or another host never derives, guesses or rewrites one. Absent when the account is not\nknown (no signed-in email, a custom endpoint, a driver that reports no account): such a\nreading is never merged with another. A key this build cannot read (wrong shape, not a\nstring) reads as absent, never dropping the reading. Older hosts omit it.",
+          "pattern": "^acct[1-9][0-9]{0,2}_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "accountLabel": {
+          "description": "The account as people may see it on every machine: the masked email\n(`b•••@example.com`), never the address. Present only with [Self::account_key]; a label\nnot of that masked shape ([is_usage_account_label]: a raw email, empty, too long, control\nor space characters) or not a string reads as absent.",
+          "maxLength": 96,
+          "minLength": 1,
+          "type": "string"
+        },
         "checkedAt": {
           "type": "string"
         },
@@ -12757,6 +12960,117 @@
       ],
       "type": "object"
     },
+    "PullRequestActionResult": {
+      "additionalProperties": false,
+      "properties": {
+        "summary": {
+          "$ref": "#/$defs/PullRequestSummary"
+        }
+      },
+      "type": "object"
+    },
+    "PullRequestActivity": {
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestActivityActor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commentCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "comments": {
+          "items": {
+            "$ref": "#/$defs/PullRequestComment"
+          },
+          "type": "array"
+        },
+        "commentsTruncated": {
+          "type": "boolean"
+        },
+        "commits": {
+          "items": {
+            "$ref": "#/$defs/PullRequestCommit"
+          },
+          "type": "array"
+        },
+        "overviewThreads": {
+          "items": {
+            "$ref": "#/$defs/PullRequestOverviewThread"
+          },
+          "type": "array"
+        },
+        "reactions": {
+          "items": {
+            "$ref": "#/$defs/PullRequestReaction"
+          },
+          "type": "array"
+        },
+        "reviewThreads": {
+          "items": {
+            "$ref": "#/$defs/PullRequestReviewThread"
+          },
+          "type": "array"
+        },
+        "reviewThreadsTruncated": {
+          "type": "boolean"
+        },
+        "reviewers": {
+          "items": {
+            "$ref": "#/$defs/PullRequestActivityActor"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "comments",
+        "commentCount",
+        "commentsTruncated",
+        "reviewThreads",
+        "commits"
+      ],
+      "type": "object"
+    },
+    "PullRequestActivityActor": {
+      "additionalProperties": false,
+      "description": "Actor as required by v1 activity: both nullable fields must be present.",
+      "properties": {
+        "avatarUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isBot": {
+          "type": "boolean"
+        },
+        "login": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "login",
+        "name",
+        "avatarUrl"
+      ],
+      "type": "object"
+    },
     "PullRequestActor": {
       "description": "v1 `PullRequestActor`.",
       "properties": {
@@ -12784,6 +13098,95 @@
       },
       "required": [
         "login"
+      ],
+      "type": "object"
+    },
+    "PullRequestCapabilities": {
+      "properties": {
+        "actions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "checksAlwaysReport": {
+          "type": "boolean"
+        },
+        "comment": {
+          "type": "boolean"
+        },
+        "deleteBranch": {
+          "type": "boolean"
+        },
+        "diff": {
+          "type": "boolean"
+        },
+        "edit": {
+          "$ref": "#/$defs/PullRequestEditCapabilities"
+        },
+        "expectedHeadMergeMethods": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "labels": {
+          "type": "boolean"
+        },
+        "mentions": {
+          "type": "boolean"
+        },
+        "mergeMethods": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reactions": {
+          "type": "boolean"
+        },
+        "referenceSigils": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "review": {
+          "$ref": "#/$defs/PullRequestReviewCapabilities"
+        },
+        "reviewers": {
+          "$ref": "#/$defs/PullRequestReviewerCapabilities"
+        },
+        "search": {
+          "type": "boolean"
+        },
+        "stackActions": {
+          "type": "boolean"
+        },
+        "stacks": {
+          "type": "boolean"
+        },
+        "updateMethods": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "viewedFiles": {
+          "type": "string"
+        },
+        "withheldFileDiff": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "diff",
+        "comment",
+        "actions",
+        "mergeMethods",
+        "search",
+        "review",
+        "reviewers"
       ],
       "type": "object"
     },
@@ -12856,6 +13259,125 @@
         }
       ]
     },
+    "PullRequestComment": {
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestActivityActor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body": {
+          "type": "string"
+        },
+        "canEdit": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "editedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/PullRequestCommentKind"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reactions": {
+          "items": {
+            "$ref": "#/$defs/PullRequestReaction"
+          },
+          "type": "array"
+        },
+        "reviewState": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "author",
+        "body",
+        "createdAt",
+        "url",
+        "path",
+        "reviewState"
+      ],
+      "type": "object"
+    },
+    "PullRequestCommentKind": {
+      "enum": [
+        "issue-comment",
+        "review-comment",
+        "review"
+      ],
+      "type": "string"
+    },
+    "PullRequestCommit": {
+      "additionalProperties": false,
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "authors": {
+          "items": {
+            "$ref": "#/$defs/PullRequestActivityActor"
+          },
+          "type": "array"
+        },
+        "committedDate": {
+          "type": "string"
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "messageHeadline": {
+          "type": "string"
+        },
+        "oid": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "oid",
+        "messageHeadline",
+        "committedDate"
+      ],
+      "type": "object"
+    },
     "PullRequestDetail": {
       "properties": {
         "body": {
@@ -12885,6 +13407,198 @@
       },
       "required": [
         "summary"
+      ],
+      "type": "object"
+    },
+    "PullRequestDiffFileContentsResult": {
+      "additionalProperties": false,
+      "properties": {
+        "newContents": {
+          "type": "string"
+        },
+        "oldContents": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "oldContents",
+        "newContents"
+      ],
+      "type": "object"
+    },
+    "PullRequestDiffResult": {
+      "additionalProperties": false,
+      "properties": {
+        "nextCursor": {
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "omittedFileStats": {
+          "items": {
+            "$ref": "#/$defs/PullRequestOmittedFileStat"
+          },
+          "type": "array"
+        },
+        "patch": {
+          "type": "string"
+        },
+        "revision": {
+          "$ref": "#/$defs/PullRequestDiffRevision"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "withheldFilesReadable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "patch",
+        "truncated",
+        "nextCursor"
+      ],
+      "type": "object"
+    },
+    "PullRequestDiffRevision": {
+      "additionalProperties": false,
+      "properties": {
+        "baseSha": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "headSha": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "baseSha",
+        "headSha"
+      ],
+      "type": "object"
+    },
+    "PullRequestDiffSide": {
+      "enum": [
+        "left",
+        "right"
+      ],
+      "type": "string"
+    },
+    "PullRequestEditCapabilities": {
+      "properties": {
+        "changeRequest": {
+          "type": "boolean"
+        },
+        "comment": {
+          "type": "boolean"
+        },
+        "maintainerEdits": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "changeRequest",
+        "comment"
+      ],
+      "type": "object"
+    },
+    "PullRequestLabelCandidate": {
+      "properties": {
+        "color": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isApplied": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "color",
+        "description",
+        "isApplied"
+      ],
+      "type": "object"
+    },
+    "PullRequestLabelCandidateList": {
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/PullRequestLabelCandidate"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "candidates",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "PullRequestLinkedThread": {
+      "additionalProperties": false,
+      "properties": {
+        "archivedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "projectId": {
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settled": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "title",
+        "archivedAt"
+      ],
+      "type": "object"
+    },
+    "PullRequestLinkedThreads": {
+      "additionalProperties": false,
+      "properties": {
+        "threads": {
+          "items": {
+            "$ref": "#/$defs/PullRequestLinkedThread"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "threads"
       ],
       "type": "object"
     },
@@ -12966,6 +13680,15 @@
       ],
       "type": "object"
     },
+    "PullRequestMergeMethod": {
+      "enum": [
+        "merge",
+        "squash",
+        "rebase",
+        "fast-forward"
+      ],
+      "type": "string"
+    },
     "PullRequestMergeability": {
       "anyOf": [
         {
@@ -12981,6 +13704,185 @@
         }
       ]
     },
+    "PullRequestOmittedFileStat": {
+      "additionalProperties": false,
+      "properties": {
+        "additions": {
+          "format": "double",
+          "type": "number"
+        },
+        "deletions": {
+          "format": "double",
+          "type": "number"
+        },
+        "path": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "additions",
+        "deletions"
+      ],
+      "type": "object"
+    },
+    "PullRequestOverviewThread": {
+      "additionalProperties": false,
+      "properties": {
+        "canResolve": {
+          "type": "boolean"
+        },
+        "commentCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "comments": {
+          "items": {
+            "$ref": "#/$defs/PullRequestThreadComment"
+          },
+          "type": "array"
+        },
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "isOutdated": {
+          "type": "boolean"
+        },
+        "isResolved": {
+          "type": "boolean"
+        },
+        "line": {
+          "type": "null"
+        },
+        "nextCommentsCursor": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "path": {
+          "type": "null"
+        },
+        "side": {
+          "$ref": "#/$defs/PullRequestDiffSide"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "line",
+        "side",
+        "isResolved",
+        "isOutdated",
+        "comments"
+      ],
+      "type": "object"
+    },
+    "PullRequestPermissionsResult": {
+      "description": "Capability data is fetched separately until host frame wiring lands.",
+      "properties": {
+        "accountId": {
+          "type": "string"
+        },
+        "autoMergeEnabled": {
+          "type": "boolean"
+        },
+        "autoMergeMethod": {
+          "$ref": "#/$defs/PullRequestMergeMethod"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/PullRequestCapabilities"
+        },
+        "viewerPermissions": {
+          "$ref": "#/$defs/PullRequestViewerPermissions"
+        },
+        "workflowApprovalsRequired": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "capabilities",
+        "viewerPermissions"
+      ],
+      "type": "object"
+    },
+    "PullRequestReaction": {
+      "additionalProperties": false,
+      "properties": {
+        "actors": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "content": {
+          "$ref": "#/$defs/PullRequestReactionContent"
+        },
+        "count": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "viewerHasReacted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "content",
+        "count",
+        "actors",
+        "viewerHasReacted"
+      ],
+      "type": "object"
+    },
+    "PullRequestReactionContent": {
+      "enum": [
+        "thumbs-up",
+        "thumbs-down",
+        "laugh",
+        "hooray",
+        "confused",
+        "heart",
+        "rocket",
+        "eyes"
+      ],
+      "type": "string"
+    },
+    "PullRequestReviewCapabilities": {
+      "properties": {
+        "inlineComment": {
+          "type": "boolean"
+        },
+        "rangeComment": {
+          "type": "boolean"
+        },
+        "reply": {
+          "type": "boolean"
+        },
+        "resolve": {
+          "type": "boolean"
+        },
+        "verdicts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "inlineComment",
+        "reply",
+        "resolve",
+        "verdicts"
+      ],
+      "type": "object"
+    },
     "PullRequestReviewDecision": {
       "anyOf": [
         {
@@ -12995,6 +13897,149 @@
           "type": "string"
         }
       ]
+    },
+    "PullRequestReviewThread": {
+      "additionalProperties": false,
+      "properties": {
+        "canResolve": {
+          "type": "boolean"
+        },
+        "commentCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "comments": {
+          "items": {
+            "$ref": "#/$defs/PullRequestThreadComment"
+          },
+          "type": "array"
+        },
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "isOutdated": {
+          "type": "boolean"
+        },
+        "isResolved": {
+          "type": "boolean"
+        },
+        "line": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "nextCommentsCursor": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "path": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "side": {
+          "$ref": "#/$defs/PullRequestDiffSide"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "line",
+        "side",
+        "isResolved",
+        "isOutdated",
+        "comments"
+      ],
+      "type": "object"
+    },
+    "PullRequestReviewerCandidate": {
+      "properties": {
+        "avatarUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "isBot": {
+          "type": "boolean"
+        },
+        "isRequested": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/PullRequestReviewerKind"
+        },
+        "login": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "isRequested",
+        "login",
+        "name",
+        "avatarUrl"
+      ],
+      "type": "object"
+    },
+    "PullRequestReviewerCandidateList": {
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/PullRequestReviewerCandidate"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "candidates",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "PullRequestReviewerCapabilities": {
+      "properties": {
+        "listCandidates": {
+          "type": "boolean"
+        },
+        "request": {
+          "type": "boolean"
+        },
+        "searchCandidates": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "request",
+        "listCandidates"
+      ],
+      "type": "object"
+    },
+    "PullRequestReviewerKind": {
+      "enum": [
+        "user",
+        "team"
+      ],
+      "type": "string"
     },
     "PullRequestState": {
       "anyOf": [
@@ -13055,6 +14100,10 @@
             }
           ]
         },
+        "closedAt": {
+          "description": "RFC 3339 timestamp when the pull request was closed (v1 `ThreadPullRequestSnapshot.closedAt`,\n`packages/contracts/src/threadPullRequest.ts:46` @ `064e2b2814d`). Absent when not closed or unknown; null is invalid.",
+          "type": "string"
+        },
         "deletions": {
           "format": "uint32",
           "maximum": 4294967295,
@@ -13083,6 +14132,10 @@
               "type": "null"
             }
           ]
+        },
+        "mergedAt": {
+          "description": "RFC 3339 timestamp when the pull request was merged (v1 `ThreadPullRequestSnapshot.mergedAt`,\n`packages/contracts/src/threadPullRequest.ts:47` @ `064e2b2814d`). Absent when not merged or unknown; null is invalid.",
+          "type": "string"
         },
         "number": {
           "format": "uint32",
@@ -13127,6 +14180,10 @@
         },
         "url": {
           "type": "string"
+        },
+        "viewerReviewRequested": {
+          "description": "True when the authenticated viewer is requested as a reviewer (v1 `PullRequestListEntry.viewerReviewRequested`,\n`packages/contracts/src/pullRequest.ts:379` @ `064e2b2814d`). Absent when unknown; null is invalid.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -13140,6 +14197,117 @@
         "baseBranch",
         "isDraft",
         "syncedAt"
+      ],
+      "type": "object"
+    },
+    "PullRequestThreadComment": {
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestActivityActor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body": {
+          "type": "string"
+        },
+        "canEdit": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "editedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "reactions": {
+          "items": {
+            "$ref": "#/$defs/PullRequestReaction"
+          },
+          "type": "array"
+        },
+        "reviewUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "author",
+        "body",
+        "createdAt",
+        "url"
+      ],
+      "type": "object"
+    },
+    "PullRequestViewerPermissions": {
+      "properties": {
+        "actions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "comment": {
+          "type": "boolean"
+        },
+        "editChangeRequest": {
+          "type": "boolean"
+        },
+        "labels": {
+          "type": "boolean"
+        },
+        "maintainerEdits": {
+          "type": "boolean"
+        },
+        "requestReviewers": {
+          "type": "boolean"
+        },
+        "resolve": {
+          "type": "boolean"
+        },
+        "stackRebase": {
+          "type": "boolean"
+        },
+        "updateMethods": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "verdicts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "actions",
+        "comment",
+        "resolve",
+        "verdicts",
+        "requestReviewers"
       ],
       "type": "object"
     },
@@ -13652,7 +14820,7 @@
           ]
         },
         "optionId": {
-          "description": "`decision` request: the chosen option id.",
+          "description": "`decision` request: the chosen option id; absent when the decision was answered in the\nanswerer's own words (outcome `answered`, the words in `text`).",
           "type": [
             "string",
             "null"
@@ -18221,6 +19389,10 @@
             "null"
           ]
         },
+        "backgroundWake": {
+          "description": "Wire-only. True when the latest finished run answered a non-terminal background progress\nwake (such as a PR watch update while the watch remains active) with no human steer (v1\n`latestRunBackgroundWake`, `threadShellProjection.ts:528-543` @ `064e2b2814d`). Feeds\ndesktop notifications' 5 s completion grace window. Omitted when false; stripped by store.",
+          "type": "boolean"
+        },
         "botId": {
           "anyOf": [
             {
@@ -18312,6 +19484,10 @@
         "handoffPending": {
           "$ref": "#/$defs/HandoffPending",
           "description": "A provider move whose handoff has not settled (G16): derived from `Fold.pendingHandoff`,\npersisted with the card so the host finds every pending handoff at start without reading\nfolds. Absent when none; null is invalid."
+        },
+        "hasDeliveredConversation": {
+          "description": "Whether a non-compaction user input is known to have reached the engine. `false` means\nthe known history has none; absent means the card predates this projection (it is not\nbackfilled), the thread was imported or forked, or it cannot be reconstructed. Absence is\nnot an empty conversation.",
+          "type": "boolean"
         },
         "id": {
           "$ref": "#/$defs/ThreadId"
@@ -18448,6 +19624,14 @@
           "$ref": "#/$defs/ProviderWait",
           "description": "The active run waits on its model ([ProviderWait]). In memory only, as `fenced`: never\nwritten to card.json or the index, served on every published card while it lasts, and\nthe card is republished at the same cardSeq when it changes (clients replace it). Cleared\nwhen the model answers or the run ends (`exhausted` stays until the next run starts) and by\na host restart. Absent when none; null is invalid."
         },
+        "pullRequests": {
+          "description": "Wire-only compact linked pull requests and watch state projected by the host (`serve_card`).\nAbsent when empty; null is invalid. Never written to `card.json`, checkpoints, `goat.jsonl`\nor `cards.sqlite` (the store strips it).",
+          "items": {
+            "$ref": "#/$defs/ThreadCardPullRequest"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
         "repositoryKey": {
           "description": "The repository the thread's workspace belongs to, as the sidebar groups projects across\nmachines: GOAT 1's repository grouping key (`origin.canonicalKey ?? canonicalKey` of the\nfolder's [crate::RepositoryIdentity], v1 `repositoryGroupingKeyOf`, environment.ts:428-430;\nprojectGrouping.ts:120-167 @ 916b5ccc1b2), a normalized remote such as\n`github.com/owner/repo`, never a remote URL or its credentials. The owning host derives it\nfrom the workspace root (else the engine cwd) and serves it in memory on every published\ncard, as `providerWait`: never written to card.json, a checkpoint, goat.jsonl or the card\nindex; the card is republished at the same cardSeq when it is first known. A client on\nanother machine matches it against its own projects' repository identities, since a\nrelayed card's `projectId` names a project on the owning machine. Absent when the folder\nhas no git remote, is not known yet, or the card comes from an older host; null is invalid.",
           "type": "string"
@@ -18564,6 +19748,88 @@
         "epoch",
         "appliedSeq",
         "cardSeq"
+      ],
+      "type": "object"
+    },
+    "ThreadCardPullRequest": {
+      "description": "Wire-only compact pull request and watch summary projected onto [crate::ThreadCard::pull_requests].\nNever written to card.json, checkpoints, goat.jsonl or cards.sqlite (the store strips it).\nDerived from GOAT v1 `ThreadPullRequestLink` + `ThreadPullRequestSnapshot` +\n`ThreadPullRequestWatch` (`packages/contracts/src/threadPullRequest.ts:38-153` @ `064e2b2814d`).",
+      "properties": {
+        "baseBranch": {
+          "type": "string"
+        },
+        "checksState": {
+          "$ref": "#/$defs/PullRequestChecksState"
+        },
+        "closedAt": {
+          "type": "string"
+        },
+        "headBranch": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "isDraft": {
+          "type": "boolean"
+        },
+        "linkedAt": {
+          "description": "When the PR was linked to this thread (RFC 3339). Used by auto-settle rules to ignore\nlinks attached after merge/close (v1 `ThreadSettlementService.ts:92-100`).",
+          "type": "string"
+        },
+        "mergeability": {
+          "$ref": "#/$defs/PullRequestMergeability"
+        },
+        "mergedAt": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "reviewDecision": {
+          "$ref": "#/$defs/PullRequestReviewDecision"
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestState"
+        },
+        "title": {
+          "description": "At most [crate::limits::CARD_TITLE_MAX_CHARS] characters.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "watchHolding": {
+          "description": "True when an active explicit PR watch holds the thread in Working/Waiting while checks\nhave not finished (v1 `checksPending !== false`, `orchestrationV2PendingBackgroundWork.ts:347`).\nOmitted when false.",
+          "type": "boolean"
+        },
+        "watchStartedAt": {
+          "description": "When the active PR watch started (RFC 3339). Absent when not watching; null is invalid.",
+          "type": "string"
+        },
+        "watching": {
+          "description": "True when an explicit PR watch is active for this thread + PR (blocks auto-settlement,\nv1 `ThreadSettlementService.ts:163`). Omitted when false.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "number",
+        "url",
+        "state",
+        "title",
+        "headBranch",
+        "baseBranch",
+        "isDraft"
       ],
       "type": "object"
     },
@@ -22888,6 +24154,73 @@
       "type": "object"
     },
     {
+      "description": "Every machine's provider limits for `subscribe_fleet_usage`, sent once on subscribe (lane\ngoat2_p6_fleet_usage); never stored. Machines sorted by node id.",
+      "properties": {
+        "machines": {
+          "items": {
+            "$ref": "#/$defs/FleetMachineUsage"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "fleet_usage",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "seq",
+        "machines"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The machines whose limits changed since the last `fleet_usage` / `fleet_usage_delta` of this\nsubscription (`updated`, each whole) and the node ids that no longer have readings\n(`removed`); never stored. `seq` goes up by one per frame.",
+      "properties": {
+        "removed": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "fleet_usage_delta",
+          "type": "string"
+        },
+        "updated": {
+          "items": {
+            "$ref": "#/$defs/FleetMachineUsage"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "seq"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Live memory subsystem and Pen sync status snapshot, sent on subscribe and on change.",
       "properties": {
         "status": {
@@ -22951,6 +24284,10 @@
           "description": "True when this host answers `computer_use_permissions` (C5-38; P3-U sets it where the\ncomputer-use driver can report its grants, macOS first). The UI shows Settings >\nPermissions' live grants only then. Omitted when false, as a host before this field sends.",
           "type": "boolean"
         },
+        "decisionFreeText": {
+          "description": "This host takes a typed answer to a durable decision: `resolve_request` with outcome\n`answered`, `text` and no `optionId` on a `decision` request, and `decision.answer`\nwith `text`. Clients offer the answer box on a decision only when this is true (a host\nbefore it refuses that outcome). Omitted when false.",
+          "type": "boolean"
+        },
         "desktopApps": {
           "description": "True when this host answers zero-prompt `list_desktop_apps` for the `@` picker. Omitted\nwhen false, as a host before this field sends.",
           "type": "boolean"
@@ -22961,6 +24298,10 @@
         },
         "disk": {
           "$ref": "#/$defs/HostDiskPressure"
+        },
+        "fleetUsage": {
+          "description": "This host serves `subscribe_fleet_usage` (lane goat2_p6_fleet_usage): every machine's\nprovider limits, with account keys on them. Clients show the fleet view only then.\nOmitted when false.",
+          "type": "boolean"
         },
         "foldersNotResponding": {
           "description": "Folders whose disk checks do not answer in time (P0 2026-12-05), oldest first, at most 32;\nabsent when none. Each carries the host's hint (on macOS: a privacy prompt to answer or\nFull Disk Access to grant).",
@@ -22986,6 +24327,10 @@
           "description": "True when this host can keep the machine awake while agents work (C5-35; v1 environment\ncapability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and\nWindows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when\nfalse, which is also what a host before this field sends.",
           "type": "boolean"
         },
+        "keybindings": {
+          "description": "This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,\n`keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to\n`<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted\nwhen false, as a host before this field sends.",
+          "type": "boolean"
+        },
         "machineIdentity": {
           "description": "True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).\nOmitted when false, as a host before this field sends.",
           "type": "boolean"
@@ -23004,6 +24349,13 @@
           },
           "maxItems": 64,
           "minItems": 1,
+          "type": "array"
+        },
+        "pullRequestMethods": {
+          "description": "PR wire commands served by this host; omitted when forge is disabled.",
+          "items": {
+            "type": "string"
+          },
           "type": "array"
         },
         "push": {
@@ -23076,6 +24428,10 @@
         },
         "subId": {
           "type": "string"
+        },
+        "threadPrTracking": {
+          "description": "True when this host supports host-side unlink tombstones, `watch_thread_pull_request`,\n`subscribe_pull_request_refreshes`, and card PR/watch state projection. Omitted when false.",
+          "type": "boolean"
         },
         "type": {
           "const": "host_status",
@@ -24547,6 +25903,30 @@
       "type": "object"
     },
     {
+      "description": "Monotonic pull request refresh epoch emitted to `subscribe_pull_request_refreshes`\nsubscribers when PR links, watches, or forge caches invalidate.",
+      "properties": {
+        "epoch": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "pull_request_refreshes",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "epoch"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Live host-wide computer-use control state pushed on WebSocket connect and whenever\nemergency stop or explicit resume changes state.",
       "properties": {
         "emergencyStopped": {
@@ -24589,6 +25969,26 @@
       "required": [
         "type",
         "appearance"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "This machine's custom keyboard shortcuts (`<dataDir>/keybindings.json`, in file order), pushed to\nevery connected local UI WebSocket client after each saved change (`keybindings_save` from any\nwindow), so every open window recompiles its shortcuts. Not sent at connect: read with\n`keybindings_get`.",
+      "properties": {
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/KeybindingEntry"
+          },
+          "type": "array"
+        },
+        "type": {
+          "const": "keybindings_updated",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "rules"
       ],
       "type": "object"
     },

@@ -17,6 +17,7 @@ import type { DiffList } from "./DiffList.ts";
 import type { DiffPatch } from "./DiffPatch.ts";
 import type { Epoch } from "./Epoch.ts";
 import type { FleetMachineSummary } from "./FleetMachineSummary.ts";
+import type { FleetMachineUsage } from "./FleetMachineUsage.ts";
 import type { FleetSnapshot } from "./FleetSnapshot.ts";
 import type { Fold } from "./Fold.ts";
 import type { GitActionProgressEvent } from "./GitActionProgressEvent.ts";
@@ -31,6 +32,7 @@ import type { InboxPart } from "./InboxPart.ts";
 import type { InboxUnreadable } from "./InboxUnreadable.ts";
 import type { InheritedHistory } from "./InheritedHistory.ts";
 import type { ItemId } from "./ItemId.ts";
+import type { KeybindingEntry } from "./KeybindingEntry.ts";
 import type { LaunchFoldSummary } from "./LaunchFoldSummary.ts";
 import type { LogLine } from "./LogLine.ts";
 import type { MachineRef } from "./MachineRef.ts";
@@ -72,7 +74,7 @@ import type { VcsStatusUpdateKind } from "./VcsStatusUpdateKind.ts";
  * would be is replaced by an `error` frame with code `payload_too_large` (a subscription) or a
  * `command_result` error (a command), never sent cut.
  */
-export type HostFrame = { "type": "project_clones", subId: string, clones: Array<ProjectCloneSnapshot>, } | { "type": "storage_cleanup_report", subId: string, report?: StorageCleanupReport, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "fleet_summary", subId: string, seq: number, machines: Array<FleetMachineSummary>, alertCount: number, } | { "type": "fleet_delta", subId: string, seq: number, updated?: Array<FleetMachineSummary>, removed?: Array<string>, alertCount?: number, } | { "type": "memory_status", subId: string, status: MemoryStatusSnapshot, } | { "type": "usage", subId: string, snapshot: UsageLedgerSnapshot, } | { "type": "host_status", subId: string,
+export type HostFrame = { "type": "project_clones", subId: string, clones: Array<ProjectCloneSnapshot>, } | { "type": "storage_cleanup_report", subId: string, report?: StorageCleanupReport, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "fleet_summary", subId: string, seq: number, machines: Array<FleetMachineSummary>, alertCount: number, } | { "type": "fleet_delta", subId: string, seq: number, updated?: Array<FleetMachineSummary>, removed?: Array<string>, alertCount?: number, } | { "type": "fleet_usage", subId: string, seq: number, machines: Array<FleetMachineUsage>, } | { "type": "fleet_usage_delta", subId: string, seq: number, updated?: Array<FleetMachineUsage>, removed?: Array<string>, } | { "type": "memory_status", subId: string, status: MemoryStatusSnapshot, } | { "type": "usage", subId: string, snapshot: UsageLedgerSnapshot, } | { "type": "host_status", subId: string,
 /**
  * True when the selected source-control text generator is ready.
  */
@@ -127,12 +129,26 @@ softDeleteReceipts?: boolean,
  */
 remoteSettings?: boolean,
 /**
+ * This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
+ * `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
+ * `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted
+ * when false, as a host before this field sends.
+ */
+keybindings?: boolean,
+/**
  * This host sends a person's answer to a secret request of a thread on another machine
  * (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
  * never into a cache or log. Clients send `machine` on it only when this is true. Omitted
  * when false.
  */
 remoteSecretAnswers?: boolean,
+/**
+ * This host takes a typed answer to a durable decision: `resolve_request` with outcome
+ * `answered`, `text` and no `optionId` on a `decision` request, and `decision.answer`
+ * with `text`. Clients offer the answer box on a decision only when this is true (a host
+ * before it refuses that outcome). Omitted when false.
+ */
+decisionFreeText?: boolean,
 /**
  * This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,
  * `set_cards_open`, `subscribe_cards.options`). Omitted when false.
@@ -163,6 +179,12 @@ checkpointRevertMarkers?: boolean,
  * this is true. Omitted when false.
  */
 remotePreview?: boolean,
+/**
+ * This host serves `subscribe_fleet_usage` (lane goat2_p6_fleet_usage): every machine's
+ * provider limits, with account keys on them. Clients show the fleet view only then.
+ * Omitted when false.
+ */
+fleetUsage?: boolean,
 /**
  * True when this host can keep the machine awake while agents work (C5-35; v1 environment
  * capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
@@ -215,6 +237,11 @@ forge?: boolean,
  */
 vcsLiveStatus?: boolean,
 /**
+ * True when this host supports host-side unlink tombstones, `watch_thread_pull_request`,
+ * `subscribe_pull_request_refreshes`, and card PR/watch state projection. Omitted when false.
+ */
+threadPrTracking?: boolean,
+/**
  * This host supports fast-forward Git pulls.
  */
 gitPull?: boolean,
@@ -249,6 +276,10 @@ machineIdentity?: boolean,
  * importable state. Absent on Dev hosts or when no Dev data dir exists.
  */
 devImport?: DevImportStatus,
+/**
+ * PR wire commands served by this host; omitted when forge is disabled.
+ */
+pullRequestMethods?: Array<string>,
 /**
  * Route health of this host's provider instances: whether each reaches the model endpoint it routes
  * through (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has
@@ -421,4 +452,4 @@ updateKind?: VcsStatusUpdateKind, status: GitStatusResult, } | { "type": "vcs_br
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, subId: string, cwd: string, refName: string | null, isRepo: boolean, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, };
+machine?: MachineRef, subId: string, cwd: string, refName: string | null, isRepo: boolean, } | { "type": "pull_request_refreshes", subId: string, epoch: number, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "keybindings_updated", rules: Array<KeybindingEntry>, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, };

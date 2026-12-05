@@ -161,7 +161,7 @@ fn reverse_links_match_identity_and_follow_unlink() {
     }
     expected.sort();
     assert_eq!(forge.pull_request_linked_threads(&query), expected);
-    assert!(forge.unlink_thread_pr(&a, &query));
+    assert!(forge.unlink_thread_pr(&a, &query).unwrap());
     expected.retain(|thread| thread != &a);
     assert_eq!(forge.pull_request_linked_threads(&query), expected);
 }

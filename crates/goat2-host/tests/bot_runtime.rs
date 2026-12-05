@@ -683,6 +683,54 @@ fn starts(t: &T, id: &ThreadId) -> Vec<Option<String>> {
 }
 
 #[tokio::test]
+async fn pi_and_omo_compact_preserve_bot_and_worker_briefs() {
+    for driver in [
+        goat2_contracts::EngineDriver::Pi,
+        goat2_contracts::EngineDriver::Omo,
+    ] {
+        let t = setup_quiet().await;
+        t.fake.set_driver(driver.clone());
+        let (_, id) = bot(&t);
+        say(&t, &id, "bot-compact", "  /compact").await;
+        eventually("bot compact starts", || running(&t, &id)).await;
+        assert_eq!(t.fake.turn_texts(&id)[0], "  /compact");
+        t.fake.finish_turn(&id, "done");
+        settled(&t, &id).await;
+        say(&t, &id, "bot-after-compact", "hello").await;
+        eventually("bot regular turn starts", || {
+            t.fake.turn_texts(&id).len() == 2
+        })
+        .await;
+        assert!(t.fake.turn_texts(&id)[1].contains("## Identity\n"));
+        let me = caller(&t, &id).await;
+        let started = t
+            .host
+            .thread_start(
+                &me,
+                goat2_host::api::ThreadStartMcpInput {
+                    task: "/compact".into(),
+                    ..goat2_host::api::thread_start_input("")
+                },
+            )
+            .await;
+        let SurfaceResult::Ok { value, .. } = started else {
+            panic!("{started:?}")
+        };
+        let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
+        eventually("worker compact starts", || running(&t, &worker)).await;
+        assert_eq!(t.fake.turn_texts(&worker)[0], "/compact");
+        t.fake.finish_turn(&worker, "done");
+        settled(&t, &worker).await;
+        say(&t, &worker, "worker-after-compact", "continue").await;
+        eventually("worker regular turn starts", || {
+            t.fake.turn_texts(&worker).len() == 2
+        })
+        .await;
+        assert!(t.fake.turn_texts(&worker)[1].contains("goat_thread_report_result"));
+    }
+}
+
+#[tokio::test]
 async fn the_first_turn_of_a_bot_session_carries_the_brief() {
     let t = setup().await;
     let (_, id) = bot(&t);
@@ -2038,6 +2086,8 @@ async fn a_bot_lists_and_answers_its_workers_decision() {
     assert_eq!(items[0]["from"]["parentThreadId"], id.as_str());
     let answer = |option: &str| goat2_contracts::DecisionAnswerInput {
         id: item_id.clone(),
+        host: None,
+        text: None,
         option_id: Some(option.into()),
         answers: None,
         decision: None,
@@ -2063,6 +2113,224 @@ async fn a_bot_lists_and_answers_its_workers_decision() {
     assert!(
         matches!(again, SurfaceResult::Error { ref error } if error.reason == "decision_not_found")
     );
+}
+
+/// Lane goat2_decision_free_text: a durable decision takes a typed answer as well as an option.
+/// The parent answers with `decision.answer` `text` (or `optionId: "other"` plus text), the person
+/// with `resolve_request` outcome `answered` and `text`; the asking thread is told the words as
+/// the answer, the log records `answered` with the text and no option, and history shows them.
+#[tokio::test]
+async fn a_decision_takes_a_typed_answer_from_the_parent_or_the_person() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "dft-1", "pick a database and build it").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let started = t
+        .host
+        .thread_start(
+            &me,
+            goat2_host::api::ThreadStartMcpInput {
+                interaction_mode: None,
+                task: "Build the store".into(),
+                ..goat2_host::api::thread_start_input("")
+            },
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = started else {
+        panic!("{started:?}")
+    };
+    let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    let opt = |id: &str, label: &str| goat2_contracts::DecisionOption {
+        id: id.into(),
+        label: label.into(),
+        consequence: format!("{label} it is"),
+    };
+    let ask = |summary: &str, key: &str| goat2_host::api::RequestAskArgs {
+        kind: goat2_host::api::AskKind::Decision,
+        summary: summary.into(),
+        detail: None,
+        options: vec![opt("pg", "Postgres"), opt("sqlite", "SQLite")],
+        recommended: Some("sqlite".into()),
+        questions: Vec::new(),
+        expires_at: None,
+        client_request_id: Some(key.into()),
+    };
+    let open_id = |t: &T| -> String {
+        let fold = t.host.store().fold(&worker).unwrap();
+        let r = fold
+            .open_requests
+            .iter()
+            .find(|r| r.kind == goat2_contracts::RequestKind::Decision)
+            .expect("an open decision");
+        format!("decision:{worker}:{}", r.request_id)
+    };
+    let answer =
+        |id: &str, option: Option<&str>, text: Option<&str>| goat2_contracts::DecisionAnswerInput {
+            id: id.into(),
+            host: None,
+            option_id: option.map(Into::into),
+            text: text.map(Into::into),
+            answers: None,
+            decision: None,
+            reason: "the parent knows the plan".into(),
+        };
+    let error_reason = |r: SurfaceResult| match r {
+        SurfaceResult::Error { error } => error.reason,
+        other => panic!("expected an error, got {other:?}"),
+    };
+
+    // 1. The parent answers in its own words.
+    let asked = t
+        .host
+        .request_ask(&wme, ask("Pick a database", "dft-a"))
+        .await;
+    assert!(
+        matches!(asked, SurfaceResult::NeedsHuman { .. }),
+        "{asked:?}"
+    );
+    let first = open_id(&t);
+    // Neither an option and words together, nor nothing at all.
+    assert_eq!(
+        error_reason(
+            t.host
+                .decision_answer(&me, answer(&first, Some("pg"), Some("DuckDB")))
+                .await
+        ),
+        "invalid_params"
+    );
+    assert_eq!(
+        error_reason(
+            t.host
+                .decision_answer(&me, answer(&first, None, None))
+                .await
+        ),
+        "invalid_params"
+    );
+    let done = t
+        .host
+        .decision_answer(
+            &me,
+            answer(&first, None, Some("Use DuckDB, it is embedded")),
+        )
+        .await;
+    assert!(done.is_ok(), "{done:?}");
+    t.fake.finish_turn(&worker, "asked");
+    eventually("worker gets the typed answer", || {
+        t.fake
+            .turn_texts(&worker)
+            .iter()
+            .any(|x| x.contains("Answer: Use DuckDB, it is embedded\nAnswered by: GOAT"))
+    })
+    .await;
+    let resolved = t
+        .host
+        .store()
+        .read_after(&worker, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|l| match l.event {
+            LogEvent::RequestResolved(r) if first.ends_with(r.request_id.as_str()) => Some(r),
+            _ => None,
+        })
+        .expect("resolved");
+    assert_eq!(resolved.outcome, goat2_contracts::RequestOutcome::Answered);
+    assert_eq!(resolved.option_id, None);
+    assert_eq!(resolved.text.as_deref(), Some("Use DuckDB, it is embedded"));
+    // History shows the words as the answer.
+    let history = t
+        .host
+        .decision_list(
+            &me,
+            serde_json::from_value(serde_json::json!({"status": "answered"})).unwrap(),
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = history else {
+        panic!("{history:?}")
+    };
+    assert!(
+        value["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == first.as_str() && i["answer"] == "Use DuckDB, it is embedded"),
+        "{value}"
+    );
+
+    // 2. optionId "other" with words is a typed answer too (no option has that id).
+    eventually("worker running again", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    let asked = t.host.request_ask(&wme, ask("Pick a cache", "dft-b")).await;
+    assert!(
+        matches!(asked, SurfaceResult::NeedsHuman { .. }),
+        "{asked:?}"
+    );
+    let second = open_id(&t);
+    let done = t
+        .host
+        .decision_answer(&me, answer(&second, Some("other"), Some("No cache yet")))
+        .await;
+    assert!(done.is_ok(), "{done:?}");
+    t.fake.finish_turn(&worker, "asked again");
+    eventually("worker gets the second typed answer", || {
+        t.fake
+            .turn_texts(&worker)
+            .iter()
+            .any(|x| x.contains("Answer: No cache yet\n"))
+    })
+    .await;
+
+    // 3. The person answers in the dock with resolve_request answered + text.
+    eventually("worker running a third time", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    let asked = t.host.request_ask(&wme, ask("Pick a queue", "dft-c")).await;
+    assert!(
+        matches!(asked, SurfaceResult::NeedsHuman { .. }),
+        "{asked:?}"
+    );
+    let third = open_id(&t);
+    let request_id = goat2_contracts::RequestId::new(third.rsplit_once(':').unwrap().1);
+    let person =
+        |text: Option<&str>, option: Option<&str>, key: &str| ClientFrame::ResolveRequest {
+            machine: None,
+            req_id: "r".into(),
+            client_request_id: key.into(),
+            thread_id: worker.clone(),
+            request_id: request_id.clone(),
+            outcome: goat2_contracts::RequestOutcome::Answered,
+            text: text.map(Into::into),
+            answers: None,
+            option_id: option.map(Into::into),
+        };
+    // A blank answer or an answer naming an option is refused; the decision stays open.
+    assert!(
+        t.host
+            .command(person(Some("   "), None, "dft-p1"))
+            .await
+            .is_err()
+    );
+    assert!(
+        t.host
+            .command(person(Some("Kafka"), Some("pg"), "dft-p2"))
+            .await
+            .is_err()
+    );
+    assert!(t.host.command(person(None, None, "dft-p3")).await.is_err());
+    assert_eq!(open_id(&t), third);
+    t.host
+        .command(person(Some("  Use Redis streams  "), None, "dft-p4"))
+        .await
+        .unwrap();
+    t.fake.finish_turn(&worker, "asked a third time");
+    eventually("worker gets the person's words", || {
+        t.fake
+            .turn_texts(&worker)
+            .iter()
+            .any(|x| x.contains("Answer: Use Redis streams\nAnswered by: the person"))
+    })
+    .await;
 }
 
 /// C5-21 (lane E): decision.list and decision.read return clamped items, but the parent can
@@ -2103,6 +2371,7 @@ async fn an_option_beyond_the_wire_clamp_is_listed_cut_but_still_answerable() {
             &me,
             goat2_host::bot::decisions::DecisionReadArgs {
                 id: item_id.clone(),
+                host: None,
             },
         )
         .await;
@@ -2123,6 +2392,8 @@ async fn an_option_beyond_the_wire_clamp_is_listed_cut_but_still_answerable() {
             &me,
             goat2_contracts::DecisionAnswerInput {
                 id: item_id,
+                host: None,
+                text: None,
                 option_id: Some("o24".into()),
                 answers: None,
                 decision: None,
@@ -2228,6 +2499,8 @@ async fn a_caller_whose_run_ended_cannot_answer_a_decision() {
             &me,
             goat2_contracts::DecisionAnswerInput {
                 id: item_id.clone(),
+                host: None,
+                text: None,
                 option_id: Some("a".into()),
                 answers: None,
                 decision: None,
@@ -2531,6 +2804,8 @@ async fn approvals_never_go_to_the_parent_and_a_wider_worker_needs_the_person() 
             &me,
             goat2_contracts::DecisionAnswerInput {
                 id: items[0]["id"].as_str().unwrap().into(),
+                host: None,
+                text: None,
                 option_id: None,
                 answers: Some(answers),
                 decision: None,
@@ -3350,6 +3625,8 @@ async fn a_computer_use_app_approval_is_answered_only_by_the_person() {
             &me,
             goat2_contracts::DecisionAnswerInput {
                 id: items[0]["id"].as_str().unwrap().into(),
+                host: None,
+                text: None,
                 option_id: None,
                 answers: None,
                 decision: Some(goat2_contracts::DecisionApprovalAnswer::Accept),

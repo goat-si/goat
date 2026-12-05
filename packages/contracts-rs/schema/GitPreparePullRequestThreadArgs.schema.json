@@ -1,0 +1,78 @@
+{
+  "$defs": {
+    "GitPreparePullRequestThreadMode": {
+      "enum": [
+        "local",
+        "worktree"
+      ],
+      "type": "string"
+    },
+    "GitPullRequestReference": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "$ref": "#/$defs/PullRequestRef"
+        }
+      ]
+    },
+    "PullRequestRef": {
+      "additionalProperties": false,
+      "description": "Public identity; the host resolves the working directory from an authorized project.",
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repository": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "number"
+      ],
+      "type": "object"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "cwd": {
+      "type": "string"
+    },
+    "mode": {
+      "$ref": "#/$defs/GitPreparePullRequestThreadMode"
+    },
+    "reference": {
+      "$ref": "#/$defs/GitPullRequestReference"
+    },
+    "threadId": {
+      "$ref": "#/$defs/ThreadId"
+    }
+  },
+  "required": [
+    "cwd",
+    "reference",
+    "mode"
+  ],
+  "title": "GitPreparePullRequestThreadArgs",
+  "type": "object"
+}

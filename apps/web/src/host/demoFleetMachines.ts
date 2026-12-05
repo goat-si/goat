@@ -33,8 +33,19 @@ export function demoFleetSnapshot(): FleetSnapshot {
   };
 }
 
+/** goat is the same GitHub repository on every machine that has it (one repository identity, other folders). */
+const GOAT_REPOSITORY: NonNullable<Project["repositoryIdentity"]> = {
+  canonicalKey: "github.com/goat-si/goat",
+  locator: { source: "git-remote", remoteName: "origin", remoteUrl: "git@github.com:goat-si/goat.git" },
+};
+
 function project(id: string, root: string): Project {
-  return { id, title: id, workspaceRoot: root, defaultModelSelection: null, scripts: [], createdAt: AT, updatedAt: AT, deletedAt: null };
+  return { id, title: id, workspaceRoot: root, ...(id === "goat" ? { repositoryIdentity: GOAT_REPOSITORY } : {}), defaultModelSelection: null, scripts: [], createdAt: AT, updatedAt: AT, deletedAt: null };
+}
+
+/** This machine's projects (the projects feed). */
+export function demoLocalProjects(): Project[] {
+  return [project("goat", "/Users/jun/code/goat"), project("notes", "/Users/jun/notes")];
 }
 
 /** What each online machine answers to get_machine_new_thread_options. */

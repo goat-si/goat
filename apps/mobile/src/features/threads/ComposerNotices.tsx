@@ -3,7 +3,7 @@ import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
-import { presentProviderWait } from "./providerWait";
+import { presentProviderWait, type ThreadActivity } from "./providerWait";
 
 /**
  * Notices above the composer: the run's wait on its model, provider compatibility, model
@@ -16,10 +16,12 @@ export function ComposerNotices(props: {
   readonly sendBlockedReason: string | null;
   /** The thread card's wait on its model (P0 "A turn waits forever when the model never answers"). */
   readonly providerWait?: Goat2ProviderWait | undefined;
+  /** What the phone sees of the thread: a silence notice it contradicts stays hidden. */
+  readonly threadActivity?: ThreadActivity | undefined;
   /** Retry once the host gave up: retry_thread sends the run's messages again. */
   readonly onRetryProviderWait?: (() => void) | undefined;
 }) {
-  const wait = presentProviderWait(props.providerWait);
+  const wait = presentProviderWait(props.providerWait, undefined, props.threadActivity);
   const advisory =
     props.advisory?.message &&
     (props.advisory.status === "unsupported" || props.advisory.status === "broken")

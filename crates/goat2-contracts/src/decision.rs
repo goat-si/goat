@@ -302,14 +302,35 @@ pub enum DecisionApprovalAnswer {
 }
 
 /// v1 `DecisionAnswerInput` (MCP `decision.answer`): `optionId` for a durable decision,
-/// `answers` or `decision` for a projected request; `reason` is required.
+/// `answers` or `decision` for a projected request; `reason` is required. A durable decision
+/// may instead take a typed answer in `text` (GOAT 2; v1 `DecisionDurableForm.tsx` offers only
+/// the options, its question form `DecisionUserInputForm.tsx` "Or write your own answer").
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DecisionAnswerInput {
     pub id: String,
+    /// The machine of the asking thread (v1 `DecisionAnswerInput.host`, an item's `from.host`):
+    /// a decision raised by a thread the caller launched on another machine is answered there.
+    /// Absent: this host, else the caller's launch on another machine that owns the thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub host: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub option_id: Option<String>,
+    /// A durable decision only: the answer in the answerer's own words instead of an option. Sent
+    /// without `optionId` (or with `optionId: "other"` when no option has that id); the request
+    /// is recorded as `answered` with this text and no `optionId`, and the asking thread is told
+    /// it as the answer. Trimmed (JavaScript `trim`), then 1 to
+    /// [crate::limits::DECISION_ANSWER_MAX_CHARS] characters.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "decision_text"
+    )]
+    #[ts(optional)]
+    #[schemars(length(min = 1, max = 4000), regex(pattern = r"\S"))]
+    pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub answers: Option<serde_json::Map<String, serde_json::Value>>,
@@ -340,6 +361,26 @@ pub struct DecisionEscalateInput {
 const DECISION_OPTIONS_MAX: usize = crate::limits::DECISION_OPTIONS_MAX;
 /// v1 `maxLength(2000)` on a JavaScript string: UTF-16 code units.
 pub const DECISION_REASON_MAX_UTF16: usize = 2000;
+/// The option id a client may send with a typed answer when no option has it ("Other").
+pub const DECISION_OTHER_OPTION_ID: &str = "other";
+
+fn decision_text<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(text) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let trimmed = text.trim_matches(crate::serde_util::is_ecmascript_whitespace);
+    let chars = trimmed.chars().count();
+    if chars == 0 || chars > crate::limits::DECISION_ANSWER_MAX_CHARS {
+        return Err(serde::de::Error::custom(format!(
+            "text must be 1 to {} characters and not blank",
+            crate::limits::DECISION_ANSWER_MAX_CHARS
+        )));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
 
 fn decision_options<'de, D>(deserializer: D) -> Result<Vec<DecisionOption>, D::Error>
 where

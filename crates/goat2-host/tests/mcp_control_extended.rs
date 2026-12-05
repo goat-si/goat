@@ -47,7 +47,7 @@ const EXTENDED_PATHS: [&str; 12] = [
     "channel.status",
 ];
 
-const AGENT_WRITABLE_SETTINGS: [&str; 16] = [
+const AGENT_WRITABLE_SETTINGS: [&str; 18] = [
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
@@ -60,6 +60,8 @@ const AGENT_WRITABLE_SETTINGS: [&str; 16] = [
     "snoozePresets",
     "snoozeLimitedThreads",
     "autoResumeLimitedThreads",
+    "sidebarAutoSettleOnMerge",
+    "sidebarAutoSettleKeepPullRequests",
     "sourceControlWritingStyle",
     "sourceControlCustomInstructions",
     "followChangeRequestTemplates",
@@ -610,9 +612,9 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(all["status"], "ok", "{all}");
-    // 25 + automatic updates (2 person-only) + source-control text generation (3 agent-writable) + automaticGitFetchInterval (1 agent-writable).
-    assert_eq!(all["value"]["total"], 31);
-    assert_eq!(all["value"]["agentWritableCount"], 16);
+    // 25 + automatic updates (2 person-only) + source-control text generation (3 agent-writable) + automaticGitFetchInterval (1 agent-writable) + sidebar auto-settle PR settings (2 agent-writable).
+    assert_eq!(all["value"]["total"], 33);
+    assert_eq!(all["value"]["agentWritableCount"], 18);
     assert_eq!(all["value"]["personOnlyCount"], 15);
 
     let entries = all["value"]["settings"].as_array().unwrap();
@@ -652,8 +654,8 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(agent_only["status"], "ok");
-    assert_eq!(agent_only["value"]["total"], 16);
-    assert_eq!(agent_only["value"]["agentWritableCount"], 16);
+    assert_eq!(agent_only["value"]["total"], 18);
+    assert_eq!(agent_only["value"]["agentWritableCount"], 18);
     assert_eq!(agent_only["value"]["personOnlyCount"], 0);
 
     // Filter by writableBy: "person_only"

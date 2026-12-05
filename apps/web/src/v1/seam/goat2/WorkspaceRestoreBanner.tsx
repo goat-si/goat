@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../../i18n/HostErrorText";
 import { useWebT, webT } from "../../../i18n/index.ts";
 import {
   describeThreadWorkspaceRecovery,
@@ -159,7 +160,7 @@ function Goat2ThreadWorkspaceBanner({
         <div>{body}</div>
         {error && (
           <div role="alert">
-            {error} {t("details.startFreshHint")}
+            <HostErrorText message={error} /> {t("details.startFreshHint")}
           </div>
         )}
       </div>

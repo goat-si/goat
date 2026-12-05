@@ -6,6 +6,7 @@ import { acceptsCursorState, sameOwner } from "@goat2/agent-cursor";
 import type { AgentCursorSnapshot } from "@goat2/contracts-rs";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
+import { isBrowserTabCursorTargetId } from "../../../../host/agentCursor";
 import type { HostClient } from "../../../../host/client";
 
 const hostCursorSubscriptions = new WeakMap<
@@ -248,6 +249,48 @@ export function useAgentCursorForTab(
   return useAgentCursorStore(
     useShallow((state) => selectAgentCursorForTab(state.byThreadId, threadId, tabId, runtimeTabId)),
   );
+}
+
+/** An app window's cursor target: anything but a browser tab (a runtime tab id is a JSON array, previewRuntimeTabId.ts). */
+export function isDesktopAppCursorTargetId(targetId: string): boolean {
+  return !targetId.trimStart().startsWith("[") && !isBrowserTabCursorTargetId(targetId);
+}
+
+/**
+ * The thread's one visible app cursor of the card's run for its app picture card (GOAT 1 PreviewSessionThumbnail.tsx
+ * :190-205 drew the session's cursor unless hidden or yielded): the one that needs you first, then the newest owner
+ * generation and sequence. activeAgentCount counts the thread's distinct active owners, as for a tab.
+ */
+export function selectDesktopAgentCursor(
+  byThreadId: Readonly<Record<string, Readonly<Record<string, AgentCursorSnapshot>>>>,
+  threadId: string,
+  runId: string,
+): TabAgentCursorSelection {
+  const targets = byThreadId[threadId];
+  if (!targets) return { snapshot: null, activeAgentCount: 0 };
+  const activeOwners = new Set<string>();
+  let best: AgentCursorSnapshot | null = null;
+  for (const entry of Object.values(targets)) {
+    if (isGone(entry)) continue;
+    activeOwners.add(ownerKey(entry));
+    if (entry.identity.runId !== runId || !isDesktopAppCursorTargetId(entry.identity.targetId) || entry.point === undefined) continue;
+    const waiting = entry.needsYou === true;
+    const bestWaiting = best?.needsYou === true;
+    if (
+      best === null ||
+      (waiting && !bestWaiting) ||
+      (waiting === bestWaiting &&
+        (entry.identity.generation > best.identity.generation ||
+          (entry.identity.generation === best.identity.generation && entry.identity.sequence > best.identity.sequence)))
+    ) {
+      best = entry;
+    }
+  }
+  return { snapshot: best, activeAgentCount: activeOwners.size };
+}
+
+export function useDesktopAgentCursor(threadId: string, runId: string): TabAgentCursorSelection {
+  return useAgentCursorStore(useShallow((state) => selectDesktopAgentCursor(state.byThreadId, threadId, runId)));
 }
 
 /** Primitive selector returning only the active phase for a browser tab (skips coordinate re-renders). */

@@ -4,6 +4,7 @@ use crate::forge::PrReadParams;
 
 fn decode(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeError> {
     match operation {
+        PrReadParams::CheckoutInfo => serde_json::from_value(value).map(ForgeRead::CheckoutInfo),
         PrReadParams::Timeline => serde_json::from_value(value).map(ForgeRead::Timeline),
         PrReadParams::Diff { .. } => serde_json::from_value(value).map(ForgeRead::Diff),
         PrReadParams::Contents { .. } => {
@@ -24,6 +25,7 @@ fn input_for(
         .ok_or(ForgeError::Transport)?;
     let mut input = json!({"cwd":cwd,"host":request.host,"repository":request.repository,"number":request.number.get()});
     let method = match params {
+        PrReadParams::CheckoutInfo => "pr.checkout_info",
         PrReadParams::Timeline => "pr.timeline",
         PrReadParams::Diff {
             cursor,
@@ -256,7 +258,7 @@ mod tests {
         };
         let context = ExecutionContext {
             execution: "local".into(),
-            operation: ForgeOperation::PullRequestActivity,
+            operation: ForgeOperation::PullRequestDiff,
         };
         let params = PrReadParams::Diff {
             cursor: Some("page".into()),

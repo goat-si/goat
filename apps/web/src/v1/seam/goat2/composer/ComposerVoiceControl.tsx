@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../../../i18n/hostErrors";
 import { useEffect, useRef, useState } from "react";
 import { useWebT } from "../../../../i18n/index.ts";
 import { ComposerVoiceButton, transcribeSpeechAudio } from "../../components/chat/ComposerVoiceButton.tsx";
@@ -239,6 +240,6 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
         <span aria-live="polite" aria-atomic="true" className="max-h-16 overflow-y-auto text-sm text-foreground">{preview}</span>
       </span> : null}
     </>}
-    {error ? <span role="alert" className="absolute bottom-9 right-0 z-50 w-64 rounded-lg border bg-popover p-2 text-xs leading-4 text-error-foreground shadow-lg">{error}</span> : null}
+    {error ? <span role="alert" className="absolute bottom-9 right-0 z-50 w-64 rounded-lg border bg-popover p-2 text-xs leading-4 text-error-foreground shadow-lg">{localizeHostError(error)}</span> : null}
   </span>;
 }

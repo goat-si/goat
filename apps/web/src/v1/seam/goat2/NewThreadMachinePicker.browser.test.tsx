@@ -8,12 +8,14 @@ import { userEvent } from "vitest/browser";
 import { HostClient } from "../../../host/client.ts";
 import { FakeHost } from "../../../host/fakeHost.ts";
 import { demoWorld } from "../../../host/demoWorld.ts";
-import { demoFleetSnapshot, demoMachineOptions } from "../../../host/demoFleetMachines.ts";
+import { demoFleetSnapshot, demoLocalProjects, demoMachineOptions } from "../../../host/demoFleetMachines.ts";
 import { HostProvider } from "../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../host/outbox.ts";
 import { loadWebLocale, setWebLocaleForTest } from "../../../i18n/index.ts";
 import { NewThreadMachinePicker } from "./NewThreadMachinePicker";
-import { __resetNewThreadDraftForTests, readNewThreadDraft } from "./newThreadDraft";
+import { ProjectId } from "@goat/contracts";
+import { GOAT2_ENVIRONMENT_ID } from "./environment";
+import { __resetNewThreadDraftForTests, newThreadProject, readNewThreadDraft, setGoat2HostProjects, targetNewThread } from "./newThreadDraft";
 
 const cleanup: Array<() => void> = [];
 beforeEach(() => { localStorage.clear(); __resetNewThreadDraftForTests(); });
@@ -39,7 +41,11 @@ async function mount() {
 
 const trigger = () => document.querySelector<HTMLButtonElement>('button[data-composer-shortcut="composer.host"]');
 const rows = () => Array.from(document.querySelectorAll<HTMLElement>("[data-machine-row]"));
-const rowText = (key: string) => document.querySelector<HTMLElement>('[data-machine-row="' + key + '"]')?.textContent ?? null;
+/** The row's name and status line (its project line is checked on its own). */
+const rowText = (key: string) => {
+  const lines = document.querySelector<HTMLElement>('[data-machine-row="' + key + '"] [data-machine-row-text]')?.children;
+  return lines ? (lines[0]?.textContent ?? "") + (lines[1]?.textContent ?? "") : null;
+};
 
 it("shows each machine with its status, finds one by name and runs the new thread there", async () => {
   await mount();
@@ -102,5 +108,40 @@ it("reads the status in the person's language", async () => {
   await userEvent.click(trigger()!);
   await expect.poll(() => rowText("cc-07")).toContain("과부하");
   expect(rowText("mini-node")).toContain("부하 높음");
-  expect(document.querySelector<HTMLInputElement>('input[aria-label="머신 검색…"]')).not.toBeNull();
+  expect(document.querySelector<HTMLInputElement>('input[aria-label="머신 또는 프로젝트 검색…"]')).not.toBeNull();
+});
+
+it("lists each machine's projects, finds a machine by project and keeps the project on the machine picked", async () => {
+  setGoat2HostProjects(demoLocalProjects());
+  targetNewThread({ environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make("goat") });
+  await mount();
+  await expect.poll(() => trigger()).not.toBeNull();
+  await userEvent.click(trigger()!);
+  const projectsLine = (key: string) => document.querySelector<HTMLElement>('[data-machine-row="' + key + '"] [data-machine-projects]')?.textContent ?? null;
+  await expect.poll(() => projectsLine("studio-node")).toBe("goat, remote-api");
+  expect(projectsLine("this-machine")).toBe("goat, notes");
+  await expect.poll(() => projectsLine("mini-node")).toBe("site");
+  await expect.poll(() => projectsLine("cc-07")).toBe("No projects");
+  // A machine that cannot take a thread is not asked and shows no project line.
+  expect(projectsLine("lidge")).toBeNull();
+
+  await userEvent.keyboard("remote-api");
+  await expect.poll(() => rows().map((row) => row.dataset.machineRow)).toEqual(["studio-node"]);
+
+  // cc-01 has the same goat repository in another folder: the new thread stays in goat there.
+  await userEvent.keyboard("{Control>}a{/Control}cc-01");
+  await expect.poll(() => rows().map((row) => row.dataset.machineRow)).toEqual(["cc-01"]);
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => newThreadProject().workspaceRoot).toBe("/home/ubuntu/goat");
+  expect(readNewThreadDraft().machine?.nodeId).toBe("cc-01");
+
+  // Mac mini has no goat: the draft there starts without a project; back on this machine it is goat again.
+  await userEvent.click(trigger()!);
+  await userEvent.keyboard("mini{Enter}");
+  await expect.poll(() => readNewThreadDraft().hostProjects.map((p) => p.id)).toEqual(["site"]);
+  expect(newThreadProject().title).toBe("No project");
+  await userEvent.click(trigger()!);
+  await userEvent.keyboard("This machine{Enter}");
+  await expect.poll(() => readNewThreadDraft().machine).toBeNull();
+  expect(newThreadProject().workspaceRoot).toBe("/Users/jun/code/goat");
 });
