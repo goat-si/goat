@@ -1051,6 +1051,150 @@ mod inventory_fix_tests {
 mod removal_tests {
     use super::*;
 
+    async fn empty_host(f: &Fixture) -> crate::core::Host {
+        let (store, _) = crate::store::LaneAStore::open(&f.data).unwrap();
+        let opts = crate::core::HostOptions::new(
+            f.data.clone(),
+            1,
+            "token".into(),
+            f.root.display().to_string(),
+        );
+        crate::core::Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(
+                crate::engine::fake::FakeScript::default(),
+            )),
+            crate::stall::StallRecorder::open(&f.data).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn worktree_projectless_removal_and_cleanup_inventory() {
+        use crate::worktree::{
+            inventory::{host_context, scan_with},
+            managed_record,
+            remove_host::{RemoveRequest, host_remove_worktree},
+        };
+        let f = fixture().await;
+        let wt = worktree(&f, "owned").await;
+        let sibling = f._dir.path().join("sibling");
+        sh(
+            &f.root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "sibling",
+                sibling.to_str().unwrap(),
+                "main",
+            ],
+        );
+        managed_record::insert(&f.data, &wt, &f.root, "thread").unwrap();
+        let host = empty_host(&f).await;
+        let ctx = host_context(&host).unwrap();
+        let facts = scan_with(&f.git, &ctx, None, false).await.unwrap();
+        assert!(
+            facts
+                .iter()
+                .any(|f| f.entry.path == wt && f.entry.managed && !f.entry.main)
+        );
+        let request = |path: PathBuf| RemoveRequest {
+            path: Some(path),
+            ..Default::default()
+        };
+        let refused = host_remove_worktree(&host, &request(sibling.clone()))
+            .await
+            .unwrap_err();
+        assert!(
+            refused
+                .message()
+                .contains("not a repository of a GOAT project")
+        );
+        assert!(sibling.exists());
+        host_remove_worktree(&host, &request(wt.clone()))
+            .await
+            .unwrap();
+        assert!(!wt.exists());
+        assert!(managed_record::load(&f.data).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn worktree_corrupt_ownership_does_not_block_registered_project() {
+        use crate::projects::{ProjectCreate, Projects, ProjectsOptions};
+        use crate::worktree::remove_host::{RemoveRequest, host_remove_worktree};
+        let f = fixture().await;
+        let wt = worktree(&f, "registered").await;
+        let projects = Projects::open(ProjectsOptions::for_data_dir(&f.data)).unwrap();
+        projects
+            .create(ProjectCreate {
+                project_id: goat2_contracts::ProjectId::new("proj"),
+                title: goat2_contracts::ProjectText::parse("proj").unwrap(),
+                workspace_root: f.root.display().to_string(),
+                create_workspace_root_if_missing: false,
+                scripts: None,
+                key: None,
+            })
+            .unwrap();
+        drop(projects);
+        std::fs::write(f.data.join("worktrees/managed.json"), b"invalid").unwrap();
+        let host = empty_host(&f).await;
+        host_remove_worktree(
+            &host,
+            &RemoveRequest {
+                path: Some(wt.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!wt.exists());
+    }
+
+    #[tokio::test]
+    async fn worktree_start_backfills_stored_managed_card() {
+        let f = fixture().await;
+        let wt = worktree(&f, "backfilled").await;
+        let id = goat2_contracts::ThreadId::from("thr_backfilled");
+        let host = worktree_thread_host(&f, &wt, "backfilled", &id).await;
+        let records = crate::worktree::managed_record::load(&f.data).unwrap();
+        assert!(
+            records
+                .iter()
+                .any(|r| r.worktree_path == std::fs::canonicalize(&wt).unwrap()
+                    && r.thread_id == id.as_str())
+        );
+        host.shutdown().await;
+    }
+
+    #[test]
+    fn worktree_backfill_drops_missing_and_is_idempotent() {
+        use crate::worktree::managed_record::{backfill, insert, load};
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let path = dir.path().join("current");
+        let stale = dir.path().join("stale");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::create_dir_all(&stale).unwrap();
+        insert(dir.path(), &stale, &root, "stale").unwrap();
+        std::fs::remove_dir(&stale).unwrap();
+        let entries = vec![
+            (path.clone(), root.clone(), "current".into()),
+            (stale.clone(), root.clone(), "missing".into()),
+        ];
+        backfill(dir.path(), entries.clone()).unwrap();
+        assert_eq!(load(dir.path()).unwrap().len(), 1);
+        let record_path = dir.path().join("worktrees/managed.json");
+        let stamp = std::fs::metadata(&record_path).unwrap().modified().unwrap();
+        backfill(dir.path(), entries).unwrap();
+        insert(dir.path(), &path, &root, "current").unwrap();
+        assert_eq!(
+            stamp,
+            std::fs::metadata(record_path).unwrap().modified().unwrap()
+        );
+    }
+
     struct Fixture {
         _dir: tempfile::TempDir,
         root: PathBuf,

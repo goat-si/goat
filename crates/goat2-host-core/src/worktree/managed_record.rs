@@ -31,10 +31,16 @@ pub fn load(data: &Path) -> io::Result<Vec<ManagedRecord>> {
     read_unlocked(data)
 }
 
-fn update(data: &Path, change: impl FnOnce(&mut Vec<ManagedRecord>)) -> io::Result<()> {
+fn update(data: &Path, change: impl FnOnce(&mut Vec<ManagedRecord>) -> bool) -> io::Result<()> {
     let _guard = LOCK.lock().unwrap();
     let mut records = read_unlocked(data)?;
-    change(&mut records);
+    if !change(&mut records) {
+        return Ok(());
+    }
+    write_unlocked(data, &records)
+}
+
+fn write_unlocked(data: &Path, records: &[ManagedRecord]) -> io::Result<()> {
     let dir = data.join("worktrees");
     std::fs::create_dir_all(&dir)?;
     let tmp = dir.join("managed.json.tmp");
@@ -48,19 +54,54 @@ fn update(data: &Path, change: impl FnOnce(&mut Vec<ManagedRecord>)) -> io::Resu
 
 pub fn insert(data: &Path, path: &Path, root: &Path, thread: &str) -> io::Result<()> {
     let path = std::fs::canonicalize(path)?;
+    let _guard = LOCK.lock().unwrap();
+    let mut records = read_unlocked(data)?;
+    if records.iter().any(|r| r.worktree_path == path) {
+        return Ok(());
+    }
     let root = std::fs::canonicalize(root)?;
-    update(data, |records| {
-        if !records.iter().any(|r| r.worktree_path == path) {
-            records.push(ManagedRecord {
-                worktree_path: path,
-                main_checkout: root,
-                thread_id: thread.to_owned(),
-                created_at: super::snapshot::now_ms(),
-            });
-        }
-    })
+    records.push(ManagedRecord {
+        worktree_path: path,
+        main_checkout: root,
+        thread_id: thread.to_owned(),
+        created_at: super::snapshot::now_ms(),
+    });
+    write_unlocked(data, &records)
 }
 
 pub fn retire(data: &Path, path: &Path) -> io::Result<()> {
-    update(data, |records| records.retain(|r| r.worktree_path != path))
+    update(data, |records| {
+        let before = records.len();
+        records.retain(|r| r.worktree_path != path);
+        before != records.len()
+    })
+}
+
+pub fn backfill(
+    data: &Path,
+    entries: impl IntoIterator<Item = (PathBuf, PathBuf, String)>,
+) -> io::Result<()> {
+    update(data, |records| {
+        let before = records.len();
+        // An inaccessible folder is not evidence that it was deleted.
+        records.retain(|r| !matches!(r.worktree_path.try_exists(), Ok(false)));
+        let mut changed = records.len() != before;
+        for (path, root, thread_id) in entries {
+            let (Ok(worktree_path), Ok(main_checkout)) =
+                (std::fs::canonicalize(path), std::fs::canonicalize(root))
+            else {
+                continue;
+            };
+            if !records.iter().any(|r| r.worktree_path == worktree_path) {
+                records.push(ManagedRecord {
+                    worktree_path,
+                    main_checkout,
+                    thread_id,
+                    created_at: super::snapshot::now_ms(),
+                });
+                changed = true;
+            }
+        }
+        changed
+    })
 }

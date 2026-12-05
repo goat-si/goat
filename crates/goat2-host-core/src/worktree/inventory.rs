@@ -745,9 +745,10 @@ pub fn host_context(host: &crate::core::Host) -> Result<InventoryContext, Invent
         // Host settings (`worktreesDirectory`) arrive with lane E's settings slice, as in
         // `wiring::request`.
         managed_roots: managed_worktrees_directories("", &[], &default_dir, home.as_deref()),
-        managed_records: super::managed_record::load(&host.inner.opts.data_dir).map_err(|e| {
-            InventoryError::Unavailable(format!("cannot read managed worktree ownership: {e}"))
-        })?,
+        managed_records: super::managed_record::load(&host.inner.opts.data_dir).unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot read managed worktree ownership; projectless worktrees are unavailable");
+            Vec::new()
+        }),
     })
 }
 
