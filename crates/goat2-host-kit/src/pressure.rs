@@ -44,6 +44,7 @@ pub enum Signal {
     Memory,
     Disk,
     EventLoop,
+    Thermal,
 }
 
 impl Signal {
@@ -54,6 +55,7 @@ impl Signal {
             Signal::Memory => "memory",
             Signal::Disk => "disk",
             Signal::EventLoop => "event_loop",
+            Signal::Thermal => "thermal",
         }
     }
 }
@@ -94,10 +96,11 @@ pub struct Settings {
     pub critical_disk_free_gib: f64,
     pub elevated_disk_free_percent: f64,
     pub critical_disk_free_percent: f64,
-    /// How long a load, CPU, memory or disk reading must hold before the level rises.
+    /// How long an elevated reading must hold before the level rises.
     pub sustain: Duration,
     /// How long every reading must stay clear before the level falls.
     pub recover: Duration,
+    pub critical_recover: Duration,
 }
 
 impl Default for Settings {
@@ -121,6 +124,7 @@ impl Default for Settings {
             critical_disk_free_percent: 5.0,
             sustain: Duration::from_secs(3 * 60),
             recover: Duration::from_secs(5 * 60),
+            critical_recover: Duration::from_secs(90),
         }
     }
 }
@@ -167,6 +171,7 @@ pub struct Sample {
     pub low_memory: Option<bool>,
     /// Windows: the commit charge as a share of the commit limit, 0 to 1.
     pub commit_ratio: Option<f64>,
+    pub thermal_critical: Option<bool>,
 }
 
 impl Sample {
@@ -196,6 +201,7 @@ impl Sample {
             memory_psi: reading.memory_psi,
             low_memory: reading.low_memory,
             commit_ratio: reading.commit_ratio,
+            thermal_critical: None,
         }
     }
 
@@ -261,6 +267,131 @@ fn reason(signal: Signal, level: Level, message: String) -> Reason {
         level,
         message,
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum HardSource {
+    Kernel,
+    Swap,
+    Available,
+    Psi,
+    LowMemory,
+    Commit,
+    Disk,
+    Thermal,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct HardEvidence {
+    healthy_since: Option<SystemTime>,
+    reason: Reason,
+}
+
+// None means the source was not observed. Intermediate readings reset recovery too.
+fn hard_readings(sample: &Sample, s: &Settings) -> Vec<(HardSource, Option<bool>, Option<bool>)> {
+    let high = |v: Option<f64>, t: f64| {
+        v.filter(|v| v.is_finite())
+            .filter(|_| t > 0.0)
+            .map(|v| (v >= t, v < t * EXIT_RATIO))
+    };
+    let low = |v: Option<f64>, t: f64| {
+        v.filter(|v| v.is_finite())
+            .map(|v| (v <= t, v > t / EXIT_RATIO))
+    };
+    let pairs = [
+        (
+            HardSource::Kernel,
+            sample
+                .kernel_memory_pressure
+                .map(|v| (v == KernelPressure::Critical, v == KernelPressure::Normal)),
+        ),
+        (
+            HardSource::Swap,
+            high(
+                sample.swap_bytes_per_sec.map(|v| v / MIB),
+                s.critical_swap_mib_per_sec,
+            ),
+        ),
+        (
+            HardSource::Available,
+            if sample.macos || sample.kernel_memory_pressure.is_some() {
+                None
+            } else {
+                low(
+                    sample.memory_free_ratio.map(|v| v * 100.0),
+                    s.critical_memory_free_percent,
+                )
+            },
+        ),
+        (
+            HardSource::Psi,
+            high(
+                sample.memory_psi.map(|v| v.full_avg10),
+                s.critical_memory_psi_full_percent,
+            ),
+        ),
+        (HardSource::LowMemory, sample.low_memory.map(|v| (v, !v))),
+        (
+            HardSource::Commit,
+            high(
+                sample.commit_ratio.map(|v| v * 100.0),
+                s.critical_commit_percent,
+            ),
+        ),
+        (
+            HardSource::Disk,
+            sample.disk_available_bytes.map(|v| {
+                let t = disk_threshold_bytes(
+                    sample.disk_total_bytes.filter(|t| *t > 0),
+                    s.critical_disk_free_gib,
+                    s.critical_disk_free_percent,
+                );
+                ((v as f64) <= t, (v as f64) > t / EXIT_RATIO)
+            }),
+        ),
+        (
+            HardSource::Thermal,
+            sample.thermal_critical.map(|v| (v, !v)),
+        ),
+    ];
+    pairs
+        .into_iter()
+        .map(|(key, v)| (key, v.map(|p| p.0), v.map(|p| p.1)))
+        .collect()
+}
+
+fn hard_reason(source: HardSource, sample: &Sample, s: &Settings) -> Reason {
+    let mut only = Sample::default();
+    match source {
+        HardSource::Kernel => {
+            only.macos = true;
+            only.kernel_memory_pressure = sample.kernel_memory_pressure;
+        }
+        HardSource::Swap => {
+            only.macos = true;
+            only.swap_bytes_per_sec = sample.swap_bytes_per_sec;
+        }
+        HardSource::Available => only.memory_free_ratio = sample.memory_free_ratio,
+        HardSource::Psi => only.memory_psi = sample.memory_psi,
+        HardSource::LowMemory => only.low_memory = sample.low_memory,
+        HardSource::Commit => only.commit_ratio = sample.commit_ratio,
+        HardSource::Disk => {
+            only.disk_available_bytes = sample.disk_available_bytes;
+            only.disk_total_bytes = sample.disk_total_bytes;
+        }
+        HardSource::Thermal => {
+            return reason(
+                Signal::Thermal,
+                Level::Critical,
+                "thermal pressure critical".to_owned(),
+            );
+        }
+    }
+    classify(&only, s, 1.0)
+        .1
+        .into_iter()
+        .find(|r| r.level == Level::Critical)
+        .expect("critical source has a reason")
 }
 
 /// v1 classify: the level one sample's machine readings show. A scale below 1 loosens every
@@ -480,10 +611,11 @@ pub struct State {
     pub reasons: Vec<Reason>,
     pub load_per_core: Option<f64>,
     at_least_elevated: Option<SystemTime>,
-    at_least_critical: Option<SystemTime>,
     at_most_ok: Option<SystemTime>,
     at_most_elevated: Option<SystemTime>,
     stalls: Vec<Stall>,
+    hard: BTreeMap<HardSource, HardEvidence>,
+    hard_since: Option<SystemTime>,
 }
 
 impl State {
@@ -494,10 +626,11 @@ impl State {
             reasons: Vec::new(),
             load_per_core: None,
             at_least_elevated: None,
-            at_least_critical: None,
             at_most_ok: None,
             at_most_elevated: None,
             stalls: Vec::new(),
+            hard: BTreeMap::new(),
+            hard_since: None,
         }
     }
 
@@ -505,10 +638,12 @@ impl State {
     /// to be seen again.
     fn restart_evidence(&mut self) {
         self.at_least_elevated = None;
-        self.at_least_critical = None;
         self.at_most_ok = None;
         self.at_most_elevated = None;
         self.stalls.clear();
+        for evidence in self.hard.values_mut() {
+            evidence.healthy_since = None;
+        }
     }
 
     /// The longest stall in the window, in ms (v1 toHostPressure eventLoopDelayMs).
@@ -516,12 +651,46 @@ impl State {
         self.stalls.iter().map(|x| x.ms).max().filter(|ms| *ms > 0)
     }
 
-    /// v1 stepPressure: a level rises once machine readings have held it for the sustain time,
-    /// or once stalls repeat inside their window; it falls once every reading stays under the
-    /// loosened thresholds, and stalls under theirs, for the recovery time.
+    /// Elevated readings rise after sustain; critical readings and qualifying stalls rise at once.
+    /// Hard sources recover independently from the soft level.
     pub fn step(&mut self, sample: &Sample, s: &Settings, now: SystemTime) {
-        let (enter, enter_reasons) = classify(sample, s, 1.0);
-        let (stay, stay_reasons) = classify(sample, s, EXIT_RATIO);
+        for (source, critical, healthy) in hard_readings(sample, s) {
+            if critical == Some(true) {
+                self.hard_since.get_or_insert(now);
+                let why = hard_reason(source, sample, s);
+                let evidence = self.hard.entry(source).or_insert_with(|| HardEvidence {
+                    healthy_since: None,
+                    reason: why.clone(),
+                });
+                evidence.reason = why;
+                evidence.healthy_since = None;
+            } else if let Some(evidence) = self.hard.get_mut(&source) {
+                if healthy == Some(true) {
+                    let start = *evidence.healthy_since.get_or_insert(now);
+                    if now
+                        .duration_since(start)
+                        .is_ok_and(|d| d >= s.critical_recover)
+                    {
+                        self.hard.remove(&source);
+                    }
+                } else {
+                    evidence.healthy_since = None;
+                }
+            }
+        }
+        if self.hard.is_empty() {
+            self.hard_since = None;
+        }
+        let soft = |scale| {
+            let (_, mut reasons) = classify(sample, s, scale);
+            reasons.retain(|r| r.level != Level::Critical || r.signal == Signal::Load);
+            (
+                reasons.iter().map(|r| r.level).max().unwrap_or(Level::Ok),
+                reasons,
+            )
+        };
+        let (enter, enter_reasons) = soft(1.0);
+        let (stay, stay_reasons) = soft(EXIT_RATIO);
         self.stalls
             .retain(|x| now.duration_since(x.at).unwrap_or_default() < STALL_WINDOW);
         if let Some(ms) = sample.event_loop_delay_ms.filter(|ms| *ms > 0) {
@@ -531,13 +700,12 @@ impl State {
         let clear = stay.max(stall);
         let since = |cur: Option<SystemTime>, holds: bool| holds.then(|| cur.unwrap_or(now));
         self.at_least_elevated = since(self.at_least_elevated, enter >= Level::Elevated);
-        self.at_least_critical = since(self.at_least_critical, enter >= Level::Critical);
         self.at_most_ok = since(self.at_most_ok, clear == Level::Ok);
         self.at_most_elevated = since(self.at_most_elevated, clear <= Level::Elevated);
         let held = |start: Option<SystemTime>, d: Duration| {
             start.is_some_and(|t| now.duration_since(t).unwrap_or_default() >= d)
         };
-        let risen = stall.max(if held(self.at_least_critical, s.sustain) {
+        let risen = stall.max(if enter == Level::Critical {
             Level::Critical
         } else if held(self.at_least_elevated, s.sustain) {
             Level::Elevated
@@ -578,6 +746,7 @@ impl State {
 pub struct Snapshot {
     /// Every signal, disk included (v1 combineHostPressure): the level admission reads.
     pub level: Level,
+    pub hard_hold: bool,
     pub since: SystemTime,
     pub reasons: Vec<Reason>,
     pub load_per_core: Option<f64>,
@@ -592,6 +761,7 @@ impl Snapshot {
     pub fn quiet(now: SystemTime) -> Self {
         Self {
             level: Level::Ok,
+            hard_hold: false,
             since: now,
             reasons: Vec::new(),
             load_per_core: None,
@@ -644,6 +814,7 @@ impl Snapshot {
                     Signal::Memory => S::Memory,
                     Signal::Disk => S::Disk,
                     Signal::EventLoop => S::EventLoop,
+                    Signal::Thermal => S::Thermal,
                 },
                 level: if r.level == Level::Critical {
                     R::Critical
@@ -776,6 +947,7 @@ impl Monitor {
                 ..Sample::default()
             };
             disk.state.level == Level::Ok
+                && disk.state.hard.is_empty()
                 && disk.last.is_some()
                 && disk.available.is_some()
                 && classify(&sample, &self.settings, 1.0).0 == Level::Ok
@@ -840,24 +1012,44 @@ impl Monitor {
             .max_by(|a, b| self.disk_order(a, b));
         let empty = State::new(st.created);
         let d = disk.map_or(&empty, |d| &d.state);
-        let level = nd.level.max(d.level);
-        let since = if nd.level == d.level {
-            nd.since.min(d.since)
-        } else if level == nd.level {
-            nd.since
+        let effective = |state: &State| {
+            if state.hard.is_empty() {
+                state.level
+            } else {
+                Level::Critical
+            }
+        };
+        let effective_since = |state: &State| {
+            state
+                .hard_since
+                .into_iter()
+                .chain((state.level == Level::Critical).then_some(state.since))
+                .min()
+                .unwrap_or(state.since)
+        };
+        let nl = effective(nd);
+        let dl = effective(d);
+        let level = nl.max(dl);
+        let since = if nl == dl {
+            effective_since(nd).min(effective_since(d))
+        } else if level == nl {
+            effective_since(nd)
         } else {
-            d.since
+            effective_since(d)
         };
         let mut reasons = nd.reasons.clone();
         reasons.extend(d.reasons.iter().cloned());
+        reasons.extend(nd.hard.values().map(|h| h.reason.clone()));
+        reasons.extend(d.hard.values().map(|h| h.reason.clone()));
         Snapshot {
             level,
+            hard_hold: !nd.hard.is_empty() || !d.hard.is_empty(),
             since,
             reasons,
             load_per_core: nd.load_per_core.map(|v| (v * 100.0).round() / 100.0),
             event_loop_delay_ms: nd.event_loop_delay_ms(),
-            disk_level: d.level,
-            disk_since: d.since,
+            disk_level: dl,
+            disk_since: effective_since(d),
             disk_available_bytes: disk.and_then(|d| d.available),
             disk_total_bytes: disk.and_then(|d| d.total),
         }
@@ -893,7 +1085,15 @@ impl Monitor {
                     }
                 })
                 .unwrap_or(f64::INFINITY);
-            (d.state.level, measured, headroom)
+            (
+                if d.state.hard.is_empty() {
+                    d.state.level
+                } else {
+                    Level::Critical
+                },
+                measured,
+                headroom,
+            )
         };
         let (al, am, ah) = rank(a);
         let (bl, bm, bh) = rank(b);
@@ -964,6 +1164,7 @@ impl Sampler for SystemSampler {
         });
         Sample {
             event_loop_delay_ms,
+            thermal_critical: crate::thermal::critical(),
             ..Sample::from_reading(&reading, swap)
         }
     }
@@ -973,6 +1174,182 @@ impl Sampler for SystemSampler {
 mod tests {
     use super::*;
     use goat2_fleet::probe::utilization;
+
+    #[test]
+    fn hard_sources_hold_until_their_own_continuous_recovery() {
+        let cases = [
+            (
+                Sample {
+                    macos: true,
+                    kernel_memory_pressure: Some(KernelPressure::Critical),
+                    ..Sample::default()
+                },
+                Sample {
+                    macos: true,
+                    kernel_memory_pressure: Some(KernelPressure::Normal),
+                    ..Sample::default()
+                },
+            ),
+            (
+                Sample {
+                    macos: true,
+                    swap_bytes_per_sec: Some(200.0 * MIB),
+                    ..Sample::default()
+                },
+                Sample {
+                    macos: true,
+                    swap_bytes_per_sec: Some(0.0),
+                    ..Sample::default()
+                },
+            ),
+            (
+                Sample {
+                    memory_free_ratio: Some(0.01),
+                    ..Sample::default()
+                },
+                Sample {
+                    memory_free_ratio: Some(0.5),
+                    ..Sample::default()
+                },
+            ),
+            (
+                Sample {
+                    low_memory: Some(true),
+                    ..Sample::default()
+                },
+                Sample {
+                    low_memory: Some(false),
+                    ..Sample::default()
+                },
+            ),
+            (
+                Sample {
+                    commit_ratio: Some(0.99),
+                    ..Sample::default()
+                },
+                Sample {
+                    commit_ratio: Some(0.5),
+                    ..Sample::default()
+                },
+            ),
+            (
+                Sample {
+                    thermal_critical: Some(true),
+                    ..Sample::default()
+                },
+                Sample {
+                    thermal_critical: Some(false),
+                    ..Sample::default()
+                },
+            ),
+        ];
+        for (bad, good) in cases {
+            let m = Monitor::new(Settings::default(), at(0));
+            let first = m.feed_resources(&bad, SAMPLE_INTERVAL, at(0));
+            assert!(first.hard_hold);
+            assert_eq!(first.level, Level::Critical);
+            assert!(m.feed_resources(&good, SAMPLE_INTERVAL, at(30)).hard_hold);
+            assert!(m.feed_resources(&good, SAMPLE_INTERVAL, at(60)).hard_hold);
+            assert!(m.feed_resources(&good, SAMPLE_INTERVAL, at(90)).hard_hold);
+            assert!(m.feed_resources(&good, SAMPLE_INTERVAL, at(119)).hard_hold);
+            assert!(!m.feed_resources(&good, SAMPLE_INTERVAL, at(120)).hard_hold);
+            assert_eq!(m.snapshot().level, Level::Ok);
+        }
+    }
+
+    #[test]
+    fn unknown_and_other_sources_cannot_clear_a_hold() {
+        let m = Monitor::new(Settings::default(), at(0));
+        let bad = Sample {
+            low_memory: Some(true),
+            commit_ratio: Some(0.99),
+            ..Sample::default()
+        };
+        assert!(m.feed_resources(&bad, SAMPLE_INTERVAL, at(0)).hard_hold);
+        let one = Sample {
+            low_memory: Some(false),
+            ..Sample::default()
+        };
+        for t in (30..=180).step_by(30) {
+            assert!(m.feed_resources(&one, SAMPLE_INTERVAL, at(t)).hard_hold);
+        }
+        let both = Sample {
+            low_memory: Some(false),
+            commit_ratio: Some(0.5),
+            ..Sample::default()
+        };
+        m.feed_resources(&both, SAMPLE_INTERVAL, at(210));
+        m.feed_resources(&Sample::default(), SAMPLE_INTERVAL, at(240));
+        for t in [270, 300, 330] {
+            assert!(m.feed_resources(&both, SAMPLE_INTERVAL, at(t)).hard_hold);
+        }
+        assert!(!m.feed_resources(&both, SAMPLE_INTERVAL, at(360)).hard_hold);
+    }
+
+    #[test]
+    fn psi_disk_and_clock_gaps_preserve_independent_holds() {
+        let m = Monitor::new(Settings::default(), at(0));
+        let bad = Sample {
+            memory_psi: Some(Psi {
+                full_avg10: 25.0,
+                ..Psi::default()
+            }),
+            ..Sample::default()
+        };
+        let good = Sample {
+            memory_psi: Some(Psi::default()),
+            ..Sample::default()
+        };
+        let disk = |free: u64| Sample {
+            disk_available_bytes: Some(free << 30),
+            disk_total_bytes: Some(1_000_000_000_000),
+            ..Sample::default()
+        };
+        assert!(m.feed_resources(&bad, SAMPLE_INTERVAL, at(0)).hard_hold);
+        assert!(
+            m.feed_disk_at(&disk(10), Path::new("/a"), SAMPLE_INTERVAL, at(0))
+                .hard_hold
+        );
+        m.feed_disk_at(&disk(100), Path::new("/b"), SAMPLE_INTERVAL, at(30));
+        m.feed_resources(&good, SAMPLE_INTERVAL, at(30));
+        m.feed_resources(&good, SAMPLE_INTERVAL, at(60));
+        m.feed_resources(&good, SAMPLE_INTERVAL, at(30)); // clock moved backwards
+        m.feed_resources(&good, SAMPLE_INTERVAL, at(150)); // gap
+        for t in [180, 210, 240] {
+            m.feed_resources(&good, SAMPLE_INTERVAL, at(t));
+        }
+        assert!(m.snapshot().hard_hold); // disk A still held
+        for t in [240, 270, 300] {
+            assert!(
+                m.feed_disk_at(&disk(100), Path::new("/a"), SAMPLE_INTERVAL, at(t))
+                    .hard_hold
+            );
+        }
+        assert!(
+            !m.feed_disk_at(&disk(100), Path::new("/a"), SAMPLE_INTERVAL, at(330))
+                .hard_hold
+        );
+    }
+
+    #[test]
+    fn load_is_soft_and_warning_requires_sustain() {
+        let m = Monitor::new(Settings::default(), at(0));
+        let snap = m.feed_resources(&loaded(3.5), SAMPLE_INTERVAL, at(0));
+        assert_eq!(snap.level, Level::Critical);
+        assert!(!snap.hard_hold);
+        let m = Monitor::new(Settings::default(), at(0));
+        for t in (0..180).step_by(30) {
+            assert_eq!(
+                m.feed_resources(&loaded(1.6), SAMPLE_INTERVAL, at(t)).level,
+                Level::Ok
+            );
+        }
+        assert_eq!(
+            m.feed_resources(&loaded(1.6), SAMPLE_INTERVAL, at(180))
+                .level,
+            Level::Elevated
+        );
+    }
 
     fn at(secs: u64) -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 + secs)
@@ -1083,7 +1460,7 @@ mod tests {
         let snap = m.feed_resources(&loaded(3.5), SAMPLE_INTERVAL, at(180));
         assert_eq!(snap.disk_level, Level::Critical);
         assert_eq!(snap.load_per_core, Some(3.5));
-        assert_eq!(m.inner.lock().unwrap().non_disk.level, Level::Ok);
+        assert_eq!(m.inner.lock().unwrap().non_disk.level, Level::Critical);
     }
 
     #[test]
@@ -1191,12 +1568,12 @@ mod tests {
         let s = Settings::default();
         let mut st = State::new(at(0));
         st.step(&loaded(3.5), &s, at(0));
-        assert_eq!(st.level, Level::Ok, "one reading is not sustained");
+        assert_eq!(st.level, Level::Critical);
         st.step(&loaded(3.5), &s, at(179));
-        assert_eq!(st.level, Level::Ok);
+        assert_eq!(st.level, Level::Critical);
         st.step(&loaded(3.5), &s, at(180));
         assert_eq!(st.level, Level::Critical);
-        assert_eq!(st.since, at(180));
+        assert_eq!(st.since, at(0));
         // 2.5 is under 3 but above 3 * 0.8: still inside the critical band, no recovery.
         st.step(&loaded(2.5), &s, at(200));
         st.step(&loaded(2.5), &s, at(600));
@@ -1252,9 +1629,12 @@ mod tests {
             ..Sample::default()
         };
         m.feed(&low_disk, SAMPLE_INTERVAL, at(0));
-        // A gap longer than three intervals: the three minutes are seen again from here.
+        // A gap never clears an active hard hold.
         m.feed(&low_disk, SAMPLE_INTERVAL, at(100));
-        assert_eq!(m.feed(&low_disk, SAMPLE_INTERVAL, at(200)).level, Level::Ok);
+        assert_eq!(
+            m.feed(&low_disk, SAMPLE_INTERVAL, at(200)).level,
+            Level::Critical
+        );
         for t in (230..=380).step_by(30) {
             m.feed(&low_disk, SAMPLE_INTERVAL, at(t));
         }
@@ -1277,7 +1657,7 @@ mod tests {
         m.feed(&loaded(3.5), SAMPLE_INTERVAL, at(1100));
         assert_eq!(
             m.feed(&loaded(3.5), SAMPLE_INTERVAL, at(1180)).level,
-            Level::Ok
+            Level::Critical
         );
     }
 
