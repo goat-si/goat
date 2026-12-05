@@ -154,3 +154,13 @@ other machine instead") instead of holding the lock across long account sessions
 limit test). Red-first `TestCodeJoinRefusesAnEarlierRequestOnceTheNodeJoinsOut`: c waits at a, a starts joining b, a
 accepts c and c confirms: c was admitted before the fix; now c is refused and a's own join completes.
 
+
+**Coordinator's narrow recheck** (fresh gpt-6.1-terra xhigh, REQUEST CHANGES @ `62def9e4a0`, 3 P1s), fixed red-first:
+(1) `login-bind` could bind the solo mesh after the start check (letting account joins in): a binding is now refused
+while a code join runs and is signed under `admitMu`; account sessions and `approve` refuse while it runs; the joiner's
+solo checks also require no binding (red: the bind succeeded mid-join). (2) The invite `join` op held `admitMu` across
+the network join, so two solo nodes joining each other deadlocked: it now holds the lock only around its local adoption,
+after checking its mesh is still the one it started from; `serveJoin` reads the flag before waiting on the lock (red:
+`TestMutualInviteJoinsDoNotDeadlock` hit its 45 s bound). (3) `adopt` refuses while a code join runs and adopts under the
+lock (`TestCodeJoinRefusesBindAndAdoptWhileWaiting`).
+

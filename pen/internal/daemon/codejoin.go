@@ -346,7 +346,7 @@ func (d *Daemon) controlJoinCode(ctx context.Context, c net.Conn, r *bufio.Reade
 	// under way when the join started may have finished since).
 	stillAlone := func() bool {
 		now := d.view()
-		return now.MeshID == startMesh && len(now.Members) <= 1
+		return now.MeshID == startMesh && len(now.Members) <= 1 && now.Account == nil
 	}
 	name := req.Name
 	if name == "" {

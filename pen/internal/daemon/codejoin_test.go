@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/login"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/relaytest"
@@ -419,5 +420,92 @@ func TestCodeJoinRefusesAnEarlierRequestOnceTheNodeJoinsOut(t *testing.T) {
 	}
 	if len(als.Members) != 2 || len(b.ls(t).Members) != 2 {
 		t.Fatalf("a's join to b: a sees %d, b sees %d members, want 2", len(als.Members), len(b.ls(t).Members))
+	}
+}
+
+// Recheck P1 (login-bind, adopt): while a node waits in an outgoing code join it neither binds its mesh to an account
+// (which would let account joins in) nor adopts a mesh a login joined; both are refused until the join ends.
+func TestCodeJoinRefusesBindAndAdoptWhileWaiting(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "member")
+	if _, err := mesh.Found(st, id, "member", 1); err != nil {
+		t.Fatal(err)
+	}
+	a := startWith(t, ctx, rs, st, func(o *Options) {
+		o.DirectListen = "127.0.0.1:0"
+		o.InterfaceAddrs = noInterfaces
+	})
+	bst := shortDir(t)
+	bid := identity(t, bst, rs.URL, "joiner")
+	if _, err := mesh.Found(bst, bid, "joiner", 1); err != nil {
+		t.Fatal(err)
+	}
+	b := start(t, ctx, rs, bst, nil)
+	join, err := Dial(b.st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer join.Close()
+	join.SetDeadline(time.Now().Add(30 * time.Second))
+	if err = join.Send(Request{Op: "join.code", Address: a.d.DirectAddr(), Name: "joiner"}); err != nil {
+		t.Fatal(err)
+	}
+	var code struct{ T, Code, Node string }
+	if err = join.Next(&code); err != nil {
+		t.Fatal(err)
+	}
+	pub := make([]byte, 32)
+	pub[0] = 7
+	acct := &mesh.Account{LoginURL: "https://login.example.invalid", LoginKey: mesh.LoginKey{Kid: login.Kid(pub), Pub: ident.B64.EncodeToString(pub)}, Sub: "sub-1"}
+	var bound struct{}
+	if err := Call(b.st, Request{Op: "login-bind", Account: acct}, &bound); err == nil || !strings.Contains(err.Error(), "joining another mesh") {
+		t.Fatalf("login-bind while joining: %v, want refused", err)
+	}
+	if b.d.view().Account != nil {
+		t.Fatal("b's mesh got an account binding while it was joining")
+	}
+	var adopted LsReply
+	if err := Call(b.st, Request{Op: "adopt"}, &adopted); err == nil || !strings.Contains(err.Error(), "joining another mesh") {
+		t.Fatalf("adopt while joining: %v, want refused", err)
+	}
+	if err = join.Send(Request{Op: "cancel"}); err != nil {
+		t.Fatal(err)
+	}
+	var ls LsReply
+	if err = join.Next(&ls); err == nil || !strings.HasPrefix(err.Error(), "cancelled") {
+		t.Fatalf("cancel: %v", err)
+	}
+}
+
+// Recheck P1 (deadlock): two solo nodes that join each other by invite at the same time both finish (one way or the
+// other) instead of each waiting on the other's admission lock.
+func TestMutualInviteJoinsDoNotDeadlock(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	solo := func(name string) *node {
+		st := shortDir(t)
+		id := identity(t, st, rs.URL, name)
+		if _, err := mesh.Found(st, id, name, 1); err != nil {
+			t.Fatal(err)
+		}
+		return start(t, ctx, rs, st, nil)
+	}
+	a, b := solo("a"), solo("b")
+	ta, tb := a.invite(t, time.Minute), b.invite(t, time.Minute)
+	done := make(chan error, 2)
+	go func() { done <- Call(a.st, Request{Op: "join", Token: tb.String()}, &LsReply{}) }()
+	go func() { done <- Call(b.st, Request{Op: "join", Token: ta.String()}, &LsReply{}) }()
+	for i := 0; i < 2; i++ {
+		select {
+		case <-done:
+		case <-time.After(45 * time.Second):
+			t.Fatal("two nodes joining each other by invite did not finish: deadlock")
+		}
 	}
 }

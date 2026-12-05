@@ -199,8 +199,11 @@ func (d *Daemon) approve(ctx context.Context, arg string) (ApproveResult, error)
 	if d.isAccountDeleting() {
 		return ApproveResult{}, errors.New("account deletion is in progress")
 	}
-	// Account joins and approvals need an account-bound mesh, and a code join refuses to start on one, so neither can
-	// grow a mesh an outgoing code join is about to replace (no admitMu needed here).
+	// Account joins and approvals need an account-bound mesh: a code join refuses to start on one, a binding is refused
+	// while it runs, and its solo checks require no binding, so an approval cannot grow a mesh it is about to replace.
+	if d.joiningOut.Load() != 0 {
+		return ApproveResult{}, errors.New("this node is joining another mesh with a code; approve after that ends")
+	}
 	p, err := d.pending.find(arg, d.now())
 	if err != nil {
 		return ApproveResult{}, err
@@ -308,7 +311,19 @@ func (d *Daemon) bindAccountAndApply(ctx context.Context, acct *mesh.Account, lo
 	if err := d.requireV11(ctx, "the mesh's account binding changes"); err != nil {
 		return nil, err
 	}
-	if _, err := d.mesh().Append(d.id, mesh.TypeAccount, d.now().UnixMilli(), mesh.Fields{Bind: acct}); err != nil {
+	// A binding lets account joins in: never while an outgoing code join may replace this mesh, and never between its
+	// last solo check and its adoption (admitMu; the record is signed locally).
+	if d.joiningOut.Load() != 0 {
+		return nil, errors.New("this node is joining another mesh with a code; bind after that ends")
+	}
+	d.admitMu.Lock()
+	if d.joiningOut.Load() != 0 {
+		d.admitMu.Unlock()
+		return nil, errors.New("this node is joining another mesh with a code; bind after that ends")
+	}
+	_, err := d.mesh().Append(d.id, mesh.TypeAccount, d.now().UnixMilli(), mesh.Fields{Bind: acct})
+	d.admitMu.Unlock()
+	if err != nil {
 		return nil, err
 	}
 	if localState != nil {
