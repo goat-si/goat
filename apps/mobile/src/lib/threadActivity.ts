@@ -28,6 +28,7 @@ import {
   turnItemDetailRevision,
   turnItemHasDetail,
   turnItemNeedsDetailFetch,
+  turnItemOutputImages,
 } from "@goat/client-runtime/work-log/item-detail";
 import {
   commandlessCommandLabel,
@@ -112,6 +113,7 @@ export type PendingApproval = ThreadPendingApproval;
 export type PendingUserInput = ThreadPendingUserInput;
 
 import type {
+  InlineToolOutputImageRef,
   ThreadFeedActivity,
   ThreadFeedMessage,
   LocalThreadMessage,
@@ -121,6 +123,7 @@ import type {
   ThreadFeedActivityGroup,
 } from "./threadActivityTypes";
 export type {
+  InlineToolOutputImageRef,
   ThreadFeedActivity,
   ThreadFeedMessage,
   LocalThreadMessage,
@@ -129,6 +132,68 @@ export type {
   ThreadFeedLatestRun,
   ThreadFeedActivityGroup,
 } from "./threadActivityTypes";
+
+function isGeneratedImageToolName(toolName: string): boolean {
+  const normalized = toolName.trim().toLowerCase();
+  return (
+    normalized === "image_gen.imagegen" ||
+    normalized === "imagegen" ||
+    normalized === "generate_image" ||
+    normalized === "image_generator"
+  );
+}
+
+function isInlinePromotedImageToolName(toolName: string): boolean {
+  const normalized = toolName.trim().toLowerCase();
+  return (
+    isGeneratedImageToolName(normalized) ||
+    normalized === "view_image" ||
+    normalized === "tools.view_image"
+  );
+}
+
+function activitiesInlineToolImages(
+  activities: ReadonlyArray<ThreadFeedActivity>,
+  viewedPaths: ReadonlySet<string>,
+  options: { readonly generatedOnly?: boolean } = {},
+): ReadonlyArray<InlineToolOutputImageRef> {
+  const refs: InlineToolOutputImageRef[] = [];
+  for (const activity of activities) {
+    const projected = activity.projectedItem;
+    const item = projected.item;
+    if (item.type !== "dynamic_tool" || item.status !== "completed") continue;
+    const toolName = item.toolName;
+    if (!toolName) continue;
+    const matches = options.generatedOnly
+      ? isGeneratedImageToolName(toolName)
+      : isInlinePromotedImageToolName(toolName);
+    if (!matches) continue;
+    if (activity.workEntry.viewedImagePath && viewedPaths.has(activity.workEntry.viewedImagePath)) {
+      continue;
+    }
+    const label =
+      item.title?.trim() || (toolName.toLowerCase().includes("view") ? "Viewed image" : "Generated image");
+    const inlineImages = turnItemOutputImages(item);
+    if (inlineImages.length > 0) {
+      for (const img of inlineImages) {
+        refs.push({
+          threadId: projected.sourceThreadId,
+          itemId: projected.sourceItemId,
+          index: img.index,
+          label,
+        });
+      }
+    } else if (item.outputOmitted === true) {
+      refs.push({
+        threadId: projected.sourceThreadId,
+        itemId: projected.sourceItemId,
+        index: 0,
+        label,
+      });
+    }
+  }
+  return refs;
+}
 
 const localMessageEntriesCache = new WeakMap<
   LocalThreadMessage,
@@ -1143,6 +1208,27 @@ export function deriveThreadFeedPresentation(
         runFoldRowsCache.set(entry, row);
       }
       result.push(row);
+      if (!expanded) {
+        const foldedActivities: ThreadFeedActivity[] = [];
+        for (const hiddenEntry of sourceFeed) {
+          if (hiddenEntry.type === "activity-group" && fold.hiddenEntryIds.has(hiddenEntry.id)) {
+            foldedActivities.push(...hiddenEntry.activities);
+          }
+        }
+        const generatedToolImages = activitiesInlineToolImages(foldedActivities, new Set(), {
+          generatedOnly: true,
+        });
+        if (generatedToolImages.length > 0) {
+          result.push({
+            type: "viewed-images",
+            id: `run-fold:${fold.runId}:generated-images`,
+            createdAt: fold.createdAt,
+            runId: fold.runId,
+            images: [],
+            toolImages: generatedToolImages,
+          });
+        }
+      }
     }
     if (
       (entry.type === "message" &&
@@ -1434,13 +1520,18 @@ function appendActivityGroupRows(
       activeTail && isTrailingRun,
     );
     const images = workEntriesViewedImages(groupableRun.map((activity) => activity.workEntry));
-    if (images.length > 0) {
+    const toolImages = activitiesInlineToolImages(
+      groupableRun,
+      new Set(images.map((image) => image.path)),
+    );
+    if (images.length > 0 || toolImages.length > 0) {
       result.push({
         type: "viewed-images",
         id: `${groupId}:viewed-images`,
         createdAt: first.createdAt,
         runId: first.runId,
         images,
+        ...(toolImages.length > 0 ? { toolImages } : {}),
       });
     }
     groupableRun = [];

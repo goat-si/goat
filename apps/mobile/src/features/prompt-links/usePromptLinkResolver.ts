@@ -21,7 +21,7 @@ import {
 import { useEffect, useEffectEvent, useRef } from "react";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { useServerConfigs, useThreadShells } from "../../state/entities";
+import { useQuietThreadShells, useServerConfigs } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
 import { composerPullRequests } from "../../state/pull-requests";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -56,7 +56,8 @@ export function usePromptLinkResolver(params: Readonly<Record<string, unknown>> 
   const navigation = useNavigation();
   const flow = useNewTaskFlow();
   const { state: catalogState } = useWorkspaceState();
-  const threads = useThreadShells();
+  const search = promptLinkSearchFromParams(params);
+  const threads = useQuietThreadShells(search !== null);
   const serverConfigs = useServerConfigs();
   const { connectedEnvironments } = useRemoteConnectionStatus();
   const openScratch = useAtomCommand(projectEnvironment.openScratch, { reportFailure: false });
@@ -66,7 +67,6 @@ export function usePromptLinkResolver(params: Readonly<Record<string, unknown>> 
   const loadLinkedThreads = useAtomQueryRunner(composerPullRequests.linkedThreadsUncached, {
     reportFailure: false,
   });
-  const search = promptLinkSearchFromParams(params);
   // Wait for cold-launch shells or existing repositories may be offered for cloning.
   const waitingForShells =
     catalogState.isLoadingConnections ||

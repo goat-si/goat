@@ -1958,6 +1958,101 @@ async fn a_side_chat_and_a_fork_of_a_remote_thread_are_created_on_its_machine() 
     mesh.close().await;
 }
 
+/// Questions and approvals shown on A are answered by B's engine, through the real peer endpoint.
+#[tokio::test]
+async fn remote_question_and_approval_are_viewed_and_answered_on_the_owner() {
+    use goat2_contracts::{RequestKind, RequestOutcome};
+    use goat2_host::engine::EngineEvent;
+
+    let mesh = Mesh::new().await;
+    let (id, _caller) = running_thread_with_caller(&mesh.b).await;
+    let mut ws = mesh.connect().await;
+    for (kind, key, outcome, text) in [
+        (
+            RequestKind::Question,
+            "question-key",
+            "answered",
+            Some("left"),
+        ),
+        (RequestKind::Approval, "approval-key", "accept", None),
+    ] {
+        mesh.b.fake.emit(
+            &id,
+            EngineEvent::RequestOpened {
+                turn_id: mesh.b.fake.active_turn(&id).unwrap(),
+                key: key.into(),
+                item_id: None,
+                kind: kind.clone(),
+                summary: key.into(),
+                item: None,
+            },
+        );
+        let request_id = until("owner request opened", || {
+            mesh.b
+                .host
+                .store()
+                .fold(&id)?
+                .open_requests
+                .iter()
+                .find(|request| request.kind == kind)
+                .map(|request| request.request_id.clone())
+        })
+        .await;
+        send(
+            &mut ws,
+            json!({"type":"subscribe_thread","subId":key,"threadId":id,"machine":remote()}),
+        )
+        .await;
+        let mut seen = false;
+        loop {
+            let frame = receive(&mut ws).await;
+            if frame["type"] == "thread_event" && frame.to_string().contains(request_id.as_str()) {
+                seen = true;
+            }
+            if frame["type"] == "thread_caught_up" && frame["subId"] == key {
+                break;
+            }
+            assert_ne!(frame["type"], "error", "{frame}");
+        }
+        assert!(seen, "the remote view includes {key}");
+        send(&mut ws, json!({"type":"unsubscribe","subId":key})).await;
+        send(&mut ws, json!({"type":"resolve_request","reqId":key,"clientRequestId":key,"threadId":id,"machine":remote(),"requestId":request_id,"outcome":outcome,"text":text})).await;
+        let answer = command_result(&mut ws, key).await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        let expected = if kind == RequestKind::Question {
+            RequestOutcome::Answered
+        } else {
+            RequestOutcome::Accept
+        };
+        until("owner engine answered", || {
+            mesh.b
+                .fake
+                .calls()
+                .iter()
+                .any(|call| {
+                    matches!(call,
+            FakeCall::Answer { thread_id, key: answered_key, outcome, .. }
+                if thread_id == &id && answered_key == key && *outcome == expected)
+                })
+                .then_some(())
+        })
+        .await;
+        assert!(
+            mesh.b
+                .host
+                .store()
+                .fold(&id)
+                .unwrap()
+                .open_requests
+                .iter()
+                .all(|request| request.request_id != request_id)
+        );
+        assert!(mesh.a.host.store().card(&id).is_none());
+    }
+    drop(ws);
+    mesh.close().await;
+}
+
 /// Owner report 2026-12-05 (P1, stranded a landing desk): a thread on another machine whose engine could not start
 /// waits on a resend hold ("The engine could not start. Retry or drop?"). The person's view of that thread gets the
 /// hold, and Retry/Drop (resolve_request with the machine) run on the thread's machine.

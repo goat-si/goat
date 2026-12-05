@@ -8,6 +8,20 @@ const mocks = vi.hoisted(() => ({
   openSettings: vi.fn(),
   selectTab: vi.fn(),
   selectDetail: vi.fn(),
+  alert: vi.fn(),
+  uuidCount: 0,
+  readable: true,
+  appState: "active",
+  navState: { index: 0, routes: [{ key: "workspace" }] } as {
+    index: number;
+    routes: Array<{ key: string; params?: object }>;
+  },
+  manage: {
+    canCreate: true,
+    connected: true,
+    offlineReason: "GOAT's computer isn't connected.",
+    create: vi.fn(),
+  },
   nowMs: Date.parse("2026-12-01T15:00:00.000Z"),
   fleetSnapshots: [] as Array<unknown>,
   demo: {
@@ -33,6 +47,13 @@ const mocks = vi.hoisted(() => ({
     }>,
   },
   roster: {
+    environmentId: "env-uuid-mac" as string | null,
+    computerLabel: "Mac Studio" as string | null,
+    supportsMembers: true,
+    membersUnknown: false,
+    groups: { main: null },
+    listedBots: [] as Array<{ readonly name: string }>,
+    retryBots: vi.fn(),
     bots: [{ kind: "main" as const, profile: null }] as Array<
       | {
           readonly kind: "main";
@@ -101,8 +122,25 @@ vi.mock("react-native-svg", () => ({
 vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
+  Alert: { alert: (...args: unknown[]) => mocks.alert(...args) },
+  AppState: {
+    get currentState() {
+      return mocks.appState;
+    },
+  },
   Modal: (props: { visible?: boolean; children?: ReactNode }) =>
     props.visible ? <div data-testid="fleet-modal">{props.children}</div> : null,
+  TextInput: (props: {
+    accessibilityLabel?: string;
+    value?: string;
+    onChangeText?: (value: string) => void;
+  }) => (
+    <input
+      aria-label={props.accessibilityLabel}
+      value={props.value ?? ""}
+      onChange={(event) => props.onChangeText?.(event.currentTarget.value)}
+    />
+  ),
   View: (props: { children?: ReactNode; testID?: string }) => (
     <div data-testid={props.testID}>{props.children}</div>
   ),
@@ -144,7 +182,11 @@ vi.mock("@legendapp/list/react-native", () => ({
   ),
 }));
 vi.mock("@react-navigation/native", () => ({
-  useNavigation: () => ({ navigate: mocks.navigate }),
+  useNavigation: () => ({
+    navigate: mocks.navigate,
+    getParent: () => undefined,
+    getState: () => mocks.navState,
+  }),
 }));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 34, left: 0 }),
@@ -213,6 +255,19 @@ vi.mock("../goat-bot/GoatBotFace", () => ({
 vi.mock("../goat-bot/useMobileBotRoster", () => ({
   useMobileBotRoster: () => mocks.roster,
 }));
+vi.mock("../goat-bot/useMobileBotManage", () => ({
+  useMobileBotManage: () => mocks.manage,
+}));
+vi.mock("../goat-bot/useMobileGoatBotMemberModel", () => ({
+  useMobileGoatBotColorEditable: () => false,
+}));
+vi.mock("../goat-bot/MobileNewBotModel", () => ({
+  MobileNewBotModel: () => <span data-testid="new-bot-model" />,
+}));
+vi.mock("../goat-bot/useKeptPerComputer", () => ({
+  isComputerReadable: () => mocks.readable,
+}));
+vi.mock("../../lib/uuid", () => ({ uuidv4: () => "req-" + ++mocks.uuidCount }));
 vi.mock("../goat-bot/useMobileGoatBotFace", () => ({
   useMobileGoatBotFace: () => ({ state: "idle" }),
 }));
@@ -308,7 +363,7 @@ function renderBots() {
   const host = document.createElement("div");
   const root = createRoot(host);
   act(() => {
-    root.render(<BotsTabScreen onOpenAccountMenu={() => {}} onNewTask={() => {}} />);
+    root.render(<BotsTabScreen onOpenAccountMenu={() => {}} />);
   });
   return {
     host,
@@ -349,6 +404,20 @@ describe("BotsTabScreen live production data", () => {
     mocks.openSettings.mockReset();
     mocks.selectTab.mockReset();
     mocks.selectDetail.mockReset();
+    mocks.alert.mockReset();
+    mocks.uuidCount = 0;
+    mocks.readable = true;
+    mocks.appState = "active";
+    mocks.navState = { index: 0, routes: [{ key: "workspace" }] };
+    mocks.manage.canCreate = true;
+    mocks.manage.connected = true;
+    mocks.manage.create = vi.fn();
+    mocks.roster.environmentId = "env-uuid-mac";
+    mocks.roster.computerLabel = "Mac Studio";
+    mocks.roster.supportsMembers = true;
+    mocks.roster.membersUnknown = false;
+    mocks.roster.listedBots = [];
+    mocks.roster.retryBots = vi.fn();
     mocks.workspace.environments = [];
     mocks.roster.bots = [{ kind: "main", profile: null }];
     mocks.inboxItems = [];
@@ -717,10 +786,274 @@ describe("BotsTabScreen live production data", () => {
     ).not.toBeNull();
     expect(
       header?.querySelector(
-        '[data-testid="workspace-tab-header-trailing"] button[aria-label="New chat or bot"]',
+        '[data-testid="workspace-tab-header-trailing"] button[aria-label="New bot"]',
       ),
     ).not.toBeNull();
     unmount();
+  });
+
+  it("opens the New Bot sheet from +, creates the bot through manage.create and opens its chat", async () => {
+    mocks.workspace.environments = [
+      { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+    ];
+    mocks.manage.create = vi.fn(async () => ({ botId: "bot-new", name: "Ops Bot" }));
+    const { host, unmount } = renderBots();
+    expect(host.querySelector('button[aria-label="Create"]')).toBeNull();
+
+    act(() => {
+      (host.querySelector('button[aria-label="New bot"]') as HTMLButtonElement).click();
+    });
+    // The create sheet, never a new coding thread.
+    expect(host.querySelector('button[aria-label="Create"]')).not.toBeNull();
+    expect(hasExactText(host, "New bot")).toBe(true);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(mocks.selectDetail).not.toHaveBeenCalled();
+    // The model picker sits under More, as in the roster's sheets.
+    act(() => {
+      (host.querySelector('button[aria-label="More"]') as HTMLButtonElement).click();
+    });
+    expect(host.querySelector('[data-testid="new-bot-model"]')).not.toBeNull();
+
+    const name = host.querySelector('input[aria-label="Name"]') as HTMLInputElement;
+    expect(name.value).not.toBe("");
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(name, "Ops Bot");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      (host.querySelector('button[aria-label="Create"]') as HTMLButtonElement).click();
+    });
+
+    expect(mocks.manage.create).toHaveBeenCalledTimes(1);
+    expect(mocks.manage.create).toHaveBeenCalledWith(
+      { name: "Ops Bot", avatar: null, purpose: "" },
+      null,
+      "req-1",
+    );
+    expect(mocks.selectDetail).toHaveBeenCalledWith({
+      name: "GoatBot",
+      params: { botId: "bot-new" },
+    });
+    expect(host.querySelector('button[aria-label="Create"]')).toBeNull();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("keeps the New Bot sheet open with the server's message when the create fails", async () => {
+    mocks.workspace.environments = [
+      { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+    ];
+    mocks.manage.create = vi.fn(async () => "A bot with that name already exists.");
+    const { host, unmount } = renderBots();
+    act(() => {
+      (host.querySelector('button[aria-label="New bot"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (host.querySelector('button[aria-label="Create"]') as HTMLButtonElement).click();
+    });
+    expect(host.textContent).toContain("A bot with that name already exists.");
+    expect(host.querySelector('button[aria-label="Create"]')).not.toBeNull();
+    expect(mocks.selectDetail).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("retries an unchanged New Bot with the same request id and joins a create already under way", async () => {
+    mocks.workspace.environments = [
+      { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+    ];
+    const answers: Array<(value: unknown) => void> = [];
+    mocks.manage.create = vi.fn(() => new Promise((resolve) => answers.push(resolve)));
+    const { host, unmount } = renderBots();
+    act(() => {
+      (host.querySelector('button[aria-label="New bot"]') as HTMLButtonElement).click();
+    });
+    const create = () => host.querySelector('button[aria-label="Create"]') as HTMLButtonElement;
+    // Two presses before the sheet re-renders send one create.
+    const first = create();
+    act(() => {
+      first.click();
+      first.click();
+    });
+    expect(mocks.manage.create).toHaveBeenCalledTimes(1);
+
+    // The answer was lost: the retry is the same request, so the server returns one bot.
+    await act(async () => answers[0]?.("Couldn't reach Mac Studio."));
+    expect(host.textContent).toContain("Couldn't reach Mac Studio.");
+    act(() => create().click());
+    await act(async () => answers[1]?.("Couldn't reach Mac Studio."));
+    const ids = vi.mocked(mocks.manage.create).mock.calls.map((call) => call[2]);
+    expect(ids).toEqual(["req-1", "req-1"]);
+
+    // A different name is a different request.
+    const name = host.querySelector('input[aria-label="Name"]') as HTMLInputElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(name, "Docs Bot");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => create().click());
+    await act(async () => answers[2]?.({ botId: "bot-docs", name: "Docs Bot" }));
+    expect(vi.mocked(mocks.manage.create).mock.calls.map((call) => call[2])).toEqual([
+      "req-1",
+      "req-1",
+      "req-2",
+    ]);
+    expect(mocks.selectDetail).toHaveBeenCalledWith({
+      name: "GoatBot",
+      params: { botId: "bot-docs" },
+    });
+    unmount();
+  });
+
+  it("opens the new bot only if the person is still where they pressed Create", async () => {
+    mocks.workspace.environments = [
+      { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+    ];
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const draw = () =>
+      act(() => {
+        root.render(<BotsTabScreen onOpenAccountMenu={() => {}} />);
+      });
+    const pressCreate = () => {
+      draw();
+      act(() => {
+        (host.querySelector('button[aria-label="New bot"]') as HTMLButtonElement).click();
+      });
+      act(() => {
+        (host.querySelector('button[aria-label="Create"]') as HTMLButtonElement).click();
+      });
+    };
+    let answer: (value: unknown) => void = () => {};
+    mocks.manage.create = vi.fn(() => new Promise((resolve) => (answer = resolve)));
+    const bot = { botId: "bot-new", name: "Ops Bot" };
+
+    // The roster moved to another computer while the create ran.
+    pressCreate();
+    mocks.roster.environmentId = "env-uuid-other";
+    draw();
+    await act(async () => answer(bot));
+    expect(mocks.selectDetail).not.toHaveBeenCalled();
+    mocks.roster.environmentId = "env-uuid-mac";
+
+    // Another screen took focus (say a notification opened a thread).
+    pressCreate();
+    mocks.navState = { index: 0, routes: [{ key: "thread", params: { threadId: "t-1" } }] };
+    await act(async () => answer(bot));
+    expect(mocks.selectDetail).not.toHaveBeenCalled();
+    mocks.navState = { index: 0, routes: [{ key: "workspace" }] };
+
+    // The computer may no longer be read.
+    pressCreate();
+    mocks.readable = false;
+    await act(async () => answer(bot));
+    expect(mocks.selectDetail).not.toHaveBeenCalled();
+    mocks.readable = true;
+
+    // The app went to the background.
+    pressCreate();
+    mocks.appState = "background";
+    await act(async () => answer(bot));
+    expect(mocks.selectDetail).not.toHaveBeenCalled();
+    mocks.appState = "active";
+
+    // The screen left (another tab).
+    pressCreate();
+    act(() => root.render(<div />));
+    await act(async () => answer(bot));
+    expect(mocks.selectDetail).not.toHaveBeenCalled();
+
+    act(() => root.unmount());
+  });
+
+  it("opens pairing from + when no machine is paired yet", () => {
+    mocks.workspace.environments = [];
+    mocks.roster.environmentId = null;
+    const { host, unmount } = renderBots();
+    act(() => {
+      (host.querySelector('button[aria-label="New bot"]') as HTMLButtonElement).click();
+    });
+    expect(mocks.openSettings).toHaveBeenCalledWith(expect.anything(), "SettingsEnvironmentNew");
+    expect(host.querySelector('button[aria-label="Create"]')).toBeNull();
+    expect(mocks.alert).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("says why + cannot add a bot while the paired machine is offline or cannot create bots", () => {
+    mocks.workspace.environments = [
+      { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "offline" },
+    ];
+    mocks.manage.connected = false;
+    mocks.manage.canCreate = false;
+    const { host, unmount } = renderBots();
+    const plus = () => host.querySelector('button[aria-label="New bot"]') as HTMLButtonElement;
+    act(() => plus().click());
+    expect(mocks.alert).toHaveBeenLastCalledWith("New bot", "Unavailable while Mac Studio is offline");
+
+    mocks.manage.connected = true;
+    mocks.roster.supportsMembers = false;
+    act(() => plus().click());
+    expect(mocks.alert).toHaveBeenLastCalledWith("New bot", "Update GOAT on Mac Studio to add bots");
+
+    mocks.roster.supportsMembers = true;
+    act(() => plus().click());
+    expect(mocks.alert).toHaveBeenLastCalledWith(
+      "New bot",
+      "You don't have permission to add bots on Mac Studio",
+    );
+    expect(host.querySelector('button[aria-label="Create"]')).toBeNull();
+    expect(mocks.openSettings).not.toHaveBeenCalled();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("shows a bot's latest answer as plain text, with markdown marks stripped", () => {
+    mocks.workspace.environments = [
+      { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+    ];
+    mocks.roster.bots = [
+      {
+        kind: "main",
+        profile: { name: "GOAT", environmentId: "env-uuid-mac", sessionThreadId: "t-goat" },
+      },
+    ];
+    mocks.threads = [
+      makeShell({
+        id: "t-goat",
+        environmentId: "env-uuid-mac",
+        status: "idle",
+        latestAnswerExcerpt: "전반적으로는 **큰 문제 없이 순조롭게 진행 중**…",
+      }),
+    ];
+    const first = renderBots();
+    expect(botButtonLabels(first.host)).toEqual(["Open GOAT. 전반적으로는 큰 문제 없이 순조롭게 진행 중…"]);
+    expect(hasExactText(first.host, "전반적으로는 큰 문제 없이 순조롭게 진행 중…")).toBe(true);
+    expect(first.host.textContent).not.toContain("**");
+    first.unmount();
+
+    mocks.roster.bots = [
+      { kind: "main", profile: { name: "GOAT" } },
+      ...["Ops Bot", "Docs Bot", "Nightly Bot"].map((name, index) => ({
+        kind: "member" as const,
+        profile: {
+          botId: "bot-" + (index + 1),
+          name,
+          purpose: "Purpose",
+          environmentId: "env-uuid-mac",
+          sessionThreadId: "t-bot-" + (index + 1),
+        },
+      })),
+    ];
+    mocks.threads = [
+      makeShell({
+        id: "t-bot-3",
+        environmentId: "env-uuid-mac",
+        status: "idle",
+        latestAnswerExcerpt: "## Done\n- Ran `pnpm test`, see [the run](https://example.com/run) and __all__ *green*",
+      }),
+    ];
+    const second = renderBots();
+    expect(hasExactText(second.host, "Done Ran pnpm test, see the run and all green")).toBe(true);
+    second.unmount();
   });
 
   it("supports explicit Pin/Unpin up to the bounded 6-bot 2-row grid, Show more on unpinned bots, and status pills (A3 + D3)", () => {
@@ -822,7 +1155,7 @@ describe("BotsTabScreen live production data", () => {
     const root = createRoot(host);
     const draw = () =>
       act(() => {
-        root.render(<BotsTabScreen onOpenAccountMenu={() => {}} onNewTask={() => {}} />);
+        root.render(<BotsTabScreen onOpenAccountMenu={() => {}} />);
       });
     draw();
 

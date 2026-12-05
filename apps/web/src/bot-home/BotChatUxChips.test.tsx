@@ -46,7 +46,6 @@ import { BotChat } from "../App.tsx";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import type { HostFrame, ThreadCard } from "../host/wire.ts";
 import { botRow, connectedClient, emitAssistant, installTimelineDomShims, makeBotCard, mountWithHost, threadSubId } from "./botChatTestHarness.tsx";
-import { documentWordCount } from "./botChatText.ts";
 import { isBotChatEmpty, seedEmptyDraft } from "./BotEmptyState.tsx";
 import {
   BotActionChip,
@@ -333,12 +332,7 @@ describe("Upgraded Table, Document, ModelDock state glyphs, and Confirmed Execut
   const section = (title: string) => "## " + title + "\n\n" + "This section explains the finding in clear detail. ".repeat(6) + "\n\n";
   const DOC = "# Quarterly report\n\n" + section("Summary") + TABLE + "\n\n" + section("Next steps");
 
-  it("counts words cleanly for document cards without counting markdown syntax", () => {
-    expect(documentWordCount("# Title\n\nHello **world** from `code`.\n\n```ts\nconst x = 1;\n```")).toBe(5);
-    expect(documentWordCount("```md\n# ignored\n```")).toBe(0);
-  });
-
-  it("renders TableGlyph on Copy table, structured SVG meta chips on DocumentCard, and SVG micro-chips on ReplyExecutionCaption", async () => {
+  it("renders TableGlyph on Copy table, no document card under a long structured answer, and SVG micro-chips on ReplyExecutionCaption", async () => {
     const { transport, host } = await openEmptyBotChat();
     const subId = threadSubId(transport);
     act(() => {
@@ -377,13 +371,9 @@ describe("Upgraded Table, Document, ModelDock state glyphs, and Confirmed Execut
     });
     expect(tableBtn?.querySelector('[data-bot-icon="check"]')).not.toBeNull();
 
-    // Document card renders structured SVG metadata chips + Open glyph while keeping "2 sections · 1 table".
-    const docCard = host.querySelector<HTMLElement>("[data-bot-doc-card]");
-    expect(docCard?.textContent).toContain("2 sections · 1 table");
-    expect(docCard?.querySelector('[data-bot-meta-chip="sections"]')).not.toBeNull();
-    expect(docCard?.querySelector('[data-bot-meta-chip="tables"]')).not.toBeNull();
-    expect(docCard?.querySelector('[data-bot-meta-chip="words"]')).not.toBeNull();
-    expect(docCard?.querySelector('button[data-bot-doc-open] [data-bot-icon="open-viewer"]')).not.toBeNull();
+    // A long structured answer stays in its bubble (folded with Show more); no document card repeats it below.
+    expect(host.querySelector("[data-bot-doc-card]")).toBeNull();
+    expect(host.querySelector("button[data-bot-fold-toggle]")?.textContent).toContain("Show more");
 
     // Confirmed execution caption renders crisp SVG micro-chips for confirmed facts only, never fabricating unknown model.
     const caption = host.querySelector<HTMLElement>("[data-reply-execution]");
@@ -426,7 +416,6 @@ describe("botChatPolish.css $dev-design invariants", () => {
     expect(css).toContain("var(--goat2-focus-ring, #0169CC)");
     expect(css).toContain("prefers-reduced-motion: reduce");
     // FE-ICON-TILE-01: no tinted background boxes on inline icon holders
-    expect(css).toMatch(/\.bot-doc-badge\s*\{[^}]*background:\s*transparent;/s);
     expect(css).toMatch(/\.bot-starter-icon\s*\{[^}]*background:\s*transparent;/s);
   });
 });

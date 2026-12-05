@@ -31,7 +31,7 @@ async fn a_write_invalidates_cached_timeline_reads_for_other_checkouts() {
     );
     let service = host.service.as_ref().unwrap();
     let request = PullRequestRef {
-        cwd: "/other".into(),
+        cwd: abs("other"),
         host: "example.test".into(),
         repository: "org/repo".into(),
         number: 1.try_into().unwrap(),
@@ -60,7 +60,7 @@ async fn a_write_invalidates_cached_timeline_reads_for_other_checkouts() {
         repository: request.repository.clone(),
         number: request.number,
     };
-    host.pull_request_comment("/repo".into(), pr, json!({"body":"hello"}))
+    host.pull_request_comment(abs("repo"), pr, json!({"body":"hello"}))
         .await
         .unwrap();
     assert!(

@@ -1637,9 +1637,12 @@ mod tests {
 
     #[test]
     fn package_manager_paths_must_be_one_absolute_line() {
+        // An absolute folder on this OS (`/x/...` has no drive, so it is relative on Windows).
+        let root = if cfg!(windows) { r"C:\x" } else { "/x" };
         assert_eq!(
-            Installer::parse_package_manager_path("npm", "\n/x/lib/node_modules\r\n").unwrap(),
-            PathBuf::from("/x/lib/node_modules")
+            Installer::parse_package_manager_path("npm", &format!("\n{root}/lib/node_modules\r\n"))
+                .unwrap(),
+            PathBuf::from(format!("{root}/lib/node_modules"))
         );
         for bad in ["relative\n", "/a\n/b\n", ""] {
             assert_eq!(

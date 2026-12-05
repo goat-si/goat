@@ -5487,6 +5487,78 @@ impl McpHost for Host {
         }
     }
 
+    async fn thread_replies_read(&self, _caller: &Caller, thread_id: ThreadId) -> SurfaceResult {
+        // thread.read's authorization: any thread of this machine (readable_local_thread); the MCP
+        // edge checks a client token's scope.
+        let card = match self.readable_local_thread(&thread_id) {
+            Ok(c) => c,
+            Err(e) => return *e,
+        };
+        let lines = match self.log_after(&card.id, 0).await {
+            Ok(lines) => lines,
+            Err(e) => return *e,
+        };
+        let running = self
+            .inner
+            .store
+            .card_and_fold(&card.id)
+            .is_some_and(|(_, fold)| fold.active_run_id.is_some());
+        match serde_json::to_value(crate::api::replies_snapshot(&card.id, &lines, running)) {
+            Ok(value) => SurfaceResult::ok(value),
+            Err(e) => internal(e),
+        }
+    }
+
+    fn thread_replies_watch(
+        &self,
+        _caller: &Caller,
+        thread_id: &ThreadId,
+    ) -> Result<tokio::sync::mpsc::Receiver<()>, Box<SurfaceError>> {
+        use tokio::sync::broadcast::error::RecvError;
+        let card = self.readable_local_thread(thread_id).map_err(|e| {
+            Box::new(match *e {
+                SurfaceResult::Error { error } => error,
+                _ => SurfaceError::new(
+                    ErrorCode::Internal,
+                    "internal",
+                    "cannot watch the thread",
+                    false,
+                ),
+            })
+        })?;
+        let (mut live, _) = self.watch(&card.id);
+        // One slot: changes in a burst coalesce into one update, and a slow listener never
+        // backs up the thread's broadcast.
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = tx.closed() => return,
+                    msg = live.recv() => match msg {
+                        Ok(crate::api::ThreadLive::Line(line))
+                            if matches!(
+                                line.event,
+                                LogEvent::RunStarted(_)
+                                    | LogEvent::RunFinished(_)
+                                    | LogEvent::RequestOpened(_)
+                                    | LogEvent::RequestResolved(_)
+                            ) =>
+                        {
+                            let _ = tx.try_send(());
+                        }
+                        Ok(_) => {}
+                        // Missed lines may hold a change: say so, the reader rereads.
+                        Err(RecvError::Lagged(_)) => {
+                            let _ = tx.try_send(());
+                        }
+                        Err(RecvError::Closed) => return,
+                    },
+                }
+            }
+        });
+        Ok(rx)
+    }
+
     // v1 `ThreadDiffMcpService.ts:38-56`: authorize before checking the range.
     async fn thread_turn_diff(
         &self,
