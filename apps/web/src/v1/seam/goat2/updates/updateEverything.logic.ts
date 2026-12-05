@@ -128,6 +128,13 @@ export function isOpenCodexRuntime(item: FleetRuntimeUpdateItem): boolean {
   return item.runtime.toLowerCase() === "opencodex";
 }
 
+/** OpenCodex, then the OpenCodex Desktop app beside it, then every other runtime. */
+function openCodexFamilyRank(item: FleetRuntimeUpdateItem): number {
+  const runtime = item.runtime.toLowerCase();
+  if (runtime === "opencodex") return 0;
+  return runtime === "opencodex-desktop" ? 1 : 2;
+}
+
 function appServerDisplayBucket(item: FleetAppOrServerUpdateItem): number {
   if (isNeedsPrepareItem(item)) return 2;
   if (item.status === "up_to_date") return 3;
@@ -243,7 +250,7 @@ export function groupRuntimeItemsByMachine(
   const groups: RuntimeMachineGroup[] = [];
   for (const host of hosts) {
     const items = [...(byHost.get(host) ?? [])].sort((a, b) => {
-      const ocx = Number(!isOpenCodexRuntime(a)) - Number(!isOpenCodexRuntime(b));
+      const ocx = openCodexFamilyRank(a) - openCodexFamilyRank(b);
       if (ocx !== 0) return ocx;
       return compareAlpha(a.runtimeLabel, b.runtimeLabel) || compareAlpha(a.id, b.id);
     });
@@ -311,35 +318,59 @@ export interface ListedRuntimeMachine {
 }
 
 /**
+ * A runtime this dialog can neither check nor update: it publishes no version feed, or goat2-host
+ * says in a sentence why it leaves it alone (another app manages it, it is not installed as a CLI).
+ * That does not change between checks, so it never lists a machine by itself.
+ */
+function isOutOfReachRow(item: FleetRuntimeUpdateItem): boolean {
+  if (item.status === "up_to_date" || isRuntimeUpdate(item)) return false;
+  const note = describeFleetRowNote(item.error);
+  return note?.kind === "no_feed" || (note?.kind === "error" && note.message !== null);
+}
+
+/** A machine with nothing to update whose rows include runtimes this dialog cannot check or update. */
+export interface OutOfReachRuntimeMachine {
+  readonly group: RuntimeMachineGroup;
+  readonly rows: ReadonlyArray<FleetRuntimeUpdateItem>;
+}
+
+/**
  * Splits the Runtimes tab into machines with something to say (an update, a row being updated, a
- * check that failed or did not answer) and machines that are up to date. A runtime that publishes
- * no version feed does not list a machine by itself: that never changes, so it would list it forever.
+ * check that failed or did not answer, a failed automatic update), machines whose only open rows
+ * cannot be checked or updated here, and machines verified up to date.
  */
 export function listRuntimeMachines(
   groups: ReadonlyArray<RuntimeMachineGroup>,
   rowProgress: RowProgressMap,
-): { readonly listed: ReadonlyArray<ListedRuntimeMachine>; readonly upToDate: ReadonlyArray<RuntimeMachineGroup> } {
+): {
+  readonly listed: ReadonlyArray<ListedRuntimeMachine>;
+  readonly outOfReach: ReadonlyArray<OutOfReachRuntimeMachine>;
+  readonly upToDate: ReadonlyArray<RuntimeMachineGroup>;
+} {
   const listed: ListedRuntimeMachine[] = [];
+  const outOfReach: OutOfReachRuntimeMachine[] = [];
   const upToDate: RuntimeMachineGroup[] = [];
   for (const group of groups) {
     const rows = group.items.filter((item) => isRuntimeRowShown(item, rowProgress[item.id]));
     const updateIds = selectableRuntimeIds(rows, rowProgress);
-    const failedRows = rows.filter((item) => {
-      if (isRuntimeUpdate(item) || hasRowProgress(rowProgress[item.id])) return false;
-      return describeFleetRowNote(item.error)?.kind !== "no_feed";
-    });
+    const active = rows.filter((item) => isRuntimeUpdate(item) || hasRowProgress(rowProgress[item.id]));
+    const outOfReachRows = rows.filter((item) => !active.includes(item) && isOutOfReachRow(item));
+    const failedRows = rows.filter((item) => !active.includes(item) && !outOfReachRows.includes(item));
     const worthListing =
       group.offline ||
       group.status !== null ||
+      group.autoUpdate?.outcome === "failed" ||
       failedRows.length > 0 ||
-      rows.some((item) => isRuntimeUpdate(item) || hasRowProgress(rowProgress[item.id]));
+      active.length > 0;
     if (worthListing) {
       listed.push({ group, rows, updateIds, checkFailed: updateIds.length === 0 && failedRows.length > 0 });
+    } else if (outOfReachRows.length > 0) {
+      outOfReach.push({ group, rows: outOfReachRows });
     } else {
       upToDate.push(group);
     }
   }
-  return { listed, upToDate };
+  return { listed, outOfReach, upToDate };
 }
 
 /** Machines whose every app and server row is already on the latest version, by display name. */

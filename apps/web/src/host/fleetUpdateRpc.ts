@@ -227,6 +227,7 @@ function parseTransport(value: unknown): "local" | "ssh" | "pen" | undefined {
 function defaultRuntimeLabel(runtime: string): string {
   const lower = runtime.toLowerCase();
   if (lower === "opencodex") return "OpenCodex";
+  if (lower === "opencodex-desktop") return "OpenCodex Desktop";
   if (lower === "opencode") return "OpenCode";
   if (lower === "pi") return "Pi";
   if (runtime.length === 0) return runtime;
