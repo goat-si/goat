@@ -169,12 +169,48 @@ impl WriterPause {
 /// an unsubscribe, the connection's end) retires its frames ([Outgoing::live]) and then aborts
 /// its task: a frame it had queued and one its task queues before it stops are never written,
 /// so the next subscription under that subId starts clean.
+type PreviewSubCounts =
+    Arc<std::sync::Mutex<HashMap<(ThreadId, goat2_contracts::PreviewFrameSurface), usize>>>;
+
+struct PreviewSubGuard {
+    counts: PreviewSubCounts,
+    queue: Arc<LiveViewControlQueue>,
+    thread_id: ThreadId,
+    surface: goat2_contracts::PreviewFrameSurface,
+}
+
+impl Drop for PreviewSubGuard {
+    fn drop(&mut self) {
+        let remaining = {
+            let mut counts = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+            match counts.get_mut(&(self.thread_id.clone(), self.surface)) {
+                Some(n) if *n > 1 => {
+                    *n -= 1;
+                    *n
+                }
+                Some(_) => {
+                    counts.remove(&(self.thread_id.clone(), self.surface));
+                    0
+                }
+                None => 0,
+            }
+        };
+        if remaining == 0 {
+            self.queue
+                .release_thread_now(&self.thread_id, self.surface, None);
+        }
+    }
+}
+
 struct Sub {
     handle: JoinHandle<()>,
     resync: Option<mpsc::UnboundedSender<ItemId>>,
     live: Option<Arc<AtomicBool>>,
     /// A thread subscription's hold on its thread as the connection's focus ([push::PushPolicy]).
     _focus: Option<push::FocusGuard>,
+    /// A preview subscription's hold on `(thread_id, surface)` so `Unsubscribe`, `sub_id`
+    /// replacement, or disconnect synchronously releases any active live-view takeover lease.
+    _preview_guard: Option<PreviewSubGuard>,
     /// A push/1 cards subscription's `set_cards_open` input.
     cards_open: Option<mpsc::UnboundedSender<Vec<goat2_contracts::CardKey>>>,
 }
@@ -189,11 +225,16 @@ impl Sub {
             resync,
             live,
             _focus: None,
+            _preview_guard: None,
             cards_open: None,
         }
     }
     fn with_focus(mut self, focus: push::FocusGuard) -> Self {
         self._focus = Some(focus);
+        self
+    }
+    fn with_preview_guard(mut self, guard: PreviewSubGuard) -> Self {
+        self._preview_guard = Some(guard);
         self
     }
 }
@@ -1764,7 +1805,12 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
     let (mut sink, mut stream) = socket.split();
     let (raw_tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
     let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
-    let live_view_queue = LiveViewControlQueue::spawn(app.host.clone(), tx.clone(), conn_id);
+    let live_view_queue = Arc::new(LiveViewControlQueue::spawn(
+        app.host.clone(),
+        tx.clone(),
+        conn_id,
+    ));
+    let preview_sub_counts: PreviewSubCounts = Arc::new(std::sync::Mutex::new(HashMap::new()));
     // This connection's desktop tab relay attachment, once it attached with the relay credential.
     let mut relay_seq: Option<u64> = None;
     let mut subs: HashMap<String, Sub> = HashMap::new();
@@ -2371,6 +2417,9 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 frame_interval_ms,
                             } => {
                                 subs.remove(&sub_id);
+                                let effective_surface =
+                                    surface.unwrap_or(goat2_contracts::PreviewFrameSurface::Desktop);
+                                let guard_tid = thread_id.clone();
                                 if let Some(sub) = subscribe_preview_frames(
                                     &app.host,
                                     &tx,
@@ -2383,6 +2432,17 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     max_width,
                                     frame_interval_ms,
                                 ) {
+                                    *preview_sub_counts
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .entry((guard_tid.clone(), effective_surface))
+                                        .or_insert(0) += 1;
+                                    let sub = sub.with_preview_guard(PreviewSubGuard {
+                                        counts: preview_sub_counts.clone(),
+                                        queue: live_view_queue.clone(),
+                                        thread_id: guard_tid,
+                                        surface: effective_surface,
+                                    });
                                     subs.insert(sub_id, sub);
                                 }
                             }
@@ -2394,6 +2454,27 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 surface,
                                 tab_id,
                             } => {
+                                if surface == goat2_contracts::PreviewFrameSurface::Desktop
+                                    && preview_sub_counts
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .get(&(thread_id.clone(), surface))
+                                        .copied()
+                                        .unwrap_or(0)
+                                        == 0
+                                {
+                                    send(
+                                        &tx,
+                                        HostFrame::command_err(
+                                            req_id,
+                                            live_view_control_err(
+                                                "not_available",
+                                                "Open desktop live view before taking control.",
+                                            ),
+                                        ),
+                                    );
+                                    continue;
+                                }
                                 live_view_queue.enqueue_take(
                                     req_id,
                                     conn_alive.clone(),
@@ -2425,6 +2506,27 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 tab_id,
                                 event,
                             } => {
+                                if surface == goat2_contracts::PreviewFrameSurface::Desktop
+                                    && preview_sub_counts
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .get(&(thread_id.clone(), surface))
+                                        .copied()
+                                        .unwrap_or(0)
+                                        == 0
+                                {
+                                    send(
+                                        &tx,
+                                        HostFrame::command_err(
+                                            req_id,
+                                            live_view_control_err(
+                                                "not_available",
+                                                "Open desktop live view before sending input.",
+                                            ),
+                                        ),
+                                    );
+                                    continue;
+                                }
                                 live_view_queue.enqueue_input(
                                     req_id,
                                     thread_id,

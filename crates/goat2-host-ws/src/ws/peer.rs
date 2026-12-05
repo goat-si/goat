@@ -1360,6 +1360,7 @@ async fn panel_stream_connection(
                                     continue;
                                 }
                             };
+                            subs.remove(&sub_id);
                             release_preview_sub(&mut preview_subs, &peer_live_view_queue, &sub_id);
                             let mut spawn_sub = |id: String, handle: tokio::task::JoinHandle<()>, live: Option<Arc<std::sync::atomic::AtomicBool>>| {
                                 subs.insert(id, (super::Sub::new(handle, None, live), PeerCapability::ControlThreads));

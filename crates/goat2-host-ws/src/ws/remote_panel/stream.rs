@@ -415,7 +415,10 @@ pub(in crate::ws) fn handle_ui_frame(
                 max_width,
                 frame_interval_ms,
             };
-            let (commands_rx, cleanup_key) = if matches!(stream_kind, StreamKind::BrowserPreview) {
+            let (commands_rx, cleanup_key) = if matches!(
+                stream_kind,
+                StreamKind::Preview | StreamKind::BrowserPreview
+            ) {
                 let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
                 let key = (
                     machine.node_id.clone(),
@@ -1078,7 +1081,7 @@ fn drain_failed_live_view_reqs(
     code: &str,
     message: &str,
 ) {
-    if !matches!(kind, StreamKind::BrowserPreview) {
+    if !matches!(kind, StreamKind::Preview | StreamKind::BrowserPreview) {
         return;
     }
     if let Some(rx) = commands.as_mut() {
@@ -1110,7 +1113,10 @@ fn drain_failed_live_view_reqs(
             HostFrame::LiveViewControlChanged {
                 control: LiveViewControlState {
                     thread_id: tid.clone(),
-                    surface: PreviewFrameSurface::Browser,
+                    surface: match kind {
+                        StreamKind::BrowserPreview => PreviewFrameSurface::Browser,
+                        _ => PreviewFrameSurface::Desktop,
+                    },
                     tab_id: None,
                     controller: LiveViewController::None,
                     can_operate: false,
@@ -1272,7 +1278,7 @@ async fn forward_panel_stream(
                     commands = None;
                     continue;
                 };
-                if matches!(kind, StreamKind::BrowserPreview)
+                if matches!(kind, StreamKind::Preview | StreamKind::BrowserPreview)
                     && let Some(req_id) = extract_live_view_req_id(&cmd)
                 {
                     if !peer_supports_live_control {
@@ -1343,8 +1349,7 @@ async fn forward_panel_stream(
                     StreamKind::PullRequest => matches!(frame_type, "pull_request_changed" | "error"),
                     StreamKind::VcsStatus => matches!(frame_type, "vcs_status_changed" | "error"),
                     StreamKind::VcsBranch => matches!(frame_type, "vcs_branch_changed" | "error"),
-                    StreamKind::Preview => matches!(frame_type, "preview_frame" | "error"),
-                    StreamKind::BrowserPreview => matches!(
+                    StreamKind::Preview | StreamKind::BrowserPreview => matches!(
                         frame_type,
                         "preview_frame" | "command_result" | "live_view_control_changed" | "error"
                     ),
@@ -1354,8 +1359,9 @@ async fn forward_panel_stream(
                     break;
                 }
                 let frame_sub = value.get("subId").and_then(Value::as_str);
-                let unsubscribed_control_reply = matches!(kind, StreamKind::BrowserPreview)
-                    && matches!(frame_type, "command_result" | "live_view_control_changed");
+                let unsubscribed_control_reply =
+                    matches!(kind, StreamKind::Preview | StreamKind::BrowserPreview)
+                        && matches!(frame_type, "command_result" | "live_view_control_changed");
                 if frame_type != "error"
                     && !unsubscribed_control_reply
                     && frame_sub != Some(sub_id.as_str())
@@ -1380,7 +1386,9 @@ async fn forward_panel_stream(
                     obj.insert("machine".to_owned(), machine_val);
                 }
                 deadline.as_mut().reset(tokio::time::Instant::now() + silence);
-                if matches!(kind, StreamKind::BrowserPreview) && is_command_result {
+                if matches!(kind, StreamKind::Preview | StreamKind::BrowserPreview)
+                    && is_command_result
+                {
                     let Ok(frame) = serde_json::from_value::<HostFrame>(value) else {
                         fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
@@ -1409,7 +1417,9 @@ async fn forward_panel_stream(
                     tx.burst_done();
                     continue;
                 }
-                if matches!(kind, StreamKind::BrowserPreview) && is_control_changed {
+                if matches!(kind, StreamKind::Preview | StreamKind::BrowserPreview)
+                    && is_control_changed
+                {
                     let Ok(frame) = serde_json::from_value::<HostFrame>(value) else {
                         fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;

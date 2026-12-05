@@ -559,9 +559,13 @@ impl LiveFramesHub {
         let mut gates = BTreeMap::new();
         let mut asks = BTreeMap::new();
         let mut desired_private_mode = false;
+        let mut closed_threads: Vec<ThreadId> = Vec::new();
         for (key, (watch, viewer_asks)) in &watches_by_key {
             let (gate, private_mode) = self.gate_for(watch).await;
             desired_private_mode |= private_mode;
+            if matches!(gate, FrameGate::Closed(_)) && !closed_threads.contains(&watch.thread_id) {
+                closed_threads.push(watch.thread_id.clone());
+            }
             gates.insert(key.clone(), gate);
             asks.insert(key.clone(), viewer_asks.clone());
         }
@@ -642,6 +646,13 @@ impl LiveFramesHub {
             })
         };
 
+        // Privacy Rule 4: any closed gate in `reconcile` must synchronously revoke active desktop
+        // takeover leases even before any helper frame arrives (outside `self.state.lock()`).
+        if let Some(ctrl) = &self.live_control {
+            for tid in &closed_threads {
+                ctrl.state().revoke_thread(tid);
+            }
+        }
         if let Some(cmd) = pending_cmd {
             self.source.cancel_pending();
             *self.pending_source_cmd.lock().expect("pending source cmd") = Some(cmd);
@@ -657,19 +668,34 @@ impl LiveFramesHub {
         let (msg_frames_id, key) = match &msg {
             HelperFrameMessage::SourceExited { frames_id } => {
                 let current_gen = self.state_signal.generation();
-                let mut st = self.state.lock().expect("live frames hub state");
-                if st.active_frames_id != *frames_id || st.active_targets.is_empty() {
-                    return;
-                }
-                st.active_frames_id = st.active_frames_id.saturating_add(1);
-                st.next_frame_at.clear();
-                st.needs_retry = true;
-                let active_keys: Vec<String> =
-                    st.active_targets.iter().map(|t| t.key.clone()).collect();
-                for entry in st.viewers.values_mut() {
-                    let key = entry.watch.key();
-                    if active_keys.contains(&key) {
-                        entry.send_unavailable(PreviewFrameNoPicture::CaptureFailed, current_gen);
+                let exited_threads = {
+                    let mut st = self.state.lock().expect("live frames hub state");
+                    if st.active_frames_id != *frames_id || st.active_targets.is_empty() {
+                        return;
+                    }
+                    st.active_frames_id = st.active_frames_id.saturating_add(1);
+                    st.next_frame_at.clear();
+                    st.needs_retry = true;
+                    let active_keys: Vec<String> =
+                        st.active_targets.iter().map(|t| t.key.clone()).collect();
+                    let mut threads: Vec<ThreadId> = Vec::new();
+                    for entry in st.viewers.values_mut() {
+                        let key = entry.watch.key();
+                        if active_keys.contains(&key) {
+                            entry.send_unavailable(
+                                PreviewFrameNoPicture::CaptureFailed,
+                                current_gen,
+                            );
+                            if !threads.contains(&entry.watch.thread_id) {
+                                threads.push(entry.watch.thread_id.clone());
+                            }
+                        }
+                    }
+                    threads
+                };
+                if let Some(ctrl) = &self.live_control {
+                    for tid in &exited_threads {
+                        ctrl.state().revoke_thread(tid);
                     }
                 }
                 return;

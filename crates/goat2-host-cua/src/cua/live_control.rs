@@ -44,7 +44,11 @@ const DRAG_THRESHOLD_PTS: f64 = 8.0;
 pub struct AdmittedDesktopTarget {
     pub pid: u32,
     pub window_id: u64,
+    /// Lowercased normalized app key for policy / approval / revocation comparisons.
     pub app_key: String,
+    /// Original-case bundle/app identifier matching `CuaAppEngine`'s `inner.admitted` set so
+    /// mixed-case macOS bundle IDs (e.g. `com.apple.TextEdit`) do not trigger a driver restart.
+    pub driver_app_id: String,
     pub window_bounds: Option<Rect>,
 }
 
@@ -64,7 +68,8 @@ impl AdmittedDesktopTarget {
 
 /// Rejects dangerous host/window/DevTools AND desktop OS app-switcher / launcher / screenshot
 /// shortcuts before sending anything to `cua-driver` (Rule 2: prevents escaping an admitted app).
-/// Checks `key`, `code`, and `key_code` so macOS Alt-composed glyphs cannot bypass the guard.
+/// Checks normalized `key`, `code`, and `key_code` so whitespace padding, embedded `+` driver
+/// combos, keysym aliases, or macOS Alt-composed glyphs cannot bypass the guard.
 /// Modifier bits match GOAT 1 `serverBrowserStream.ts:206-209`: Alt=1, Ctrl=2, Meta=4, Shift=8.
 pub fn is_forbidden_desktop_live_key(
     key: &str,
@@ -72,32 +77,61 @@ pub fn is_forbidden_desktop_live_key(
     key_code: Option<u32>,
     modifiers: u8,
 ) -> bool {
-    if is_forbidden_live_key(key, code, key_code, modifiers) {
+    let trimmed_key = if key == " " { " " } else { key.trim() };
+    let trimmed_code = code.trim();
+    // Never allow embedded `+` chord syntax (`"cmd+tab"`, `"command+q"`, `"ctrl+alt+delete"`, etc.)
+    // to slip past modifier checks into `cua-driver`'s combo splitter; literal single `"+"` with
+    // no modifiers is handled separately in `map_web_key_to_driver`.
+    if (trimmed_key.len() > 1 && trimmed_key.contains('+')) || trimmed_code.contains('+') {
         return true;
     }
-    let lower = key.to_ascii_lowercase();
-    let norm_code = code.to_ascii_lowercase();
+    if is_forbidden_live_key(trimmed_key, trimmed_code, key_code, modifiers) {
+        return true;
+    }
+    let lower = trimmed_key.to_ascii_lowercase();
+    let norm_code = trimmed_code.to_ascii_lowercase();
     let alt = (modifiers & 1) != 0;
     let ctrl = (modifiers & 2) != 0;
     let meta = (modifiers & 4) != 0;
     let shift = (modifiers & 8) != 0;
 
     let is_tab = lower == "tab" || norm_code == "tab" || key_code == Some(9);
-    let is_space =
-        lower == " " || lower == "spacebar" || norm_code == "space" || key_code == Some(32);
-    let is_backquote =
-        lower == "`" || lower == "~" || norm_code == "backquote" || key_code == Some(192);
+    let is_space = matches!(lower.as_str(), " " | "spacebar" | "space")
+        || norm_code == "space"
+        || key_code == Some(32);
+    let is_backquote = matches!(lower.as_str(), "`" | "~" | "grave" | "asciitilde")
+        || matches!(norm_code.as_str(), "backquote" | "grave")
+        || key_code == Some(192);
     let is_escape =
         lower == "escape" || lower == "esc" || norm_code == "escape" || key_code == Some(27);
-    let is_delete = matches!(lower.as_str(), "delete" | "backspace")
-        || matches!(norm_code.as_str(), "delete" | "backspace")
+    let is_delete = matches!(
+        lower.as_str(),
+        "delete" | "backspace" | "del" | "bksp" | "forward_delete" | "forwarddelete"
+    ) || matches!(norm_code.as_str(), "delete" | "backspace")
         || matches!(key_code, Some(8 | 46));
-    let is_screenshot_digit = matches!(lower.as_str(), "3" | "4" | "5" | "#" | "$" | "%")
-        || matches!(norm_code.as_str(), "digit3" | "digit4" | "digit5")
-        || matches!(key_code, Some(51..=53));
+    let is_screenshot_digit = matches!(
+        lower.as_str(),
+        "3" | "4" | "5" | "6" | "#" | "$" | "%" | "^"
+    ) || matches!(
+        norm_code.as_str(),
+        "digit3" | "digit4" | "digit5" | "digit6"
+    ) || matches!(key_code, Some(51..=54));
+    let is_arrow = matches!(
+        lower.as_str(),
+        "arrowup" | "arrowdown" | "arrowleft" | "arrowright" | "up" | "down" | "left" | "right"
+    ) || matches!(
+        norm_code.as_str(),
+        "arrowup" | "arrowdown" | "arrowleft" | "arrowright"
+    ) || matches!(key_code, Some(37..=40));
+    let is_print_screen =
+        lower == "printscreen" || norm_code == "printscreen" || key_code == Some(44);
+    let is_f11 = lower == "f11" || norm_code == "f11" || key_code == Some(122);
 
-    // App/window switchers (Cmd+Tab, Cmd+`, Alt+Tab, Alt+Esc)
-    if (meta && (is_tab || is_backquote)) || (alt && (is_tab || is_escape)) {
+    // App/window switchers (Cmd+Tab, Cmd+`, Alt+Tab, Alt+Esc) and macOS Force Quit (Cmd+Opt+Esc)
+    if (meta && (is_tab || is_backquote))
+        || (alt && (is_tab || is_escape))
+        || (meta && alt && is_escape)
+    {
         return true;
     }
     // Spotlight / input launcher (Cmd+Space, Ctrl+Space, Alt+Space)
@@ -108,8 +142,12 @@ pub fn is_forbidden_desktop_live_key(
     if (ctrl && alt && is_delete) || (ctrl && shift && is_escape) {
         return true;
     }
-    // macOS screenshot chords (Cmd+Shift+3/4/5)
-    if meta && shift && is_screenshot_digit {
+    // macOS Mission Control / Spaces (Ctrl+Arrow*)
+    if ctrl && is_arrow {
+        return true;
+    }
+    // macOS screenshot / Touch Bar capture (Cmd+Shift+3/4/5/6), PrintScreen, Show Desktop (F11)
+    if (meta && shift && is_screenshot_digit) || is_print_screen || is_f11 {
         return true;
     }
     false
@@ -149,31 +187,48 @@ fn modifier_names(modifiers: u8) -> Vec<&'static str> {
 }
 
 fn is_bare_modifier_key(key: &str) -> bool {
+    let lower = key.trim().to_ascii_lowercase();
     matches!(
-        key,
-        "Shift"
-            | "Control"
-            | "Alt"
-            | "Meta"
-            | "OS"
-            | "Super"
-            | "AltGraph"
-            | "CapsLock"
-            | "NumLock"
-            | "ScrollLock"
-            | "Dead"
-            | "Unidentified"
+        lower.as_str(),
+        "shift"
+            | "control"
+            | "ctrl"
+            | "alt"
+            | "option"
+            | "opt"
+            | "meta"
+            | "os"
+            | "super"
+            | "command"
+            | "cmd"
+            | "win"
+            | "windows"
+            | "altgraph"
+            | "capslock"
+            | "numlock"
+            | "scrolllock"
+            | "fn"
+            | "hyper"
+            | "dead"
+            | "unidentified"
     )
 }
 
+/// Strictly allowlisted translation from Web `KeyboardEvent.key` values to macOS `cua-driver`
+/// `press_key` names. Never passes arbitrary multi-character strings through to `cua-driver`,
+/// preventing embedded `+` combo parsing or untrusted keysym aliases from bypassing key filters.
 fn map_web_key_to_driver(key: &str) -> Option<String> {
-    if is_bare_modifier_key(key) {
+    if key.is_empty() || is_bare_modifier_key(key) {
+        return None;
+    }
+    // Reject whitespace-padded strings (e.g. `" q "`, `" tab "`) while keeping literal `" "`.
+    if key != " " && key.trim() != key {
         return None;
     }
     let mapped = match key {
         "Enter" => "return",
         "Backspace" => "backspace",
-        "Delete" => "delete",
+        "Delete" => "forward_delete",
         "Tab" => "tab",
         "Escape" | "Esc" => "escape",
         " " | "Spacebar" => "space",
@@ -185,7 +240,27 @@ fn map_web_key_to_driver(key: &str) -> Option<String> {
         "End" => "end",
         "PageUp" => "pageup",
         "PageDown" => "pagedown",
-        other => return Some(other.to_owned()),
+        "F1" => "f1",
+        "F2" => "f2",
+        "F3" => "f3",
+        "F4" => "f4",
+        "F5" => "f5",
+        "F6" => "f6",
+        "F7" => "f7",
+        "F8" => "f8",
+        "F9" => "f9",
+        "F10" => "f10",
+        "+" => "plus",
+        other => {
+            // Allow ONLY a single non-control, non-whitespace Unicode scalar (never `+` or chords).
+            let mut chars = other.chars();
+            match (chars.next(), chars.next()) {
+                (Some(ch), None) if !ch.is_control() && !ch.is_whitespace() && ch != '+' => {
+                    return Some(ch.to_string());
+                }
+                _ => return None,
+            }
+        }
     };
     Some(mapped.to_owned())
 }
@@ -380,6 +455,7 @@ fn plan_desktop_live_input(
                 "target": window_target,
                 "delivery_mode": "background",
                 "post_action_wait": "none",
+                "literal": true,
                 "text": text.as_str(),
             }),
         })),
@@ -487,9 +563,14 @@ impl DesktopLiveControlState {
             .is_some_and(|lease| lease.alive.is_alive())
     }
 
-    /// True if `thread_id` OR any thread holding a desktop live-control lease on `pid` is
-    /// currently controlled by a paired human viewer (Privacy Rule 3).
-    pub fn is_thread_or_pid_controlled(&self, thread_id: &ThreadId, pid: Option<u32>) -> bool {
+    /// True if `thread_id`, `pid`, or normalized `target_app_key` is currently controlled by a
+    /// paired human viewer (Privacy Rule 3).
+    pub fn is_thread_pid_or_app_controlled(
+        &self,
+        thread_id: &ThreadId,
+        pid: Option<u32>,
+        target_app_key: Option<&str>,
+    ) -> bool {
         let leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
         if leases
             .get(thread_id)
@@ -497,12 +578,20 @@ impl DesktopLiveControlState {
         {
             return true;
         }
-        let Some(pid) = pid else {
-            return false;
-        };
-        leases
-            .values()
-            .any(|lease| lease.alive.is_alive() && lease.target.pid == pid)
+        let norm_app = target_app_key.map(app_key);
+        leases.values().any(|lease| {
+            lease.alive.is_alive()
+                && (pid.is_some_and(|p| lease.target.pid == p)
+                    || norm_app
+                        .as_deref()
+                        .is_some_and(|needle| lease.target.app_key == needle))
+        })
+    }
+
+    /// True if `thread_id` OR any thread holding a desktop live-control lease on `pid` is
+    /// currently controlled by a paired human viewer (Privacy Rule 3).
+    pub fn is_thread_or_pid_controlled(&self, thread_id: &ThreadId, pid: Option<u32>) -> bool {
+        self.is_thread_pid_or_app_controlled(thread_id, pid, None)
     }
 
     /// Verifies that `(conn_id, thread_id)` still holds a live lease for `(pid, window_id)`.
@@ -636,6 +725,14 @@ pub trait DesktopLiveControlProvider: Send + Sync {
         thread_id: &ThreadId,
     ) -> Result<AdmittedDesktopTarget, LiveViewControlError>;
 
+    /// Synchronous gate re-check run immediately before committing a takeover lease so any
+    /// concurrent stop/pause/lock/secure-input/revocation/target-change fails closed (TOCTOU fence).
+    fn verify_sync_gates(
+        &self,
+        thread_id: &ThreadId,
+        target: &AdmittedDesktopTarget,
+    ) -> Result<(), LiveViewControlError>;
+
     /// Ensures the local human input monitor is armed while a remote/phone takeover lease is held.
     async fn ensure_input_monitor_armed(&self);
 
@@ -692,6 +789,7 @@ impl DesktopLiveControl {
                 "Live view connection is no longer active.",
             ));
         }
+        let gen_before = self.state.signal.generation();
         let target = self.provider.resolve_admitted_target(thread_id).await?;
         // Arm the local human input monitor BEFORE committing the lease so local desktop input
         // can never slip past an unstarted monitor, and zero `.await` runs after commit.
@@ -708,6 +806,15 @@ impl DesktopLiveControl {
                     "Live view connection is no longer active.",
                 ));
             }
+            // Fail closed if any host/CUA gate changed while `take_control` was awaiting
+            // (`stop`, `pause`, `lock`, `secure_input`, revocation, or turn end).
+            self.provider.verify_sync_gates(thread_id, &target)?;
+            if self.state.signal.generation() != gen_before {
+                return Err(LiveViewControlError::new(
+                    "not_available",
+                    "Desktop app state changed during takeover; try again.",
+                ));
+            }
             if let Some(existing) = leases.get(thread_id)
                 && existing.conn_id != conn_id
             {
@@ -716,9 +823,10 @@ impl DesktopLiveControl {
                     "Another viewer is currently controlling this app.",
                 ));
             }
-            if leases.iter().any(|(tid, lease)| {
-                tid != thread_id && lease.target.pid == target.pid && lease.conn_id != conn_id
-            }) {
+            if leases
+                .iter()
+                .any(|(tid, lease)| tid != thread_id && lease.target.pid == target.pid)
+            {
                 return Err(LiveViewControlError::new(
                     "already_controlled",
                     "Another viewer is currently controlling this app.",
@@ -887,18 +995,22 @@ mod tests {
 
     struct FakeProvider {
         target: Mutex<Result<AdmittedDesktopTarget, LiveViewControlError>>,
+        sync_gate_err: Mutex<Option<LiveViewControlError>>,
         dispatched: Mutex<Vec<(&'static str, Value)>>,
         monitor_armed: AtomicU64,
         editable: AtomicBool,
+        bump_on_arm: Option<Arc<LiveStateSignal>>,
     }
 
     impl FakeProvider {
         fn with_target(target: AdmittedDesktopTarget) -> Arc<Self> {
             Arc::new(Self {
                 target: Mutex::new(Ok(target)),
+                sync_gate_err: Mutex::new(None),
                 dispatched: Mutex::new(Vec::new()),
                 monitor_armed: AtomicU64::new(0),
                 editable: AtomicBool::new(false),
+                bump_on_arm: None,
             })
         }
     }
@@ -912,8 +1024,22 @@ mod tests {
             self.target.lock().unwrap().clone()
         }
 
+        fn verify_sync_gates(
+            &self,
+            _thread_id: &ThreadId,
+            _target: &AdmittedDesktopTarget,
+        ) -> Result<(), LiveViewControlError> {
+            if let Some(err) = self.sync_gate_err.lock().unwrap().clone() {
+                return Err(err);
+            }
+            Ok(())
+        }
+
         async fn ensure_input_monitor_armed(&self) {
             self.monitor_armed.fetch_add(1, Ordering::Relaxed);
+            if let Some(sig) = &self.bump_on_arm {
+                sig.bump();
+            }
         }
 
         async fn dispatch_live_input(
@@ -944,6 +1070,7 @@ mod tests {
             pid: 4242,
             window_id: 9001,
             app_key: "com.apple.textedit".into(),
+            driver_app_id: "com.apple.TextEdit".into(),
             window_bounds: Some(Rect {
                 x: 100.0,
                 y: 80.0,
@@ -1170,6 +1297,7 @@ mod tests {
         assert_eq!(dispatched[2].1["direction"], "down");
         assert_eq!(dispatched[2].1["by"], "line");
         assert_eq!(dispatched[3].0, "type_text");
+        assert_eq!(dispatched[3].1["literal"], true);
         assert_eq!(dispatched[4].0, "press_key");
         assert_eq!(dispatched[4].1["key"], "return");
         drop(dispatched);
@@ -1223,5 +1351,115 @@ mod tests {
         assert!(revoked.load(Ordering::SeqCst));
         assert!(!state.has_thread_lease(&tid));
         assert!(provider.dispatched.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn forbidden_key_filter_and_allowlist_block_driver_chords_padding_and_aliases() {
+        // P0-2: embedded `+` combo bypasses with modifiers == 0
+        for combo in [
+            "cmd+tab",
+            "command+q",
+            "super+space",
+            "meta+space",
+            "cmd+shift+4",
+            "cmd+grave",
+            "alt+tab",
+            "ctrl+alt+delete",
+            "cmd+option+escape",
+            "alt+f4",
+        ] {
+            assert!(
+                is_forbidden_desktop_live_key(combo, "", None, 0),
+                "expected embedded combo {combo:?} to be blocked"
+            );
+            assert_eq!(
+                map_web_key_to_driver(combo),
+                None,
+                "expected allowlist to reject {combo:?}"
+            );
+        }
+        // P0-2: whitespace padding bypasses
+        assert!(is_forbidden_desktop_live_key(" q ", "", None, 4));
+        assert!(is_forbidden_desktop_live_key(" tab ", "", None, 4));
+        assert!(is_forbidden_desktop_live_key(" space ", "", None, 4));
+        assert_eq!(map_web_key_to_driver(" q "), None);
+        // P0-2: cua-driver keysym aliases
+        assert!(is_forbidden_desktop_live_key("space", "", None, 4));
+        assert!(is_forbidden_desktop_live_key("grave", "", None, 4));
+        assert!(is_forbidden_desktop_live_key("asciitilde", "", None, 4));
+        assert!(is_forbidden_desktop_live_key("del", "", None, 3));
+        assert!(is_forbidden_desktop_live_key("bksp", "", None, 3));
+        assert!(is_forbidden_desktop_live_key("forward_delete", "", None, 3));
+        // Defense-in-depth OS shortcuts
+        assert!(is_forbidden_desktop_live_key(
+            "Escape",
+            "Escape",
+            Some(27),
+            5
+        )); // Cmd+Opt+Esc
+        assert!(is_forbidden_desktop_live_key(
+            "ArrowUp",
+            "ArrowUp",
+            Some(38),
+            2
+        )); // Ctrl+Up
+        assert!(is_forbidden_desktop_live_key(
+            "PrintScreen",
+            "PrintScreen",
+            Some(44),
+            0
+        ));
+        assert!(is_forbidden_desktop_live_key("6", "Digit6", Some(54), 12)); // Cmd+Shift+6
+        assert!(is_forbidden_desktop_live_key("F11", "F11", Some(122), 0));
+        // Case-insensitive bare modifiers rejected
+        for bare in [
+            "super", "win", "cmd", "command", "option", "ctrl", "Meta", "Shift",
+        ] {
+            assert_eq!(
+                map_web_key_to_driver(bare),
+                None,
+                "expected bare modifier {bare:?} rejected"
+            );
+        }
+        // Strict allowlist mappings (including P2-5 Delete -> forward_delete, + -> plus)
+        assert_eq!(
+            map_web_key_to_driver("Delete").as_deref(),
+            Some("forward_delete")
+        );
+        assert_eq!(
+            map_web_key_to_driver("Backspace").as_deref(),
+            Some("backspace")
+        );
+        assert_eq!(map_web_key_to_driver("+").as_deref(), Some("plus"));
+        assert_eq!(map_web_key_to_driver(" ").as_deref(), Some("space"));
+        assert_eq!(map_web_key_to_driver("a").as_deref(), Some("a"));
+        assert_eq!(map_web_key_to_driver("unknown_keysym"), None);
+    }
+
+    #[tokio::test]
+    async fn take_control_fails_closed_if_host_state_changes_mid_flight() {
+        let signal = LiveStateSignal::new();
+        let state = DesktopLiveControlState::new(signal.clone());
+        let provider = Arc::new(FakeProvider {
+            target: Mutex::new(Ok(sample_target())),
+            sync_gate_err: Mutex::new(None),
+            dispatched: Mutex::new(Vec::new()),
+            monitor_armed: AtomicU64::new(0),
+            editable: AtomicBool::new(false),
+            bump_on_arm: Some(signal),
+        });
+        let control = DesktopLiveControl::new(state.clone(), provider);
+        let tid = ThreadId::new("thr_cua_race");
+        let err = control
+            .take_control(
+                30,
+                ControlAlive::from(Arc::new(AtomicBool::new(true))),
+                &tid,
+                Arc::new(|_| {}),
+            )
+            .await
+            .expect_err("mid-flight state signal bump must fail closed");
+        assert_eq!(err.code, "not_available");
+        assert!(!state.has_any_lease());
     }
 }
