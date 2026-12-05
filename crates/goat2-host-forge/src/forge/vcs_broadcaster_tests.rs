@@ -333,6 +333,77 @@ fn load_initial_branch_does_not_overwrite_newer_debouncer_update() {
 }
 
 #[tokio::test]
+async fn clean_repo_local_replay_emits_no_spurious_status_update() {
+    let dir = tempfile::tempdir().unwrap();
+    init_repo(dir.path());
+
+    let (_interval_tx, interval_rx) = watch::channel(0u32);
+    let broadcaster = VcsStatusBroadcaster::new(
+        Git::default(),
+        Arc::new(UpstreamFetchCoordinator::new()),
+        interval_rx,
+    );
+
+    let mut sub = broadcaster
+        .subscribe_status(dir.path(), false)
+        .await
+        .expect("subscribe_status");
+    let initial = sub.take_initial().expect("initial snapshot");
+    assert!(initial.status.is_repo);
+    assert!(!initial.status.has_working_tree_changes);
+
+    // Simulate a delayed local watcher replay (e.g. macOS FSEvents delivering pre-subscribe
+    // setup events after `FSEventStreamStart`) while the repository is clean and unchanged.
+    broadcaster.notify_mutation(dir.path());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(400), sub.recv())
+            .await
+            .is_err(),
+        "local replay on an unchanged clean repo must not emit spurious VcsStatusChanged updates"
+    );
+
+    // Dirty edits — including same-line-count edits — must still advance revision live.
+    std::fs::write(dir.path().join("src/nested/file.txt"), "bbb\n").unwrap();
+    let dirty = recv_until(&mut sub, Duration::from_secs(30), |u| {
+        u.revision > initial.revision
+            && u.kind == VcsStatusUpdateKind::Local
+            && u.status.has_working_tree_changes
+    })
+    .await;
+
+    std::fs::write(dir.path().join("src/nested/file.txt"), "ccc\n").unwrap();
+    let same_line_edit = recv_until(&mut sub, Duration::from_secs(30), |u| {
+        u.revision > dirty.revision
+            && u.kind == VcsStatusUpdateKind::Local
+            && u.status.has_working_tree_changes
+    })
+    .await;
+    assert_eq!(same_line_edit.status.working_tree.insertions, 1);
+    assert_eq!(same_line_edit.status.working_tree.deletions, 1);
+
+    // Transitioning dirty -> clean via commit must still emit immediately.
+    run_git(dir.path(), &["add", "src/nested/file.txt"]);
+    run_git(dir.path(), &["commit", "-m", "clean again"]);
+    let cleaned = recv_until(&mut sub, Duration::from_secs(30), |u| {
+        u.revision > same_line_edit.revision && !u.status.has_working_tree_changes
+    })
+    .await;
+    assert!(!cleaned.status.has_working_tree_changes);
+
+    // A subsequent local replay on the newly clean repo must again emit nothing.
+    broadcaster.notify_mutation(dir.path());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(400), sub.recv())
+            .await
+            .is_err(),
+        "local replay after returning to a clean repo must not emit spurious updates"
+    );
+
+    drop(sub);
+    assert_eq!(broadcaster.active_status_count(), 0);
+}
+
+#[tokio::test]
 async fn subdir_edit_same_line_count_edit_and_new_subdir_push_live_revisions() {
     let dir = tempfile::tempdir().unwrap();
     init_repo(dir.path());
