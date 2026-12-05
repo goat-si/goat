@@ -1,5 +1,26 @@
 {
   "$defs": {
+    "MachineRef": {
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
+    },
     "ModelSelection": {
       "description": "v1 `ModelSelection`: provider instance, model and model options.",
       "properties": {
@@ -516,6 +537,10 @@
     "created": {
       "description": "True when no live project had the folder and this command added one.",
       "type": "boolean"
+    },
+    "machine": {
+      "$ref": "#/$defs/MachineRef",
+      "description": "The authenticated owner for a remotely opened project; absent for local opens."
     },
     "project": {
       "$ref": "#/$defs/Project"

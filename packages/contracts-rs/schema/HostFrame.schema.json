@@ -2089,6 +2089,16 @@
             }
           ]
         },
+        "projectCloneSnapshot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectCloneSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "projectCloneStarted": {
           "anyOf": [
             {
@@ -8205,6 +8215,13 @@
             }
           ]
         },
+        "remoteProjectAdd": {
+          "description": "Capability from the authenticated current connection; absent until a hello is received.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "state": {
           "$ref": "#/$defs/MachineState"
         },
@@ -11706,6 +11723,10 @@
         "created": {
           "description": "True when no live project had the folder and this command added one.",
           "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "The authenticated owner for a remotely opened project; absent for local opens."
         },
         "project": {
           "$ref": "#/$defs/Project"
@@ -24779,6 +24800,10 @@
         },
         "remotePreview": {
           "description": "This host relays the live preview frames of a thread on another machine\n(`subscribe_preview_frames` with `machine`). Clients send `machine` on it only when\nthis is true. Omitted when false.",
+          "type": "boolean"
+        },
+        "remoteProjectAdd": {
+          "description": "This host supports routed project browsing and cloning.",
           "type": "boolean"
         },
         "remoteSecretAnswers": {

@@ -4,4 +4,8 @@ import type { MachinePath } from "./MachinePath.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { MachineState } from "./MachineState.ts";
 
-export type MachineStatus = { machine: MachineRef, state: MachineState, path?: MachinePath | null, directRoute?: DirectRoute | null, lastSeenAt?: string | null, version?: string | null, };
+export type MachineStatus = { machine: MachineRef, state: MachineState, path?: MachinePath | null, directRoute?: DirectRoute | null, lastSeenAt?: string | null, version?: string | null,
+/**
+ * Capability from the authenticated current connection; absent until a hello is received.
+ */
+remoteProjectAdd?: boolean | null, };

@@ -79,7 +79,11 @@ export type HostFrame = { "type": "project_clones", subId: string, clones: Array
 /**
  * True when the selected source-control text generator is ready.
  */
-gitTextGeneration?: boolean, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission,
+gitTextGeneration?: boolean,
+/**
+ * This host supports routed project browsing and cloning.
+ */
+remoteProjectAdd?: boolean, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission,
 /**
  * Folders whose disk checks do not answer in time (P0 2026-12-05), oldest first, at most 32;
  * absent when none. Each carries the host's hint (on macOS: a privacy prompt to answer or
