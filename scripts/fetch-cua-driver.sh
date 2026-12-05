@@ -7,8 +7,12 @@
 #
 # Prints the path of the verified cua-driver executable; the Dev app and the live test take it
 # as GOAT2_CUA_DRIVER. Default dest: ~/.cache/goat2/cua-driver/<version>/<platform>. An existing
-# copy is reused only after its archive hash and attestation check again. Needs gh.
+# copy is reused only after its archive hash and attestation check again. Uses gh from PATH; without
+# one (the lidge runner) scripts/release/ensure-gh.sh fetches the pinned, sha256-checked gh release.
 set -euo pipefail
+
+# shellcheck source=scripts/release/ensure-gh.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/release/ensure-gh.sh"
 
 REPO="goat-si/goat-cu"
 TAG="cua-driver-rs-v0.73.1-goat.2"
@@ -90,10 +94,11 @@ sha256_of() {
 }
 
 mkdir -p "$DEST"
+ensure_gh
 cd "$DEST"
 if [[ ! -f "$ARCHIVE" || "$(sha256_of "$ARCHIVE")" != "$SHA256" ]]; then
   rm -f "$ARCHIVE" SHA256SUMS
-  gh release download "$TAG" -R "$REPO" -p "$ARCHIVE" -p SHA256SUMS >&2
+  "$GH" release download "$TAG" -R "$REPO" -p "$ARCHIVE" -p SHA256SUMS >&2
   # The release's own list must name the hash this script pins.
   grep -qx "$SHA256  $ARCHIVE" SHA256SUMS || {
     echo "fetch-cua-driver: SHA256SUMS of $TAG does not list $SHA256 for $ARCHIVE" >&2; exit 1; }
@@ -102,7 +107,7 @@ actual="$(sha256_of "$ARCHIVE")"
 [[ "$actual" == "$SHA256" ]] || {
   echo "fetch-cua-driver: $ARCHIVE is $actual, pinned $SHA256" >&2; exit 1; }
 # Built by goat-cu's own workflow from the pinned commit (SLSA provenance, Sigstore).
-gh attestation verify "$ARCHIVE" -R "$REPO" --source-digest "$COMMIT" \
+"$GH" attestation verify "$ARCHIVE" -R "$REPO" --source-digest "$COMMIT" \
   --signer-workflow "$REPO/.github/workflows/goat-ci.yml" >/dev/null
 if [[ "$EXT" == zip ]]; then
   unzip -oq "$ARCHIVE"
