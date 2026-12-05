@@ -5,3 +5,8 @@ apps/web/src/vscodeThemeImport.ts
 apps/web/src/vscodeThemeImport.test.ts
 apps/web/src/themeCopy.ts
 apps/web/src/themeIdFromName.ts
+# Slice 2: Open VSX theme search (GOAT 1 Settings > Appearance > Import theme > Search community themes).
+apps/web/src/openVsxThemes.ts
+apps/web/src/openVsxThemes.test.ts
+adapted:apps/web/src/components/settings/ThemeSearchSection.tsx fc470f1c4a69c042e088ecbeb047466a902c908a083086b201ccaeaf50d82c93  # GOAT 2: installed themes kept by seam/openVsxThemeLibrary.ts
+apps/web/src/components/settings/ThemeSearchSection.test.ts
