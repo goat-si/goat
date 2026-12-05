@@ -10,7 +10,7 @@ import { SETTINGS_CHANNELS_PATH } from "./SettingsMode.tsx";
 import { CARD_STYLE, SECONDARY_BUTTON, StatusPill, type PillTone } from "./projects/styles.tsx";
 import { SlackSettingsPage } from "./SlackSettingsPage.tsx";
 import { createSlackHostPort, type SlackHostPort, type SlackHostSnapshot, type SlackHostState } from "./slackHostAdapter.ts";
-import type { SlackBotOption, SlackConnectionStatus } from "./slackSettingsModel.ts";
+import type { SlackBotOption, SlackChannelOption, SlackConnectionStatus } from "./slackSettingsModel.ts";
 
 export { SETTINGS_CHANNELS_PATH };
 
@@ -137,10 +137,12 @@ function Notice({ children, tone = "muted" }: { readonly children: ReactNode; re
 function SlackChannelPage({
   slack,
   availableBots,
+  availableChannels,
   onBack,
 }: {
   readonly slack: ReturnType<typeof useSlackHost>;
   readonly availableBots?: ReadonlyArray<SlackBotOption> | undefined;
+  readonly availableChannels?: ReadonlyArray<SlackChannelOption> | undefined;
   readonly onBack: () => void;
 }) {
   const webT = useWebT();
@@ -180,6 +182,7 @@ function SlackChannelPage({
         config={state.config}
         linkedUsers={state.linkedUsers}
         {...(availableBots !== undefined ? { availableBots } : {})}
+        {...(availableChannels !== undefined ? { availableChannels } : {})}
         onRetryLoad={retry}
         onSave={async (payload) => apply(await port.save(payload))}
         onTestPing={async (connectionId) => {
@@ -205,11 +208,13 @@ export interface ChannelsSettingsMainProps {
   readonly channel?: string | null | undefined;
   readonly onOpenChannel?: ((channel: "slack" | null) => void) | undefined;
   readonly availableBots?: ReadonlyArray<SlackBotOption> | undefined;
+  /** Channels for the picker once the host lists them; without, Slack settings take channel IDs by hand. */
+  readonly availableChannels?: ReadonlyArray<SlackChannelOption> | undefined;
   /** Test seam: a Slack port in place of the host client's ([createSlackHostPort]). */
   readonly slackPort?: SlackHostPort | null | undefined;
 }
 
-export function ChannelsSettingsMain({ channel = null, onOpenChannel, availableBots, slackPort }: ChannelsSettingsMainProps) {
+export function ChannelsSettingsMain({ channel = null, onOpenChannel, availableBots, availableChannels, slackPort }: ChannelsSettingsMainProps) {
   const webT = useWebT();
   const slack = useSlackHost(slackPort);
   const [localChannel, setLocalChannel] = useState<"slack" | null>(null);
@@ -217,7 +222,7 @@ export function ChannelsSettingsMain({ channel = null, onOpenChannel, availableB
   const shown = onOpenChannel ? channel : localChannel;
 
   if (shown === "slack") {
-    return <SlackChannelPage slack={slack} availableBots={availableBots} onBack={() => open(null)} />;
+    return <SlackChannelPage slack={slack} availableBots={availableBots} availableChannels={availableChannels} onBack={() => open(null)} />;
   }
 
   const slackState = slack.state;

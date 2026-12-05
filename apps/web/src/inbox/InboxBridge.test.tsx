@@ -62,10 +62,32 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("InboxBridge remote card guard", () => {
+describe("InboxBridge local and remote watches", () => {
+  it("watches the oldest remote waiting card using its machine-scoped key", async () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    transport.open();
+    const sub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_cards" }> => f.type === "subscribe_cards")!;
+    const machine = { nodeId: "peer-a", name: "Peer A" };
+    transport.emit({ type: "card_changed", subId: sub.subId, card: makeCard("remote", 1, { status: "needs_you", openAsks: 1, machine }) });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(InboxBridge) })));
+    expect(transport.sent).toContainEqual(expect.objectContaining({ type: "subscribe_thread", threadId: "remote", machine }));
+    expect((published.last as NonNullable<PublishedSource>).waiting).toEqual([threadKey("remote", machine)]);
+    const remoteSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread")!;
+    await act(async () => { transport.emit({ type: "error", subId: remoteSub.subId, code: "remote_outdated", message: "old peer" }); await new Promise((resolve) => setTimeout(resolve, 60)); });
+    expect((published.last as NonNullable<PublishedSource>).outdated).toEqual([threadKey("remote", machine)]);
+    expect((published.last as NonNullable<PublishedSource>).unwatched).toEqual([threadKey("remote", machine)]);
+    expect(client.getSnapshot().state.threads[threadKey("remote", machine)]?.subscriptionErrorCode).toBe("remote_outdated");
+    act(() => client.retryThreadView(threadKey("remote", machine)));
+    expect(client.getSnapshot().state.threads[threadKey("remote", machine)]?.subscriptionErrorCode).toBeFalsy();
+    act(() => root.unmount());
+    client.close();
+  });
   // Fleet of 100 (owner 2026-12-05, docs/lanes/goat2_fleet_scale_100.md W2): every thread waiting on the person is
-  // listed and counted, local past the 200-watch limit and on each of 100 other machines; only local ones are watched.
-  it("lists and counts every waiting thread of a 100-machine fleet, watching only the oldest 200 local ones", () => {
+  // listed and counted, with separate 200-watch limits for local and remote threads.
+  it("lists and counts every waiting thread of a 100-machine fleet, watching up to 200 local and 200 remote threads", () => {
     const transport = new ScriptedTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     const watchSpy = vi.spyOn(client, "watchThread");
@@ -80,9 +102,15 @@ describe("InboxBridge remote card guard", () => {
     for (let m = 0; m < 100; m++) {
       const machine = { nodeId: "node-" + String(m).padStart(3, "0"), name: "Worker " + m };
       transport.emit({ type: "card_changed", subId: sub.subId, card: makeCard("remote-" + m, ++seq, { status: "needs_you", openAsks: 1, needsYou: { kind: "approval", summary: "Run deploy " + m } as ThreadCard["needsYou"], machine }) });
+      // An old unresolved question on an otherwise recently updated thread still takes priority.
+      transport.emit({ type: "card_changed", subId: sub.subId, card: makeCard("long-wait", ++seq, {
+        openAsks: 1, needsYouAt: "2026-11-30T00:00:00Z", updatedAt: "2026-12-05T00:00:00Z", machine,
+      }) });
       // An idle remote thread is never listed.
       transport.emit({ type: "card_changed", subId: sub.subId, card: makeCard("remote-idle-" + m, ++seq, { machine }) });
     }
+    const newest = { nodeId: "node-000", name: "Worker 0" };
+    transport.emit({ type: "card_changed", subId: sub.subId, card: makeCard("new-ask", ++seq, { openAsks: 1, updatedAt: "2026-12-03T00:00:00Z", machine: newest }) });
     transport.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e", cardSeq: seq } });
 
     const container = document.createElement("div");
@@ -93,16 +121,17 @@ describe("InboxBridge remote card guard", () => {
       root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(InboxBridge) }));
     });
     const elapsed = Number(process.hrtime.bigint() - started) / 1e6;
-    console.info("InboxBridge first render, 205 local + 100 remote waiting + 100 idle cards: " + elapsed.toFixed(1) + " ms");
+    console.info("InboxBridge first render, 205 local + 201 remote waiting + 100 idle cards: " + elapsed.toFixed(1) + " ms");
 
     const source = published.last as NonNullable<PublishedSource>;
-    expect(source.waiting).toHaveLength(200);
-    expect(watchSpy).toHaveBeenCalledTimes(200);
-    expect(watchSpy.mock.calls.every(([id]) => !id.startsWith("remote"))).toBe(true);
+    expect(source.waiting).toHaveLength(400);
+    expect(watchSpy).toHaveBeenCalledTimes(400);
+    expect(watchSpy.mock.calls.some(([id]) => id.startsWith(":remote:"))).toBe(true);
     const unwatched = source.unwatched ?? [];
-    expect(unwatched).toHaveLength(5 + 100);
+    expect(unwatched).toHaveLength(6);
+    expect(unwatched).toContain(threadKey("new-ask", newest));
     for (let m = 0; m < 100; m++) {
-      expect(unwatched).toContain(threadKey("remote-" + m, { nodeId: "node-" + String(m).padStart(3, "0") }));
+      expect([...source.waiting, ...unwatched]).toContain(threadKey("remote-" + m, { nodeId: "node-" + String(m).padStart(3, "0") }));
     }
     expect(unwatched.some((key) => key.includes("remote-idle"))).toBe(false);
     expect(source.cards[threadKey("remote-42", { nodeId: "node-042" })]?.needsYou?.summary).toBe("Run deploy 42");
@@ -130,7 +159,7 @@ describe("InboxBridge remote card guard", () => {
     expect(waitsOnLocalPerson(remoteWaiting)).toBe(false);
   });
 
-  it("never calls subscribe_thread / watchThread for 50 remote needs_you cards while still watching local needs_you cards", () => {
+  it("watches remote needs_you cards alongside local cards and responds to churn", () => {
     vi.useFakeTimers();
     const transport = new ScriptedTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
@@ -173,11 +202,12 @@ describe("InboxBridge remote card guard", () => {
     const threadSubs = transport.sent.filter(
       (f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread",
     );
-    expect(watchSpy).toHaveBeenCalledTimes(1);
+    expect(watchSpy).toHaveBeenCalledTimes(51);
     expect(watchSpy).toHaveBeenCalledWith("local-wait-1");
-    expect(threadSubs.map((f) => f.threadId)).toEqual(["local-wait-1"]);
+    expect(threadSubs).toHaveLength(51);
+    expect(threadSubs.filter((f) => f.machine)).toHaveLength(50);
 
-    // Additional remote needs_you churn must not trigger watchThread or subscribe_thread.
+    // New remote waiting cards are watched without restarting existing watches.
     act(() => {
       for (let i = 51; i <= 60; i++) {
         transport.emit({
@@ -193,12 +223,8 @@ describe("InboxBridge remote card guard", () => {
       vi.advanceTimersByTime(50);
     });
 
-    expect(watchSpy).toHaveBeenCalledTimes(1);
-    expect(
-      transport.sent
-        .filter((f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread")
-        .map((f) => f.threadId),
-    ).toEqual(["local-wait-1"]);
+    expect(watchSpy).toHaveBeenCalledTimes(61);
+    expect(transport.sent.filter((f) => f.type === "subscribe_thread")).toHaveLength(61);
 
     act(() => {
       root.unmount();

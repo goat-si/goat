@@ -201,18 +201,51 @@ pub async fn diff_checkpoints(
     max_output_bytes: usize,
     file_paths: Option<&[String]>,
 ) -> Result<(Vec<u8>, bool), GitError> {
+    diff_range(
+        cwd,
+        from,
+        to,
+        ignore_whitespace,
+        format,
+        max_output_bytes,
+        file_paths,
+        false,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn diff_range(
+    cwd: &Path,
+    from: &str,
+    to: &str,
+    ignore_whitespace: bool,
+    format: DiffFormat,
+    max_output_bytes: usize,
+    file_paths: Option<&[String]>,
+    exact: bool,
+    root: bool,
+) -> Result<(Vec<u8>, bool), GitError> {
     if file_paths.is_some_and(<[String]>::is_empty) {
         return Ok((Vec::new(), false));
     }
-    let from = resolve_turn_start(cwd, from, to).await;
+    let from = if exact {
+        from.to_owned()
+    } else {
+        resolve_turn_start(cwd, from, to).await
+    };
     let mut args: Vec<String> = vec![
         // Not --no-relative, which Git before 2.28 rejects.
         "-c".into(),
         "diff.relative=false".into(),
         "-c".into(),
         "diff.suppressBlankEmpty=false".into(),
-        "diff".into(),
+        if root { "diff-tree" } else { "diff" }.into(),
     ];
+    if root {
+        args.extend(["--root", "--no-commit-id", "-r"].map(String::from));
+    }
     match format {
         DiffFormat::Patch => args.push("--patch".into()),
         DiffFormat::Numstat => args.extend(["--numstat".into(), "-z".into()]),
@@ -236,7 +269,9 @@ pub async fn diff_checkpoints(
     if ignore_whitespace {
         args.push("--ignore-all-space".into());
     }
-    args.push(format!("{from}^{{commit}}"));
+    if !root {
+        args.push(format!("{from}^{{commit}}"));
+    }
     args.push(format!("{to}^{{commit}}"));
     if let Some(paths) = file_paths {
         // Paths are repository-relative, while cwd can be a subdirectory.
@@ -332,11 +367,25 @@ pub async fn capped_patch(
     batches: &[Option<Vec<String>>],
     cap: usize,
 ) -> Result<(String, bool), GitError> {
+    capped_patch_range(cwd, from, to, ignore_whitespace, batches, cap, false, false).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn capped_patch_range(
+    cwd: &Path,
+    from: &str,
+    to: &str,
+    ignore_whitespace: bool,
+    batches: &[Option<Vec<String>>],
+    cap: usize,
+    exact: bool,
+    root: bool,
+) -> Result<(String, bool), GitError> {
     let mut diff: Vec<u8> = Vec::new();
     let mut remaining = cap;
     for paths in batches {
         // One extra byte distinguishes an exact fit from a truncated patch.
-        let (patch, _) = diff_checkpoints(
+        let (patch, _) = diff_range(
             cwd,
             from,
             to,
@@ -344,6 +393,8 @@ pub async fn capped_patch(
             DiffFormat::Patch,
             remaining + 1,
             paths.as_deref(),
+            exact,
+            root,
         )
         .await?;
         let bytes = patch.len();

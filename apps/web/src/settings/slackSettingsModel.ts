@@ -61,6 +61,15 @@ export interface SlackBotOption {
   readonly name: string;
 }
 
+/** A channel the host can list for the picker (Lane 3's ListChannels); absent or empty: manual IDs only. */
+export interface SlackChannelOption {
+  readonly id: string;
+  readonly name: string;
+  readonly isPrivate: boolean;
+  /** Whether the bot is in the channel; it cannot read or answer there until someone invites it. */
+  readonly isMember: boolean;
+}
+
 export interface SlackLinkedUser {
   readonly slackUserId: string;
   readonly displayName?: string | undefined;
@@ -89,6 +98,7 @@ export interface SlackSettingsPageProps {
   readonly loading?: boolean | undefined;
   readonly loadError?: string | null | undefined;
   readonly availableBots?: ReadonlyArray<SlackBotOption> | undefined;
+  readonly availableChannels?: ReadonlyArray<SlackChannelOption> | undefined;
   readonly linkedUsers?: ReadonlyArray<SlackLinkedUser> | undefined;
   readonly onSave?: ((patch: SlackSettingsSavePayload) => Promise<void> | void) | undefined;
   readonly onTestPing?: ((connectionId: string) => Promise<SlackPingResult>) | undefined;
@@ -390,6 +400,93 @@ export function validateSlackSettingsDraft(
 
 export function errorMessageOf(error: unknown, fallback: string): string {
   return error instanceof Error && error.message.trim().length > 0 ? error.message.trim() : fallback;
+}
+
+// Setup wizard
+
+export type SlackSetupStep = 1 | 2 | 3;
+
+/** Setup is unfinished until both tokens are stored; Socket Mode needs the two of them. */
+export function slackNeedsSetup(config: SlackConnectionConfig | null): boolean {
+  return config === null || !config.hasAppToken || !config.hasBotToken;
+}
+
+/** Where the wizard opens: Step 1 with nothing stored, Step 2 when one token already is. */
+export function initialSlackSetupStep(config: SlackConnectionConfig | null): SlackSetupStep {
+  if (!slackNeedsSetup(config)) return 3;
+  return config !== null && (config.hasAppToken || config.hasBotToken) ? 2 : 1;
+}
+
+export type SlackCheckState = "ok" | "pending" | "error" | "idle";
+
+export interface SlackSetupCheck {
+  readonly state: SlackCheckState;
+  readonly text: string;
+}
+
+const CREDENTIAL_ERRORS = new Set(["invalid_token", "token_revoked", "app_uninstalled", "missing_token", "workspace_mismatch"]);
+
+/**
+ * Step 3's two checks, read from what the host last reported: the bot's identity (Slack's auth.test on save,
+ * which fills botUserId and teamId) and the Socket Mode connection. Nothing is claimed before the host says so.
+ */
+export function slackSetupChecks(config: SlackConnectionConfig | null): {
+  readonly identity: SlackSetupCheck;
+  readonly socket: SlackSetupCheck;
+} {
+  const lastError = config?.lastError?.trim() ?? "";
+  const credentialError = CREDENTIAL_ERRORS.has(lastError) ? formatSlackConnectionError(lastError) : null;
+  const identity: SlackSetupCheck =
+    config === null || !config.hasBotToken
+      ? { state: "idle", text: webT("settings.slack.setup.check.identityIdle") }
+      : credentialError
+        ? { state: "error", text: credentialError }
+        : config.botUserId
+          ? {
+              state: "ok",
+              text: config.teamId
+                ? webT("settings.slack.setup.check.identityOk", { bot: config.botUserId, team: config.teamId })
+                : webT("settings.slack.setup.check.identityOkNoTeam", { bot: config.botUserId }),
+            }
+          : { state: "pending", text: webT("settings.slack.setup.check.identityPending") };
+  const status = config?.status ?? "disabled";
+  const socket: SlackSetupCheck =
+    config === null || !config.hasAppToken
+      ? { state: "idle", text: webT("settings.slack.setup.check.socketIdle") }
+      : status === "connected"
+        ? { state: "ok", text: webT("settings.slack.setup.check.socketOk") }
+        : status === "connecting" || status === "reconnecting"
+          ? { state: "pending", text: webT("settings.slack.setup.check.socketPending") }
+          : status === "error"
+            ? { state: "error", text: formatSlackConnectionError(lastError) ?? webT("settings.slack.setup.check.socketError") }
+            : { state: "idle", text: webT("settings.slack.setup.check.socketOff") };
+  return { identity, socket };
+}
+
+// Channel picker
+
+export const SLACK_CHANNEL_PICKER_LIMIT = 24;
+
+/** Channels matching a search ("#eng", "eng", an ID prefix), bot member channels first, chosen ones left out. */
+export function filterSlackChannelOptions(
+  channels: ReadonlyArray<SlackChannelOption>,
+  rawQuery: string,
+  excludeIds: ReadonlyArray<string> = [],
+  limit: number = SLACK_CHANNEL_PICKER_LIMIT,
+): ReadonlyArray<SlackChannelOption> {
+  const query = rawQuery.trim().replace(/^#/, "").toLowerCase();
+  const excluded = new Set(excludeIds);
+  return channels
+    .filter((channel) => !excluded.has(channel.id))
+    .filter((channel) => query.length === 0 || channel.name.toLowerCase().includes(query) || channel.id.toLowerCase().startsWith(query))
+    .slice()
+    .sort((a, b) => Number(b.isMember) - Number(a.isMember) || a.name.localeCompare(b.name))
+    .slice(0, limit);
+}
+
+export function slackChannelLabel(channels: ReadonlyArray<SlackChannelOption> | undefined, channelId: string): string | null {
+  const match = channels?.find((channel) => channel.id === channelId);
+  return match ? "#" + match.name : null;
 }
 
 export function mergeAllowedChannelIds(

@@ -1,5 +1,6 @@
 import { findThreadSearchOccurrences } from "@goat/shared/threadSearch";
 import { useEffect, useEffectEvent, useRef } from "react";
+import { acquireHighlightStyle } from "./highlightStyleLease";
 import { THREAD_FIND_BLOCK_TAGS } from "@goat/shared/threadFindText";
 
 const THREAD_FIND_HIGHLIGHT_NAME = "goat-thread-find";
@@ -126,13 +127,16 @@ export function useThreadFindHighlights(input: {
   const readSelection = useEffectEvent(() => ({ activeRowId, activeOccurrence, onActiveRange }));
 
   useEffect(() => {
-    if (typeof CSS === "undefined" || !CSS.highlights || typeof Highlight === "undefined") {
+    const view = container?.ownerDocument.defaultView;
+    const registry = view?.CSS?.highlights;
+    const HighlightConstructor = view?.Highlight;
+    if (!view || !registry || !HighlightConstructor) {
       readSelection().onActiveRange(null);
       return;
     }
     const clearHighlights = () => {
-      CSS.highlights.delete(THREAD_FIND_HIGHLIGHT_NAME);
-      CSS.highlights.delete(THREAD_FIND_ACTIVE_HIGHLIGHT_NAME);
+      registry.delete(THREAD_FIND_HIGHLIGHT_NAME);
+      registry.delete(THREAD_FIND_ACTIVE_HIGHLIGHT_NAME);
     };
     rangesRef.current = [];
     if (!container || query.length === 0) {
@@ -141,8 +145,9 @@ export function useThreadFindHighlights(input: {
       return;
     }
 
+    const releaseStyle = acquireHighlightStyle(container, "find");
     const cache = new Map<Element, readonly ThreadFindRange[]>();
-    const paint = makeThreadFindHighlightPainter(container);
+    const paint = makeThreadFindHighlightPainter(container, registry, HighlightConstructor);
     paintRef.current = paint;
     const repaint = () => {
       const rows = new Set(container.querySelectorAll("[data-timeline-row-id]"));
@@ -178,7 +183,7 @@ export function useThreadFindHighlights(input: {
         if (row) cache.delete(row);
       }
       if (frame !== null) return;
-      frame = requestAnimationFrame(() => {
+      frame = view.requestAnimationFrame(() => {
         frame = null;
         repaint();
       });
@@ -201,11 +206,12 @@ export function useThreadFindHighlights(input: {
     repaint();
     return () => {
       observer.disconnect();
-      if (frame !== null) cancelAnimationFrame(frame);
+      if (frame !== null) view.cancelAnimationFrame(frame);
       cache.clear();
       paintRef.current = null;
       rangesRef.current = [];
       clearHighlights();
+      releaseStyle();
     };
   }, [container, query]);
 
@@ -220,14 +226,18 @@ export function useThreadFindHighlights(input: {
   }, [activeOccurrence, activeRowId]);
 }
 
-function makeThreadFindHighlightPainter(container: HTMLElement) {
+function makeThreadFindHighlightPainter(
+  container: HTMLElement,
+  registry: HighlightRegistry,
+  HighlightConstructor: typeof Highlight,
+) {
   let previousRanges: readonly ThreadFindRange[] | null = null;
   const rangesByRow = new Map<string, Range[]>();
-  const inactive = new Highlight();
-  const active = new Highlight();
+  const inactive = new HighlightConstructor();
+  const active = new HighlightConstructor();
   let previousActive: Range | null = null;
-  CSS.highlights.set(THREAD_FIND_HIGHLIGHT_NAME, inactive);
-  CSS.highlights.set(THREAD_FIND_ACTIVE_HIGHLIGHT_NAME, active);
+  registry.set(THREAD_FIND_HIGHLIGHT_NAME, inactive);
+  registry.set(THREAD_FIND_ACTIVE_HIGHLIGHT_NAME, active);
   return (
     ranges: readonly ThreadFindRange[],
     selection: Pick<

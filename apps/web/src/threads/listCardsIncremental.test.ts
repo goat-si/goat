@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { blankCard } from "../host/fakeHost.ts";
-import { publishCardRevision } from "../host/cardRevisions.ts";
+import { changedCardKeys, publishCardRevision } from "../host/cardRevisions.ts";
 import { createListCardsProjector, listCardsOf } from "./listCards.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 
@@ -14,10 +14,11 @@ it("updates only changed rows and agrees with a full projection", () => {
   const second = new Proxy({ ...first, a: { ...a, title: "new" } }, { get(target, key, receiver) { if (typeof key === "string") accesses.push(key); return Reflect.get(target, key, receiver); } });
   publishCardRevision(first, second, new Set(["a"]));
   const project = createListCardsProjector();
-  project(first, ui, unread, false, first);
+  const previousRows = project(first, ui, unread, false, first);
   const actual = project(second, ui, unread, false, second);
   expect(accesses).not.toContain("b");
   expect(actual.b).toBe(first.b);
+  expect(changedCardKeys(previousRows, actual)).toEqual(["a"]);
   expect(accesses).toEqual(["a"]);
   expect(actual).toEqual(listCardsOf(second, ui, unread, false, second));
 });
