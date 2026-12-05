@@ -363,18 +363,6 @@
     "Context handoff pending",
     "Context handoff"
   ],
-  "apps/web/src/v1/seam/components/files/ProjectFilePicker.tsx": [
-    "Search files...",
-    "Searching files",
-    "Open a thread with a workspace folder to search files.",
-    "Not connected to GOAT host.",
-    "Searching files...",
-    "No matching files found.",
-    "Workspace files",
-    "Open a thread with a workspace folder",
-    "Showing first {} matches (truncated)",
-    "↑↓ Navigate · ↵ Open · Esc Close"
-  ],
   "apps/web/src/v1/seam/components/pullRequest/LinkPullRequestDialog.tsx": [
     "Link pull request",
     "Attach a pull request to this thread by its URL, or by its number for this thread's repository.",

@@ -4452,5 +4452,16 @@
   "forge.pulledRef": "{ref}을(를) 가져왔어요",
   "forge.alreadyUpToDate": "이미 최신 상태예요",
   "forge.pullFailed": "Git pull에 실패했어요",
-  "forge.unableToPull": "가져오지 못했어요."
+  "forge.unableToPull": "가져오지 못했어요.",
+  "files.searchPlaceholder": "파일 검색...",
+  "files.searching": "파일 검색 중",
+  "files.searchingProgress": "파일 검색 중...",
+  "files.workspaceRequired": "파일을 검색하려면 작업 공간 폴더가 있는 스레드를 열어 주세요.",
+  "files.noMatches": "일치하는 파일이 없어요.",
+  "files.workspaceFiles": "작업 공간 파일",
+  "files.openWorkspaceThread": "작업 공간 폴더가 있는 스레드 열기",
+  "files.truncatedMatches": "처음 {count}개 결과만 표시해요",
+  "files.keyboardHelp": "↑↓ 이동 · ↵ 열기 · Esc 닫기",
+  "files.searchFailed": "작업 공간 항목을 검색하지 못했어요.",
+  "files.countOne": "파일 {count}개"
 }

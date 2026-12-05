@@ -4452,5 +4452,16 @@
   "forge.pulledRef": "{ref} récupéré",
   "forge.alreadyUpToDate": "Déjà à jour",
   "forge.pullFailed": "Échec de git pull",
-  "forge.unableToPull": "Impossible de récupérer."
+  "forge.unableToPull": "Impossible de récupérer.",
+  "files.searchPlaceholder": "Rechercher des fichiers...",
+  "files.searching": "Recherche de fichiers",
+  "files.searchingProgress": "Recherche de fichiers...",
+  "files.workspaceRequired": "Ouvrez un fil avec un dossier de travail pour rechercher des fichiers.",
+  "files.noMatches": "Aucun fichier correspondant trouvé.",
+  "files.workspaceFiles": "Fichiers de l’espace de travail",
+  "files.openWorkspaceThread": "Ouvrez un fil avec un dossier de travail",
+  "files.truncatedMatches": "Affichage des {count} premiers résultats (tronqué)",
+  "files.keyboardHelp": "↑↓ Parcourir · ↵ Ouvrir · Esc Fermer",
+  "files.searchFailed": "Impossible de rechercher les éléments de l’espace de travail.",
+  "files.countOne": "{count} fichier"
 }

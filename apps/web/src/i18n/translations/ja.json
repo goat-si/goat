@@ -4452,5 +4452,16 @@
   "forge.pulledRef": "{ref} を取得しました",
   "forge.alreadyUpToDate": "既に最新です",
   "forge.pullFailed": "Git pull に失敗しました",
-  "forge.unableToPull": "取得できませんでした。"
+  "forge.unableToPull": "取得できませんでした。",
+  "files.searchPlaceholder": "ファイルを検索...",
+  "files.searching": "ファイルを検索中",
+  "files.searchingProgress": "ファイルを検索中...",
+  "files.workspaceRequired": "ファイルを検索するにはワークスペースフォルダーのあるスレッドを開いてください。",
+  "files.noMatches": "一致するファイルが見つかりません。",
+  "files.workspaceFiles": "ワークスペースのファイル",
+  "files.openWorkspaceThread": "ワークスペースフォルダーのあるスレッドを開く",
+  "files.truncatedMatches": "最初の {count} 件を表示（一部省略）",
+  "files.keyboardHelp": "↑↓ 移動 · ↵ 開く · Esc 閉じる",
+  "files.searchFailed": "ワークスペースの項目を検索できませんでした。",
+  "files.countOne": "{count} ファイル"
 }

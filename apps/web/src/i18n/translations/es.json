@@ -4452,5 +4452,16 @@
   "forge.pulledRef": "Se obtuvo {ref}",
   "forge.alreadyUpToDate": "Ya está actualizado",
   "forge.pullFailed": "Falló git pull",
-  "forge.unableToPull": "No se pudo obtener."
+  "forge.unableToPull": "No se pudo obtener.",
+  "files.searchPlaceholder": "Buscar archivos...",
+  "files.searching": "Buscando archivos",
+  "files.searchingProgress": "Buscando archivos...",
+  "files.workspaceRequired": "Abre un hilo con una carpeta de trabajo para buscar archivos.",
+  "files.noMatches": "No se encontraron archivos coincidentes.",
+  "files.workspaceFiles": "Archivos del espacio de trabajo",
+  "files.openWorkspaceThread": "Abre un hilo con una carpeta de trabajo",
+  "files.truncatedMatches": "Se muestran las primeras {count} coincidencias (truncado)",
+  "files.keyboardHelp": "↑↓ Navegar · ↵ Abrir · Esc Cerrar",
+  "files.searchFailed": "No se pudieron buscar las entradas del espacio de trabajo.",
+  "files.countOne": "{count} archivo"
 }

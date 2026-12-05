@@ -4452,5 +4452,16 @@
   "forge.pulledRef": "Pulled {ref}",
   "forge.alreadyUpToDate": "Already up to date",
   "forge.pullFailed": "Git pull failed",
-  "forge.unableToPull": "Unable to pull."
+  "forge.unableToPull": "Unable to pull.",
+  "files.searchPlaceholder": "Search files...",
+  "files.searching": "Searching files",
+  "files.searchingProgress": "Searching files...",
+  "files.workspaceRequired": "Open a thread with a workspace folder to search files.",
+  "files.noMatches": "No matching files found.",
+  "files.workspaceFiles": "Workspace files",
+  "files.openWorkspaceThread": "Open a thread with a workspace folder",
+  "files.truncatedMatches": "Showing first {count} matches (truncated)",
+  "files.keyboardHelp": "↑↓ Navigate · ↵ Open · Esc Close",
+  "files.searchFailed": "Workspace entries could not be searched.",
+  "files.countOne": "{count} file"
 }

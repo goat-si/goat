@@ -4452,5 +4452,16 @@
   "forge.pulledRef": "Получено: {ref}",
   "forge.alreadyUpToDate": "Уже обновлено",
   "forge.pullFailed": "Ошибка git pull",
-  "forge.unableToPull": "Не удалось получить изменения."
+  "forge.unableToPull": "Не удалось получить изменения.",
+  "files.searchPlaceholder": "Поиск файлов...",
+  "files.searching": "Поиск файлов",
+  "files.searchingProgress": "Поиск файлов...",
+  "files.workspaceRequired": "Откройте тред с папкой рабочей области для поиска файлов.",
+  "files.noMatches": "Подходящие файлы не найдены.",
+  "files.workspaceFiles": "Файлы рабочей области",
+  "files.openWorkspaceThread": "Откройте тред с папкой рабочей области",
+  "files.truncatedMatches": "Показаны первые {count} результатов (список сокращён)",
+  "files.keyboardHelp": "↑↓ Навигация · ↵ Открыть · Esc Закрыть",
+  "files.searchFailed": "Не удалось выполнить поиск в рабочей области.",
+  "files.countOne": "{count} файл"
 }

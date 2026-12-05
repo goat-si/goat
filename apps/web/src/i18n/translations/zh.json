@@ -4452,5 +4452,16 @@
   "forge.pulledRef": "已拉取 {ref}",
   "forge.alreadyUpToDate": "已经是最新状态",
   "forge.pullFailed": "Git 拉取失败",
-  "forge.unableToPull": "无法拉取。"
+  "forge.unableToPull": "无法拉取。",
+  "files.searchPlaceholder": "搜索文件...",
+  "files.searching": "正在搜索文件",
+  "files.searchingProgress": "正在搜索文件...",
+  "files.workspaceRequired": "打开包含工作区文件夹的线程以搜索文件。",
+  "files.noMatches": "未找到匹配的文件。",
+  "files.workspaceFiles": "工作区文件",
+  "files.openWorkspaceThread": "打开包含工作区文件夹的线程",
+  "files.truncatedMatches": "显示前 {count} 条结果（已截断）",
+  "files.keyboardHelp": "↑↓ 导航 · ↵ 打开 · Esc 关闭",
+  "files.searchFailed": "无法搜索工作区条目。",
+  "files.countOne": "{count} 个文件"
 }

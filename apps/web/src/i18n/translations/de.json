@@ -4452,5 +4452,16 @@
   "forge.pulledRef": "{ref} abgerufen",
   "forge.alreadyUpToDate": "Bereits aktuell",
   "forge.pullFailed": "Git Pull fehlgeschlagen",
-  "forge.unableToPull": "Abrufen nicht möglich."
+  "forge.unableToPull": "Abrufen nicht möglich.",
+  "files.searchPlaceholder": "Dateien suchen...",
+  "files.searching": "Dateien werden gesucht",
+  "files.searchingProgress": "Dateien werden gesucht...",
+  "files.workspaceRequired": "Öffne einen Thread mit einem Arbeitsbereich, um Dateien zu suchen.",
+  "files.noMatches": "Keine passenden Dateien gefunden.",
+  "files.workspaceFiles": "Dateien im Arbeitsbereich",
+  "files.openWorkspaceThread": "Öffne einen Thread mit einem Arbeitsbereich",
+  "files.truncatedMatches": "Erste {count} Treffer werden angezeigt (gekürzt)",
+  "files.keyboardHelp": "↑↓ Navigieren · ↵ Öffnen · Esc Schließen",
+  "files.searchFailed": "Einträge im Arbeitsbereich konnten nicht durchsucht werden.",
+  "files.countOne": "{count} Datei"
 }
