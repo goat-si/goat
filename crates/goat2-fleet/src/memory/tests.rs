@@ -237,3 +237,61 @@ fn cgroup_levels_are_read_from_the_own_cgroup_up_to_the_mount_root() {
     // No cgroup file at all (cgroup v1, or not Linux): no levels.
     assert!(cgroup_levels(&host.path().join("missing"), "/x").is_empty());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cgroup_mount_root_resolves_membership_without_traversal() {
+    let mounts = "29 23 0:26 /tenant /sys/fs/cgroup rw - cgroup2 cgroup rw\n";
+    assert_eq!(
+        resolve_cgroup_mount(mounts, "/tenant/work"),
+        Some((std::path::PathBuf::from("/sys/fs/cgroup"), "work".into()))
+    );
+    assert_eq!(resolve_cgroup_mount(mounts, "/tenant/../escape"), None);
+    assert_eq!(resolve_cgroup_mount(mounts, "/other/work"), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn high_only_leaf_is_watched_and_sampled_without_a_capacity_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let leaf = temp.path().join("parent/leaf");
+    std::fs::create_dir_all(&leaf).unwrap();
+    std::fs::write(leaf.join("memory.max"), "max\n").unwrap();
+    std::fs::write(leaf.join("memory.high"), "1000\n").unwrap();
+    std::fs::write(leaf.join("memory.events"), "high 1\n").unwrap();
+    std::fs::write(leaf.join("memory.pressure"), "some avg10=0.00 avg60=12.00 avg300=0.00 total=1\nfull avg10=25.00 avg60=0.00 avg300=0.00 total=1\n").unwrap();
+    let levels = cgroup_levels(temp.path(), "/parent/leaf");
+    assert_eq!(
+        cgroup_memory(
+            &levels.iter().map(|(level, _)| *level).collect::<Vec<_>>(),
+            8000,
+            10000
+        ),
+        (8000, 10000)
+    );
+    let paths = cgroup_pressure_dirs(temp.path(), "/parent/leaf");
+    assert_eq!(paths, vec![leaf.clone()]);
+    let psi = cgroup_psi(&paths, None).unwrap();
+    assert_eq!(psi.full_avg10, 25.0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pressure_discovery_includes_constrained_ancestors_with_missing_stats() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let high = root.join("high");
+    let max = high.join("max");
+    let leaf = max.join("leaf");
+    std::fs::create_dir_all(&leaf).unwrap();
+    std::fs::write(high.join("memory.high"), "2000\n").unwrap();
+    std::fs::write(max.join("memory.max"), "4000\n").unwrap();
+    std::fs::write(leaf.join("memory.max"), "max\n").unwrap();
+    assert_eq!(
+        cgroup_pressure_dirs(root, "/high/max/leaf"),
+        vec![leaf, max, high]
+    );
+    assert!(cgroup_pressure_dirs(root, "/high/../escape").is_empty());
+    std::fs::write(root.join("memory.high"), "1000\n").unwrap();
+    assert_eq!(cgroup_pressure_dirs(root, "/"), vec![root.to_path_buf()]);
+}

@@ -507,6 +507,7 @@ impl State {
         self.at_least_critical = None;
         self.at_most_ok = None;
         self.at_most_elevated = None;
+        self.stalls.clear();
     }
 
     /// The longest stall in the window, in ms (v1 toHostPressure eventLoopDelayMs).
@@ -711,7 +712,9 @@ impl Monitor {
     pub fn feed(&self, sample: &Sample, interval: Duration, now: SystemTime) -> Snapshot {
         let mut st = self.inner.lock().expect("pressure");
         if let Some(last) = st.last
-            && now.duration_since(last).unwrap_or_default() > interval * GAP_FACTOR
+            && now
+                .duration_since(last)
+                .map_or(true, |elapsed| elapsed > interval * GAP_FACTOR)
         {
             st.non_disk.restart_evidence();
             st.disk.restart_evidence();
@@ -726,6 +729,17 @@ impl Monitor {
 
     pub fn snapshot(&self) -> Snapshot {
         Self::snapshot_of(&self.inner.lock().expect("pressure"))
+    }
+
+    /// Whether recent stalls can still combine with future stalls in the window.
+    pub fn has_pending_stalls(&self, now: SystemTime) -> bool {
+        let st = self.inner.lock().expect("pressure");
+        let threshold = self.settings.critical_event_loop_delay_ms / 2;
+        st.non_disk.stalls.iter().any(|stall| {
+            stall.ms > 0
+                && stall.ms >= threshold
+                && now.duration_since(stall.at).unwrap_or_default() < STALL_WINDOW
+        })
     }
 
     fn snapshot_of(st: &MonitorState) -> Snapshot {
@@ -818,6 +832,34 @@ mod tests {
             load_per_core: Some(load),
             ..Sample::default()
         }
+    }
+
+    #[test]
+    fn pending_stalls_use_settings_and_expire() {
+        let settings = Settings {
+            critical_event_loop_delay_ms: 8000,
+            ..Settings::default()
+        };
+        let monitor = Monitor::new(settings, at(0));
+        monitor.feed(
+            &Sample {
+                event_loop_delay_ms: Some(3999),
+                ..Sample::default()
+            },
+            SAMPLE_INTERVAL,
+            at(0),
+        );
+        assert!(!monitor.has_pending_stalls(at(1)));
+        monitor.feed(
+            &Sample {
+                event_loop_delay_ms: Some(4000),
+                ..Sample::default()
+            },
+            SAMPLE_INTERVAL,
+            at(2),
+        );
+        assert!(monitor.has_pending_stalls(at(601)));
+        assert!(!monitor.has_pending_stalls(at(602)));
     }
 
     #[test]
@@ -951,6 +993,29 @@ mod tests {
             "{}",
             snap.busy_message()
         );
+    }
+
+    #[test]
+    fn a_backward_clock_jump_restarts_pressure_evidence() {
+        let m = Monitor::new(Settings::default(), at(1000));
+        m.feed(&loaded(3.5), SAMPLE_INTERVAL, at(1000));
+        m.feed(&loaded(3.5), SAMPLE_INTERVAL * 2, at(1150));
+        m.feed(&loaded(3.5), SAMPLE_INTERVAL, at(1100));
+        assert_eq!(
+            m.feed(&loaded(3.5), SAMPLE_INTERVAL, at(1180)).level,
+            Level::Ok
+        );
+    }
+
+    #[test]
+    fn a_sampling_gap_discards_stale_stall_evidence() {
+        let m = Monitor::new(Settings::default(), at(0));
+        let stall = Sample {
+            event_loop_delay_ms: Some(6_000),
+            ..Sample::default()
+        };
+        m.feed(&stall, SAMPLE_INTERVAL, at(0));
+        assert_eq!(m.feed(&stall, SAMPLE_INTERVAL, at(100)).level, Level::Ok);
     }
 
     #[test]
