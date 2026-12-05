@@ -48,6 +48,7 @@ export interface ActionTabRecord {
   generation: number;
   surfaceGeneration: number;
   controller: AutomationController;
+  remoteHumanTakeover?: boolean;
   url: string | null;
   closed: boolean;
   kept: boolean;
@@ -581,7 +582,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<
       if (tab.generation !== ref.generation) {
         return { receipt: refusal("stale_generation", `Tab ${ref.tabId} is at generation ${tab.generation}, not ${ref.generation}.`) };
       }
-      if (state.controller === "human") {
+      if (state.controller === "human" || tab.remoteHumanTakeover === true) {
         return { receipt: refusal("user_in_control", "The person has control of this tab.") };
       }
       const receipt = await ctx.effect(
@@ -596,7 +597,8 @@ export function createAutomationActions(ctx: ActionContext): Pick<
       // Replayed successful claims refresh the host after reattach. If a person took control
       // during settlement, that episode already reported human; do not report it twice.
       const currentState = ctx.tabs.state(ref.tabId);
-      if (receipt.kind === "dispatched" && currentState && currentState.controller !== "human" && ctx.agentTabs.get(ref.tabId) === tab && !tab.closed && tab.generation === ref.generation && tab.controller === "agent") ctx.emitState(ref.tabId, tab, currentState);
+      const latestTab = ctx.agentTabs.get(ref.tabId);
+      if (receipt.kind === "dispatched" && currentState && currentState.controller !== "human" && latestTab === tab && !latestTab.remoteHumanTakeover && !tab.closed && tab.generation === ref.generation && tab.controller === "agent") ctx.emitState(ref.tabId, tab, currentState);
       return receipt.kind === "dispatched" ? { receipt, claimed: true, controller: "agent" } : { receipt };
     },
 

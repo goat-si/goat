@@ -114,22 +114,73 @@ export function editingCommand(key: string, modifiers: number): { readonly comma
   return command ? { commands: [command] } : null;
 }
 
-/** Rejects dangerous host/window/DevTools shortcuts fail-closed. */
-export function isForbiddenLiveKey(key: string, modifiers: number): boolean {
+/** Rejects dangerous host/window/DevTools shortcuts fail-closed across key, code, and keyCode. */
+export function isForbiddenLiveKey(
+  key: string,
+  modifiers: number,
+  code?: string,
+  keyCode?: number,
+): boolean {
   const lower = key.toLowerCase();
-  if (lower === "f12") return true;
+  const normCode = (code ?? "").toLowerCase();
+  if (lower === "f12" || normCode === "f12" || keyCode === 123) return true;
   const alt = (modifiers & 1) !== 0;
   const ctrl = (modifiers & 2) !== 0;
   const meta = (modifiers & 4) !== 0;
   const shift = (modifiers & 8) !== 0;
-  if (alt && lower === "f4") return true;
-  if (meta && (lower === "q" || lower === "w" || lower === "n" || lower === "h" || lower === "m" || lower === ",")) {
+  if (alt && (lower === "f4" || normCode === "f4" || keyCode === 115)) return true;
+  if (
+    meta &&
+    (lower === "q" ||
+      lower === "w" ||
+      lower === "n" ||
+      lower === "h" ||
+      lower === "m" ||
+      lower === "," ||
+      normCode === "keyq" ||
+      normCode === "keyw" ||
+      normCode === "keyn" ||
+      normCode === "keyh" ||
+      normCode === "keym" ||
+      normCode === "comma" ||
+      keyCode === 81 ||
+      keyCode === 87 ||
+      keyCode === 78 ||
+      keyCode === 72 ||
+      keyCode === 77 ||
+      keyCode === 188)
+  ) {
     return true;
   }
-  if ((meta || ctrl) && (shift || alt) && (lower === "i" || lower === "j" || lower === "c")) {
+  if (
+    (meta || ctrl) &&
+    (shift || alt) &&
+    (lower === "i" ||
+      lower === "j" ||
+      lower === "c" ||
+      normCode === "keyi" ||
+      normCode === "keyj" ||
+      normCode === "keyc" ||
+      keyCode === 73 ||
+      keyCode === 74 ||
+      keyCode === 67)
+  ) {
     return true;
   }
   return false;
+}
+
+const DISALLOWED_CONTROL_CHAR = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/u;
+
+function isValidLiveInputText(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0) return false;
+  if (DISALLOWED_CONTROL_CHAR.test(value)) return false;
+  let scalars = 0;
+  for (const _ of value) {
+    scalars += 1;
+    if (scalars > MAX_TEXT_CHARS) return false;
+  }
+  return true;
 }
 
 export function parseHelperLiveInputEvent(raw: unknown): HelperLiveInputEvent | null {
@@ -195,7 +246,7 @@ export function parseHelperLiveInputEvent(raw: unknown): HelperLiveInputEvent | 
         typeof code !== "string" ||
         code.length > 64 ||
         (keyCode !== undefined && !inRange(keyCode, 0, 65_535)) ||
-        (text !== undefined && (typeof text !== "string" || text.length === 0 || text.length > MAX_TEXT_CHARS)) ||
+        (text !== undefined && !isValidLiveInputText(text)) ||
         !inRange(obj["modifiers"], 0, 15)
       ) {
         return null;
@@ -211,7 +262,7 @@ export function parseHelperLiveInputEvent(raw: unknown): HelperLiveInputEvent | 
       };
     }
     case "text":
-      if (typeof obj["text"] !== "string" || obj["text"].length === 0 || obj["text"].length > MAX_TEXT_CHARS) {
+      if (!isValidLiveInputText(obj["text"])) {
         return null;
       }
       return { type: "text", text: obj["text"] };
@@ -275,7 +326,7 @@ export async function dispatchHumanInput(
   if (!event) {
     return { kind: "refused", reason: "params_not_allowed" };
   }
-  if (event.type === "key" && isForbiddenLiveKey(event.key, event.modifiers)) {
+  if (event.type === "key" && isForbiddenLiveKey(event.key, event.modifiers, event.code, event.keyCode)) {
     return { kind: "refused", reason: "params_not_allowed" };
   }
   try {

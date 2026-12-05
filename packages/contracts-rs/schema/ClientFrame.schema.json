@@ -5110,7 +5110,7 @@
           "type": "string"
         },
         "machine": {
-          "$ref": "#/$defs/MachineRef"
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "reqId": {
           "maxLength": 256,
@@ -5149,7 +5149,7 @@
           "type": "string"
         },
         "machine": {
-          "$ref": "#/$defs/MachineRef"
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "reqId": {
           "maxLength": 256,
@@ -5186,7 +5186,7 @@
           "$ref": "#/$defs/LiveViewInputEvent"
         },
         "machine": {
-          "$ref": "#/$defs/MachineRef"
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "reqId": {
           "maxLength": 256,

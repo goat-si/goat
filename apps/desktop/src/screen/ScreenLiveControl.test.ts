@@ -107,13 +107,24 @@ test("human_take_control / human_input / human_release_control: exclusive lease,
     await serveRequest(port, reqId(4), { op: "reload", tabRef: ref }, 60_000, () => 0),
     { kind: "refused", reason: "user_in_control" },
   );
+  // P0-1: agent tab.claim() must ALSO be refused user_in_control while remote takeover is active.
+  assert.deepEqual(
+    await serveRequest(port, reqId(40), { op: "claim", tabRef: ref }, 60_000, () => 0),
+    { kind: "refused", reason: "user_in_control" },
+  );
 
-  // 3. Dangerous host shortcuts (Meta+Q, Alt+F4, F12, Cmd+Opt+I) are blocked fail-closed.
+  // 3. Dangerous host shortcuts (Meta+Q, Alt+F4, F12, Cmd+Opt+I, macOS Alt-composed glyphs, and code/keyCode spoofs) are blocked fail-closed.
   for (const badKey of [
     { type: "key", action: "down", key: "q", code: "KeyQ", modifiers: 4 },
     { type: "key", action: "down", key: "F4", code: "F4", modifiers: 1 },
     { type: "key", action: "down", key: "F12", code: "F12", modifiers: 0 },
     { type: "key", action: "down", key: "i", code: "KeyI", modifiers: 5 },
+    // P1-3: macOS Cmd+Opt+I/J/C emit composed characters ("ˆ", "∆", "ç") and Unidentified/code spoofs.
+    { type: "key", action: "down", key: "ˆ", code: "KeyI", keyCode: 73, modifiers: 5 },
+    { type: "key", action: "down", key: "∆", code: "KeyJ", keyCode: 74, modifiers: 5 },
+    { type: "key", action: "down", key: "Unidentified", code: "F12", keyCode: 123, modifiers: 0 },
+    { type: "key", action: "down", key: "Unidentified", code: "KeyQ", keyCode: 81, modifiers: 4 },
+    { type: "key", action: "down", key: "Unidentified", code: "", keyCode: 115, modifiers: 1 },
   ]) {
     assert.deepEqual(
       await serveRequest(port, reqId(5), { op: "human_input", tabRef: ref, event: badKey }, 60_000, () => 0),
@@ -213,6 +224,76 @@ test("human_take_control / human_input / human_release_control: exclusive lease,
     ),
     { kind: "refused", reason: "not_in_control" },
   );
+
+  // P0-3a: Local desktop user taking control while remote holds takeover revokes remote, bumps generation, and releases held input.
+  assert.equal((await serveRequest(port, reqId(13), { op: "human_take_control", tabRef: ref }, 60_000, () => 0)).kind, "ok");
+  assert.equal(
+    (
+      await serveRequest(
+        port,
+        reqId(14),
+        { op: "human_input", tabRef: ref, event: { type: "key", action: "down", key: "Control", code: "ControlLeft", modifiers: 2 } },
+        60_000,
+        () => 0,
+      )
+    ).kind,
+    "ok",
+  );
+  cdpCalls.length = 0;
+  const currentState = states.get(ref.tabId)!;
+  emit(ref.tabId, { ...currentState, controller: "human" });
+  // Allow async local-takeover held-key cleanup to settle.
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(
+    cdpCalls.some((c) => c.method === "Input.dispatchKeyEvent" && c.params?.["type"] === "keyUp" && c.params?.["code"] === "ControlLeft"),
+    "local desktop takeover must release held remote keys",
+  );
+  // Stale remote ref is now rejected, and fresh generation is refused user_in_control (cannot hijack local user).
+  assert.equal(
+    (await serveRequest(port, reqId(15), { op: "human_input", tabRef: ref, event: { type: "text", text: "stale" } }, 60_000, () => 0)).kind,
+    "refused",
+  );
+  const nextGenRef = { ...ref, generation: ref.generation + 1 };
+  assert.deepEqual(
+    await serveRequest(port, reqId(16), { op: "human_take_control", tabRef: nextGenRef }, 60_000, () => 0),
+    { kind: "refused", reason: "user_in_control" },
+  );
+  // Even after live desktop indicator goes idle ("none"), sticky local human ownership still refuses remote takeover AND live_frame.
+  emit(ref.tabId, { ...currentState, controller: "none" });
+  assert.deepEqual(
+    await serveRequest(port, reqId(17), { op: "human_take_control", tabRef: nextGenRef }, 60_000, () => 0),
+    { kind: "refused", reason: "user_in_control" },
+  );
+  assert.deepEqual(
+    await serveRequest(port, reqId(18), { op: "live_frame", tabRef: nextGenRef, allowHumanOwner: true }, 60_000, () => 0),
+    { kind: "refused", reason: "user_in_control" },
+  );
+
+  // P1-2: Re-claim by agent, re-take remote control, hold a key, then dispose port (ScreenRelay WS drop) -> held key released & agent restored.
+  assert.equal((await serveRequest(port, reqId(19), { op: "claim", tabRef: nextGenRef }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await serveRequest(port, reqId(20), { op: "human_take_control", tabRef: nextGenRef }, 60_000, () => 0)).kind, "ok");
+  assert.equal(
+    (
+      await serveRequest(
+        port,
+        reqId(21),
+        { op: "human_input", tabRef: nextGenRef, event: { type: "key", action: "down", key: "Alt", code: "AltLeft", modifiers: 1 } },
+        60_000,
+        () => 0,
+      )
+    ).kind,
+    "ok",
+  );
+  cdpCalls.length = 0;
+  port.dispose();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(
+    cdpCalls.some((c) => c.method === "Input.dispatchKeyEvent" && c.params?.["type"] === "keyUp" && c.params?.["code"] === "AltLeft"),
+    "port.dispose() must release held remote keys",
+  );
+  // A fresh port after ScreenRelay reconnect sees tab restored to agent ownership (not stuck in human).
+  const reconnectedPort = ports.portFor(THREAD);
+  assert.equal((await serveRequest(reconnectedPort, reqId(22), { op: "status", tabRef: nextGenRef }, 60_000, () => 0)).kind, "ok");
 
   ports.destroy();
 });

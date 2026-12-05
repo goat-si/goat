@@ -72,7 +72,7 @@ pub enum PreviewFrameEvent {
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
+            deserialize_with = "validate_optional_viewport_dim"
         )]
         #[ts(optional)]
         #[schemars(with = "u32", range(min = 1, max = 16384))]
@@ -81,7 +81,7 @@ pub enum PreviewFrameEvent {
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
+            deserialize_with = "validate_optional_viewport_dim"
         )]
         #[ts(optional)]
         #[schemars(with = "u32", range(min = 1, max = 16384))]
@@ -242,10 +242,50 @@ fn validate_wheel_delta<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i32, D
     Ok(value)
 }
 
+fn validate_mouse_buttons<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    let value = u8::deserialize(d)?;
+    if value > 7 {
+        return Err(serde::de::Error::custom(
+            "mouse buttons bitmask must be <= 7",
+        ));
+    }
+    Ok(value)
+}
+
+fn validate_click_count<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    let value = u8::deserialize(d)?;
+    if value > 10 {
+        return Err(serde::de::Error::custom("clickCount must be <= 10"));
+    }
+    Ok(value)
+}
+
+fn validate_optional_key_code<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<u32>, D::Error> {
+    let value = u32::deserialize(d)?;
+    if value > 65_535 {
+        return Err(serde::de::Error::custom("keyCode must be in 0..=65535"));
+    }
+    Ok(Some(value))
+}
+
+fn validate_optional_viewport_dim<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<u32>, D::Error> {
+    let value = u32::deserialize(d)?;
+    if !(1..=16_384).contains(&value) {
+        return Err(serde::de::Error::custom(
+            "viewport dimension must be in 1..=16384",
+        ));
+    }
+    Ok(Some(value))
+}
+
 /// One paired-person interactive input event dispatched while holding an active live-view takeover
 /// lease. Ported from GOAT 1 `PreviewStreamInput` (`serverBrowserStream.ts:88-129`) minus URL
 /// navigation (Rule 6 keeps URL/title off phone browser live view).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum LiveViewInputEvent {
     #[serde(rename_all = "camelCase")]
@@ -258,8 +298,10 @@ pub enum LiveViewInputEvent {
         #[schemars(range(min = 0, max = 16384))]
         y: i32,
         button: LiveViewMouseButton,
+        #[serde(deserialize_with = "validate_mouse_buttons")]
         #[schemars(range(max = 7))]
         buttons: u8,
+        #[serde(deserialize_with = "validate_click_count")]
         #[schemars(range(max = 10))]
         click_count: u8,
         #[serde(deserialize_with = "validate_modifiers")]
@@ -296,7 +338,7 @@ pub enum LiveViewInputEvent {
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
+            deserialize_with = "validate_optional_key_code"
         )]
         #[ts(optional)]
         #[schemars(with = "u32", range(max = 65535))]
@@ -341,6 +383,68 @@ pub enum LiveViewInputEvent {
     },
 }
 
+impl std::fmt::Debug for LiveViewInputEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Mouse {
+                action,
+                x,
+                y,
+                button,
+                buttons,
+                click_count,
+                modifiers,
+            } => f
+                .debug_struct("Mouse")
+                .field("action", action)
+                .field("x", x)
+                .field("y", y)
+                .field("button", button)
+                .field("buttons", buttons)
+                .field("click_count", click_count)
+                .field("modifiers", modifiers)
+                .finish(),
+            Self::Wheel {
+                x,
+                y,
+                delta_x,
+                delta_y,
+                modifiers,
+            } => f
+                .debug_struct("Wheel")
+                .field("x", x)
+                .field("y", y)
+                .field("delta_x", delta_x)
+                .field("delta_y", delta_y)
+                .field("modifiers", modifiers)
+                .finish(),
+            Self::Key {
+                action,
+                text,
+                modifiers,
+                ..
+            } => f
+                .debug_struct("Key")
+                .field("action", action)
+                .field("key", &"<redacted>")
+                .field("code", &"<redacted>")
+                .field("text", text)
+                .field("modifiers", modifiers)
+                .finish(),
+            Self::Text { text } => f.debug_struct("Text").field("text", text).finish(),
+            Self::Probe { x, y } => f.debug_struct("Probe").field("x", x).field("y", y).finish(),
+            Self::History { direction } => f
+                .debug_struct("History")
+                .field("direction", direction)
+                .finish(),
+            Self::Reload { ignore_cache } => f
+                .debug_struct("Reload")
+                .field("ignore_cache", ignore_cache)
+                .finish(),
+        }
+    }
+}
+
 /// Authoritative live-view control state returned on take/release and pushed on external revocation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -364,7 +468,7 @@ pub struct LiveViewControlState {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::serde_util::present_nonnull"
+        deserialize_with = "validate_optional_viewport_dim"
     )]
     #[ts(optional)]
     #[schemars(with = "u32", range(min = 1, max = 16384))]
@@ -372,7 +476,7 @@ pub struct LiveViewControlState {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::serde_util::present_nonnull"
+        deserialize_with = "validate_optional_viewport_dim"
     )]
     #[ts(optional)]
     #[schemars(with = "u32", range(min = 1, max = 16384))]

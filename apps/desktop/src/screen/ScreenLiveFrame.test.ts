@@ -149,16 +149,29 @@ test("live_frame: fail-closed redaction, human-owner gating, byte/width caps, an
     { kind: "refused", reason: "unavailable" },
   );
 
-  // 4. Local desktop human control refuses user_in_control unless allowHumanOwner === true.
+  // 4. Local desktop human control refuses user_in_control EVEN with allowHumanOwner === true (Rules 1 & 4).
   captureAnswer = { png: validJpeg, width: 720, height: 450, mimeType: "image/jpeg" };
   emit(runtimeId, { ...states.get(runtimeId)!, controller: "human" });
   assert.deepEqual(
     await serveRequest(port, reqId(506), { op: "live_frame", tabRef: ref }, 60_000, () => 0),
     { kind: "refused", reason: "user_in_control" },
   );
+  assert.deepEqual(
+    await serveRequest(port, reqId(507), { op: "live_frame", tabRef: ref, allowHumanOwner: true }, 60_000, () => 0),
+    { kind: "refused", reason: "user_in_control" },
+  );
+  // Once local user goes idle, agent re-claims, and remote paired human acquires human_take_control,
+  // allowHumanOwner === true succeeds while allowHumanOwner === false stays refused.
+  emit(runtimeId, { ...states.get(runtimeId)!, controller: "none" });
+  assert.equal((await serveRequest(port, reqId(510), { op: "claim", tabRef: ref }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await serveRequest(port, reqId(511), { op: "human_take_control", tabRef: ref }, 60_000, () => 0)).kind, "ok");
+  assert.deepEqual(
+    await serveRequest(port, reqId(512), { op: "live_frame", tabRef: ref, allowHumanOwner: false }, 60_000, () => 0),
+    { kind: "refused", reason: "user_in_control" },
+  );
   const allowedHuman = await serveRequest(
     port,
-    reqId(507),
+    reqId(513),
     { op: "live_frame", tabRef: ref, allowHumanOwner: true },
     60_000,
     () => 0,

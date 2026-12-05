@@ -266,7 +266,6 @@ export async function executeTabOp(input: {
     op !== "human_take_control" &&
     op !== "human_release_control" &&
     op !== "human_input" &&
-    op !== "status" &&
     !(op === "live_frame" && request["allowHumanOwner"] === true)
   ) {
     return refused("user_in_control");

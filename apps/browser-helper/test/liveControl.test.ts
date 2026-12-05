@@ -38,6 +38,21 @@ describe("browser-helper human live-view takeover and input", () => {
     });
     expect(blockedAgentClick.outcome).toEqual({ kind: "refused", reason: "user_in_control" });
 
+    // P0-2: close, status, and claim must ALL be refused user_in_control while human takeover is active.
+    for (const [id, op] of [
+      ["lc-agent-close", "close"],
+      ["lc-agent-status", "status"],
+      ["lc-agent-claim", "claim"],
+    ] as const) {
+      const blocked = await manager.handleTabRequest({
+        id,
+        threadKey: "env:t1",
+        request: { op, tabRef: ref },
+      });
+      expect(blocked.outcome).toEqual({ kind: "refused", reason: "user_in_control" });
+    }
+    expect(page.isClosed()).toBe(false);
+
     // live_frame without allowHumanOwner is blocked, with allowHumanOwner succeeds.
     page.liveFrameHook = async () => ({ jpeg: Buffer.from([0xff, 0xd8, 0xff, 0xd9]), width: 720, height: 450 });
     const lfBlocked = await manager.handleTabRequest({
@@ -62,12 +77,19 @@ describe("browser-helper human live-view takeover and input", () => {
     });
     expect(probeYes.outcome).toEqual({ kind: "ok", value: { editable: true } });
 
-    const badShortcut = await manager.handleTabRequest({
-      id: "lc-bad-key",
-      threadKey: "env:t1",
-      request: { op: "human_input", tabRef: ref, event: { type: "key", action: "down", key: "q", code: "KeyQ", modifiers: 4 } },
-    });
-    expect(badShortcut.outcome).toEqual({ kind: "refused", reason: "params_not_allowed" });
+    for (const [id, badEvent] of [
+      ["lc-bad-key-1", { type: "key", action: "down", key: "q", code: "KeyQ", modifiers: 4 }],
+      ["lc-bad-key-2", { type: "key", action: "down", key: "ˆ", code: "KeyI", keyCode: 73, modifiers: 5 }],
+      ["lc-bad-key-3", { type: "key", action: "down", key: "Unidentified", code: "F12", keyCode: 123, modifiers: 0 }],
+      ["lc-bad-key-4", { type: "key", action: "down", key: "Unidentified", code: "", keyCode: 115, modifiers: 1 }],
+    ] as const) {
+      const badShortcut = await manager.handleTabRequest({
+        id,
+        threadKey: "env:t1",
+        request: { op: "human_input", tabRef: ref, event: badEvent },
+      });
+      expect(badShortcut.outcome).toEqual({ kind: "refused", reason: "params_not_allowed" });
+    }
 
     await manager.handleTabRequest({
       id: "lc-mouse-down",

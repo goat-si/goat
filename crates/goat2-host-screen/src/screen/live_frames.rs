@@ -318,16 +318,27 @@ impl BrowserLiveFramesHub {
     }
 
     /// Acquires an exclusive paired-person takeover lease on a browser tab for `conn_id`.
+    /// Checks `alive` under the lease lock both before reserving and before completing so a
+    /// connection that dies or is revoked concurrently can never leave an orphaned takeover lease.
     pub async fn take_control(
         self: &Arc<Self>,
         conn_id: u64,
+        alive: Arc<AtomicBool>,
         thread_id: &ThreadId,
         tab_id: Option<&str>,
         on_revoked: Option<ControlRevokedCallback>,
     ) -> Result<goat2_contracts::LiveViewControlState, LiveViewControlError> {
         self.control
-            .take_control(self, conn_id, thread_id, tab_id, on_revoked)
+            .take_control(self, conn_id, alive, thread_id, tab_id, on_revoked)
             .await
+    }
+
+    pub(crate) fn control_tab_lock(&self, key: &(String, String)) -> Arc<tokio::sync::Mutex<()>> {
+        self.control.tab_op_lock_pub(key)
+    }
+
+    pub(crate) async fn drain_pending_control_releases(&self, key: &(String, String)) {
+        self.control.drain_pending_releases_pub(self, key).await;
     }
 
     pub(crate) fn notify_worker(&self) {
@@ -466,12 +477,16 @@ impl BrowserLiveFramesHub {
         self.wake.notify_one();
     }
 
-    fn handle_desktop_owner_event(&self, owner: TabOwner) {
+    fn handle_desktop_owner_event(self: &Arc<Self>, owner: TabOwner) {
         let is_closed = owner.closed;
         let is_indeterminate = !is_closed && owner.owner == BrowserTabOwner::Indeterminate;
         let is_local_human = !is_closed && owner.owner == BrowserTabOwner::Person;
-        if is_closed || is_indeterminate {
-            self.control.revoke_by_tab_ref(self, &owner.tab_ref);
+        if is_closed {
+            self.control
+                .revoke_by_tab_ref(Arc::clone(self), &owner.tab_ref, false);
+        } else if is_indeterminate {
+            self.control
+                .revoke_by_tab_ref(Arc::clone(self), &owner.tab_ref, true);
         } else {
             self.control.revoke_stale_generation(self, &owner.tab_ref);
         }
@@ -554,10 +569,11 @@ impl BrowserLiveFramesHub {
         }
     }
 
-    fn handle_desktop_owner_lag(&self) {
+    fn handle_desktop_owner_lag(self: &Arc<Self>) {
         // Missed owner events fail closed across every watched browser tab: revoke active
-        // control leases, bump generation to cancel mid-flight/queued JPEGs, and push Paused.
-        self.control.revoke_all(self);
+        // control leases (and release held browser input), bump generation to cancel mid-flight
+        // JPEGs, and push Paused.
+        self.control.revoke_all(Arc::clone(self));
         let gate_gen = self.signal.bump();
         let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
         for entry in viewers.values_mut() {

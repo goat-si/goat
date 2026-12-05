@@ -1367,6 +1367,9 @@ export class FakeHost implements Transport {
         if (this.memory) this.memory.subscribe(frame.subId);
         else this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "memory is not available on this host" });
         return;
+      case "live_view_input":
+        this.emit({ ...this.fail("not_available", "Live view control is not available in this demo."), reqId: frame.reqId });
+        return;
       default:
         if ("reqId" in frame && "clientRequestId" in frame) this.command(frame);
     }

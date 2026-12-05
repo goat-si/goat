@@ -386,9 +386,13 @@ export function createAutomationPorts(deps: {
   /** Opens waiting for their guest: runtime tab id -> settle. */
   const pendingOpens = new Map<string, (tab: AgentTab) => void>();
   let destroyed = false;
-  const liveControlCleaners = new Set<(runtimeTabId: string) => void>();
+  const liveControls = new Set<ReturnType<typeof createAutomationLiveControl>>();
   const clearLiveControlTab = (runtimeTabId: string) => {
-    for (const clean of liveControlCleaners) clean(runtimeTabId);
+    for (const lc of liveControls) lc.forgetTab(runtimeTabId);
+  };
+  const isDispatchingRemoteInput = (runtimeTabId: string) => {
+    for (const lc of liveControls) if (lc.isDispatchingInput(runtimeTabId)) return true;
+    return false;
   };
   /** Every live lease of every port, so destroy() can end them (review P3 on 6f21f94). */
   const allLeases = new Set<(reason: AutomationRefusal["reason"]) => void>();
@@ -432,7 +436,15 @@ export function createAutomationPorts(deps: {
       return;
     }
     // The live indicator delimits input episodes; sticky ownership persists after idle.
-    const humanEpisode = state.controller === "human" && (!tab.humanInputActive || tab.controller !== "human");
+    // Local desktop input during a remote live-view takeover revokes the remote lease immediately
+    // (Rules 1 & 4): bump generation so the host synchronously revokes and pauses live frames.
+    const localRevokedRemote = state.controller === "human" && tab.remoteHumanTakeover === true && !isDispatchingRemoteInput(runtimeTabId);
+    if (localRevokedRemote) {
+      tab.remoteHumanTakeover = false;
+      tab.generation += 1;
+      for (const lc of liveControls) void lc.releaseHeldOnLocalTakeover(runtimeTabId);
+    }
+    const humanEpisode = state.controller === "human" && (!tab.humanInputActive || tab.controller !== "human" || localRevokedRemote);
     tab.humanInputActive = state.controller === "human";
     if (state.controller === "human") tab.controller = "human";
     let reset: SurfaceResetReason | undefined;
@@ -513,7 +525,7 @@ export function createAutomationPorts(deps: {
       if (tab.closed || state === null) return refusal("tab_closed", `Tab ${ref.tabId} is closed.`);
       if (tab.generation !== ref.generation) return refusal("stale_generation", `Tab ${ref.tabId} is at generation ${tab.generation}, not ${ref.generation}.`);
       if (tab.controller === "human") {
-        if (!allowHumanOwner) return refusal("user_in_control", "The person has control of this tab.");
+        if (!allowHumanOwner || tab.remoteHumanTakeover !== true) return refusal("user_in_control", "The person has control of this tab.");
         return { tab, state };
       }
       if (tab.controller !== "agent") return refusal("not_in_control", `Tab ${ref.tabId} is not under agent control.`);
@@ -563,8 +575,7 @@ export function createAutomationPorts(deps: {
       isDisposed: () => disposed || destroyed,
       emitState: (runtimeTabId, tab, state) => emit(runtimeTabId, tab as AgentTab, state),
     });
-    const cleanLiveControl = (runtimeTabId: string) => liveControl.forgetTab(runtimeTabId);
-    liveControlCleaners.add(cleanLiveControl);
+    liveControls.add(liveControl);
     const actions = createAutomationActions({
       threadKey,
       tabs: deps.tabs,
@@ -929,7 +940,8 @@ export function createAutomationPorts(deps: {
         disposed = true;
         for (const lease of [...leases.values()]) lease.end("disconnected");
         offState();
-        liveControlCleaners.delete(cleanLiveControl);
+        liveControls.delete(liveControl);
+        void liveControl.disposeAll();
         for (const end of [...ends]) end();
       },
     };
@@ -944,6 +956,10 @@ export function createAutomationPorts(deps: {
       destroyed = true;
       fence.clear();
       for (const endLease of [...allLeases]) endLease("disconnected");
+      for (const lc of [...liveControls]) {
+        liveControls.delete(lc);
+        void lc.disposeAll();
+      }
       for (const tab of agentTabs.values()) {
         tab.logs?.stop();
         tab.logs = undefined;

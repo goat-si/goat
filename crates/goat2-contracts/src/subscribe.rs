@@ -979,10 +979,10 @@ pub enum ClientFrame {
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
+            deserialize_with = "closed_optional_machine_ref"
         )]
         #[ts(optional)]
-        #[schemars(with = "crate::MachineRef")]
+        #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
         surface: crate::PreviewFrameSurface,
         #[serde(
@@ -1007,10 +1007,10 @@ pub enum ClientFrame {
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
+            deserialize_with = "closed_optional_machine_ref"
         )]
         #[ts(optional)]
-        #[schemars(with = "crate::MachineRef")]
+        #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
         surface: crate::PreviewFrameSurface,
         #[serde(
@@ -1032,10 +1032,10 @@ pub enum ClientFrame {
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
+            deserialize_with = "closed_optional_machine_ref"
         )]
         #[ts(optional)]
-        #[schemars(with = "crate::MachineRef")]
+        #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
         surface: crate::PreviewFrameSurface,
         #[serde(
