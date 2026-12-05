@@ -4381,6 +4381,12 @@ GOAT 1 source pin: `916b5ccc1b2`.
 | `apps/web/src/host/demoFleetMachines.ts`, `?fake=machine-picker` | - (new) | A fake multi-machine fleet for the screen test, e2e and dev web build screenshots. |
 | `apps/web/src/v1/seam/goat2/browser/forwardedShortcuts.ts`, `Goat2BrowserHost.tsx` (forwarded list), `ui-state/v1ShortcutsDispatch.ts` `dispatchForwardedCommand`, `App.tsx` (menu-action route) | `apps/web/src/components/ReopenClosedViewShortcut.tsx:50-63,233-261` | ported: v1's layout chords (sidebar.toggle, sidebar.toggleActivity, rightPanel.toggle/new/close, view.reopenClosed while a closed view exists) forwarded out of a focused guest page from the person's keybindings; rightPanel.toggleMaximized and workspace.focus* left out (no GOAT 2 handler). |
 
+## Composer screenshots fitted and compressed before upload (goat2_ts_p6_voice_offline S5, 2026-12-05)
+
+| GOAT 2 | GOAT 1 (`916b5ccc1b2`) | Treatment |
+|---|---|---|
+| `apps/web/src/v1/lib/{imageCompression,imageCanvas,imageCompression.worker}.ts`, `apps/web/src/v1/packages/client-runtime/src/imageAttachmentSize.ts`, `apps/web/src/v1/packages/shared/src/imageDimensions.ts` (`scripts/v1-lift.d/composer_images.txt`), `heic-to` 1.5.2 | same paths | Verbatim lifts; `heic-to` at GOAT 1's locked version. |
+| `apps/web/src/v1/seam/goat2/useComposerAttachmentUploads.ts` | `apps/web/src/components/chat/useComposerAttachmentIntake.ts:245-346`, `preparingComposerImages.ts` | Adapted: every GIF/JPEG/PNG/WebP/HEIC image runs through `prepareImageForAttachment` (2000 px longest side, under the 10 MB image limit, HEIC to JPEG) one at a time before its upload starts; while it prepares its tile shows as uploading and holds its slot, so sending waits; GOAT 1's "could not be read as an image" and "too large to attach, even after compression" messages. |
 ## Offline voice input: model dialog (goat2_ts_p6_voice_offline S4, 2026-12-05)
 
 GOAT 1 source pin: `916b5ccc1b2`.

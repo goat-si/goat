@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
-import { ATTACHMENT_FILE_MAX_BYTES } from "@goat2/contracts-rs";
+import { ATTACHMENT_FILE_MAX_BYTES, ATTACHMENT_IMAGE_MAX_BYTES } from "@goat2/contracts-rs";
 import { HostClient } from "../../../host/client.ts";
 import { FakeHost } from "../../../host/fakeHost.ts";
 import { demoWorld } from "../../../host/demoWorld.ts";
@@ -212,4 +212,46 @@ it("blocks sending while a failed attachment is staged until removed", async () 
   get().remove(failedItem.id);
   await expect.poll(() => get().hasFailed).toBe(false);
   expect(get().attachments.length).toBe(1);
+});
+
+/** A full-screen Retina screenshot: 3024 x 1964 opaque pixels that PNG cannot shrink, well over the 10 MB image limit. */
+async function retinaScreenshot(): Promise<File> {
+  const width = 3024;
+  const height = 1964;
+  const canvas = new OffscreenCanvas(width, height);
+  const context = canvas.getContext("2d")!;
+  const pixels = context.createImageData(width, height);
+  for (let offset = 0; offset < pixels.data.length; offset += 65_536) {
+    crypto.getRandomValues(pixels.data.subarray(offset, Math.min(offset + 65_536, pixels.data.length)));
+  }
+  for (let alpha = 3; alpha < pixels.data.length; alpha += 4) pixels.data[alpha] = 255;
+  context.putImageData(pixels, 0, 0);
+  const blob = await canvas.convertToBlob({ type: "image/png" });
+  return new File([blob], "Screenshot 2026-12-05 at 10.00.00.png", { type: "image/png" });
+}
+
+it("attaches a large Retina screenshot fitted to 2000 px and under the image limit, as GOAT 1 does", async () => {
+  const { get } = mount(true, "t-copy");
+  await expect.poll(() => get()?.available).toBe(true);
+  const screenshot = await retinaScreenshot();
+  expect(screenshot.size).toBeGreaterThan(ATTACHMENT_IMAGE_MAX_BYTES);
+  get().add([screenshot]);
+  await expect.poll(() => get().attachments.length, { timeout: 60_000 }).toBe(1);
+  const item = get().items[0]!;
+  expect(item.reason).toBeUndefined();
+  expect(item.status).toBe("ready");
+  expect(item.sizeBytes).toBeLessThanOrEqual(ATTACHMENT_IMAGE_MAX_BYTES);
+  const bitmap = await createImageBitmap(await (await fetch(item.previewUrl!)).blob());
+  expect(Math.max(bitmap.width, bitmap.height)).toBe(2000);
+}, 120_000);
+
+it("keeps a small screenshot as it is", async () => {
+  const { get } = mount(true, "t-copy");
+  await expect.poll(() => get()?.available).toBe(true);
+  const canvas = new OffscreenCanvas(640, 400);
+  canvas.getContext("2d")!.fillRect(0, 0, 640, 400);
+  const small = new File([await canvas.convertToBlob({ type: "image/png" })], "small.png", { type: "image/png" });
+  get().add([small]);
+  await expect.poll(() => get().attachments.length, { timeout: 30_000 }).toBe(1);
+  expect(get().items[0]).toMatchObject({ name: "small.png", mimeType: "image/png", sizeBytes: small.size, status: "ready" });
 });

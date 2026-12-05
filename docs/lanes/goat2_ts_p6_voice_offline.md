@@ -74,6 +74,13 @@ stdin/stdout JSON lines, one request at a time:
 | S4 | web: voice model dialog (consent, size, progress), opened from the mic when no model is installed; hidden until the host reports `catalog` | self (TS) |
 | S5 | screenshot attachment in the composer | self (TS) |
 
+S5 audit: SnapShot capture already delivers into the composer's uploads (`ComposerSnapShotAction.tsx`,
+`useComposerAttachmentUploads.ts` `addSnapShot`), and pasted/dropped images upload. The gap against GOAT 1 is image
+preparation: GOAT 2 refused any image over 10 MB ("too large to attach, even after compression" without compressing)
+and sent full-resolution screenshots, while GOAT 1 fits every image to 2000 px and re-encodes it under the limit
+(`useComposerAttachmentIntake.ts:262-285`, `imageAttachmentSize.ts`: Anthropic refuses larger images once a request
+holds more than 20). A full-screen Retina screenshot (3024 x 1964) is over 10 MB as PNG.
+
 ## Status
 
 - S1 LANDED `a04941caa3d` (light check APPROVE @ `fe21db9eb` after one P1 round).

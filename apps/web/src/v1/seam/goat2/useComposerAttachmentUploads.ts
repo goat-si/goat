@@ -7,17 +7,27 @@ import { snapShotResultToFile, type SnapShotCaptureSuccess } from "../../../desk
 import { useClient, useHostSelector } from "../../../host/HostProvider.tsx";
 import { newId } from "../../../host/client.ts";
 import { readAttachmentUpload, releaseAttachmentUpload, retryAttachmentUpload, startAttachmentUpload, useAttachmentUploadStore } from "../../lib/attachmentUploadQueue";
+import { isHeicImageFile, prepareImageForAttachment } from "../../lib/imageCompression";
 import type { ComposerFileAttachment, ComposerImageAttachment } from "../../composerDraftStore";
 import { attachmentUploadAvailable, subscribeAttachmentUploadAvailability } from "../state/attachments";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { installTimelineHost } from "./timeline/hostItems";
 
-type FileEntry = { attachment: ComposerImageAttachment | ComposerFileAttachment; error?: string; snapShotContext?: DesktopSnapShotContext };
+/** `preparing`: an image being fitted to 2000 px and compressed under the image limit before its upload starts. */
+type FileEntry = { attachment: ComposerImageAttachment | ComposerFileAttachment; error?: string; snapShotContext?: DesktopSnapShotContext; preparing?: boolean };
 export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string; retryable?: boolean; snapShotContext?: DesktopSnapShotContext };
 export type ComposerUploads = { available: boolean; add: (files: File[]) => void; addSnapShot?: (result: SnapShotCaptureSuccess) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
 
 const imageTypes = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
 const imageExtensions: Record<string, string> = { gif: "image/gif", jpeg: "image/jpeg", jpg: "image/jpeg", png: "image/png", webp: "image/webp" };
+
+/**
+ * Every image is prepared before upload as GOAT 1 does (useComposerAttachmentIntake.ts:262-285 @ 916b5ccc1b2): fitted to
+ * 2000 px on its longest side (Anthropic refuses larger images once a request holds more than 20, so one Retina
+ * screenshot would break later turns, client-runtime imageAttachmentSize.ts) and re-encoded under the image limit; HEIC
+ * becomes JPEG. Other image types keep the unsupported-type refusal below.
+ */
+const preparable = (file: File, mimeType: string) => imageTypes.has(mimeType) || isHeicImageFile(file);
 
 /**
  * The thread an upload is minted for. A thread on another machine (machine set) is not on this host, so its files are
@@ -53,6 +63,7 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
 
   const appendFiles = (files: File[], snapShotContext?: DesktopSnapShotContext) => {
     const added: FileEntry[] = [];
+    const toPrepare: Array<{ id: string; file: File }> = [];
     const existing = entriesRef.current.filter((entry) => !entry.error);
     let count = existing.length;
     let imageBytes = existing.reduce((total, entry) => total + (entry.attachment.mimeType.toLowerCase().startsWith("image/") ? entry.attachment.sizeBytes : 0), 0);
@@ -61,7 +72,8 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
       let mimeType = file.type.toLowerCase();
       if (!mimeType || mimeType === "application/octet-stream") mimeType = imageExtensions[name.split(".").at(-1)?.toLowerCase() ?? ""] ?? mimeType;
       const imageLike = mimeType.startsWith("image/");
-      const image = imageLike && mimeType !== "image/svg+xml";
+      const prepare = preparable(file, mimeType);
+      const image = prepare || (imageLike && mimeType !== "image/svg+xml");
       const id = newId();
       const entry: FileEntry = image
         ? {
@@ -72,8 +84,8 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
             attachment: { type: "file", id, name, mimeType: mimeType || "application/octet-stream", sizeBytes: file.size, file },
             ...(snapShotContext ? { snapShotContext } : {}),
           };
-      if (image && !imageTypes.has(mimeType)) entry.error = `'${name}' is not a supported image type. Attach GIF, HEIC, HEIF, JPEG, PNG, or WebP images.`;
-      else if (image && file.size > ATTACHMENT_IMAGE_MAX_BYTES) entry.error = `'${name}' is too large to attach, even after compression.`;
+      if (image && !prepare && !imageTypes.has(mimeType)) entry.error = `'${name}' is not a supported image type. Attach GIF, HEIC, HEIF, JPEG, PNG, or WebP images.`;
+      else if (image && !prepare && file.size > ATTACHMENT_IMAGE_MAX_BYTES) entry.error = `'${name}' is too large to attach, even after compression.`;
       else if (!image && file.size > ATTACHMENT_FILE_MAX_BYTES) entry.error = `'${name}' exceeds the 50 MB attachment limit.`;
       else if (file.size === 0) entry.error = `'${name}' is empty or could not be read.`;
       else if (count >= ATTACHMENTS_PER_INPUT_MAX) entry.error = `You can attach up to ${ATTACHMENTS_PER_INPUT_MAX} files per message.`;
@@ -81,13 +93,42 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
       else if (!available) entry.error = "Attachments are unavailable.";
       else {
         count++;
-        if (imageLike) imageBytes += file.size;
-        startAttachmentUpload({ environmentId: GOAT2_ENVIRONMENT_ID, image: entry.attachment, ...uploadTarget(threadId, machine) });
+        if (imageLike) imageBytes += prepare ? Math.min(file.size, ATTACHMENT_IMAGE_MAX_BYTES) : file.size;
+        if (prepare) {
+          entry.preparing = true;
+          toPrepare.push({ id, file });
+        } else {
+          startAttachmentUpload({ environmentId: GOAT2_ENVIRONMENT_ID, image: entry.attachment, ...uploadTarget(threadId, machine) });
+        }
       }
       added.push(entry);
     }
     entriesRef.current = [...entriesRef.current, ...added];
     setEntries(entriesRef.current);
+    if (toPrepare.length > 0) void prepareImages(toPrepare);
+  };
+
+  /** One image at a time (GOAT 1 compresses sequentially); a tile removed meanwhile is dropped. */
+  const prepareImages = async (images: ReadonlyArray<{ id: string; file: File }>) => {
+    for (const { id, file } of images) {
+      const result = await prepareImageForAttachment(file, ATTACHMENT_IMAGE_MAX_BYTES).catch(() => ({ ok: false, reason: "unreadable" }) as const);
+      const index = entriesRef.current.findIndex(({ attachment }) => attachment.id === id);
+      const current = entriesRef.current[index];
+      if (!current?.preparing) continue;
+      const name = file.name || "image";
+      let next: FileEntry;
+      if (!result.ok) {
+        next = { ...current, preparing: false, error: result.reason === "unreadable" ? `'${name}' could not be read as an image.` : `'${name}' is too large to attach, even after compression.` };
+      } else {
+        const prepared = result.file;
+        if (current.attachment.type === "image") URL.revokeObjectURL(current.attachment.previewUrl);
+        const attachment: ComposerImageAttachment = { type: "image", id, name: prepared.name || name, mimeType: prepared.type || current.attachment.mimeType, sizeBytes: prepared.size, file: prepared, previewUrl: URL.createObjectURL(prepared) };
+        next = { attachment, ...(current.snapShotContext ? { snapShotContext: current.snapShotContext } : {}) };
+        startAttachmentUpload({ environmentId: GOAT2_ENVIRONMENT_ID, image: attachment, ...uploadTarget(threadId, machine) });
+      }
+      entriesRef.current = entriesRef.current.map((entry, at) => (at === index ? next : entry));
+      setEntries(entriesRef.current);
+    }
   };
 
   const add = useCallback((files: File[]) => {
@@ -110,7 +151,7 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
   }, []);
   const retry = (id: string) => {
     const found = entriesRef.current.find(({ attachment }) => attachment.id === id);
-    if (!found || found.error) return;
+    if (!found || found.error || found.preparing) return;
     retryAttachmentUpload({
       environmentId: GOAT2_ENVIRONMENT_ID,
       image: found.attachment,
@@ -135,9 +176,9 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
     entriesRef.current = remaining;
     setEntries(remaining);
   };
-  const items: ComposerUploadItem[] = visibleEntries.map(({ attachment, error, snapShotContext }) => {
+  const items: ComposerUploadItem[] = visibleEntries.map(({ attachment, error, snapShotContext, preparing }) => {
     const state = uploadStates[attachment.id] ?? readAttachmentUpload(attachment.id, GOAT2_ENVIRONMENT_ID);
-    const status = error ? "failed" : state?.status ?? "uploading";
+    const status = error ? "failed" : preparing ? "uploading" : state?.status ?? "uploading";
     return { id: attachment.id, type: attachment.type, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.sizeBytes,
       ...(attachment.type === "image" ? { previewUrl: attachment.previewUrl } : {}),
       ...(snapShotContext ? { snapShotContext } : {}),
