@@ -115,6 +115,23 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
      gate on the combined tip, one push, one CI run for the whole train. Red gate: it bisects by squash, names the
      squash that broke and pushes nothing; the desk drops that branch (and branches stacked on it) and reruns. A red
      CI on a pushed train is bisected the same way, by squash commit.
+     **Precheck first (owner 2026-12-05):** before the long macOS gate the desk runs `scripts/train-precheck.sh
+     <branch>@<sha> ...` on an idle Linux machine (cc-12/13/14, GOAT task; it needs a GOAT 1 checkout at V1_REF for
+     the v1 lift check, landing-speed.md 4.3): the same squashes on origin/goat2, only
+     the compile and the cheap combined checks (contracts tests, typecheck, ratchets, v1 lift, markers), every
+     offender named and dropped; no lock, no push. The desk bounces the offenders and gates the rest. The gate itself
+     runs that cheap stage right after `cargo check` and before clippy and the long tests (landing-speed.md 4.4).
+     **Desk B pre-gates on Desk A's candidate (owner 2026-12-05):** Desk A runs every train with
+     `--publish-candidate deskA`; an idle Desk B gates the next Rust train with `--batch --on-candidate deskA ...`
+     on top of Desk A's in-flight tip and lands it as a fast-forward, without re-gating, only if goat2 becomes exactly
+     that candidate; otherwise it prints DISCARDED, pushes nothing (exit 5) and reruns as a normal train
+     (landing-speed.md 4.8). Flake rule unchanged: isolated 3x rerun, then `GOAT2_MERGE_SKIP_TESTS` + a deflake lane.
+     **Sharded long stage (owner 2026-12-05, opt-in):** `--batch --shard local:2[,jun@macbookpro2]` runs the long
+     test stage as one queue over two slots on the desk and every idle shard Mac (same verdict rules; every red binary is
+     rerun alone 3x on the desk itself; landing-speed.md 4.4 and section 7 row 10).
+     **Resumable rounds (owner 2026-12-05):** `--batch` records every passed stage by its inputs (Rust inputs = paths
+     outside `RUST_FREE`; per test binary with `--shard`), so a rerun with one more skip, or after a TS/docs-only goat2
+     move, keeps what passed; every red binary gets 3 isolated reruns before it can fail the round.
   4. **Push early when others depend on you.** A lane whose work other lanes build on pushes its branch as soon as
      the shared part is stable, so dependents start from it; after it lands they rebase onto goat2.
   5. **Do not wait for CI on a base that is red for a recorded reason** (the failing job and the lane fixing it are
@@ -133,6 +150,7 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
      gets a finished result.
   10. After the push the squash SHA is reported (the desk tells each lane; a self-landing lane uses origin.report or
      thread.report_result) and the lane ends.
+  11. Desk rules for pipelined trains, candidate conflicts, moving tips, flakes, sharding and ratchets: `docs/operations/landing-speed.md`.
 - **Speed rules (owner 2026-11-30 "squash, it is too slow"):**
   1. **Squash only.** Every merge goes through `bash <(git show origin/goat2:scripts/lane-merge.sh) goat2_<lane> "<what>"`
      (always the current script from goat2). No `git merge --no-ff` into goat2 any more; the manual block below is
@@ -185,8 +203,10 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   2. runs **the diff-scoped smart gate with no lock held** in your own worktree (Speed rule 2 above;
      `--full-tests` for the whole workspace), so every machine gates in parallel;
   3. takes this machine's lock + the cross-machine ref lock **only to push** (seconds). If goat2 moved meanwhile and
-     the new commits share **no path** with yours, no shared manifest/lockfile on both sides
-     (`Cargo.toml`, `Cargo.lock`, `package.json`, `pnpm-lock.yaml`, `rust-toolchain.toml`) and not
+     the new commits share **no path** with yours, no manifest of the same class on both sides (Rust: `Cargo.toml`,
+     `Cargo.lock`, `rust-toolchain.toml`; Node: `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`; the Node
+     files Rust tests read, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `apps/*-helper/package.json` and
+     `packages/secret-redaction/package.json`, count in both classes; Desk B 2026-12-05) and not
      `crates/goat2-contracts/` on both sides, it cherry-picks onto the new goat2 and pushes **without re-gating**,
      then runs a post-push compile check (`cargo check --workspace --all-targets`, `pnpm -r typecheck`). Otherwise it
      re-gates on the new goat2 (outside the lock) and retries, up to 4 rounds;

@@ -112,12 +112,35 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "engine_diagnosis" => roundtrip::<EngineDiagnosis>(value),
         "provider_usage_snapshot" => roundtrip::<ProviderUsageSnapshot>(value),
         "usage_ledger_snapshot" => roundtrip::<UsageLedgerSnapshot>(value),
+        "pull_request_permissions_result" => roundtrip::<PullRequestPermissionsResult>(value),
+        "pull_request_action_input" => roundtrip::<PullRequestActionInput>(value),
+        "pull_request_update_input" => roundtrip::<PullRequestUpdateInput>(value),
+        "pull_request_comment_input" => roundtrip::<PullRequestCommentInput>(value),
+        "pull_request_comment_update_input" => roundtrip::<PullRequestCommentUpdateInput>(value),
+        "pull_request_submit_review_input" => roundtrip::<PullRequestSubmitReviewInput>(value),
+        "pull_request_thread_reply_input" => roundtrip::<PullRequestThreadReplyInput>(value),
+        "pull_request_thread_resolution_input" => {
+            roundtrip::<PullRequestThreadResolutionInput>(value)
+        }
+        "pull_request_reaction_input" => roundtrip::<PullRequestReactionInput>(value),
+        "pull_request_reviewer_candidates_input" => {
+            roundtrip::<PullRequestReviewerCandidatesInput>(value)
+        }
+        "pull_request_reviewer_request_input" => {
+            roundtrip::<PullRequestReviewerRequestInput>(value)
+        }
+        "pull_request_label_change_input" => roundtrip::<PullRequestLabelChangeInput>(value),
+        "pull_request_reviewer_candidate_list" => {
+            roundtrip::<PullRequestReviewerCandidateList>(value)
+        }
+        "pull_request_label_candidate_list" => roundtrip::<PullRequestLabelCandidateList>(value),
         "pull_request_detail_tab" => roundtrip::<PullRequestDetailTab>(value),
         "pull_request_list_state" => roundtrip::<PullRequestListState>(value),
         "pull_request_involvement" => roundtrip::<PullRequestInvolvement>(value),
         "pull_request_list_cursor" => roundtrip::<PullRequestListCursor>(value),
         "pull_request_list_result" => roundtrip::<PullRequestListResult>(value),
         "pull_request_summary" => roundtrip::<PullRequestSummary>(value),
+        "thread_card_pull_request" => roundtrip::<ThreadCardPullRequest>(value),
         "pull_request_ref" => roundtrip::<PullRequestRef>(value),
         "pull_request_detail" => roundtrip::<PullRequestDetail>(value),
         "pull_request_check" => roundtrip::<PullRequestCheck>(value),
@@ -135,6 +158,9 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "pull_request_diff_revision" => roundtrip::<PullRequestDiffRevision>(value),
         "pull_request_read_args" => roundtrip::<PullRequestReadArgs>(value),
         "pull_request_diff_args" => roundtrip::<PullRequestDiffArgs>(value),
+        "git_prepare_pull_request_thread_args" => {
+            roundtrip::<GitPreparePullRequestThreadArgs>(value)
+        }
         "pull_request_omitted_file_stat" => roundtrip::<PullRequestOmittedFileStat>(value),
         "pull_request_diff_result" => roundtrip::<PullRequestDiffResult>(value),
         "pull_request_diff_file_contents_args" => {
@@ -143,6 +169,7 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "pull_request_diff_file_contents_result" => {
             roundtrip::<PullRequestDiffFileContentsResult>(value)
         }
+        "pull_request_linked_thread" => roundtrip::<PullRequestLinkedThread>(value),
         "pull_request_linked_threads" => roundtrip::<PullRequestLinkedThreads>(value),
         "merge_capabilities" => roundtrip::<MergeCapabilities>(value),
         "forge_provider_status" => roundtrip::<ForgeProviderStatus>(value),
@@ -361,12 +388,27 @@ fn schema(root: &str) -> Value {
         "engine_diagnosis" => s!(EngineDiagnosis),
         "provider_usage_snapshot" => s!(ProviderUsageSnapshot),
         "usage_ledger_snapshot" => s!(UsageLedgerSnapshot),
+        "pull_request_permissions_result" => s!(PullRequestPermissionsResult),
+        "pull_request_action_input" => s!(PullRequestActionInput),
+        "pull_request_update_input" => s!(PullRequestUpdateInput),
+        "pull_request_comment_input" => s!(PullRequestCommentInput),
+        "pull_request_comment_update_input" => s!(PullRequestCommentUpdateInput),
+        "pull_request_submit_review_input" => s!(PullRequestSubmitReviewInput),
+        "pull_request_thread_reply_input" => s!(PullRequestThreadReplyInput),
+        "pull_request_thread_resolution_input" => s!(PullRequestThreadResolutionInput),
+        "pull_request_reaction_input" => s!(PullRequestReactionInput),
+        "pull_request_reviewer_candidates_input" => s!(PullRequestReviewerCandidatesInput),
+        "pull_request_reviewer_request_input" => s!(PullRequestReviewerRequestInput),
+        "pull_request_label_change_input" => s!(PullRequestLabelChangeInput),
+        "pull_request_reviewer_candidate_list" => s!(PullRequestReviewerCandidateList),
+        "pull_request_label_candidate_list" => s!(PullRequestLabelCandidateList),
         "pull_request_detail_tab" => s!(PullRequestDetailTab),
         "pull_request_list_state" => s!(PullRequestListState),
         "pull_request_involvement" => s!(PullRequestInvolvement),
         "pull_request_list_cursor" => s!(PullRequestListCursor),
         "pull_request_list_result" => s!(PullRequestListResult),
         "pull_request_summary" => s!(PullRequestSummary),
+        "thread_card_pull_request" => s!(ThreadCardPullRequest),
         "pull_request_ref" => s!(PullRequestRef),
         "pull_request_detail" => s!(PullRequestDetail),
         "pull_request_check" => s!(PullRequestCheck),
@@ -384,10 +426,12 @@ fn schema(root: &str) -> Value {
         "pull_request_diff_revision" => s!(PullRequestDiffRevision),
         "pull_request_read_args" => s!(PullRequestReadArgs),
         "pull_request_diff_args" => s!(PullRequestDiffArgs),
+        "git_prepare_pull_request_thread_args" => s!(GitPreparePullRequestThreadArgs),
         "pull_request_omitted_file_stat" => s!(PullRequestOmittedFileStat),
         "pull_request_diff_result" => s!(PullRequestDiffResult),
         "pull_request_diff_file_contents_args" => s!(PullRequestDiffFileContentsArgs),
         "pull_request_diff_file_contents_result" => s!(PullRequestDiffFileContentsResult),
+        "pull_request_linked_thread" => s!(PullRequestLinkedThread),
         "pull_request_linked_threads" => s!(PullRequestLinkedThreads),
         "merge_capabilities" => s!(MergeCapabilities),
         "forge_provider_status" => s!(ForgeProviderStatus),
@@ -1551,4 +1595,126 @@ fn remote_thread_reads_require_a_valid_machine_when_present() {
             assert!(!validator("client_frame").is_valid(&frame));
         }
     }
+}
+
+#[test]
+fn thread_card_start_hold_and_run_stop_roundtrip_and_reject_null() {
+    let base: Value =
+        serde_json::from_str(include_str!("fixtures/thread_card/example.json")).unwrap();
+    let mut held = base.clone();
+    held["startHold"] = serde_json::json!({
+        "runId": "run-1",
+        "reason": "unowned_turn",
+        "nativeTurnId": "turn-9",
+    });
+    held["runStop"] = serde_json::json!({
+        "runId": "run-1",
+        "requestedAt": "2026-12-04T10:00:00Z",
+        "unresponsiveAt": "2026-12-04T10:00:05Z",
+        "background": false,
+    });
+    assert_eq!(decode("thread_card", held.clone()).unwrap(), held);
+    assert!(validator("thread_card").is_valid(&held));
+
+    let parsed: ThreadCard = serde_json::from_value(held.clone()).unwrap();
+    assert_eq!(
+        parsed.start_hold,
+        Some(goat2_contracts::RunStartHold {
+            run_id: goat2_contracts::RunId::new("run-1"),
+            reason: goat2_contracts::RunStartHoldReason::UnownedTurn,
+            native_turn_id: Some("turn-9".to_owned()),
+        })
+    );
+    assert_eq!(
+        parsed.run_stop,
+        Some(goat2_contracts::RunStopState {
+            run_id: goat2_contracts::RunId::new("run-1"),
+            requested_at: goat2_contracts::IsoDateTime("2026-12-04T10:00:00Z".to_owned()),
+            unresponsive_at: Some(goat2_contracts::IsoDateTime(
+                "2026-12-04T10:00:05Z".to_owned()
+            )),
+            background: false,
+        })
+    );
+
+    let mut survivor = held.clone();
+    survivor["startHold"] = serde_json::json!({
+        "runId": "run-2",
+        "reason": "restart_survivor",
+    });
+    assert_eq!(decode("thread_card", survivor.clone()).unwrap(), survivor);
+    assert!(validator("thread_card").is_valid(&survivor));
+
+    for key in ["startHold", "runStop"] {
+        let mut bad = base.clone();
+        bad[key] = Value::Null;
+        assert!(decode("thread_card", bad.clone()).is_err(), "{key}: null");
+        assert!(
+            !validator("thread_card").is_valid(&bad),
+            "schema accepted {key}: null"
+        );
+    }
+
+    let mut bad_hold = held.clone();
+    bad_hold["startHold"]["nativeTurnId"] = Value::Null;
+    assert!(decode("thread_card", bad_hold.clone()).is_err());
+    assert!(!validator("thread_card").is_valid(&bad_hold));
+
+    let mut bad_stop = held.clone();
+    bad_stop["runStop"]["unresponsiveAt"] = Value::Null;
+    assert!(decode("thread_card", bad_stop.clone()).is_err());
+    assert!(!validator("thread_card").is_valid(&bad_stop));
+
+    let decl = <ThreadCard as ts_rs::TS>::decl(&ts_rs::Config::default());
+    assert!(decl.contains("startHold?: RunStartHold"), "{decl}");
+    assert!(decl.contains("runStop?: RunStopState"), "{decl}");
+}
+
+#[test]
+fn stop_held_turn_frame_and_outcome_roundtrip_and_reject_unknown() {
+    let frame = serde_json::json!({
+        "type": "stop_held_turn",
+        "reqId": "req-hold-1",
+        "clientRequestId": "cid-hold-1",
+        "threadId": "thr-hold-1",
+        "nativeTurnId": "turn-foreign-1",
+    });
+    assert_eq!(decode("client_frame", frame.clone()).unwrap(), frame);
+    assert!(validator("client_frame").is_valid(&frame));
+
+    let mut null_turn = frame.clone();
+    null_turn["nativeTurnId"] = Value::Null;
+    assert!(decode("client_frame", null_turn.clone()).is_err());
+    assert!(!validator("client_frame").is_valid(&null_turn));
+
+    let mut extra_field = frame.clone();
+    extra_field["unexpected"] = Value::Bool(true);
+    assert!(decode("client_frame", extra_field.clone()).is_err());
+    assert!(!validator("client_frame").is_valid(&extra_field));
+
+    for outcome in ["stopped", "stopping", "none"] {
+        let result = serde_json::json!({
+            "type": "command_result",
+            "reqId": "req-hold-1",
+            "ok": true,
+            "value": {
+                "threadId": "thr-hold-1",
+                "stopHeldTurnOutcome": outcome,
+            },
+        });
+        assert_eq!(decode("host_frame", result.clone()).unwrap(), result);
+        assert!(validator("host_frame").is_valid(&result));
+    }
+
+    let bad_outcome = serde_json::json!({
+        "type": "command_result",
+        "reqId": "req-hold-1",
+        "ok": true,
+        "value": {
+            "threadId": "thr-hold-1",
+            "stopHeldTurnOutcome": "maybe",
+        },
+    });
+    assert!(decode("host_frame", bad_outcome.clone()).is_err());
+    assert!(!validator("host_frame").is_valid(&bad_outcome));
 }

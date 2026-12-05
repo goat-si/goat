@@ -32,7 +32,7 @@ use goat2_host::forge::protocol::{
 };
 use goat2_host::forge::{
     DispatchFence, ExecutionContext, ForgeBackend, ForgeBackendError, ForgeOperation, ForgeRead,
-    ForgeService, PullRequestRef, ScopedForgeBackend,
+    ForgeService, PrReadParams, PullRequestRef, ScopedForgeBackend,
 };
 use goat2_host::secrets::SecretValue;
 use goat2_host::stall::StallRecorder;
@@ -101,6 +101,7 @@ async fn cwd_only_git_writes_require_explicit_intent() {
 
 #[derive(Default)]
 struct MockForgeBackend {
+    checkout_calls: AtomicUsize,
     summary_calls: AtomicUsize,
     detail_calls: AtomicUsize,
     provider_calls: AtomicUsize,
@@ -111,6 +112,7 @@ struct MockForgeBackend {
 impl MockForgeBackend {
     fn with_detail(detail: ProtoDetail) -> Arc<Self> {
         Arc::new(Self {
+            checkout_calls: AtomicUsize::new(0),
             summary_calls: AtomicUsize::new(0),
             detail_calls: AtomicUsize::new(0),
             provider_calls: AtomicUsize::new(0),
@@ -141,6 +143,24 @@ impl MockForgeBackend {
 
 #[async_trait]
 impl ForgeBackend for MockForgeBackend {
+    async fn read_pr(
+        &self,
+        request: &PullRequestRef,
+        params: &PrReadParams,
+    ) -> Result<ForgeRead, ForgeBackendError> {
+        if request.number.get() == 404 && matches!(params, PrReadParams::CheckoutInfo) {
+            return Err(Box::new(goat2_host::forge::ForgeError::NotFound));
+        }
+        if matches!(params, PrReadParams::CheckoutInfo) {
+            self.checkout_calls.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(match params {
+            PrReadParams::CheckoutInfo => ForgeRead::CheckoutInfo(goat2_host::forge::checkout_info::CheckoutInfo { number: request.number, title: "Test PR".into(), url: format!("https://github.com/{}/pull/{}", request.repository, request.number), base_branch: "main".into(), head_branch: "feature".into(), head_sha: None, head_repository_name_with_owner: None, is_cross_repository: false, head_ref: format!("refs/pull/{}/head", request.number), head_repository_clone_url: None }),
+            PrReadParams::Timeline => ForgeRead::Timeline(serde_json::from_value(json!({"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[],"commits":[]})).unwrap()),
+            PrReadParams::Diff { .. } => ForgeRead::Diff(goat2_contracts::PullRequestDiffResult { patch: "test patch".into(), truncated: false, next_cursor: None, omitted_file_stats: None, revision: None, withheld_files_readable: None }),
+            PrReadParams::Contents { .. } => ForgeRead::DiffFileContents(goat2_contracts::PullRequestDiffFileContentsResult { old_contents: "old".into(), new_contents: "new".into() }),
+        })
+    }
     async fn read_pull_request(
         &self,
         _request: &PullRequestRef,
@@ -175,6 +195,208 @@ impl ForgeBackend for MockForgeBackend {
         self.provider_calls.fetch_add(1, Ordering::SeqCst);
         Ok(self.providers.lock().unwrap().clone())
     }
+}
+
+#[tokio::test]
+async fn pr_checkout_is_idempotent_and_confines_cwd() {
+    let root = PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/pr_host_methods/checkout_host");
+    if root.exists() {
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    let bare = root.join("origin.git");
+    let work = root.join("work");
+    let data = root.join("data");
+    let outside = root.join("outside");
+    for p in [&bare, &work, &data, &outside] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    run_git(&bare, &["init", "--bare", "--initial-branch=main"]);
+    run_git(&work, &["init", "--initial-branch=main"]);
+    std::fs::write(work.join("file"), "initial").unwrap();
+    run_git(&work, &["add", "file"]);
+    run_git(&work, &["commit", "-m", "initial"]);
+    run_git(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    run_git(&work, &["checkout", "-b", "feature"]);
+    run_git(
+        &work,
+        &[
+            "push",
+            "origin",
+            "HEAD:refs/pull/42/head",
+            "HEAD:refs/heads/feature",
+        ],
+    );
+    run_git(&work, &["checkout", "main"]);
+    run_git(&work, &["branch", "-D", "feature"]);
+    run_git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/owner/repo.git",
+        ],
+    );
+    run_git(
+        &work,
+        &[
+            "config",
+            &format!("url.file://{}.insteadOf", bare.display()),
+            "https://github.com/owner/repo.git",
+        ],
+    );
+    let mut detail = sample_detail(PullRequestChecksState::Passing, "success");
+    detail.summary.head_branch = "feature".into();
+    let backend = MockForgeBackend::with_detail(detail);
+    let (host, mut ws, server) = start_ws_host(&data, backend.clone(), MockPrDriver::new()).await;
+    let tid = start_thread(&host, &work).await;
+    send_json(&mut ws, json!({"type":"git_prepare_pull_request_thread", "reqId":"missing", "clientRequestId":"missing", "cwd":work, "threadId":tid, "reference":{"host":"github.com", "repository":"owner/repo", "number":404}, "mode":"local"})).await;
+    let missing = recv_until(&mut ws, |v| v["reqId"] == "missing").await;
+    assert_eq!(missing["error"]["reason"], "not_found", "{missing}");
+    let mut frame = json!({"type":"git_prepare_pull_request_thread", "reqId":"one", "clientRequestId":"checkout-once", "cwd":work, "threadId":tid, "reference":"#42", "mode":"local"});
+    let original = frame.clone();
+    send_json(&mut ws, frame.clone()).await;
+    let first = recv_until(&mut ws, |v| v["reqId"] == "one").await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(
+        first["value"]["gitPreparePullRequestThread"]["branch"],
+        "feature"
+    );
+    frame["reqId"] = "two".into();
+    send_json(&mut ws, frame.clone()).await;
+    let second = recv_until(&mut ws, |v| v["reqId"] == "two").await;
+    assert_eq!(
+        second["value"]["gitPreparePullRequestThread"],
+        first["value"]["gitPreparePullRequestThread"]
+    );
+    assert_eq!(second["value"]["deduped"], true);
+    assert_eq!(backend.checkout_calls.load(Ordering::SeqCst), 1);
+    run_git(&work, &["checkout", "main"]);
+    let mut create = json!({"type":"git_prepare_pull_request_thread", "reqId":"worktree-one", "clientRequestId":"worktree-one", "cwd":work, "threadId":tid, "reference":"#42", "mode":"worktree"});
+    send_json(&mut ws, create.clone()).await;
+    let created = recv_until(&mut ws, |v| v["reqId"] == "worktree-one").await;
+    assert_eq!(created["ok"], true, "{created}");
+    let target = PathBuf::from(
+        created["value"]["gitPreparePullRequestThread"]["worktreePath"]
+            .as_str()
+            .unwrap(),
+    );
+    let other_tid = start_thread_keyed(&host, "start-other-pr-thread", &target).await;
+    let mut linked = sample_detail(PullRequestChecksState::Passing, "success").summary;
+    linked.head_branch = "feature".into();
+    host.forge()
+        .link_thread_pr(tid.as_str().into(), work.clone(), linked.clone());
+    host.forge()
+        .link_thread_pr(other_tid.as_str().into(), target.clone(), linked);
+    let before = run_git(&target, &["rev-parse", "HEAD"]);
+    create["reqId"] = "worktree-two".into();
+    create["clientRequestId"] = "worktree-two".into();
+    send_json(&mut ws, create).await;
+    let refused = recv_until(&mut ws, |v| v["reqId"] == "worktree-two").await;
+    assert_eq!(
+        refused["error"]["reason"], "failed_precondition",
+        "{refused}"
+    );
+    assert_eq!(run_git(&target, &["rev-parse", "HEAD"]), before);
+    let calls_after_worktrees = backend.checkout_calls.load(Ordering::SeqCst);
+    frame["reqId"] = "outside".into();
+    frame["clientRequestId"] = "outside".into();
+    frame["cwd"] = json!(outside);
+    send_json(&mut ws, frame.clone()).await;
+    let denied = recv_until(&mut ws, |v| v["reqId"] == "outside").await;
+    assert_eq!(denied["ok"], false, "{denied}");
+    frame["reqId"] = "outside-again".into();
+    send_json(&mut ws, frame).await;
+    let denied_again = recv_until(&mut ws, |v| v["reqId"] == "outside-again").await;
+    assert_eq!(denied_again["error"], denied["error"]);
+    assert_eq!(
+        backend.checkout_calls.load(Ordering::SeqCst),
+        calls_after_worktrees
+    );
+    ws.close(None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while ws.next().await.is_some() {}
+    })
+    .await
+    .unwrap();
+    host.shutdown().await;
+    server.abort();
+    let _ = server.await;
+    drop(ws);
+    drop(host);
+    let mut crash = original.clone();
+    crash["reqId"] = "crash-replay".into();
+    crash["clientRequestId"] = "checkout-crash".into();
+    let mut crash_args = crash.clone();
+    crash_args.as_object_mut().unwrap().remove("reqId");
+    let keys = goat2_host_ports::mcp::keys::KeysHandle(goat2_host_ports::mcp::keys::Keys::Durable(
+        Arc::new(
+            goat2_host_ports::mcp::keys::KeyStore::open(
+                &data,
+                goat2_host_ports::mcp::keys::now_ms(),
+            )
+            .unwrap(),
+        ),
+    ));
+    assert!(matches!(
+        goat2_host_ports::core::command_receipts::reserve_checkout(
+            &keys,
+            "checkout-crash",
+            &crash_args
+        )
+        .await
+        .unwrap(),
+        goat2_host_ports::core::command_receipts::CheckoutReservation::Fresh
+    ));
+    std::fs::write(work.join("README.md"), "simulated crash mutation\n").unwrap();
+    run_git(&work, &["add", "README.md"]);
+    run_git(&work, &["commit", "-m", "simulated mutation"]);
+    let crash_head = run_git(&work, &["rev-parse", "HEAD"]);
+    drop(keys);
+    let (restarted, mut ws, server) =
+        start_ws_host(&data, backend.clone(), MockPrDriver::new()).await;
+    send_json(&mut ws, crash.clone()).await;
+    let unknown = recv_until(&mut ws, |v| v["reqId"] == "crash-replay").await;
+    assert_eq!(unknown["error"]["reason"], "unknown_outcome", "{unknown}");
+    assert_eq!(unknown["error"]["retryable"], false);
+    crash["reqId"] = "crash-replay-again".into();
+    send_json(&mut ws, crash).await;
+    let unknown_again = recv_until(&mut ws, |v| v["reqId"] == "crash-replay-again").await;
+    assert_eq!(unknown_again["error"], unknown["error"]);
+    assert_eq!(run_git(&work, &["rev-parse", "HEAD"]), crash_head);
+    assert_eq!(
+        backend.checkout_calls.load(Ordering::SeqCst),
+        calls_after_worktrees
+    );
+    let mut replay = original;
+    replay["reqId"] = "after-restart".into();
+    send_json(&mut ws, replay.clone()).await;
+    let after = recv_until(&mut ws, |v| v["reqId"] == "after-restart").await;
+    assert_eq!(after["ok"], true, "{after}");
+    assert_eq!(
+        after["value"]["gitPreparePullRequestThread"],
+        first["value"]["gitPreparePullRequestThread"]
+    );
+    assert_eq!(
+        backend.checkout_calls.load(Ordering::SeqCst),
+        calls_after_worktrees
+    );
+    replay["reqId"] = "conflict-after-restart".into();
+    replay["reference"] = "#43".into();
+    send_json(&mut ws, replay).await;
+    let conflict = recv_until(&mut ws, |v| v["reqId"] == "conflict-after-restart").await;
+    assert_eq!(
+        conflict["error"]["reason"], "idempotency_conflict",
+        "{conflict}"
+    );
+    restarted.shutdown().await;
+    server.abort();
 }
 
 #[derive(Default)]
@@ -338,6 +560,9 @@ impl ForgePrDriver for MockPrDriver {
             checks_state: Some(PullRequestChecksState::Pending),
             mergeability: None,
             rebase_required: None,
+            viewer_review_requested: None,
+            merged_at: None,
+            closed_at: None,
         };
         *self.existing.lock().unwrap() = Some(summary.clone());
         Ok(summary)
@@ -366,6 +591,9 @@ fn sample_detail(checks_state: PullRequestChecksState, check_status: &str) -> Pr
             checks_state: Some(checks_state),
             mergeability: None,
             rebase_required: None,
+            viewer_review_requested: None,
+            merged_at: None,
+            closed_at: None,
         },
         body: Some("PR description".into()),
         head_sha: Some("deadbeef".into()),
@@ -518,10 +746,18 @@ async fn send_json(ws: &mut Ws, value: Value) {
         .unwrap();
 }
 
+async fn recv_command_result(ws: &mut Ws, req_id: &str) -> Value {
+    recv_until(ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == req_id
+    })
+    .await
+}
+
 async fn recv_until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
     let mut seen = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
-        let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+        let msg = tokio::time::timeout_at(deadline, ws.next())
             .await
             .unwrap_or_else(|e| panic!("ws frame before timeout: {e:?}; seen={seen:?}"))
             .expect("ws open")
@@ -569,6 +805,211 @@ async fn start_thread_keyed(host: &Host, key: &str, cwd: &Path) -> String {
 
 async fn start_thread(host: &Host, cwd: &Path) -> String {
     start_thread_keyed(host, "start-t", cwd).await
+}
+
+#[tokio::test]
+async fn local_ui_may_move_to_unknown_listed_sibling_but_not_an_unlisted_folder() {
+    let (repo, _bare, work) = init_repo_with_origin();
+    let sibling = repo.path().join("sibling");
+    run_git(
+        &work,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature",
+            sibling.to_str().unwrap(),
+        ],
+    );
+    let subdir = work.join("subdir");
+    std::fs::create_dir(&subdir).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread = start_thread(&host, &work).await;
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"unlisted", "clientRequestId":"unlisted", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":subdir, "branch":"main"}})).await;
+    let invalid = recv_until(&mut ws, |v| v["reqId"] == "unlisted").await;
+    assert_eq!(invalid["ok"], false, "{invalid}");
+    assert_eq!(invalid["error"]["reason"], "invalid_request", "{invalid}");
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"sibling", "clientRequestId":"sibling", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"feature"}})).await;
+    let moved = recv_until(&mut ws, |v| v["reqId"] == "sibling").await;
+    assert_eq!(moved["ok"], true, "{moved}");
+    let id = goat2_contracts::ThreadId::new(thread);
+    assert_eq!(
+        host.store().card(&id).unwrap().resolved_cwd(),
+        sibling.canonicalize().unwrap().to_str().unwrap()
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn change_thread_workspace_reuses_sibling_worktree() {
+    let (repo, _bare, work) = init_repo_with_origin();
+    let sibling = repo.path().join("sibling");
+    run_git(
+        &work,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "sibling-branch",
+            sibling.to_str().unwrap(),
+        ],
+    );
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread = start_thread(&host, &work).await;
+    start_thread_keyed(&host, "known-source", &work).await;
+    start_thread_keyed(&host, "known-sibling", &sibling).await;
+    let id = goat2_contracts::ThreadId::new(thread.clone());
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({
+        "mode": "local", "root": work, "worktreePath": null, "branch": "main",
+        "baseRef": null, "managed": false, "preparation": null
+    }))
+    .unwrap();
+    host.append(
+        &id,
+        vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
+    )
+    .unwrap();
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"move", "clientRequestId":"move", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"sibling-branch"}})).await;
+    let response = recv_until(&mut ws, |v| v["reqId"] == "move").await;
+    assert_eq!(response["ok"], true, "{response}");
+    let workspace = host.store().card(&id).unwrap().workspace.unwrap();
+    assert_eq!(
+        workspace.worktree_path.as_deref(),
+        Some(sibling.canonicalize().unwrap().to_str().unwrap())
+    );
+    assert_eq!(workspace.branch.as_deref(), Some("sibling-branch"));
+    let seq = host.store().last_seq(&id).unwrap();
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"replay", "clientRequestId":"move", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"sibling-branch"}})).await;
+    let replay = recv_until(&mut ws, |v| v["reqId"] == "replay").await;
+    assert_eq!(replay["ok"], true, "{replay}");
+    assert_eq!(host.store().last_seq(&id).unwrap(), seq);
+    let (_other_repo, _other_bare, other) = init_repo_with_origin();
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"foreign", "clientRequestId":"foreign", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":other, "branch":"main"}})).await;
+    let foreign = recv_until(&mut ws, |v| v["reqId"] == "foreign").await;
+    assert_eq!(foreign["ok"], false, "{foreign}");
+    assert_eq!(host.store().last_seq(&id).unwrap(), seq);
+    let started: goat2_contracts::RunStarted = serde_json::from_value(
+        json!({"runId":"run-active", "inputIds":[], "generation":1, "engineRef":null}),
+    )
+    .unwrap();
+    host.append(&id, vec![goat2_contracts::LogEvent::RunStarted(started)])
+        .unwrap();
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"busy-move", "clientRequestId":"busy-move", "threadId":thread, "workspaceStrategy":{"type":"root", "branch":"main"}})).await;
+    let busy = recv_until(&mut ws, |v| v["reqId"] == "busy-move").await;
+    assert_eq!(busy["ok"], false, "{busy}");
+    assert_eq!(busy["error"]["reason"], "thread_running", "{busy}");
+    let finished: goat2_contracts::RunFinished =
+        serde_json::from_value(json!({"runId":"run-active", "outcome":"completed"})).unwrap();
+    host.append(&id, vec![goat2_contracts::LogEvent::RunFinished(finished)])
+        .unwrap();
+    send_json(&mut ws, json!({"type":"archive_thread", "reqId":"archive", "clientRequestId":"archive", "threadId":thread, "archived":true})).await;
+    let archived = recv_until(&mut ws, |v| v["reqId"] == "archive").await;
+    assert_eq!(archived["ok"], true, "{archived}");
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"archived-move", "clientRequestId":"archived-move", "threadId":thread, "workspaceStrategy":{"type":"root", "branch":"main"}})).await;
+    let refused = recv_until(&mut ws, |v| v["reqId"] == "archived-move").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    server.abort();
+    drop(ws);
+    host.shutdown().await;
+    drop(host);
+    let _ = server.await;
+    std::fs::remove_file(data.path().join("cards.sqlite")).unwrap();
+    std::fs::remove_file(
+        data.path()
+            .join("threads")
+            .join(id.as_str())
+            .join("card.json"),
+    )
+    .unwrap();
+    let (rebuilt, _) = LaneAStore::open(data.path()).unwrap();
+    let workspace = rebuilt.card(&id).unwrap().workspace.unwrap();
+    assert_eq!(
+        workspace.worktree_path.as_deref(),
+        Some(sibling.canonicalize().unwrap().to_str().unwrap())
+    );
+    assert_eq!(workspace.branch.as_deref(), Some("sibling-branch"));
+}
+
+#[tokio::test]
+async fn concurrent_checkout_and_workspace_move_never_record_the_old_checkout_on_the_new_workspace()
+{
+    let (repo, _bare, work) = init_repo_with_origin();
+    run_git(&work, &["branch", "other"]);
+    let sibling = repo.path().join("sibling");
+    run_git(
+        &work,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "sibling-branch",
+            sibling.to_str().unwrap(),
+        ],
+    );
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, _ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread = start_thread(&host, &work).await;
+    start_thread_keyed(&host, "known-sibling", &sibling).await;
+    let id = goat2_contracts::ThreadId::new(thread.clone());
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":work, "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null})).unwrap();
+    host.append(
+        &id,
+        vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
+    )
+    .unwrap();
+    let checkout: ClientFrame = serde_json::from_value(json!({"type":"git_checkout_branch", "reqId":"checkout", "clientRequestId":"checkout", "threadId":thread, "cwd":work, "branch":"other"})).unwrap();
+    let rebind: ClientFrame = serde_json::from_value(json!({"type":"change_thread_workspace", "reqId":"rebind", "clientRequestId":"rebind", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"sibling-branch"}})).unwrap();
+    let (checkout, rebind) = tokio::join!(host.command(checkout), host.command(rebind));
+    assert!(checkout.is_ok(), "{checkout:?}");
+    let workspace = host.store().card(&id).unwrap().workspace.unwrap();
+    if rebind.is_ok() {
+        assert_eq!(
+            workspace.worktree_path.as_deref(),
+            Some(sibling.canonicalize().unwrap().to_str().unwrap())
+        );
+        assert_eq!(workspace.branch.as_deref(), Some("sibling-branch"));
+    } else {
+        assert_eq!(workspace.worktree_path, None);
+        assert_eq!(workspace.branch.as_deref(), Some("other"));
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn workspace_move_rejects_registered_path_replaced_by_another_repository() {
+    let (repo, _bare, work) = init_repo_with_origin();
+    let sibling = repo.path().join("sibling");
+    run_git(
+        &work,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "sibling-branch",
+            sibling.to_str().unwrap(),
+        ],
+    );
+    std::fs::remove_file(sibling.join(".git")).unwrap();
+    run_git(&sibling, &["init", "--initial-branch=foreign"]);
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread = start_thread(&host, &work).await;
+    start_thread_keyed(&host, "known-sibling", &sibling).await;
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"replaced", "clientRequestId":"replaced", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling}})).await;
+    let response = recv_until(&mut ws, |v| v["reqId"] == "replaced").await;
+    assert_eq!(response["ok"], false, "{response}");
+    assert_eq!(response["error"]["reason"], "invalid_request", "{response}");
+    server.abort();
 }
 
 #[tokio::test]
@@ -689,7 +1130,10 @@ async fn checkout_updates_only_the_requested_thread_workspace_once() {
     assert_eq!(host.store().read_after(&id, before).unwrap().len(), 2);
     std::fs::write(work.join("change.txt"), "change\n").unwrap();
     send_json(&mut ws, json!({"type":"git_run_action", "reqId":"commit-feature", "clientRequestId":"commit-feature", "cwd":cwd, "threadId":thread, "action":"commit", "commitMessage":"feature work", "featureBranch":true, "branchName":"commit-feature"})).await;
-    let result = recv_until(&mut ws, |v| v["reqId"] == "commit-feature").await;
+    let result = recv_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "commit-feature"
+    })
+    .await;
     assert_eq!(result["ok"], true, "{result}");
     assert_eq!(result["value"]["gitAction"]["branch"]["status"], "created");
     assert_eq!(
@@ -882,7 +1326,10 @@ async fn failed_feature_commit_records_branch_and_preserves_error_replay() {
     let before = host.store().last_seq(&id).unwrap();
     let mut frame = json!({"type":"git_run_action", "reqId":"partial", "clientRequestId":"partial-key", "cwd":work, "threadId":thread, "action":"commit", "commitMessage":"feature", "featureBranch":true, "branchName":"failed-feature"});
     send_json(&mut ws, frame.clone()).await;
-    let result = recv_until(&mut ws, |v| v["reqId"] == "partial").await;
+    let result = recv_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "partial"
+    })
+    .await;
     assert_eq!(result["ok"], false, "{result}");
     assert_eq!(
         result["error"]["details"]["completed"]["branch"]["status"], "created",
@@ -901,7 +1348,10 @@ async fn failed_feature_commit_records_branch_and_preserves_error_replay() {
     assert_eq!(host.store().read_after(&id, before).unwrap().len(), 1);
     frame["reqId"] = json!("replay-partial");
     send_json(&mut ws, frame).await;
-    let replay = recv_until(&mut ws, |v| v["reqId"] == "replay-partial").await;
+    let replay = recv_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "replay-partial"
+    })
+    .await;
     assert_eq!(replay["ok"], false, "{replay}");
     assert_eq!(replay["error"], result["error"]);
     assert_eq!(host.store().read_after(&id, before).unwrap().len(), 1);
@@ -1835,7 +2285,7 @@ async fn s12_commit_push_create_pr_dedupe_and_thread_pr_link_over_ws() {
         "threadId": thread_id,
     });
     send_json(&mut ws, action_frame.clone()).await;
-    let act = recv_until(&mut ws, |v| v["reqId"] == "act1").await;
+    let act = recv_command_result(&mut ws, "act1").await;
     assert_eq!(act["ok"], true, "{act}");
     let ga = &act["value"]["gitAction"];
     assert_eq!(ga["action"], "commit_push_pr");
@@ -1962,7 +2412,7 @@ async fn subscribe_pull_request_refreshes_on_push_and_closes_lease_on_unsubscrib
         }),
     )
     .await;
-    let setup = recv_until(&mut ws, |v| v["reqId"] == "setup").await;
+    let setup = recv_command_result(&mut ws, "setup").await;
     assert_eq!(setup["ok"], true, "{setup}");
 
     // Subscribe to PR #42 -> opens visibility lease and receives initial pending checks.
@@ -2149,6 +2599,173 @@ async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
 }
 
 #[tokio::test]
+async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
+    let workspace = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread_id = start_thread(&host, workspace.path()).await;
+    for (kind, field) in [
+        ("pull_request_timeline", "pullRequestTimeline"),
+        ("pull_request_diff", "pullRequestDiff"),
+        (
+            "pull_request_diff_file_contents",
+            "pullRequestDiffFileContents",
+        ),
+        ("pull_request_linked_threads", "pullRequestLinkedThreads"),
+    ] {
+        let mut frame = json!({"type":kind,"reqId":kind,"clientRequestId":kind,"cwd":workspace.path(),"threadId":thread_id,"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}});
+        if kind == "pull_request_diff_file_contents" {
+            frame["changeType"] = "change".into();
+            frame["oldPath"] = "a".into();
+            frame["newPath"] = "a".into();
+        }
+        send_json(&mut ws, frame.clone()).await;
+        let response = recv_until(&mut ws, |v| v["reqId"] == kind).await;
+        assert_eq!(response["ok"], true, "{response}");
+        assert!(response["value"].get(field).is_some(), "{response}");
+        frame["reqId"] = format!("{kind}-replay").into();
+        send_json(&mut ws, frame.clone()).await;
+        let replay = recv_until(&mut ws, |v| v["reqId"] == format!("{kind}-replay")).await;
+        assert_eq!(replay["ok"], true, "{replay}");
+        frame["reqId"] = format!("{kind}-outside").into();
+        frame["clientRequestId"] = format!("{kind}-outside").into();
+        frame["cwd"] = json!(outside.path());
+        send_json(&mut ws, frame).await;
+        let denied = recv_until(&mut ws, |v| v["reqId"] == format!("{kind}-outside")).await;
+        assert_eq!(denied["ok"], false, "{denied}");
+    }
+    host.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn linked_pr_threads_include_store_metadata_over_websocket() {
+    let workspace = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let project = host
+        .command(ClientFrame::CreateProject {
+            req_id: "project".into(),
+            client_request_id: "project".into(),
+            title: goat2_contracts::ProjectText::parse("Project").unwrap(),
+            workspace_root: Some(
+                goat2_contracts::ProjectText::parse(&workspace.path().to_string_lossy()).unwrap(),
+            ),
+            create_workspace_root_if_missing: None,
+            default_model_selection: None,
+            scripts: None,
+        })
+        .await
+        .unwrap()
+        .project_created
+        .unwrap()
+        .project
+        .id;
+    let thread_id = host
+        .command(ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: "linked-start".into(),
+            client_request_id: "linked-start".into(),
+            kind: ThreadKind::User,
+            title: Some("Linked thread".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some(workspace.path().to_string_lossy().into_owned()),
+            text: None,
+            mode: None,
+            workspace_strategy: None,
+            project_id: Some(project.clone()),
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    host.forge().link_thread_pr(
+        thread_id.clone(),
+        workspace.path().to_path_buf(),
+        sample_detail(PullRequestChecksState::Passing, "success").summary,
+    );
+    host.store()
+        .append(
+            &thread_id,
+            vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    settled_override: Some(Some(goat2_contracts::SettledOverride::Settled)),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+    assert!(host.store().card(&thread_id).unwrap().settled_at.is_none());
+    send_json(&mut ws, json!({"type":"pull_request_linked_threads","reqId":"links","clientRequestId":"links","cwd":workspace.path(),"threadId":thread_id,"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}})).await;
+    let reply = recv_until(&mut ws, |v| v["reqId"] == "links").await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(
+        reply["value"]["pullRequestLinkedThreads"]["threads"],
+        json!([{"id":thread_id,"projectId":project,"title":"Linked thread","archivedAt":null,"settled":true}])
+    );
+    let projectless = goat2_contracts::ThreadId::new(
+        start_thread_keyed(&host, "projectless", workspace.path()).await,
+    );
+    host.forge().link_thread_pr(
+        projectless.clone(),
+        workspace.path().to_path_buf(),
+        sample_detail(PullRequestChecksState::Passing, "success").summary,
+    );
+    let newest = std::cmp::max(thread_id.clone(), projectless.clone());
+    host.store()
+        .append(
+            &newest,
+            vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    title: Some("Newest".into()),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+    let older = if newest == thread_id {
+        &projectless
+    } else {
+        &thread_id
+    };
+    assert!(
+        host.store().card(&newest).unwrap().updated_at
+            > host.store().card(older).unwrap().updated_at
+    );
+    send_json(&mut ws, json!({"type":"pull_request_linked_threads","reqId":"links-order","clientRequestId":"links-order","cwd":workspace.path(),"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}})).await;
+    let ordered = recv_until(&mut ws, |v| v["reqId"] == "links-order").await;
+    let rows = ordered["value"]["pullRequestLinkedThreads"]["threads"]
+        .as_array()
+        .unwrap();
+    assert_eq!(rows.len(), 2, "{ordered}");
+    assert_eq!(rows[0]["id"], newest.as_str());
+    assert_eq!(
+        rows.iter()
+            .find(|row| row["id"] == projectless.as_str())
+            .unwrap()["projectId"],
+        Value::Null
+    );
+    host.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn local_git_action_edge_cases_match_v1() {
     let (_repo_dir, _bare, work) = init_repo_with_origin();
     let plain = tempfile::tempdir().unwrap();
@@ -2210,7 +2827,7 @@ async fn local_git_action_edge_cases_match_v1() {
         }),
     )
     .await;
-    let clean = recv_until(&mut ws, |v| v["reqId"] == "clean-cp").await;
+    let clean = recv_command_result(&mut ws, "clean-cp").await;
     assert_eq!(clean["ok"], true, "{clean}");
     assert_eq!(
         clean["value"]["gitAction"]["commit"]["status"],
@@ -2244,7 +2861,7 @@ async fn local_git_action_edge_cases_match_v1() {
         }),
     )
     .await;
-    let sel = recv_until(&mut ws, |v| v["reqId"] == "sel").await;
+    let sel = recv_command_result(&mut ws, "sel").await;
     assert_eq!(sel["ok"], true, "{sel}");
     assert_eq!(sel["value"]["gitAction"]["branch"]["status"], "created");
     assert_eq!(
@@ -2291,7 +2908,7 @@ async fn local_git_action_edge_cases_match_v1() {
         }),
     )
     .await;
-    let existing = recv_until(&mut ws, |v| v["reqId"] == "existing-pr").await;
+    let existing = recv_command_result(&mut ws, "existing-pr").await;
     assert_eq!(existing["ok"], true, "{existing}");
     assert_eq!(
         existing["value"]["gitAction"]["pr"]["status"],
@@ -2703,7 +3320,7 @@ async fn p0_3_selective_staging_index_isolation_subdirs_and_literal_pathspecs() 
         }),
     )
     .await;
-    let res = recv_until(&mut ws, |v| v["reqId"] == "sub-sel").await;
+    let res = recv_command_result(&mut ws, "sub-sel").await;
     assert_eq!(res["ok"], true, "{res}");
     assert_eq!(res["value"]["gitAction"]["commit"]["status"], "created");
     let committed = run_git(&work, &["show", "--name-only", "--pretty=format:", "HEAD"]);
@@ -2842,7 +3459,7 @@ async fn repository_list_uses_origin_without_project_identity() {
     let (host, mut ws, server) = start_ws_host_with_config(
         data.path(),
         Some(ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(backend)),
+            service: Some(ForgeService::with_credentials(backend.clone())),
             helper: None,
             pr_driver: Some(MockPrDriver::new()),
             credential_source: None,
@@ -2861,6 +3478,11 @@ async fn repository_list_uses_origin_without_project_identity() {
         "owner/repo"
     );
     assert_eq!(reply["value"]["pullRequestList"]["scopeId"], "scope");
+    assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
+    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"list-refresh","clientRequestId":"list-refresh","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"refresh":true})).await;
+    let refreshed = recv_until(&mut ws, |v| v["reqId"] == "list-refresh").await;
+    assert_eq!(refreshed["ok"], true, "{refreshed}");
+    assert_eq!(backend.calls.load(Ordering::SeqCst), 2);
     for (index, remote) in [
         "https://github.com/Owner/Repo.GIT",
         "ssh://git@github.com/Owner/Repo.git",
@@ -2917,6 +3539,7 @@ impl ScopedForgeBackend for MockScopedBackend {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         assert_eq!(context.operation, ForgeOperation::PullRequestList);
         assert_eq!(
             value.map(SecretValue::expose),
@@ -2971,7 +3594,11 @@ impl ScopedForgeBackend for MockScopedBackend {
             match op {
                 ForgeOperation::PullRequestSummary => Ok(ForgeRead::Summary(detail.summary)),
                 ForgeOperation::PullRequestDetail => Ok(ForgeRead::Detail(detail)),
-                ForgeOperation::PullRequestActivity => {
+                ForgeOperation::PullRequestActivity
+                | ForgeOperation::PullRequestCheckoutInfo
+                | ForgeOperation::PullRequestTimeline
+                | ForgeOperation::PullRequestDiff
+                | ForgeOperation::PullRequestDiffFileContents => {
                     Err(Box::new(goat2_host::forge::ForgeError::Unavailable) as ForgeBackendError)
                 }
                 ForgeOperation::PullRequestList => {
@@ -3144,6 +3771,18 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
         hs_off.get("forge").is_none(),
         "forge flag should be omitted when unconfigured: {hs_off}"
     );
+    assert!(hs_off.get("pullRequestMethods").is_none(), "{hs_off}");
+    let off_workspace = tempfile::tempdir().unwrap();
+    let _off_thread = start_thread(&host_off, off_workspace.path()).await;
+    send_json(&mut ws_off, json!({"type":"pull_request_list","reqId":"off-list","clientRequestId":"off-list","cwd":off_workspace.path(),"host":"github.com","repository":"owner/repo","state":"all","involvement":"all","limit":20})).await;
+    let off_list = recv_until(&mut ws_off, |v| v["reqId"] == "off-list").await;
+    assert_eq!(off_list["error"]["reason"], "forge_disabled", "{off_list}");
+    send_json(&mut ws_off, json!({"type":"git_prepare_pull_request_thread", "reqId":"off-checkout", "clientRequestId":"off-checkout", "cwd":off_workspace.path(), "reference":{"host":"github.com","repository":"owner/repo","number":42}, "mode":"local"})).await;
+    let off_checkout = recv_until(&mut ws_off, |v| v["reqId"] == "off-checkout").await;
+    assert_eq!(
+        off_checkout["error"]["reason"], "forge_disabled",
+        "{off_checkout}"
+    );
     host_off.shutdown().await;
     server_off.abort();
 
@@ -3172,6 +3811,33 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
     })
     .await;
     assert_eq!(hs_on["forge"], true, "{hs_on}");
+    for method in [
+        "git_prepare_pull_request_thread",
+        "pull_request_capabilities",
+        "pull_request_run_action",
+        "pull_request_update",
+        "pull_request_comment",
+        "pull_request_update_comment",
+        "pull_request_submit_review",
+        "pull_request_reply_thread",
+        "pull_request_set_thread_resolution",
+        "pull_request_set_reaction",
+        "pull_request_reviewer_candidates",
+        "pull_request_request_reviewers",
+        "pull_request_label_candidates",
+        "pull_request_set_labels",
+        "pull_request_timeline",
+        "pull_request_diff",
+        "pull_request_diff_file_contents",
+        "pull_request_linked_threads",
+    ] {
+        assert!(
+            hs_on["pullRequestMethods"]
+                .as_array()
+                .is_some_and(|methods| methods.iter().any(|value| value == method)),
+            "{hs_on}"
+        );
+    }
     assert_eq!(hs_on["gitPull"], true, "{hs_on}");
 
     std::fs::write(work.join("dirty.txt"), "change\n").unwrap();
@@ -3209,7 +3875,7 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
     let mut retry = frame;
     retry["reqId"] = json!("unauth-2");
     send_json(&mut ws, retry).await;
-    let ok = recv_until(&mut ws, |v| v["reqId"] == "unauth-2").await;
+    let ok = recv_command_result(&mut ws, "unauth-2").await;
     assert_eq!(ok["ok"], true, "{ok}");
     assert_eq!(ok["value"]["gitAction"]["branch"]["status"], "created");
     assert_eq!(ok["value"]["gitAction"]["commit"]["status"], "created");
@@ -3280,7 +3946,7 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
         }),
     )
     .await;
-    let init = recv_until(&mut ws, |v| v["reqId"] == "init-pr").await;
+    let init = recv_command_result(&mut ws, "init-pr").await;
     assert_eq!(init["ok"], true, "{init}");
 
     send_json(
@@ -3324,7 +3990,7 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
         "threadId": thread_id,
     });
     send_json(&mut ws, partial_frame.clone()).await;
-    let failed = recv_until(&mut ws, |v| v["reqId"] == "partial-1").await;
+    let failed = recv_command_result(&mut ws, "partial-1").await;
     assert_eq!(failed["ok"], false, "{failed}");
     let completed = &failed["error"]["details"]["completed"];
     assert_eq!(completed["commit"]["status"], "created", "{failed}");
@@ -3984,3 +4650,619 @@ async fn ws_link_and_unlink_thread_pull_request_roundtrip() {
     host.shutdown().await;
     server.abort();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_run_action_streams_live_hook_progress_before_command_result() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let data = TempDir::new().unwrap();
+    let (_repo_root, _bare, work) = init_repo_with_origin();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread_id = start_thread(&host, &work).await;
+    let cwd = work.to_string_lossy().into_owned();
+
+    // Gate files prove progress frames arrive over WS *while* the pre-commit hook is still running
+    // (AGENTS.md fake-child rule: synchronize on readiness/release files, never fixed sleeps).
+    let gate_dir = TempDir::new().unwrap();
+    let release_file = gate_dir.path().join("release");
+    let hook_path = work.join(".git").join("hooks").join("pre-commit");
+    let hook_script = format!(
+        "#!/bin/sh\nprintf 'hook-stdout-live\\n'\nprintf 'hook-stderr-live\\n' >&2\nwhile [ ! -f '{}' ]; do sleep 0.02; done\nprintf 'hook-done-line\\n'\nexit 0\n",
+        release_file.display()
+    );
+    std::fs::write(&hook_path, hook_script).unwrap();
+    let mut perms = std::fs::metadata(&hook_path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&hook_path, perms).unwrap();
+
+    std::fs::write(work.join("live_hook.txt"), "streaming test\n").unwrap();
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_run_action",
+            "reqId": "live-hook-1",
+            "clientRequestId": "live-hook-key-1",
+            "cwd": cwd,
+            "action": "commit",
+            "commitMessage": "feat: live hook streaming",
+            "threadId": thread_id,
+        }),
+    )
+    .await;
+
+    // Collect live progress frames BEFORE releasing the hook — command_result MUST NOT arrive yet.
+    let mut saw_phase = false;
+    let mut saw_hook_started = false;
+    let mut saw_stdout = false;
+    let mut saw_stderr = false;
+    while !(saw_phase && saw_hook_started && saw_stdout && saw_stderr) {
+        let frame = recv_until(&mut ws, |v| v["reqId"] == "live-hook-1").await;
+        assert_eq!(
+            frame["type"], "git_action_progress",
+            "expected git_action_progress while hook is blocked, got {frame}"
+        );
+        match frame["event"]["kind"].as_str() {
+            Some("phase_started") if frame["event"]["label"] == "Committing..." => saw_phase = true,
+            Some("hook_started") if frame["event"]["hookName"] == "pre-commit" => {
+                saw_hook_started = true
+            }
+            Some("hook_output") if frame["event"]["text"] == "hook-stdout-live" => {
+                saw_stdout = true
+            }
+            Some("hook_output")
+                if frame["event"]["stream"] == "stderr"
+                    && frame["event"]["text"] == "hook-stderr-live" =>
+            {
+                saw_stderr = true
+            }
+            _ => {}
+        }
+    }
+
+    // Release the hook so git commit finishes, then verify hook_finished precedes command_result.
+    std::fs::write(&release_file, "go").unwrap();
+    let mut saw_done_line = false;
+    let mut saw_hook_finished = false;
+    let result = loop {
+        let frame = recv_until(&mut ws, |v| v["reqId"] == "live-hook-1").await;
+        if frame["type"] == "command_result" {
+            break frame;
+        }
+        assert_eq!(frame["type"], "git_action_progress", "{frame}");
+        match frame["event"]["kind"].as_str() {
+            Some("hook_output") if frame["event"]["text"] == "hook-done-line" => {
+                saw_done_line = true
+            }
+            Some("hook_finished")
+                if frame["event"]["hookName"] == "pre-commit"
+                    && frame["event"]["exitCode"] == 0 =>
+            {
+                saw_hook_finished = true
+            }
+            _ => {}
+        }
+    };
+    assert!(saw_done_line, "missed hook-done-line before command_result");
+    assert!(
+        saw_hook_finished,
+        "missed hook_finished before command_result"
+    );
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["value"]["gitAction"]["commit"]["status"], "created");
+
+    host.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn git_status_refresh_upstream_branch_changes_provider_and_fetch_interval_setting() {
+    let data = TempDir::new().unwrap();
+    let (_repo_root, bare, work) = init_repo_with_origin();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread_id = start_thread(&host, &work).await;
+    let cwd = work.to_string_lossy().into_owned();
+
+    // 1. UpdateSettings persists `automaticGitFetchInterval` and rejects values above 24h.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "update_settings",
+            "reqId": "set-interval-1",
+            "clientRequestId": "set-interval-key-1",
+            "automaticGitFetchInterval": 45_000,
+        }),
+    )
+    .await;
+    let set_ok = recv_command_result(&mut ws, "set-interval-1").await;
+    assert_eq!(set_ok["ok"], true, "{set_ok}");
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_settings",
+            "subId": "sub-settings-interval",
+        }),
+    )
+    .await;
+    let settings_frame = recv_until(&mut ws, |v| {
+        v["type"] == "settings" && v["subId"] == "sub-settings-interval"
+    })
+    .await;
+    assert_eq!(
+        settings_frame["settings"]["automaticGitFetchInterval"], 45_000,
+        "{settings_frame}"
+    );
+
+    // 2. Push a new commit to the bare origin from a sibling clone -> passive git_status sees
+    // behindCount == 0, while `refreshUpstream: true` updates behindCount == 1 without FETCH_HEAD.
+    let peer_dir = TempDir::new().unwrap();
+    let peer = peer_dir.path().join("peer");
+    let clone_out = std::process::Command::new("git")
+        .args([
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            peer.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(clone_out.status.success());
+    for args in [
+        &["config", "user.name", "Peer"][..],
+        &["config", "user.email", "peer@example.com"][..],
+    ] {
+        let s = std::process::Command::new("git")
+            .current_dir(&peer)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(s.success());
+    }
+    std::fs::write(peer.join("upstream_push.txt"), "upstream\n").unwrap();
+    for args in [
+        &["add", "."][..],
+        &["commit", "-q", "-m", "upstream commit"][..],
+        &["push", "-q", "origin", "main"][..],
+    ] {
+        let s = std::process::Command::new("git")
+            .current_dir(&peer)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(s.success());
+    }
+    let fetch_head = work.join(".git").join("FETCH_HEAD");
+    let _ = std::fs::remove_file(&fetch_head);
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_status",
+            "reqId": "gs-before",
+            "clientRequestId": "gs-before-key",
+            "cwd": cwd,
+            "threadId": thread_id,
+            "includeBranchChanges": true,
+        }),
+    )
+    .await;
+    let before = recv_command_result(&mut ws, "gs-before").await;
+    assert_eq!(before["ok"], true, "{before}");
+    assert_eq!(before["value"]["gitStatus"]["behindCount"], 0, "{before}");
+    assert_eq!(
+        before["value"]["gitStatus"]["branchChanges"]["baseRef"],
+        serde_json::Value::Null,
+        "{before}"
+    );
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_status",
+            "reqId": "gs-refresh",
+            "clientRequestId": "gs-refresh-key",
+            "cwd": cwd,
+            "threadId": thread_id,
+            "includeBranchChanges": true,
+            "refreshUpstream": true,
+        }),
+    )
+    .await;
+    let refreshed = recv_command_result(&mut ws, "gs-refresh").await;
+    assert_eq!(refreshed["ok"], true, "{refreshed}");
+    assert_eq!(
+        refreshed["value"]["gitStatus"]["behindCount"], 1,
+        "{refreshed}"
+    );
+    assert!(!fetch_head.exists(), "FETCH_HEAD must not be written");
+
+    // 3. Configure a GitLab remote URL (with embedded creds) -> sourceControlProvider strips creds.
+    let set_url = std::process::Command::new("git")
+        .current_dir(&work)
+        .args([
+            "remote",
+            "set-url",
+            "origin",
+            "https://user:secret@gitlab.com/group/repo.git",
+        ])
+        .status()
+        .unwrap();
+    assert!(set_url.success());
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_status",
+            "reqId": "gs-provider",
+            "clientRequestId": "gs-provider-key",
+            "cwd": cwd,
+            "threadId": thread_id,
+        }),
+    )
+    .await;
+    let with_provider = recv_command_result(&mut ws, "gs-provider").await;
+    assert_eq!(with_provider["ok"], true, "{with_provider}");
+    assert_eq!(
+        with_provider["value"]["gitStatus"]["sourceControlProvider"],
+        json!({
+            "kind": "gitlab",
+            "name": "GitLab",
+            "baseUrl": "https://gitlab.com",
+        }),
+        "{with_provider}"
+    );
+
+    host.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval() {
+    let (_repo_dir, bare, work) = init_repo_with_origin();
+    std::fs::create_dir_all(work.join("src/nested")).unwrap();
+    std::fs::write(work.join("src/nested/file.txt"), "aaa\n").unwrap();
+    for args in [
+        &["add", "src/nested/file.txt"][..],
+        &["commit", "-q", "-m", "add nested file"][..],
+        &["push", "-q", "origin", "main"][..],
+    ] {
+        let s = std::process::Command::new("git")
+            .current_dir(&work)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(s.success());
+    }
+
+    let data = TempDir::new().unwrap();
+    let (host, mut ws, server) = start_ws_host_with_config(data.path(), None).await;
+    let thread_id = start_thread(&host, &work).await;
+    let cwd = work.to_string_lossy().into_owned();
+
+    // 1. Capability flag host-handler test: host_status advertises vcsLiveStatus: true even without forge service.
+    send_json(
+        &mut ws,
+        json!({"type": "subscribe_host_status", "subId": "hs-vcs"}),
+    )
+    .await;
+    let hs = recv_until(&mut ws, |v| {
+        v["type"] == "host_status" && v["subId"] == "hs-vcs"
+    })
+    .await;
+    assert_eq!(hs["vcsLiveStatus"], true, "{hs}");
+
+    // 1b. Pin automaticGitFetchInterval to 0 before subscribing so background auto-fetch
+    // cannot race the local-edit assertions in Steps 3-4; Step 5 explicitly enables it.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "update_settings",
+            "reqId": "set-init-off-fetch",
+            "clientRequestId": "set-init-off-fetch-key",
+            "automaticGitFetchInterval": 0,
+        }),
+    )
+    .await;
+    let set_init_off = recv_command_result(&mut ws, "set-init-off-fetch").await;
+    assert_eq!(set_init_off["ok"], true, "{set_init_off}");
+
+    // 2. Open live subscribe_vcs_status + subscribe_vcs_branch subscriptions.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_status",
+            "subId": "sub-vcs-live",
+            "cwd": cwd,
+            "threadId": thread_id,
+            "includeBranchChanges": true,
+        }),
+    )
+    .await;
+    let initial = recv_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed" && v["subId"] == "sub-vcs-live"
+    })
+    .await;
+    let rev1 = initial["revision"].as_u64().expect("revision");
+    assert_eq!(initial["updateKind"], "snapshot", "{initial}");
+    assert_eq!(initial["status"]["refName"], "main", "{initial}");
+    assert_eq!(initial["status"]["behindCount"], 0, "{initial}");
+    assert_eq!(
+        initial["status"]["hasWorkingTreeChanges"], false,
+        "{initial}"
+    );
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_branch",
+            "subId": "sub-branch-live",
+            "cwd": cwd,
+            "threadId": thread_id,
+        }),
+    )
+    .await;
+    let init_branch = recv_until(&mut ws, |v| {
+        v["type"] == "vcs_branch_changed" && v["subId"] == "sub-branch-live"
+    })
+    .await;
+    assert_eq!(init_branch["refName"], "main", "{init_branch}");
+    assert_eq!(init_branch["isRepo"], true, "{init_branch}");
+
+    // 3. Subdir edit + same-line-count edit both push live vcs_status_changed with rising revision.
+    // Match `updateKind == "local"` explicitly so a delayed OS watcher `RemoteRef` event from
+    // setup's `git push` (e.g. macOS FSEvents) cannot race ahead of the local revision.
+    std::fs::write(work.join("src/nested/file.txt"), "bbb\n").unwrap();
+    let edit1 = recv_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed"
+            && v["subId"] == "sub-vcs-live"
+            && v["revision"].as_u64().unwrap_or(0) > rev1
+            && v["updateKind"] == "local"
+            && v["status"]["hasWorkingTreeChanges"] == true
+    })
+    .await;
+    let rev2 = edit1["revision"].as_u64().unwrap();
+    assert_eq!(edit1["updateKind"], "local", "{edit1}");
+    assert_eq!(edit1["status"]["workingTree"]["insertions"], 1, "{edit1}");
+    assert_eq!(edit1["status"]["workingTree"]["deletions"], 1, "{edit1}");
+
+    std::fs::write(work.join("src/nested/file.txt"), "ccc\n").unwrap();
+    let edit2 = recv_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed"
+            && v["subId"] == "sub-vcs-live"
+            && v["revision"].as_u64().unwrap_or(0) > rev2
+            && v["updateKind"] == "local"
+            && v["status"]["hasWorkingTreeChanges"] == true
+    })
+    .await;
+    let rev3 = edit2["revision"].as_u64().unwrap();
+    assert_eq!(edit2["updateKind"], "local", "{edit2}");
+    assert!(rev3 > rev2, "same-line-count edit must advance revision");
+
+    // 4. External CLI git add + commit + branch switch push both status and branch updates live.
+    for args in [
+        &["add", "src/nested/file.txt"][..],
+        &["commit", "-q", "-m", "cli commit"][..],
+        &["checkout", "-q", "-b", "feat/cli-live"][..],
+    ] {
+        let s = std::process::Command::new("git")
+            .current_dir(&work)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(s.success());
+    }
+    let mut feat_rev: Option<u64> = None;
+    let mut saw_branch_frame = false;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !(feat_rev.is_some() && saw_branch_frame) {
+            let frame = recv_until(&mut ws, |v| {
+                v["subId"] == "sub-vcs-live" || v["subId"] == "sub-branch-live"
+            })
+            .await;
+            if frame["type"] == "vcs_status_changed"
+                && frame["revision"].as_u64().unwrap_or(0) > rev3
+                && frame["status"]["refName"] == "feat/cli-live"
+                && frame["status"]["hasWorkingTreeChanges"] == false
+            {
+                feat_rev = frame["revision"].as_u64();
+            }
+            if frame["type"] == "vcs_branch_changed" && frame["refName"] == "feat/cli-live" {
+                saw_branch_frame = true;
+            }
+        }
+    })
+    .await
+    .expect("both status and branch streams should reflect CLI checkout");
+    let rev4 = feat_rev.expect("feat/cli-live status revision");
+
+    // Switch back to main and test lifecycle-bound automaticGitFetchInterval + vcs_refresh_upstream.
+    let s = std::process::Command::new("git")
+        .current_dir(&work)
+        .args(["checkout", "-q", "main"])
+        .status()
+        .unwrap();
+    assert!(s.success());
+    let back_to_main = recv_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed"
+            && v["subId"] == "sub-vcs-live"
+            && v["revision"].as_u64().unwrap_or(0) > rev4
+            && v["status"]["refName"] == "main"
+    })
+    .await;
+    let rev5 = back_to_main["revision"].as_u64().unwrap();
+
+    // 5. Lower automaticGitFetchInterval to 150ms via update_settings -> peer push auto-updates behindCount!
+    send_json(
+        &mut ws,
+        json!({
+            "type": "update_settings",
+            "reqId": "set-fast-fetch",
+            "clientRequestId": "set-fast-fetch-key",
+            "automaticGitFetchInterval": 150,
+        }),
+    )
+    .await;
+    let set_fast = recv_command_result(&mut ws, "set-fast-fetch").await;
+    assert_eq!(set_fast["ok"], true, "{set_fast}");
+
+    let peer_dir = TempDir::new().unwrap();
+    let peer = peer_dir.path().join("peer");
+    assert!(
+        std::process::Command::new("git")
+            .args([
+                "clone",
+                "-q",
+                bare.to_str().unwrap(),
+                peer.to_str().unwrap()
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    for args in [
+        &["config", "user.name", "Peer"][..],
+        &["config", "user.email", "peer@example.com"][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&peer)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    std::fs::write(peer.join("remote_1.txt"), "one\n").unwrap();
+    for args in [
+        &["add", "."][..],
+        &["commit", "-q", "-m", "remote 1"][..],
+        &["push", "-q", "origin", "main"][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&peer)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    let auto_behind = recv_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed"
+            && v["subId"] == "sub-vcs-live"
+            && v["revision"].as_u64().unwrap_or(0) > rev5
+            && v["updateKind"] == "remote"
+            && v["status"]["behindCount"] == 1
+    })
+    .await;
+    let rev6 = auto_behind["revision"].as_u64().unwrap();
+    assert_eq!(auto_behind["updateKind"], "remote", "{auto_behind}");
+
+    // 6. Disable automatic fetching (0), drain any in-flight auto-fetch started before the
+    //    disable took effect, push a second commit, and verify explicit vcs_refresh_upstream
+    //    updates behindCount == 2 and broadcasts to active subscribers.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "update_settings",
+            "reqId": "set-off-fetch",
+            "clientRequestId": "set-off-fetch-key",
+            "automaticGitFetchInterval": 0,
+        }),
+    )
+    .await;
+    let set_off = recv_command_result(&mut ws, "set-off-fetch").await;
+    assert_eq!(set_off["ok"], true, "{set_off}");
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "vcs_refresh_upstream",
+            "reqId": "req-drain-fetch",
+            "clientRequestId": "cid-drain-fetch",
+            "cwd": cwd,
+            "threadId": thread_id,
+            "includeBranchChanges": true,
+        }),
+    )
+    .await;
+    let drained = recv_command_result(&mut ws, "req-drain-fetch").await;
+    assert_eq!(drained["ok"], true, "{drained}");
+    assert_eq!(drained["value"]["gitStatus"]["behindCount"], 1, "{drained}");
+
+    std::fs::write(peer.join("remote_2.txt"), "two\n").unwrap();
+    for args in [
+        &["add", "."][..],
+        &["commit", "-q", "-m", "remote 2"][..],
+        &["push", "-q", "origin", "main"][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&peer)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "vcs_refresh_upstream",
+            "reqId": "req-refresh-up",
+            "clientRequestId": "cid-refresh-up",
+            "cwd": cwd,
+            "threadId": thread_id,
+            "includeBranchChanges": true,
+        }),
+    )
+    .await;
+    let mut saw_cmd = false;
+    let mut saw_push = false;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !(saw_cmd && saw_push) {
+            let frame = recv_until(&mut ws, |v| {
+                v["reqId"] == "req-refresh-up" || v["subId"] == "sub-vcs-live"
+            })
+            .await;
+            if frame["type"] == "command_result" && frame["reqId"] == "req-refresh-up" {
+                assert_eq!(frame["ok"], true, "{frame}");
+                assert_eq!(frame["value"]["gitStatus"]["behindCount"], 2, "{frame}");
+                saw_cmd = true;
+            }
+            if frame["type"] == "vcs_status_changed"
+                && frame["subId"] == "sub-vcs-live"
+                && frame["revision"].as_u64().unwrap_or(0) > rev6
+                && frame["updateKind"] == "remote"
+                && frame["status"]["behindCount"] == 2
+            {
+                saw_push = true;
+            }
+        }
+    })
+    .await
+    .expect("vcs_refresh_upstream must return behindCount=2 and broadcast live");
+
+    send_json(
+        &mut ws,
+        json!({"type": "unsubscribe", "subId": "sub-vcs-live"}),
+    )
+    .await;
+    send_json(
+        &mut ws,
+        json!({"type": "unsubscribe", "subId": "sub-branch-live"}),
+    )
+    .await;
+    host.shutdown().await;
+    server.abort();
+}
+
+#[path = "forge_wiring/pr_writes.rs"]
+mod pr_write_wiring;

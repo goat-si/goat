@@ -123,6 +123,7 @@
   "7e41870980aee44f": "Try a different search term or health filter.",
   "54f2774b81174152": "Pair machine",
   "e54720cac68f2adb": "All projects",
+  "29d8f46d9cf75b32": "プロジェクトなし",
   "1ef65b647231ff0b": "Filter threads by project",
   "32a8bfef83ff2d97": "Reset thread filters",
   "8d190cce4442185e": "Account menu",
@@ -623,6 +624,8 @@
   "2799d07a911c9711": "決定の受信箱",
   "cd5452cc9e13c818": "プロジェクトのグループ化",
   "adc89efee1b73a95": "スレッドの動作",
+  "5d4a5fb9d6fd8672": "{Machine} ではこのエンジンで Plan モードを使えません。Build に切り替えてから、もう一度送信してください。",
+  "39588341bc2d7a99": "選択したエンジンが Plan モードに対応している場合、スレッド設定で Build と Plan を選べます。",
   "55534387a88d7a44": "追加メッセージ",
   "b9b1dccabd2ed00d": "アーカイブ済みスレッド",
   "0ad20b140afe67ce": "GOAT 2 について",
@@ -675,5 +678,13 @@
   "162d9c37ad247ab2": "決定を読み込み中…",
   "13af5489f852d8a4": "決定はまだありません。",
   "3953fa3a717a94cd": "未回答の決定はありません。",
-  "2dd4e7a2d23ef17d": "表示されていない決定があります。"
+  "2dd4e7a2d23ef17d": "表示されていない決定があります。",
+  "969dfcd5895e718d": "次のターンから {provider} に切り替えます",
+  "45e34f3dd9d1d96a": "現在のターンを中断して、今すぐ {provider} に切り替え",
+  "cd4f72ac92156a60": "今すぐ切り替え",
+  "874d3705b30da727": "未サインイン",
+  "42a02a4b27828027": "利用不可",
+  "8bd4debf3479adec": "{provider}、{status}",
+  "bdc0b4461091d084": "Tailscale でペアリングするには、このスマートフォンとマシンの両方で Tailscale をオンにし、同じ tailnet にサインインしてください。",
+  "60211092e5e19da2": "アカウントなしでは、このスマートフォンで GOAT を開いているあいだだけ通知が届きます。"
 }

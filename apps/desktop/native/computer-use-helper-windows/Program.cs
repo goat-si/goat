@@ -92,18 +92,23 @@ internal static class Program
             }
         }
 
-        var service = new DriverService(version, driverPath, Emit, driverPolicy: driverPolicy);
+        using var service = new DriverService(version, driverPath, Emit, driverPolicy: driverPolicy);
         service.EmitHello();
 
         using var cts = new CancellationTokenSource();
-        using var watchTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(250));
+        using var parentMonitor = new ParentLifetimeMonitor();
+        parentMonitor.Start(parentPid, cts.Cancel);
         Task watchLoop = Task.Run(async () =>
         {
             try
             {
-                while (await watchTimer.WaitForNextTickAsync(cts.Token).ConfigureAwait(false))
+                while (true)
                 {
-                    service.PollSafetyWatch();
+                    await service.WaitForWatchActiveAsync(cts.Token).ConfigureAwait(false);
+                    while (await service.WaitForWatchPollAsync(cts.Token).ConfigureAwait(false))
+                    {
+                        service.PollSafetyWatch();
+                    }
                 }
             }
             catch (OperationCanceledException)
@@ -113,25 +118,31 @@ internal static class Program
         });
 
         using var reader = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
-        while (true)
+        try
         {
-            string? line = await reader.ReadLineAsync().ConfigureAwait(false);
-            if (line is null)
+            while (true)
             {
-                break;
-            }
+                string? line = await reader.ReadLineAsync(cts.Token).ConfigureAwait(false);
+                if (line is null)
+                {
+                    break;
+                }
 
-            if (Encoding.UTF8.GetByteCount(line) > McpLineFramer.DefaultMaxLineBytes)
-            {
-                Emit("{\"type\":\"error\",\"code\":\"line_too_long\",\"message\":\"Request line exceeds 1 MiB.\"}\n");
-                break;
-            }
+                if (Encoding.UTF8.GetByteCount(line) > McpLineFramer.DefaultMaxLineBytes)
+                {
+                    Emit("{\"type\":\"error\",\"code\":\"line_too_long\",\"message\":\"Request line exceeds 1 MiB.\"}\n");
+                    break;
+                }
 
-            service.HandleRequestLine(line);
+                service.HandleRequestLine(line);
+            }
         }
-
-        cts.Cancel();
-        await watchLoop.ConfigureAwait(false);
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        finally
+        {
+            cts.Cancel();
+            await watchLoop.ConfigureAwait(false);
+        }
         return 0;
     }
 

@@ -9,6 +9,7 @@ import { DeviceControlsRail } from "./DeviceControlsRail";
 import { DeviceStreamView } from "./DeviceStreamView";
 import { DeviceToolsPanel } from "./DeviceToolsPanel";
 import { useDeviceControls } from "./useDeviceControls";
+import { useDocumentVisible } from "./useDocumentVisible";
 
 const DOWNLOAD_URL_LIFETIME_MS = 60_000;
 
@@ -19,9 +20,9 @@ export function DeviceWorkspace(props: {
   hostKind: DeviceHostSummary["kind"] | undefined;
   hostDiagnostics: string | undefined;
   visible: boolean;
-  onFloat: () => void;
   onClose: () => void;
   onPowerOff: () => void;
+  onOpenSettings?: () => void;
 }) {
   const [toolsOpen, setToolsOpen] = useState(false);
   const [axOverlay, setAxOverlay] = useState(false);
@@ -30,11 +31,13 @@ export function DeviceWorkspace(props: {
   // A capture always finishes, even if the panel hides or closes meanwhile; the user asked for it.
   const capturing = useRef(false);
   const access = useDeviceHubAccess(props.environmentId, props.device.hostId);
+  const documentVisible = useDocumentVisible();
+  const activeVisible = props.visible && documentVisible;
   const runsHostCommands = props.hostKind === "local" || props.hostKind === "ssh";
   const controls = useDeviceControls({
     ...props,
     access,
-    visible: props.visible && runsHostCommands,
+    visible: activeVisible && runsHostCommands,
   });
   const saveScreenshot = () => {
     if (!access || capturing.current || !props.visible) return;
@@ -99,9 +102,9 @@ export function DeviceWorkspace(props: {
                 onScreenshot={() => void saveScreenshot()}
                 toolsOpen={toolsOpen}
                 onTools={() => setToolsOpen(!toolsOpen)}
-                onFloat={props.onFloat}
                 onClose={props.onClose}
                 onPowerOff={props.onPowerOff}
+                onOpenSettings={props.onOpenSettings}
               />
             )}
           />

@@ -58,6 +58,7 @@ Each machine has a small, fixed set of build folders. Nothing else may hold a `t
 | merge | `~/Developer/goat2` (its own `target/`) | the merge script only |
 | lane | the **GOAT-managed worktree** GOAT created when the owner launched the lane (`<GOAT data dir>/worktrees/<project>/<branch>-<id>`, e.g. `~/.goat/desktop-nightly/worktrees/goat/...` on this Mac), its own `target/` | that lane, while the lane is open; GOAT's worktree retention/cleanup owns its lifetime |
 | review | `~/Developer/goat2_review` (one detached worktree per machine) | every independent review on this machine |
+| shard | `~/Developer/goat2_shard` (one detached worktree per Mac, created by the shard tool from `~/Developer/goat2`) | the sharded desk gate only (`lane-merge.sh --batch --shard`, `scripts/lib/shard_gate.py`): another desk's candidate, one at a time (`/tmp/goat2-shard.lock`), only while no other cargo runs on that Mac |
 | dev app | `~/.cache/goat2/devbuild` (hand-over folders in `~/.cache/goat2/devbuild_out/`) | lane G's `scripts/build-dev-app.sh`; it moves a leftover `~/Developer/goat2_devbuild` there once |
 | scratch | `~/.cache/goat2/scratch/<lane>/` | e2e app copies, fixture repos, probes |
 
@@ -108,7 +109,7 @@ Each machine has a small, fixed set of build folders. Nothing else may hold a `t
   `~/.goat2/worktrees/<project>/goat2_<lane>-<id>` when GOAT's `worktree.remove` refuses it because the repository
   is not a registered project on that host) (dry run: shows what it would remove and why it
   would refuse), then the same with `--yes`. It refuses unless the worktree is clean, has no unpushed
-  commits and is not `~/Developer/goat2`, `goat2_owner`, `goat2_review` or `goat2_devbuild`. It removes the
+  commits and is not `~/Developer/goat2`, `goat2_owner`, `goat2_review`, `goat2_shard` or `goat2_devbuild`. It removes the
   worktree with `git worktree remove` through its own repository (that takes the `target/` and `node_modules/` inside it along),
   deletes the lane's scratch folder, and tells kache the target is gone.
 - The owner runs `scripts/sweep-lane.sh --list` once a day on each machine: it lists every
@@ -219,7 +220,60 @@ and environment can hold secrets, and tool output is stored and relayed. Rule fo
 - If a secret is printed anyway, say so in your report (where, never the value) so the owner can rotate it.
 - Lane briefs carry this rule to subagents.
 
+### Self-hosting isolation: scratch data homes and safe app replacement (owner 2026-12-03)
+
+Lanes, reviewers and their tests usually run inside a live GOAT 2 app: the agent's shell is a child of that app's host,
+so it inherits the host's runtime variables (`GOAT2_DATA_DIR`, `GOAT2_HOST_PORT`, `GOAT2_HOST_TOKEN`,
+`GOAT2_APP_OWNER_ID`, the helper entries, `ELECTRON_RUN_AS_NODE`, ...). On 2026-12-03 a desktop host test that
+passed `...process.env` to its fake host overwrote a canary `host.json` standing in for the live `~/.goat2`
+(fixed in `8ac3e8b859e`); a build script that replaces the app it runs inside kills its own session mid-install and
+can leave the app deleted. Rules for every lane, reviewer and subagent:
+
+- **Scratch data home.** Anything that starts a host, a fake host or an engine, or reads a data dir, gets its own data
+  dir: a `mkdtemp` folder removed by the test (`trap`/`finally`), or `~/.cache/goat2/scratch/<lane>/<name>` for longer
+  probes, passed explicitly (`GOAT2_DATA_DIR=<scratch>`, a free `GOAT2_HOST_PORT`). Never point a test, probe or script
+  at a live data dir (`~/.goat2`, `~/.goat2-dev`, `~/.goat2-release`) or at the port of a running host.
+- **Scrub before you spawn.** A child never inherits the parent host's identity: TS tests build the child env with
+  `cleanHostTestEnv(overrides)` (`apps/desktop/src/test-fixtures/cleanTestEnv.ts`: drops `GOAT2_*`, `GOAT_*`,
+  `T3CODE_*`, `T3_ACP_MCP_*`, `ELECTRON_RUN_AS_NODE`, then applies the overrides), never `{ ...process.env, ... }`;
+  Rust code that starts an agent or helper calls `goat2_engine_api::process::scrub_host_runtime_env`
+  (`HOST_RUNTIME_ENV_KEYS` plus `ELECTRON_RUN_AS_NODE`); shell gates do what `scrub_self_hosting_env` in
+  `scripts/lane-merge.sh` does (it keeps only `GOAT2_MERGE_*`, `GOAT2_MIN_FREE_GB`, `GOAT2_WARN_FREE_GB` and
+  `GOAT_V1_LIFT_SOURCE`). A new spawn site uses one of these; a new host runtime variable is added to the list it reads.
+- **Safe app replacement.** Never quit, kill, delete or overwrite the GOAT app (or the host) that runs your own thread.
+  `scripts/build-dev-app.sh` refuses to replace the app it runs inside (`check_not_replacing_self`: same bundle id or
+  path, found through the macOS responsible process and the ancestor processes). From inside that app build with
+  `--no-install`, or install from outside it; installing another channel side by side (Dev from inside Nightly) is
+  fine. `--allow-self-replace` is only for a detached process that survives the app quitting.
+- Guards print variable names, never values (the rule above), and `scripts/test-self-hosting-guards.sh` is their
+  harness: run it after changing `scrub_self_hosting_env` or `check_not_replacing_self`.
+
 ## Domain features and completion
 
 New domain features start in pure-logic crates, with host and app integration at the boundary.
-Done means the capability is reachable through the packaged app and live host, with zero built-but-unwired stubs. Every capability flag has a host-handler test. Keep all three seam suites and `pnpm check:ratchets` green.
+Done means the capability is reachable through the packaged app and live host, with zero built-but-unwired stubs. Every capability flag has a host-handler test. Keep all three seam suites and `pnpm check:ratchets` green. Default runtime mode stays **`full-access`** across every engine (`docs/DECISIONS.md`).
+
+## CI policy (compressed / batched CI — maintainer decision)
+
+- **Owner & contributor PRs = fast-only default -> batched squash:** both owner and contributor PRs (and `goat2`/`main` pushes) run only the fast Linux subset in `.github/workflows/ci.yml`: `Repo Hygiene`, `Detect changed areas`, `PR Fast Gate`, path-filtered `Fast TypeScript checks` (`pnpm -r typecheck`, `pnpm check:ratchets`), and changed-crate-scoped `Fast Rust check` (`cargo fmt --check`, `cargo check --locked --all-targets` on affected crates + reverse dependents via `scripts/ci-select-rust-crates.py`; fail-open `--workspace` on root manifests/lockfile/toolchain/CI changes). Docs/governance-only diffs skip code checks; Rust-free UI/mobile/v1 diffs skip Rust. PRs squash into `goat2` in batches; `.github/workflows/v1-packages.yml` runs only on `packages/v1/**`, `@goat2/contracts-rs`, `@goat2/usage-model`, and root manifests.
+- **Draft PRs, fork safety & selective small slices:** Draft PRs (owner or contributor) skip expensive TS/Rust compiles (running only `Repo Hygiene` + `changes` + `PR Fast Gate`) until marked Ready (`ready_for_review`) or opted in via maintainer labels: `ci:run` (run fast checks on draft), `ci:rust-test` (touched-crate `cargo test`), `ci:rust-full` (`--workspace` check + Clippy), `ci:web`, `ci:mobile`, `ci:pen`, or `ci:full` (all PR slices; distinct job names never satisfy release gates). Contributor fork PRs **never** touch self-hosted `lidge` runners (`ubuntu-latest` only); `warm-hosted-rust-cache` refreshes the hosted `shared-key: fast-check` cache on `goat2` manifest/lockfile pushes. For a tiny manual Rust slice on any branch, dispatch `ci.yml` with `lane=rust-crates` + `crates=<csv>` (ignored on `lane=full`).
+- **Full suite is manual batch-only:** the heavy release-gated jobs (`Rust` lint + 6 test shards, `Pen (Go)`, `Web & Desktop`, `Web browser`, `Mobile`) run **only** via `workflow_dispatch` on an exact `goat2` commit (`scripts/ci-full.sh <sha> [--lane full|rust|web|mobile|pen]`). Never dispatch full CI per PR; batch landed squashes and dispatch once on the integration tip (and always before a release). Never add macOS/Windows `pull_request` jobs or full-suite `push` triggers.
+- **Concurrency & exact-head verification:** `pull_request` cancels superseded runs (`cancel-in-progress: true`); `goat2` pushes finish in-flight runs (`cancel-in-progress: false`); `workflow_dispatch` runs per-`run_id` so merges never cancel evidence (cancel superseded manual runs with `gh run cancel`). Missing, skipped, cancelled, timed-out, or older-head runs are not passing evidence; never rerun passing checks on unchanged code or leak `[skip ci]` into squash subjects. Releases require green `ci.yml` `lane=full` covering all 6 `REQUIRED_CI_JOBS` on the exact SHA (`docs/RELEASE.md`, `MAINTAINERS.md`).
+
+## Contributor commit attribution & fix-carry policy
+
+- **Preserve authorship & credit:** preserve original contributor git authorship on normal merges and rebases. Whenever carrying, superseding, rebasing, or reimplementing another author's PR, include a literal `Co-authored-by: <Name> <<email>>` trailer. Prose alone (e.g. `"Carries #N by @user"`) is ignored by GitHub's contributor graph. Distinguish PR authors from issue reporters (credit issue reporters in prose unless they authored code).
+- **Use account-linked email:** do not copy an unlinked work or machine email from branch commit metadata. Use the contributor's GitHub-linked address — prefer the numeric noreply form `<id>+<login>@users.noreply.github.com` so GitHub resolves the contributor profile.
+- **Squash-merge credit preservation:** custom squash commit messages (`gh pr merge --squash --body ...` or manual squash) overwrite PR-body and branch-commit trailers. Always pass the literal `Co-authored-by:` trailer in the final squash commit message, use `--match-head-commit <sha>` on contributor heads, and verify the **actual landed commit** (`git log -1 --format=%B <sha>` and GitHub commit-author resolution) before declaring attribution complete.
+- **Fork push-permission (`maintainerCanModify`) decision tree:**
+  1. Check `gh pr view <n> --json maintainerCanModify,isCrossRepository,headRefName,headRepositoryOwner`.
+  2. If `maintainerCanModify == true` and editing the contributor's fork is authorized/appropriate: push small follow-up fixes directly to the fork branch preserving original commits and authorship (prefer direct fix/carry over stalling behind repeated `REQUEST_CHANGES` rounds), or squash-merge with `--match-head-commit` keeping contributor credit.
+  3. If `maintainerCanModify == false` (org fork, "Allow edits by maintainers" unchecked, read-only/deleted fork) or pushing into their fork is unauthorized or risky: open a clean carry branch/PR targeting `goat2`, cite `Supersedes #<n>` / `Carries #<n>` (and `Closes #<issue>`), keep contributor commits or carry the verified `<id>+<login>@users.noreply.github.com` `Co-authored-by:` trailer in branch commit, PR description, and final squash message.
+- **Immutable history & forward repair:** never strip or rewrite authorship credit in git history, release tags, or release notes (including when a maintainer steps down). If a published/protected landing ever drops credit, record forward attribution in `CREDITS.md` plus a forward attribution commit rather than rewriting history.
+
+## Issues, pull requests, branch & security hygiene
+
+- **Branches:** `goat2` is the default branch and single integration line for GOAT 2 (Rust + pnpm + Go `pen/`; `dev` is GOAT 1 maintenance only). Stacked child PRs targeting another open PR's head are retargeted to `goat2` once the parent lands.
+- **PR contract & merge-union checks:** fill `.github/PULL_REQUEST_TEMPLATE.md` (`Summary`, `Verification` with exact commands/results — never claim unrun suites passed — `Checklist`). Put UI screenshots in the PR description, never committed to the branch. Watch downward-only ratchets (`pnpm check:ratchets`, `scripts/check-layers.py --manifests`) and exhaustive unions across concurrent branches; gate combined batch tips (`scripts/lane-merge.sh --batch`).
+- **Security & workflow trust boundaries:** pre-disclosure security working notes belong only in scratch space (`~/.cache/goat2/scratch/` or `mktemp -d`), never in tracked directories. GitHub Actions edits must use least-privilege `permissions:`, `persist-credentials: false`, expressions passed via `env:` (never raw `${{ ... }}` in `run:`), and zero untrusted PR-head execution on self-hosted runners or with write tokens.
+- Authoritative governance and contributor rules: [`CONTRIBUTING.md`](./CONTRIBUTING.md) and [`MAINTAINERS.md`](./MAINTAINERS.md).

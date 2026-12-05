@@ -16,7 +16,14 @@ byte-identical, so the closer the wire stays to v1 the smaller the UI seam.
 `probe.slashCommands` and `probe.skills` are optional machine inventories; absence is compatible with older hosts.
 Each workspace snapshot carries `cwd`, `checkedAt`, `slashCommands`, `skills`, and optional
 `slashCommandsPending`. The host retains up to 16 snapshots per instance and resolves inherited inventories
-against the current machine probe. `catalogDigest` is an opaque digest of both machine inventories.
+against the current machine probe. `catalogDigest` is an opaque digest of the machine inventories and
+cwd-scoped live inventories.
+ACP live command updates replace the inventory for the producing session's host-resolved cwd, including
+explicit empty updates. The machine probe stays separate; concurrent sessions in different worktrees
+cannot replace each other's inventories. Live updates survive ordinary probes, while settings changes or
+sign-out discard them and reject updates from sessions started under the previous settings epoch. GOAT 1
+applies live ACP commands per instance (`driverSnapshots.ts:98-105` at `916b5ccc1b2`); this cwd isolation
+deliberately follows GOAT 2's resolved-worktree rule.
 
 ## Commands (ClientFrame, answered by command_result)
 | GOAT 2 frame | v1 method | payload | result value |

@@ -4,6 +4,84 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { DeviceAssetSource } from "./model.ts";
 import { createDisplayProjection, updateDisplayUv, type PhoneDisplayLayout } from "./phoneScene.ts";
 
+type ModelRequest = { promise: Promise<ArrayBuffer>; controller: AbortController; waiters: number; settled: boolean };
+const inFlightModels = new Map<string, ModelRequest>();
+const settledModels = new Map<string, { bytes: ArrayBuffer; timer: ReturnType<typeof setTimeout> }>();
+const MODEL_CACHE_TTL_MS = 60_000;
+const MAX_CACHED_MODELS = 2;
+
+function removeSettled(url: string) {
+  const entry = settledModels.get(url);
+  if (entry) clearTimeout(entry.timer);
+  settledModels.delete(url);
+}
+function cacheModel(url: string, bytes: ArrayBuffer) {
+  removeSettled(url);
+  const timer = setTimeout(() => removeSettled(url), MODEL_CACHE_TTL_MS);
+  (timer as unknown as { unref?: () => void }).unref?.();
+  settledModels.set(url, { bytes, timer });
+  while (settledModels.size > MAX_CACHED_MODELS) removeSettled(settledModels.keys().next().value!);
+}
+export function clearDeviceModelCache() {
+  for (const url of settledModels.keys()) removeSettled(url);
+}
+export function getDeviceModelCacheSize() { return settledModels.size; }
+function getModelBytes(url: string, signal?: AbortSignal, passive = false): Promise<ArrayBuffer> {
+  signal?.throwIfAborted();
+  const cached = settledModels.get(url);
+  if (cached) {
+    cacheModel(url, cached.bytes);
+    return Promise.resolve(cached.bytes);
+  }
+  let entry = inFlightModels.get(url);
+  if (!entry) {
+  const controller = new AbortController();
+  const request: ModelRequest = { controller, waiters: 0, settled: false, promise: Promise.resolve(new ArrayBuffer(0)) };
+  request.promise = fetch(url, { signal: controller.signal }).then((response) => {
+    if (!response.ok) throw new Error(`Device model request failed: ${response.status}`);
+    return response.arrayBuffer();
+  }).then((bytes) => {
+    if (inFlightModels.get(url) === request) cacheModel(url, bytes);
+    return bytes;
+  }).catch((cause: unknown) => {
+    if (inFlightModels.get(url) === request) inFlightModels.delete(url);
+    throw cause;
+  }).finally(() => {
+    request.settled = true;
+    if (inFlightModels.get(url) === request) inFlightModels.delete(url);
+  });
+  inFlightModels.set(url, request);
+  entry = request;
+  }
+  const current = entry;
+  if (passive) return current.promise;
+  current.waiters++;
+  return new Promise((resolve, reject) => {
+    let finished = false;
+    const finish = () => {
+      if (finished) return false;
+      finished = true;
+      signal?.removeEventListener("abort", onAbort);
+      current.waiters--;
+      return true;
+    };
+    const onAbort = () => {
+      if (!finish()) return;
+      if (!current.settled && current.waiters === 0) {
+        if (inFlightModels.get(url) === current) inFlightModels.delete(url);
+        current.controller.abort();
+      }
+      reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    current.promise.then((buffer) => { if (finish()) resolve(buffer); }, (cause: unknown) => { if (finish()) reject(cause); });
+  });
+}
+
+export function preloadDeviceModel(source: DeviceAssetSource | null): void {
+  if (source) void getModelBytes(source.url, undefined, true).catch(() => {});
+}
+
 /** GLB resources belong to one viewer; the live framebuffer texture belongs to its stream presentation. */
 export function disposeDeviceModel(root: Object3D) {
   const geometries = new Set<Mesh["geometry"]>();
@@ -101,10 +179,10 @@ export function createImportedPhoneScene(
 }
 
 export async function loadDeviceModel(source: DeviceAssetSource, signal: AbortSignal) {
-  const response = await fetch(source.url, { signal });
-  if (!response.ok) throw new Error(`Device model request failed: ${response.status}`);
-  const data = await response.arrayBuffer();
   signal.throwIfAborted();
+  const cached = await getModelBytes(source.url, signal);
+  signal.throwIfAborted();
+  const data = cached.slice(0);
   const gltf = await new GLTFLoader().parseAsync(
     data,
     new URL(".", new URL(source.url, globalThis.location.href)).href,

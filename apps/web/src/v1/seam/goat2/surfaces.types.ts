@@ -73,6 +73,8 @@ export declare const RailAccountMenu: ComponentType<{
   readonly identity?: RailAccountIdentity | null | undefined;
   readonly platform?: string | undefined;
   readonly onOpen: (path: string) => void;
+  /** Opens the machine list (rail Machines / Fleet); the menu shows "Machines" only when set. */
+  readonly onOpenMachines?: (() => void) | undefined;
 }>;
 export declare const RailDestinationTooltip: ComponentType<{
   readonly label: ReactNode;
@@ -466,6 +468,8 @@ export declare function onOpenCommandPalette(listener: (detail: CommandPaletteBu
 export declare function initializeAppearance(): void;
 /** Connects appearance palette and mode state to a live HostClient (with localStorage cache fallback). */
 export declare function connectAppearanceHost(client: import("../../../host/client.ts").HostClient): () => void;
+/** P6-K: Settings > Shortcuts saves to the host's keybindings file while host_status.keybindings is on. */
+export declare function connectKeybindingsHost(client: import("../../../host/client.ts").HostClient): () => void;
 
 /** GOAT 1's i18n provider (v1 I18nProvider + startI18n): the UI language follows Settings > General > Language.
  * Mounted once at the app root; every V1Boundary also carries it. */
@@ -725,6 +729,14 @@ export declare function useThreadRightPanel(threadId: string | null): {
 export declare function toggleThreadRightPanel(threadId: string | null): void;
 export declare function toggleThreadDiffPanel(threadId: string | null): void;
 export declare function closeThreadRightPanelTab(threadId: string | null): boolean;
+/** Cmd+Shift+J: opens or closes the thread's Browser tab (GOAT 1 togglePreviewPanel); false without a built-in browser. */
+export declare function toggleThreadBrowser(threadId: string | null): boolean;
+/** Cmd+Shift+T: reopens the last closed right-panel tab of a thread known here; returns that thread's id, or null. */
+export declare function reopenClosedRightPanelView(
+  facts: (threadId: string) => { readonly known: boolean; readonly hasWorkspace: boolean },
+): string | null;
+/** True when a closed right-panel tab is waiting to be reopened. */
+export declare function hasClosedRightPanelViews(): boolean;
 export declare const V1AgentsDetailsSection: ComponentType<{
   readonly threadId: string;
   readonly card: import("@goat2/contracts-rs").ThreadCard;
@@ -732,8 +744,13 @@ export declare const V1AgentsDetailsSection: ComponentType<{
   readonly onOpenThread: (threadId: string) => void;
 }>;
 export declare function openThreadFindForId(threadId: string): void;
+export declare function openThreadFindQueryForId(threadId: string, query: string): void;
+export declare function closeThreadFindForSurface(): void;
+export declare function useThreadFindQueryForId(threadId: string | null): string;
 export declare const V1ThreadTimeline: ComponentType<{
   readonly onShowTurnDiff?: (() => void) | undefined;
+  /** The provider list of the machine a remote thread runs on (useMachineProviders): drivers for its child rows. */
+  readonly threadMachineProviders?: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null | undefined;
   parentThreadLink?: { readonly threadId: string; readonly title: string } | null;
   forkedFromLink?: { readonly threadId: string; readonly title: string } | null;
   enableFind?: boolean;
@@ -750,6 +767,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   onOpenThread: (threadId: string) => void;
   /** Rows after the last entry (GOAT 2's outbox). */
   footer?: import("react").ReactNode;
+  /** S5c-C2: a caption under bot replies (what each ran on, confirmed facts only), by assistant message id. */
+  replyCaptions?: ReadonlyMap<string, import("react").ReactNode> | undefined;
   /** Older log pages (v1 TimelineHistoryControl). */
   history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void } | undefined;
   cwd?: string | undefined;
@@ -776,8 +795,6 @@ export declare const V1ThreadTimeline: ComponentType<{
   starting?: boolean;
   /** The host stopped writing this thread (card.fenced): no live run, no Working row. */
   stopped?: boolean;
-  /** Provider work the turn left running holds it open (v1 backgroundWorkHoldsCompletion): the Working row stays. */
-  backgroundWork?: boolean;
   isCompacting?: boolean;
   awaitingRequestId?: string | null;
   onUnsnooze?: (() => void) | undefined;
@@ -828,10 +845,13 @@ export declare const V1ThreadTimeline: ComponentType<{
   onOpenAgentsPanel?: ((selectedAgentKey?: string) => void) | undefined;
   /** Active bot display name used for Computer Use approval receipt rows. */
   botName?: string | null | undefined;
-  /** Optional locale override ("en" | "ko") for Computer Use receipt rows. */
-  locale?: "en" | "ko" | undefined;
+  /** Optional locale override for Computer Use receipt rows. */
+  locale?: CuaLocale | undefined;
   /** The composer area below the timeline (for ScrollToEndButton clearance and centering parity with GOAT 1). */
   composerArea?: HTMLElement | null | undefined;
+  /** An in-flow strip between the timeline and its composer: the Scroll to end pill shows there, off the timeline's text
+   * (the right panel's agent detail; goat2_ts_agents_panel_render). */
+  scrollToEndDock?: HTMLElement | null | undefined;
 }>;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */
@@ -839,6 +859,7 @@ export type V1DockRequest = import("@goat2/contracts-rs").RequestOpened & { read
 /** What the dock sends back: resolve_request's outcome with answers / optionId. */
 export type V1DockResolve = { readonly requestId: string } & (
   | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
+  | { readonly outcome: "answered"; readonly text: string }
   | { readonly outcome: "decided"; readonly optionId: string }
   | { readonly outcome: "resend" | "dropped" }
   | { readonly outcome: "accept" | "acceptForSession" | "acceptAlways" | "decline" | "cancel" }
@@ -850,6 +871,8 @@ export type V1DockResolve = { readonly requestId: string } & (
  */
 export declare function useV1RequestDock(input: {
   readonly threadId: string | null;
+  /** Where typed answers are kept across a remount (P1-04.1); the thread id when absent. */
+  readonly draftScope?: string | null;
   readonly openRequests: ReadonlyArray<V1DockRequest>;
   readonly requestItems: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
   readonly resolve: (body: V1DockResolve) => Promise<string | null>;
@@ -859,12 +882,14 @@ export declare function useV1RequestDock(input: {
   readonly disabled?: boolean;
   /** The composer holds something else for now (a queued message being edited): the dock leaves the text alone. */
   readonly suspended?: boolean;
+  /** The host takes a typed answer to a durable decision (host_status decisionFreeText): decisions take one too. */
+  readonly decisionFreeText?: boolean;
   /** Display name of the bot requesting computer use (defaults to "GOAT"). */
   readonly botName?: string;
   /** Opens Settings > Computer use directly from the permission-needed dock card. */
   readonly onOpenComputerUseSettings?: () => void;
-  /** Optional locale override ("en" | "ko") for Computer Use dock copy. */
-  readonly locale?: "en" | "ko";
+  /** Optional locale override for Computer Use dock copy. */
+  readonly locale?: CuaLocale;
   /** Optional Code Mode (`goat_run`) approval context panel rendered beneath the active approval row. */
   readonly renderCodeCellApproval?: (meta: import("@goat2/contracts-rs").CodeCellApprovalMeta) => import("react").ReactNode;
 }): {
@@ -979,6 +1004,7 @@ export declare const V1ThreadComposerBannerStack: ComponentType<{
   readonly providers?: ReadonlyArray<Pick<import("@goat2/contracts-rs").ServerProviderEntry, "instanceId" | "driver">> | null | undefined;
   readonly forceStopping?: boolean;
   readonly onForceStop?: () => void;
+  readonly onStopHeldTurn?: () => void;
   readonly stoppingBackgroundWork: boolean;
   readonly currentCheckoutBranch: string | null;
   readonly restoringBranch: boolean;
@@ -1019,7 +1045,7 @@ export declare function deriveStopAgentsTargetsForChildren(
 ): ReadonlyArray<import("@goat2/contracts-rs").StopAgentTarget>;
 
 /** Whether provider work an idle turn left running holds the turn open (GOAT 1 backgroundWorkHoldsCompletion over the
- * background-work banner's tasks): the timeline keeps its working row. */
+ * background-work banner's tasks). The turn stays parked at idle: the banner shows the work, the timeline no live row. */
 export declare function pendingBackgroundWorkHoldsTurn(input: {
   readonly parentThreadId: string;
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
@@ -1286,6 +1312,7 @@ export declare function useV1ComposerTriggers(input: {
 
 export declare function useV1ProviderCommands(entry: import("@goat2/contracts-rs").ServerProviderEntry | undefined, cwd: string | null): {
   readonly commands: ReadonlyArray<V1ProviderSlashCommand>;
+  readonly skills: ReadonlyArray<V1ProviderSkill>;
   readonly refresh: () => void;
 };
 
@@ -1580,7 +1607,7 @@ export declare const V1FleetSidebar: ComponentType<{
   readonly onOpenSettings: () => void;
 }>;
 
-/** P6-U (#6E) + Wave A-3: Live Usage Dashboard over GOAT 2 W4-1 ProviderUsage + local CLI usage ledger + active thread token snapshots. */
+/** P6-U (#6E) + Wave A-3: Live Usage Dashboard over GOAT 2 W4-1 ProviderUsage + the local CLI usage ledger (the only source of token/cost totals; cards only name the GOAT threads behind CLI sessions). */
 export declare const V1UsageScreen: ComponentType<{
   readonly entries: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
   readonly providersRefused: string | null;
@@ -1589,6 +1616,7 @@ export declare const V1UsageScreen: ComponentType<{
   readonly onOpenThread: (threadId: string) => void;
   readonly onOpenProviderSettings?: (instanceId?: string) => void;
   readonly usageLedger?: import("@goat2/usage-model").UsageLedgerSnapshot | null;
+  readonly usageLedgerUnavailable?: boolean;
   readonly onRefreshUsage?: () => Promise<void>;
   readonly now?: number;
 }>;
@@ -1652,9 +1680,16 @@ export declare function openThreadPullRequest(
   summary: import("@goat2/contracts-rs").PullRequestSummary,
 ): void;
 export declare function openThreadPullRequestsList(threadId: string | null): void;
+/** GOAT 1's work-row pull request chips for a bot home task row (lane goat2_pr_presentation_parity S3). */
+export declare const V1BotTaskPullRequestChips: ComponentType<{
+  readonly pullRequests: ReadonlyArray<{ readonly repository: string; readonly number: number; readonly state: string; readonly watching?: boolean | undefined }> | null | undefined;
+}>;
+export declare function botTaskPullRequestsSpokenLabel(
+  pullRequests: ReadonlyArray<{ readonly repository: string; readonly number: number; readonly state: string; readonly watching?: boolean | undefined }> | null | undefined,
+): string | null;
 
 // Computer Use thread status strip, status pills, Esc emergency stop notice/hook, and concise timeline receipts.
-export type CuaLocale = "en" | "ko";
+export type CuaLocale = import("../../../i18n/index.ts").WebLocale;
 export type ComputerUseSessionStatus =
   | "agent_controlling"
   | "user_controlling"

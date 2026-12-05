@@ -1,6 +1,9 @@
 // Wire types, defensive runtime parsers, and stateful fake controller for fleet updates
 // (`fleet_update_check`, `fleet_update_apply`, `opencodex_sync`, `ssh_host_prepare`).
 import type { CommandError } from "@goat2/contracts-rs";
+import type { OpenCodexSyncResult } from "./openCodexSyncRpc.ts";
+
+export * from "./openCodexSyncRpc.ts";
 
 export type FleetUpdateCommandType =
   | "fleet_update_check"
@@ -122,23 +125,6 @@ export interface FleetUpdateApplyItemResult {
 export interface FleetUpdateApplyResult {
   readonly results: ReadonlyArray<FleetUpdateApplyItemResult>;
   readonly openCodexOrderEnforced: boolean;
-}
-
-export interface OpenCodexSyncInput {
-  readonly dryRun?: boolean;
-  readonly hostIds?: ReadonlyArray<string>;
-}
-
-export interface OpenCodexSyncFailure {
-  readonly host: string;
-  readonly error: string;
-}
-
-export interface OpenCodexSyncResult {
-  readonly homeHost: string;
-  readonly syncedHosts: ReadonlyArray<string>;
-  readonly failedHosts: ReadonlyArray<OpenCodexSyncFailure>;
-  readonly modelsLoaded: number;
 }
 
 export interface SshHostPrepareInput {
@@ -468,66 +454,6 @@ export function parseFleetUpdateApplyResult(value: unknown): FleetUpdateApplyRes
   };
 }
 
-function parseOpenCodexSyncFailure(value: unknown): OpenCodexSyncFailure | null {
-  if (typeof value === "string") {
-    const host = value.trim();
-    if (host.length === 0) return null;
-    return { host, error: "" };
-  }
-  if (!isRecord(value)) return null;
-  const host = nonEmptyString(value["host"]) ?? nonEmptyString(value["hostId"]);
-  if (!host) return null;
-  const error = nonEmptyString(value["error"]) ?? nonEmptyString(value["message"]) ?? "";
-  return { host, error };
-}
-
-export function parseOpenCodexSyncResult(value: unknown): OpenCodexSyncResult | null {
-  if (!isRecord(value)) return null;
-  const container =
-    typeof value["homeHost"] === "string" ||
-    Array.isArray(value["syncedHosts"]) ||
-    Array.isArray(value["failedHosts"])
-      ? value
-      : isRecord(value["openCodexSync"])
-        ? value["openCodexSync"]
-        : isRecord(value["syncResult"])
-          ? value["syncResult"]
-          : isRecord(value["result"])
-            ? value["result"]
-            : null;
-  if (!container) return null;
-  if (
-    typeof container["homeHost"] !== "string" &&
-    !Array.isArray(container["syncedHosts"]) &&
-    !Array.isArray(container["failedHosts"])
-  ) {
-    return null;
-  }
-
-  const homeHost = typeof container["homeHost"] === "string" ? container["homeHost"] : "";
-  const syncedHosts = Array.isArray(container["syncedHosts"])
-    ? (container["syncedHosts"] as ReadonlyArray<unknown>)
-        .map(nonEmptyString)
-        .filter((host): host is string => host !== undefined)
-    : [];
-  const failedHosts = Array.isArray(container["failedHosts"])
-    ? (container["failedHosts"] as ReadonlyArray<unknown>)
-        .map(parseOpenCodexSyncFailure)
-        .filter((entry): entry is OpenCodexSyncFailure => entry !== null)
-    : [];
-  const rawModelsLoaded = container["modelsLoaded"];
-  const modelsLoaded =
-    typeof rawModelsLoaded === "number" && Number.isFinite(rawModelsLoaded) && rawModelsLoaded >= 0
-      ? rawModelsLoaded
-      : 0;
-
-  return {
-    homeHost,
-    syncedHosts,
-    failedHosts,
-    modelsLoaded,
-  };
-}
 
 function parseProvidersDiagnosed(value: unknown): ReadonlyArray<string> {
   if (Array.isArray(value)) {
@@ -954,6 +880,8 @@ export class FakeFleetUpdateController {
       homeHost,
       syncedHosts,
       failedHosts: [],
+      deferredHosts: [],
+      unknownHosts: [],
       modelsLoaded: 14,
     };
   }

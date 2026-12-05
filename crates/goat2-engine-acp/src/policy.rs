@@ -597,6 +597,54 @@ mod tests {
         );
     }
 
+    /// On Windows a path rooted without a drive (`/x`, `\x`) is not `is_absolute`, so it is
+    /// joined to the cwd, which keeps only the cwd's drive: `C:\x`. That is the file the agent's
+    /// process opens too (same drive), so containment classifies it by where it really lands:
+    /// outside the workspace asks, a rooted spelling of a workspace file is allowed.
+    /// v1 clientPolicy.ts:24-28 (win32 `path.isAbsolute('/x')` is true, resolved on the same drive).
+    #[cfg(windows)]
+    #[test]
+    fn windows_rooted_paths_resolve_on_the_cwd_drive() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        let drive = &cwd[..2];
+        assert!(drive.ends_with(':'), "tempdir {cwd:?} has a drive letter");
+        assert_eq!(
+            resolve_permission_path("/x", Some(cwd)),
+            Some(PathBuf::from(format!("{drive}\\x")))
+        );
+        assert_eq!(
+            resolve_permission_path("\\x", Some(cwd)),
+            Some(PathBuf::from(format!("{drive}\\x")))
+        );
+        let p = policy(RuntimeMode::AutoAcceptEdits, cwd);
+        for outside in ["/x", "\\x", "/", "\\", "/Windows/x.txt", "\\Windows\\x.txt"] {
+            for call in [
+                json!({"kind": "edit", "rawInput": {"path": outside}}),
+                json!({"kind": "edit", "locations": [{"path": outside}]}),
+            ] {
+                assert_eq!(
+                    changed_paths_of_tool_call(&call),
+                    ChangedPaths::Known(vec![outside.to_owned()])
+                );
+                assert_eq!(
+                    permission_disposition(&p, &call),
+                    Disposition::Ask,
+                    "{call}"
+                );
+            }
+        }
+        let rooted_inside = format!("{}\\a.txt", &cwd[2..]);
+        for inside in [rooted_inside.clone(), rooted_inside.replace('\\', "/")] {
+            let call = json!({"kind": "edit", "rawInput": {"path": inside}});
+            assert_eq!(
+                permission_disposition(&p, &call),
+                Disposition::Allow,
+                "{call}"
+            );
+        }
+    }
+
     /// A call naming more distinct paths than the cap is unknown, and the reading stops at the cap
     /// (v1 clientPolicy.ts:122-128 collects into a Set). Without the stop, a 16 MiB frame of
     /// locations made the de-duplication quadratic (round 7 part 2.2). The channel bounds a hang.

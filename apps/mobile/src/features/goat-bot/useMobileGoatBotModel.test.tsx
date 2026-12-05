@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { resolveGoatBotHomeSelection, type GoatBotEnvironmentInput } from "@goat/client-runtime/goatBot";
 import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
@@ -57,6 +58,8 @@ const harness = vi.hoisted(() => ({
   supportsBotModelEdit: true,
   selection: null as ServerSettings["goatBotModelSelection"],
   mainDefaultModelSelection: null as ServerSettings["goatBotModelSelection"],
+  /** Set: the connected machines, resolved as the app does; unset: a claimed, connected Home. */
+  machines: null as ReadonlyArray<GoatBotEnvironmentInput> | null,
 }));
 
 vi.mock("react-native", () => ({ Alert: { alert: harness.alert } }));
@@ -84,14 +87,23 @@ vi.mock("./useMobileBotRoster", () => ({
   }),
 }));
 vi.mock("./useMobileGoatBotHomeSettings", () => ({
-  useMobileGoatBotHomeSettings: () => ({
-    resolution: {
-      state: "claimed",
-      homeConnected: true,
-      claim: { environmentId: envId },
-    },
-    writableIds: harness.canWrite ? new Set([envId]) : new Set(),
-  }),
+  useMobileGoatBotHomeSettings: () => {
+    const writableIds = harness.canWrite ? new Set([envId]) : new Set();
+    if (harness.machines !== null)
+      return {
+        ...resolveGoatBotHomeSelection(harness.machines, null),
+        environments: harness.machines,
+        botRef: null,
+        writableIds,
+      };
+    return {
+      supported: true,
+      resolution: { state: "claimed", homeConnected: true, claim: { environmentId: envId } },
+      environments: [],
+      botRef: null,
+      writableIds,
+    };
+  },
 }));
 vi.mock("../../state/entities", () => ({
   useEnvironmentServerConfig: () => ({
@@ -111,10 +123,11 @@ vi.mock("../../state/entities", () => ({
 }));
 
 import { useMobileGoatBotModelMenu } from "./useMobileGoatBotModel";
+import { mobileGoatBotEnvironmentInput } from "./mobileGoatBotEnvironments";
 
 type MainMenu = NonNullable<ReturnType<typeof useMobileGoatBotModelMenu>>;
 
-async function renderMenu(): Promise<MainMenu> {
+async function renderMenuOrNull(): Promise<MainMenu | null> {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   let menu: MainMenu | null = null;
   function Probe() {
@@ -124,9 +137,59 @@ async function renderMenu(): Promise<MainMenu> {
   const root = createRoot(document.createElement("div"));
   await act(async () => root.render(<Probe />));
   await act(async () => root.unmount());
+  return menu;
+}
+
+async function renderMenu(): Promise<MainMenu> {
+  const menu = await renderMenuOrNull();
   if (menu === null) throw new Error("Main bot model menu did not render.");
   return menu;
 }
+
+/** A GOAT 2 host as the app reads it: the channel ledger and bot task threads, no Home claims. */
+function goat2Machine(connected: boolean): GoatBotEnvironmentInput {
+  return mobileGoatBotEnvironmentInput({
+    environmentId: envId,
+    label: "jun's MacBook Pro",
+    connection: { phase: connected ? "connected" : "offline" },
+    serverConfig: {
+      environment: {
+        label: "jun's MacBook Pro",
+        capabilities: { repositoryIdentity: true, channelLedger: true, goatBotTaskThreads: true },
+      },
+      settings: {} as never,
+    },
+  });
+}
+
+it("shows the main bot's model chip on a connected GOAT 2 host, which takes no Home claims", async () => {
+  harness.canWrite = false;
+  harness.mayUpdateBot = true;
+  harness.supportsBotModelEdit = true;
+  harness.selection = null;
+  harness.mainDefaultModelSelection = {
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    model: "claude-opus-5-5",
+  };
+  harness.updateBot.mockClear();
+  harness.machines = [goat2Machine(true)];
+  try {
+    const menu = await renderMenu();
+    expect(menu.label).toBe("Claude Opus 5.5");
+    expect(menu.provider).toBe("claudeAgent");
+    expect(menu.disabled).toBe(false);
+    await act(async () => menu.select("codex:luna"));
+    expect(harness.updateBot).toHaveBeenLastCalledWith({
+      environmentId: envId,
+      input: { botId: "main", defaultModelSelection: { instanceId: codex, model: "luna" } },
+    });
+    // Offline, the chip waits for the machine rather than offering a stale menu.
+    harness.machines = [goat2Machine(false)];
+    expect(await renderMenuOrNull()).toBeNull();
+  } finally {
+    harness.machines = null;
+  }
+});
 
 it("switches the main bot across all seven providers via channel.updateBot on GOAT 2 without hitting denied server.updateSettings", async () => {
   harness.canWrite = false;

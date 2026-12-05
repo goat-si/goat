@@ -7,6 +7,8 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 const modalPropsSpy = vi.hoisted(() => ({
   latest: null as Record<string, unknown> | null,
 }));
+vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 
 vi.mock("../../components/ui/Chip", () => ({
   Chip: (props: {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
   ClientFrame,
   GitActionResult,
@@ -92,6 +92,195 @@ function makeHarness() {
 }
 
 describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wire frames", () => {
+  it("does not let an old PR detail read overwrite a live update", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const hostSub = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (hostSub?.type !== "subscribe_host_status") throw new Error("missing host status");
+    h.emit({ type: "host_status", subId: hostSub.subId, forge: true } as HostFrame);
+    const input = { cwd: "/repo", pullRequest: { host: "github.com", repository: "goat-si/goat", number: 7712 }, threadId: "t1", includeDetail: true };
+    const stopPr = port.subscribePullRequest(input, () => {});
+    const sub = h.sent.find((frame) => frame.type === "subscribe_pull_request");
+    if (sub?.type !== "subscribe_pull_request") throw new Error("missing PR subscription");
+    const old = port.getPullRequest(input);
+    const frame = h.sent.find((entry) => entry.type === "pull_request_get");
+    if (frame?.type !== "pull_request_get") throw new Error("missing PR read");
+    const fresh = { ...SAMPLE_DETAIL, summary: { ...SAMPLE_PR, title: "Fresh title" } };
+    h.emit({ type: "pull_request_changed", subId: sub.subId, detail: fresh });
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestDetail: SAMPLE_DETAIL } });
+    await expect(old).rejects.toThrow("changed while loading");
+    await expect(port.getPullRequest(input)).resolves.toMatchObject({ summary: { title: "Fresh title" } });
+    stopPr(); stop();
+  });
+  it("bounds diff and file-content caches and keeps recently used entries", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const sub = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (sub?.type !== "subscribe_host_status") throw new Error("missing status");
+    h.emit({ type: "host_status", subId: sub.subId, forge: true, pullRequestMethods: ["pull_request_diff", "pull_request_diff_file_contents"] } as HostFrame);
+    const base = { cwd: "/repo", pullRequest: { host: "github.com", repository: "goat-si/goat", number: 7712 }, threadId: "t1" };
+    const diff = async (path: string, answer: boolean) => {
+      const before = h.sent.length;
+      const pending = port.getPullRequestDiff?.({ ...base, pullRequest: { ...base.pullRequest, number: 1000 + Number(path.slice(5)) }, path });
+      const frame = h.sent.at(-1);
+      expect(h.sent.length > before).toBe(answer);
+      if (answer && frame?.type === "pull_request_diff") h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestDiff: { patch: path, truncated: false, nextCursor: null } } });
+      await expect(pending).resolves.toMatchObject({ patch: path });
+    };
+    for (let i = 0; i < 64; i++) await diff(`file-${i}`, true);
+    await diff("file-0", false);
+    await diff("file-64", true);
+    await diff("file-0", false);
+    await diff("file-1", true);
+    const contents = async (path: string, answer: boolean) => {
+      const before = h.sent.length;
+      const pending = port.getPullRequestDiffFileContents?.({ ...base, pullRequest: { ...base.pullRequest, number: 1000 + Number(path.slice(5)) }, commit: "abc", changeType: "change", oldPath: path, newPath: path });
+      const frame = h.sent.at(-1);
+      expect(h.sent.length > before).toBe(answer);
+      if (answer && frame?.type === "pull_request_diff_file_contents") h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestDiffFileContents: { oldContents: path, newContents: path } } });
+      await expect(pending).resolves.toMatchObject({ oldContents: path });
+    };
+    for (let i = 0; i < 256; i++) await contents(`file-${i}`, true);
+    await contents("file-0", false);
+    await contents("file-256", true);
+    await contents("file-0", false);
+    await contents("file-1", true);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 60_001);
+    try {
+      await diff("file-65", true);
+      await diff("file-0", true);
+      await contents("file-257", true);
+      await contents("file-0", true);
+    } finally { clock.mockRestore(); stop(); }
+  });
+  it("does not send diff frames without the advertised capability", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const sub = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (sub?.type !== "subscribe_host_status") throw new Error("missing status");
+    h.emit({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
+    expect(port.supportsPullRequestDiff?.()).toBe(false);
+    await expect(port.getPullRequestDiff?.({ cwd: "/repo", pullRequest: { host: "github.com", repository: "goat-si/goat", number: 7712 } })).rejects.toThrow();
+    expect(h.sent.filter((entry) => entry.type === "pull_request_diff")).toHaveLength(0);
+    stop();
+  });
+  it("gates and scopes PR file contents reads", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const sub = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (sub?.type !== "subscribe_host_status") throw new Error("missing status");
+    h.emit({ type: "host_status", subId: sub.subId, forge: true, pullRequestMethods: ["pull_request_diff"] } as HostFrame);
+    const input = { cwd: "/repo", pullRequest: { host: "github.com", repository: "goat-si/goat", number: 7712 }, threadId: "t1", changeType: "change" as const, oldPath: "a", newPath: "a", commit: "abc" };
+    await expect(port.getPullRequestDiffFileContents?.(input)).rejects.toThrow();
+    expect(h.sent.filter((frame) => frame.type === "pull_request_diff_file_contents")).toHaveLength(0);
+    h.emit({ type: "host_status", subId: sub.subId, forge: true, pullRequestMethods: ["pull_request_diff", "pull_request_diff_file_contents"] } as HostFrame);
+    const pending = port.getPullRequestDiffFileContents?.(input);
+    const frame = h.sent.find((entry) => entry.type === "pull_request_diff_file_contents");
+    if (frame?.type !== "pull_request_diff_file_contents") throw new Error("missing contents frame");
+    expect(frame).toMatchObject({ threadId: "t1", commit: "abc", oldPath: "a", newPath: "a" });
+    const value = { oldContents: "old", newContents: "new" };
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestDiffFileContents: value } });
+    await expect(pending).resolves.toEqual(value);
+    await expect(port.getPullRequestDiffFileContents?.(input)).resolves.toEqual(value);
+    expect(h.sent.filter((entry) => entry.type === "pull_request_diff_file_contents")).toHaveLength(1);
+    const next = port.getPullRequestDiffFileContents?.({ ...input, cacheRevision: { baseSha: "base", headSha: "new-head" } });
+    const frames = h.sent.filter((entry) => entry.type === "pull_request_diff_file_contents");
+    expect(frames).toHaveLength(2);
+    const nextFrame = frames[1];
+    if (nextFrame?.type !== "pull_request_diff_file_contents") throw new Error("missing second contents frame");
+    expect(nextFrame).not.toHaveProperty("cacheRevision");
+    h.emit({ type: "command_result", reqId: nextFrame.reqId, ok: true, value: { pullRequestDiffFileContents: value } });
+    await expect(next).resolves.toEqual(value);
+    stop();
+  });
+  it("scopes PR diff paging, revision and stale requests", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const status = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (status?.type !== "subscribe_host_status") throw new Error("missing status subscription");
+    h.emit({ type: "host_status", subId: status.subId, forge: true, remotePanels: true, pullRequestMethods: ["pull_request_diff"] } as HostFrame);
+    const input = { cwd: "/repo", pullRequest: { host: "github.com", repository: "goat-si/goat", number: 7712 }, threadId: "t1", machine: { nodeId: "peer", name: "Peer" } };
+    const stopPr = port.subscribePullRequest(input, () => {});
+    const sub = h.sent.find((frame) => frame.type === "subscribe_pull_request");
+    if (sub?.type !== "subscribe_pull_request") throw new Error("missing PR subscription");
+    const read = (args: Record<string, unknown> = {}) => (port as unknown as { getPullRequestDiff: (args: unknown) => Promise<unknown> }).getPullRequestDiff({ ...input, ...args });
+    const old = read();
+    h.emit({ type: "pull_request_changed", subId: sub.subId, detail: SAMPLE_DETAIL });
+    const fresh = read();
+    const revision = { baseSha: "base", headSha: "head" };
+    const page = read({ cursor: "p2", revision });
+    const commit = read({ commit: "abc", path: "a.ts" });
+    const frames = h.sent.filter((frame) => frame.type === "pull_request_diff");
+    expect(frames).toHaveLength(4);
+    expect(frames[2]).toMatchObject({ cursor: "p2", revision, threadId: "t1", machine: { nodeId: "peer" } });
+    expect(frames[3]).toMatchObject({ commit: "abc", path: "a.ts" });
+    for (const index of [1, 2, 3, 0]) {
+      const frame = frames[index];
+      if (frame?.type === "pull_request_diff") h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestDiff: { patch: String(index), truncated: false, nextCursor: null } } });
+    }
+    await Promise.all([old, fresh, page, commit]);
+    await expect(read()).resolves.toMatchObject({ patch: "1" });
+    stopPr(); stop();
+  });
+  it("does not join or cache a timeline read invalidated by a PR update", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const statusSub = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (statusSub?.type !== "subscribe_host_status") throw new Error("missing host status subscription");
+    h.emit({ type: "host_status", subId: statusSub.subId, forge: true, pullRequestMethods: ["pull_request_timeline"] } as HostFrame);
+    const input = { cwd: "/repo", pullRequest: { host: "github.com", repository: "goat-si/goat", number: 7712 }, threadId: "t1" };
+    const stopPr = port.subscribePullRequest(input, () => {});
+    const sub = h.sent.find((frame) => frame.type === "subscribe_pull_request");
+    if (sub?.type !== "subscribe_pull_request") throw new Error("missing PR subscription");
+    const before = port.getPullRequestTimeline?.(input);
+    h.emit({ type: "pull_request_changed", subId: sub.subId, detail: SAMPLE_DETAIL });
+    const after = port.getPullRequestTimeline?.(input);
+    const frames = h.sent.filter((frame) => frame.type === "pull_request_timeline");
+    expect(frames).toHaveLength(2);
+    const oldFrame = frames[0], newFrame = frames[1];
+    if (oldFrame?.type !== "pull_request_timeline" || newFrame?.type !== "pull_request_timeline") throw new Error("missing timeline frames");
+    const oldActivity = { comments: [], commentCount: 1, commentsTruncated: false, reviewThreads: [], commits: [] };
+    const newActivity = { ...oldActivity, commentCount: 2 };
+    h.emit({ type: "command_result", reqId: newFrame.reqId, ok: true, value: { pullRequestTimeline: newActivity } });
+    await expect(after).resolves.toEqual(newActivity);
+    h.emit({ type: "command_result", reqId: oldFrame.reqId, ok: true, value: { pullRequestTimeline: oldActivity } });
+    await expect(before).resolves.toEqual(oldActivity);
+    await expect(port.getPullRequestTimeline?.(input)).resolves.toEqual(newActivity);
+    expect(h.sent.filter((frame) => frame.type === "pull_request_timeline")).toHaveLength(2);
+    stopPr(); stop();
+  });
+  it("gates timeline frames on host advertisement, routes and caches scoped reads", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const sub = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (sub?.type !== "subscribe_host_status") throw new Error("missing subscription");
+    h.emit({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
+    expect(port.supportsPullRequestTimeline?.()).toBe(false);
+    const input = { cwd: "/repo", pullRequest: { host: "github.com", repository: "goat-si/goat", number: 7712 }, threadId: "t1", machine: { nodeId: "remote", name: "Remote" } };
+    await expect(port.getPullRequestTimeline?.(input)).rejects.toThrow();
+    expect(h.sent.filter((frame) => frame.type === "pull_request_timeline")).toHaveLength(0);
+    h.emit({ type: "host_status", subId: sub.subId, forge: true, remotePanels: true, pullRequestMethods: ["pull_request_timeline"] } as HostFrame);
+    expect(port.supportsPullRequestTimeline?.()).toBe(true);
+    const first = port.getPullRequestTimeline?.(input);
+    const frame = h.sent.find((entry) => entry.type === "pull_request_timeline");
+    if (frame?.type !== "pull_request_timeline") throw new Error("missing timeline frame");
+    expect(frame.machine?.nodeId).toBe("remote");
+    expect(frame.threadId).toBe("t1");
+    const activity = { comments: [], commentCount: 0, commentsTruncated: false, reviewThreads: [], commits: [] };
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestTimeline: activity } });
+    await expect(first).resolves.toEqual(activity);
+    await expect(port.getPullRequestTimeline?.(input)).resolves.toEqual(activity);
+    expect(h.sent.filter((entry) => entry.type === "pull_request_timeline")).toHaveLength(1);
+    stop();
+  });
   it("gates pull on host status and invalidates workspace after success", async () => {
     const h = makeHarness(); h.open();
     const port = createHostForgePort(h.client);
@@ -478,5 +667,118 @@ describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wir
 
     stopSub();
     unsub();
+  });
+
+  it("uses subscribe_vcs_status when host_status.vcsLiveStatus is true, bumps mutations on same-line-count revisions, serves live cache, and routes refreshUpstream through vcs_refresh_upstream", async () => {
+    const h = makeHarness();
+    h.open();
+    const port = createHostForgePort(h.client);
+    const unsubPort = port.subscribe(() => {});
+    const hostStatusSub = h.sent.find((f) => f.type === "subscribe_host_status");
+    expect(hostStatusSub).toBeDefined();
+    if (hostStatusSub?.type === "subscribe_host_status") {
+      h.emit({
+        type: "host_status",
+        subId: hostStatusSub.subId,
+        pressure: { level: "ok", since: "2026-12-04T00:00:00Z", reasons: [], loadPerCore: null, eventLoopDelayMs: null },
+        disk: { level: "ok", since: "2026-12-04T00:00:00Z", availableBytes: 100, totalBytes: 200 },
+        admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
+        forge: true,
+        vcsLiveStatus: true,
+      });
+    }
+
+    const { subscribeWorkspaceMutation, getWorkspaceMutationRevision } = await import("./forgePort.ts");
+    let notifications = 0;
+    const stopWatch = subscribeWorkspaceMutation("/repo-live", () => {
+      notifications += 1;
+    }, h.client);
+
+    const vcsSub = h.sent.find((f) => f.type === "subscribe_vcs_status");
+    expect(vcsSub).toBeDefined();
+    expect(h.sent.some((f) => f.type === "subscribe_workspace")).toBe(false);
+
+    const statusBase = {
+      isRepo: true,
+      hasPrimaryRemote: true,
+      isDefaultRef: true,
+      refName: "main",
+      hasUpstream: true,
+      aheadCount: 0,
+      behindCount: 0,
+      aheadOfDefaultCount: 0,
+      hasWorkingTreeChanges: true,
+      workingTree: {
+        files: [{ path: "src/nested/file.txt", insertions: 1, deletions: 1 }],
+        insertions: 1,
+        deletions: 1,
+      },
+      branchChanges: { baseRef: null, insertions: 1, deletions: 1 },
+      pr: null,
+    };
+
+    if (vcsSub?.type === "subscribe_vcs_status") {
+      // Initial snapshot caches live status without firing a spurious mutation notification.
+      h.emit({
+        type: "vcs_status_changed",
+        subId: vcsSub.subId,
+        cwd: "/repo-live",
+        revision: 1,
+        updateKind: "snapshot",
+        status: statusBase,
+      });
+      expect(notifications).toBe(0);
+
+      // Same-line-count edit advances revision (1 -> 2) and immediately bumps workspace mutation revision.
+      const revBefore = getWorkspaceMutationRevision("/repo-live");
+      h.emit({
+        type: "vcs_status_changed",
+        subId: vcsSub.subId,
+        cwd: "/repo-live",
+        revision: 2,
+        updateKind: "local",
+        status: statusBase,
+      });
+      expect(notifications).toBe(1);
+      expect(getWorkspaceMutationRevision("/repo-live")).toBe(revBefore + 1);
+
+      // Remote push advances revision (2 -> 3) with behindCount: 1; getGitStatus hits live cache with 0 git_status RPCs!
+      h.emit({
+        type: "vcs_status_changed",
+        subId: vcsSub.subId,
+        cwd: "/repo-live",
+        revision: 3,
+        updateKind: "remote",
+        status: { ...statusBase, behindCount: 1 },
+      });
+      expect(notifications).toBe(2);
+      const cached = await port.getGitStatus({ cwd: "/repo-live", includePr: false, includeBranchChanges: true });
+      expect(cached.behindCount).toBe(1);
+      expect(h.sent.filter((f) => f.type === "git_status")).toHaveLength(0);
+    }
+
+    // Explicit refreshUpstream routes through vcs_refresh_upstream RPC.
+    const refreshPromise = port.getGitStatus({
+      cwd: "/repo-live",
+      includePr: false,
+      includeBranchChanges: true,
+      refreshUpstream: true,
+    });
+    const refreshReq = h.sent.find((f) => f.type === "vcs_refresh_upstream");
+    expect(refreshReq).toBeDefined();
+    if (refreshReq?.type === "vcs_refresh_upstream") {
+      h.emit({
+        type: "command_result",
+        reqId: refreshReq.reqId,
+        ok: true,
+        value: { gitStatus: { ...statusBase, behindCount: 2 } },
+      });
+    }
+    const refreshed = await refreshPromise;
+    expect(refreshed.behindCount).toBe(2);
+
+    stopWatch();
+    expect(h.sent.some((f) => f.type === "unsubscribe" && vcsSub?.type === "subscribe_vcs_status" && f.subId === vcsSub.subId)).toBe(true);
+    unsubPort();
   });
 });

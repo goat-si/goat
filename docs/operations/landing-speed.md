@@ -83,23 +83,107 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    done
    echo "skipped:$SKIPPED"
    ```
-   A conflicting branch and every branch stacked on it leave the train (the lane merges `origin/goat2`, fixes,
-   re-sends READY; or a desk prep agent resolves it for the next train). The other branches continue.
+   A conflicting branch and every branch stacked on it leave the train. From train 32, a READY that does not
+   merge cleanly onto `refs/goat2-candidates/deskA` goes back to its lane: rebase onto the candidate and re-send
+   READY. Desks resolve only trivial keep-both conflicts. Gate the clean squashes now as train Na; resolve the
+   conflicts against the Na candidate in parallel and gate them as train Nb on top. Never hold clean branches for
+   conflicted ones.
+   **Precheck the combination first (owner 2026-12-05).** Before the long gate, the desk runs
+   `scripts/train-precheck.sh goat2_a@<sha> goat2_b@<sha> ...` (the train, in order) on an idle Linux machine
+   (cc-12/13/14, through a GOAT `task.create` with `isolation:"worktree"`). It builds the same squashes on the
+   current `origin/goat2` and runs only the compile and cheap stages of the gate (step 4); a red combination is
+   bisected by squash, the offender dropped and the rest checked again, so one run prints every branch to drop
+   (`drop: <branch>@<sha>: breaks the combination ...` or `... does not apply ...`) and the train that is left
+   (`train: ...`; exit 0 all green, 4 offenders). It never takes the merge lock and never pushes. The desk bounces
+   the offenders (and branches stacked on them) to their lanes and gates what is left. Train 29 lost rounds of
+   50-60 min each to failures of exactly this kind (a contract fixture inventory missing `identity_read`, a byte
+   edit to a lifted v1 file); the precheck finds them in the compile time plus minutes.
+   Measured on cc-12 (4 cores, 16 GB, warm target; train 29 replayed on 6a4b745eebd, 2026-12-05): a green
+   four-branch precheck took 12 min 47 s, with the cheap stage starting 3 min in; the first red of the five-branch
+   train showed 12 min 9 s after start on a cold target, where the long gate finds it after a 50-60 min round. Warm
+   single checks there: `cargo check --workspace --all-targets` 87 s, `cargo test -p goat2-contracts` 56 s,
+   `pnpm -r typecheck` 123 s, `pnpm check:ratchets` 24 s. Each bisect step costs one such stage (8-12 min there).
+   The precheck machine needs a GOAT 1 checkout at the pinned `V1_REF` for the v1 lift check (`~/Developer/goat` or
+   `GOAT_V1_LIFT_SOURCE`): origin refuses to serve that commit by sha (`not our ref`), and cc-12 had none, so there
+   any train that touches `apps/web/src/v1/` stops with `PRECHECK ERROR` (6 min). Until the cc machines have one,
+   run trains that touch the lifted tree on a machine that does (the desks' Macs), or give the task a GOAT 1 checkout.
+   A check the machine itself cannot run blames no branch: when the v1 lift check finds GOAT 1 at its pinned commit
+   neither in `~/Developer/goat` nor fetchable from origin (the pen-cc VMs fetch through the relay), the gate stops with
+   `GATE COULD NOT RUN` (no bisect) and the precheck with `PRECHECK ERROR`; point `GOAT_V1_LIFT_SOURCE` at a GOAT 1
+   checkout that has the commit, or run on another machine.
 4. **Gate once, on the tip**, with exactly the gate `lane-merge.sh` runs for one squash, but over the whole train
-   (`BASE..HEAD`): `pnpm install --frozen-lockfile`; `cargo fmt --check`; `cargo check --workspace --all-targets
-   --locked`; for every touched crate (plus `goat2-host` for any `goat2-host-*` crate and `goat2-parity` for
-   `goat2-host`) Clippy and `cargo test -p`, after `cargo build -p goat2-screen-cell` when `goat2-host` is tested and
-   `cargo build -p goat2-host --bins` when `goat2-parity` is tested; `pnpm -r typecheck` when TS or contracts
-   changed; `pnpm check:ratchets`; the Pen gate when `pen/` changed, the goat-pen Go gate when
-   `apps/mobile/modules/goat-pen/go/` changed, the mobile tests when their inputs changed; the conflict-marker
-   check. The whole-workspace gate (`--full-tests`) when a squash touches a root manifest or an unowned `crates/`
+   (`BASE..HEAD`), cheapest stage first so a red train fails early (owner 2026-12-05):
+   1. `pnpm install --frozen-lockfile`; **compile**: `cargo fmt --check`, `cargo check --workspace --all-targets
+      --locked` (red: the gate returns 3);
+   2. **cheap combined checks** (seconds to minutes; red: 4): `cargo test -p goat2-contracts` (generated drift,
+      roundtrip, fixture inventory) when `goat2-contracts`, `packages/contracts-rs`, a root manifest or any crate that
+      depends on `goat2-contracts` changed; `pnpm -r typecheck` when TS or contracts changed; `pnpm check:ratchets`;
+      the v1 lift check when `apps/web/src/v1/` or the lift lists changed; the conflict-marker check;
+   3. **long stage** (red: 1): for every touched crate (plus `goat2-host` for any `goat2-host-*` crate and
+      `goat2-parity` for `goat2-host`) Clippy and `cargo test -p`, after `cargo build -p goat2-screen-cell` when
+      `goat2-host` is tested and `cargo build -p goat2-host --bins` when `goat2-parity` is tested; then the Pen gate
+      when `pen/` changed, the goat-pen Go gate when `apps/mobile/modules/goat-pen/go/` changed, the mobile tests
+      when their inputs changed.
+
+   The whole-workspace gate (`--full-tests`) when a squash touches a root manifest or an unowned `crates/`
    path. `scripts/lane-merge.sh --batch goat2_a@<sha> "<what a>" goat2_b@<sha> "<what b>" ...` does steps 3-5 in
    one command: the squashes in order, this gate once on the tip, then the push. It stops on a squash that does not
    apply (`CONFLICT: squash k`) and, on a red gate, bisects by squash (`BROKEN BY squash k`); either way nothing is
-   pushed, and the desk drops that branch and its stacked children and reruns. The loop above is the manual fallback.
+   pushed, and the desk drops that branch and its stacked children and gates the clean train. The bisect gates each prefix only up
+   to the stage that went red (compile only after a compile red, compile + cheap checks after a cheap red), so a
+   red cheap check costs minutes per bisect step instead of a full test run. The loop above is the manual fallback.
+
+   **Sharded long stage (opt-in, owner 2026-12-05; row 10 below).** Add `--shard local:2[,<ssh host>...]` (or
+   `GOAT2_MERGE_SHARD`) to the `--batch` call and stage 3's `cargo test -p ...` runs through
+   `scripts/lib/shard_gate.py`; without the flag the gate is unchanged. This machine and every idle shard host build
+   the test binaries of the exact candidate (a shard host in its fixed `~/Developer/goat2_shard`, starting at once,
+   while the desk is still in its compile, cheap and clippy stages), then one queue hands the binaries out, heaviest
+   first, to every free slot (by default one test binary at a time per 8 cores and 24 GB: 2 on mac-studio and
+   macbookpro2, 1 on macmini; `local:<n>` overrides; a third slot gained nothing on macbookpro2). The verdict rules
+   stay the serial gate's: per binary the exit code and the final
+   `test result:` lines; a red on a shard host runs again on the desk and only the desk's result counts; every red
+   binary (up to 6) has its failing tests rerun alone three times on the desk, and three greens print
+   `FLAKE (not blamed): <binary> (<tests>)` with the round green: report it to a deflake lane. A binary that fails a
+   rerun (or more than 6 red binaries) is a red gate and the train bisects as before. A shard host is skipped (its binaries
+   run elsewhere) when any cargo runs there, its 1-minute load is above its core count, `disk-preflight.sh` refuses,
+   its `goat2_shard` worktree is not clean (the tool never resets or cleans it), it is unreachable, it runs another
+   OS than the desk (`cfg(target_os)` changes the test set, so Linux machines never shard a macOS gate), or it is
+   the owner's daily MacBook Pro. Logs: `/tmp/goat2-shard-<sha12>/run.log` (live), one log per test binary under
+   `/tmp/goat2-shard-<sha12>/<host>/` and `summary.tsv` (verdict, seconds, host, binary, failing tests).
+   Differences from the serial gate: every binary runs (`--no-fail-fast`) instead of stopping at the first red, so a
+   red round names all red binaries; examples are compiled by `cargo check --all-targets` but not built by the
+   test pass; doc tests are one unit (`cargo test <selection> --doc`); a binary without a `test result:` line
+   (`harness = false`, none today) counts as red.
+   Shard hosts: Desk A (mac-studio) uses `--shard local:2` (its ssh key is not authorized on macbookpro2 or macmini;
+   once the owner adds it, `--shard local:2,jun@macbookpro2`). Desk B (macmini) uses `--shard local,jun@macbookpro2`
+   (`jun@mac-studio` too when Desk A is idle; the tool checks). macmini is not a shard host: a shard target holds about
+   30 GB of test binaries and macmini has about 60 GB free.
+
+   **Resumable rounds (owner 2026-12-05: a round never starts over for what does not invalidate what passed).**
+   With `--batch` every stage that passes is recorded on the desk machine (`~/.cache/goat2/gate-cache`,
+   `GOAT2_MERGE_CACHE_DIR`; `GOAT2_MERGE_NO_CACHE=1` turns it off; entries older than 7 days are dropped), keyed by
+   what it read: compile and clippy by the hash of every path outside `RUST_FREE` (the Rust inputs), the cheap stage by
+   the tree, its base and the GOAT 1 checkout the v1 lift check reads, the long tests per test binary and package
+   selection (a `--batch` train always runs its long tests per binary through `scripts/lib/shard_gate.py`, one at a
+   time on the desk unless `--shard` adds slots or hosts). Rerunning the same train therefore reruns only what changed:
+   - adding a test to `GOAT2_MERGE_SKIP_TESTS` keeps every binary that passed, and a binary that ran to its end red only
+     in tests now skipped counts green without running (`resume: <binary> counts green: ...`); a green recorded with a
+     smaller skip list stays green, one recorded with a test that is no longer skipped runs again;
+   - after goat2 moved only in `RUST_FREE` paths (the web, mobile and desktop apps, the TS packages crates do not read,
+     `docs/`, root `*.md`, `.github/`, the v1 lift and Paper data), the new round reruns only the cheap stage: compile,
+     clippy and every test binary are kept (`resume: all <n> test binaries passed before on the same Rust inputs`);
+   - stopping a round keeps every binary that finished on the desk (results are written one by one; a shard host's
+     results are written only after the desk confirmed that host built the same binaries).
+   A red binary is never a reason to restart: every red binary (up to 6; more means a real breakage) has its failing
+   tests rerun alone three times on the desk with nothing else running, three greens make it a `FLAKE (not blamed)`
+   and the round stays green.
 5. **Push once**, plain (never force), under the merge locks (PART1 manual fallback shows them). If `goat2` moved
    since `BASE` and the new commits share no path, manifest or contracts with the train, rebase onto it and push
-   without re-gating (the `lane-merge.sh` fast path rule); otherwise re-gate.
+   without re-gating (the `lane-merge.sh` fast path rule); otherwise re-gate, except for the following desk rule.
+   If `goat2` moves during a Rust gate only through TS/docs-only squashes (no `crates/`, `Cargo.*`, or
+   `packages/contracts`), let the round finish. When green, replant onto the new tip and rerun only
+   `pnpm -r typecheck`, `pnpm check:ratchets` and `python3 scripts/v1-lift.py --check`, then land. Restart the
+   round if new squashes touch Rust/contracts or the replant conflicts. TS/docs lanes keep self-landing during gates.
 6. **CI once, on the tip.** Since lane `goat2_ci_fast` a push to `goat2` runs only the fast checks (Repo Hygiene,
    `Fast TypeScript checks`, `Fast Rust check`): the train's local gate is the real gate, the push run a smoke
    check. The full suite (Rust tests, Pen, Web & Desktop, Web browser, Mobile) runs only when dispatched on an exact
@@ -116,7 +200,26 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    such run exists yet, dispatch again after the running one ends.
 7. **Do not wait for CI before the next train.** Gate the next train while CI runs; push it when ready. A red result
    is bisected over every squash since the last green tip.
-8. Tell each lane its squash SHA. The lane ends; the desk keeps the queue.
+8. **Desk B pre-gates the next Rust train on Desk A's candidate (owner 2026-12-05).** Desk A always runs its train
+   with `--publish-candidate deskA`: each round publishes the tip it gates as `refs/goat2-candidates/deskA` on
+   origin (never `goat2`) and withdraws it when the round ends (after the push, on a red gate before the bisect, on
+   any exit; a re-gate round republishes). When Desk B (macmini) is idle while Desk A gates, it gates the next Rust
+   train on top of that candidate instead of waiting:
+   ```sh
+   bash <(git show origin/goat2:scripts/lane-merge.sh) --batch --on-candidate deskA goat2_c@<sha> "<what c>" ...
+   ```
+   It builds its squashes on the candidate and runs the full gate for its own squashes (`candidate..tip`; Desk A's
+   squashes are Desk A's gate). Green: it waits without the lock (`GOAT2_MERGE_CANDIDATE_WAIT`, default 90 min)
+   while the candidate is still in flight, then lands **only if `origin/goat2` equals the candidate exactly**: the
+   gated train goes on as a plain fast-forward, without re-gating, under the usual locks. Anything else (Desk A
+   landed a different tree, for example through the fast path or with a branch dropped; the candidate was withdrawn or
+   replaced; the wait ran out; no candidate is published) prints `DISCARDED: <why>`, pushes nothing and exits 5:
+   Desk B reruns the train as a normal `--batch` train on the new `goat2` (its warm target makes that rerun cheaper).
+   Precheck Desk B's train first too (`scripts/train-precheck.sh`, against `origin/goat2`).
+   Disjoint trains are the best fit: a Desk B train that edits what Desk A's train edits is gated on the candidate
+   all the same, so the result is valid exactly when Desk A lands that tree.
+   For conflicts, pipeline the clean Na and rebased Nb trains as in step 3.
+9. Tell each lane its squash SHA. The lane ends; the desk keeps the queue.
 
 ## 5. Red on the tip: bisect by squash
 
@@ -136,6 +239,18 @@ git bisect reset
   when a one-line fix is obvious and faster. Check the reverted tip with the failing command before pushing.
 - Only the culprit and its dependents go back to their lanes. Everything else stays landed.
 - Clippy or compile red: the failing file names the squash; skip bisect.
+- A test that fails once and passes alone is a flake, not a culprit (rule unchanged): rerun it in isolation three
+  times; if it passes, land the train with `GOAT2_MERGE_SKIP_TESTS="<full test path>"` (named in the squash message)
+  and report each such test once to a deflake lane. Since train 30, a round whose only reds pass all three isolated
+  reruns lands without another full round. Never rerun the whole long gate to "see if it passes". With `--shard` the
+  gate does the three isolated reruns itself; adding the test to `GOAT2_MERGE_SKIP_TESTS` and rerunning the train keeps
+  every result that passed (resumable rounds, section 4.4).
+- A desk may raise a downward-only ratchet in its own squash to land a train. The lane that caused the increase
+  moves the code back out (for example, integration tests from `crates/goat2-host/src` to `tests/`) and lowers
+  the ratchet in a small follow-up READY. Fix a ratchet red on the `goat2` tip immediately with a comment/test-move
+  fast-path squash so TS self-lands are not blocked.
+- Test fixtures never copy OS platform binaries: on macOS a copied `/usr/bin/ssh` is SIGKILLed. Symlink the binary
+  and probe that it starts.
 
 ## 6. Known-red base
 
@@ -156,6 +271,7 @@ known red first when it is an early step (Clippy, compile): it hides every later
 | 7 | Change-based Rust test selection (changed crates + reverse deps, full run periodically) | small until `goat2-host` is split: every `goat2-host-*` change pulls in `goat2-host` | medium |
 | 8 | Faster runners: self-hosted for `goat2` pushes only, or paid larger runners | large compile cut on warm self-hosted targets | medium; security review (public repo) or cost |
 | 9 | cargo-hakari workspace-hack crate | 1.1-1.7x on scoped `-p` builds | medium; new crate |
+| 10 | Shard the desk's long test stage across idle Macs on the exact candidate SHA: `lane-merge.sh --batch --shard local:2[,<ssh host>]` (`scripts/lib/shard_gate.py`, section 4.4). Each machine builds the test binaries itself (shard hosts in `~/Developer/goat2_shard`, starting while the desk compiles) and one queue hands binaries out, heaviest first | measured 2026-12-05 on macbookpro2 (15 cores, 48 GB). Train 31a candidate `88e7c90c8ef` (26 crates, 320 test binaries): test build 116-191 s, serial run 932 s (686 s inside the test harnesses), 1 slot 906 s, **2 slots 447 s**, 3 slots 429 s (CPU-bound: unit time 893 -> 1285 s), same 2 red binaries every time. Side by side on Desk B's train 32 (4 squashes, 9 crates, replayed on `cc0f9d54115`, dry run): serial round-1 gate 1042 s, `--shard local:2` 882 s, both GREEN; test run 687 s -> 373 s. Compile share of a round: about 6 min (fmt + check 43-73 s, cheap stage 1-2 min, clippy 76-127 s, test build 2-3 min). Build once and copy was rejected: 308 test binaries are 29.5 GB, and a 7.7 GB sample took 433 s to mac-studio and 386 s to macmini (18-20 MB/s), so 25-28 min per host against a 10-180 s warm build. No nextest on any machine (toolchain installs are owner-only), so the tool runs the binaries itself with cargo's own arguments and environment (a recording runner). Linux machines are refused (`cfg(target_os)` changes the test set). | done for Desk A with `local:2` (expected round about 15 min: 6 min compile share plus about 7.5 min run, against 35-60 min); Desk B adds `jun@macbookpro2`. Open: mac-studio's ssh key is not authorized on macbookpro2 or macmini (owner adds it, then Desk A adds `jun@macbookpro2`); macmini is too small (about 60 GB free) to be a shard host |
 
 ## 8. Research notes (public sources)
 

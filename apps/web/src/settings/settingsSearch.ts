@@ -1,6 +1,8 @@
 // Standalone keyword search index and ranking helpers for GOAT 2 Settings.
 // Powers in-page search & quick-jump on Settings › General and is decoupled from SettingsNav.tsx
 // so navigation sidebar search can adopt the same keyword index cleanly.
+// Titles, descriptions, sections and page labels come from the GOAT 2 catalog; keywords stay English extra terms.
+import { t, type WebTranslationKey } from "../i18n/index.ts";
 
 export type SettingsPagePath =
   | "/settings/general"
@@ -46,723 +48,773 @@ export interface GeneralSectionAnchor {
   readonly label: string;
 }
 
+// Entries and anchors keep catalog keys and translate on every read, so a language switch shows at once.
+interface SettingsSearchEntrySpec {
+  readonly id: string;
+  readonly titleKey: WebTranslationKey;
+  readonly descriptionKey: WebTranslationKey;
+  readonly sectionKey: WebTranslationKey;
+  readonly path: SettingsPagePath;
+  readonly pageLabelKey: WebTranslationKey;
+  readonly targetId?: string;
+  readonly scope: SettingsSearchScope;
+  readonly keywords: ReadonlyArray<string>;
+  readonly macOnly?: boolean;
+}
+
+const ENTRY_SPECS = new WeakMap<SettingsSearchEntry, SettingsSearchEntrySpec>();
+
+function defineSettingsSearchEntry(spec: SettingsSearchEntrySpec): SettingsSearchEntry {
+  const entry: SettingsSearchEntry = {
+    id: spec.id,
+    get title() {
+      return t(spec.titleKey);
+    },
+    get description() {
+      return t(spec.descriptionKey);
+    },
+    get section() {
+      return t(spec.sectionKey);
+    },
+    path: spec.path,
+    get pageLabel() {
+      return t(spec.pageLabelKey);
+    },
+    ...(spec.targetId !== undefined ? { targetId: spec.targetId } : {}),
+    scope: spec.scope,
+    keywords: spec.keywords,
+    ...(spec.macOnly ? { macOnly: true } : {}),
+  };
+  ENTRY_SPECS.set(entry, spec);
+  return entry;
+}
+
+function defineSectionAnchor(id: string, labelKey: WebTranslationKey): GeneralSectionAnchor {
+  return {
+    id,
+    get label() {
+      return t(labelKey);
+    },
+  };
+}
+
 export const GENERAL_SECTION_ANCHORS: ReadonlyArray<GeneralSectionAnchor> = [
-  { id: "general", label: "General" },
-  { id: "reading-and-accessibility", label: "Reading" },
-  { id: "diff-settings", label: "Diff" },
-  { id: "sidebar-navigation", label: "Sidebar" },
-  { id: "links-and-browser", label: "Links & browser" },
-  { id: "composer-settings", label: "Composer" },
-  { id: "snooze", label: "Snooze" },
-  { id: "usage-limits", label: "Usage limits" },
-  { id: "projects-and-threads", label: "Worktrees" },
-  { id: "text-generation", label: "Text generation" },
-  { id: "confirmations", label: "Confirmations" },
-  { id: "related-settings", label: "Related" },
+  defineSectionAnchor("general", "settings.general.jump.general"),
+  defineSectionAnchor("reading-and-accessibility", "settings.general.jump.reading"),
+  defineSectionAnchor("diff-settings", "settings.general.jump.diff"),
+  defineSectionAnchor("sidebar-navigation", "settings.general.jump.sidebar"),
+  defineSectionAnchor("links-and-browser", "settings.general.jump.linksBrowser"),
+  defineSectionAnchor("composer-settings", "settings.general.jump.composer"),
+  defineSectionAnchor("snooze", "settings.general.jump.snooze"),
+  defineSectionAnchor("usage-limits", "settings.general.jump.usageLimits"),
+  defineSectionAnchor("projects-and-threads", "settings.general.jump.worktrees"),
+  defineSectionAnchor("text-generation", "settings.general.jump.textGeneration"),
+  defineSectionAnchor("confirmations", "settings.general.jump.confirmations"),
+  defineSectionAnchor("related-settings", "settings.general.jump.related"),
 ];
 
 export const GENERAL_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> = [
   // General
-  {
+  defineSettingsSearchEntry({
     id: "general-tool-call-visibility",
-    title: "Tool calls in chat",
-    description: "Choose how tool calls and successful steps appear in the thread timeline.",
-    section: "General",
+    titleKey: "settings.search.toolCallVisibility.title",
+    descriptionKey: "settings.search.toolCallVisibility.description",
+    sectionKey: "settings.group.general",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "tool-call-visibility",
     scope: "device",
     keywords: ["tools", "timeline", "zen", "hide successful", "hide all", "show all", "chat", "display"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-language",
-    title: "Language",
-    description: "Display language for menus, labels, and dates.",
-    section: "General",
+    titleKey: "settings.search.language.title",
+    descriptionKey: "settings.search.language.description",
+    sectionKey: "settings.group.general",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "language",
     scope: "device",
     keywords: ["locale", "i18n", "translation", "korean", "english", "japanese", "chinese", "system default"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-keep-awake",
-    title: "Keep awake while agents work",
-    description: "Prevent idle sleep during active runs on this machine.",
-    section: "General",
+    titleKey: "settings.search.keepAwake.title",
+    descriptionKey: "settings.search.keepAwake.description",
+    sectionKey: "settings.group.general",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "keep-awake-while-agents-work",
     scope: "host",
     keywords: ["sleep", "inhibit", "caffeinate", "idle", "power", "battery", "lid"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-time-format",
-    title: "Time format",
-    description: "12-hour, 24-hour, or system clock preference for timelines, diffs, and snooze menus.",
-    section: "General",
+    titleKey: "settings.general.timeFormat.title",
+    descriptionKey: "settings.search.timeFormat.description",
+    sectionKey: "settings.group.general",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "time-format",
     scope: "device",
     keywords: ["clock", "timestamp", "12-hour", "24-hour", "am", "pm", "display"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-import-from-dev",
-    title: "Import settings from GOAT 2 (Dev)",
-    description: "Copy provider instances, settings, projects, and approved setup scripts from GOAT 2 (Dev).",
-    section: "General",
+    titleKey: "devImport.rowTitle",
+    descriptionKey: "settings.search.importFromDev.description",
+    sectionKey: "settings.group.general",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "import-from-dev",
     scope: "host",
     keywords: ["import", "dev", "nightly", "migrate", "providers", "projects", "setup scripts"],
-  },
+  }),
 
   // Reading & accessibility
-  {
+  defineSettingsSearchEntry({
     id: "general-math-rendering",
-    title: "Math rendering",
-    description: "Render LaTeX math expressions in chat messages with KaTeX.",
-    section: "Reading & accessibility",
+    titleKey: "settings.general.reading.mathTitle",
+    descriptionKey: "settings.search.mathRendering.description",
+    sectionKey: "settings.general.reading.sectionTitle",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "math-rendering",
     scope: "device",
     keywords: ["latex", "katex", "equations", "formulas", "markdown", "display", "reading"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-screen-reader-announcements",
-    title: "Screen reader announcements",
-    description: "Choose whether threads announce turn status, agent messages, or every step.",
-    section: "Reading & accessibility",
+    titleKey: "settings.general.reading.announcementsTitle",
+    descriptionKey: "settings.search.screenReaderAnnouncements.description",
+    sectionKey: "settings.general.reading.sectionTitle",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "screen-reader-announcements",
     scope: "device",
     keywords: ["accessibility", "a11y", "aria", "voiceover", "nvda", "announcements", "status", "messages"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-panel-animation-speed",
-    title: "Panel animation speed",
-    description: "Transition duration for opening and closing right panels and terminal drawers.",
-    section: "Reading & accessibility",
+    titleKey: "settings.general.reading.animationTitle",
+    descriptionKey: "settings.search.panelAnimationSpeed.description",
+    sectionKey: "settings.general.reading.sectionTitle",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "panel-animation-speed",
     scope: "device",
     keywords: ["animation", "motion", "drawer", "panel", "slide", "instant", "duration", "ms"],
-  },
+  }),
 
   // Diff
-  {
+  defineSettingsSearchEntry({
     id: "general-diff-layout",
-    title: "Diff layout",
-    description: "Show code diffs in a stacked unified view or side-by-side split view.",
-    section: "Diff",
+    titleKey: "settings.general.diff.layoutTitle",
+    descriptionKey: "settings.search.diffLayout.description",
+    sectionKey: "settings.general.diff.sectionTitle",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "diff-layout",
     scope: "device",
     keywords: ["diff", "stacked", "unified", "split", "side by side", "changes", "code review"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-diff-files-collapsed",
-    title: "Collapse diff files by default",
-    description: "Start file sections collapsed when opening a diff panel.",
-    section: "Diff",
+    titleKey: "settings.general.diff.collapsedTitle",
+    descriptionKey: "settings.search.diffFilesCollapsed.description",
+    sectionKey: "settings.general.diff.sectionTitle",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "diff-files-collapsed",
     scope: "device",
     keywords: ["diff", "collapse", "expand", "files", "fold", "changes"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-diff-ignore-whitespace",
-    title: "Ignore whitespace in diffs",
-    description: "Hide whitespace-only line changes by default in diff panels and inline file diffs.",
-    section: "Diff",
+    titleKey: "settings.general.diff.whitespaceTitle",
+    descriptionKey: "settings.general.diff.whitespaceDescription",
+    sectionKey: "settings.general.diff.sectionTitle",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "diff-ignore-whitespace",
     scope: "device",
     keywords: ["diff", "whitespace", "indentation", "spaces", "tabs", "changes"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-diff-hide-test-files",
-    title: "Hide test files in diffs",
-    description: "Filter out test and spec files by default in the diff panel.",
-    section: "Diff",
+    titleKey: "settings.general.diff.hideTestsTitle",
+    descriptionKey: "settings.search.diffHideTestFiles.description",
+    sectionKey: "settings.general.diff.sectionTitle",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "diff-hide-test-files",
     scope: "device",
     keywords: ["diff", "tests", "spec", "filter", "hide", "changes"],
-  },
+  }),
 
   // Sidebar & navigation
-  {
+  defineSettingsSearchEntry({
     id: "general-sidebar-project-grouping",
-    title: "Project grouping",
-    description: "How projects are grouped in the command palette and new thread header.",
-    section: "Sidebar & navigation",
+    titleKey: "settings.general.sidebar.groupingTitle",
+    descriptionKey: "settings.search.sidebarProjectGrouping.description",
+    sectionKey: "settings.general.sidebar.sectionTitle",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "sidebar-project-grouping",
     scope: "device",
     keywords: ["sidebar", "command palette", "projects", "repository", "grouping", "path", "separate"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-sidebar-project-sort",
-    title: "Project sort order",
-    description: "Order projects by recent activity, creation time, or manual order in the command palette.",
-    section: "Sidebar & navigation",
+    titleKey: "settings.general.sidebar.projectSortTitle",
+    descriptionKey: "settings.search.sidebarProjectSort.description",
+    sectionKey: "settings.general.sidebar.sectionTitle",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "sidebar-project-sort",
     scope: "device",
     keywords: ["sidebar", "command palette", "projects", "sort", "order", "recent", "manual"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-sidebar-thread-sort",
-    title: "Thread sort order",
-    description: "Order threads by recent activity or creation time in the command palette.",
-    section: "Sidebar & navigation",
+    titleKey: "settings.general.sidebar.threadSortTitle",
+    descriptionKey: "settings.search.sidebarThreadSort.description",
+    sectionKey: "settings.general.sidebar.sectionTitle",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "sidebar-thread-sort",
     scope: "device",
     keywords: ["sidebar", "command palette", "threads", "sort", "order", "updated", "created"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-rail-layout",
-    title: "Destination rail layout",
-    description: "Reset custom left-rail destination order and visibility back to defaults.",
-    section: "Sidebar & navigation",
+    titleKey: "settings.general.sidebar.railTitle",
+    descriptionKey: "settings.search.railLayout.description",
+    sectionKey: "settings.general.sidebar.sectionTitle",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "destination-rail-layout",
     scope: "device",
     keywords: ["sidebar", "rail", "navigation", "destinations", "reset", "order", "hidden"],
-  },
+  }),
 
   // Links & browser
-  {
+  defineSettingsSearchEntry({
     id: "general-browser-link-target",
-    title: "Open links in",
-    description: "Open links from chat and terminal in your system browser or GOAT's built-in browser.",
-    section: "Links & browser",
+    titleKey: "settings.general.browser.linkTargetTitle",
+    descriptionKey: "settings.search.browserLinkTarget.description",
+    sectionKey: "settings.general.browser.sectionTitle",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "browser-link-target",
     scope: "device",
     keywords: ["browser", "links", "url", "system", "built-in", "app", "webview"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-browser-search-engine",
-    title: "Address bar search engine",
-    description: "Default search engine for non-URL queries typed in the built-in browser address bar.",
-    section: "Links & browser",
+    titleKey: "settings.general.browser.searchEngineTitle",
+    descriptionKey: "settings.search.browserSearchEngine.description",
+    sectionKey: "settings.general.browser.sectionTitle",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "browser-search-engine",
     scope: "device",
     keywords: ["browser", "search", "duckduckgo", "google", "bing", "brave", "kagi", "ecosia", "custom", "url"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-browser-default-zoom",
-    title: "Default browser zoom",
-    description: "Initial zoom level applied to new built-in browser tabs.",
-    section: "Links & browser",
+    titleKey: "settings.general.browser.zoomTitle",
+    descriptionKey: "settings.search.browserDefaultZoom.description",
+    sectionKey: "settings.general.browser.sectionTitle",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "browser-default-zoom",
     scope: "device",
     keywords: ["browser", "zoom", "scale", "percentage", "webview"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-browser-default-appearance",
-    title: "Default browser appearance",
-    description: "Preferred light or dark color scheme requested by new built-in browser tabs.",
-    section: "Links & browser",
+    titleKey: "settings.general.browser.appearanceTitle",
+    descriptionKey: "settings.search.browserDefaultAppearance.description",
+    sectionKey: "settings.general.browser.sectionTitle",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "browser-default-appearance",
     scope: "device",
     keywords: ["browser", "appearance", "theme", "light", "dark", "system", "color scheme"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-browser-recording-fps",
-    title: "Browser recording frame rate",
-    description: "Capture frame rate (30 or 60 fps) when recording the built-in browser.",
-    section: "Links & browser",
+    titleKey: "settings.general.browser.fpsTitle",
+    descriptionKey: "settings.search.browserRecordingFps.description",
+    sectionKey: "settings.general.browser.sectionTitle",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "browser-recording-fps",
     scope: "device",
     keywords: ["browser", "recording", "video", "fps", "frame rate", "30", "60", "capture"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-browser-recording-keys",
-    title: "Show key presses in recordings",
-    description: "Overlay pressed keys while recording the built-in browser.",
-    section: "Links & browser",
+    titleKey: "settings.general.browser.keyPressesTitle",
+    descriptionKey: "settings.search.browserRecordingKeys.description",
+    sectionKey: "settings.general.browser.sectionTitle",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "browser-recording-keys",
     scope: "device",
     keywords: ["browser", "recording", "keyboard", "keys", "overlay"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-browser-recording-mouse",
-    title: "Show mouse clicks in recordings",
-    description: "Highlight pointer clicks while recording the built-in browser.",
-    section: "Links & browser",
+    titleKey: "settings.general.browser.mouseClicksTitle",
+    descriptionKey: "settings.general.browser.mouseClicksDescription",
+    sectionKey: "settings.general.browser.sectionTitle",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "browser-recording-mouse",
     scope: "device",
     keywords: ["browser", "recording", "mouse", "clicks", "pointer", "overlay"],
-  },
+  }),
 
   // Composer
-  {
+  defineSettingsSearchEntry({
     id: "general-skills-in-slash-menu",
-    title: "Show skills in slash menu",
-    description: "Include skills when typing / in the composer in addition to $.",
-    section: "Composer",
+    titleKey: "settings.general.composer.skillsTitle",
+    descriptionKey: "settings.search.skillsInSlashMenu.description",
+    sectionKey: "settings.general.section.composer",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "skills-in-slash-menu",
     scope: "device",
     keywords: ["composer", "slash", "skills", "commands", "menu"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-composer-rich-text",
-    title: "Rich text composer",
-    description: "Show formatted Markdown as you type in the composer.",
-    section: "Composer",
+    titleKey: "settings.general.composer.richTextTitle",
+    descriptionKey: "settings.search.composerRichText.description",
+    sectionKey: "settings.general.section.composer",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "composer-rich-text",
     scope: "device",
     keywords: ["composer", "markdown", "rich text", "editor", "formatting"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-send-shortcut",
-    title: "Send shortcut",
-    description: "Choose when Enter sends a prompt or inserts a new line.",
-    section: "Composer",
+    titleKey: "settings.general.composer.sendShortcutTitle",
+    descriptionKey: "settings.general.composer.sendShortcutDescription",
+    sectionKey: "settings.general.section.composer",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "send-shortcut",
     scope: "device",
     keywords: ["composer", "enter", "cmd+enter", "ctrl+enter", "multiline", "send", "keyboard"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-follow-up-behavior",
-    title: "Follow-up behavior",
-    description: "Queue follow-up prompts while an agent runs or steer the current run.",
-    section: "Composer",
+    titleKey: "settings.general.composer.followUpTitle",
+    descriptionKey: "settings.search.followUpBehavior.description",
+    sectionKey: "settings.general.section.composer",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "follow-up-behavior",
     scope: "device",
     keywords: ["composer", "queue", "steer", "follow-up", "thread behavior", "interrupt"],
-  },
+  }),
 
   // Snooze & Usage limits
-  {
+  defineSettingsSearchEntry({
     id: "general-snooze-options",
-    title: "Snooze options",
-    description: "Configure quick snooze durations and times shown in every snooze menu.",
-    section: "Snooze",
+    titleKey: "settings.general.snooze.optionsTitle",
+    descriptionKey: "settings.search.snoozeOptions.description",
+    sectionKey: "settings.general.section.snooze",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "snooze-options",
     scope: "host",
     keywords: ["snooze", "presets", "remind", "later", "schedule", "thread behavior"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-auto-resume-limited",
-    title: "Resume after usage limits",
-    description: "Automatically resume threads when provider usage limits reset.",
-    section: "Usage limits",
+    titleKey: "settings.general.usageLimits.autoResumeTitle",
+    descriptionKey: "settings.search.autoResumeLimited.description",
+    sectionKey: "settings.general.section.usageLimits",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "auto-resume-limited-threads",
     scope: "host",
     keywords: ["usage limits", "rate limit", "auto-resume", "quota", "thread behavior"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-snooze-limited",
-    title: "Snooze until limits reset",
-    description: "Snooze threads until their provider usage limits reset.",
-    section: "Usage limits",
+    titleKey: "settings.general.usageLimits.snoozeTitle",
+    descriptionKey: "settings.search.snoozeLimited.description",
+    sectionKey: "settings.general.section.usageLimits",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "snooze-limited-threads",
     scope: "host",
     keywords: ["usage limits", "rate limit", "snooze", "quota", "thread behavior"],
-  },
+  }),
 
   // Projects & worktrees
-  {
+  defineSettingsSearchEntry({
     id: "general-start-from-origin",
-    title: "Start new worktrees from remote by default",
-    description: "Base new git worktrees on the remote tracked branch when available.",
-    section: "Projects and worktrees",
+    titleKey: "settings.general.worktrees.startFromOriginTitle",
+    descriptionKey: "settings.search.startFromOrigin.description",
+    sectionKey: "settings.general.section.projectsWorktrees",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "start-from-origin",
     scope: "host",
     keywords: ["worktree", "git", "remote", "origin", "branch", "projects", "thread behavior"],
-  },
+  }),
 
   // Text generation
-  {
+  defineSettingsSearchEntry({
     id: "general-text-generation-model",
-    title: "Text generation model",
-    description: "Model used for background text generation such as new and regenerated thread titles.",
-    section: "Text generation",
+    titleKey: "settings.general.textGeneration.modelTitle",
+    descriptionKey: "settings.search.textGenerationModel.description",
+    sectionKey: "settings.general.section.textGeneration",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "text-generation-model",
     scope: "host",
     keywords: ["model", "title", "thread title", "background", "text generation"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-thread-title-instructions",
-    title: "Thread title instructions",
-    description: "Custom guidance appended to the prompt for new and regenerated thread titles.",
-    section: "Text generation",
+    titleKey: "settings.general.textGeneration.titleInstructionsTitle",
+    descriptionKey: "settings.search.threadTitleInstructions.description",
+    sectionKey: "settings.general.section.textGeneration",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "thread-title-instructions",
     scope: "host",
     keywords: ["title", "prompt", "instructions", "naming", "text generation"],
-  },
+  }),
 
   // Confirmations
-  {
+  defineSettingsSearchEntry({
     id: "general-unpin-confirmation",
-    title: "Confirm thread unpinning",
-    description: "Ask before unpinning a thread from the pinned section.",
-    section: "Confirmations",
+    titleKey: "settings.general.confirmations.unpinTitle",
+    descriptionKey: "settings.general.confirmations.unpinDescription",
+    sectionKey: "settings.general.section.confirmations",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "unpin-confirmation",
     scope: "device",
     keywords: ["confirm", "unpin", "pinned", "dialog", "thread behavior"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-archive-confirmation",
-    title: "Confirm thread archiving",
-    description: "Require a second click on the inline archive action before archiving a thread.",
-    section: "Confirmations",
+    titleKey: "settings.general.confirmations.archiveTitle",
+    descriptionKey: "settings.search.archiveConfirmation.description",
+    sectionKey: "settings.general.section.confirmations",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "archive-confirmation",
     scope: "device",
     keywords: ["confirm", "archive", "dialog", "thread behavior"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-delete-confirmation",
-    title: "Confirm thread deletion",
-    description: "Ask before deleting a thread and its chat history.",
-    section: "Confirmations",
+    titleKey: "settings.general.confirmations.deleteTitle",
+    descriptionKey: "settings.general.confirmations.deleteDescription",
+    sectionKey: "settings.general.section.confirmations",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "delete-confirmation",
     scope: "device",
     keywords: ["confirm", "delete", "remove", "dialog", "thread behavior"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-side-chat-confirmation",
-    title: "Confirm closing side chat",
-    description: "Ask before closing a side chat tab that has messages.",
-    section: "Confirmations",
+    titleKey: "settings.general.sideChat.title",
+    descriptionKey: "settings.general.sideChat.description",
+    sectionKey: "settings.general.section.confirmations",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "side-chat-close-confirmation",
     scope: "device",
     keywords: ["confirm", "side chat", "close", "archive", "dialog", "dont ask again"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "general-quit-confirmation",
-    title: "Quit shortcut behavior",
-    description: "Choose whether the quit shortcut exits immediately, requires holding, or double-pressing.",
-    section: "Confirmations",
+    titleKey: "settings.general.confirmations.quitTitle",
+    descriptionKey: "settings.search.quitConfirmation.description",
+    sectionKey: "settings.general.section.confirmations",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "quit-confirmation",
     scope: "device",
     keywords: ["confirm", "quit", "exit", "cmd+q", "hold", "double-click"],
-  },
+  }),
 
   // Related settings & host status
-  {
+  defineSettingsSearchEntry({
     id: "general-pr-watch-status",
-    title: "Pull requests & Git integration",
-    description: "Live host Forge capability status for PR chips and Pull Requests panel watching.",
-    section: "Related settings",
+    titleKey: "settings.general.related.prTitle",
+    descriptionKey: "settings.search.prWatchStatus.description",
+    sectionKey: "settings.general.related.title",
     path: "/settings/general",
-    pageLabel: "General",
+    pageLabelKey: "settings.section.general",
     targetId: "pr-watch-status",
     scope: "host",
     keywords: ["pr", "pull request", "pr watch", "github", "gitlab", "forge", "git"],
-  },
+  }),
 ];
 
 export const OTHER_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> = [
-  {
+  defineSettingsSearchEntry({
     id: "page-appearance",
-    title: "Appearance",
-    description: "Theme mode (System, Light, Dark), high contrast, diff colors, reading width, typography, and reduced motion.",
-    section: "General",
+    titleKey: "settings.section.appearance",
+    descriptionKey: "settings.search.pageAppearance.description",
+    sectionKey: "settings.group.general",
     path: "/settings/appearance",
-    pageLabel: "Appearance",
+    pageLabelKey: "settings.section.appearance",
     scope: "page",
     keywords: ["theme", "dark", "light", "system", "contrast", "diff colors", "chat width", "font", "typography", "word wrap", "reduced motion"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "page-computer-use",
-    title: "Computer use",
-    description: "Enable or disable desktop automation, inspect helper status, and revoke allowed apps.",
-    section: "General",
+    titleKey: "settings.section.computerUse",
+    descriptionKey: "settings.search.pageComputerUse.description",
+    sectionKey: "settings.group.general",
     path: "/settings/computer-use",
-    pageLabel: "Computer use",
+    pageLabelKey: "settings.section.computerUse",
     scope: "page",
     keywords: ["cua", "desktop", "helper", "allowed apps", "screen", "automation"],
-  },
+  }),
   // Settings › Devices (GOAT 1 settingsSearch.ts:863-882 @ 916b5ccc1b2: agent-device-access, device-hub,
   // device-platform-support; v1 pointed them at /settings/integrations#devices).
-  {
+  defineSettingsSearchEntry({
     id: "page-devices",
-    title: "Devices",
-    description: "Simulators on this machine, and whether agents may control them.",
-    section: "General",
+    titleKey: "settings.section.devices",
+    descriptionKey: "settings.search.pageDevices.description",
+    sectionKey: "settings.group.general",
     path: "/settings/devices",
-    pageLabel: "Devices",
+    pageLabelKey: "settings.section.devices",
     scope: "page",
     keywords: ["device", "devices", "simulator", "simulators", "iphone", "ios", "emulator", "xcode"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "device-support",
-    title: "Device support",
-    description: "Open local iOS Simulators in a thread's Device panel. Installs and starts the device hub.",
-    section: "Devices",
+    titleKey: "settings.deviceSettings.supportTitle",
+    descriptionKey: "settings.search.deviceSupport.description",
+    sectionKey: "settings.section.devices",
     path: "/settings/devices",
-    pageLabel: "Devices",
+    pageLabelKey: "settings.section.devices",
     targetId: "device-support",
     scope: "host",
     keywords: ["device hub", "simulator", "simulators", "emulator", "iphone", "ios", "install", "start", "enable"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "device-platform-support",
-    title: "Simulator support",
-    description: "Whether Xcode and an iOS Simulator runtime are available on this machine.",
-    section: "Devices",
+    titleKey: "settings.deviceSettings.platformTitle",
+    descriptionKey: "settings.search.devicePlatformSupport.description",
+    sectionKey: "settings.section.devices",
     path: "/settings/devices",
-    pageLabel: "Devices",
+    pageLabelKey: "settings.section.devices",
     targetId: "device-platform-support",
     scope: "host",
     keywords: ["xcode", "simulator", "runtime", "ios", "iphone", "android studio", "sdk", "avd"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "agent-device-access",
-    title: "Agent device access",
-    description: "Allow agents to inspect and control local iOS Simulators. Only a person can turn it on.",
-    section: "Devices",
+    titleKey: "settings.deviceSettings.agentTitle",
+    descriptionKey: "settings.search.agentDeviceAccess.description",
+    sectionKey: "settings.section.devices",
     path: "/settings/devices",
-    pageLabel: "Devices",
+    pageLabelKey: "settings.section.devices",
     targetId: "agent-device-access",
     scope: "host",
     keywords: ["allow", "simulator", "emulator", "iphone", "ios", "android", "drive", "tools", "sessions", "agents"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "device-project-overrides",
-    title: "Project device access",
-    description: "Projects that allow or block agents on devices on their own; revoke them here.",
-    section: "Devices",
+    titleKey: "settings.search.deviceProjectOverrides.title",
+    descriptionKey: "settings.search.deviceProjectOverrides.description",
+    sectionKey: "settings.section.devices",
     path: "/settings/devices",
-    pageLabel: "Devices",
+    pageLabelKey: "settings.section.devices",
     targetId: "device-project-overrides",
     scope: "host",
     keywords: ["project", "override", "revoke", "grant", "agent device access", "simulator"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "page-permissions",
-    title: "Permissions",
-    description: "macOS Accessibility, Screen Recording, Notifications, Automation, and Microphone grants.",
-    section: "General",
+    titleKey: "settings.section.permissions",
+    descriptionKey: "settings.search.pagePermissions.description",
+    sectionKey: "settings.group.general",
     path: "/settings/permissions",
-    pageLabel: "Permissions",
+    pageLabelKey: "settings.section.permissions",
     scope: "page",
     macOnly: true,
     keywords: ["macos", "tcc", "accessibility", "screen recording", "microphone", "privacy", "system settings"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "page-notifications",
-    title: "Notifications",
-    description: "Desktop alerts, notification sounds, thread alert filters, and GOAT Bot alert levels.",
-    section: "General",
+    titleKey: "settings.section.notifications",
+    descriptionKey: "settings.search.pageNotifications.description",
+    sectionKey: "settings.group.general",
     path: "/settings/notifications",
-    pageLabel: "Notifications",
+    pageLabelKey: "settings.section.notifications",
     scope: "page",
     keywords: ["alerts", "sound", "banners", "dock", "needs you", "bot alerts", "thread alerts"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "page-voice",
-    title: "Voice",
-    description: "Local speech engine status, installed speech models, dictation language, and push-to-talk preferences.",
-    section: "General",
+    titleKey: "settings.section.voice",
+    descriptionKey: "settings.search.pageVoice.description",
+    sectionKey: "settings.group.general",
     path: "/settings/voice",
-    pageLabel: "Voice",
+    pageLabelKey: "settings.section.voice",
     scope: "page",
     keywords: ["voice", "speech", "dictation", "microphone", "mic", "transcribe", "whisper", "push to talk", "audio"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "page-keybindings",
-    title: "Shortcuts",
-    description: "View and customize keyboard shortcuts across the app.",
-    section: "General",
+    titleKey: "settings.section.shortcuts",
+    descriptionKey: "settings.search.pageKeybindings.description",
+    sectionKey: "settings.group.general",
     path: "/settings/keybindings",
-    pageLabel: "Shortcuts",
+    pageLabelKey: "settings.section.shortcuts",
     scope: "page",
     keywords: ["keybindings", "hotkeys", "keyboard", "commands", "bindings"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "page-providers",
-    title: "Providers",
-    description: "Configure coding agent providers, accounts, API keys, and available models.",
-    section: "Agents",
+    titleKey: "settings.section.providers",
+    descriptionKey: "settings.search.pageProviders.description",
+    sectionKey: "settings.group.agents",
     path: "/settings/providers",
-    pageLabel: "Providers",
+    pageLabelKey: "settings.section.providers",
     scope: "page",
     keywords: ["agents", "codex", "claude", "gemini", "antigravity", "models", "auth", "api key"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "page-goat-bot",
-    title: "GOAT Bot",
-    description: "Configure GOAT Bot identity, purpose, and default model.",
-    section: "Agents",
+    titleKey: "settings.search.pageGoatBot.title",
+    descriptionKey: "settings.search.pageGoatBot.description",
+    sectionKey: "settings.group.agents",
     path: "/settings/goat-bot",
-    pageLabel: "Bots",
+    pageLabelKey: "settings.section.bots",
     scope: "page",
     keywords: ["bot", "assistant", "purpose", "face", "model"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "page-integrations",
-    title: "Skills & MCP",
-    description: "Manage built-in capabilities, global skills, external MCP servers, and agent tool listing.",
-    section: "Agents",
+    titleKey: "settings.section.skillsMcp",
+    descriptionKey: "settings.search.pageIntegrations.description",
+    sectionKey: "settings.group.agents",
     path: "/settings/integrations",
-    pageLabel: "Skills & MCP",
+    pageLabelKey: "settings.section.skillsMcp",
     scope: "page",
     keywords: ["skills", "mcp", "servers", "tools", "integrations", "agent theme writes"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "page-channels",
-    title: "Channels",
-    description: "View Slack, Telegram, and Discord channel availability and host connector status.",
-    section: "Agents",
+    titleKey: "settings.section.channels",
+    descriptionKey: "settings.search.pageChannels.description",
+    sectionKey: "settings.group.agents",
     path: "/settings/channels",
-    pageLabel: "Channels",
+    pageLabelKey: "settings.section.channels",
     scope: "page",
     keywords: ["channels", "slack", "telegram", "discord", "messaging", "bot routing", "chat"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "page-routines",
-    title: "Routines",
-    description: "Configure global defaults for scheduled routines and inspect host scheduler availability.",
-    section: "Automation",
+    titleKey: "nav.routines",
+    descriptionKey: "settings.search.pageRoutines.description",
+    sectionKey: "settings.group.automation",
     path: "/settings/routines",
-    pageLabel: "Routines",
+    pageLabelKey: "nav.routines",
     scope: "page",
     keywords: ["routines", "automation", "scheduled tasks", "schedule", "cron", "interval", "fixed time", "webhook", "defaults"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "page-secrets",
-    title: "Secrets",
-    description: "Store write-only API keys, tokens, and scoped credentials on the host.",
-    section: "Security & Access",
+    titleKey: "settings.section.secrets",
+    descriptionKey: "settings.search.pageSecrets.description",
+    sectionKey: "settings.group.securityAccess",
     path: "/settings/secrets",
-    pageLabel: "Secrets",
+    pageLabelKey: "settings.section.secrets",
     scope: "page",
     keywords: ["secrets", "security", "access", "vault", "api key", "token", "credentials", "rotate", "revoke", "write-only"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "page-machines",
-    title: "Machines",
-    description: "Pair phones and inspect connected machines, Home status, and Relay transfer in your GOAT fleet.",
-    section: "Machines",
+    titleKey: "settings.section.machines",
+    descriptionKey: "settings.search.pageMachines.description",
+    sectionKey: "settings.group.machines",
     path: "/settings/machines",
-    pageLabel: "Machines",
+    pageLabelKey: "settings.section.machines",
     scope: "page",
     keywords: ["fleet", "remote", "devices", "pairing", "phone", "qr", "connections", "home", "relay"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "page-projects",
-    title: "Projects",
-    description: "Rename projects, configure default project models, archive, or remove projects.",
-    section: "Data",
+    titleKey: "settings.section.projects",
+    descriptionKey: "settings.search.pageProjects.description",
+    sectionKey: "settings.group.data",
     path: "/settings/projects",
-    pageLabel: "Projects",
+    pageLabelKey: "settings.section.projects",
     scope: "page",
     keywords: ["workspace", "folder", "project model", "archive project", "remove project"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "page-source-control",
-    title: "Source Control",
-    description: "Inspect detected Git services and configure host-level worktree remote origin defaults.",
-    section: "Data",
+    titleKey: "settings.section.sourceControl",
+    descriptionKey: "settings.search.pageSourceControl.description",
+    sectionKey: "settings.group.data",
     path: "/settings/source-control",
-    pageLabel: "Source Control",
+    pageLabelKey: "settings.section.sourceControl",
     scope: "page",
     keywords: ["source control", "git", "github", "gitlab", "bitbucket", "forge", "pull request", "pr", "worktree", "origin", "branch"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "page-storage",
-    title: "Storage",
-    description: "Disk usage, automatic worktree cleanup retention rules, snapshots, and manual cleanup.",
-    section: "Data",
+    titleKey: "settings.section.storage",
+    descriptionKey: "settings.search.pageStorage.description",
+    sectionKey: "settings.group.data",
     path: "/settings/storage",
-    pageLabel: "Storage",
+    pageLabelKey: "settings.section.storage",
     targetId: "storage-worktrees",
     scope: "page",
     keywords: ["disk", "worktree cleanup", "retention", "snapshots", "delete now", "thread cleanup", "artifacts", "logs"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "page-archived",
-    title: "Archived threads",
-    description: "Browse and restore previously archived threads.",
-    section: "Data",
+    titleKey: "settings.section.archivedThreads",
+    descriptionKey: "settings.search.pageArchived.description",
+    sectionKey: "settings.group.data",
     path: "/settings/archived",
-    pageLabel: "Archived threads",
+    pageLabelKey: "settings.section.archivedThreads",
     scope: "page",
     keywords: ["archive", "unarchive", "restore", "threads", "history"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "page-developer",
-    title: "Developer",
-    description: "Live transport state, build metadata, store counts, provider health, and redacted diagnostic JSON.",
-    section: "Advanced",
+    titleKey: "settings.section.developer",
+    descriptionKey: "settings.search.pageDeveloper.description",
+    sectionKey: "settings.group.advanced",
     path: "/settings/developer",
-    pageLabel: "Developer",
+    pageLabelKey: "settings.section.developer",
     scope: "page",
     keywords: ["diagnostics", "telemetry", "debug", "connection", "outbox", "health", "snapshot", "json", "logs"],
-  },
-  {
+  }),
+  defineSettingsSearchEntry({
     id: "page-about",
-    title: "About",
-    description: "App version, build stamp, updates status, and open-source notices.",
-    section: "Advanced",
+    titleKey: "settings.section.about",
+    descriptionKey: "settings.search.pageAbout.description",
+    sectionKey: "settings.group.advanced",
     path: "/settings/about",
-    pageLabel: "About",
+    pageLabelKey: "settings.section.about",
     scope: "page",
     keywords: ["updates", "version", "release", "build", "licenses", "open source", "changelog"],
-  },
+  }),
 ];
 
 export const SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> = [
@@ -793,6 +845,20 @@ export function isSettingsSearchEntryVisible(
   return options?.isMac ?? defaultIsMac();
 }
 
+/** English title, section, page and description of a catalog entry, so English queries keep matching in every language. */
+function englishSearchFields(entry: SettingsSearchEntry): {
+  readonly title: string;
+  readonly others: ReadonlyArray<string>;
+} | null {
+  const spec = ENTRY_SPECS.get(entry);
+  if (!spec) return null;
+  const english = (key: WebTranslationKey) => normalizeSettingsQuery(t(key, undefined, "en"));
+  return {
+    title: english(spec.titleKey),
+    others: [english(spec.sectionKey), english(spec.pageLabelKey), english(spec.descriptionKey)],
+  };
+}
+
 export function rankSettingsEntry(
   entry: SettingsSearchEntry,
   normalizedQuery: string,
@@ -803,16 +869,18 @@ export function rankSettingsEntry(
   const pageLabel = normalizeSettingsQuery(entry.pageLabel);
   const description = normalizeSettingsQuery(entry.description);
   const keywords = entry.keywords.map(normalizeSettingsQuery);
-  const searchable = [title, section, pageLabel, description, ...keywords];
+  const english = englishSearchFields(entry);
+  const titles = english && english.title !== title ? [title, english.title] : [title];
+  const searchable = [...titles, section, pageLabel, description, ...keywords, ...(english?.others ?? [])];
 
   if (!tokens.every((token) => searchable.some((field) => field.includes(token)))) {
     return -1;
   }
 
-  if (title === normalizedQuery) return 100;
-  if (title.startsWith(normalizedQuery)) return 85;
-  if (title.includes(normalizedQuery)) return 70;
-  if (tokens.every((token) => title.includes(token))) return 60;
+  if (titles.some((value) => value === normalizedQuery)) return 100;
+  if (titles.some((value) => value.startsWith(normalizedQuery))) return 85;
+  if (titles.some((value) => value.includes(normalizedQuery))) return 70;
+  if (titles.some((value) => tokens.every((token) => value.includes(token)))) return 60;
   if (keywords.some((kw) => kw === normalizedQuery)) return 55;
   if (keywords.some((kw) => kw.startsWith(normalizedQuery))) return 45;
   if (section.includes(normalizedQuery) || pageLabel.includes(normalizedQuery)) return 35;

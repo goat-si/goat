@@ -1,30 +1,91 @@
 # Bot redesign lane ledger
 
-## Landed on `origin/goat2` (11 slices)
+Every landing below is a squash on `origin/goat2`, checked with
+`git merge-base --is-ancestor <sha> origin/goat2` on 2026-12-05 (tip `33a79e23426`).
+
+## Landed on `origin/goat2`
+
+### Waves 1-4 (21 slices)
 
 | Lane | Slice | Landing |
 | --- | --- | --- |
 | W1-Web | S2a | `a9f8fda6dcb` |
 | W1-Mobile | S2b | `5c9ef430bcd` |
 | W1-Core | S1a | `6dffd59b94c` |
+| W1-Contracts | S1b | `71f195dccdf`, with Slack caller follow-up `dc6512d4f57` |
 | W2-Settings-Mobile | S2f | `ab50b64a3e8` |
 | W2-Settings-Web | S2e | `3ddbe45c8cb` |
 | W2-Mobile-1Hop | S2d | `56330825851` |
+| W2-UI-Web | S2c (web) | `a976d25cc44` |
+| W2-UI-Mobile | S2c (mobile) | `0650c927b03` |
+| W2-Pool-1 + W2-Pool-2 | S1c-1 + S1c-2 | `cc7cb84d1a1` (one squash, behind `GOAT2_POOL=1`) |
 | W3-Chat | S2g | `f145c5d2890`, with P2 fix-forward `bc757aeeec5` |
 | W3-Chat-Mobile | S2h | `c9a26f3f7d9` |
+| W3-Routines | S3a | `c6627f2ea24` |
+| W3-Channels | S4a | `d9ae9e905a2` (Slack three-layer E2E) |
+| W3-Watchdog-Work | S3b | `357d3c2ee71` (behind `GOAT2_BOT_WATCHDOG=1`) |
 | W4-Mobile-Settings-Polish | S2j | `73d05d53533` |
 | W4-Home-Panel | S2i | `9e02a33ad54` |
-| W3-Routines | S3a | `c6627f2ea24` |
+| Remote TurnThreadCards | — | `d22aaf04cd9` (a turn's card for a thread on another machine shows that machine's live card) |
+| P0 fleet flake | — | `78c412598e2` (`Host::shutdown` joins aborted Slack runtime tasks, no `Err(Locked)` on reopen) |
 
-## Queued at Desk A / Desk B (5 slices)
+### Watchdog blockers
+
+| Lane | Landing | Notes |
+| --- | --- | --- |
+| W3b-Watchdog-Blockers | `81c7169a358` | All 3 pre-activation blockers resolved (see Feature switches). `GOAT2_BOT_WATCHDOG=1` stays default off until the post-merge macOS and Linux runs confirm them. Remote `task.create` is not admitted yet. |
+
+### Wave 5 (4 slices)
+
+| Lane | Slice | Landing |
+| --- | --- | --- |
+| W5-Web-Sidebar-Inspector | S5a | `b6c0e721123` |
+| W5-Mobile-Parity-Connect | S5b | `0a4fb9a94ce` |
+| W5-Offline-Model-Safety | S5c-C1a | `4ab0e0e870d` (no silent downgrade in `bot/models.rs`) |
+| W5-Offline-Model-Safety | S5c-C2 | `b0ab225c817` (web and mobile offline/model-safety UI, capability-gated on `host_status.botModelPolicy`) |
+
+### P0 and mobile/web polish landed alongside Wave 5 (7 slices)
+
+| Change | Landing |
+| --- | --- |
+| P0 mobile `BotsTabScreen` D3: Now strip, Bot activity list and duplicate Needs you removed | `a1836ee6cf1` |
+| P0 mobile and web dispatched threads stay visible (TS-only) | `d819cf4999e` |
+| P0 web remote subagent inline row shows the provider SVG instead of `"UN"` | `6a4b745eebd` |
+| P0 base-red fix: `LiveVisualWebView.tsx` compiles under React Compiler again | `4a10edf6a6e` |
+| Mobile GOAT Bot composer matches the coding-thread composer; header `"goat"` avatar no longer clipped | `caa5d4e6963` |
+| P0 mobile GOAT Bot `channel.ingest`, `channel.listTasks` and Home ready state on a GOAT 2 host | `68fbd252306` |
+| P0 web per-bot routine ownership and `boundThreadId` scoping | `9645478616e` |
+
+### Neon, Grok UX, fast reply and iOS fixes after Wave 5 (9 slices)
+
+| Change | Landing |
+| --- | --- |
+| P0 mobile GOAT Bot on GOAT 2: each sent message shows once, the provider/model chip is back on a connected host, composer with +, model chip, mic and neutral Send | `74d3902b961` |
+| Neon web bot chrome: monochrome SVG icons and neutral chips for Sidebar, Connect Hub and Inspector (Home, Library) | `f7d20d33f61` |
+| Neon web bot chat: monochrome SVG chips, Dot-style empty state, execution micro-chips | `1c96ae9a9a4` |
+| Neon mobile: SVG chips, Dot-style seeded empty state, Home, Library and Bots tab polish, `74d3902b961` P2 fixes | `ae4e47a06b5` |
+| Grok UX mobile: one-row pill composer, bare bouncing-dot live status footer, Read receipt, deduped `user.notified` multi-bubble, collapsible long bubbles | `d4d4df7fb45` |
+| Mobile `goat-thread://v1/<id>` links to a thread on another machine open it there | `0ceb61cc7fb` |
+| Grok UX web: `user.notified` multi-bubble projection and dedup, bare live status footer, long-bubble fold, Read receipt (9 locales) | `aa84793a675` |
+| Rust fast reply (redesign 4.1): fast-tier quick-reply hint on live unbriefed sessions (model untouched), mailbox order interrupt > person > `child.reported` > routines, one ack plus up to 3 result bubbles per message | `68a31b1f786` |
+| P0 iOS: the bot pill composer uses the coding composer's native `GoatComposerEditor`, so the placeholder and caret no longer bounce; dictation keeps the keyboard; Return follows Settings > Keyboard | `ed48093548c` |
+
+## Queued at Desk A (1 slice)
 
 | Lane | Slice | Branch and head | Desk | Landing notes |
 | --- | --- | --- | --- | --- |
-| W1-Contracts | S1b | `goat2_bot_work_kind_s1b @ 7d79fb2274` | A | Unblocks `W2-UI-Web @ d4a3ede07` and `W2-UI-Mobile @ 574768f37`, both `terra xhigh APPROVE` and `READY_AFTER_S1B`. |
-| W2-Pool-1 | S1c-1 | `goat2_bot_pool_single_main_s1c1 @ 6efc98836` | A | Behind `GOAT2_POOL=1`. |
-| W2-Pool-2 | S1c-2 | `goat2_bot_pool_brain_failover_s1c2 @ 0b70a6858` | A | Depends on S1c-1 and is behind `GOAT2_POOL=1`. |
-| W3-Channels | S4a | `goat2_bot_slack_wire_s4a @ 7e164681f` | A | Slack three-layer E2E. |
-| W3-Watchdog-Work | S3b | `goat2_bot_watchdog_work_s3b @ 4b5524d46f0` | B | Behind `GOAT2_BOT_WATCHDOG=1`. |
+| W5-Offline-Model-Safety | S5c-C1b | `goat2_w5_offline_model_safety_c1b @ ea47ed2b0fc` | A (`READY`) | Behind `GOAT2_BOT_OFFLINE_MODEL_POLICY=1`, default off. Cross-provider one-reply overrides fail closed, drivers do not report `actualExecution.model` (it stays `unknown`), and `worker_only_model` needs Pool worker catalogs. See Feature switches. |
+
+## Next (P1)
+
+### Front-end and worker model split (deferred to P1)
+
+A bot would answer the person on a fast front-end model and run its work on a worker model
+(proposed setting `worker_default_model_selection`), with the fast tier at low reasoning effort
+(proposed `fast_tier_low_reasoning`). This is deferred to P1 on purpose: the model choice in the
+bot UX is being simplified first, and a second model picker would undo that. Until then each bot
+runs one model; the 4.1 fast-tier quick-reply hint (`68a31b1f786`) changes how the bot answers
+first, never which model answers.
 
 ## Feature switches — fix before default on
 
@@ -34,21 +95,37 @@ All blockers below must be resolved before enabling the corresponding switch by 
 
 The gate runs from `crates/goat2-host-core/src/bot/mod.rs:90` to
 `watchdog.rs:1057-1061`, with related checks at `watchdog.rs:37` and
-`watchdog.rs:355-357`. The line references below describe the queued S3b slice.
+`watchdog.rs:355-357`. The line references below describe the S3b slice as it
+was queued (landed as `357d3c2ee71`).
 
-1. In `crates/goat2-host-core/src/bot/watchdog.rs:438-443`, `report_seen`
+All three blockers below are resolved by W3b-Watchdog-Blockers (`81c7169a358`).
+What remains is the post-merge run on macOS and Linux; the switch stays off until
+both confirm them.
+
+1. Resolved. In `crates/goat2-host-core/src/bot/watchdog.rs:438-443`, `report_seen`
    checks only `!f.running_child_ids.contains(&card.id)` for registered
    `task.create` children (`card.parent.is_some()`). Match
    `ChildReported.child_run_id` for each pending run.
-2. In `crates/goat2-host-core/src/bot/watchdog.rs:821-830`, `catch_up`
+   Now `report_seen` searches the parent's log for the `child.reported` line of
+   exactly that run (`watchdog::is_child_report_of`).
+2. Resolved. In `crates/goat2-host-core/src/bot/watchdog.rs:821-830`, `catch_up`
    judges only `fresh.last()` when `card.active_run_id.is_none()`. Judge
    each earlier unreported run in a card-stream gap, including runs that
    ended before a now-active run. Bound each judgment by the next run's start.
-3. Wire `work_ledger::admit` into the production `task.create` path in
+   Now every run of the gap that the person did not stop is judged, and each
+   unreported one gets its own ended entry.
+3. Resolved for local children. Wire `work_ledger::admit` into the production `task.create` path in
    `crates/goat2-host-core/src/core/mcp_ops.rs`. Use durable request IDs and
    hold capacity when the outcome is unknown, as in GOAT 1's `ChannelChildWork.ts`.
+   Now a bot's local `task.create` / `thread.start` goes through
+   `work_ledger::admit_child_start` (keyed by `clientRequestId`). Still open: a
+   `task.create` on another machine is not admitted, because its worker has no
+   local card for the supervisor to free its lane. Admitting remote work needs
+   end tracking from the remote report first.
 
 ### `GOAT2_POOL=1` (default off)
+
+S1c-1 and S1c-2 landed as `cc7cb84d1a1`. Two blockers remain:
 
 1. Carry `brain_lease.fence` through the roughly 27 MCP write paths and
    `remote_dispatch`. Re-verify the fence on the receiver in the C4
@@ -56,3 +133,33 @@ The gate runs from `crates/goat2-host-core/src/bot/mod.rs:90` to
 2. Replicate the main bot's conversation and memory for live stand-in
    replies (Step 4). Wire the UI callers for `PoolPrimarySet` and
    `failover_notice`.
+
+### `GOAT2_BOT_OFFLINE_MODEL_POLICY=1` (default off)
+
+S5c-C1b (`crates/goat2-host-core/src/bot/model_policy.rs`; contracts in
+`crates/goat2-contracts/src/model_policy.rs`), queued at Desk A as
+`goat2_w5_offline_model_safety_c1b @ ea47ed2b0fc`. On, the host checks a reply's model
+before the send, runs `BotProfile.approvedFallbacks` and `send_input.modelOverride`
+for one reply, refuses unsupported options on explicit picks, records
+`run.accepted.actualExecution` and advertises `host_status.botModelPolicy` and
+`bot_model_policy/1`. Off, a `modelOverride` is refused (never ignored). The C1a
+no-silent-downgrade rules (`4ab0e0e870d`) hold either way.
+
+1. Done. S5c-C2 (web and mobile) landed as `b0ab225c817`: the override picker
+   with consent, approved fallbacks with consent, the single-cause refusal CTA
+   from `ModelUnavailable` (`CommandError.details`, `run.finished.modelUnavailable`)
+   and `actualExecution`, all shown only when the host advertises
+   `host_status.botModelPolicy`.
+2. A reply on another provider (consented fallback or one-reply override) is
+   refused as `cross_provider_unsupported`: the actor runs one engine session
+   per thread. Running one turn on another provider's session needs its own
+   actor slice; it must pass the same memory send gate and Pool brain fence.
+3. No driver reports the model or options it ran, so `actualExecution.model`
+   and `options` are `unknown`. Add a driver confirmation (Codex, Claude, ACP)
+   before the UI presents them as facts.
+4. `worker_only_model` needs per-worker provider catalogs in the Pool record;
+   without them the host reports `model_unavailable`.
+5. Provider checks run at start, on a settings change, a sign-in and a refresh;
+   there is no periodic re-check, so "stale" means an unreadable `checkedAt`.
+   A bot turn before the first provider list (right after start) is refused as
+   `unknown`.

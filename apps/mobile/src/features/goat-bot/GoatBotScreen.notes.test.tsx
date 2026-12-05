@@ -20,6 +20,8 @@ import {
 import * as Schema from "effect/Schema";
 import { expect, it, vi } from "vite-plus/test";
 // Home lists the phone's saved and fleet computers; these tests do not look at them.
+// S5c-C2: the bot model policy dock reads the session's goat2 methods; GoatBotScreen.modelDock.test covers it.
+vi.mock("./useGoatBotScreenModelPolicy", () => ({ useGoatBotScreenModelPolicy: () => ({ dock: null, holdsDraft: false, replacesBanner: false, captions: new Map(), locale: "en" }) }));
 vi.mock("./useMobileBotComputers", () => ({ useMobileBotComputers: () => [] }));
 vi.mock("../../state/session", () => ({ useEnvironmentScope: () => false }));
 vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
@@ -205,6 +207,8 @@ vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("./useMobileGoatBotModel", () => ({ useMobileGoatBotModelMenu: () => null }));
 vi.mock("./useMobileGoatBotMemberModel", () => ({ useMobileGoatBotMemberModelMenu: () => null }));
 vi.mock("./GoatBotModelPill", () => ({ GoatBotModelPill: () => null }));
+// The composer is GoatBotScreen.composer.test's; these rows need only its box and Send.
+vi.mock("./GoatBotComposer", () => import("./goatBotComposerTestStub"));
 // The header chip opens the home; it renders as a button here.
 vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: async () => true }));
 vi.mock("./GoatBotFace", () => ({

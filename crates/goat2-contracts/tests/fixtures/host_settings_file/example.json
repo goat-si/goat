@@ -40,6 +40,8 @@
     ],
     "snoozeLimitedThreads": false,
     "autoResumeLimitedThreads": false,
+    "sidebarAutoSettleOnMerge": true,
+    "sidebarAutoSettleKeepPullRequests": false,
     "keepAwakeWhileAgentsWork": true,
     "automaticRuntimeUpdates": true,
     "automaticServerUpdates": true,
@@ -53,6 +55,7 @@
     "memoryDreamEnabled": true,
     "memoryDreamRequireL1Approval": true,
     "memorySemanticEnabled": true,
+    "automaticGitFetchInterval": 30000,
     "storageCleanup": {
       "worktreeKeepWhen": "uncommitted-changes",
       "worktreeAfterDays": 7,

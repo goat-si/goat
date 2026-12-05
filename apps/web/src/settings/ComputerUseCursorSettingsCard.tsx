@@ -1,3 +1,4 @@
+import { HostErrorText } from "../i18n/HostErrorText";
 // Settings > Computer use > Cursor card (4 controls):
 // - Show agent cursor (Toggle, default ON, persists showAgentCursor)
 // - Name label (Segmented control: Minimal / Always, default Minimal, persists cursorNameLabel)
@@ -15,7 +16,7 @@ import { useClient } from "../host/HostProvider.tsx";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { updateAgentCursorSettings } from "../v1/seam/goat2/browser/agentCursorSettings.ts";
 import { syncHostAgentCursorSettings } from "../v1/seam/goat2/browser/agentCursorSettings.ts";
-import { getCuaCopy, type CuaLocale } from "../v1/seam/goat2/cua/cuaCopy.ts";
+import { useCuaCopy, type CuaLocale } from "../v1/seam/goat2/cua/cuaCopy.ts";
 import type { HostSettingsUpdatePatch, ScopedHostSettingsSaveOutcome } from "./scopedHostSettings.ts";
 
 export type CursorSettingsFeedStatus = "loading" | "live" | "unavailable";
@@ -120,7 +121,7 @@ export function ComputerUseCursorSettingsCard({
   locale,
 }: ComputerUseCursorSettingsCardProps) {
   const client = useClient();
-  const copy = getCuaCopy(locale);
+  const copy = useCuaCopy(locale);
   const osReducedMotion = useSyncExternalStore(
     subscribeReducedMotion,
     getReducedMotionSnapshot,
@@ -420,7 +421,7 @@ export function ComputerUseCursorSettingsCard({
 
       {saveError ? (
         <p role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), margin: 0 }}>
-          {saveError}
+          <HostErrorText message={saveError} />
         </p>
       ) : null}
     </section>

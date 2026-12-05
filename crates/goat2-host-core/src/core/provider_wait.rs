@@ -9,8 +9,11 @@
 //! the silence window belongs to connection (transport) retries and the 10-minute budget to the
 //! other causes; model output ends either wait (CodexAdapterV2.ts:1347 "only model output proves
 //! recovery"). Engines without retry signals get a notice after a stretch of silence while no
-//! tool, approval or background task is pending; it informs and never stops the turn.
+//! tool, approval or background task is pending; it informs and never stops the turn. A tool the
+//! turn waits on without an item (Codex `sleep`, [ProviderWatch::tool_wait]) counts as pending too, and
+//! any event of the thread counts as a sign of life, as in v1's stall watch (:34-53).
 
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
@@ -103,6 +106,8 @@ pub struct ProviderWatch {
     /// at a time already past (a pending tool can last long).
     recheck_at: Option<Instant>,
     exhausted: Option<RetryEnd>,
+    /// Tool calls without an item of their own the turn waits on (the engine's `ToolWait`).
+    waiting_tools: HashSet<String>,
 }
 
 /// How often silence is looked at again while something is pending.
@@ -133,6 +138,7 @@ impl ProviderWatch {
             silent: false,
             recheck_at: None,
             exhausted: None,
+            waiting_tools: HashSet::new(),
         }
     }
 
@@ -218,8 +224,10 @@ impl ProviderWatch {
     }
 
     /// Look at the clock. With pending true (a tool, approval, question or background task of
-    /// the run is pending) silence is expected and not shown.
+    /// the run is pending, or a tool without an item is waited on) silence is expected and not
+    /// shown.
     pub fn check(&mut self, now: Now, pending: bool) -> Check {
+        let pending = pending || !self.waiting_tools.is_empty();
         if self.exhausted.is_some() {
             return Check::Unchanged;
         }
@@ -246,6 +254,27 @@ impl ProviderWatch {
         }
         self.silent = silent;
         Check::Changed
+    }
+
+    /// The turn started (`waiting`) or ended waiting on a tool call that is no item of its own
+    /// (Codex `sleep`). It is pending while it lasts. Its start is the model's output (v1
+    /// recovers on item/started, CodexAdapterV2.ts:1347), its end a sign of life.
+    pub fn tool_wait(&mut self, now: Now, id: &str, waiting: bool) -> Option<RetryEnd> {
+        if waiting {
+            self.waiting_tools.insert(id.to_owned());
+            self.on_output(now)
+        } else {
+            self.waiting_tools.remove(id);
+            self.on_activity(now);
+            None
+        }
+    }
+
+    /// The model writes (assistant, reasoning or plan text): output as [Self::on_output], and no
+    /// tool call holds the turn any more, so a tool wait whose end never came is settled.
+    pub fn on_model_text(&mut self, now: Now) -> Option<RetryEnd> {
+        self.waiting_tools.clear();
+        self.on_output(now)
     }
 
     /// When [Self::check] should run next: the retry's deadline, the end of the silence window,
@@ -592,5 +621,47 @@ mod tests {
                 .message
                 .starts_with("The provider kept failing for 10 minutes")
         );
+    }
+
+    #[test]
+    fn a_tool_the_turn_waits_on_is_pending_until_it_ends() {
+        let base = Instant::now();
+        let mut w = watch(base);
+        // Codex `sleep` at 10 s, for longer than the notice window.
+        assert!(w.tool_wait(at(base, 10), "sleep-1", true).is_none());
+        assert_eq!(w.check(at(base, 400), false), Check::Unchanged);
+        assert!(w.view().is_none(), "a sleeping turn is not silent");
+        assert_eq!(w.next_check(), Some(base + Duration::from_secs(430)));
+        // It ends at 900 s: alive then, so a whole window from there.
+        w.tool_wait(at(base, 900), "sleep-1", false);
+        assert_eq!(w.next_check(), Some(base + Duration::from_secs(1200)));
+        assert_eq!(w.check(at(base, 1199), false), Check::Unchanged);
+        assert_eq!(w.check(at(base, 1200), false), Check::Changed);
+        assert_eq!(w.view().unwrap().since, iso(at(base, 900).wall_ms));
+        // Starting one is the model's output: it ends a shown retry.
+        let mut r = watch(base);
+        r.on_retry(
+            at(base, 10),
+            failure(ProviderFailureClass::TransportError),
+            retry(1, None),
+        );
+        assert!(r.tool_wait(at(base, 20), "sleep-2", true).is_some());
+        assert!(r.view().is_none());
+    }
+
+    #[test]
+    fn model_text_settles_a_tool_wait_whose_end_never_came() {
+        let base = Instant::now();
+        let mut w = watch(base);
+        w.tool_wait(at(base, 10), "sleep-1", true);
+        // Other signs of life leave it open.
+        w.on_activity(at(base, 20));
+        w.on_output(at(base, 30));
+        assert_eq!(w.check(at(base, 400), false), Check::Unchanged);
+        assert!(w.view().is_none());
+        // The model writes: no tool holds the turn any more.
+        w.on_model_text(at(base, 500));
+        assert_eq!(w.check(at(base, 800), false), Check::Changed);
+        assert_eq!(w.view().unwrap().since, iso(at(base, 500).wall_ms));
     }
 }

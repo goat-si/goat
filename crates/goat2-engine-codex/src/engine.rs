@@ -270,6 +270,14 @@ impl EngineFactory for CodexEngineFactory {
         Ok(result)
     }
 
+    async fn probe_workspace(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        cwd: &str,
+    ) -> Result<goat2_engine_api::WorkspaceProbeResult, EngineError> {
+        crate::probe::probe_workspace(&self.options, target, cwd).await
+    }
+
     async fn probe_instance_full(
         &self,
         target: &goat2_engine_api::ProviderTarget,
@@ -619,7 +627,8 @@ fn turn_scoped(event: &EngineEvent) -> Option<&str> {
         | EngineEvent::ItemStarted { turn_id, .. }
         | EngineEvent::ItemCompleted { turn_id, .. }
         | EngineEvent::RequestOpened { turn_id, .. }
-        | EngineEvent::ProviderRetry { turn_id, .. } => Some(turn_id),
+        | EngineEvent::ProviderRetry { turn_id, .. }
+        | EngineEvent::ToolWait { turn_id, .. } => Some(turn_id),
         EngineEvent::SubagentUpdate { turn_id, .. } => turn_id.as_deref(),
         // Not proof the turn ran (a turn that failed before it started also finishes), or not
         // turn content.
@@ -627,6 +636,7 @@ fn turn_scoped(event: &EngineEvent) -> Option<&str> {
         | EngineEvent::TurnFinished { .. }
         | EngineEvent::TokenUsage { .. }
         | EngineEvent::ProviderUsage { .. }
+        | EngineEvent::ProviderCatalog { .. }
         | EngineEvent::GoalUpdated { .. }
         | EngineEvent::AuthRequired { .. }
         | EngineEvent::SessionRequestOpened { .. }
@@ -635,6 +645,7 @@ fn turn_scoped(event: &EngineEvent) -> Option<&str> {
         | EngineEvent::ContinuationRequested { .. }
         | EngineEvent::SteerUpdated { .. }
         | EngineEvent::NativeCodeModeDetected { .. }
+        | EngineEvent::StartHoldChanged { .. }
         | EngineEvent::Exited { .. } => None,
     }
 }
@@ -669,6 +680,7 @@ fn retarget_turn(event: &mut EngineEvent, host_turn: &dyn Fn(&str) -> Option<Str
         | EngineEvent::RequestOpened { turn_id, .. }
         | EngineEvent::SteerUpdated { turn_id, .. }
         | EngineEvent::ProviderRetry { turn_id, .. }
+        | EngineEvent::ToolWait { turn_id, .. }
         | EngineEvent::TurnFinished { turn_id, .. } => fix(turn_id),
         EngineEvent::AuthRequired { turn_id, .. }
         | EngineEvent::TokenUsage { turn_id, .. }
@@ -679,12 +691,14 @@ fn retarget_turn(event: &mut EngineEvent, host_turn: &dyn Fn(&str) -> Option<Str
         }
         EngineEvent::TurnStarted { turn, .. } => fix(&mut turn.id),
         EngineEvent::ProviderUsage { .. }
+        | EngineEvent::ProviderCatalog { .. }
         | EngineEvent::GoalUpdated { .. }
         | EngineEvent::SessionRequestOpened { .. }
         | EngineEvent::RequestClosed { .. }
         | EngineEvent::ContinuationRequested { .. }
         | EngineEvent::ContinuationWithdrawn { .. }
         | EngineEvent::NativeCodeModeDetected { .. }
+        | EngineEvent::StartHoldChanged { .. }
         | EngineEvent::Exited { .. } => {}
     }
 }
@@ -696,6 +710,19 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
     let diagnostic = |t: String| redact.diagnostic(&t);
     let item = |i: Box<goat2_contracts::TurnItem>| Box::new(redact.value(*i));
     match event {
+        EngineEvent::ProviderCatalog {
+            instance_id,
+            session_id,
+            config_epoch,
+            slash_commands,
+            skills,
+        } => EngineEvent::ProviderCatalog {
+            instance_id,
+            session_id: text(session_id),
+            config_epoch,
+            slash_commands: redact.value(slash_commands),
+            skills: redact.value(skills),
+        },
         EngineEvent::TextDelta {
             turn_id,
             item_id,
@@ -834,6 +861,19 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
         } => EngineEvent::NativeCodeModeDetected {
             has_native_code_mode,
             source,
+        },
+        EngineEvent::StartHoldChanged { run_id, hold } => {
+            EngineEvent::StartHoldChanged { run_id, hold }
+        }
+        // Ids and a flag: no text to redact.
+        EngineEvent::ToolWait {
+            turn_id,
+            item_id,
+            waiting,
+        } => EngineEvent::ToolWait {
+            turn_id,
+            item_id,
+            waiting,
         },
         EngineEvent::Exited { reason } => EngineEvent::Exited {
             reason: diagnostic(reason),
@@ -1015,6 +1055,7 @@ async fn start_launched(
         late_deferred: HashSet::new(),
         idle_deadline: None,
         native_code_mode_reported: native_code_mode,
+        start_hold: None,
         exited: false,
     };
     let mut actor = actor;
@@ -1419,6 +1460,10 @@ enum Command {
         turn_id: String,
         reply: oneshot::Sender<Result<(), EngineError>>,
     },
+    StopHeldTurn {
+        native_turn_id: String,
+        reply: oneshot::Sender<Result<goat2_contracts::StopHeldTurnOutcome, EngineError>>,
+    },
     Answer {
         key: String,
         answer: RequestAnswer,
@@ -1563,6 +1608,27 @@ impl EngineSession for CodexSession {
         answer
             .await
             .unwrap_or(Ok(()))
+            .map_err(|e| redact_error(&self.redact, e))
+    }
+
+    async fn stop_held_turn(
+        &self,
+        native_turn_id: &str,
+    ) -> Result<goat2_contracts::StopHeldTurnOutcome, EngineError> {
+        let (reply, answer) = oneshot::channel();
+        if self
+            .commands
+            .send(Command::StopHeldTurn {
+                native_turn_id: native_turn_id.to_string(),
+                reply,
+            })
+            .is_err()
+        {
+            return Ok(goat2_contracts::StopHeldTurnOutcome::None);
+        }
+        answer
+            .await
+            .unwrap_or(Ok(goat2_contracts::StopHeldTurnOutcome::None))
             .map_err(|e| redact_error(&self.redact, e))
     }
 
@@ -2033,6 +2099,8 @@ struct Actor {
     /// Last native Code Mode flag emitted via [EngineEvent::NativeCodeModeDetected] for this
     /// session, so repeated `config/read` calls do not spam duplicate capability events.
     native_code_mode_reported: Option<bool>,
+    /// Last active start-hold emitted via [EngineEvent::StartHoldChanged], deduplicated.
+    start_hold: Option<goat2_contracts::RunStartHold>,
     exited: bool,
 }
 
@@ -2250,6 +2318,12 @@ impl Actor {
             Command::Interrupt { turn_id, reply } => {
                 let _ = reply.send(self.interrupt(&turn_id));
             }
+            Command::StopHeldTurn {
+                native_turn_id,
+                reply,
+            } => {
+                let _ = reply.send(self.stop_held_turn(&native_turn_id));
+            }
             Command::Answer { key, answer, reply } => {
                 let _ = reply.send(self.answer(&key, answer));
             }
@@ -2272,6 +2346,9 @@ impl Actor {
             }
             Command::Interrupt { reply, .. } => {
                 let _ = reply.send(Ok(()));
+            }
+            Command::StopHeldTurn { reply, .. } => {
+                let _ = reply.send(Ok(goat2_contracts::StopHeldTurnOutcome::None));
             }
             Command::Answer { reply, .. } => {
                 let _ = reply.send(Err(EngineError::Transport(reason)));
@@ -2362,9 +2439,28 @@ impl Actor {
         }
         self.runtime_mode = settings.runtime_mode.clone();
         self.next_attempt += 1;
-        let compact_args = (inputs.len() == 1 && inputs[0].attachments.is_empty())
-            .then(|| goat2_engine_api::codex_compact_arguments(&inputs[0].text))
-            .flatten();
+        if inputs.len() != 1
+            && inputs.iter().any(|input| {
+                matches!(
+                    input.kind,
+                    goat2_engine_api::EngineInputKind::Compact { .. }
+                )
+            })
+        {
+            let _ = reply.send(TurnStartResult::Declined {
+                reason: "Context compaction must run as a separate turn.".into(),
+            });
+            return;
+        }
+        let compact_args = match inputs.as_slice() {
+            [input] => match &input.kind {
+                goat2_engine_api::EngineInputKind::Compact { instructions } => {
+                    Some(instructions.as_str())
+                }
+                goat2_engine_api::EngineInputKind::Prompt => None,
+            },
+            _ => None,
+        };
         if compact_args.is_some_and(|args| !args.is_empty()) {
             let _ = reply.send(TurnStartResult::Declined {
                 reason: "Codex compaction does not support additional instructions.".into(),
@@ -2554,11 +2650,38 @@ impl Actor {
         });
     }
 
+    fn emit_start_hold(&mut self, hold: Option<goat2_contracts::RunStartHold>) {
+        if self.start_hold == hold {
+            return;
+        }
+        let Some(run_id) = hold
+            .as_ref()
+            .map(|h| h.run_id.clone())
+            .or_else(|| self.start_hold.as_ref().map(|h| h.run_id.clone()))
+            .or_else(|| {
+                self.dispatch
+                    .as_ref()
+                    .and_then(|d| d.settings.run_id.clone())
+            })
+        else {
+            self.start_hold = hold;
+            return;
+        };
+        self.start_hold = hold.clone();
+        self.emit(EngineEvent::StartHoldChanged { run_id, hold });
+    }
+
+    fn clear_start_hold(&mut self) {
+        self.emit_start_hold(None);
+    }
+
     /// v1 CodexTurnStartGuard.ts:77-105 classify + 113-172 dispatch, for a start (not a steer).
     async fn advance_dispatch(&mut self) {
         let Some(dispatch) = self.dispatch.as_mut() else {
             return;
         };
+        let run_id = dispatch.settings.run_id.clone();
+        let compact = dispatch.compact;
         let DispatchPhase::Guarding {
             listed,
             quiet_wait,
@@ -2571,7 +2694,8 @@ impl Actor {
         };
         let busy_turn = self.native_running.clone();
         if !self.thread_active && busy_turn.is_none() && !self.resume_busy {
-            if dispatch.compact {
+            self.clear_start_hold();
+            if compact {
                 self.send_compact_start();
             } else {
                 self.send_turn_start();
@@ -2585,21 +2709,48 @@ impl Actor {
                         self.finish_dispatch(TurnStartResult::Declined {
                             reason: "A turn GOAT already stopped is still running in Codex and did not stop within 10 seconds, so this message was not sent. Stop the thread and send it again.".into(),
                         });
+                    } else if let Some(run_id) = run_id {
+                        self.emit_start_hold(Some(goat2_contracts::RunStartHold {
+                            run_id,
+                            reason: goat2_contracts::RunStartHoldReason::RestartSurvivor,
+                            native_turn_id: Some(turn),
+                        }));
                     }
                     return;
                 }
                 *quiet_wait = Some((turn.clone(), Instant::now() + self.options.stop_grace));
                 self.spawn_interrupt(&turn);
+                if let Some(run_id) = run_id {
+                    self.emit_start_hold(Some(goat2_contracts::RunStartHold {
+                        run_id,
+                        reason: goat2_contracts::RunStartHoldReason::RestartSurvivor,
+                        native_turn_id: Some(turn),
+                    }));
+                }
             }
             // Codex refused this start as a steer into that turn: wait for it to end (owner
             // 2026-12-04: the input waits instead of failing the run). A GOAT stop interrupts it.
             Some(turn) if refused_steer.as_deref() == Some(turn.as_str()) => {
                 recheck.get_or_insert_with(|| Instant::now() + self.options.foreign_turn_recheck);
+                if let Some(run_id) = run_id {
+                    self.emit_start_hold(Some(goat2_contracts::RunStartHold {
+                        run_id,
+                        reason: goat2_contracts::RunStartHoldReason::UnownedTurn,
+                        native_turn_id: Some(turn),
+                    }));
+                }
             }
             // A compaction cannot go into a running turn: it waits for the turn to end.
-            Some(turn) if dispatch.compact => {
-                *refused_steer = Some(turn);
+            Some(turn) if compact => {
+                *refused_steer = Some(turn.clone());
                 recheck.get_or_insert_with(|| Instant::now() + self.options.foreign_turn_recheck);
+                if let Some(run_id) = run_id {
+                    self.emit_start_hold(Some(goat2_contracts::RunStartHold {
+                        run_id,
+                        reason: goat2_contracts::RunStartHoldReason::UnownedTurn,
+                        native_turn_id: Some(turn),
+                    }));
+                }
             }
             Some(_) if dispatch.activate_goal => {
                 self.finish_dispatch(TurnStartResult::RefusedUnowned {
@@ -2609,6 +2760,7 @@ impl Actor {
             // v1 CodexTurnStartGuard.ts:139-213: an ordinary start onto a turn GOAT never owned is
             // sent into it as a steer, and the run adopts that turn.
             Some(turn) => {
+                self.clear_start_hold();
                 self.send_adopting_steer(turn);
             }
             None if !*listed => {
@@ -2624,6 +2776,7 @@ impl Actor {
     }
 
     fn finish_dispatch(&mut self, result: TurnStartResult) {
+        self.clear_start_hold();
         let result = if self.dispatch.as_ref().is_some_and(|d| d.goal_mutated) {
             match result {
                 TurnStartResult::Declined { reason }
@@ -2710,6 +2863,7 @@ impl Actor {
     /// (v1 reads it once the start is admitted, CodexAdapterV2.ts:6597-6606; a failed read
     /// leaves the setting unset).
     fn send_turn_start(&mut self) {
+        self.clear_start_hold();
         let Some(dispatch) = self.dispatch.as_mut() else {
             return;
         };
@@ -2741,6 +2895,7 @@ impl Actor {
     }
 
     fn send_compact_start(&mut self) {
+        self.clear_start_hold();
         let Some(dispatch) = self.dispatch.as_mut() else {
             return;
         };
@@ -2831,6 +2986,17 @@ impl Actor {
         inputs: Vec<EngineInput>,
         reply: oneshot::Sender<SteerResult>,
     ) {
+        if inputs.iter().any(|input| {
+            matches!(
+                input.kind,
+                goat2_engine_api::EngineInputKind::Compact { .. }
+            )
+        }) {
+            let _ = reply.send(SteerResult::Declined {
+                reason: "Context compaction must run as a separate turn.".into(),
+            });
+            return;
+        }
         match &self.owned {
             // The run's turn id reaches its current Codex turn (a goal continuation included).
             Some(owned) if owned.turn_id == turn_id || owned.host_turn == turn_id => {}
@@ -2999,6 +3165,39 @@ impl Actor {
             None => {}
         }
         Ok(())
+    }
+
+    /// Stops only the named unowned native turn currently holding a guarded start, without
+    /// cancelling the pending `dispatch` (so the held message starts once Codex finishes that
+    /// turn, matching GOAT 1 `CodexHeldTurnStop.ts`).
+    fn stop_held_turn(
+        &mut self,
+        native_turn_id: &str,
+    ) -> Result<goat2_contracts::StopHeldTurnOutcome, EngineError> {
+        let holding_named_unowned = self.owned.is_none()
+            && matches!(
+                self.dispatch.as_ref().map(|d| &d.phase),
+                Some(DispatchPhase::Guarding { .. })
+            )
+            && self.start_hold.as_ref().is_some_and(|hold| {
+                hold.reason == goat2_contracts::RunStartHoldReason::UnownedTurn
+                    && hold.native_turn_id.as_deref() == Some(native_turn_id)
+            })
+            && self.native_running.as_deref() == Some(native_turn_id);
+        if !holding_named_unowned {
+            return Ok(goat2_contracts::StopHeldTurnOutcome::None);
+        }
+        // Do NOT insert into `self.stopped_turns`: that set turns the guard into
+        // `RestartSurvivor` (re-interrupting and declining this run after `stop_grace`).
+        // Here we only interrupt the foreign turn while keeping `self.dispatch` alive in
+        // `UnownedTurn` hold so the held message starts as soon as Codex ends that turn.
+        let targets = vec![(self.codex_thread.clone(), native_turn_id.to_owned())];
+        if self.goal_active {
+            self.spawn_goal_pause(targets);
+        } else {
+            self.spawn_interrupts(targets);
+        }
+        Ok(goat2_contracts::StopHeldTurnOutcome::Stopping)
     }
 
     fn spawn_interrupt(&self, turn_id: &str) {
@@ -3520,6 +3719,13 @@ impl Actor {
                 if let Some(id) = n.item.id() {
                     self.file_change_kinds.remove(id);
                 }
+                if let crate::protocol::server::ThreadItem::Sleep { id, .. } = &n.item {
+                    self.emit(EngineEvent::ToolWait {
+                        turn_id: n.turn_id.clone(),
+                        item_id: ItemId::new(id.as_str()),
+                        waiting: false,
+                    });
+                }
                 // What the command printed last streams before its completed item.
                 if let Some(id) = n.item.id().map(str::to_string) {
                     self.finish_output(&n.turn_id, &id);
@@ -3712,6 +3918,16 @@ impl Actor {
                 ordinal
             }
         };
+        // A `sleep` is no item of its own (v1 shows nothing for it), but the turn waits on it,
+        // up to minutes: the host counts it as in flight until its item/completed.
+        if matches!(n.item, ThreadItem::Sleep { .. }) {
+            self.emit(EngineEvent::ToolWait {
+                turn_id: n.turn_id.clone(),
+                item_id: ItemId::new(id),
+                waiting: true,
+            });
+            return;
+        }
         if !running {
             return;
         }
@@ -4103,6 +4319,7 @@ impl Actor {
     /// settings or context fields, so the adopted turn keeps its own model, effort, permissions
     /// and instructions (v1: "the adopted turn keeps its own").
     fn send_adopting_steer(&mut self, turn: String) {
+        self.clear_start_hold();
         let Some(dispatch) = self.dispatch.as_mut() else {
             return;
         };
@@ -5340,6 +5557,7 @@ impl Actor {
         if self.exited {
             return;
         }
+        self.clear_start_hold();
         self.exited = true;
         let keys: Vec<String> = self.pending.drain().map(|(key, _)| key).collect();
         for key in keys {
@@ -5462,6 +5680,7 @@ mod external_mcp_tests {
         resume: Option<EngineRef>,
     ) -> SessionSpec {
         SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::from("thr-mcp-1"),
             engine: EngineConfig {
                 interaction_mode: None,
@@ -5945,6 +6164,7 @@ mod external_mcp_tests {
     #[test]
     fn launch_for_propagates_safe_skill_env_and_drops_secrets() {
         let mut spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::new("th-skills"),
             engine: EngineConfig {
                 interaction_mode: None,

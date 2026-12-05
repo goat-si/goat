@@ -7,6 +7,7 @@ import type {
   ProviderOptionDescriptor,
   ProviderOptionSelection,
   RuntimeMode,
+  ProviderInteractionMode,
   ServerSettings,
 } from "@goat/contracts";
 import {
@@ -65,6 +66,8 @@ export type ThreadSettingsSessionProps = {
   readonly onUpdateOptionSelections: (selections: ReadonlyArray<ProviderOptionSelection>) => void;
   readonly runtimeMode: RuntimeMode;
   readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
+  readonly interactionMode?: ProviderInteractionMode;
+  readonly onUpdateInteractionMode?: ((mode: ProviderInteractionMode) => void) | undefined;
 };
 
 export type ThreadSettingsSessionValue = {
@@ -84,6 +87,8 @@ export type ThreadSettingsSessionValue = {
   readonly runtimeMode: RuntimeMode;
   readonly runtimeModeChoices: ReturnType<typeof runtimeModeChoicesForSupportedModes>;
   readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
+  readonly interactionMode?: ProviderInteractionMode;
+  readonly onUpdateInteractionMode?: ((mode: ProviderInteractionMode) => void) | undefined;
   readonly descriptors: ReadonlyArray<ProviderOptionDescriptor>;
   readonly promptTraits: ReturnType<typeof getPromptControlledTraits>;
   readonly reportedModelSelection: ModelSelection | null;
@@ -377,6 +382,8 @@ export function ThreadSettingsSessionProvider(
     runtimeMode: compatibleRuntimeMode,
     runtimeModeChoices,
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
+    interactionMode: props.interactionMode,
+    onUpdateInteractionMode: props.onUpdateInteractionMode,
     descriptors,
     promptTraits,
     reportedModelSelection: props.reportedModelSelection ?? null,

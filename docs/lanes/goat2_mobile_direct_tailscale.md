@@ -5,7 +5,8 @@ direct pairing / Tailscale, so the phone can reach a machine without Pen. GOAT 1
 (`~/Developer/goat`), GOAT 2 refs at `origin/goat2` `cefef98d8`. Class C4 (mesh/Pen, phone auth): full review, max two rounds.
 
 **Status: proposal A built (coordinator chose A on 2026-12-04; B stays documented, not built).** Slices and proof are in
-"Progress" at the end. Rows 5, 6, 7, 10, 12 and 15 close once `GOAT2_PHONE_QR_DIRECT` is turned on.
+"Progress" at the end. Proposal A landed in train 25 (`f425d22b0`). Rows 5, 6, 7, 10, 12 and 15 close with the default
+flip (2026-12-05): `GOAT2_PHONE_QR_DIRECT` is on unless set to `0`, `false` or `off`.
 
 ## What GOAT 2 already does
 
@@ -110,8 +111,11 @@ beyond v1's and only private or Tailscale addresses.
 | A3b phone | `605407075` | `direct` rides beside `relays` through the pairing record, machine record, `Goat2PenConnectionTarget`, PenSocket, HTTP tunnel and native options; iOS/Android add it to LAN hints | mobile 711 files / 7085 tests, client-runtime connection 604, typecheck | pending |
 | A4 copy | this commit | relay-less pairing that reached nobody says which network to check (GOAT 1 diagnostics copy); the Tailscale guide links Tailscale's install page | `penPairing.test.ts` 21 | pending |
 
-**Turning it on.** `GOAT2_PHONE_QR_DIRECT` stays off until a phone build containing A3b is on TestFlight: an older phone
-refuses a v2 QR as an unknown version. With the switch on, a machine with no address still writes v1.
+**Turning it on.** Done 2026-12-05: TestFlight 29938981 (1.0.0, built from goat2 `8112ebb6711c`, which contains A3b) is
+ready, so `GOAT2_PHONE_QR_DIRECT` defaults to on (coordinator). Remaining risk: a phone that has not updated to build
+29938981 or later refuses a v2 QR as an unknown version and cannot pair with a machine that has an address to give;
+set `GOAT2_PHONE_QR_DIRECT=0` (or `false`, `off`) on that machine's host to show the v1 QR again. A machine with no
+address still writes v1. Test: `the_default_pairing_invite_carries_the_nodes_direct_addresses` (host-mesh `phones`).
 
 **Follow-ups (P2/P3, fix forward).** GOAT 1 drops virtual and cloud-provider LAN interfaces before advertising
 (`apps/server/src/environment/DirectEndpoints.ts:45-97`, `apps/desktop/src/backend/DesktopServerExposure.ts:81-112`); the
@@ -121,3 +125,44 @@ Tailscale IPs are stable. Row 17 (path shown per machine) is untouched.
 
 NOT RUN: iOS and Android builds of the native changes (this lane machine has no Xcode or Android SDK), a device pairing
 over Tailscale with a relay-less machine, a macOS run of the host tests.
+
+## Part 10 no-account check (2026-12-05, lane goat2_phone_tailscale_no_relay)
+
+Owner priority 2026-12-05: a person with no GOAT account pairs the phone to their machine over Tailscale (PRD Part 10
+done condition 3). The three gaps named in that brief (host refuses a relay-less QR, QR refuses 0 relays, phone Go node
+needs a relay) were already closed on goat2 `43ea12e07` by proposal A above (`f425d22b0`, default on since
+`b72f0b065`): `create_invite` returns `NoRelay` only with `GOAT2_PHONE_QR_DIRECT` off (`phones.rs` create_invite),
+`pair_qr_direct` writes v2 with 0 relays, `NodeFromHints` accepts a usable hint without a relay, `allowedPenRelays`
+accepts an empty list beside direct addresses. The no-account chain, link by link:
+
+| Link | Where | State |
+|---|---|---|
+| a machine with no account has a node in a mesh | `pen_supervisor.rs` runs `up --zero-relay-anonymous`; `up` founds a mesh of one (`pen/internal/cli/up.go` `FoundV`) | present |
+| the phone service registers whatever the uplinks do | `pen_service.rs` registers from the first snapshot, then `phones.set_node` | present |
+| the invite answer names the direct listener, the QR carries it, no relay needed | `clientops.go` `directCandidates`, `phones.rs` create_invite, `invite.rs` `pair_qr_direct` | present; **new** real-daemon proof below |
+| the phone pairs and dials on that address alone | `pen/mobile` `Pair`/`Dial` over `NodeFromHints(.., "")` | present; **new** real-daemon proof below |
+| desktop Pair a device says Tailscale and alerts | `DevicesSection.tsx` `anonTailscale` / `anonAlerts` (`83814d1e7`) | present |
+| phone pairing screen says Tailscale on both devices and alerts only while GOAT is open | `ConnectionsNewRouteScreen.tsx` `NoAccountPairingNotes` | **new**: always in a build without GOAT Connect, else while signed out |
+| a failed relay-less pairing says which network to check | `penPairing.ts` (A4) | present |
+
+New proof: `pen/mobile/relayless_pair_test.go` starts a real daemon with no relay in its config and the anonymous gate
+on, registers goat2, arms a service invite, builds the phone's node only from the answer's `direct`, pairs (direct
+path, stream reaches the program), lists the phone, dials again (direct). It passes on the current code (20/20 runs);
+it is a characterization test of the path proposal A built, so it has no red run. Screen test
+`ConnectionsNewRouteScreen.test.tsx` "says how to pair over Tailscale ...": red before the copy, green after.
+
+Follow-ups (P2, fix forward): a machine with no relay and no private or Tailscale address gets `NoPath`, which the
+desktop shows as the host's English refusal text (`commands.rs` invite_refusal, reason `not_available`); a
+localized line needs its own refusal reason (contract change). A machine on a home or office network usually has a
+private address, so the QR is issued there, but a public-IPv4-only or link-local-only machine, or one whose direct
+listener is down, gets `NoPath` (review r1 P2). An anonymous machine with a live pairing code may still dial its configured relay
+(`goat2_p10_anon_gate.md`, 2026-12-04 exception); the strict flip stays owner-gated there.
+
+The phone's paired-machine row said "Paired · 0 relays" for a relay-less machine; it now says "Paired · Tailscale or
+same network" (`PairingViewCard.tsx`, red-first in `PairingViewCard.test.tsx`).
+
+Review: gpt-6.1-terra xhigh round 1 APPROVE at `29c3d91c5` (no P0/P1; P2 doc wording fixed above). The Go test is a
+bounded characterization of daemon Pair/Dial on a loopback listener; it skips QR bytes, the host process, the native
+bridge, the SAS UI and a real tailnet.
+
+NOT RUN: a device pairing over a real tailnet (no phone or tailnet on this lane machine), iOS/Android builds.

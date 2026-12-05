@@ -83,6 +83,8 @@ struct FakeFleet {
     probes: AtomicU64,
     /// Probes of this machine take this long (the check's soft budget is 15 s).
     slow_probe: Mutex<Option<Duration>>,
+    /// Reads of the GOAT 2 server release feed alone.
+    feed_reads: AtomicU64,
 }
 
 impl FakeFleet {
@@ -165,6 +167,14 @@ impl FleetBackend for FakeFleet {
     ) -> Result<u32, String> {
         Ok(0)
     }
+    async fn latest_server_release(&self) -> Option<String> {
+        self.feed_reads.fetch_add(1, Ordering::SeqCst);
+        self.servers
+            .lock()
+            .unwrap()
+            .get("local")
+            .and_then(|s| s.available_version.clone())
+    }
 }
 
 struct FakeHost {
@@ -179,6 +189,20 @@ struct FakeHost {
     /// Threads working on other machines, by target id.
     remote_busy: Mutex<HashMap<String, u32>>,
     holds: AtomicU64,
+    /// Admission holds not yet released.
+    open_holds: Arc<AtomicU64>,
+    /// Ends the last detached updater this fake started.
+    updater_done: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    /// The host accepted a stop.
+    stopping: Mutex<bool>,
+}
+
+struct HoldGuard(Arc<AtomicU64>);
+
+impl Drop for HoldGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl FakeHost {
@@ -196,6 +220,9 @@ impl FakeHost {
             run_slips_in: Mutex::new(false),
             remote_busy: Mutex::new(HashMap::new()),
             holds: AtomicU64::new(0),
+            open_holds: Arc::new(AtomicU64::new(0)),
+            updater_done: Arc::new(Mutex::new(None)),
+            stopping: Mutex::new(false),
         }
     }
     fn later(&self, ms: u64) {
@@ -221,9 +248,14 @@ impl AutoUpdateHost for FakeHost {
     fn replaces_own_server(&self) -> bool {
         self.replaces_server
     }
-    fn start_server_replacement(&self, version: &str) -> Result<(), String> {
+    fn start_server_replacement(&self, version: &str) -> Result<UpdaterWatch, String> {
         self.replacements.lock().unwrap().push(version.to_owned());
-        Ok(())
+        let (sender, done) = tokio::sync::oneshot::channel();
+        *self.updater_done.lock().unwrap() = Some(sender);
+        Ok(UpdaterWatch { done })
+    }
+    fn stopping(&self) -> bool {
+        *self.stopping.lock().unwrap()
     }
     fn now_ms(&self) -> u64 {
         self.now.load(Ordering::SeqCst)
@@ -233,7 +265,8 @@ impl AutoUpdateHost for FakeHost {
             return None;
         }
         self.holds.fetch_add(1, Ordering::SeqCst);
-        Some(Box::new(()))
+        self.open_holds.fetch_add(1, Ordering::SeqCst);
+        Some(Box::new(HoldGuard(Arc::clone(&self.open_holds))))
     }
     async fn machine_busy(&self, target_id: &str) -> Option<u32> {
         self.remote_busy.lock().unwrap().get(target_id).copied()
@@ -740,4 +773,235 @@ async fn a_check_that_cannot_finish_is_never_read_as_up_to_date() {
         runner.run_round().await.outcome,
         FleetAutoUpdateOutcome::Updated
     );
+}
+
+/// Owner report 2026-12-05 (cc-13): idle hosts stayed on Nightly .8 after .20261205.1 was
+/// published, because an up-to-date round kept the machine quiet for an hour without looking at
+/// the server feed. An idle service host takes a new server release on its next round (10 min).
+#[tokio::test(start_paused = true)]
+async fn an_idle_host_takes_a_new_server_release_on_its_next_round_not_after_the_hour() {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet.set_runtimes("local", vec![runtime("codex", None, "0.174.0", "0.174.0")]);
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("local".into(), server("0.4.0", "0.4.0"));
+    let host = Arc::new(FakeHost::new(true));
+    let runner = runner(&fleet, &host, None);
+    assert_eq!(
+        runner.run_round().await.outcome,
+        FleetAutoUpdateOutcome::UpToDate
+    );
+    let probes = fleet.probes.load(Ordering::SeqCst);
+
+    // Nothing new: the next round stays quiet (no runtime probe) but looks at the server feed.
+    next_round(&host).await;
+    assert_eq!(
+        runner.run_round().await.outcome,
+        FleetAutoUpdateOutcome::UpToDate
+    );
+    assert_eq!(fleet.probes.load(Ordering::SeqCst), probes);
+    assert!(fleet.feed_reads.load(Ordering::SeqCst) > 0);
+
+    // The release is published: the very next round replaces the server.
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("local".into(), server("0.4.0", "0.5.0"));
+    next_round(&host).await;
+    let state = runner.run_round().await;
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Updating, "{state:?}");
+    assert_eq!(*host.replacements.lock().unwrap(), ["0.5.0"]);
+}
+
+/// Owner report 2026-12-05 (cc-09): a Codex update that never took ("still on 0.167.2") ended
+/// every round before the server step and backed the whole machine off. GOAT 1 updates its server
+/// on its own loop (apps/server/src/cloud/autoUpdate.ts:104-216), whatever a provider CLI does.
+#[tokio::test(start_paused = true)]
+async fn a_failing_runtime_update_never_holds_back_the_server() {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet.set_runtimes("local", vec![runtime("codex", None, "0.167.2", "0.174.0")]);
+    fleet.fail.lock().unwrap().push("local:codex".to_owned());
+    let host = Arc::new(FakeHost::new(true));
+    let first = runner(&fleet, &host, None);
+
+    // Only Codex is due: it fails and backs off.
+    assert_eq!(
+        first.run_round().await.outcome,
+        FleetAutoUpdateOutcome::Failed
+    );
+
+    // A server release appears while Codex is still backing off: the server goes anyway.
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("local".into(), server("0.4.0", "0.5.0"));
+    next_round(&host).await;
+    let state = first.run_round().await;
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Updating, "{state:?}");
+    assert_eq!(*host.replacements.lock().unwrap(), ["0.5.0"]);
+    assert_eq!(
+        fleet.applied(),
+        ["local:codex"],
+        "Codex waits out its backoff"
+    );
+
+    // Both due in one round and Codex fails: the server is still replaced, and the Codex failure
+    // stays visible.
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet.set_runtimes("local", vec![runtime("codex", None, "0.167.2", "0.174.0")]);
+    fleet.fail.lock().unwrap().push("local:codex".to_owned());
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("local".into(), server("0.4.0", "0.5.0"));
+    let host = Arc::new(FakeHost::new(true));
+    let state = runner(&fleet, &host, None).run_round().await;
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Updating, "{state:?}");
+    assert_eq!(*host.replacements.lock().unwrap(), ["0.5.0"]);
+    let detail = state.detail.unwrap_or_default();
+    assert!(detail.contains("Codex: "), "{detail}");
+    assert!(detail.contains("GOAT 2 server 0.4.0 → 0.5.0"), "{detail}");
+}
+
+/// Owner report 2026-12-05 (cc-02, lidge): an OpenCodex Child that cannot find or read its Home
+/// updated nothing, not even its GOAT 2 server. GOAT 1 never ties the server to OpenCodex roles
+/// (autoUpdate.ts reads only automaticServerUpdates); OpenCodex itself still waits for the Home.
+#[tokio::test(start_paused = true)]
+async fn a_child_without_a_readable_home_still_updates_its_server_but_not_opencodex() {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true), target("studio", false)],
+        ..FakeFleet::default()
+    });
+    fleet.set_runtimes(
+        "local",
+        vec![runtime(
+            "opencodex",
+            Some(OpenCodexRole::Child),
+            "2.100.12",
+            "2.100.14",
+        )],
+    );
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("local".into(), server("0.4.0", "0.5.0"));
+    // No Home among the fleet rows, and none readable.
+    let host = Arc::new(FakeHost::new(true));
+    let state = runner(&fleet, &host, None).run_round().await;
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Updating, "{state:?}");
+    assert_eq!(*host.replacements.lock().unwrap(), ["0.5.0"]);
+    assert!(
+        fleet.applied().is_empty(),
+        "OpenCodex never runs ahead of its Home"
+    );
+}
+/// cc-01/04/06/07/10 (2026-12-05): the automatic replacement staged the release and switched the
+/// launcher, then "No service is installed for this data directory": nothing restarted the host.
+#[test]
+fn the_automatic_replacement_restarts_a_server_no_service_manager_runs() {
+    let argv = server_update_argv(
+        std::path::Path::new("/h/goat2-host"),
+        std::path::Path::new("/d"),
+        "goat2-v0.5.0",
+        1_796_452_286_577,
+    );
+    assert!(argv.iter().any(|a| a == "--restart-unmanaged"), "{argv:?}");
+    let mut args = argv[2..].to_vec();
+    args.extend([
+        "--base-url".to_owned(),
+        "https://example.com/releases/".to_owned(),
+    ]);
+    let parsed = crate::update::Options::parse(args).unwrap();
+    assert!(parsed.yes && parsed.restart_unmanaged);
+}
+/// Review (2026-12-05): admission must never reopen while the detached updater may still stop this
+/// server. It reopens only once the updater's end is confirmed and this host is not stopping; no
+/// timer reopens it and the updater is never ended by force (GOAT 1 kills its replacement script
+/// only before its drain, sshRuntimeAutoUpdate.ts:286-288,322-325).
+#[tokio::test(start_paused = true)]
+async fn admission_stays_closed_until_the_detached_updater_ends() {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("local".into(), server("0.4.0", "0.5.0"));
+
+    // Long past the old 10 and 30 min timers, the updater still runs: admission stays closed;
+    // once it ends, admission reopens.
+    let host = Arc::new(FakeHost::new(true));
+    let runner = runner(&fleet, &host, None);
+    assert_eq!(
+        runner.run_round().await.outcome,
+        FleetAutoUpdateOutcome::Updating
+    );
+    assert_eq!(host.open_holds.load(Ordering::SeqCst), 1);
+    settle(Duration::from_secs(24 * 3600)).await;
+    assert_eq!(
+        host.open_holds.load(Ordering::SeqCst),
+        1,
+        "no timer reopens it"
+    );
+    end_updater(&host);
+    settle(Duration::ZERO).await;
+    assert_eq!(host.open_holds.load(Ordering::SeqCst), 0);
+
+    // The updater got a stop accepted, then ended (say its stop answer was lost): this host is
+    // stopping, so admission stays closed until it exits.
+    let host = Arc::new(FakeHost::new(true));
+    runner_for(&fleet, &host).run_round().await;
+    *host.stopping.lock().unwrap() = true;
+    end_updater(&host);
+    settle(Duration::from_secs(3600)).await;
+    assert_eq!(host.open_holds.load(Ordering::SeqCst), 1, "stopping host");
+
+    // A lost watcher (its sender dropped) is never read as an end.
+    let host = Arc::new(FakeHost::new(true));
+    runner_for(&fleet, &host).run_round().await;
+    drop(host.updater_done.lock().unwrap().take());
+    settle(Duration::from_secs(24 * 3600)).await;
+    assert_eq!(host.open_holds.load(Ordering::SeqCst), 1, "lost watcher");
+}
+
+fn runner_for(fleet: &Arc<FakeFleet>, host: &Arc<FakeHost>) -> AutoUpdateRunner {
+    runner(fleet, host, None)
+}
+
+fn end_updater(host: &FakeHost) {
+    host.updater_done
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .send(())
+        .unwrap();
+}
+
+/// Lets spawned tasks run, moves the paused clock on by `by`, and lets them run again.
+async fn settle(by: Duration) {
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(by).await;
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
 }

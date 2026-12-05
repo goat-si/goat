@@ -1020,7 +1020,8 @@ crate::open_enum! {
     /// Approval cancelled, or a question/decision withdrawn.
     Cancel => "cancel",
     Answered => "answered",
-    /// `decision` request: the person picked `optionId`.
+    /// `decision` request: the person picked `optionId`. A typed answer to a decision is
+    /// `answered` with `text` and no `optionId`.
     Decided => "decided",
     /// `resend` request: send the unknown run again.
     Resend => "resend",
@@ -1058,7 +1059,8 @@ crate::open_enum! {
 pub struct RequestResolved {
     pub request_id: RequestId,
     pub outcome: RequestOutcome,
-    /// `decision` request: the chosen option id.
+    /// `decision` request: the chosen option id; absent when the decision was answered in the
+    /// answerer's own words (outcome `answered`, the words in `text`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub option_id: Option<String>,
@@ -1161,6 +1163,9 @@ crate::open_enum! {
     pub enum NotifyKind {
     Ack => "ack",
     Result => "result",
+    /// A host notice about the person's work that is neither the message's receipt nor its
+    /// answer (the watchdog's stall line, [UserNotified::stall]).
+    Notice => "notice",
     }
 }
 
@@ -1174,6 +1179,23 @@ pub struct UserNotified {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub source: Option<NotificationSource>,
+    /// A stalled worker this notice is about (`source: "watchdog"`): the UI offers Stop
+    /// (`stop_thread`) and Wait (`work_stall_wait`) on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stall: Option<WorkStall>,
+}
+
+/// [UserNotified::stall]: a bot's worker run with no progress for 20 minutes (GOAT 1
+/// `channelWorkerStall.ts:6-43` @ 916b5ccc1b2). One notice per quiet stretch: its key is
+/// `stall:<threadId>:<runId>:<lastActivityAt>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkStall {
+    pub thread_id: ThreadId,
+    pub run_id: RunId,
+    /// The worker's last progress (RFC 3339): where the quiet stretch began.
+    pub last_activity_at: String,
 }
 
 /// Fold state beyond the card: what a reader (or the store after a crash) needs to continue
@@ -1648,6 +1670,8 @@ crate::open_enum! {
     Session => "session",
     Fallback => "fallback",
     Fixed => "fixed",
+    /// The bot work watchdog (a stalled worker).
+    Watchdog => "watchdog",
     }
 }
 

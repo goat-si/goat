@@ -49,6 +49,7 @@ const CARDS_SUB_ID = "cua-hud-cards";
 const SETTINGS_SUB_ID = "cua-hud-settings";
 const THREAD_SUB_PREFIX = "cua-hud-thread:";
 const MAX_WATCHED_THREADS = 8;
+const MAX_KNOWN_TARGETS = 128;
 const COMMAND_TIMEOUT_MS = 8_000;
 const DEFAULT_RETRY_MIN_MS = 500;
 const DEFAULT_RETRY_MAX_MS = 10_000;
@@ -596,6 +597,7 @@ export class ComputerUseHostFeed {
     if (!settings) return;
     if (typeof settings.computerUseEnabled === "boolean") {
       this.computerUseEnabled = settings.computerUseEnabled;
+      this.reconcileThreadWatches();
       this.emitState();
     }
   }
@@ -613,13 +615,16 @@ export class ComputerUseHostFeed {
       isRemote: card.machine != null,
       updatedAt: typeof card.updatedAt === "string" ? card.updatedAt : "",
     };
+    const previous = this.cards.get(tracked.id);
     this.cards.set(tracked.id, tracked);
-    this.reconcileThreadWatches();
+    if (!previous || isCardLiveLocal(previous) !== isCardLiveLocal(tracked) || previous.updatedAt !== tracked.updatedAt) {
+      this.reconcileThreadWatches();
+    }
     this.emitState();
   }
 
   private reconcileThreadWatches(): void {
-    const liveCards = [...this.cards.values()]
+    const liveCards = (this.computerUseEnabled ? [...this.cards.values()] : [])
       .filter(isCardLiveLocal)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id))
       .slice(0, MAX_WATCHED_THREADS);
@@ -662,6 +667,13 @@ export class ComputerUseHostFeed {
     const idx = thread.knownApps.indexOf(appName);
     if (idx !== -1) thread.knownApps.splice(idx, 1);
     thread.knownApps.push(appName);
+    while (thread.knownApps.length > MAX_KNOWN_TARGETS) {
+      const index = thread.knownApps.findIndex((name) => name !== appName &&
+        ![...thread.cursors.values()].some((cursor) => cursor.targetAppName === name) &&
+        ![...thread.runningTools.values()].some((tool) => tool.targetAppName === name) &&
+        ![...thread.openRequests.values()].some((request) => request.appName === name));
+      thread.knownApps.splice(index < 0 ? 0 : index, 1);
+    }
     this.backfillThreadTargets(thread, appName);
   }
 
@@ -853,7 +865,18 @@ export class ComputerUseHostFeed {
         const handoffTitle = typeof handoff?.title === "string" ? cleanSingleLine(handoff.title, 60) : summary;
         const tabId = typeof target.tabId === "string" ? target.tabId.trim() || undefined : undefined;
         if (target.kind === "browser" && tabId) {
+          thread.knownBrowserTabIds.delete(tabId);
           thread.knownBrowserTabIds.add(tabId);
+          for (const old of thread.knownBrowserTabIds) {
+            if (thread.knownBrowserTabIds.size <= MAX_KNOWN_TARGETS) break;
+            if (old !== tabId && ![...thread.cursors.values()].some((cursor) => cursor.targetTabId === old) &&
+              ![...thread.openRequests.values()].some((request) => request.tabId === old)) thread.knownBrowserTabIds.delete(old);
+          }
+          while (thread.knownBrowserTabIds.size > MAX_KNOWN_TARGETS) {
+            const oldest = thread.knownBrowserTabIds.values().next().value;
+            if (oldest === undefined) break;
+            thread.knownBrowserTabIds.delete(oldest);
+          }
         }
         thread.openRequests.set(line.requestId, {
           requestId: line.requestId,

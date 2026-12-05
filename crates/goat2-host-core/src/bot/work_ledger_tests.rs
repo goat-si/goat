@@ -35,6 +35,7 @@ fn req(bot_id: &str, key: &str, origin: WorkOrigin) -> WorkRequest {
         task: format!("do {key}"),
         origin,
         resume: false,
+        request_id: None,
     }
 }
 
@@ -258,11 +259,12 @@ fn a_second_request_for_running_or_queued_work_joins_it() {
 // --- Watchdog ------------------------------------------------------------------------------------
 
 #[test]
-fn a_stalled_worker_is_reported_once_and_progress_rearms_it() {
+fn a_stalled_worker_is_reported_once_after_v1s_20_minutes_and_progress_rearms_it() {
     let mut l = WorkLedger::default();
     started(&mut l, "b", "w", "t1", T0);
-    assert!(scan(&mut l, T0 + 15 * MIN - 1).is_empty());
-    let alerts = scan(&mut l, T0 + 15 * MIN);
+    // GOAT 1 channelWorkerStall.ts:10 STALLED_AFTER_MS (20 minutes).
+    assert!(scan(&mut l, T0 + 20 * MIN - 1).is_empty());
+    let alerts = scan(&mut l, T0 + 20 * MIN);
     assert!(
         matches!(&alerts[..], [WatchdogAlert::Stalled { thread_id: Some(t), last_progress_at_ms, .. }]
             if t == &thread("t1") && *last_progress_at_ms == T0),
@@ -270,8 +272,8 @@ fn a_stalled_worker_is_reported_once_and_progress_rearms_it() {
     );
     assert!(scan(&mut l, T0 + HOUR).is_empty(), "reported once");
     assert!(l.progress(&thread("t1"), T0 + HOUR));
-    assert!(scan(&mut l, T0 + HOUR + 15 * MIN - 1).is_empty());
-    assert_eq!(scan(&mut l, T0 + HOUR + 15 * MIN).len(), 1, "stalled again");
+    assert!(scan(&mut l, T0 + HOUR + 20 * MIN - 1).is_empty());
+    assert_eq!(scan(&mut l, T0 + HOUR + 20 * MIN).len(), 1, "stalled again");
 }
 
 #[test]
@@ -486,7 +488,7 @@ fn the_ledger_survives_a_restart_without_repeating_alerts() {
     l.ended(&thread("t2"), false, T0);
     l.stop_by_person(&bot("c"), "halted", None, T0);
     assert_eq!(
-        scan(&mut l, T0 + 15 * MIN).len(),
+        scan(&mut l, T0 + 20 * MIN).len(),
         2,
         "stalled + silent death"
     );
@@ -495,7 +497,7 @@ fn the_ledger_survives_a_restart_without_repeating_alerts() {
     let mut back = WorkLedger::load(&file).unwrap();
     assert_eq!(back, l);
     assert!(
-        scan(&mut back, T0 + 16 * MIN).is_empty(),
+        scan(&mut back, T0 + 21 * MIN).is_empty(),
         "no repeat after restart"
     );
     assert_eq!(
@@ -652,6 +654,7 @@ async fn host_admission_is_kept_on_disk_across_a_host_restart() {
         task: format!("do {key}"),
         origin: WorkOrigin::Bot,
         resume: false,
+        request_id: None,
     };
     for i in 0..4 {
         assert!(matches!(
@@ -784,7 +787,7 @@ async fn a_person_stop_seen_on_the_card_blocks_the_work_for_a_day() {
             Some(WorkState::Running)
         );
     });
-    let alerts = watchdog::tick(&host, T0 + HOUR + 16 * MIN);
+    let alerts = watchdog::tick(&host, T0 + HOUR + 21 * MIN);
     assert!(
         matches!(&alerts[..], [WatchdogAlert::Stalled { thread_id: Some(t), .. }] if t == &again.id),
         "{alerts:?}"
@@ -1228,6 +1231,7 @@ async fn a_failed_write_leaves_no_decision_behind() {
         task: "deploy".into(),
         origin: WorkOrigin::Bot,
         resume: false,
+        request_id: None,
     };
     // The ledger is loaded, then its file cannot be written: a directory sits where it goes.
     work_ledger::with(&host, |_| ());
@@ -1259,7 +1263,7 @@ async fn a_card_version_seen_before_is_not_progress() {
     watchdog::observe(&host, &first, T0);
     // The same card again (a lag or a restart serves it again): the stall clock keeps running.
     watchdog::observe(&host, &first, T0 + 10 * MIN);
-    let alerts = watchdog::tick(&host, T0 + 15 * MIN);
+    let alerts = watchdog::tick(&host, T0 + 20 * MIN);
     assert!(
         matches!(&alerts[..], [WatchdogAlert::Stalled { .. }]),
         "{alerts:?}"
@@ -1267,7 +1271,7 @@ async fn a_card_version_seen_before_is_not_progress() {
     // A newer card is progress.
     let mut newer = first.clone();
     newer.card_seq += 1;
-    watchdog::observe(&host, &newer, T0 + 16 * MIN);
+    watchdog::observe(&host, &newer, T0 + 21 * MIN);
     assert!(watchdog::tick(&host, T0 + 30 * MIN).is_empty());
     host.shutdown().await;
 }
@@ -1405,6 +1409,7 @@ fn filler(host: &Host, thread: &ThreadId, n: usize) {
     let lines = (0..n)
         .map(|i| {
             LogEvent::UserNotified(goat2_contracts::UserNotified {
+                stall: None,
                 run_id: None,
                 kind: goat2_contracts::NotifyKind::Ack,
                 text: format!("working {i}"),
@@ -1961,5 +1966,824 @@ async fn each_run_waits_for_its_own_report() {
     let mut want = vec![a.id.clone(), b.id.clone()];
     want.sort();
     assert_eq!(dead, want, "both run 1s: {alerts:?}");
+    host.shutdown().await;
+}
+
+// --- Pre-activation blockers (goat2_bot_redesign.md, GOAT2_BOT_WATCHDOG) ---------------------
+
+/// The runs of `t` whose ended entries still wait for their reports, sorted.
+fn pending_runs(host: &Host, t: &ThreadId) -> Vec<String> {
+    work_ledger::with(host, |l| {
+        let mut runs: Vec<String> = l
+            .entries
+            .iter()
+            .filter(|e| e.thread_id.as_ref() == Some(t) && e.state == WorkState::Ended)
+            .filter_map(|e| e.run.as_ref().map(|r| r.run_id.clone()))
+            .collect();
+        runs.sort();
+        runs
+    })
+}
+
+/// The host's `child.reported` line for run `run` of a registered worker, on its bot's log.
+fn child_reported(host: &Host, bot_thread: &ThreadId, child: &ThreadId, run: Option<&str>) {
+    host.append(
+        bot_thread,
+        vec![LogEvent::ChildReported(ChildReported {
+            child_thread_id: child.clone(),
+            child_run_id: run.map(RunId::new),
+            status: ChildResultStatus::Completed,
+            summary: "done".into(),
+            child_cursor: ThreadCursor {
+                epoch: host.store().thread_epoch(child).unwrap(),
+                seq: 1,
+            },
+        })],
+    )
+    .unwrap();
+}
+
+fn silent_deaths(alerts: &[WatchdogAlert]) -> Vec<ThreadId> {
+    let mut dead: Vec<ThreadId> = alerts
+        .iter()
+        .filter_map(|a| match a {
+            WatchdogAlert::SilentDeath { thread_id, .. } => Some(thread_id.clone()),
+            _ => None,
+        })
+        .collect();
+    dead.sort();
+    dead
+}
+
+/// Blocker 1: a registered worker's run is settled by the `child.reported` line of that run
+/// (`childRunId`), never by its absence from the bot's unreported list.
+#[tokio::test]
+async fn a_registered_workers_run_is_settled_only_by_its_own_child_reported_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let now = watchdog::now_ms();
+
+    // Run 1 reports; run 2 does not. Run 1's line must not settle run 2.
+    let (_, bot_thread, stale) = worker(&host, "Stale report");
+    let run1 = running_since_now(&stale, "run-1");
+    watchdog::observe(&host, &run1, now);
+    child_reported(&host, &bot_thread, &stale.id, Some("run-1"));
+    watchdog::observe(&host, &ended(&run1, LatestRunOutcome::Completed), now + 1);
+    assert!(
+        work_ledger::with(&host, |l| l.entry_for_thread(&stale.id).is_none()),
+        "run 1 reported: done"
+    );
+    tick_ms().await;
+    let run2 = running_since_now(&stale, "run-2");
+    watchdog::observe(&host, &run2, now + 2);
+    watchdog::observe(&host, &ended(&run2, LatestRunOutcome::Completed), now + 3);
+    assert_eq!(
+        pending_runs(&host, &stale.id),
+        ["run-2"],
+        "run 1's report is not run 2's"
+    );
+
+    // And the other way: run 2's line settles run 2 and leaves run 1 waiting.
+    let (_, _, vice) = worker(&host, "Vice versa");
+    let run1 = running_since_now(&vice, "run-1");
+    watchdog::observe(&host, &run1, now);
+    watchdog::observe(&host, &ended(&run1, LatestRunOutcome::Failed), now + 1);
+    assert_eq!(pending_runs(&host, &vice.id), ["run-1"]);
+    tick_ms().await;
+    let run2 = running_since_now(&vice, "run-2");
+    watchdog::observe(&host, &run2, now + 2);
+    child_reported(&host, &bot_thread, &vice.id, Some("run-2"));
+    watchdog::observe(&host, &ended(&run2, LatestRunOutcome::Completed), now + 3);
+    assert!(
+        watchdog::tick(&host, now + 4).is_empty(),
+        "inside the grace"
+    );
+    assert_eq!(
+        pending_runs(&host, &vice.id),
+        ["run-1"],
+        "run 2's report is not run 1's"
+    );
+
+    // The exact run's line settles its pending run, also when it lands inside the grace.
+    let (_, _, exact) = worker(&host, "Exact report");
+    let run1 = running_since_now(&exact, "run-1");
+    watchdog::observe(&host, &run1, now);
+    watchdog::observe(&host, &ended(&run1, LatestRunOutcome::Completed), now + 1);
+    assert_eq!(pending_runs(&host, &exact.id), ["run-1"]);
+    child_reported(&host, &bot_thread, &exact.id, Some("run-1"));
+    assert!(watchdog::tick(&host, now + 4).is_empty());
+    assert!(pending_runs(&host, &exact.id).is_empty(), "settled");
+
+    let alerts = watchdog::tick(&host, now + 3 * MIN);
+    let mut want = vec![stale.id.clone(), vice.id.clone()];
+    want.sort();
+    assert_eq!(silent_deaths(&alerts), want, "{alerts:?}");
+    host.shutdown().await;
+}
+
+/// Blocker 2: a catch-up judges every unreported run of the gap, each bounded by the next
+/// run's start; a newer run (ended and reported, or running now) does not hide an older one.
+#[tokio::test]
+async fn catch_up_judges_each_unreported_run_of_a_gap() {
+    use crate::api::OriginReportStatus::Completed;
+    use goat2_contracts::RunOutcome;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let now = watchdog::now_ms();
+    watchdog::reconcile(&host, now);
+
+    // Unseen: run 1 dies unreported, run 2 runs and reports. One idle card.
+    let (bot_thread, idle) = launched(&host, "Idle gap");
+    whole_run(
+        &host,
+        &idle.id,
+        "run-1",
+        finished("run-1", RunOutcome::Failed, false),
+    );
+    tick_ms().await;
+    whole_run(
+        &host,
+        &idle.id,
+        "run-2",
+        finished("run-2", RunOutcome::Completed, false),
+    );
+    child_report(&host, &bot_thread, &idle.id, Completed, Some("run-2")).await;
+    watchdog::observe(&host, &host.store().card(&idle.id).unwrap(), now + 1);
+    assert_eq!(
+        pending_runs(&host, &idle.id),
+        ["run-1"],
+        "run 2's report does not hide run 1"
+    );
+
+    // A tracked worker: run 1 dies unreported and run 2 is running when its card arrives.
+    let (_, busy) = launched(&host, "Active gap");
+    watchdog::observe(&host, &running_since_now(&busy, "run-1"), now);
+    tick_ms().await;
+    whole_run(
+        &host,
+        &busy.id,
+        "run-1",
+        finished("run-1", RunOutcome::Failed, false),
+    );
+    tick_ms().await;
+    started_line(&host, &busy.id, "run-2");
+    watchdog::observe(&host, &running_since_now(&busy, "run-2"), now + 1);
+    assert_eq!(
+        pending_runs(&host, &busy.id),
+        ["run-1"],
+        "the running run 2 does not hide run 1"
+    );
+    work_ledger::with(&host, |l| {
+        let e = l.entry_for_thread(&busy.id).expect("run 2 holds the lane");
+        assert_eq!(e.state, WorkState::Running);
+        assert_eq!(e.run.as_ref().map(|r| r.run_id.as_str()), Some("run-2"));
+    });
+
+    let alerts = watchdog::tick(&host, watchdog::now_ms() + 3 * MIN);
+    let mut want = vec![idle.id.clone(), busy.id.clone()];
+    want.sort();
+    assert_eq!(silent_deaths(&alerts), want, "{alerts:?}");
+    host.shutdown().await;
+}
+
+/// The bot's own thread as an MCP caller in a run.
+fn bot_caller(host: &Host, bot_thread: &ThreadId) -> crate::api::Caller {
+    let run = RunId::new("run_bot_1");
+    host.runtime_update(bot_thread, |rt| {
+        rt.kind = Some(ThreadKind::Bot);
+        rt.active_run = Some(run.clone());
+        rt.session_alive = true;
+        rt.process_generation = 1;
+    });
+    crate::api::Caller {
+        process_generation: 1,
+        thread_id: bot_thread.clone(),
+        run_id: run,
+        kind: ThreadKind::Bot,
+    }
+}
+
+fn ok_value(out: crate::api::SurfaceResult) -> serde_json::Value {
+    match out {
+        crate::api::SurfaceResult::Ok { value, .. } => value,
+        other => panic!("expected ok: {other:?}"),
+    }
+}
+
+fn error_reason(out: crate::api::SurfaceResult) -> String {
+    match out {
+        crate::api::SurfaceResult::Error { error } => error.reason,
+        other => panic!("expected an error: {other:?}"),
+    }
+}
+
+/// Blocker 3: with the switch on, a bot's production `task.create` goes through its work ledger
+/// (lanes held and freed, maxLanes FIFO, JOINED_NOTE, STOPPED_AGAIN, fan-out pause, keyed
+/// retries); with it off nothing changes.
+#[tokio::test]
+async fn a_bots_task_create_goes_through_its_work_ledger_only_with_the_switch() {
+    use crate::api::McpHost;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let main = host.bots_snapshot()[0].clone();
+    let b = main.bot_id.clone();
+    let bot_thread = main.session_thread_id.clone();
+    let caller = bot_caller(&host, &bot_thread);
+    let cwd = dir.path().display().to_string();
+    let args = |title: &str, key: &str| -> crate::api::TaskCreateArgs {
+        serde_json::from_value(serde_json::json!({
+            "task": format!("do {title}"), "title": title, "cwd": cwd, "clientRequestId": key
+        }))
+        .unwrap()
+    };
+    let children = |host: &Host| {
+        host.store()
+            .cards()
+            .iter()
+            .filter(|c| c.parent.as_ref().is_some_and(|p| p.thread_id == bot_thread))
+            .count()
+    };
+    work_ledger::with(&host, |l| l.set_max_lanes(&b, 1));
+
+    // Switch off: the ledger is not involved, its lane limit is not enforced.
+    for (title, key) in [("Off one", "off-1"), ("Off two", "off-2")] {
+        let out = ok_value(host.task_create(&caller, args(title, key)).await);
+        assert!(out["taskId"].is_string(), "{out}");
+    }
+    work_ledger::with(&host, |l| assert!(l.entries.is_empty()));
+
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    // Start: the lane is held by the child.
+    let first = ok_value(host.task_create(&caller, args("Lane A", "key-a")).await);
+    let a = ThreadId::new(first["taskId"].as_str().expect("started"));
+    work_ledger::with(&host, |l| {
+        let e = l.entry_for_thread(&a).expect("bound to its child");
+        assert_eq!(
+            (e.state, e.work_key.as_str()),
+            (WorkState::Running, "lane a")
+        );
+        assert_eq!(l.running(&b), 1);
+    });
+    // The child's cards from before its first run (created, task accepted) end nothing.
+    let mut before_run = host.store().card(&a).unwrap();
+    before_run.active_run_id = None;
+    before_run.active_run_started_at = None;
+    watchdog::observe(&host, &before_run, watchdog::now_ms());
+    work_ledger::with(&host, |l| {
+        assert_eq!(
+            l.entry_for_thread(&a).map(|e| e.state),
+            Some(WorkState::Running),
+            "the lane stays held"
+        );
+    });
+    // Past the stall window, a worker that accepted its task keeps its lane.
+    watchdog::tick(&host, watchdog::now_ms() + 20 * MIN);
+    work_ledger::with(&host, |l| assert!(l.entry_for_thread(&a).is_some()));
+    // A keyed retry finds the same child and reserves nothing.
+    let again = ok_value(host.task_create(&caller, args("Lane A", "key-a")).await);
+    assert_eq!(again["taskId"], first["taskId"]);
+    work_ledger::with(&host, |l| assert_eq!(l.entries.len(), 1));
+
+    // Every lane busy: queued, nothing made; its retry gets the same answer.
+    let made = children(&host);
+    for _ in 0..2 {
+        let queued = ok_value(host.task_create(&caller, args("Lane B", "key-b")).await);
+        assert_eq!(queued["admission"], "QUEUED", "{queued}");
+        assert_eq!(queued["position"], 1);
+    }
+    assert_eq!(children(&host), made);
+    work_ledger::with(&host, |l| assert_eq!(l.queued(&b).len(), 1));
+
+    // The same work under another call: JOINED_NOTE to the worker that runs it.
+    let joined = ok_value(host.task_create(&caller, args("lane  A", "key-a2")).await);
+    assert_eq!(joined["admission"], "JOINED_NOTE", "{joined}");
+    assert_eq!(joined["existingThreadId"], a.as_str());
+    assert_eq!(children(&host), made);
+
+    // The person stops lane A: STOPPED_AGAIN for a day, and lane B gets the lane.
+    work_ledger::stop(&host, &b, "Lane A", watchdog::now_ms()).unwrap();
+    let stopped = host.task_create(&caller, args("Lane A", "key-a3")).await;
+    assert_eq!(error_reason(stopped), "stopped_again");
+    assert_eq!(children(&host), made);
+    // The promoted piece starts on the bot's next call for it.
+    let promoted = ok_value(host.task_create(&caller, args("Lane B", "key-b2")).await);
+    let lane_b = ThreadId::new(promoted["taskId"].as_str().expect("started"));
+    work_ledger::with(&host, |l| {
+        assert_eq!(
+            l.entry_for_thread(&lane_b).map(|e| e.state),
+            Some(WorkState::Running)
+        );
+        assert!(l.queued(&b).is_empty());
+        assert_eq!(l.running(&b), 1);
+    });
+
+    // A start that fails after its admission (the parent's child budget is full) frees its lane.
+    work_ledger::with(&host, |l| l.set_max_lanes(&b, 2));
+    let held: Vec<_> = std::iter::from_fn(|| host.reserve_child(&bot_thread)).collect();
+    let refused = host.task_create(&caller, args("Lane C", "key-c")).await;
+    assert_eq!(error_reason(refused), "child_budget");
+    drop(held);
+    work_ledger::with(&host, |l| {
+        assert_eq!(l.running(&b), 1, "lane C's lane was freed");
+        assert!(!l.entries.iter().any(|e| e.work_key == "lane c"));
+    });
+
+    // Runaway fan-out: automatic delegation is paused.
+    work_ledger::with(&host, |l| l.config.fanout_limit = 1);
+    let paused = host.task_create(&caller, args("Lane D", "key-d")).await;
+    assert_eq!(error_reason(paused), "fanout_paused");
+    assert!(!work_ledger::with(&host, |l| l
+        .entries
+        .iter()
+        .any(|e| e.work_key == "lane d")));
+
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    host.shutdown().await;
+}
+
+#[test]
+fn a_retry_gets_its_first_decision_and_a_promoted_piece_is_claimed_once() {
+    let mut l = WorkLedger::new(WorkConfig {
+        max_lanes: 1,
+        ..WorkConfig::default()
+    });
+    let keyed = |key: &str, id: &str| WorkRequest {
+        request_id: Some(id.into()),
+        ..req("b", key, WorkOrigin::Bot)
+    };
+    assert!(matches!(
+        l.request(keyed("one", "r1"), T0),
+        Admission::Start { .. }
+    ));
+    // A retry of the in-flight start: Start again, nothing new reserved.
+    assert!(matches!(
+        l.request(keyed("one", "r1"), T0 + 1),
+        Admission::Start { .. }
+    ));
+    assert_eq!(l.entries.len(), 1);
+    // Another call for it while the start is under way joins it.
+    assert_eq!(
+        l.request(keyed("one", "r1b"), T0 + 2),
+        Admission::JoinedNote {
+            existing_thread_id: None
+        }
+    );
+    assert_eq!(
+        l.request(keyed("two", "r2"), T0 + 3),
+        Admission::Queued { position: 1 }
+    );
+    assert_eq!(
+        l.request(keyed("two", "r2"), T0 + 4),
+        Admission::Queued { position: 1 },
+        "a queued retry keeps its place"
+    );
+    assert_eq!(l.entries.len(), 2);
+    // Its worker exists: a retry is told where it runs.
+    assert!(l.bind_request(&bot("b"), "r1", &thread("t1"), T0 + 5));
+    assert_eq!(
+        l.request(keyed("one", "r1"), T0 + 6),
+        Admission::JoinedNote {
+            existing_thread_id: Some(thread("t1"))
+        }
+    );
+    // The worker ends: "two" is promoted; one call claims it, the next joins it.
+    let p = l.ended(&thread("t1"), true, T0 + 7).expect("promoted");
+    assert_eq!(p.work_key, "two");
+    assert!(matches!(
+        l.request(keyed("two", "r3"), T0 + 8),
+        Admission::Start { .. }
+    ));
+    assert_eq!(
+        l.request(keyed("two", "r4"), T0 + 9),
+        Admission::JoinedNote {
+            existing_thread_id: None
+        }
+    );
+    // A start that never produced its worker within the stall window is presumed lost.
+    assert!(matches!(
+        l.request(keyed("two", "r5"), T0 + 8 + l.config.stall_ms),
+        Admission::Start { .. }
+    ));
+    // The lost start's late failure frees nothing it no longer holds.
+    assert_eq!(l.abandon_request(&bot("b"), "r3", T0 + HOUR), None);
+    assert_eq!(l.running(&bot("b")), 1);
+    assert!(l.abandon_request(&bot("b"), "r5", T0 + HOUR).is_none());
+    assert_eq!(l.running(&bot("b")), 0, "r5's lane freed");
+}
+
+// --- Review round 1 (P1s) -------------------------------------------------------------------
+
+/// R1 P1-1 / R2 P1: a worker's lane is freed only with proof its task can no longer arrive. A
+/// start under way keeps it (the supervisor never releases a starting worker); a call that went
+/// away with the task queued for the worker keeps it until the worker's queue drained (here the
+/// task is accepted, so the worker keeps it); a call cancelled before its task went frees it at
+/// once; a worker no start is under way for (as after a restart) is freed by the supervisor
+/// once the stall window shows it never got a task.
+#[tokio::test]
+async fn a_lane_is_freed_only_once_the_workers_task_can_no_longer_arrive() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    let now = watchdog::now_ms();
+    let (b, bot_thread, slow) = worker(&host, "Slow start");
+    work_ledger::with(&host, |l| l.set_max_lanes(&b, 1));
+    let state = |t: &ThreadId| work_ledger::with(&host, |l| l.entry_for_thread(t).map(|e| e.state));
+    let admit = |title: &str, key: &str| {
+        work_ledger::admit_child_start(&host, &bot_thread, title, "do it", Some(key))
+    };
+
+    // 1. A start suspended after its worker was made (before its task went): held past the
+    //    stall window.
+    let mut hold = admit("Slow start", "k1").unwrap().expect("a lane");
+    hold.bind(&slow.id);
+    let Err(queued) = admit("Next", "k2") else {
+        panic!("the only lane is held");
+    };
+    assert_eq!(ok_value(*queued)["admission"], "QUEUED");
+    watchdog::tick(&host, now + 21 * MIN);
+    assert_eq!(
+        state(&slow.id),
+        Some(WorkState::Running),
+        "a start under way"
+    );
+
+    // 2. Its task is queued for the worker, then the call goes away before the answer.
+    hold.sending();
+    let (tx, _answer) = tokio::sync::oneshot::channel();
+    let task = crate::core::actor::NewInput {
+        context_records: Vec::new(),
+        caller_run: None,
+        from: InputSource::System,
+        created_by: None,
+        sender_thread_id: Some(bot_thread.clone()),
+        creation_source: None,
+        kind: None,
+        source: None,
+        request_hash: None,
+        target_boundary: None,
+        text: "do it".into(),
+        attachments: Vec::new(),
+        mode: None,
+        client_request_id: format!("mcp:{}:start", slow.id),
+    };
+    assert!(host.send(&slow.id, crate::core::actor::Msg::Input(task, tx)));
+    drop(hold);
+    assert_eq!(
+        state(&slow.id),
+        Some(WorkState::Running),
+        "outcome unknown: held"
+    );
+    // Bounded wait for the worker's queue to drain (the hold's settle task).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while work_ledger::starting(&host, &slow.id) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the start never settled"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(host.store().fold(&slow.id).unwrap().counters.inputs > 0);
+    watchdog::tick(&host, now + 40 * MIN);
+    assert_eq!(
+        state(&slow.id),
+        Some(WorkState::Running),
+        "the task arrived: the worker keeps its lane"
+    );
+
+    // 3. A call cancelled before its task went frees the lane at once.
+    work_ledger::with(&host, |l| l.set_max_lanes(&b, 2));
+    let (_, _, cancelled) = worker(&host, "Cancelled start");
+    let mut hold = admit("Cancelled start", "k3").unwrap().expect("a lane");
+    hold.bind(&cancelled.id);
+    drop(hold);
+    assert_eq!(state(&cancelled.id), None, "nothing can reach it: freed");
+    assert!(!work_ledger::starting(&host, &cancelled.id));
+
+    // 4. A worker with no start under way (its start died with an earlier process) that never
+    //    got a task: the supervisor frees it past the stall window.
+    //    (The freed lane of step 3 went to the queued "Next": a third lane for this one.)
+    work_ledger::with(&host, |l| l.set_max_lanes(&b, 3));
+    let (_, _, orphan) = worker(&host, "Orphan start");
+    let mut hold = admit("Orphan start", "k4").unwrap().expect("a lane");
+    hold.bind(&orphan.id);
+    std::mem::forget(hold);
+    host.inner.bot.work.lock().unwrap().starting.clear();
+    let later = watchdog::now_ms();
+    watchdog::tick(&host, later + MIN);
+    assert_eq!(
+        state(&orphan.id),
+        Some(WorkState::Running),
+        "inside the stall window"
+    );
+    watchdog::tick(&host, later + 21 * MIN);
+    assert_eq!(state(&orphan.id), None, "never got a task: freed");
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    host.shutdown().await;
+}
+
+/// R1 P1-2: a keyed retry that finds its child made but without its task sends the task only
+/// once the child holds a lane of the bot's ledger.
+#[tokio::test]
+async fn a_keyed_replay_of_a_child_without_its_task_takes_a_lane_first() {
+    use crate::api::McpHost;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let main = host.bots_snapshot()[0].clone();
+    let b = main.bot_id.clone();
+    let bot_thread = main.session_thread_id.clone();
+    let caller = bot_caller(&host, &bot_thread);
+    let cwd = dir.path().display().to_string();
+    let args = |title: &str, key: &str| -> crate::api::TaskCreateArgs {
+        serde_json::from_value(serde_json::json!({
+            "task": format!("do {title}"), "title": title, "cwd": cwd, "clientRequestId": key
+        }))
+        .unwrap()
+    };
+    let inputs = |host: &Host, t: &ThreadId| host.store().fold(t).map(|f| f.counters.inputs);
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    work_ledger::with(&host, |l| l.set_max_lanes(&b, 1));
+    let busy = ok_value(host.task_create(&caller, args("Busy", "key-busy")).await);
+    let busy = ThreadId::new(busy["taskId"].as_str().expect("started"));
+
+    // An earlier call made its child, then went away before the task was sent (no lane held).
+    let replay = ThreadId::new(format!(
+        "thr_{}",
+        crate::util::stable_id(&[bot_thread.as_str(), "thread.start", "key-r"])
+    ));
+    crate::core::commands::create_thread(
+        &host,
+        Some(replay.clone()),
+        crate::core::commands::NewThread {
+            project_id: None,
+            kind: ThreadKind::Worker,
+            title: "Replay".into(),
+            bot_id: None,
+            parent: Some(ParentRef {
+                thread_id: bot_thread.clone(),
+                by_item_id: ItemId::new("item-replay"),
+            }),
+            launched_by: None,
+            bot_work_kind: None,
+            side_chat_of: None,
+            engine: engine(),
+        },
+    )
+    .unwrap();
+    let out = ok_value(host.task_create(&caller, args("Replay", "key-r")).await);
+    assert_eq!(out["admission"], "QUEUED", "{out}");
+    assert_eq!(
+        inputs(&host, &replay),
+        Some(0),
+        "no task sent past the lane limit"
+    );
+
+    // A lane frees: the same call again sends the task, and the child holds the lane.
+    work_ledger::with(&host, |l| {
+        l.ended(&busy, true, watchdog::now_ms());
+    });
+    let out = ok_value(host.task_create(&caller, args("Replay", "key-r")).await);
+    assert_eq!(out["deduplicated"], true, "{out}");
+    assert_eq!(inputs(&host, &replay), Some(1));
+    work_ledger::with(&host, |l| {
+        assert_eq!(
+            l.entry_for_thread(&replay).map(|e| e.state),
+            Some(WorkState::Running)
+        );
+        assert_eq!(l.running(&b), 1);
+    });
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    host.shutdown().await;
+}
+
+/// R1 P1-3: a person stop of an earlier run, caught up after the worker started its next run,
+/// blocks the work (and the bot is told) but does not free the lane the running worker holds.
+#[tokio::test]
+async fn an_earlier_person_stop_does_not_free_the_lane_of_a_worker_that_runs_again() {
+    use goat2_contracts::RunOutcome;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let now = watchdog::now_ms();
+    watchdog::reconcile(&host, now);
+    let (b, _, card) = worker(&host, "Rerun after stop");
+    work_ledger::with(&host, |l| l.set_max_lanes(&b, 1));
+    watchdog::observe(&host, &running_since_now(&card, "run-1"), now);
+    let other = WorkRequest {
+        bot_id: b.clone(),
+        work_key: "Other".into(),
+        target_machine: None,
+        task: "do other".into(),
+        origin: WorkOrigin::Bot,
+        resume: false,
+        request_id: None,
+    };
+    assert_eq!(
+        work_ledger::admit(&host, other, now).unwrap(),
+        Admission::Queued { position: 1 }
+    );
+    tick_ms().await;
+    // Unseen: the person stops run 1, then the worker starts run 2.
+    whole_run(
+        &host,
+        &card.id,
+        "run-1",
+        finished("run-1", RunOutcome::Interrupted, true),
+    );
+    tick_ms().await;
+    started_line(&host, &card.id, "run-2");
+    assert!(
+        watchdog::observe(&host, &running_since_now(&card, "run-2"), now + 1),
+        "STOPPED_AGAIN notice queued"
+    );
+    work_ledger::with(&host, |l| {
+        assert!(l.stopped_until(&b, "rerun after stop", now + 1).is_some());
+        assert_eq!(l.running(&b), 1, "one lane, still the worker's");
+        assert_eq!(l.queued(&b).len(), 1, "nothing promoted");
+        let e = l.entry_for_thread(&card.id).expect("tracked");
+        assert_eq!(e.run.as_ref().map(|r| r.run_id.as_str()), Some("run-2"));
+        assert!(l.outbox.iter().any(
+            |o| matches!(&o.notice, Notice::StoppedAgain { thread_id, .. } if thread_id == &card.id)
+        ));
+    });
+    host.shutdown().await;
+}
+
+fn stall_notices(host: &Host, thread: &ThreadId) -> Vec<goat2_contracts::UserNotified> {
+    host.store()
+        .read_after(thread, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|line| match line.event {
+            LogEvent::UserNotified(n) if n.stall.is_some() => Some(n),
+            _ => None,
+        })
+        .collect()
+}
+
+/// GOAT 1 channelWorkerStall.ts:6-43 @ 916b5ccc1b2: a worker run quiet for 20 minutes is told to
+/// the person once per quiet stretch (key stall:<work>:<run>:<lastActivityAt>) on the origin
+/// surface, the bot's thread, as a notice line (not the inbox, not a wake of the bot). Wait keeps
+/// that stretch quiet; progress starts a new stretch that is reported again.
+#[tokio::test]
+async fn a_stalled_worker_is_told_to_the_person_once_per_quiet_stretch_and_wait_quiets_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let (_, bot_thread, card) = worker(&host, "Build Release");
+    watchdog::observe(&host, &running(&card), T0);
+    let inputs_before = input_ids(&host, &bot_thread).len();
+    assert!(watchdog::tick(&host, T0 + 20 * MIN - 1).is_empty());
+    let alerts = watchdog::tick(&host, T0 + 20 * MIN);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    let key = alerts[0].id();
+    assert_eq!(
+        key,
+        format!("stall:{}:run-1:2027-01-15T08:00:00.000Z", card.id)
+    );
+    watchdog::flush(&host, T0 + 20 * MIN).await;
+    let sent = stall_notices(&host, &bot_thread);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let n = &sent[0];
+    assert_eq!(n.kind, goat2_contracts::NotifyKind::Notice);
+    assert_eq!(
+        n.source,
+        Some(goat2_contracts::NotificationSource::Watchdog)
+    );
+    assert_eq!(n.run_id, None);
+    assert_eq!(
+        n.stall,
+        Some(goat2_contracts::WorkStall {
+            thread_id: card.id.clone(),
+            run_id: RunId::new("run-1"),
+            last_activity_at: "2027-01-15T08:00:00.000Z".into(),
+        })
+    );
+    assert_eq!(
+        n.text,
+        "\"Build Release\" has made no progress for 20 minutes. It may be stuck: stop it, or keep waiting."
+    );
+    assert_eq!(
+        input_ids(&host, &bot_thread).len(),
+        inputs_before,
+        "the person is told; the bot is not woken"
+    );
+    assert!(
+        host.store()
+            .fold(&bot_thread)
+            .unwrap()
+            .open_requests
+            .is_empty(),
+        "a stall notice is not an inbox item"
+    );
+    work_ledger::with(&host, |l| {
+        assert!(l.entry_for_thread(&card.id).unwrap().stall_alerted);
+    });
+
+    // Wait: the row leaves no-progress and that quiet stretch stays quiet.
+    assert!(
+        !watchdog::stall_wait(
+            &host,
+            &card.id,
+            &RunId::new("run-1"),
+            "2027-01-15T07:00:00.000Z"
+        ),
+        "a Wait from an older stretch does not quiet this one"
+    );
+    assert!(watchdog::stall_wait(
+        &host,
+        &card.id,
+        &RunId::new("run-1"),
+        "2027-01-15T08:00:00.000Z"
+    ));
+    assert!(!watchdog::stall_wait(
+        &host,
+        &card.id,
+        &RunId::new("run-other"),
+        "2027-01-15T08:00:00.000Z"
+    ));
+    work_ledger::with(&host, |l| {
+        assert!(l.entry_for_thread(&card.id).unwrap().stall_waited);
+    });
+    assert!(watchdog::tick(&host, T0 + 3 * HOUR).is_empty());
+    watchdog::flush(&host, T0 + 3 * HOUR).await;
+    assert_eq!(
+        stall_notices(&host, &bot_thread).len(),
+        1,
+        "one per quiet stretch"
+    );
+
+    // Progress ends the stretch; the next quiet one is reported again, under a new key.
+    let mut later = running(&card);
+    later.card_seq += 10;
+    watchdog::observe(&host, &later, T0 + 3 * HOUR);
+    work_ledger::with(&host, |l| {
+        let e = l.entry_for_thread(&card.id).unwrap();
+        assert!(!e.stall_alerted && !e.stall_waited);
+    });
+    let again = watchdog::tick(&host, T0 + 3 * HOUR + 20 * MIN);
+    assert_eq!(again.len(), 1);
+    assert_ne!(again[0].id(), key);
+    watchdog::flush(&host, T0 + 3 * HOUR + 20 * MIN).await;
+    assert_eq!(stall_notices(&host, &bot_thread).len(), 2);
+    host.shutdown().await;
+}
+
+/// A notice already written (the host stopped before it recorded the delivery) is not written
+/// twice when the outbox retries it.
+#[tokio::test]
+async fn a_retried_stall_notice_is_written_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let (_, bot_thread, card) = worker(&host, "Docs");
+    watchdog::observe(&host, &running(&card), T0);
+    watchdog::tick(&host, T0 + 20 * MIN);
+    let pending = work_ledger::with(&host, |l| l.outbox.clone());
+    watchdog::flush(&host, T0 + 20 * MIN).await;
+    // The same notice queued again, as after a restart that lost the sent mark.
+    work_ledger::with(&host, |l| {
+        l.sent.clear();
+        l.outbox = pending.clone();
+    });
+    watchdog::flush(&host, T0 + 21 * MIN).await;
+    assert_eq!(stall_notices(&host, &bot_thread).len(), 1);
+    host.shutdown().await;
+}
+
+/// The person's Wait reaches the ledger through the command path (`work_stall_wait`), and the
+/// host announces the feature only while the watchdog runs.
+#[tokio::test]
+async fn work_stall_wait_is_answered_on_the_command_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    assert_eq!(
+        crate::api::WsHost::serves_bot_stall_alerts(&host),
+        watchdog::enabled(),
+        "host_status.botStallAlerts follows GOAT2_BOT_WATCHDOG"
+    );
+    let (_, _, card) = worker(&host, "Index");
+    watchdog::observe(&host, &running(&card), T0);
+    assert_eq!(watchdog::tick(&host, T0 + 20 * MIN).len(), 1);
+    let wait = |run: &str, key: &str| goat2_contracts::ClientFrame::WorkStallWait {
+        req_id: format!("r-{key}"),
+        client_request_id: key.into(),
+        thread_id: card.id.clone(),
+        run_id: RunId::new(run),
+        last_activity_at: "2027-01-15T08:00:00.000Z".into(),
+    };
+    crate::api::WsHost::command(&host, wait("run-1", "wait-1"))
+        .await
+        .expect("waited");
+    work_ledger::with(&host, |l| {
+        assert!(l.entry_for_thread(&card.id).unwrap().stall_waited);
+    });
+    let refused = crate::api::WsHost::command(&host, wait("run-gone", "wait-2")).await;
+    assert!(refused.is_err(), "{refused:?}");
     host.shutdown().await;
 }

@@ -13,6 +13,7 @@ import type {
   DesktopSnapShotState,
   Goat2DesktopBridge,
 } from "../env.d.ts";
+import { getWebLocale, webT, type WebLocale } from "../i18n/index.ts";
 
 export type SnapShotBridge = Partial<
   Pick<
@@ -59,10 +60,22 @@ export interface DesktopSnapShotPlatformInfo {
 
 export type SnapShotDeliveryHandler = (result: SnapShotCaptureSuccess) => void;
 
+/** English text of `browserSnapShotUnsupportedReason()`; the UI reads the catalog through that function. */
 export const BROWSER_SNAPSHOT_UNSUPPORTED_REASON =
   "Desktop SnapShots require the GOAT desktop app on macOS.";
+/** English text of `nonMacSnapShotUnsupportedReason()`; the UI reads the catalog through that function. */
 export const NON_MAC_SNAPSHOT_UNSUPPORTED_REASON =
   "Screen SnapShots are currently supported on macOS. You can still paste or attach screenshots directly.";
+
+/** Why SnapShots are off outside the desktop app, in the active web language. */
+export function browserSnapShotUnsupportedReason(locale: WebLocale = getWebLocale()): string {
+  return webT("settings.snapshots.reason.browser", undefined, locale);
+}
+
+/** Why SnapShots are off on a desktop app that is not on macOS, in the active web language. */
+export function nonMacSnapShotUnsupportedReason(locale: WebLocale = getWebLocale()): string {
+  return webT("settings.snapshots.unsupported", undefined, locale);
+}
 
 const INITIAL_SNAPSHOT_UI_STATE: SnapShotUiState = {
   state: null,
@@ -142,10 +155,12 @@ function patchCachedState(
   return uiState.state ? { state: { ...uiState.state, ...patch } } : {};
 }
 
-function formatByteSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+function formatByteSize(bytes: number, locale: WebLocale = getWebLocale()): string {
+  const number = (value: number, digits: number): string =>
+    new Intl.NumberFormat(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false }).format(value);
+  if (bytes < 1024) return webT("settings.snapshots.size.bytes", { value: number(bytes, 0) }, locale);
+  if (bytes < 1024 * 1024) return webT("settings.snapshots.size.kilobytes", { value: number(bytes / 1024, 1) }, locale);
+  return webT("settings.snapshots.size.megabytes", { value: number(bytes / (1024 * 1024), 2) }, locale);
 }
 
 function sanitizeFilenameSegment(raw: string | undefined, fallback: string): string {
@@ -177,11 +192,11 @@ function buildLastCapture(result: SnapShotCaptureSuccess): SnapShotLastCapture {
 }
 
 function formatCapturedFeedback(capture: SnapShotLastCapture): string {
-  const appLabel = capture.context?.appName?.trim();
-  const sizeLabel = formatByteSize(capture.byteLength);
-  return appLabel
-    ? `Captured ${capture.filename} (${sizeLabel}) from ${appLabel}.`
-    : `Captured ${capture.filename} (${sizeLabel}).`;
+  const app = capture.context?.appName?.trim();
+  const size = formatByteSize(capture.byteLength);
+  return app
+    ? webT("settings.snapshots.feedback.capturedFrom", { filename: capture.filename, size, app })
+    : webT("settings.snapshots.feedback.captured", { filename: capture.filename, size });
 }
 
 export function formatSnapShotErrorMessage(
@@ -193,26 +208,30 @@ export function formatSnapShotErrorMessage(
   switch (code) {
     case "SCREEN_RECORDING_PERMISSION_DENIED":
       return accessStatus === "restricted"
-        ? "Screen Recording is restricted by system policy on this Mac."
-        : "Screen Recording permission is required to capture snapshots. Grant access in macOS System Settings › Privacy & Security › Screen Recording, then try again.";
+        ? webT("settings.snapshots.error.restricted")
+        : webT("settings.snapshots.error.permissionRequired");
     case "UNSUPPORTED_PLATFORM":
-      return detail || NON_MAC_SNAPSHOT_UNSUPPORTED_REASON;
+      return detail || nonMacSnapShotUnsupportedReason();
     case "CAPTURE_CANCELLED":
-      return "Snapshot cancelled.";
+      return webT("settings.snapshots.error.cancelled");
     case "CAPTURE_TIMEOUT":
-      return "Snapshot timed out before a selection was captured. Try again.";
+      return webT("settings.snapshots.error.timeout");
     case "CAPTURE_BUSY":
-      return "Another snapshot is already in progress. Finish or cancel it first.";
+      return webT("settings.snapshots.error.busy");
     case "CAPTURE_EMPTY":
-      return "No image was captured. Select a non-empty area or window and try again.";
+      return webT("settings.snapshots.error.empty");
     case "CAPTURE_INVALID_PNG":
-      return "Captured screenshot data was not a valid PNG image. Try again.";
+      return webT("settings.snapshots.error.invalidPng");
     case "MODE_NOT_ALLOWED":
-      return "That snapshot capture mode is not allowed from this view.";
+      return webT("settings.snapshots.error.modeNotAllowed");
     case "INVALID_OPTIONS":
-      return detail ? `Invalid snapshot options: ${detail}` : "Invalid snapshot options.";
+      return detail
+        ? webT("settings.snapshots.error.invalidOptionsDetail", { detail })
+        : webT("settings.snapshots.error.invalidOptions");
     case "CAPTURE_FAILED":
-      return detail ? `Snapshot failed: ${detail}` : "Snapshot failed unexpectedly. Try again.";
+      return detail
+        ? webT("settings.snapshots.error.failedDetail", { detail })
+        : webT("settings.snapshots.error.failed");
   }
 }
 
@@ -256,7 +275,7 @@ export function getDesktopSnapShotPlatformInfo(
 ): DesktopSnapShotPlatformInfo {
   const bridge = resolveBridge(bridgeOverride);
   if (!bridge) {
-    return { isDesktop: false, isMac: false, supported: false, unsupportedReason: BROWSER_SNAPSHOT_UNSUPPORTED_REASON };
+    return { isDesktop: false, isMac: false, supported: false, unsupportedReason: browserSnapShotUnsupportedReason() };
   }
   const platform = uiState.state?.platform ?? bridge.platform ?? "";
   if (platform !== "darwin") {
@@ -264,7 +283,7 @@ export function getDesktopSnapShotPlatformInfo(
       isDesktop: true,
       isMac: false,
       supported: false,
-      unsupportedReason: uiState.state?.unsupportedReason ?? NON_MAC_SNAPSHOT_UNSUPPORTED_REASON,
+      unsupportedReason: uiState.state?.unsupportedReason ?? nonMacSnapShotUnsupportedReason(),
     };
   }
   if (uiState.state) {
@@ -274,7 +293,7 @@ export function getDesktopSnapShotPlatformInfo(
       supported: uiState.state.supported,
       unsupportedReason: uiState.state.supported
         ? null
-        : (uiState.state.unsupportedReason ?? NON_MAC_SNAPSHOT_UNSUPPORTED_REASON),
+        : (uiState.state.unsupportedReason ?? nonMacSnapShotUnsupportedReason()),
     };
   }
   const hasBridgeApi =
@@ -283,7 +302,7 @@ export function getDesktopSnapShotPlatformInfo(
     isDesktop: true,
     isMac: true,
     supported: hasBridgeApi,
-    unsupportedReason: hasBridgeApi ? null : "Screen SnapShots are not available in this desktop build.",
+    unsupportedReason: hasBridgeApi ? null : webT("settings.snapshots.reason.noBridge"),
   };
 }
 
@@ -348,7 +367,7 @@ export async function refreshSnapShotState(
         loadingState: false,
         status: "error",
         errorCode: "CAPTURE_FAILED",
-        feedbackMessage: `Failed to refresh SnapShot status: ${detail}`,
+        feedbackMessage: webT("settings.snapshots.feedback.refreshFailed", { detail }),
       });
       return null;
     })
@@ -369,7 +388,7 @@ export async function updateDesktopSnapShotSettings(
 > {
   const bridge = resolveBridge(bridgeOverride);
   if (!bridge?.updateSnapShotSettings) {
-    const message = getDesktopSnapShotPlatformInfo(bridge).unsupportedReason ?? BROWSER_SNAPSHOT_UNSUPPORTED_REASON;
+    const message = getDesktopSnapShotPlatformInfo(bridge).unsupportedReason ?? browserSnapShotUnsupportedReason();
     patchUiState({ status: "error", errorCode: "UNSUPPORTED_PLATFORM", feedbackMessage: message });
     return { ok: false, message };
   }
@@ -386,7 +405,7 @@ export async function updateDesktopSnapShotSettings(
     patchUiState({
       status: "error",
       errorCode: "CAPTURE_FAILED",
-      feedbackMessage: `Failed to update SnapShot settings: ${message}`,
+      feedbackMessage: webT("settings.snapshots.feedback.updateFailed", { detail: message }),
     });
     return { ok: false, message };
   }
@@ -398,7 +417,7 @@ export async function captureDesktopSnapShot(
 ): Promise<DesktopSnapShotCaptureResult> {
   const bridge = resolveBridge(bridgeOverride);
   if (!bridge || typeof bridge.captureMacSnapShot !== "function") {
-    const message = getDesktopSnapShotPlatformInfo(bridge).unsupportedReason ?? BROWSER_SNAPSHOT_UNSUPPORTED_REASON;
+    const message = getDesktopSnapShotPlatformInfo(bridge).unsupportedReason ?? browserSnapShotUnsupportedReason();
     patchUiState({ status: "error", errorCode: "UNSUPPORTED_PLATFORM", feedbackMessage: message });
     return { ok: false, code: "UNSUPPORTED_PLATFORM", message };
   }
@@ -417,7 +436,7 @@ export async function captureDesktopSnapShot(
   patchUiState({
     status: "capturing",
     errorCode: null,
-    feedbackMessage: "Select a region or window to capture (press Esc to cancel).",
+    feedbackMessage: webT("settings.snapshots.feedback.selectArea"),
   });
 
   try {
@@ -467,17 +486,17 @@ export async function openSnapShotPermissionSettings(
 ): Promise<boolean> {
   const bridge = resolveBridge(bridgeOverride);
   if (!bridge) {
-    patchUiState({ feedbackMessage: BROWSER_SNAPSHOT_UNSUPPORTED_REASON });
+    patchUiState({ feedbackMessage: browserSnapShotUnsupportedReason() });
     return false;
   }
   try {
     if (typeof bridge.openPermissionGuide === "function") return await bridge.openPermissionGuide(pane);
     if (typeof bridge.openSystemSettings === "function") return await bridge.openSystemSettings(pane);
-    patchUiState({ feedbackMessage: "Unable to open macOS System Settings from this build." });
+    patchUiState({ feedbackMessage: webT("settings.snapshots.feedback.openSettingsUnavailable") });
     return false;
   } catch (err: unknown) {
     const detail = err instanceof Error ? err.message : String(err);
-    patchUiState({ status: "error", errorCode: "CAPTURE_FAILED", feedbackMessage: `Failed to open System Settings: ${detail}` });
+    patchUiState({ status: "error", errorCode: "CAPTURE_FAILED", feedbackMessage: webT("settings.snapshots.feedback.openSettingsFailed", { detail }) });
     return false;
   }
 }
@@ -547,7 +566,7 @@ function deliverToComposer(handler: SnapShotDeliveryHandler, result: SnapShotCap
     patchUiState({
       status: "error",
       errorCode: "CAPTURE_FAILED",
-      feedbackMessage: `Snapshot captured, but failed to attach to composer: ${detail}`,
+      feedbackMessage: webT("settings.snapshots.feedback.attachFailed", { detail }),
     });
   }
 }
@@ -587,8 +606,8 @@ export function handleIncomingSnapShotEvent(event: DesktopSnapShotEvent): void {
         errorCode: null,
         feedbackMessage:
           event.source === "shortcut"
-            ? "Taking snapshot from shortcut (press Esc to cancel)..."
-            : "Select a region or window to capture (press Esc to cancel).",
+            ? webT("settings.snapshots.feedback.shortcutCapturing")
+            : webT("settings.snapshots.feedback.selectArea"),
         ...patchCachedState({ capturing: true }),
       });
       return;
@@ -623,7 +642,7 @@ export function handleIncomingSnapShotEvent(event: DesktopSnapShotEvent): void {
         patchUiState({
           ...basePatch,
           pendingDeliveries: [...uiState.pendingDeliveries, event.result],
-          feedbackMessage: "Snapshot captured — open a thread to attach it.",
+          feedbackMessage: webT("settings.snapshots.feedback.capturedOpenThread"),
         });
         return;
       }

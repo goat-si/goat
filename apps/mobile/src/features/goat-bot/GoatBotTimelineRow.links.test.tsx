@@ -8,11 +8,15 @@ import {
 const appearance = vi.hoisted(() => ({ mode: "light" as "light" | "dark", baseFontSize: 16 }));
 
 // Editing a member from its chat reads secure storage and bot permissions; these tests do not.
+// S5c-C2: the bot model policy dock reads the session's goat2 methods; GoatBotScreen.modelDock.test covers it.
+vi.mock("./useGoatBotScreenModelPolicy", () => ({ useGoatBotScreenModelPolicy: () => ({ dock: null, holdsDraft: false, replacesBanner: false, captions: new Map(), locale: "en" }) }));
 vi.mock("./MobileNewBotNameRow", () => ({
   useMobileBotEditing: () => ({ nameRow: null, editSheet: null, openEdit: undefined }),
 }));
 vi.mock("@legendapp/list/react-native", () => ({ LegendList: () => null }));
 vi.mock("./MobileBotWork", () => ({ MobileBotWork: () => null }));
+vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 // Chat file cards read the Library through the environment runtime; GoatBotTimelineRow.files.test covers them.
 vi.mock("./GoatBotReplyFiles", () => ({
   GoatBotFilesProvider: (props: { children?: unknown }) => props.children,
@@ -68,6 +72,7 @@ vi.mock("../../native/SelectableMarkdownText", async () => {
 vi.mock("./GoatBotComposerAttachments", () => ({
   GoatBotAttachButton: () => null,
   goatBotAttachmentPick: () => async () => {},
+  goatBotAttachmentPaste: () => async () => {},
   GoatBotAttachmentStrip: () => null,
   releaseGoatBotAttachments: () => {},
 }));
@@ -93,6 +98,8 @@ vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("./useMobileGoatBotModel", () => ({ useMobileGoatBotModelMenu: () => null }));
 vi.mock("./useMobileGoatBotMemberModel", () => ({ useMobileGoatBotMemberModelMenu: () => null }));
 vi.mock("./GoatBotModelPill", () => ({ GoatBotModelPill: () => null }));
+// The composer is GoatBotScreen.composer.test's; these rows need only its box and Send.
+vi.mock("./GoatBotComposer", () => import("./goatBotComposerTestStub"));
 const clipboard = vi.hoisted(() => ({ copy: vi.fn(async (_text: string) => true) }));
 vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: clipboard.copy }));
 

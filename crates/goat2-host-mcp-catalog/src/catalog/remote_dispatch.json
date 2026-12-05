@@ -1,6 +1,7 @@
 [
   {
     "path": "thread.launch",
+    "hostRoutable": true,
     "name": "goat_thread_launch",
     "summary": "Launch a top-level thread locally or on a remote Pen 2 host",
     "description": "Launch a top-level thread locally or on a remote Pen 2 peer with workspace binding before its agent starts. Completion and origin reports wake this thread; do not poll.",
@@ -103,6 +104,7 @@
   },
   {
     "path": "task.create",
+    "hostRoutable": true,
     "name": "goat_task_create",
     "summary": "Delegate a bounded task locally or to a remote Pen 2 host",
     "description": "Delegate a bounded task locally (via thread.start) or to a remote Pen 2 peer via target.host. Pick the child's provider and model with target:{providerInstanceId, model, options}. Completion wakes this thread; do not poll.",
@@ -221,6 +223,7 @@
   },
   {
     "path": "thread.status",
+    "hostRoutable": true,
     "name": "goat_thread_status",
     "summary": "Check a GOAT thread's status locally or on a remote host",
     "description": "Read a thread's run phase, busy state, active run, and recent activity on this machine or with host on another machine, without waiting.",

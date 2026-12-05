@@ -156,7 +156,7 @@ export function deriveStatusBanners(input: {
           "status.usageLimit.detailWithReset",
           {
             label,
-            resetTime: new Date(parsedReset).toLocaleString(locale === "ko" ? "ko-KR" : undefined),
+            resetTime: new Date(parsedReset).toLocaleString(locale),
           },
           locale,
         )
@@ -217,6 +217,7 @@ export function ComposerUsageChip(props: {
   readonly usage: UsageSelection | null | undefined;
   readonly onSwitchModel?: (() => void) | undefined;
 }) {
+  useWebT();
   const state = deriveComposerUsageThreshold(props.usage);
   if (!state) return null;
   const handleSwitchModel = (event: MouseEvent<HTMLButtonElement>) =>

@@ -62,7 +62,7 @@ export function deriveChildThreadApprovals(
     const summary = card.needsYou?.summary?.trim() || defaultSummaryForKind(kind);
     entriesByThreadId.set(card.id, {
       threadId: card.id,
-      title: card.title.trim() || "Subagent thread",
+      title: card.title.trim() || webT("childApprovals.defaultTitle"),
       summary,
       kind,
     });
@@ -81,7 +81,7 @@ export function deriveChildThreadApprovals(
         defaultSummaryForKind(kind);
       entriesByThreadId.set(agent.childThreadId, {
         threadId: agent.childThreadId,
-        title: card?.title?.trim() || agent.title?.trim() || "Subagent thread",
+        title: card?.title?.trim() || agent.title?.trim() || webT("childApprovals.defaultTitle"),
         summary,
         kind,
       });

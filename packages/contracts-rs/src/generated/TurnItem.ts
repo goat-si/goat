@@ -19,6 +19,7 @@ import type { FileSearchResult } from "./FileSearchResult.ts";
 import type { HandoffStatus } from "./HandoffStatus.ts";
 import type { HandoffStrategy } from "./HandoffStrategy.ts";
 import type { ItemId } from "./ItemId.ts";
+import type { MachineRef } from "./MachineRef.ts";
 import type { MessageId } from "./MessageId.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { NativeItemRef } from "./NativeItemRef.ts";
@@ -63,7 +64,18 @@ patch?: string, patchOmitted?: boolean, changes?: Array<FileChangeDetail>, } | {
  * to its end, in the item's blob (`ItemCompleted.blob`), and `get_turn_item` returns it; older lines
  * have no blob and only the engine can re-read it. An empty output stays on the line.
  */
-output?: string, outputOmitted?: boolean, outputIndicatesFailure?: boolean, exitCode?: number, } | { "type": "web_search", patterns?: Array<string>, results?: Array<WebSearchResult>, } | { "type": "file_search", pattern?: string, results?: Array<FileSearchResult>, } | { "type": "checkpoint", checkpointId: CheckpointId, scopeId: CheckpointScopeId, files: Array<CheckpointFileSummary>, filesTotal?: CheckpointFileTotals, } | { "type": "thread_created", targetThreadId: ThreadId, targetRunId: RunId | null, targetProviderInstanceId: ProviderInstanceId, targetModel: string, } | { "type": "dynamic_tool", toolName: string | null, input: JsonValue,
+output?: string, outputOmitted?: boolean, outputIndicatesFailure?: boolean, exitCode?: number, } | { "type": "web_search", patterns?: Array<string>, results?: Array<WebSearchResult>, } | { "type": "file_search", pattern?: string, results?: Array<FileSearchResult>, } | { "type": "checkpoint", checkpointId: CheckpointId, scopeId: CheckpointScopeId, files: Array<CheckpointFileSummary>, filesTotal?: CheckpointFileTotals, } | { "type": "thread_created", targetThreadId: ThreadId, targetRunId: RunId | null, targetProviderInstanceId: ProviderInstanceId, targetModel: string,
+/**
+ * GOAT 2: the machine the thread was started on when it is another machine (a remote
+ * `thread.launch`): its R-E device id and name, the same [crate::MachineRef] as
+ * `ThreadCard.machine` and `set_machine_interest`. Absent for a launch on this machine and
+ * on lines written before it existed (v1 kept one connection per environment and needed none).
+ */
+targetMachine?: MachineRef,
+/**
+ * GOAT 2: that machine's Pen 2 node id (the launch result's `peerNodeId`).
+ */
+targetPeerNodeId?: string, } | { "type": "dynamic_tool", toolName: string | null, input: JsonValue,
 /**
  * Absent when there is no output; an explicit `null` output is kept as `null`. Otherwise
  * omitted from the log line like `command_execution`'s output and kept in the item's blob.

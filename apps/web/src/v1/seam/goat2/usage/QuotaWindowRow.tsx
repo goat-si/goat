@@ -1,3 +1,4 @@
+import { useWebLocale, useWebT } from "../../../../i18n/index.ts";
 import { useLayoutEffect, useState } from "react";
 import type { TimestampFormat } from "@goat/contracts";
 import type { QuotaWindowItem } from "@goat2/usage-model";
@@ -53,6 +54,22 @@ export function QuotaWindowRow({
   now,
   timestampFormat,
 }: QuotaWindowRowProps) {
+  const t = useWebT();
+  const locale = useWebLocale();
+  const resetTime = item.resetsAt === null ? NaN : Date.parse(item.resetsAt);
+  const remainingMs = resetTime - now;
+  const unit = (value: number, name: "day" | "hour" | "minute") =>
+    new Intl.NumberFormat(locale, { style: "unit", unit: name, unitDisplay: "narrow" }).format(value);
+  const minutes = Math.floor(remainingMs / 60000);
+  const duration = minutes >= 1440
+    ? `${unit(Math.floor(minutes / 1440), "day")} ${unit(Math.floor(minutes % 1440 / 60), "hour")}`
+    : minutes >= 60
+      ? `${unit(Math.floor(minutes / 60), "hour")} ${unit(minutes % 60, "minute")}`
+      : unit(Math.max(0, minutes), "minute");
+  const resetsIn = !Number.isFinite(resetTime) ? null
+    : remainingMs <= 0 ? t("usage.quota.resetNow")
+      : remainingMs < 60000 ? t("usage.quota.resetMomentarily")
+        : t("usage.quota.resetIn", { duration });
   const v1Driver = asV1DriverKind(driver);
   const color = providerColorForDriver(driver) || barColor(v1Driver);
   const timeLeft = item.paceRemainingPercent;
@@ -60,9 +77,12 @@ export function QuotaWindowRow({
   const resetsAt = item.resetsAt
     ? formatUpcomingTimestamp(item.resetsAt, timestampFormat, now)
     : null;
-  const summary = `${item.rawLabel}: ${item.remainingPercent}% left${
-    timeLeft === null ? "" : `, ${timeLeft}% of the window left`
-  }${item.resetsIn ? `, ${item.resetsIn}` : ""}`;
+  const summary = t(
+    resetsIn
+      ? (timeLeft === null ? "usage.quota.summaryWithReset" : "usage.quota.summaryPaceWithReset")
+      : (timeLeft === null ? "usage.quota.summary" : "usage.quota.summaryPace"),
+    { label: item.rawLabel, percent: item.remainingPercent, pace: timeLeft ?? 0, reset: resetsIn ?? "" },
+  );
 
   return (
     <div
@@ -105,18 +125,18 @@ export function QuotaWindowRow({
         <TooltipPopup side="top">
           <div className="flex flex-col gap-0.5">
             <span className="text-foreground">
-              {item.remainingPercent}% left
-              {timeLeft !== null ? ` · ${timeLeft}% of the window left` : ""}
+              {t("providers.usage.left", { percent: item.remainingPercent })}
+              {timeLeft !== null ? ` · ${t("usage.quota.pace", { percent: timeLeft })}` : ""}
             </span>
             {timeLeft !== null ? (
               <span className="text-muted-foreground">
-                The line is where even spending would be.
+                {t("usage.quota.paceExplanation")}
               </span>
             ) : null}
             {resetsAt ? (
               <span className="text-muted-foreground">
-                Resets {resetsAt}
-                {item.resetsIn ? ` · ${item.resetsIn}` : ""}
+                {t("usage.quota.resets", { when: resetsAt })}
+                {resetsIn ? ` · ${resetsIn}` : ""}
               </span>
             ) : null}
           </div>
@@ -130,12 +150,12 @@ export function QuotaWindowRow({
             item.exhausted ? "text-destructive-foreground" : "text-foreground",
           )}
         >
-          {item.remainingPercent}% left
+          {t("providers.usage.left", { percent: item.remainingPercent })}
         </span>
         {item.pace ? <PaceIcon pace={item.pace} /> : null}
-        {item.resetsIn ? (
+        {resetsIn ? (
           <span className="min-w-[5.5rem] text-right text-muted-foreground">
-            {item.resetsIn}
+            {resetsIn}
           </span>
         ) : null}
       </span>

@@ -862,6 +862,103 @@ impl Tx {
 /// patches at once); more are refused with busy.
 const VCS_READS_IN_FLIGHT: usize = 4;
 
+/// Maximum lifecycle `git_action_progress` frames emitted per `git_run_action`.
+pub(crate) const MAX_GIT_ACTION_LIFECYCLE_EVENTS: usize = 256;
+/// Maximum `hook_output` frames emitted per `git_run_action`.
+pub(crate) const MAX_GIT_ACTION_OUTPUT_FRAMES: usize = 4_096;
+
+/// Sends a serialized `git_action_progress` frame only when the connection queue stays under cap:
+/// high-rate `hook_output` lines yield at half `tx.cap` (leaving headroom for lifecycle frames and
+/// `command_result`), while lifecycle frames yield at `tx.cap`. Uses an atomic `fetch_update`
+/// reservation on `tx.queued` so concurrent actions can never race past the connection byte cap.
+pub(in crate::ws) fn try_send_bounded_git_progress_text(
+    tx: &Tx,
+    text: String,
+    is_hook_output: bool,
+) -> bool {
+    let len = text.len();
+    if tx.inner.is_closed() || len > limits::HOST_FRAME_MAX_BYTES {
+        return false;
+    }
+    let limit = if is_hook_output { tx.cap / 2 } else { tx.cap };
+    let reserved = tx
+        .queued
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+            cur.checked_add(len).filter(|&next| next <= limit)
+        })
+        .is_ok();
+    if !reserved {
+        return false;
+    }
+    let mut out = Outgoing::text(text);
+    out.live = tx.live.clone();
+    if out.retired() {
+        tx.queued.fetch_sub(len, Ordering::SeqCst);
+        return false;
+    }
+    tx.enqueued.fetch_add(len as u64, Ordering::SeqCst);
+    if tx.inner.send(out).is_err() {
+        tx.queued.fetch_sub(len, Ordering::SeqCst);
+        tx.sent.fetch_add(len as u64, Ordering::SeqCst);
+        return false;
+    }
+    true
+}
+
+/// Builds a bounded [`crate::forge::git_actions::progress::GitActionProgressSink`] for one
+/// `git_run_action` call on either the local UI WS or a peer `/mesh/panel_stream` connection.
+pub(in crate::ws) fn make_bounded_git_progress_sink(
+    tx: Tx,
+    req_id: String,
+    cwd: String,
+    action: goat2_contracts::GitStackedAction,
+    machine: Option<goat2_contracts::MachineRef>,
+) -> crate::forge::git_actions::progress::GitActionProgressSink {
+    let lifecycle_count = Arc::new(AtomicUsize::new(0));
+    let output_count = Arc::new(AtomicUsize::new(0));
+    Arc::new(move |event| {
+        if tx.inner.is_closed() {
+            return;
+        }
+        let is_hook_output = matches!(
+            event,
+            goat2_contracts::GitActionProgressEvent::HookOutput { .. }
+        );
+        let counter = if is_hook_output {
+            &output_count
+        } else {
+            &lifecycle_count
+        };
+        let max_count = if is_hook_output {
+            MAX_GIT_ACTION_OUTPUT_FRAMES
+        } else {
+            MAX_GIT_ACTION_LIFECYCLE_EVENTS
+        };
+        if counter
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+                (cur < max_count).then_some(cur + 1)
+            })
+            .is_err()
+        {
+            return;
+        }
+        let frame = HostFrame::GitActionProgress {
+            machine: machine.clone(),
+            req_id: req_id.clone(),
+            cwd: cwd.clone(),
+            action,
+            event,
+        };
+        let Ok(text) = serde_json::to_string(&frame) else {
+            counter.fetch_sub(1, Ordering::SeqCst);
+            return;
+        };
+        if !try_send_bounded_git_progress_text(&tx, text, is_hook_output) {
+            counter.fetch_sub(1, Ordering::SeqCst);
+        }
+    })
+}
+
 fn send(tx: &Tx, frame: impl serde::Serialize) {
     let Ok(text) = serde_json::to_string(&frame) else {
         // Never the frame content (it can hold sign-in links): only that it was dropped.
@@ -1211,6 +1308,24 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
     } else {
         None
     };
+    // Push `keybindings_updated` to local UI clients after every saved keybindings change (any
+    // window's `keybindings_save`), so each open window recompiles its shortcuts. The current value is
+    // marked seen first: a client reads it with `keybindings_get`, connect sends nothing.
+    let _keybindings_task = if phone.is_none() {
+        app.host.watch_keybindings().map(|mut keybindings_rx| {
+            keybindings_rx.borrow_and_update();
+            let tx = tx.clone();
+            let handle = tokio::spawn(async move {
+                while keybindings_rx.changed().await.is_ok() {
+                    let rules = keybindings_rx.borrow_and_update().clone();
+                    send(&tx, HostFrame::keybindings_updated(rules));
+                }
+            });
+            AbortOnDrop(handle)
+        })
+    } else {
+        None
+    };
     let mut timer = tokio::time::interval_at(
         tokio::time::Instant::now() + app.options.ping_interval,
         app.options.ping_interval,
@@ -1266,10 +1381,19 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                         }
                         // Remote-thread Files, terminal and Git/Version Control frames route to the
                         // thread's owning machine over authenticated Pen 2 links before local guards run.
-                        let Some(mut frame) = remote_panel::handle_ui_frame(frame, &app.host, &tx, &mut remote_panel_conn, &mut subs) else { continue };
+                        // A phone's panel and settings writes run in tasks of their own: they carry the phone's live
+                        // authority, read again right before each request leaves this host (GOAT 1 #3148).
+                        let phone_authority = phone.as_ref().map(phone::PhoneSession::authority);
+                        let with_authority = |f: &mut dyn FnMut() -> Option<ClientFrame>| match phone_authority.clone() {
+                            Some(authority) => authority.sync_scope(f),
+                            None => f(),
+                        };
+                        let mut taken = Some(frame);
+                        let Some(mut frame) = with_authority(&mut || remote_panel::handle_ui_frame(taken.take()?, &app.host, &tx, &mut remote_panel_conn, &mut subs)) else { continue };
                         // Machine-scoped settings and provider frames route to the named peer over Pen 2.
                         if remote_settings::is_settings_frame(&frame) {
-                            let Some(next) = remote_settings::handle_ui_frame(frame, &app.host, &tx, &mut remote_settings_conn, &mut subs) else { continue };
+                            let mut taken = Some(frame);
+                            let Some(next) = with_authority(&mut || remote_settings::handle_ui_frame(taken.take()?, &app.host, &tx, &mut remote_settings_conn, &mut subs)) else { continue };
                             frame = next;
                         }
                         // Several filesystem/process frames bypass core command dispatch below.
@@ -1289,8 +1413,11 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::VcsPatch { .. }
                                 | ClientFrame::VcsDiffFileContents { .. }
                                 | ClientFrame::GitStatus { .. }
+                                | ClientFrame::VcsRefreshUpstream { .. }
                                 | ClientFrame::ThreadPullRequest { .. }
                                 | ClientFrame::SubscribePullRequest { .. }
+                                | ClientFrame::SubscribeVcsStatus { .. }
+                                | ClientFrame::SubscribeVcsBranch { .. }
                                 | ClientFrame::WorkspaceListEntries { .. }
                                 | ClientFrame::WorkspaceReadFile { .. }
                                 | ClientFrame::WorkspaceAssetUrl { .. }
@@ -1304,6 +1431,23 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::ForgeProviders { .. }
                                 | ClientFrame::PullRequestList { .. }
                                 | ClientFrame::PullRequestGet { .. }
+                                | ClientFrame::PullRequestRunAction { .. }
+                                | ClientFrame::PullRequestUpdate { .. }
+                                | ClientFrame::PullRequestComment { .. }
+                                | ClientFrame::PullRequestUpdateComment { .. }
+                                | ClientFrame::PullRequestSubmitReview { .. }
+                                | ClientFrame::PullRequestReplyThread { .. }
+                                | ClientFrame::PullRequestSetThreadResolution { .. }
+                                | ClientFrame::PullRequestSetReaction { .. }
+                                | ClientFrame::PullRequestRequestReviewers { .. }
+                                | ClientFrame::PullRequestSetLabels { .. }
+                                | ClientFrame::PullRequestCapabilities { .. }
+                                | ClientFrame::PullRequestReviewerCandidates { .. }
+                                | ClientFrame::PullRequestLabelCandidates { .. }
+                                | ClientFrame::PullRequestTimeline { .. }
+                                | ClientFrame::PullRequestDiff { .. }
+                                | ClientFrame::PullRequestDiffFileContents { .. }
+                                | ClientFrame::PullRequestLinkedThreads { .. }
                         )
                             && let Err(refusal) = crate::core::commands::require_local_thread_for_command(&*app.host, &frame) {
                             if matches!(frame, ClientFrame::WorkspaceReadFile { .. } | ClientFrame::WorkspaceAssetUrl { .. } | ClientFrame::WorkspaceGitStatus { .. } | ClientFrame::WorkspaceSearchEntries { .. } | ClientFrame::WorkspaceSearchContents { .. }) {
@@ -1317,9 +1461,17 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             if matches!(
                                 frame,
                                 ClientFrame::GitStatus { .. }
+                                    | ClientFrame::VcsRefreshUpstream { .. }
                                     | ClientFrame::ForgeProviders { .. }
                                     | ClientFrame::PullRequestList { .. }
                                     | ClientFrame::PullRequestGet { .. }
+                                    | ClientFrame::PullRequestCapabilities { .. }
+                                    | ClientFrame::PullRequestReviewerCandidates { .. }
+                                    | ClientFrame::PullRequestLabelCandidates { .. }
+                                    | ClientFrame::PullRequestTimeline { .. }
+                                    | ClientFrame::PullRequestDiff { .. }
+                                    | ClientFrame::PullRequestDiffFileContents { .. }
+                                    | ClientFrame::PullRequestLinkedThreads { .. }
                                     | ClientFrame::ThreadPullRequest { .. }
                             ) {
                                 let taken = crate::forge::ws::take_read_frame(frame.clone()).expect("forge read");
@@ -1336,6 +1488,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             ) {
                                 error(&tx, None, req_id, &refusal.reason, &refusal.message);
                             } else if let ClientFrame::SubscribePullRequest { sub_id, .. }
+                                | ClientFrame::SubscribeVcsStatus { sub_id, .. }
+                                | ClientFrame::SubscribeVcsBranch { sub_id, .. }
                                 | ClientFrame::SubscribeWorkspace { sub_id, .. }
                                 | ClientFrame::SubscribeTerminal { sub_id, .. } = &frame
                             {
@@ -1415,16 +1569,57 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             // own task (the only sender of its frames, so a list never arrives
                             // after a newer one), so the client has it when the answer arrives.
                             let refresh = matches!(frame, ClientFrame::RefreshProviders { .. }).then(|| providers_subs.clone());
+                            let git_progress: Option<crate::forge::git_actions::progress::GitActionProgressSink> =
+                                match &frame {
+                                    ClientFrame::GitRunAction { cwd, action, .. } => Some(
+                                        make_bounded_git_progress_sink(
+                                            tx.clone(),
+                                            req_id.clone(),
+                                            cwd.as_str().to_owned(),
+                                            *action,
+                                            None,
+                                        ),
+                                    ),
+                                    _ => None,
+                                };
                             let conn_alive = conn_alive.clone();
-                            tokio::spawn(async move { let reply = if let Some(trace) = send_trace {
-                                crate::send_trace::ACTIVE.scope(trace, Box::pin(host.command_from_connection(conn_id, conn_alive, frame))).await
-                            } else { Box::pin(host.command_from_connection(conn_id, conn_alive, frame)).await };
-                            match reply {
-                                Ok(value) => {
-                                    if let Some(subs) = refresh { flush_providers(&subs).await; }
-                                    send(&tx,HostFrame::command_ok(req_id,value))
+                            let authority = phone.as_ref().map(phone::PhoneSession::authority);
+                            let from_phone = phone.is_some();
+                            tokio::spawn(async move {
+                                let run_cmd = async {
+                                    let execute = async {
+                                        if from_phone { Box::pin(host.command_from_phone_connection(conn_id, conn_alive, frame)).await }
+                                        else { Box::pin(host.command_from_connection(conn_id, conn_alive, frame)).await }
+                                    };
+                                    if let Some(trace) = send_trace {
+                                        crate::send_trace::ACTIVE.scope(trace, Box::pin(execute)).await
+                                    } else {
+                                        Box::pin(execute).await
+                                    }
+                                };
+                                // A phone's command carries the phone's live authority (GOAT 1 #3148): a message to
+                                // another machine reads it again right before it leaves this host.
+                                let run_cmd = async move {
+                                    match authority {
+                                        Some(authority) => authority.scope(run_cmd).await,
+                                        None => run_cmd.await,
+                                    }
+                                };
+                                let reply = if let Some(sink) = git_progress {
+                                    crate::forge::git_actions::progress::ACTIVE_GIT_ACTION_PROGRESS
+                                        .scope(sink, run_cmd)
+                                        .await
+                                } else {
+                                    run_cmd.await
+                                };
+                                match reply {
+                                    Ok(value) => {
+                                        if let Some(subs) = refresh { flush_providers(&subs).await; }
+                                        send(&tx,HostFrame::command_ok(req_id,value))
+                                    }
+                                    Err(e) => send(&tx,HostFrame::command_err(req_id,e)),
                                 }
-                                Err(e) => send(&tx,HostFrame::command_err(req_id,e)) } });
+                            });
                             continue;
                         }
                         match frame {
@@ -1440,9 +1635,9 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     _ => error(&tx,None,None,"not_authorized","this connection is not the attached screen relay"),
                                 }
                             }
-                            ClientFrame::ScreenTabEvent { thread_key, tab_ref, kind, reset, .. } => {
+                            ClientFrame::ScreenTabEvent { thread_key, tab_ref, kind, reset, controller, .. } => {
                                 match (app.host.screen_relay(), relay_seq) {
-                                    (Some(relay), Some(seq)) => { relay.event(seq, &thread_key, &tab_ref, &kind, reset.as_ref()); }
+                                    (Some(relay), Some(seq)) => { relay.event_with_controller(seq, &thread_key, &tab_ref, &kind, reset.as_ref(), controller.as_ref()); }
                                     _ => error(&tx,None,None,"not_authorized","this connection is not the attached screen relay"),
                                 }
                             }
@@ -1480,7 +1675,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 include_inherited,
                             } => {
                                 subs.remove(&sub_id);
-                                let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes};
+                                let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes}; let local_ui = phone.is_none();
                                 let budget = TailBudget::from_subscribe(compact_window, max_turns, max_bytes);
                                 let accept_batches = accept_batches == Some(true);
                                 // The open thread is the connection's focus: its card is never held (push/1).
@@ -1489,7 +1684,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     if remote_thread::is_remote(&*host, machine.as_ref()) {
                                         let frame=ClientFrame::SubscribeThread { sub_id:id.clone(), thread_id, machine:None, after, compact_window, max_turns, max_bytes, accept_batches:Some(accept_batches), include_inherited };
                                         remote_thread::forward(host,tx,machine.expect("remote machine"),frame,Some(resync_rx)).await;
-                                    } else { thread(host,tx,id,thread_id,after,budget,accept_batches,include_inherited == Some(true),resync_rx,coalesce).await }
+                                    } else { thread(host,tx,id,thread_id,after,budget,accept_batches,include_inherited == Some(true),resync_rx,coalesce,local_ui).await }
                                 }); subs.insert(sub_id,Sub::new(handle,Some(resync_tx),live).with_focus(focus));
                             }
                             ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().expect("providers subs").remove(&sub_id); subs.remove(&sub_id); }
@@ -1671,6 +1866,42 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     }
                                 });
                             }
+                            ClientFrame::KeybindingsGet { req_id, .. } => {
+                                let reply = match (app.host.watch_keybindings(), app.host.keybindings_config_path()) {
+                                    (Some(rx), path) => HostFrame::command_ok(
+                                        req_id,
+                                        goat2_contracts::CommandValue {
+                                            keybindings: Some(rx.borrow().clone()),
+                                            keybindings_config_path: path,
+                                            ..goat2_contracts::CommandValue::default()
+                                        },
+                                    ),
+                                    (None, _) => HostFrame::command_err(
+                                        req_id,
+                                        crate::api::command_error(
+                                            crate::api::Reason::NotAvailable,
+                                            "keyboard shortcuts are not kept by this host",
+                                        ),
+                                    ),
+                                };
+                                send(&tx, reply);
+                            }
+                            ClientFrame::KeybindingsSave { req_id, rules, if_absent, .. } => {
+                                // A whole-file write of at most 256 short rules: answered inline, in
+                                // arrival order, so two windows' saves land in the order they were sent.
+                                let reply = match app.host.save_keybindings(rules, if_absent.unwrap_or(false)) {
+                                    Ok(saved) => HostFrame::command_ok(
+                                        req_id,
+                                        goat2_contracts::CommandValue {
+                                            keybindings: Some(saved),
+                                            keybindings_config_path: app.host.keybindings_config_path(),
+                                            ..goat2_contracts::CommandValue::default()
+                                        },
+                                    ),
+                                    Err(error) => HostFrame::command_err(req_id, *error),
+                                };
+                                send(&tx, reply);
+                            }
                             ClientFrame::SubscribeFleet { sub_id } => {
                                 subs.remove(&sub_id);
                                 match app.host.watch_host_status() {
@@ -1689,6 +1920,17 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                         let policy=push_policy.clone(); let handle=tokio::spawn(async move { fleet_summary(host,rx,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                }
+                            }
+                            ClientFrame::SubscribeFleetUsage { sub_id } => {
+                                subs.remove(&sub_id);
+                                match app.host.watch_host_status().filter(|_| app.host.serves_fleet_usage()) {
+                                    Some(rx) => {
+                                        let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
+                                        let providers=app.host.watch_providers();
+                                        let policy=push_policy.clone(); let handle=tokio::spawn(async move { fleet_usage(host,rx,providers,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                    }
+                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available on this host"),
                                 }
                             }
                             ClientFrame::SubscribeHostStatus { sub_id } => {
@@ -1745,6 +1987,39 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
                             }
+                            ClientFrame::SubscribePullRequestRefreshes { sub_id } => {
+                                subs.remove(&sub_id);
+                                match app.host.forge() {
+                                    Some(forge) => {
+                                        let mut rx = forge.subscribe_refreshes();
+                                        let tx = tx.tagged();
+                                        let live = tx.live.clone();
+                                        let id = sub_id.clone();
+                                        let handle = tokio::spawn(async move {
+                                            let initial = *rx.borrow_and_update();
+                                            send(
+                                                &tx,
+                                                HostFrame::PullRequestRefreshes {
+                                                    sub_id: id.clone(),
+                                                    epoch: initial,
+                                                },
+                                            );
+                                            while rx.changed().await.is_ok() {
+                                                let epoch = *rx.borrow_and_update();
+                                                send(
+                                                    &tx,
+                                                    HostFrame::PullRequestRefreshes {
+                                                        sub_id: id.clone(),
+                                                        epoch,
+                                                    },
+                                                );
+                                            }
+                                        });
+                                        subs.insert(sub_id, Sub::new(handle, None, live));
+                                    }
+                                    None => error(&tx, Some(sub_id), None, "not_available", "forge is not available on this host"),
+                                }
+                            }
                             // P3-G pull request surface lease + check/detail polling subscription.
                             ClientFrame::SubscribePullRequest {
                                 sub_id,
@@ -1776,6 +2051,74 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                         subs.insert(sub_id, Sub::new(handle, None, live));
                                     }
                                     None => error(&tx, Some(sub_id), None, "not_available", "forge is not available on this host"),
+                                }
+                            }
+                            ClientFrame::SubscribeVcsStatus {
+                                sub_id,
+                                cwd,
+                                thread_id,
+                                include_pr,
+                                include_branch_changes,
+                                ..
+                            } => {
+                                subs.remove(&sub_id);
+                                match app.host.forge() {
+                                    Some(forge) => {
+                                        let host = app.host.clone();
+                                        let tx = tx.tagged();
+                                        let live = tx.live.clone();
+                                        let id = sub_id.clone();
+                                        let cwd_wire = cwd.as_str().to_owned();
+                                        let cwd_path = std::path::PathBuf::from(&cwd_wire);
+                                        let handle = tokio::spawn(async move {
+                                            crate::forge::ws::serve_vcs_status_subscription(
+                                                host,
+                                                forge,
+                                                id,
+                                                cwd_path,
+                                                cwd_wire,
+                                                thread_id,
+                                                include_pr == Some(true),
+                                                include_branch_changes == Some(true),
+                                                move |frame| send(&tx, frame),
+                                            )
+                                            .await
+                                        });
+                                        subs.insert(sub_id, Sub::new(handle, None, live));
+                                    }
+                                    None => error(&tx, Some(sub_id), None, "not_available", "live VCS status is not available on this host"),
+                                }
+                            }
+                            ClientFrame::SubscribeVcsBranch {
+                                sub_id,
+                                cwd,
+                                thread_id,
+                                ..
+                            } => {
+                                subs.remove(&sub_id);
+                                match app.host.forge() {
+                                    Some(forge) => {
+                                        let host = app.host.clone();
+                                        let tx = tx.tagged();
+                                        let live = tx.live.clone();
+                                        let id = sub_id.clone();
+                                        let cwd_wire = cwd.as_str().to_owned();
+                                        let cwd_path = std::path::PathBuf::from(&cwd_wire);
+                                        let handle = tokio::spawn(async move {
+                                            crate::forge::ws::serve_vcs_branch_subscription(
+                                                host,
+                                                forge,
+                                                id,
+                                                cwd_path,
+                                                cwd_wire,
+                                                thread_id,
+                                                move |frame| send(&tx, frame),
+                                            )
+                                            .await
+                                        });
+                                        subs.insert(sub_id, Sub::new(handle, None, live));
+                                    }
+                                    None => error(&tx, Some(sub_id), None, "not_available", "live VCS branch status is not available on this host"),
                                 }
                             }
                             _ => error(&tx,None,None,"bad_frame","unsupported frame"),
@@ -2609,6 +2952,7 @@ async fn host_status(
                         pressure: value.pressure.clone(),
                         disk: value.disk.clone(),
                         admission: value.admission.clone(),
+                        folders_not_responding: value.folders_not_responding.clone(),
                         // R-D phones: present when this host keeps a phone list, the same test subscribe_phones uses;
                         // without it the desktop's Settings > Devices pairing section stays Planned (apps/web DevicesSection).
                         phones: host.phones().map(|_| goat2_contracts::PhoneCapacity {
@@ -2619,9 +2963,17 @@ async fn host_status(
                         remote_mark_read: true,
                         remote_thread_commands: true,
                         remote_delete_archive: true,
+                        remote_side_chat_fork: true,
+                        remote_more_thread_commands: true,
                         soft_delete_receipts: host.soft_delete_receipts(),
                         remote_settings: true,
+                        // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).
+                        keybindings: host.watch_keybindings().is_some(),
                         remote_secret_answers: true,
+                        // lane goat2_decision_free_text: a typed answer to a durable decision.
+                        // The actor takes resolve_request answered + text on a decision, and
+                        // decision.answer takes text (goat2-host-core bot/decisions.rs).
+                        decision_free_text: true,
                         // lane goat2_perf_host_push: the push budget (set_push, set_cards_open, subscribe_cards.options)
                         push,
                         remote_assets: true,
@@ -2630,6 +2982,8 @@ async fn host_status(
                         // (threads/<id>/checkpoints/reverts.json) and vcs_diff sends them.
                         checkpoint_revert_markers: true,
                         remote_preview: true,
+                        // lane goat2_p6_fleet_usage: subscribe_fleet_usage (every machine's provider limits).
+                        fleet_usage: host.serves_fleet_usage(),
                         // v1 KeepAwake.ts:27: capability depends on the host platform.
                         keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
                             std::env::consts::OS,
@@ -2650,6 +3004,10 @@ async fn host_status(
                         screen_relay_ready: value.screen_relay_ready,
                         // P3-G: forge/PR capability switch (true when this host has a forge service).
                         forge: host.serves_forge(),
+                        // Live VCS status/branch subscriptions + isolated upstream refresh.
+                        vcs_live_status: host.forge().is_some(),
+                        // PR card state / watch toggle / refresh broadcast capability switch.
+                        thread_pr_tracking: true,
                         git_pull: host.serves_forge(),
                         // CORE-P6-SECRETS-FIX: managed secrets vault capability switch.
                         secrets: host.serves_secrets(),
@@ -2657,10 +3015,47 @@ async fn host_status(
                         slack_channel: host.serves_slack_channel(),
                         // CQ remote @thread context resolution capability.
                         remote_thread_context: host.serves_remote_thread_context(),
+                        // lane goat2_p7_host_events S2: stall notices and work_stall_wait.
+                        bot_stall_alerts: host.serves_bot_stall_alerts(),
                         // Add a machine over SSH (lane goat2_ssh_fleet_connect): ssh_hosts_list / ssh_connect / ssh_forget.
                         ssh_connect: host.serves_ssh_connect(),
+                        // Part 10 first run and account menu: identity_read / identity_set.
+                        machine_identity: host.serves_machine_identity(),
                         // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).
                         dev_import: dev_import.clone(),
+                        pull_request_methods: if host.serves_forge() {
+                            [
+                                "pull_request_list",
+                                "pull_request_get",
+                                "thread_pull_request",
+                                "link_thread_pull_request",
+                                "unlink_thread_pull_request",
+                                "subscribe_pull_request",
+                                "pull_request_capabilities",
+                                "pull_request_run_action",
+                                "pull_request_update",
+                                "pull_request_comment",
+                                "pull_request_update_comment",
+                                "pull_request_submit_review",
+                                "pull_request_reply_thread",
+                                "pull_request_set_thread_resolution",
+                                "pull_request_set_reaction",
+                                "pull_request_reviewer_candidates",
+                                "pull_request_request_reviewers",
+                                "pull_request_label_candidates",
+                                "pull_request_set_labels",
+                                "pull_request_timeline",
+                                "pull_request_diff",
+                                "pull_request_diff_file_contents",
+                                "pull_request_linked_threads",
+                                "git_prepare_pull_request_thread",
+                            ]
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect()
+                        } else {
+                            Vec::new()
+                        },
                     },
                 );
                 last = Some(current);
@@ -2984,6 +3379,70 @@ async fn fleet_summary(
         }
         if rx.changed().await.is_err() {
             return;
+        }
+    }
+}
+
+/// Every machine's provider limits (lane goat2_p6_fleet_usage): `fleet_usage` once, then a
+/// `fleet_usage_delta` with only the machines whose readings changed (or left). Wakes with host
+/// status (each machine's 15 s status read) and this machine's providers list; a wake that changes
+/// no reading sends nothing, so CPU samples and last-seen ticks cost no frame. Paced like the
+/// fleet feeds.
+async fn fleet_usage(
+    host: Arc<dyn WsHost>,
+    mut status: tokio::sync::watch::Receiver<u64>,
+    mut providers: tokio::sync::watch::Receiver<crate::providers::ProviderList>,
+    tx: Tx,
+    sub_id: String,
+    policy: Arc<push::PushPolicy>,
+) {
+    let mut sent: Option<(BTreeMap<String, goat2_contracts::FleetMachineUsage>, u64)> = None;
+    loop {
+        status.borrow_and_update();
+        providers.borrow_and_update();
+        match host.fleet_usage() {
+            Some(Ok(machines)) => {
+                let next = goat2_fleet::usage::by_node(machines);
+                match &mut sent {
+                    None => {
+                        send(
+                            &tx,
+                            HostFrame::FleetUsage {
+                                sub_id: sub_id.clone(),
+                                seq: 1,
+                                machines: next.values().cloned().collect(),
+                            },
+                        );
+                        sent = Some((next, 1));
+                        policy.pace().await;
+                    }
+                    Some((prev, seq)) => {
+                        if let Some((updated, removed)) = goat2_fleet::usage::diff(prev, &next) {
+                            *seq = seq.saturating_add(1);
+                            send(
+                                &tx,
+                                HostFrame::FleetUsageDelta {
+                                    sub_id: sub_id.clone(),
+                                    seq: *seq,
+                                    updated,
+                                    removed,
+                                },
+                            );
+                            *prev = next;
+                            policy.pace().await;
+                        }
+                    }
+                }
+            }
+            Some(Err(reason)) => {
+                error(&tx, Some(sub_id), None, "not_available", &reason);
+                return;
+            }
+            None => {}
+        }
+        tokio::select! {
+            changed = status.changed() => if changed.is_err() { return },
+            changed = providers.changed() => if changed.is_err() { return },
         }
     }
 }
@@ -4869,6 +5328,7 @@ async fn do_replay(
             return None;
         }
     };
+    let had_reset = replay.reset.is_some();
     if let Some(reason) = replay.reset {
         send(
             tx,
@@ -4934,6 +5394,17 @@ async fn do_replay(
         epoch: replay.epoch,
         seq: last,
     };
+    let card = match replay.snapshot_card {
+        Some(card) => Some(Box::new(host.serve_card(*card))),
+        None => host
+            .store()
+            .card(id)
+            .map(|raw| host.serve_card(raw))
+            .filter(|served| {
+                (!fresh && !had_reset) || served.start_hold.is_some() || served.run_stop.is_some()
+            })
+            .map(Box::new),
+    };
     send(
         tx,
         HostFrame::ThreadCaughtUp {
@@ -4946,7 +5417,7 @@ async fn do_replay(
             native_agents_truncated: replay.native.truncated,
             native_agents_from: replay.native.from,
             replay_rule: REPLAY_RULE,
-            card: replay.snapshot_card,
+            card,
             fold: replay.snapshot_fold,
         },
     );
@@ -4957,8 +5428,9 @@ async fn do_replay(
 enum Again {
     /// The client keeps what it has: lines after the last one queued for it, then the streaming
     /// snapshot and the agent cursors. Overflow recovery (frames dropped over the cap, the live
-    /// feed lagged, a resync the queue had no room for) and a stream buffer that missed a delta:
-    /// none of them changes the log, so none needs a thread_reset (PRD perf.md #14 invariant 6).
+    /// feed or owner broadcast lagged, a resync the queue had no room for) and a stream buffer
+    /// that missed a delta: none changes the log, so none needs a thread_reset (PRD perf.md #14
+    /// invariant 6).
     Resume,
     /// The live feed said the thread itself reset (its epoch changed): a replay with that reason.
     Reset(ResetReason),
@@ -5003,8 +5475,11 @@ async fn thread(
     include_inherited: bool,
     mut resync: mpsc::UnboundedReceiver<ItemId>,
     coalesce: Coalesce,
+    local_ui: bool,
 ) {
     let full = tx.unbounded();
+    // While this subscription lives the thread is open: its remote children's machines stay linked.
+    let _view = host.open_thread_view(&id);
     let (mut rx, snapshot) = host.watch_thread(&id);
     let Some(mut sent) = do_replay(
         &host,
@@ -5032,21 +5507,56 @@ async fn thread(
     let (cursors, mut cursor_rx) = host.watch_cursor(&id);
     let mut drawn = Drawn::default();
     drawn.replay(&full, &sub, &id, cursors);
+    let owner_relay = local_ui.then(|| host.screen_relay()).flatten();
+    let owner_key = owner_relay
+        .as_ref()
+        .and_then(|relay| crate::screen::relay::TabPort::thread_key(relay.as_ref(), &id));
+    let mut owner_rx = if let (Some(relay), Some(_)) = (&owner_relay, &owner_key) {
+        let (owners, rx) = relay.watch_owners(&id);
+        send_owners(&full, &sub, &id, owners, relay.owner_epoch());
+        Some(rx)
+    } else {
+        None
+    };
     let mut cursor_open = true;
     tx.burst_done();
     let mut tick = tokio::time::interval(coalesce.every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Start widget coalescing after one full window (not immediately at t=0) and re-arm on the
+    // first delta of each fresh widget burst so idle gaps never cause a 0ms partial flush.
+    let mut widget_tick = tokio::time::interval_at(
+        tokio::time::Instant::now() + WIDGET_COALESCE_EVERY,
+        WIDGET_COALESCE_EVERY,
+    );
+    widget_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         // Over the connection's queue cap a frame of this subscription was dropped: once the
         // client has read most of what is queued, resume from the last line it was sent.
         let mut again = None;
         if tx.behind() {
             streams.pending.clear();
+            streams.pending_bytes = 0;
+            streams.pending_widget_bytes = 0;
             again = Some(Again::Resume);
         }
         if again.is_none() {
             tokio::select! {
-                _ = tick.tick(), if !streams.pending.is_empty() => streams.flush(host.as_ref(), &tx, &full, &sub, &id),
+                owner = async { owner_rx.as_mut().expect("enabled").recv().await }, if owner_rx.is_some() => match owner {
+                    Ok(owner) if owner_key.as_ref().is_some_and(|key| owner.tab_ref.thread_id.as_str() == key.as_str()) => {
+                        send_owner(&tx, &sub, &id, owner);
+                        if tx.behind() {
+                            again = Some(Again::Resume);
+                        }
+                    },
+                    Ok(_) => {},
+                    Err(broadcast::error::RecvError::Lagged(_)) => again = Some(Again::Resume),
+                    Err(broadcast::error::RecvError::Closed) => {
+                        error(&full, Some(sub.clone()), None, "owner_stream_lagged", "Browser ownership is unavailable.");
+                        owner_rx = None;
+                    },
+                },
+                _ = tick.tick(), if streams.has_pending_non_widget() => streams.flush_non_widget(host.as_ref(), &tx, &full, &sub, &id),
+                _ = widget_tick.tick(), if streams.has_pending_widget() => streams.flush_widget(host.as_ref(), &tx, &full, &sub, &id),
                 cursor = cursor_rx.recv(), if cursor_open => match cursor {
                     Some(snapshot) => {
                         streams.flush(host.as_ref(), &tx, &full, &sub, &id);
@@ -5105,12 +5615,19 @@ async fn thread(
                         }
                     }
                     Ok(ThreadLive::Text { item_id, stream, offset, stream_kind, text }) => {
+                        let had_pending_widget = streams.has_pending_widget();
                         if !streams.append(item_id, stream, offset, stream_kind, text) {
                             // Refresh rather than retain an incomplete or divergent buffer: the
                             // resume's snapshot (offset 0) replaces the client's text of the item.
                             again = Some(Again::Resume);
+                        } else if stream_kind == goat2_contracts::ContentStreamKind::WidgetHtml {
+                            if streams.pending_widget_bytes >= WIDGET_COALESCE_BYTES {
+                                streams.flush_widget(host.as_ref(), &tx, &full, &sub, &id);
+                            } else if !had_pending_widget && streams.has_pending_widget() {
+                                widget_tick.reset();
+                            }
                         } else if streams.pending_bytes >= coalesce.bytes {
-                            streams.flush(host.as_ref(), &tx, &full, &sub, &id);
+                            streams.flush_non_widget(host.as_ref(), &tx, &full, &sub, &id);
                         }
                     }
                     Ok(ThreadLive::ItemStarted(item)) => {
@@ -5143,6 +5660,17 @@ async fn thread(
             }
         }
         if let Some(again) = again {
+            if owner_rx.is_some() {
+                // This frame bypasses the capped queue: the client must hide owner-dependent
+                // pictures before waiting for a fresh snapshot. The thread stream stays open.
+                error(
+                    &full,
+                    Some(sub.clone()),
+                    None,
+                    "owner_stream_lagged",
+                    "Browser ownership is being refreshed.",
+                );
+            }
             // Never start a burst on top of an unread one (a lag during a replay would otherwise
             // queue replay after replay): wait until the client has read the queue down first.
             tx.wait_drained().await;
@@ -5182,9 +5710,50 @@ async fn thread(
             cursor_rx = new_cursor_rx;
             cursor_open = true;
             drawn.replay(&full, &sub, &id, cursors);
+            if let (Some(relay), Some(_)) = (&owner_relay, &owner_key) {
+                let (owners, rx) = relay.watch_owners(&id);
+                owner_rx = Some(rx);
+                send_owners(&full, &sub, &id, owners, relay.owner_epoch());
+            }
             tx.burst_done();
         }
     }
+}
+
+fn send_owner(tx: &Tx, sub: &str, thread: &ThreadId, record: crate::screen::relay::TabOwner) {
+    send(
+        tx,
+        HostFrame::BrowserTabOwner {
+            machine: None,
+            sub_id: sub.to_owned(),
+            thread_id: thread.clone(),
+            tab_id: record.tab_ref.tab_id.as_str().to_owned(),
+            generation: record.tab_ref.generation,
+            owner: record.owner,
+            sequence: record.sequence,
+            closed: record.closed,
+        },
+    );
+}
+
+fn send_owners(
+    tx: &Tx,
+    sub: &str,
+    thread: &ThreadId,
+    owners: Vec<crate::screen::relay::TabOwner>,
+    epoch: &str,
+) {
+    for owner in owners {
+        send_owner(tx, sub, thread, owner);
+    }
+    send(
+        tx,
+        HostFrame::BrowserTabOwnersCaughtUp {
+            sub_id: sub.to_owned(),
+            thread_id: thread.clone(),
+            owner_epoch: Some(epoch.to_owned()),
+        },
+    );
 }
 
 /// Agent cursors a thread subscription may have drawn on its client: per target, the last
@@ -5266,6 +5835,13 @@ impl Drawn {
     }
 }
 
+/// Adaptive coalescing window for `ContentStreamKind::WidgetHtml` deltas (100–150ms band).
+pub const WIDGET_COALESCE_EVERY: Duration = Duration::from_millis(120);
+/// Adaptive byte threshold for `ContentStreamKind::WidgetHtml` deltas (8 KiB).
+pub const WIDGET_COALESCE_BYTES: usize = 8 * 1024;
+/// Flag appended once when a live `WidgetHtml` stream exceeds `WIDGET_STREAM_MAX_BYTES`.
+pub const WIDGET_TRUNCATED_MARKER: &str = "[widget truncated at 256 KiB]";
+
 /// How long and how much text deltas are held before they go out together.
 #[derive(Clone, Copy)]
 struct Coalesce {
@@ -5278,7 +5854,8 @@ struct Coalesce {
 /// client sees them in order), and each item keeps its UTF-16 length as it grows. A
 /// `command_output` item keeps only its tail, as the host does; a subscriber that falls more than
 /// [goat2_contracts::limits::COMMAND_OUTPUT_BEHIND_UTF16] units behind on one gets the tail again
-/// (a `replace` append) instead of the appends (v1 CommandOutputHub.ts).
+/// (a `replace` append) instead of the appends (v1 CommandOutputHub.ts). A `widget_html` item uses
+/// adaptive 120ms / 8 KiB coalescing and caps its live buffer at `WIDGET_STREAM_MAX_BYTES` (256 KiB).
 #[derive(Default)]
 struct Streams {
     texts: HashMap<ItemId, Stream>,
@@ -5293,12 +5870,13 @@ struct Streams {
     /// Items with unsent text, in the order their first unsent delta came.
     pending: Vec<ItemId>,
     pending_bytes: usize,
+    pending_widget_bytes: usize,
 }
 struct Stream {
     /// The host's stream id ([crate::api::StreamingItem::stream]).
     stream: u64,
     kind: goat2_contracts::ContentStreamKind,
-    /// The stream from `base` on (a `command_output` item: its tail).
+    /// The stream from `base` on (a `command_output` item: its tail; a `widget_html` item: capped at 256 KiB).
     text: String,
     /// UTF-16 code units of the whole stream (wire offsets count those).
     units: u64,
@@ -5308,8 +5886,14 @@ struct Stream {
     unsent: Option<(u64, String)>,
     /// Send the tail as a replace append at the next flush instead of `unsent`.
     replace: bool,
+    /// True once a `widget_html` stream hit `WIDGET_STREAM_MAX_BYTES` and emitted its truncation flag.
+    widget_truncated: bool,
 }
 impl Stream {
+    fn is_widget(&self) -> bool {
+        self.kind == goat2_contracts::ContentStreamKind::WidgetHtml
+    }
+
     /// Cut a `command_output` tail back to the limit once it passed the limit plus the slack.
     fn keep_tail(&mut self) {
         if self.kind == goat2_contracts::ContentStreamKind::CommandOutput {
@@ -5331,7 +5915,35 @@ impl Stream {
         (self.base + dropped, &self.text[cut..])
     }
 }
+
+fn cap_widget_text(text: &str) -> (String, bool) {
+    let cap = goat2_contracts::limits::WIDGET_STREAM_MAX_BYTES;
+    if text.len() <= cap {
+        return (text.to_owned(), false);
+    }
+    let mut end = cap.saturating_sub(WIDGET_TRUNCATED_MARKER.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::with_capacity(end + WIDGET_TRUNCATED_MARKER.len());
+    out.push_str(&text[..end]);
+    out.push_str(WIDGET_TRUNCATED_MARKER);
+    (out, true)
+}
+
 impl Streams {
+    fn has_pending_non_widget(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|id| self.texts.get(id).is_some_and(|s| !s.is_widget()))
+    }
+
+    fn has_pending_widget(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|id| self.texts.get(id).is_some_and(Stream::is_widget))
+    }
+
     /// The item's stream if the host still has it live; an ended one is forgotten.
     fn live(&mut self, host: &dyn WsHost, id: &ThreadId, item_id: &ItemId) -> Option<&Stream> {
         let stream = self.texts.get(item_id)?.stream;
@@ -5346,8 +5958,14 @@ impl Streams {
     /// Drop an item's stream and its unsent text.
     fn forget(&mut self, item_id: &ItemId) {
         if let Some(stream) = self.texts.remove(item_id) {
+            let is_widget = stream.is_widget();
             if let Some((_, unsent)) = stream.unsent {
-                self.pending_bytes = self.pending_bytes.saturating_sub(unsent.len());
+                if is_widget {
+                    self.pending_widget_bytes =
+                        self.pending_widget_bytes.saturating_sub(unsent.len());
+                } else {
+                    self.pending_bytes = self.pending_bytes.saturating_sub(unsent.len());
+                }
             }
             self.pending.retain(|id| id != item_id);
         }
@@ -5367,6 +5985,13 @@ impl Streams {
         let ids: Vec<u64> = items.iter().map(|item| item.stream).collect();
         let live = host.live_streams(id, &ids);
         for item in items.into_iter().filter(|item| live.contains(&item.stream)) {
+            let raw_units = utf16_len(&item.text);
+            let (text, widget_truncated) =
+                if item.stream_kind == goat2_contracts::ContentStreamKind::WidgetHtml {
+                    cap_widget_text(&item.text)
+                } else {
+                    (item.text, false)
+                };
             send(
                 tx,
                 HostFrame::TextAppend {
@@ -5376,21 +6001,22 @@ impl Streams {
                     item_id: item.item_id.clone(),
                     offset: item.base,
                     stream_kind: wire_kind(item.stream_kind),
-                    text: item.text.clone(),
+                    text: text.clone(),
                     replace: true,
                 },
             );
-            let units = item.base + utf16_len(&item.text);
+            let units = item.base + raw_units;
             self.texts.insert(
                 item.item_id,
                 Stream {
                     stream: item.stream,
                     kind: item.stream_kind,
-                    text: item.text,
+                    text,
                     units,
                     base: item.base,
                     unsent: None,
                     replace: false,
+                    widget_truncated,
                 },
             );
         }
@@ -5421,9 +6047,72 @@ impl Streams {
             base: 0,
             unsent: None,
             replace: false,
+            widget_truncated: false,
         });
         if offset == stream.units {
             let units = utf16_len(&text);
+            if stream.is_widget() {
+                stream.units += units;
+                if stream.widget_truncated {
+                    return true;
+                }
+                let cap = goat2_contracts::limits::WIDGET_STREAM_MAX_BYTES;
+                if stream.text.len() + text.len() > cap {
+                    let max_content = cap.saturating_sub(WIDGET_TRUNCATED_MARKER.len());
+                    stream.widget_truncated = true;
+                    if stream.text.len() <= max_content {
+                        let mut cut = text.len().min(max_content - stream.text.len());
+                        while cut > 0 && !text.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        let mut emitted =
+                            String::with_capacity(cut + WIDGET_TRUNCATED_MARKER.len());
+                        emitted.push_str(&text[..cut]);
+                        emitted.push_str(WIDGET_TRUNCATED_MARKER);
+                        let wire_offset = utf16_len(&stream.text);
+                        stream.text.push_str(&emitted);
+                        if !stream.replace && stream.unsent.is_none() {
+                            self.pending.push(item_id);
+                        }
+                        if !stream.replace {
+                            self.pending_widget_bytes += emitted.len();
+                            match &mut stream.unsent {
+                                Some((_, unsent)) => unsent.push_str(&emitted),
+                                None => stream.unsent = Some((wire_offset, emitted)),
+                            }
+                        }
+                    } else {
+                        let mut cut = max_content.min(stream.text.len());
+                        while cut > 0 && !stream.text.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        stream.text.truncate(cut);
+                        stream.text.push_str(WIDGET_TRUNCATED_MARKER);
+                        if let Some((_, dropped)) = stream.unsent.take() {
+                            self.pending_widget_bytes =
+                                self.pending_widget_bytes.saturating_sub(dropped.len());
+                        }
+                        if !stream.replace {
+                            self.pending.push(item_id);
+                        }
+                        stream.replace = true;
+                    }
+                    return true;
+                }
+                let wire_offset = utf16_len(&stream.text);
+                stream.text.push_str(&text);
+                if !stream.replace && stream.unsent.is_none() {
+                    self.pending.push(item_id);
+                }
+                if !stream.replace {
+                    self.pending_widget_bytes += text.len();
+                    match &mut stream.unsent {
+                        Some((_, unsent)) => unsent.push_str(&text),
+                        None => stream.unsent = Some((wire_offset, text)),
+                    }
+                }
+                return true;
+            }
             stream.text.push_str(&text);
             stream.units += units;
             stream.keep_tail();
@@ -5469,8 +6158,29 @@ impl Streams {
             text_matches_at(&stream.text, 0, overlap)
         } else {
             // Already included in the snapshot.
-            offset < stream.units && text_matches_at(&stream.text, offset - stream.base, &text)
+            offset < stream.units
+                && (stream.widget_truncated
+                    || text_matches_at(&stream.text, offset - stream.base, &text))
         }
+    }
+
+    fn flush(&mut self, host: &dyn WsHost, tx: &Tx, full: &Tx, sub: &str, id: &ThreadId) {
+        self.flush_matching(host, tx, full, sub, id, |_| true);
+    }
+
+    fn flush_non_widget(
+        &mut self,
+        host: &dyn WsHost,
+        tx: &Tx,
+        full: &Tx,
+        sub: &str,
+        id: &ThreadId,
+    ) {
+        self.flush_matching(host, tx, full, sub, id, |s| !s.is_widget());
+    }
+
+    fn flush_widget(&mut self, host: &dyn WsHost, tx: &Tx, full: &Tx, sub: &str, id: &ThreadId) {
+        self.flush_matching(host, tx, full, sub, id, Stream::is_widget);
     }
 
     /// `full` is the subscription's whole-burst sender: an item whose unsent text is larger
@@ -5483,10 +6193,30 @@ impl Streams {
     /// Until [Streams::past_replay], only streams still live now are sent ([WsHost::live_streams],
     /// one lookup per flush, no frame sent while the host's lock is held): the others are
     /// forgotten with their unsent text, whatever was queued before the subscription's replay.
-    fn flush(&mut self, host: &dyn WsHost, tx: &Tx, full: &Tx, sub: &str, id: &ThreadId) {
+    fn flush_matching(
+        &mut self,
+        host: &dyn WsHost,
+        tx: &Tx,
+        full: &Tx,
+        sub: &str,
+        id: &ThreadId,
+        mut include: impl FnMut(&Stream) -> bool,
+    ) {
+        let mut to_flush = Vec::new();
+        let mut remaining = Vec::new();
+        for item_id in std::mem::take(&mut self.pending) {
+            if self.texts.get(&item_id).is_some_and(&mut include) {
+                to_flush.push(item_id);
+            } else if self.texts.contains_key(&item_id) {
+                remaining.push(item_id);
+            }
+        }
+        self.pending = remaining;
+        if to_flush.is_empty() {
+            return;
+        }
         let mut burst = false;
-        let ids: Vec<u64> = self
-            .pending
+        let ids: Vec<u64> = to_flush
             .iter()
             .filter_map(|item_id| self.texts.get(item_id).map(|stream| stream.stream))
             .collect();
@@ -5497,22 +6227,38 @@ impl Streams {
         } else {
             host.live_streams(id, &ids)
         };
-        for item_id in std::mem::take(&mut self.pending) {
+        for item_id in to_flush {
             if self
                 .texts
                 .get(&item_id)
                 .is_some_and(|stream| !live.contains(&stream.stream))
             {
-                self.texts.remove(&item_id);
+                if let Some(removed) = self.texts.remove(&item_id)
+                    && let Some((_, ref unsent)) = removed.unsent
+                {
+                    if removed.is_widget() {
+                        self.pending_widget_bytes =
+                            self.pending_widget_bytes.saturating_sub(unsent.len());
+                    } else {
+                        self.pending_bytes = self.pending_bytes.saturating_sub(unsent.len());
+                    }
+                }
                 continue;
             }
             let Some(stream) = self.texts.get_mut(&item_id) else {
                 continue;
             };
+            let is_widget = stream.is_widget();
             let (mut offset, text, mut replace) = if std::mem::take(&mut stream.replace) {
                 let (base, text) = stream.sendable();
                 (base, text.to_owned(), true)
             } else if let Some((offset, text)) = stream.unsent.take() {
+                if is_widget {
+                    self.pending_widget_bytes =
+                        self.pending_widget_bytes.saturating_sub(text.len());
+                } else {
+                    self.pending_bytes = self.pending_bytes.saturating_sub(text.len());
+                }
                 (offset, text, false)
             } else {
                 continue;
@@ -5554,7 +6300,6 @@ impl Streams {
                 );
             }
         }
-        self.pending_bytes = 0;
         if burst {
             tx.burst_done();
         }
@@ -5711,6 +6456,9 @@ mod tests {
         search: std::sync::Mutex<Option<Arc<crate::search::SearchIndex>>>,
         /// Optional fleet snapshot for `subscribe_fleet` / `subscribe_fleet_summary` tests.
         fleet_snapshot: std::sync::Mutex<Option<Result<goat2_contracts::FleetSnapshot, String>>>,
+        /// What [WsHost::fleet_usage] answers (lane goat2_p6_fleet_usage); None: not served.
+        fleet_usage:
+            std::sync::Mutex<Option<Result<Vec<goat2_contracts::FleetMachineUsage>, String>>>,
         host_status_tick: tokio::sync::watch::Sender<u64>,
         /// What [WsHost::read_refreshed_since] answers from: (thread, newest cardSeq at the mark).
         read_refreshed: std::sync::Mutex<Vec<(ThreadId, u64)>>,
@@ -5839,6 +6587,12 @@ mod tests {
         }
         fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
             self.fleet_snapshot.lock().unwrap().clone()
+        }
+        fn fleet_usage(&self) -> Option<Result<Vec<goat2_contracts::FleetMachineUsage>, String>> {
+            self.fleet_usage.lock().unwrap().clone()
+        }
+        fn serves_fleet_usage(&self) -> bool {
+            self.fleet_usage.lock().unwrap().is_some()
         }
         fn watch_inbox(
             &self,
@@ -6009,6 +6763,7 @@ mod tests {
             store_override: std::sync::Mutex::new(None),
             search: Default::default(),
             fleet_snapshot: std::sync::Mutex::new(None),
+            fleet_usage: std::sync::Mutex::new(None),
             host_status_tick: tokio::sync::watch::channel(0).0,
             screen_relay: Arc::new(crate::screen::relay::TabRelay::with_credential(
                 crate::screen::relay::new_credential(),
@@ -6588,6 +7343,364 @@ mod tests {
         );
         assert!(!seen.fresh(&x, 50));
         assert!(!seen.fresh(&x, 45));
+    }
+
+    #[tokio::test]
+    async fn browser_owners_replay_and_stream_on_thread_subscription() {
+        use goat2_contracts::screen_relay::{
+            ScreenRelayEpoch, ScreenRelayThreadKey, ScreenTabController, ScreenTabEventKind,
+        };
+        let (_dir, host, url) = setup().await;
+        let relay = &host.screen_relay;
+        relay.set_environment("env".into());
+        let seq = relay.attach(
+            ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
+            Arc::new(|_, _| true),
+        );
+        let key = ScreenRelayThreadKey::new("env:t").unwrap();
+        let tab = goat2_contracts::screen_relay::ScreenTabRef {
+            thread_id: ThreadId::new("env:t"),
+            tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new("tab").unwrap(),
+            generation: 1,
+        };
+        assert!(relay.event_with_controller(
+            seq,
+            &key,
+            &tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Agent)
+        ));
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_thread", "subId":"s", "threadId":"t"}),
+        )
+        .await;
+        loop {
+            if read(&mut ws).await["type"] == "thread_caught_up" {
+                break;
+            }
+        }
+        assert_eq!(read(&mut ws).await["text"], "hello");
+        let replay = tokio::time::timeout(Duration::from_secs(1), read(&mut ws))
+            .await
+            .unwrap_or_default();
+        assert_eq!(replay["type"], "browser_tab_owner");
+        assert_eq!(replay["owner"], "agent");
+        let owner_marker = read(&mut ws).await;
+        assert_eq!(owner_marker["type"], "browser_tab_owners_caught_up");
+        assert_eq!(owner_marker["ownerEpoch"], relay.owner_epoch());
+        assert!(relay.event_with_controller(
+            seq,
+            &key,
+            &tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Human)
+        ));
+        let live = read(&mut ws).await;
+        assert_eq!(live["owner"], "person");
+        assert!(live["sequence"].as_u64().unwrap() > replay["sequence"].as_u64().unwrap());
+        relay.detach(seq);
+        assert_eq!(read(&mut ws).await["owner"], "unknown");
+    }
+
+    #[tokio::test]
+    async fn owner_broadcast_lag_replays_owners_and_keeps_thread_stream_live() {
+        use goat2_contracts::screen_relay::{
+            ScreenRelayEpoch, ScreenRelayThreadKey, ScreenTabController, ScreenTabEventKind,
+        };
+        let (_dir, host, _url) = setup().await;
+        let relay = &host.screen_relay;
+        relay.set_environment("env".into());
+        let seq = relay.attach(
+            ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
+            Arc::new(|_, _| true),
+        );
+        let key = ScreenRelayThreadKey::new("env:t").unwrap();
+        let tab = goat2_contracts::screen_relay::ScreenTabRef {
+            thread_id: ThreadId::new("env:t"),
+            tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new("tab").unwrap(),
+            generation: 1,
+        };
+        assert!(relay.event_with_controller(
+            seq,
+            &key,
+            &tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Agent)
+        ));
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let tx = Tx::new(sender, 64 << 20).for_subscription();
+        let (_resync, resync_rx) = mpsc::unbounded_channel();
+        let handle = tokio::spawn(thread(
+            host.clone(),
+            tx,
+            "s".into(),
+            ThreadId::new("t"),
+            None,
+            TailBudget::from_subscribe(None, None, None),
+            false,
+            false,
+            resync_rx,
+            Coalesce {
+                every: Duration::from_millis(50),
+                bytes: 1024,
+            },
+            true,
+        ));
+        loop {
+            let item = receiver
+                .recv()
+                .await
+                .expect("initial subscription remains open");
+            let value: Value = serde_json::from_str(&item.into_text()).unwrap();
+            if value["type"] == "browser_tab_owners_caught_up" {
+                break;
+            }
+        }
+        // This current-thread test does not yield during the burst: it deterministically exceeds
+        // the relay broadcast's 4096-entry capacity before the subscription can receive.
+        for _ in 0..4097 {
+            assert!(relay.event_with_controller(
+                seq,
+                &key,
+                &tab,
+                &ScreenTabEventKind::State,
+                None,
+                Some(&ScreenTabController::Human)
+            ));
+        }
+        let mut caught_up = false;
+        let mut replay = false;
+        let mut fenced = false;
+        loop {
+            let item = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+                .await
+                .expect("recovery must answer")
+                .expect("thread subscription survives owner lag");
+            let value: Value = serde_json::from_str(&item.into_text()).unwrap();
+            if value["code"] == "owner_stream_lagged" {
+                fenced = true;
+            }
+            if value["type"] == "thread_caught_up" || value["type"] == "browser_tab_owner" {
+                assert!(fenced, "fence precedes replay");
+            }
+            caught_up |= value["type"] == "thread_caught_up";
+            replay |= value["type"] == "browser_tab_owner" && value["owner"] == "person";
+            if value["type"] == "browser_tab_owners_caught_up" {
+                break;
+            }
+        }
+        assert!(
+            fenced && caught_up && replay,
+            "recovery fences, then replays thread and current owner"
+        );
+        let line = host
+            .store
+            .append(
+                &ThreadId::from("t"),
+                vec![LogEvent::ThreadChanged(Box::default())],
+            )
+            .unwrap()
+            .lines
+            .remove(0);
+        host.lines.send(ThreadLive::Line(Arc::new(line))).unwrap();
+        let item = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+            .await
+            .expect("later live line must arrive")
+            .expect("subscription remains live");
+        let value: Value = serde_json::from_str(&item.into_text()).unwrap();
+        assert_eq!(value["type"], "thread_event");
+        assert_eq!(value["line"]["seq"], 2);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn dropped_owner_under_queue_pressure_fences_then_resumes_thread() {
+        use goat2_contracts::screen_relay::{
+            ScreenRelayEpoch, ScreenRelayThreadKey, ScreenTabController, ScreenTabEventKind,
+        };
+        let (_dir, host, _url) = setup().await;
+        let relay = &host.screen_relay;
+        relay.set_environment("env".into());
+        let seq = relay.attach(
+            ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
+            Arc::new(|_, _| true),
+        );
+        let key = ScreenRelayThreadKey::new("env:t").unwrap();
+        let tab = goat2_contracts::screen_relay::ScreenTabRef {
+            thread_id: ThreadId::new("env:t"),
+            tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new("tab").unwrap(),
+            generation: 1,
+        };
+        assert!(relay.event_with_controller(
+            seq,
+            &key,
+            &tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Agent)
+        ));
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let tx = Tx::new(sender, 64 << 20).for_subscription();
+        let pressure = tx.clone();
+        let (_resync, resync_rx) = mpsc::unbounded_channel();
+        let handle = tokio::spawn(thread(
+            host.clone(),
+            tx,
+            "s".into(),
+            ThreadId::new("t"),
+            None,
+            TailBudget::from_subscribe(None, None, None),
+            false,
+            false,
+            resync_rx,
+            Coalesce {
+                every: Duration::from_millis(50),
+                bytes: 1024,
+            },
+            true,
+        ));
+        loop {
+            let item = receiver
+                .recv()
+                .await
+                .expect("initial subscription remains open");
+            let value: Value = serde_json::from_str(&item.into_text()).unwrap();
+            if value["type"] == "browser_tab_owners_caught_up" {
+                break;
+            }
+        }
+        pressure.queued.store(128 << 20, Ordering::SeqCst);
+        assert!(relay.event_with_controller(
+            seq,
+            &key,
+            &tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Human)
+        ));
+        let fence = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+            .await
+            .expect("fence must arrive")
+            .expect("subscription remains open");
+        let fence: Value = serde_json::from_str(&fence.into_text()).unwrap();
+        assert_eq!(fence["code"], "owner_stream_lagged");
+        // The real socket writer accounts for draining; release the artificial pressure.
+        pressure.queued.store(0, Ordering::SeqCst);
+        let mut replay = false;
+        loop {
+            let item = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+                .await
+                .expect("replay must arrive")
+                .expect("subscription remains open");
+            let value: Value = serde_json::from_str(&item.into_text()).unwrap();
+            replay |= value["type"] == "browser_tab_owner" && value["owner"] == "person";
+            if value["type"] == "browser_tab_owners_caught_up" {
+                break;
+            }
+        }
+        assert!(
+            replay,
+            "the dropped owner comes back from the relay snapshot"
+        );
+        let line = host
+            .store
+            .append(
+                &ThreadId::from("t"),
+                vec![LogEvent::ThreadChanged(Box::default())],
+            )
+            .unwrap()
+            .lines
+            .remove(0);
+        host.lines.send(ThreadLive::Line(Arc::new(line))).unwrap();
+        let item = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+            .await
+            .expect("later live line must arrive")
+            .expect("subscription remains live");
+        let value: Value = serde_json::from_str(&item.into_text()).unwrap();
+        assert_eq!(value["type"], "thread_event");
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn non_local_thread_subscription_does_not_send_browser_owners() {
+        use goat2_contracts::screen_relay::{
+            ScreenRelayEpoch, ScreenRelayThreadKey, ScreenTabController, ScreenTabEventKind,
+        };
+        let (_dir, host, _url) = setup().await;
+        let relay = &host.screen_relay;
+        relay.set_environment("env".into());
+        let seq = relay.attach(
+            ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
+            Arc::new(|_, _| true),
+        );
+        let key = ScreenRelayThreadKey::new("env:t").unwrap();
+        let tab = goat2_contracts::screen_relay::ScreenTabRef {
+            thread_id: ThreadId::new("env:t"),
+            tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new("tab").unwrap(),
+            generation: 1,
+        };
+        assert!(relay.event_with_controller(
+            seq,
+            &key,
+            &tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Agent)
+        ));
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let tx = Tx::new(sender, 1 << 20).for_subscription();
+        let (_resync, resync_rx) = mpsc::unbounded_channel();
+        let handle = tokio::spawn(thread(
+            host.clone(),
+            tx,
+            "s".into(),
+            ThreadId::new("t"),
+            None,
+            TailBudget::from_subscribe(None, None, None),
+            false,
+            false,
+            resync_rx,
+            Coalesce {
+                every: Duration::from_millis(50),
+                bytes: 1024,
+            },
+            false,
+        ));
+        let mut seen_caught_up = false;
+        loop {
+            let outgoing = receiver.recv().await.unwrap();
+            let frame: serde_json::Value = serde_json::from_str(&outgoing.into_text()).unwrap();
+            assert_ne!(frame["type"], "browser_tab_owner");
+            assert_ne!(frame["type"], "browser_tab_owners_caught_up");
+            seen_caught_up |= frame["type"] == "thread_caught_up";
+            if seen_caught_up && frame["text"] == "hello" {
+                break;
+            }
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), receiver.recv())
+                .await
+                .is_err()
+        );
+        relay.event_with_controller(
+            seq,
+            &key,
+            &tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Human),
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), receiver.recv())
+                .await
+                .is_err()
+        );
+        handle.abort();
     }
 
     #[tokio::test]
@@ -9464,6 +10577,7 @@ mod tests {
             store_override: std::sync::Mutex::new(None),
             search: Default::default(),
             fleet_snapshot: std::sync::Mutex::new(None),
+            fleet_usage: std::sync::Mutex::new(None),
             host_status_tick: tokio::sync::watch::channel(0).0,
             screen_relay: Arc::new(crate::screen::relay::TabRelay::with_credential(
                 crate::screen::relay::new_credential(),
@@ -9522,6 +10636,129 @@ mod tests {
         }
         assert_eq!(text, "😀".repeat(100));
         assert!(frames <= 5, "{frames} frames for 100 deltas");
+    }
+
+    #[tokio::test]
+    async fn widget_html_uses_adaptive_120ms_8kib_coalescing_and_256kib_cap() {
+        assert_eq!(WIDGET_COALESCE_EVERY, Duration::from_millis(120));
+        assert_eq!(WIDGET_COALESCE_BYTES, 8 * 1024);
+
+        let (_dir, host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        subscribe_to_snapshot(&mut ws).await;
+
+        // 1. Small widget_html deltas coalesce into a single frame on the 120ms tick.
+        let kind = goat2_contracts::ContentStreamKind::WidgetHtml;
+        let parts = ["<div class=\"card\">", "<span>Hello</span>", "</div>"];
+        let mut off = 0u64;
+        for part in parts {
+            host.lines
+                .send(ThreadLive::Text {
+                    stream: 1,
+                    item_id: ItemId::from("widget-1"),
+                    stream_kind: kind,
+                    offset: off,
+                    text: part.into(),
+                })
+                .unwrap();
+            off += part.encode_utf16().count() as u64;
+        }
+        let frame = read(&mut ws).await;
+        assert_eq!(frame["type"], "text_append");
+        assert_eq!(frame["itemId"], "widget-1");
+        assert_eq!(frame["streamKind"], "widget_html");
+        assert_eq!(frame["offset"], 0);
+        assert_eq!(
+            frame["text"],
+            "<div class=\"card\"><span>Hello</span></div>"
+        );
+
+        // 2. Exceeding 256 KiB caps the live widget buffer with the truncation marker
+        // and drops subsequent deltas without desyncing offsets.
+        let cap = goat2_contracts::limits::WIDGET_STREAM_MAX_BYTES;
+        let chunk = "x".repeat(64 * 1024);
+        let mut w_off = 0u64;
+        for _ in 0..5 {
+            host.lines
+                .send(ThreadLive::Text {
+                    stream: 1,
+                    item_id: ItemId::from("widget-big"),
+                    stream_kind: kind,
+                    offset: w_off,
+                    text: chunk.clone(),
+                })
+                .unwrap();
+            w_off += chunk.encode_utf16().count() as u64;
+        }
+        let mut received = String::new();
+        while !received.contains(WIDGET_TRUNCATED_MARKER) {
+            let v = read(&mut ws).await;
+            assert_eq!(v["type"], "text_append");
+            assert_eq!(v["itemId"], "widget-big");
+            assert_eq!(v["streamKind"], "widget_html");
+            if v["replace"] == true {
+                received.clear();
+            }
+            received.push_str(v["text"].as_str().unwrap());
+        }
+        assert!(
+            received.len() <= cap,
+            "capped widget stream {} must be <= {cap}",
+            received.len()
+        );
+        assert!(received.ends_with(WIDGET_TRUNCATED_MARKER));
+
+        // 3. Requesting resync_item returns a replace:true snapshot still capped at 256 KiB.
+        write(
+            &mut ws,
+            json!({"type": "resync_item", "subId": "s", "itemId": "widget-big"}),
+        )
+        .await;
+        let snap = read(&mut ws).await;
+        assert_eq!(snap["type"], "text_append");
+        assert_eq!(snap["itemId"], "widget-big");
+        assert_eq!(snap["streamKind"], "widget_html");
+        assert_eq!(snap["replace"], true);
+        let snap_text = snap["text"].as_str().unwrap();
+        assert!(snap_text.len() <= cap);
+        assert!(snap_text.ends_with(WIDGET_TRUNCATED_MARKER));
+    }
+
+    #[tokio::test]
+    async fn widget_html_coalesces_fresh_burst_after_idle_gap() {
+        let (_dir, host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        subscribe_to_snapshot(&mut ws).await;
+
+        let kind = goat2_contracts::ContentStreamKind::WidgetHtml;
+        for (item_id, body) in [
+            ("widget-after-idle-1", "<p>Burst 1</p>"),
+            ("widget-after-idle-2", "<p>Burst 2</p>"),
+        ] {
+            // Stay idle past one full 120ms coalescing interval before starting a fresh burst;
+            // the first delta must re-arm the 120ms window instead of flushing on an expired tick.
+            tokio::time::sleep(WIDGET_COALESCE_EVERY + Duration::from_millis(40)).await;
+            let parts = ["<section>", body, "</section>"];
+            let mut off = 0u64;
+            for part in parts {
+                host.lines
+                    .send(ThreadLive::Text {
+                        stream: 1,
+                        item_id: ItemId::from(item_id),
+                        stream_kind: kind,
+                        offset: off,
+                        text: part.into(),
+                    })
+                    .unwrap();
+                off += part.encode_utf16().count() as u64;
+            }
+            let frame = read(&mut ws).await;
+            assert_eq!(frame["type"], "text_append");
+            assert_eq!(frame["itemId"], item_id);
+            assert_eq!(frame["streamKind"], "widget_html");
+            assert_eq!(frame["offset"], 0);
+            assert_eq!(frame["text"], format!("<section>{body}</section>"));
+        }
     }
 
     /// Item B (v1 CommandOutputHub.ts): the subscription snapshot is a replace append, and a
@@ -12944,6 +14181,7 @@ mod tests {
                     waiting_thread_ids: Vec::new(),
                     max_runs: None,
                 },
+                folders_not_responding: Vec::new(),
             }),
             cached: None,
             work: Some(goat2_contracts::FleetMachineWork {
@@ -12992,6 +14230,132 @@ mod tests {
         assert_eq!(summaries[2].waiting, None);
         assert_eq!(summaries[2].threads, None);
         assert_eq!(summaries[2].agents, None);
+    }
+
+    fn test_machine_usage(node: &str, used: f64) -> goat2_contracts::FleetMachineUsage {
+        let usage: goat2_contracts::ProviderWireUsage = serde_json::from_value(json!({
+            "providerInstanceId": "codex",
+            "checkedAt": "2026-12-05T10:00:00Z",
+            "windows": [{"id": "weekly", "kind": "weekly", "label": "Weekly", "usedPercent": used}],
+            "accountKey": "acct1_209ea5a025a585fb35f58fc2277231cf",
+            "accountLabel": "d\u{2022}\u{2022}\u{2022}@example.com"
+        }))
+        .unwrap();
+        goat2_contracts::FleetMachineUsage {
+            machine: MachineRef {
+                node_id: node.into(),
+                name: node.into(),
+            },
+            state: goat2_contracts::MachineState::Online,
+            last_seen_at: None,
+            providers: vec![goat2_contracts::FleetProviderUsage {
+                instance_id: "codex".into(),
+                driver: "codex".into(),
+                display_name: None,
+                usage,
+            }],
+        }
+    }
+
+    /// Lane goat2_p6_fleet_usage: a host that does not serve the feed refuses it.
+    #[tokio::test]
+    async fn subscribe_fleet_usage_is_refused_where_not_served() {
+        let (_dir, host, url) = setup().await;
+        *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
+            machines: Vec::new(),
+            alerts: Vec::new(),
+        }));
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type": "subscribe_fleet_usage", "subId": "fu"}),
+        )
+        .await;
+        let refused = read_until(&mut ws, |f| f["type"] == "error" && f["subId"] == "fu").await;
+        assert_eq!(refused["code"], "not_available", "{refused}");
+    }
+
+    /// Lane goat2_p6_fleet_usage: 100 machines go out whole once; then a wake that changes no
+    /// reading sends nothing, one machine's new reading sends that machine alone, and a machine
+    /// whose readings went is removed.
+    #[tokio::test]
+    async fn subscribe_fleet_usage_100_machines_sends_only_changed_machines() {
+        let (_dir, host, url) = setup().await;
+        let fleet = |changed: Option<u32>, dropped: Option<u32>| {
+            (0..100u32)
+                .filter(|i| Some(*i) != dropped)
+                .map(|i| {
+                    let used = if Some(i) == changed { 90.0 } else { 10.0 };
+                    test_machine_usage(&format!("node-{i:03}"), used)
+                })
+                .collect::<Vec<_>>()
+        };
+        *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
+            machines: Vec::new(),
+            alerts: Vec::new(),
+        }));
+        *host.fleet_usage.lock().unwrap() = Some(Ok(fleet(None, None)));
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type": "subscribe_fleet_usage", "subId": "fu"}),
+        )
+        .await;
+        let first = read_until(&mut ws, |f| {
+            f["type"] == "fleet_usage" && f["subId"] == "fu"
+        })
+        .await;
+        assert_eq!(first["seq"], 1);
+        let machines = first["machines"].as_array().unwrap();
+        assert_eq!(machines.len(), 100);
+        assert_eq!(machines[0]["machine"]["nodeId"], "node-000");
+        assert_eq!(
+            machines[0]["providers"][0]["usage"]["accountKey"],
+            "acct1_209ea5a025a585fb35f58fc2277231cf"
+        );
+        let whole_bytes = first.to_string().len();
+        assert!(
+            whole_bytes < 100 * 1024,
+            "100 machines in {whole_bytes} bytes"
+        );
+
+        // Unchanged readings: wakes send nothing (the next delta is seq 2), also when every
+        // machine was just read again (lastSeenAt moves on each 15 s status read; review r1 P1).
+        host.host_status_tick.send_modify(|n| *n += 1);
+        let mut seen_again = fleet(None, None);
+        for machine in &mut seen_again {
+            machine.last_seen_at = Some("2026-12-05T10:00:15Z".into());
+        }
+        *host.fleet_usage.lock().unwrap() = Some(Ok(seen_again));
+        host.host_status_tick.send_modify(|n| *n += 1);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        *host.fleet_usage.lock().unwrap() = Some(Ok(fleet(Some(42), None)));
+        host.host_status_tick.send_modify(|n| *n += 1);
+        let delta = read_until(&mut ws, |f| {
+            f["type"] == "fleet_usage_delta" && f["subId"] == "fu"
+        })
+        .await;
+        assert_eq!(
+            delta["seq"], 2,
+            "unchanged wakes must send nothing: {delta}"
+        );
+        let updated = delta["updated"].as_array().unwrap();
+        assert_eq!(updated.len(), 1, "{delta}");
+        assert_eq!(updated[0]["machine"]["nodeId"], "node-042");
+        assert!(delta.get("removed").is_none(), "{delta}");
+        assert!(delta.to_string().len() < whole_bytes / 20, "{delta}");
+
+        *host.fleet_usage.lock().unwrap() = Some(Ok(fleet(Some(42), Some(7))));
+        host.host_status_tick.send_modify(|n| *n += 1);
+        let removed = read_until(&mut ws, |f| {
+            f["type"] == "fleet_usage_delta" && f["subId"] == "fu" && f["seq"] == 3
+        })
+        .await;
+        assert_eq!(removed["removed"], json!(["node-007"]), "{removed}");
+        assert!(removed.get("updated").is_none(), "{removed}");
+        let parsed: HostFrame = serde_json::from_value(removed).unwrap();
+        assert!(matches!(parsed, HostFrame::FleetUsageDelta { seq: 3, .. }));
     }
 
     #[tokio::test]
@@ -13509,6 +14873,66 @@ mod tests {
             goat2_contracts::PreviewFrameEvent::Unavailable {
                 reason: goat2_contracts::PreviewFrameNoPicture::Private,
             }
+        );
+    }
+
+    #[test]
+    fn bounded_git_progress_sink_caps_memory_for_noisy_hook_on_stalled_client() {
+        let cap = 4_096usize;
+        let (raw_tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
+        let tx = Tx::new(raw_tx, cap);
+        let sink = make_bounded_git_progress_sink(
+            tx.clone(),
+            "req-noisy".to_owned(),
+            "/repo".to_owned(),
+            goat2_contracts::GitStackedAction::Commit,
+            None,
+        );
+
+        // Simulate a noisy hook emitting 5,000 output lines to a completely stalled client.
+        sink(goat2_contracts::GitActionProgressEvent::HookStarted {
+            hook_name: "pre-commit".to_owned(),
+        });
+        for i in 0..5_000 {
+            sink(goat2_contracts::GitActionProgressEvent::HookOutput {
+                hook_name: Some("pre-commit".to_owned()),
+                stream: goat2_contracts::GitActionProgressStream::Stderr,
+                text: format!("noisy line {i:05} {}", "x".repeat(120)),
+            });
+        }
+        // HookOutput must never grow the queue past half the cap.
+        let queued_after_flood = tx.queued.load(Ordering::SeqCst);
+        assert!(
+            queued_after_flood <= cap / 2,
+            "HookOutput exceeded half queue cap: {queued_after_flood} > {}",
+            cap / 2
+        );
+
+        // Lifecycle frames still fit in the reserved upper half of `tx.cap`.
+        sink(goat2_contracts::GitActionProgressEvent::HookFinished {
+            hook_name: "pre-commit".to_owned(),
+            exit_code: Some(0),
+            duration_ms: Some(12),
+        });
+        assert!(tx.queued.load(Ordering::SeqCst) <= cap);
+
+        let mut saw_started = false;
+        let mut saw_finished = false;
+        let mut output_frames = 0usize;
+        while let Ok(frame) = rx.try_recv() {
+            let v: serde_json::Value = serde_json::from_str(&frame.into_text()).unwrap();
+            match v["event"]["kind"].as_str() {
+                Some("hook_started") => saw_started = true,
+                Some("hook_finished") => saw_finished = true,
+                Some("hook_output") => output_frames += 1,
+                _ => {}
+            }
+        }
+        assert!(saw_started, "hook_started must be delivered");
+        assert!(saw_finished, "hook_finished must survive hook_output flood");
+        assert!(
+            output_frames > 0 && output_frames < 50,
+            "got {output_frames}"
         );
     }
 }

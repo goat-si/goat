@@ -59,11 +59,12 @@ pub const PERSONAL_DATA_RULE: &str = "Personal data rule: read browser memory or
 /// (`goat_thread_launch`) is reserved for explicit separate top-level sidebar threads, questions
 /// to the person go through `goat_ask` (`request.ask`), and notes through
 /// `goat_bot_notes_change` (`bot.notes_change`) / `goat_bot_notes_read` (`bot.notes_read`).
-pub const SESSION_RULES: [&str; 6] = [
+pub const SESSION_RULES: [&str; 7] = [
     "You are GOAT Bot's working session for one conversation. GOAT sends each message from the person as its own message. Discover GOAT paths with goat_describe and run them via goat_call {path, args} or the listed goat_* tool name.",
-    "Keep each turn short: anything that needs more than about a minute goes to a bounded worker task with task.create or thread.start (goat_thread_start, mode async) so it reports back here and the next message is not stuck behind it. Use thread.launch (goat_thread_launch) only when the person explicitly asks for a separate top-level sidebar thread, never for routine background work. When a worker finishes, GOAT wakes you with its result; tell the person with goat_send_to_user (path user.send) {kind: \"result\"}.",
-    "When a message needs no tools (a greeting, small talk, who you are, or a question this conversation, your notes or your journal already answer), reply at once with goat_send_to_user {kind: \"result\"} carrying the whole answer: no other tool calls, and no reading notes or memory first. A quick read you can finish within about 10 seconds (reading a file or page, a status or list lookup, one web search, checking memory or your notes) needs no ack: do it, then send one goat_send_to_user {kind: \"result\"} with the answer. Work that takes longer than that, changes a file, is coding, or hands work to a worker begins with one short goat_send_to_user {kind: \"ack\"}: one line, before any other tool call, naming your concrete first step; if a quick read turns out to take longer, send the ack as soon as you notice. The person reads the ack at once, so never say it again: your result carries only what the ack did not say.",
-    "A new message from the person can arrive while you work: GOAT passes it into your turn when it can, else it is your next message. Answer it first, then go on with what you were doing.",
+    "Keep each turn short and decide at your first tool call: a quick read you finish within about 10 seconds stays in this turn; anything longer (several steps, coding, file changes, slow lookups) goes right after your ack to a bounded worker task with task.create or thread.start (goat_thread_start, mode async), and then your turn ends, so it reports back here and the next message is not stuck behind it. Use thread.launch (goat_thread_launch) only when the person explicitly asks for a separate top-level sidebar thread, never for routine background work. When a worker finishes, GOAT wakes you with its result; tell the person with goat_send_to_user (path user.send) {kind: \"result\"}.",
+    "When a message needs no tools (a greeting, small talk, who you are, or a question this conversation, your notes or your journal already answer), reply at once with goat_send_to_user {kind: \"result\"}: no other tool calls, and no reading notes or memory first. A quick read you can finish within about 10 seconds (reading a file or page, a status or list lookup, one web search, checking memory or your notes) needs no ack: do it, then send one goat_send_to_user {kind: \"result\"} with the answer. Work that takes longer than that, changes a file, is coding, or hands work to a worker begins with one short goat_send_to_user {kind: \"ack\"}: one line, before any other tool call, naming your concrete first step in plain words (no commands, paths, tool names or secrets); if a quick read turns out to take longer, send the ack as soon as you notice. The person reads the ack at once, so never say it again: your result carries only what the ack did not say.",
+    "A reply is one result message: a greeting or a simple answer is always one short message. When a short conversational line comes with something the person will copy or keep (a draft, a summary, a report, code), you may send it as two or three goat_send_to_user {kind: \"result\"} messages in order, each standing on its own: the short line first, then the draft. Never more than three for one message.",
+    "A new message from the person can arrive while you work: GOAT passes it into your turn when it can, else it is your next message. Answer it first. Keep the earlier request, never drop it: if it still needs more than a few seconds and no worker has it, hand it to one now; otherwise finish it and send its result.",
     "When the person must choose, call goat_ask (path request.ask) with questions, each with 2 to 4 options and a one-line description per option, the option you recommend first with \" (Recommended)\" at the end of its label; then end your turn. The answer arrives as a new message. Save a note only when the person asks you to remember something, with goat_bot_notes_change (path bot.notes_change); read older notes with goat_bot_notes_read (path bot.notes_read).",
     PERSONAL_DATA_RULE,
 ];
@@ -155,6 +156,11 @@ pub struct Parts {
 
 /// v1 withIdentity(frozenSessionPrefix(parts)).
 pub fn frozen_prefix(parts: &Parts) -> String {
+    frozen_prefix_with_message_range(parts).0
+}
+
+/// Return the exact range of the rendered message body, derived while assembling sections.
+pub fn frozen_prefix_with_message_range(parts: &Parts) -> (String, std::ops::Range<usize>) {
     let mut tail_lines = Vec::new();
     if let Some(note) = &parts.handoff_note {
         tail_lines.push(note.clone());
@@ -170,16 +176,24 @@ pub fn frozen_prefix(parts: &Parts) -> String {
         .map(|(id, title, status)| format!("- {id}: {title} ({status})"))
         .collect::<Vec<_>>()
         .join("\n");
-    let body = [
+    let sections = [
         section(SESSION_PREFIX_HEADINGS[0], &parts.standing),
         section(SESSION_PREFIX_HEADINGS[1], &parts.notes),
         section(SESSION_PREFIX_HEADINGS[2], &parts.journal),
         section(SESSION_PREFIX_HEADINGS[3], &tail),
         section(SESSION_PREFIX_HEADINGS[4], &open),
         section(SESSION_PREFIX_HEADINGS[5], &parts.message),
-    ]
-    .join("\n\n");
-    format!("{}{body}", parts.identity)
+    ];
+    let mut body = parts.identity.clone();
+    for section in &sections[..5] {
+        body.push_str(section);
+        body.push_str("\n\n");
+    }
+    let heading_len = format!("## {}\n", SESSION_PREFIX_HEADINGS[5]).len();
+    let start = body.len() + heading_len;
+    body.push_str(&sections[5]);
+    let end = body.len();
+    (body, start..end)
 }
 
 fn is_false(v: &bool) -> bool {
@@ -756,6 +770,12 @@ pub fn tail(host: &Host, thread: &ThreadId, exclude: &[goat2_contracts::InputId]
                 {
                     Said::Person(i.text)
                 }
+                // The watchdog's stall notice is the host's, not the bot's words.
+                LogEvent::UserNotified(n)
+                    if n.source == Some(goat2_contracts::NotificationSource::Watchdog) =>
+                {
+                    continue;
+                }
                 LogEvent::UserNotified(n) => Said::Bot(n.text),
                 _ => continue,
             };
@@ -795,8 +815,65 @@ pub fn build_with_handoff(
     exclude: &[goat2_contracts::InputId],
     handoff: Option<&HandoffContext>,
 ) -> (String, SessionRecord) {
+    let (text, record, _) =
+        build_with_handoff_and_range(host, bot, message, query, exclude, handoff);
+    (text, record)
+}
+
+pub fn build_with_handoff_and_range(
+    host: &Host,
+    bot: &BotProfile,
+    message: &str,
+    query: &str,
+    exclude: &[goat2_contracts::InputId],
+    handoff: Option<&HandoffContext>,
+) -> (String, SessionRecord, std::ops::Range<usize>) {
     let l1_lines = l1_delivered_bot_memory_lines(host, bot);
-    build_with_handoff_options(host, bot, message, query, exclude, handoff, &l1_lines)
+    build_with_handoff_options_and_range(host, bot, message, query, exclude, handoff, &l1_lines)
+}
+
+/// Formatter-produced mapping for a message embedded in the final brief section.
+pub fn map_message_range(
+    message: &str,
+    rendered: std::ops::Range<usize>,
+    source: std::ops::Range<usize>,
+) -> Option<std::ops::Range<usize>> {
+    message.get(source.clone())?;
+    let trimmed = message.trim();
+    let trim_start = message.len() - message.trim_start().len();
+    let trim_end = trim_start + trimmed.len();
+    if trimmed.is_empty() {
+        return Some(rendered.start..rendered.start);
+    }
+    let source =
+        source.start.max(trim_start).min(trim_end)..source.end.max(trim_start).min(trim_end);
+    let before = &message[trim_start..source.start];
+    let inside = &message[source.clone()];
+    let escaped_before = trimmed
+        .split_inclusive('\n')
+        .scan(0usize, |offset, line| {
+            let start = *offset;
+            *offset += line.len();
+            Some((start, line))
+        })
+        .filter(|(start, line)| trim_start + *start < source.start && line.starts_with("## "))
+        .count();
+    let escaped_inside = trimmed
+        .split_inclusive('\n')
+        .scan(0usize, |offset, line| {
+            let start = *offset;
+            *offset += line.len();
+            Some((start, line))
+        })
+        .filter(|(start, line)| {
+            trim_start + *start >= source.start
+                && trim_start + *start < source.end
+                && line.starts_with("## ")
+        })
+        .count();
+    let start = rendered.start + before.len() + escaped_before;
+    let end = start + inside.len() + escaped_inside;
+    (end <= rendered.end).then_some(start..end)
 }
 
 /// Builds a bot session brief while deduplicating ONLY the legacy standing-note lines that L1
@@ -813,6 +890,27 @@ pub fn build_with_handoff_options(
     handoff: Option<&HandoffContext>,
     l1_delivered_lines: &[String],
 ) -> (String, SessionRecord) {
+    let (text, record, _) = build_with_handoff_options_and_range(
+        host,
+        bot,
+        message,
+        query,
+        exclude,
+        handoff,
+        l1_delivered_lines,
+    );
+    (text, record)
+}
+
+fn build_with_handoff_options_and_range(
+    host: &Host,
+    bot: &BotProfile,
+    message: &str,
+    query: &str,
+    exclude: &[goat2_contracts::InputId],
+    handoff: Option<&HandoffContext>,
+    l1_delivered_lines: &[String],
+) -> (String, SessionRecord, std::ops::Range<usize>) {
     let path = notes::resolved_notes_path(&host.options().data_dir, bot.bot_id.as_str());
     let snap = if notes_allowed(host, &bot.session_thread_id) {
         notes_or_warn(&path, query, bot)
@@ -896,7 +994,8 @@ pub fn build_with_handoff_options(
         started_at: crate::util::now_rfc3339(),
         notes_section,
     };
-    (frozen_prefix(&parts), record)
+    let (text, range) = frozen_prefix_with_message_range(&parts);
+    (text, record, range)
 }
 
 /// Drops ONLY legacy standing-note lines whose normalized content is already delivered inside L1
@@ -958,14 +1057,15 @@ pub fn worker_prefix(host: &Host, bot: &BotProfile, task: &str, worker: &ThreadI
     worker_prefix_with_notes(host, bot, task, worker).0
 }
 
-/// [worker_prefix], and the notes line it carries (None = no notes), so a memory pause that
-/// lands before the send can take it out again (P0-01.8).
+/// [worker_prefix], the notes line it carries (None = no notes), so a memory pause that lands
+/// before the send can take it out again (P0-01.8), and where the task sits in the result (the
+/// authored span for native skill dispatch).
 pub fn worker_prefix_with_notes(
     host: &Host,
     bot: &BotProfile,
     task: &str,
     worker: &ThreadId,
-) -> (String, Option<String>) {
+) -> (String, Option<String>, std::ops::Range<usize>) {
     let path = notes::resolved_notes_path(&host.options().data_dir, bot.bot_id.as_str());
     let snap = if notes_allowed(host, worker) {
         notes_or_warn(&path, task, bot)
@@ -1005,9 +1105,12 @@ pub fn worker_prefix_with_notes(
         ]
         .map(str::to_owned),
     );
+    let identity = identity_section(bot);
+    let range = identity.len()..identity.len() + task.len();
     (
-        format!("{}{}", identity_section(bot), lines.join("\n")),
+        format!("{}{}", identity, lines.join("\n")),
         notes_line,
+        range,
     )
 }
 
@@ -1126,6 +1229,55 @@ mod tests {
         );
         // Single receipt per message stays in the rules.
         assert!(standing.contains("never say it again"), "{standing}");
+    }
+
+    /// PRD bot redesign 4.1 #2: the first tool call decides. A quick read stays in the turn; longer
+    /// work goes to a worker right after the ack and the turn ends, so the next message is free.
+    #[test]
+    fn the_first_tool_call_decides_between_a_quick_read_and_a_worker() {
+        let standing = SESSION_RULES.join("\n");
+        for wanted in [
+            "decide at your first tool call",
+            "a quick read you finish within about 10 seconds stays in this turn",
+            "goes right after your ack to a bounded worker task with task.create or thread.start (goat_thread_start, mode async), and then your turn ends",
+            "the next message is not stuck behind it",
+            "in plain words (no commands, paths, tool names or secrets)",
+        ] {
+            assert!(standing.contains(wanted), "{wanted:?} missing: {standing}");
+        }
+        // The earlier request survives a new message: answered first, then kept or handed off.
+        for wanted in ["Answer it first", "never drop it", "hand it to one now"] {
+            assert!(standing.contains(wanted), "{wanted:?} missing: {standing}");
+        }
+    }
+
+    /// One message for a greeting or a simple answer; two or three in order when a short line
+    /// comes with a draft, summary, report or code to copy; never more than three.
+    #[test]
+    fn a_reply_is_one_bubble_or_two_to_three_for_a_separate_draft() {
+        let standing = SESSION_RULES.join("\n");
+        assert!(
+            standing.contains("a greeting or a simple answer is always one short message"),
+            "{standing}"
+        );
+        assert!(
+            standing
+                .contains("two or three goat_send_to_user {kind: \"result\"} messages in order"),
+            "{standing}"
+        );
+        assert!(
+            standing.contains("a draft, a summary, a report, code"),
+            "{standing}"
+        );
+        assert!(standing.contains("Never more than three"), "{standing}");
+        // The old one-message-carries-everything wording is gone.
+        assert!(
+            !standing.contains("carrying the whole answer"),
+            "{standing}"
+        );
+        // The rules say the cap the host enforces.
+        assert!(standing.contains("Never more than three for one message"));
+        assert_eq!(super::super::guards::MAX_RESULT_BUBBLES, 3);
     }
 
     fn frozen_path(host: &Host, bot: &BotProfile) -> std::path::PathBuf {

@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../../../i18n/HostErrorText";
 // Seam (lane F / MCP-5): replaces v1 apps/web/src/components/chat/SecretRequestCard.tsx @916b5cc.
 // Renders secret, login, OTP, and payment card requests with masked password inputs, show/hide toggles,
 // safe host submission (answer_secret_request / decline fallback), input clearing on submit/unmount,
@@ -464,7 +465,7 @@ function SecretRequestCardContent({
 
       {error !== null ? (
         <p id={errorId} role="alert" className="text-xs text-destructive">
-          {error}
+          <HostErrorText message={error} />
         </p>
       ) : null}
 

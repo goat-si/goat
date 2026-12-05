@@ -1,8 +1,8 @@
 // Adapted from GOAT 1 PreviewSessionStack / AgentScreenCard @ aff016ec4486.
-import { useEffect, useState } from "react";
+import { type ReactNode, useContext, useEffect, useState } from "react";
 import { GlobeIcon, MonitorIcon, MousePointerClickIcon, PinIcon, SquareIcon, MaximizeIcon, MinimizeIcon, XIcon } from "../../../components/solar/index.tsx";
 import { selectThreadRightPanelState } from "../../../rightPanelStore.ts";
-import { PreviewSessionStackSurface } from "./PreviewSessionStackSurface.tsx";
+import { AgentStackLayoutContext, PreviewSessionStackSurface } from "./PreviewSessionStackSurface.tsx";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId } from "@goat/contracts";
@@ -12,7 +12,13 @@ import { useRightPanelStore } from "../../../rightPanelStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
-import { PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
+import { Placeholder, PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
+import { useGoat2HostedBrowserTab } from "../browser/Goat2BrowserHost.tsx";
+import { useThreadHold } from "../browser/personHold.ts";
+import { AGENT_CARDS_SCROLL_ATTRIBUTE, NativeBrowserPicture } from "./NativeBrowserPicture.tsx";
+import { useDocumentVisible } from "./livePictureSource.ts";
+import { BrowserEnginePill } from "../browser/BrowserEnginePill.tsx";
+import { useLocalMachineName } from "../browser/localMachineName.ts";
 
 export interface PreviewCard {
   readonly id: string;
@@ -25,6 +31,8 @@ export interface PreviewCard {
   readonly imageRef?: ScreenCellImageRef;
   readonly bundleId?: string;
   readonly tabId?: string;
+  /** The run whose screen_run call shows this target; an app card draws only that run's cursor. */
+  readonly runId?: string;
 }
 
 interface CardsProps {
@@ -38,8 +46,40 @@ interface CardsProps {
   readonly threadId?: string | undefined;
 }
 
+/**
+ * A card's picture. A browser tab this window hosts shows its own webview over the picture (GOAT 1 AgentScreenCard.tsx
+ * :550-563 @916b5ccc1b2); when a hosted browser tab cannot be shown, its fallback is a globe, not an unverified screenshot. A card
+ * is a passive view and never shows a page a person drives, including when expanded. Unlike v1 :253-259, the
+ * desktop's human-input events have no window identity, so an expanded card cannot identify the person's window.
+ * The mask does not depend on the tab being drawn here or the session running (v1 masks on the owner alone): a browser
+ * card whose tab this window does not host (a screen_run card with only a screenshot, a hibernated or closed tab) has
+ * unknown ownership, so it fails closed while a person holds any browser tab of its thread (personHold.ts).
+ * A window that could not know who held what (personHold.ts) says so in the mask.
+ */
+function CardPicture({ card, stopped, large, controls, agentCursor }: { readonly card: PreviewCard; readonly stopped: boolean; readonly large: boolean; readonly controls: (layer: { readonly overWebview: boolean }) => ReactNode; readonly agentCursor: boolean }) {
+  const t = useWebT();
+  const browser = card.kind === "browser";
+  const hosted = useGoat2HostedBrowserTab(browser ? card.threadId : undefined, browser ? card.tabId : undefined);
+  const threadHold = useThreadHold(browser ? card.threadId : undefined);
+  const visible = useDocumentVisible();
+  const layoutVersion = useContext(AgentStackLayoutContext);
+  const picture = <div className="flex size-full items-center justify-center overflow-hidden text-muted-foreground">{browser ? <Placeholder icon="globe" text={stopped || card.status === "stopped" ? undefined : t("previewSessions.noPreview")} dimmed={stopped || card.status === "stopped"} /> : <TimelineThreadContext.Provider value={card.threadId ?? null}><PreviewSessionPicture card={card} stopped={stopped} agentCursor={agentCursor} /></TimelineThreadContext.Provider>}</div>;
+  const mask = !browser ? null : hosted ? (hosted.overlay?.controller === "human" ? "person" : hosted.hold) : card.threadId === undefined ? "unknown" : threadHold;
+  if (mask) {
+    return <><div data-browser-card-mask={mask} className="flex size-full items-center justify-center overflow-hidden"><Placeholder icon={mask === "person" ? "person" : "lock"} text={t(mask === "person" ? "previewSessions.personInControl" : "previewSessions.ownershipUnknown")} /></div>{controls({ overWebview: false })}</>;
+  }
+  if (hosted && card.status !== "stopped") {
+    return <NativeBrowserPicture hosted={hosted} live={visible} layoutVersion={`${layoutVersion}|${large ? "large" : "card"}`} controls={controls} fallback={picture} />;
+  }
+  return <>{picture}{controls({ overWebview: false })}</>;
+}
+
 export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidden = false, onStop, onTakeOver, onResume, threadId }: CardsProps) {
   const t = useWebT();
+  // Browser cards say which engine drives the tab and on which machine (PRD part3/engines.md:181). The cards are this
+  // machine's own threads (useComputerUseSessions skips cards with a machine), and a screen_run tab target is GOAT 2's
+  // built-in browser: the host has no other engine yet (contracts BrowserEngine is set nowhere in crates/ but tests).
+  const machineName = useLocalMachineName();
   const hidden = usePreviewSessionStack((state) => threadId ? state.hidden[threadId] ?? EMPTY : EMPTY);
   const dismiss = usePreviewSessionStack((state) => state.dismiss);
   const [localExpanded, setLocalExpanded] = useState<string | null>(null);
@@ -72,14 +112,20 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
   }, [cards]);
   const visible = [...cards.filter((card) => !hidden.includes(card.id)), ...[...pinned.values()].filter((card) => !hidden.includes(card.id) && !cards.some((active) => active.id === card.id)).map((card) => ({ ...card, status: "stopped" as const }))];
   if (!visible.length) return null;
-  return <aside aria-label={t("previewSessions.title")} className="pointer-events-auto flex min-h-0 flex-col items-end gap-2 overflow-y-auto">
+  return <aside aria-label={t("previewSessions.title")} {...{ [AGENT_CARDS_SCROLL_ATTRIBUTE]: "" }} className="pointer-events-auto flex min-h-0 flex-col items-end gap-2 overflow-y-auto">
     {visible.map((card) => {
       const target = card.kind === "unresolved" ? t("previewSessions.unresolvedTarget") : card.target;
       const large = expanded === card.id;
       const isPinned = pinned.has(card.id);
       const desktopStopped = stopped && card.kind === "desktop";
       const status = desktopStopped ? "paused" : card.status;
-      const buttonClass = "absolute flex size-7 items-center justify-center rounded-lg bg-black/65 text-white shadow-sm outline-none hover:bg-black/85 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600";
+      // pointer-events-auto: over a hosted webview the controls sit in a layer that lets the pointer through.
+      const buttonClass = "pointer-events-auto absolute flex size-7 items-center justify-center rounded-lg bg-black/65 text-white shadow-sm outline-none hover:bg-black/85 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600";
+      const controls = () => <>
+        {card.status !== "stopped" && <button className={`${buttonClass} right-2 top-2`} type="button" aria-label={t("previewSessions.stop")} onClick={() => onStop(card)}><SquareIcon className="size-3.5 fill-current" /></button>}
+        {desktopStopped ? <button className={`${buttonClass} bottom-2 left-2`} type="button" aria-label={t("previewSessions.resume")} onClick={onResume}>↩</button> : card.kind === "desktop" && card.status !== "stopped" ? <button className={`${buttonClass} bottom-2 left-2`} type="button" aria-label={t("handoff.action.takeOver")} onClick={() => onTakeOver(card)}><MousePointerClickIcon className="size-3.5" /></button> : null}
+        <button className={`${buttonClass} bottom-2 right-2`} type="button" aria-label={t(large ? "previewSessions.collapse" : "previewSessions.expand")} aria-expanded={large} onClick={() => setExpanded(large ? null : card.id)}>{large ? <MinimizeIcon className="size-3.5" /> : <MaximizeIcon className="size-3.5" />}</button>
+      </>;
       return <article key={card.id} tabIndex={-1} data-expanded={large} data-size={large ? "large" : "card"} data-stack-interactive="" aria-label={`${target}: ${t(`previewSessions.${status}`)}`} onKeyDown={(event) => {
         if (event.key !== "Escape" || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
         if (large) {
@@ -105,11 +151,9 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
           {threadId && <button type="button" className="rounded focus-visible:outline focus-visible:outline-2" aria-label={t("previewSessions.close")} onClick={() => dismiss(threadId, card.id)}><XIcon className="size-4" /></button>}
         </div>
         <div className={`relative aspect-[16/10] overflow-hidden rounded-xl bg-muted/70 ring-1 ring-inset ring-border ${large ? "p-4" : "p-2"}`}>
-          <div className="flex size-full items-center justify-center overflow-hidden text-muted-foreground"><TimelineThreadContext.Provider value={card.threadId ?? null}><PreviewSessionPicture card={card} stopped={stopped || card.status === "stopped"} /></TimelineThreadContext.Provider></div>
-          {card.status !== "stopped" && <button className={`${buttonClass} right-2 top-2`} type="button" aria-label={t("previewSessions.stop")} onClick={() => onStop(card)}><SquareIcon className="size-3.5 fill-current" /></button>}
-          {desktopStopped ? <button className={`${buttonClass} bottom-2 left-2`} type="button" aria-label={t("previewSessions.resume")} onClick={onResume}>↩</button> : card.kind === "desktop" && card.status !== "stopped" ? <button className={`${buttonClass} bottom-2 left-2`} type="button" aria-label={t("handoff.action.takeOver")} onClick={() => onTakeOver(card)}><MousePointerClickIcon className="size-3.5" /></button> : null}
-          <button className={`${buttonClass} bottom-2 right-2`} type="button" aria-label={t(large ? "previewSessions.collapse" : "previewSessions.expand")} aria-expanded={large} onClick={() => setExpanded(large ? null : card.id)}>{large ? <MinimizeIcon className="size-3.5" /> : <MaximizeIcon className="size-3.5" />}</button>
+          <CardPicture card={card} stopped={stopped || card.status === "stopped"} large={large} controls={controls} agentCursor={card.kind === "desktop" && card.threadId !== undefined && cards.filter((other) => other.kind === "desktop" && other.threadId === card.threadId && other.status !== "stopped").length === 1} />
         </div>
+        {card.kind === "browser" && <div className="mt-2 flex min-w-0"><BrowserEnginePill engine="builtin" device={machineName} /></div>}
         {card.kind !== "desktop" && card.status !== "stopped" && <p className="mt-2 text-xs text-muted-foreground">{t("previewSessions.browserStopHint")}</p>}
       </article>;
     })}

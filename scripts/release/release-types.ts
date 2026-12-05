@@ -21,8 +21,15 @@ export const GOAT2_PEN_BINARY = "goat2-pen";
 
 // Server core archive (goat2-host-<platform>-<arch>.{tar.gz,zip}): binaries, the Pen 2 node (goat2-pen, release channel,
 // built from pen/ by scripts/release/build-pen.sh), helpers, pinned Node, hc, ORT (Linux/Win), and release public key.
-export const GOAT2_SERVER_HELPERS = ["engine-helper", "forge-helper", "browser-helper"] as const;
+export const GOAT2_SERVER_HELPERS = ["engine-helper", "forge-helper", "browser-helper", "speech-helper"] as const;
 export type ServerHelper = (typeof GOAT2_SERVER_HELPERS)[number];
+
+/** Windows ARM64 has no transcribe-cpp native prebuild. */
+export function serverHelpersForTarget(platform: ReleasePlatform, arch: CrossArch): readonly ServerHelper[] {
+  return platform === "windows" && arch === "arm64"
+    ? GOAT2_SERVER_HELPERS.filter((helper) => helper !== "speech-helper")
+    : GOAT2_SERVER_HELPERS;
+}
 
 export interface PinnedDownload {
   readonly url: string;
@@ -64,7 +71,7 @@ export function serverPenRelPath(platform: ReleasePlatform): string { return pla
 export function serverOrtRelPath(platform: ReleasePlatform): string | null { return platform === "linux" ? "libonnxruntime.so" : platform === "windows" ? "onnxruntime.dll" : null; }
 
 /** Every path (relative to the archive root folder) a server archive must hold. Packager, verifier, Rust updater and installers share this exact list. */
-export function requiredServerArchiveEntries(platform: ReleasePlatform, _arch: "x64" | "arm64"): readonly string[] {
+export function requiredServerArchiveEntries(platform: ReleasePlatform, arch: "x64" | "arm64"): readonly string[] {
   const exe = platform === "windows" ? ".exe" : "";
   const ortRel = serverOrtRelPath(platform);
   const entries: string[] = [
@@ -74,13 +81,16 @@ export function requiredServerArchiveEntries(platform: ReleasePlatform, _arch: "
     "LICENSE", "NOTICE", "runtime-manifest.json", "release-public-key.pem",
     serverNodeRelPath(platform), "node/LICENSE",
   ];
-  for (const helper of GOAT2_SERVER_HELPERS) {
+  for (const helper of serverHelpersForTarget(platform, arch).filter((h) => h !== "speech-helper")) {
     entries.push(`${helper}/package.json`, `${helper}/dist/main.js`, `${helper}/node_modules/`);
   }
   if (platform === "windows") {
     entries.push("hc.exe", "conpty/conpty.dll", "conpty/x64/OpenConsole.exe", "herdr-core/LICENSE", "herdr-core/THIRD-PARTY-NOTICES/");
   } else {
     entries.push("hc", "herdr-core/LICENSE", "herdr-core/THIRD-PARTY-NOTICES");
+  }
+  if (serverHelpersForTarget(platform, arch).includes("speech-helper")) {
+    entries.push("speech-helper/package.json", "speech-helper/dist/main.js", "speech-helper/node_modules/");
   }
   return entries;
 }

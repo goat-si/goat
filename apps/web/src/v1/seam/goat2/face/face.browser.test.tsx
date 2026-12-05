@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 import { goatBotFaceMotion, type GoatBotFaceState } from "@goat/client-runtime/goatBot";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
+import { setReducedMotion } from "../../hooks/useAppearancePrefs.ts";
 import { V1BotFaceForCards } from "./BotFaceV1.tsx";
 
 const base = () => Object.values(demoWorld().threads)[0]!.card as unknown as Goat2SidebarCard;
@@ -106,5 +107,31 @@ it("keeps the page's one moving face on the same bot while running cards log new
   }
   root.unmount();
   host.remove();
+});
+
+
+
+// PRD part6 appearance: Settings > Appearance "Reduce motion" also stills bot faces, not only the OS setting.
+it("stops the moving face when Reduce motion is on in Settings", async () => {
+  const at = new Date().toISOString();
+  const running = { ...base(), status: "running", updatedAt: at } as Goat2SidebarCard;
+  const moving = await drawn(true, running, 0, false);
+  expect(moving.state).toBe("working");
+  expect(moving.frames.length).toBeGreaterThan(0);
+
+  setReducedMotion(true);
+  try {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    flushSync(() => root.render(<V1BotFaceForCards face={{ shape: "cloud", color: "moss" }} main size={40} place="header" card={running} workers={[]} waitingCount={0} reading={false} />));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(host.querySelector<HTMLElement>("[data-bot-face]")!.dataset.botFace).toBe("working");
+    expect(host.querySelector<HTMLElement>("[data-face-eyes]")!.getAnimations()).toHaveLength(0);
+    root.unmount();
+    host.remove();
+  } finally {
+    setReducedMotion(false);
+  }
 });
 

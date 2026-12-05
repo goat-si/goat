@@ -19,7 +19,8 @@ use async_trait::async_trait;
 use goat2_contracts::fleet_update::{
     FleetApplyItemResult, FleetApplyItemStatus, FleetHostError, FleetRuntimeKind,
     FleetRuntimeUpdateEntry, FleetServerKind, FleetServerUpdateEntry, FleetUpdateApplyResult,
-    FleetUpdateCheckResult, OpenCodexHostSyncFailure, OpenCodexRole, OpenCodexSyncResult,
+    FleetUpdateCheckResult, OpenCodexChildSyncOutcome, OpenCodexHostSyncFailure, OpenCodexRole,
+    OpenCodexSyncResult,
 };
 use tokio::process::Command;
 use tokio::sync::{Notify, Semaphore};
@@ -29,13 +30,10 @@ use goat2_host_kit::alias::normalize_alias;
 
 use super::fleet_latest::{
     DEFAULT_AGY_MANIFEST_BASE_URL, DEFAULT_OPENCODEX_LATEST_URL, LatestVersionMiss,
-    LatestVersionSource, REMOTE_PLATFORM_PROBE, RuntimePlatform, agy_manifest_target,
-    latest_version_source, local_platform, parse_agy_manifest, parse_opencodex_latest,
-    parse_remote_platform, runtime_update_available,
+    LatestVersionSource, RuntimePlatform, agy_manifest_target, latest_version_source,
+    local_platform, parse_agy_manifest, parse_opencodex_latest, runtime_update_available,
 };
-
-/// Provider CLI runtimes scanned and updated in-place across fleet machines.
-pub const PROVIDER_CLI_RUNTIMES: &[&str] = &["codex", "claude", "agy", "cursor", "opencode", "pi"];
+use super::runtime_install::{self, ProbeFacts, RuntimeInstall};
 
 /// Canonical runtime name for OpenCodex (`ocx`).
 pub const OPENCODEX_RUNTIME: &str = "opencodex";
@@ -164,6 +162,45 @@ pub trait FleetBackend: Send + Sync + 'static {
         target: &FleetTarget,
         role: OpenCodexRole,
     ) -> Result<u32, String>;
+
+    /// The newest GOAT 2 server release this machine's release source names (the host feed's
+    /// tag), read alone: a small cached HTTP read, without probing any runtime. None when it
+    /// cannot be read now.
+    async fn latest_server_release(&self) -> Option<String> {
+        None
+    }
+
+    /// The Home's `ocx link status --json`, which names each Child's link (P1-03.1).
+    async fn home_link_status(&self, home: &FleetTarget) -> Result<String, String> {
+        let _ = home;
+        Err("this machine cannot read OpenCodex links".to_owned())
+    }
+
+    /// This machine as an OpenCodex Child: starts `ocx sync --json --expect-link <link_id>` and never stops it (a
+    /// sync stopped midway can leave the link half applied). The receiver answers when the command ends. An outcome
+    /// instead when it cannot start (no OpenCodex, or one too old to bind the sync to its link).
+    async fn start_bound_child_sync(
+        &self,
+        link_id: &str,
+    ) -> Result<
+        tokio::sync::oneshot::Receiver<Result<BoundSyncEnd, String>>,
+        OpenCodexChildSyncOutcome,
+    > {
+        let _ = link_id;
+        Err(OpenCodexChildSyncOutcome::Failed {
+            error: "this machine cannot run a bound OpenCodex sync".to_owned(),
+        })
+    }
+}
+
+/// A finished bound `ocx sync` on this machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundSyncEnd {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    /// "exited with code N: <what it printed>", redacted and bounded.
+    pub failure: String,
 }
 
 #[derive(Debug, Clone)]
@@ -211,6 +248,12 @@ pub struct FleetUpdater {
     probe_changed: Arc<Notify>,
     probe_semaphore: Arc<Semaphore>,
     discoveries: DiscoveryCache,
+    /// Reaches Children over Pen for the fenced sync (P1-03.1); unset, every Child is deferred as not fenced.
+    child_syncer: std::sync::OnceLock<Arc<dyn super::opencodex_child_sync::ChildSyncer>>,
+    /// One `opencodex_sync` at a time (it runs outside the host's command lock).
+    sync_flight: tokio::sync::Mutex<()>,
+    /// One fenced Child sync at a time on this machine; a second request meanwhile is deferred as busy.
+    child_flight: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl FleetUpdater {
@@ -232,6 +275,77 @@ impl FleetUpdater {
             probe_changed: Arc::new(Notify::new()),
             probe_semaphore,
             discoveries: Arc::new(Mutex::new(HashMap::new())),
+            child_syncer: std::sync::OnceLock::new(),
+            sync_flight: tokio::sync::Mutex::new(()),
+            child_flight: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
+    /// Lets `opencodex_sync` ask Children over Pen for a fenced sync (P1-03.1). The first call wins.
+    pub fn set_child_syncer(&self, syncer: Arc<dyn super::opencodex_child_sync::ChildSyncer>) {
+        let _ = self.child_syncer.set(syncer);
+    }
+
+    /// This machine as an OpenCodex Child, asked by its Home: runs the bound sync while `hold` keeps new work out, and
+    /// keeps holding it until `ocx` ends, also after [super::opencodex_child_sync::CHILD_SYNC_DEADLINE] (then the
+    /// answer is `unknown`: the sync may still change the machine).
+    pub async fn run_bound_child_sync(
+        &self,
+        link_id: &str,
+        hold: Box<dyn Send + Sync>,
+    ) -> OpenCodexChildSyncOutcome {
+        use super::opencodex_child_sync as child;
+        if !child::valid_link_id(link_id) {
+            return OpenCodexChildSyncOutcome::Failed {
+                error: "the Home sent a malformed link id; nothing was changed".to_owned(),
+            };
+        }
+        // Another Home request is still syncing here: this one changes nothing.
+        let Ok(flight) = Arc::clone(&self.child_flight).try_lock_owned() else {
+            return OpenCodexChildSyncOutcome::Deferred {
+                reason: goat2_contracts::OpenCodexSyncDeferralKnown::Busy.into(),
+                busy_threads: None,
+            };
+        };
+        let done = match self.backend.start_bound_child_sync(link_id).await {
+            Ok(done) => done,
+            Err(outcome) => return outcome,
+        };
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            // A hung ocx never holds this machine's work forever: past the ceiling admission reopens (the sync may
+            // still change the machine, and the Home already reads it as unknown).
+            let end = tokio::select! {
+                end = done => Some(end),
+                () = tokio::time::sleep(child::HOLD_CEILING) => None,
+            };
+            drop(hold);
+            // The next Home request may start once this ocx is done (or past the ceiling).
+            drop(flight);
+            match end {
+                Some(end) => {
+                    let _ = answer.send(end);
+                }
+                None => tracing::warn!(
+                    ceiling_secs = child::HOLD_CEILING.as_secs(),
+                    "ocx sync still runs past the hold ceiling: new work is admitted again"
+                ),
+            }
+        });
+        match tokio::time::timeout(child::CHILD_SYNC_DEADLINE, answered).await {
+            Err(_) => OpenCodexChildSyncOutcome::Unknown {
+                cause: goat2_contracts::OpenCodexSyncUnknownCauseKnown::TimedOut.into(),
+            },
+            Ok(Ok(Ok(Ok(end)))) => {
+                child::classify(end.code, &end.stdout, &end.stderr, || end.failure.clone())
+            }
+            Ok(Ok(Ok(Err(err)))) => OpenCodexChildSyncOutcome::Failed {
+                error: child::one_line(&format!("ocx sync: {err}")),
+            },
+            // The waiter went away without a result: the command may have run.
+            Ok(_) => OpenCodexChildSyncOutcome::Unknown {
+                cause: goat2_contracts::OpenCodexSyncUnknownCauseKnown::StreamLost.into(),
+            },
         }
     }
 
@@ -304,6 +418,12 @@ impl FleetUpdater {
         hosts: Option<Vec<String>>,
     ) -> FleetUpdateCheckResult {
         self.check_with_force(include_runtimes, hosts, false).await
+    }
+
+    /// The newest GOAT 2 server release named by this machine's release source
+    /// ([FleetBackend::latest_server_release]).
+    pub async fn latest_server_release(&self) -> Option<String> {
+        self.backend.latest_server_release().await
     }
 
     /// Like `check`, but a forced check refreshes completed probes while joining those in flight.
@@ -705,13 +825,21 @@ impl FleetUpdater {
             } else {
                 self.execute_single_runtime_apply(&target, &entry).await
             };
-            if outcome.status == FleetApplyItemStatus::Failed && home_failure.is_none() {
-                home_failure = Some(
-                    outcome
-                        .error
-                        .clone()
-                        .unwrap_or_else(|| format!("OpenCodex Home '{}' failed", entry.host)),
-                );
+            let done = matches!(
+                outcome.status,
+                FleetApplyItemStatus::Updated | FleetApplyItemStatus::AlreadyCurrent
+            );
+            if !done && home_failure.is_none() {
+                let why = outcome
+                    .error
+                    .clone()
+                    .filter(|e| !e.trim().is_empty())
+                    .unwrap_or_else(|| "it gave no reason".to_owned());
+                home_failure = Some(if outcome.status == FleetApplyItemStatus::Failed {
+                    format!("Home failed on `{}`: {why}", entry.host)
+                } else {
+                    format!("Home on `{}` was not updated: {why}", entry.host)
+                });
             }
             runtimes.push(outcome);
         }
@@ -730,7 +858,7 @@ impl FleetUpdater {
                 .collect();
             if known_homes.is_empty() {
                 home_failure = Some(
-                    "OpenCodex Home is not a Pen-connected machine or did not answer; connect it with Pen (or name its SSH host) before updating Children"
+                    "Home failed: OpenCodex Home is not a Pen-connected machine or did not answer; connect it with Pen (or name its SSH host) before updating Children"
                         .to_string(),
                 );
             } else if let Some(outdated_home) = known_homes
@@ -738,7 +866,7 @@ impl FleetUpdater {
                 .find(|h| h.update_available || h.available_version.is_none())
             {
                 home_failure = Some(format!(
-                    "OpenCodex Home '{}' is not confirmed up to date and must update before Children",
+                    "Home failed: OpenCodex Home '{}' is not confirmed up to date and must update before Children",
                     outdated_home.host
                 ));
             }
@@ -755,9 +883,7 @@ impl FleetUpdater {
                     from_version: entry.current_version,
                     to_version: None,
                     open_codex_role: Some(OpenCodexRole::Child),
-                    error: Some(format!(
-                        "skipped OpenCodex Child update because Home failed: {err}"
-                    )),
+                    error: Some(format!("skipped OpenCodex Child update because {err}")),
                 });
             }
         } else if !opencodex_children.is_empty() {
@@ -831,6 +957,7 @@ impl FleetUpdater {
     /// `models_loaded` reports the peak catalog size loaded across synced hosts (avoiding
     /// double-counting the same catalog across Home and Children).
     pub async fn opencodex_sync(&self, hosts: Option<Vec<String>>) -> OpenCodexSyncResult {
+        let _flight = self.sync_flight.lock().await;
         let filter_slice = hosts.as_deref().filter(|h| !h.is_empty());
         let discovered = self.backend.discover_targets(filter_slice).await;
         let targets = filter_targets(deduplicate_targets(discovered), filter_slice);
@@ -891,6 +1018,7 @@ impl FleetUpdater {
                         "opencodex_sync failed probing target"
                     );
                     probe_failures.push(OpenCodexHostSyncFailure {
+                        link_mismatch: None,
                         host: target.host,
                         role: None,
                         error: format!("runtime probe failed: {err}"),
@@ -911,6 +1039,8 @@ impl FleetUpdater {
         if homes.is_empty() && children.is_empty() {
             probe_failures.sort_by(|a, b| a.host.cmp(&b.host));
             return OpenCodexSyncResult {
+                deferred_hosts: Vec::new(),
+                unknown_hosts: Vec::new(),
                 home_host: None,
                 synced_hosts: Vec::new(),
                 failed_hosts: probe_failures,
@@ -921,6 +1051,8 @@ impl FleetUpdater {
         let home_host = homes.first().map(|t| t.host.clone());
         let mut synced_hosts: Vec<String> = Vec::new();
         let mut failed_hosts: Vec<OpenCodexHostSyncFailure> = probe_failures;
+        let mut deferred_hosts = Vec::new();
+        let mut unknown_hosts = Vec::new();
         let mut models_loaded: u32 = 0;
         let mut home_failure: Option<String> = None;
 
@@ -943,6 +1075,8 @@ impl FleetUpdater {
             home_failure = Some(detail);
         }
 
+        // The Home whose links name the Children (P1-03.1).
+        let link_home = homes.first().cloned();
         for home in homes {
             let outcome = tokio::time::timeout(
                 self.config.sync_timeout,
@@ -959,6 +1093,7 @@ impl FleetUpdater {
                         home_failure = Some(err.clone());
                     }
                     failed_hosts.push(OpenCodexHostSyncFailure {
+                        link_mismatch: None,
                         host: home.host,
                         role: Some(OpenCodexRole::Home),
                         error: err,
@@ -973,6 +1108,7 @@ impl FleetUpdater {
                         home_failure = Some(err.clone());
                     }
                     failed_hosts.push(OpenCodexHostSyncFailure {
+                        link_mismatch: None,
                         host: home.host,
                         role: Some(OpenCodexRole::Home),
                         error: err,
@@ -985,75 +1121,81 @@ impl FleetUpdater {
         if let Some(ref err) = home_failure {
             for child in children {
                 failed_hosts.push(OpenCodexHostSyncFailure {
+                    link_mismatch: None,
                     host: child.host,
                     role: Some(OpenCodexRole::Child),
                     error: format!("skipped because OpenCodex Home sync failed: {err}"),
                 });
             }
         } else if !children.is_empty() {
-            let sync_sem = Arc::new(Semaphore::new(self.config.effective_max_concurrency()));
-            let mut child_set: JoinSet<(usize, String, Result<u32, String>)> = JoinSet::new();
+            // P1-03.1: a Child syncs only through its own GOAT host, which holds its work for the whole sync and binds
+            // the sync to this Home's link to it. Never `ocx sync` run here on its behalf.
+            let links = match &link_home {
+                Some(home) => self.backend.home_link_status(home).await,
+                None => Err("no OpenCodex Home".to_owned()),
+            };
+            let syncer = self.child_syncer.get().cloned();
+            // All Children at once: each is one Pen request here and the work runs on the Child, so the whole phase
+            // ends within one Child's deadline (the web waits a little longer than that).
+            let links = Arc::new(links);
+            let mut child_set: JoinSet<(usize, super::opencodex_child_sync::ChildResult)> =
+                JoinSet::new();
+            let hosts: Vec<String> = children.iter().map(|c| c.host.clone()).collect();
             for (idx, child) in children.into_iter().enumerate() {
-                let backend = Arc::clone(&self.backend);
-                let sync_sem = Arc::clone(&sync_sem);
-                let sync_timeout = self.config.sync_timeout;
+                let links = Arc::clone(&links);
+                let syncer = syncer.clone();
                 child_set.spawn(async move {
-                    let Ok(_permit) = sync_sem.acquire_owned().await else {
-                        return (
-                            idx,
-                            child.host,
-                            Err("fleet sync concurrency limiter closed".to_string()),
-                        );
-                    };
-                    let res = match tokio::time::timeout(
-                        sync_timeout,
-                        backend.sync_opencodex(&child, OpenCodexRole::Child),
-                    )
-                    .await
-                    {
-                        Ok(inner) => inner,
-                        Err(_) => Err(format!(
-                            "OpenCodex Child sync timed out after {}s",
-                            sync_timeout.as_secs()
-                        )),
-                    };
-                    (idx, child.host, res)
+                    let result =
+                        super::opencodex_child_sync::sync_child(&child, &links, syncer.as_deref())
+                            .await;
+                    (idx, result)
                 });
             }
-
-            let mut child_outcomes: Vec<(usize, String, Result<u32, String>)> = Vec::new();
+            let mut child_outcomes = Vec::new();
             while let Some(joined) = child_set.join_next().await {
                 match joined {
                     Ok(item) => child_outcomes.push(item),
                     Err(join_err) => {
-                        failed_hosts.push(OpenCodexHostSyncFailure {
-                            host: "child".to_string(),
-                            role: Some(OpenCodexRole::Child),
-                            error: format!("child sync task aborted: {join_err}"),
-                        });
+                        tracing::warn!(error = %join_err, "opencodex child sync task aborted");
                     }
                 }
             }
-            child_outcomes.sort_by_key(|(idx, _, _)| *idx);
-
-            for (_, host, res) in child_outcomes {
-                match res {
-                    Ok(count) => {
+            // A task that ended without a result may have sent its request: that Child's outcome is unknown.
+            for (idx, host) in hosts.into_iter().enumerate() {
+                if !child_outcomes.iter().any(|(i, _)| *i == idx) {
+                    child_outcomes.push((
+                        idx,
+                        super::opencodex_child_sync::ChildResult::Unknown(
+                            goat2_contracts::OpenCodexHostSyncUnknown {
+                                host,
+                                cause: goat2_contracts::OpenCodexSyncUnknownCauseKnown::StreamLost
+                                    .into(),
+                            },
+                        ),
+                    ));
+                }
+            }
+            child_outcomes.sort_by_key(|(idx, _)| *idx);
+            for (_, result) in child_outcomes {
+                use super::opencodex_child_sync::ChildResult;
+                match result {
+                    ChildResult::Synced {
+                        host,
+                        models_loaded: count,
+                    } => {
                         synced_hosts.push(host);
                         models_loaded = models_loaded.max(count);
                     }
-                    Err(err) => {
-                        failed_hosts.push(OpenCodexHostSyncFailure {
-                            host,
-                            role: Some(OpenCodexRole::Child),
-                            error: err,
-                        });
-                    }
+                    ChildResult::Deferred(deferral) => deferred_hosts.push(deferral),
+                    ChildResult::Failed(failure) => failed_hosts.push(failure),
+                    ChildResult::Unknown(unknown) => unknown_hosts.push(unknown),
                 }
             }
         }
 
         OpenCodexSyncResult {
+            deferred_hosts,
+            unknown_hosts,
             home_host,
             synced_hosts,
             failed_hosts,
@@ -1509,6 +1651,25 @@ fn runtime_outcome_to_result(
     entry: &FleetRuntimeUpdateEntry,
     outcome: ApplyStepOutcome,
 ) -> FleetApplyItemResult {
+    // An update is reported only when the version moved (owner 2026-12-05: "X -> X Updated").
+    if outcome.status == FleetApplyItemStatus::Updated
+        && let (Some(from), Some(to)) = (
+            outcome
+                .from_version
+                .as_deref()
+                .or(entry.current_version.as_deref()),
+            outcome.to_version.as_deref(),
+        )
+        && normalize_version_tag(from) == normalize_version_tag(to)
+    {
+        return failed_runtime_result(
+            entry,
+            format!(
+                "the update finished, but {} still reports {to}",
+                entry.runtime
+            ),
+        );
+    }
     let to_version = outcome.to_version.or_else(|| match outcome.status {
         FleetApplyItemStatus::Updated => entry.available_version.clone(),
         FleetApplyItemStatus::AlreadyCurrent => entry.current_version.clone(),
@@ -1534,7 +1695,17 @@ fn failure_detail(output: &str) -> String {
     crate::ssh::host_prepare::command_output_detail(output, None)
 }
 
+/// A failure's error as the dialog shows it: never empty.
+fn nonempty_error(error: String) -> String {
+    if error.trim().is_empty() {
+        "the update failed without saying why".to_owned()
+    } else {
+        error
+    }
+}
+
 fn failed_server_result(entry: &FleetServerUpdateEntry, error: String) -> FleetApplyItemResult {
+    let error = nonempty_error(error);
     FleetApplyItemResult {
         id: entry.id.clone(),
         host: entry.host.clone(),
@@ -1548,6 +1719,7 @@ fn failed_server_result(entry: &FleetServerUpdateEntry, error: String) -> FleetA
 }
 
 fn failed_runtime_result(entry: &FleetRuntimeUpdateEntry, error: String) -> FleetApplyItemResult {
+    let error = nonempty_error(error);
     FleetApplyItemResult {
         id: entry.id.clone(),
         host: entry.host.clone(),
@@ -1897,6 +2069,62 @@ pub fn parse_opencodex_role_from_json(raw: &str) -> Option<OpenCodexRole> {
     }
 }
 
+/// What a machine's OpenCodex said about its Home/Child role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoleRead {
+    Role(OpenCodexRole),
+    /// It answered its link status with no role: neither a Home nor a Child.
+    Standalone,
+    /// It could not be asked or its answer could not be read: it may be a Child.
+    Unknown(String),
+}
+
+impl RoleRead {
+    #[must_use]
+    pub fn role(&self) -> Option<OpenCodexRole> {
+        match self {
+            Self::Role(role) => Some(*role),
+            _ => None,
+        }
+    }
+}
+
+/// Reads `ocx link status --json` (or `ocx status --json`): a known role, a confirmed standalone
+/// machine (a JSON object with no role anywhere), or unknown, which callers treat as "may be a
+/// Child" and refuse.
+#[must_use]
+pub fn read_opencodex_role(exit_ok: bool, stdout: &str) -> RoleRead {
+    if !exit_ok {
+        return RoleRead::Unknown("its link status command failed".into());
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(stdout.trim()) else {
+        return RoleRead::Unknown("its link status was not JSON".into());
+    };
+    if !value.is_object() {
+        return RoleRead::Unknown("its link status was not a JSON object".into());
+    }
+    let found = [
+        value.get("link").and_then(|l| l.get("role")),
+        value.get("role"),
+        value.get("runtime").and_then(|r| r.get("role")),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|v| !v.is_null());
+    match found {
+        None => RoleRead::Standalone,
+        Some(role) => {
+            match parse_opencodex_role_from_json(&serde_json::json!({ "role": role }).to_string()) {
+                Some(role) => RoleRead::Role(role),
+                None => RoleRead::Unknown(format!(
+                    "it reported the role {}",
+                    crate::ssh::host_prepare::command_output_text(&role.to_string(), None, 64)
+                )),
+            }
+        }
+    }
+}
+
 /// Parses the number of loaded models from `ocx sync --json` or plain-text `ocx sync` output.
 #[must_use]
 pub fn parse_opencodex_sync_models_count(raw: &str) -> u32 {
@@ -1981,14 +2209,6 @@ fn extract_version_token(raw: &str) -> Option<String> {
 /// Most bytes of a version a probe keeps.
 const MAX_VERSION_TEXT_BYTES: usize = 128;
 
-/// A runtime name a remote probe reported: the names GOAT runs are short and plain.
-fn is_runtime_name(name: &str) -> bool {
-    (1..=64).contains(&name.len())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-}
-
 fn extract_version_text(raw: &str) -> Option<String> {
     let first_line = raw.lines().find(|l| !l.trim().is_empty())?.trim();
     if let Ok(json) = serde_json::from_str::<serde_json::Value>(first_line)
@@ -2009,86 +2229,12 @@ fn extract_version_text(raw: &str) -> Option<String> {
     Some(first_line.to_owned())
 }
 
-fn runtime_binary_name(runtime: &str) -> Option<&'static str> {
-    match runtime {
-        "codex" => Some("codex"),
-        "claude" => Some("claude"),
-        "agy" => Some("agy"),
-        "cursor" => Some("cursor"),
-        "opencode" => Some("opencode"),
-        "pi" => Some("pi"),
-        OPENCODEX_RUNTIME => Some("ocx"),
-        _ => None,
-    }
-}
-
-fn runtime_update_shell_command(runtime: &str) -> Option<&'static str> {
-    match runtime {
-        "codex" => Some("npm install -g @openai/codex@latest"),
-        "claude" => Some("claude update"),
-        "agy" => Some("agy update"),
-        "cursor" => Some("cursor update"),
-        "opencode" => Some("opencode upgrade"),
-        "pi" => Some("npm install -g @mariozechner/pi-coding-agent@latest"),
-        OPENCODEX_RUNTIME => Some("ocx update"),
-        _ => None,
-    }
-}
-
 const DEFAULT_NPM_REGISTRY_BASE_URL: &str = "https://registry.npmjs.org";
 /// Reads a latest version out of a feed's response body.
 type VersionParser = fn(&[u8]) -> Option<String>;
 const VERSION_FETCH_TIMEOUT: Duration = Duration::from_secs(4);
 const VERSION_CACHE_TTL: Duration = Duration::from_secs(60);
 const MAX_VERSION_RESPONSE_BYTES: usize = 64 * 1024;
-
-fn build_remote_runtimes_probe_command() -> String {
-    let cli_list = PROVIDER_CLI_RUNTIMES.join(" ");
-    format!(
-        "PATH=\"$HOME/.local/bin:$HOME/.bun/bin:/usr/local/bin:/opt/homebrew/bin:$PATH\"\n\
-for cli in {cli_list}; do\n\
-  p=$(command -v \"$cli\" 2>/dev/null || true)\n\
-  if [ -n \"$p\" ]; then\n\
-    v=$(\"$p\" --version </dev/null 2>&1 | head -n 1 | tr '\\t\\r\\n' '   ') || v=\"\"\n\
-    printf 'RUNTIME\\t%s\\t%s\\n' \"$cli\" \"$v\"\n\
-  fi\n\
-done\n\
-ocx_bin=$(command -v ocx 2>/dev/null || true)\n\
-if [ -n \"$ocx_bin\" ]; then\n\
-  v=$(\"$ocx_bin\" --version </dev/null 2>&1 | head -n 1 | tr '\\t\\r\\n' '   ') || v=\"\"\n\
-  printf 'RUNTIME\\topencodex\\t%s\\n' \"$v\"\n\
-  role_json=$(\"$ocx_bin\" link status --json </dev/null 2>/dev/null || \"$ocx_bin\" status --json </dev/null 2>/dev/null || true)\n\
-  role_one=$(printf '%s' \"$role_json\" | tr '\\t\\r\\n' '   ')\n\
-  printf 'OCX_ROLE\\t%s\\n' \"$role_one\"\n\
-fi\n{REMOTE_PLATFORM_PROBE}"
-    )
-}
-
-/// Parses the output of [`build_remote_runtimes_probe_command`] into installed `(runtime, version)`
-/// entries and an optional detected [`OpenCodexRole`].
-pub fn parse_combined_remote_runtimes_output(
-    stdout: &str,
-) -> (Vec<(String, String)>, Option<OpenCodexRole>) {
-    let mut versions: Vec<(String, String)> = Vec::new();
-    let mut role: Option<OpenCodexRole> = None;
-    for line in stdout.lines() {
-        if let Some(rest) = line.strip_prefix("RUNTIME\t")
-            && let Some((name, raw_ver)) = rest.split_once('\t')
-        {
-            let name = name.trim();
-            if is_runtime_name(name)
-                && let Some(ver) = extract_version_token(raw_ver)
-            {
-                versions.push((name.to_owned(), ver));
-            }
-        } else if let Some(rest) = line.strip_prefix("OCX_ROLE\t")
-            && role.is_none()
-        {
-            role = parse_opencodex_role_from_json(rest);
-        }
-    }
-    (versions, role)
-}
 
 fn is_valid_version_string(raw: &str) -> bool {
     let trimmed = raw.trim();
@@ -2180,6 +2326,9 @@ pub fn pen_member_target(
     }
 }
 
+/// A runtime row on a machine: (target id, row runtime).
+type RowKey = (String, String);
+
 /// Real host-backed [`FleetBackend`]: this machine, Pen mesh members, and SSH hosts a caller names.
 pub struct LiveFleetBackend {
     local_host_label: String,
@@ -2192,6 +2341,20 @@ pub struct LiveFleetBackend {
     ssh_config_path: Option<PathBuf>,
     /// This host's GOAT 2 desktop app bundle, reported as the local desktop row when installed.
     desktop_app_path: Option<PathBuf>,
+    /// This host's data dir, holding the runtime-locations record its serving host writes.
+    data_dir: Option<PathBuf>,
+    /// HOME the runtime probe and updates see (tests only).
+    runtime_home: Option<PathBuf>,
+    /// Folders searched for OpenCodex.app; None: /Applications and ~/Applications (tests only).
+    runtime_app_dirs: Option<Vec<PathBuf>>,
+    /// Each checked runtime row's install identity and version, by (target id, row): an update
+    /// runs only against the install that was checked (NEVER locked across `.await`).
+    checked_installs: Mutex<HashMap<RowKey, (Option<String>, String)>>,
+    /// Installs whose update command is still running after GOAT stopped waiting for it.
+    running_updates: Arc<Mutex<HashSet<RowKey>>>,
+    /// How long an update waits for its command before reporting it as still running; below the
+    /// coordinator's apply_timeout (300 s) so the result says so instead of a bare timeout.
+    update_wait: Duration,
     command_timeout: Duration,
     /// Short-held cache for resolved upstream latest versions (NEVER locked across `.await`).
     version_cache: Mutex<HashMap<String, (std::time::Instant, Option<String>)>>,
@@ -2217,6 +2380,12 @@ impl LiveFleetBackend {
             remote_peers,
             ssh_config_path,
             desktop_app_path: None,
+            data_dir: None,
+            runtime_home: None,
+            runtime_app_dirs: None,
+            checked_installs: Mutex::new(HashMap::new()),
+            running_updates: Arc::new(Mutex::new(HashSet::new())),
+            update_wait: Duration::from_secs(240),
             // The coordinator's 30-second host deadline must fire first so an unanswered
             // probe is reported as a timeout and remains retryable in the update dialog.
             command_timeout: Duration::from_secs(45),
@@ -2236,6 +2405,38 @@ impl LiveFleetBackend {
     #[must_use]
     pub fn with_desktop_app_path(mut self, path: Option<PathBuf>) -> Self {
         self.desktop_app_path = path;
+        self
+    }
+
+    /// Sets this host's data dir, where its serving host records the login-shell PATH and the
+    /// provider binaries runtime probes and updates use ([super::runtime_install::write_record]).
+    #[must_use]
+    pub fn with_data_dir(mut self, data_dir: Option<PathBuf>) -> Self {
+        self.data_dir = data_dir;
+        self
+    }
+
+    /// Sets the HOME this machine's runtime probe and updates see (fixture layouts in tests).
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_runtime_home(mut self, home: PathBuf) -> Self {
+        self.runtime_home = Some(home);
+        self
+    }
+
+    /// Sets the folders the runtime probe searches for OpenCodex.app (fixture layouts in tests).
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_runtime_app_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.runtime_app_dirs = Some(dirs);
+        self
+    }
+
+    /// Sets how long an update waits for its command (tests only).
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_update_wait(mut self, wait: Duration) -> Self {
+        self.update_wait = wait;
         self
     }
 
@@ -2374,10 +2575,13 @@ impl LiveFleetBackend {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let output = tokio::time::timeout(timeout, cmd.output())
-            .await
-            .map_err(|_| format!("command `{program}` timed out after {}s", timeout.as_secs()))?
-            .map_err(|e| format!("failed to execute `{program}`: {e}"))?;
+        let output = tokio::time::timeout(
+            timeout,
+            goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+        )
+        .await
+        .map_err(|_| format!("command `{program}` timed out after {}s", timeout.as_secs()))?
+        .map_err(|e| format!("failed to execute `{program}`: {e}"))?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         Ok((output.status.success(), stdout, stderr))
@@ -2410,89 +2614,461 @@ impl LiveFleetBackend {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-        let output = tokio::time::timeout(timeout, cmd.output())
-            .await
-            .map_err(|_| {
-                format!(
-                    "SSH command to `{host}` timed out after {}s",
-                    timeout.as_secs()
-                )
-            })?
-            .map_err(|e| format!("failed to invoke ssh for `{host}`: {e}"))?;
+        let output = tokio::time::timeout(
+            timeout,
+            goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+        )
+        .await
+        .map_err(|_| {
+            format!(
+                "SSH command to `{host}` timed out after {}s",
+                timeout.as_secs()
+            )
+        })?
+        .map_err(|e| format!("failed to invoke ssh for `{host}`: {e}"))?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         Ok((output.status.success(), stdout, stderr))
     }
 
-    async fn probe_local_cli_version(&self, bin: &str) -> Option<String> {
-        let (ok, stdout, stderr) = self
-            .run_local_command(bin, &["--version"], self.command_timeout)
-            .await
-            .ok()?;
-        if !ok {
-            return None;
-        }
-        extract_version_token(&stdout).or_else(|| extract_version_token(&stderr))
+    /// The command running `script` with `sh -c` on this machine (HOME as configured) or over SSH
+    /// through the remote login shell.
+    fn runtime_command(&self, target: &FleetTarget, script: &str) -> Result<Command, String> {
+        let mut cmd = if target.is_local {
+            if cfg!(windows) {
+                return Err(WINDOWS_RUNTIMES.to_owned());
+            }
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            if let Some(home) = &self.runtime_home {
+                cmd.env("HOME", home);
+            }
+            cmd
+        } else {
+            if !is_valid_ssh_host_alias(&target.host) {
+                return Err(format!("invalid SSH host alias: {}", target.host));
+            }
+            // The remote login shell runs `sh -c '<script>'`, whatever shell it is.
+            let remote = format!("sh -c {}", runtime_install::sh_quote(script));
+            let mut cmd = Command::new("ssh");
+            cmd.args([
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "PasswordAuthentication=no",
+                "-o",
+                "KbdInteractiveAuthentication=no",
+                "-o",
+                "ConnectTimeout=45",
+                "--",
+                &target.host,
+                &remote,
+            ]);
+            cmd
+        };
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(cmd)
     }
 
-    async fn probe_local_opencodex_role(&self) -> Option<OpenCodexRole> {
-        for args in [&["link", "status", "--json"][..], &["status", "--json"][..]] {
-            if let Ok((true, stdout, _)) = self
-                .run_local_command("ocx", args, self.command_timeout)
-                .await
-                && let Some(role) = parse_opencodex_role_from_json(&stdout)
-            {
-                return Some(role);
+    /// Runs a read-only runtime script (probe, version, role), stopped at `timeout`.
+    async fn run_runtime_script(
+        &self,
+        target: &FleetTarget,
+        script: &str,
+        timeout: Duration,
+    ) -> Result<ScriptOutput, String> {
+        let mut cmd = self.runtime_command(target, script)?;
+        cmd.kill_on_drop(true);
+        // Spawned under the spawn lock (macOS close-on-exec race, docs/lanes/goat2_spawn_cloexec.md).
+        let output = tokio::time::timeout(
+            timeout,
+            goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+        )
+        .await
+        .map_err(|_| format!("the command timed out after {}s", timeout.as_secs()))?
+        .map_err(|e| format!("could not start the command: {e}"))?;
+        Ok(ScriptOutput::from(output))
+    }
+
+    /// Runs an update script and never stops it: killing an installer midway leaves the runtime
+    /// half replaced (GOAT 1 providerMaintenanceRunner.ts:193-195 runs installers without a
+    /// timeout). After `wait` GOAT stops waiting and says so; the install stays marked as
+    /// updating, and no other update of it starts, until the command ends.
+    async fn run_update_script(
+        &self,
+        target: &FleetTarget,
+        row: &str,
+        script: &str,
+        wait: Duration,
+    ) -> Result<ScriptOutput, String> {
+        let key = (target.id.clone(), row.to_owned());
+        {
+            let mut running = self
+                .running_updates
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if !running.insert(key.clone()) {
+                return Err(format!(
+                    "an update of {row} on {} is still running; check again when it ends",
+                    where_label(target)
+                ));
             }
         }
-        None
+        let release = {
+            let running = Arc::clone(&self.running_updates);
+            let key = key.clone();
+            move || {
+                running
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&key);
+            }
+        };
+        let child = match self.runtime_command(target, script).and_then(|mut cmd| {
+            cmd.kill_on_drop(false);
+            goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+                .map_err(|e| format!("could not start the command: {e}"))
+        }) {
+            Ok(child) => child,
+            Err(err) => {
+                release();
+                return Err(err);
+            }
+        };
+        let (done, result) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let output = child.wait_with_output().await;
+            release();
+            let _ = done.send(output);
+        });
+        match tokio::time::timeout(wait, result).await {
+            Ok(Ok(Ok(output))) => Ok(ScriptOutput::from(output)),
+            Ok(Ok(Err(err))) => Err(format!("could not wait for the command: {err}")),
+            Ok(Err(_)) => Err("the command's waiter ended without a result".to_owned()),
+            Err(_) => Err(format!(
+                "is still running after {}s; GOAT leaves it to finish (stopping an installer midway can break the install) and will not start another update of {row} there until it ends. Check again in a few minutes",
+                wait.as_secs()
+            )),
+        }
     }
 
-    async fn probe_remote_cli_version(
+    /// OpenCodex's read-only plan for updating `install` to `version` (`ocx update --plan --json`):
+    /// the token to bind the update to, or why it must not start.
+    async fn opencodex_plan(
         &self,
-        host: &str,
-        bin: &str,
-    ) -> Result<Option<String>, String> {
-        let cmd =
-            format!("command -v {bin} >/dev/null 2>&1 && {bin} --version 2>/dev/null || true");
-        let (ok, stdout, stderr) = self
-            .run_ssh_command(host, &cmd, self.command_timeout)
-            .await?;
-        if !ok {
+        target: &FleetTarget,
+        install: &RuntimeInstall,
+        login_path: &str,
+        version: &str,
+    ) -> Result<OcxPlan, String> {
+        let script = runtime_install::plan_command(install, login_path, version);
+        // The plan resolves the version with a registry query (OpenCodex: 12 s timeout).
+        let out = self
+            .run_runtime_script(target, &script, Duration::from_secs(60))
+            .await
+            .map_err(|e| format!("OpenCodex's update plan on {}: {e}", where_label(target)))?;
+        if out.code != Some(0) {
             return Err(format!(
-                "remote CLI probe for `{bin}` on `{host}` failed: {}",
-                failure_detail(&stderr)
+                "OpenCodex's update plan on {} {}",
+                where_label(target),
+                out.failure()
             ));
         }
-        Ok(extract_version_token(&stdout))
+        read_ocx_plan(&out.stdout).map_err(|why| {
+            format!(
+                "OpenCodex will not update on {} now: {why}",
+                where_label(target)
+            )
+        })
     }
 
-    async fn probe_remote_runtimes_combined(
+    /// What the probe script found on `target`, and the login PATH updates there run under
+    /// (None for a remote machine whose GOAT never recorded one).
+    async fn runtime_facts(
         &self,
-        host: &str,
-    ) -> Result<
-        (
-            Vec<(String, String)>,
-            Option<OpenCodexRole>,
-            Option<RuntimePlatform>,
-        ),
-        String,
-    > {
-        let cmd = build_remote_runtimes_probe_command();
-        let (ok, stdout, stderr) = self
-            .run_ssh_command(host, &cmd, self.command_timeout)
+        target: &FleetTarget,
+    ) -> Result<(ProbeFacts, Option<String>), String> {
+        let record = self
+            .data_dir
+            .as_ref()
+            .filter(|_| target.is_local)
+            .map(|dir| dir.join(runtime_install::RECORD_FILE));
+        let script = runtime_install::probe_script(
+            record.as_deref(),
+            target.is_local,
+            self.runtime_app_dirs.as_deref(),
+        );
+        let out = self
+            .run_runtime_script(target, &script, self.command_timeout)
             .await?;
-        if !ok {
-            let detail = failure_detail(&stderr);
-            return Err(if detail.is_empty() {
-                format!("remote runtime probe failed on `{host}`")
-            } else {
-                format!("remote runtime probe failed on `{host}`: {detail}")
-            });
+        if out.code != Some(0) {
+            return Err(format!(
+                "the runtime probe on {} {}",
+                where_label(target),
+                out.failure()
+            ));
         }
-        let (versions, role) = parse_combined_remote_runtimes_output(&stdout);
-        Ok((versions, role, parse_remote_platform(&stdout)))
+        let facts = runtime_install::parse_probe(&out.stdout);
+        let login_path = match &facts.record {
+            Some(record) => Some(record.login_path.clone()),
+            // This host's own PATH is its login-shell PATH (goat2-host hydrates it at start).
+            None if target.is_local => std::env::var("PATH").ok().filter(|p| !p.is_empty()),
+            None => None,
+        };
+        Ok((facts, login_path))
     }
+
+    /// The OpenCodex Home/Child role, read from the machine's OpenCodex command.
+    async fn opencodex_role(
+        &self,
+        target: &FleetTarget,
+        install: &RuntimeInstall,
+        login_path: Option<&str>,
+    ) -> RoleRead {
+        let command = runtime_install::sh_quote(&install.command);
+        let path = login_path
+            .map(|p| format!("PATH={}; export PATH\n", runtime_install::sh_quote(p)))
+            .unwrap_or_default();
+        let script = format!(
+            "{path}{command} link status --json </dev/null 2>/dev/null || {command} status --json </dev/null 2>/dev/null\n"
+        );
+        match self
+            .run_runtime_script(target, &script, self.command_timeout)
+            .await
+        {
+            Ok(out) => read_opencodex_role(out.code == Some(0), &out.stdout),
+            Err(err) => RoleRead::Unknown(err),
+        }
+    }
+}
+
+/// A finished command: its exit code (None when a signal ended it) and output.
+struct ScriptOutput {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl From<std::process::Output> for ScriptOutput {
+    fn from(output: std::process::Output) -> Self {
+        Self {
+            code: output.status.code(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+}
+
+impl ScriptOutput {
+    /// "exited with code N: <what it printed>", redacted and bounded: stderr, else stdout (a tool
+    /// such as `ocx update --json` reports its refusal there), else that it printed nothing.
+    fn failure(&self) -> String {
+        let status = match self.code {
+            Some(code) => format!("exited with code {code}"),
+            None => "was stopped by a signal".to_owned(),
+        };
+        let detail = [&self.stderr, &self.stdout]
+            .into_iter()
+            .map(|text| failure_detail(text))
+            .find(|text| !text.is_empty());
+        match detail {
+            Some(detail) => format!("{status}: {detail}"),
+            None => format!("{status} and printed nothing"),
+        }
+    }
+}
+
+const WINDOWS_RUNTIMES: &str = "GOAT cannot tell how runtimes are installed on Windows yet, so it does not update them there; update them on that machine.";
+
+/// What OpenCodex's plan allows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OcxPlan {
+    /// Start the update, bound to this plan token.
+    Apply(String),
+    /// Already on the version.
+    UpToDate,
+}
+
+/// Reads `ocx update --plan --json` (`ocx.update.plan/1`): an update OpenCodex reports in flight, a
+/// refusal or a missing or malformed token stops it; Err is the reason, redacted and bounded.
+fn read_ocx_plan(stdout: &str) -> Result<OcxPlan, String> {
+    let plan: serde_json::Value = serde_json::from_str(stdout.trim())
+        .map_err(|_| "its update plan was not JSON".to_owned())?;
+    let text = |key: &str| {
+        plan.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(|s| crate::ssh::host_prepare::command_output_text(s, None, 64))
+    };
+    if plan
+        .get("updateInFlight")
+        .and_then(serde_json::Value::as_bool)
+        != Some(false)
+    {
+        return Err(
+            "an OpenCodex update is in flight there (or OpenCodex cannot tell), so GOAT does not start another; check again later"
+                .to_owned(),
+        );
+    }
+    if text("reason").as_deref() == Some("up-to-date") {
+        return Ok(OcxPlan::UpToDate);
+    }
+    if plan.get("canApply").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err(format!(
+            "OpenCodex refused the plan ({})",
+            text("reason").unwrap_or_else(|| "no reason given".to_owned())
+        ));
+    }
+    match plan.get("planToken").and_then(serde_json::Value::as_str) {
+        Some(token) if runtime_install::is_plan_token(token) => {
+            Ok(OcxPlan::Apply(token.to_owned()))
+        }
+        _ => Err("its update plan had no usable token".to_owned()),
+    }
+}
+
+/// The one `ocx.update.result/1` object an OpenCodex pinned update prints on stdout.
+fn ocx_result(stdout: &str) -> Option<serde_json::Value> {
+    stdout
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line.trim()).ok())
+        .find(|v| {
+            v.get("schema").and_then(serde_json::Value::as_str) == Some("ocx.update.result/1")
+        })
+}
+
+/// A string field of that object, redacted and bounded.
+fn ocx_result_field(result: &Option<serde_json::Value>, key: &str) -> Option<String> {
+    result
+        .as_ref()
+        .and_then(|v| v.get(key))
+        .and_then(serde_json::Value::as_str)
+        .map(|s| crate::ssh::host_prepare::command_output_text(s, None, 64))
+}
+
+/// What a failed OpenCodex pinned update means, from its exit code and its one `ocx.update.result/1`
+/// JSON object (OpenCodex `update.orchestrated/1`): 10 refused before any change, 11 failed with
+/// the previous version verified active, 12 unverified or still running, 64 invalid usage.
+fn ocx_update_failure(out: &ScriptOutput) -> String {
+    let result = ocx_result(&out.stdout);
+    let field = |key: &str| ocx_result_field(&result, key);
+    let code = field("error").unwrap_or_else(|| "no error code".to_owned());
+    let rolled_back = result
+        .as_ref()
+        .and_then(|v| v.get("rolledBack"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    let said = failure_detail(&out.stderr);
+    let said = if said.is_empty() {
+        String::new()
+    } else {
+        format!(" ({said})")
+    };
+    let meaning = match out.code {
+        Some(10) => format!("OpenCodex refused the update before changing anything: {code}"),
+        Some(11) => format!(
+            "the update failed ({code}); OpenCodex verified {} is active again{}",
+            field("fromVersion").unwrap_or_else(|| "the previous version".to_owned()),
+            if rolled_back {
+                " (its installer rolled back)"
+            } else {
+                ""
+            }
+        ),
+        Some(12) => format!(
+            "OpenCodex could not verify the update ({code}); it may still be finishing. GOAT does not retry it; check again later"
+        ),
+        Some(64) => "OpenCodex rejected the update command as invalid usage".to_owned(),
+        _ => return out.failure(),
+    };
+    format!(
+        "exited with code {}: {meaning}{said}",
+        out.code.unwrap_or_default()
+    )
+}
+const NO_LOGIN_PATH: &str = "GOAT on this machine has not recorded its login-shell PATH yet (it records it when it starts), so runtimes there cannot be updated from here; update GOAT on that machine, then check again.";
+
+fn where_label(target: &FleetTarget) -> String {
+    if target.is_local {
+        "this machine".to_owned()
+    } else {
+        format!("`{}`", target.host)
+    }
+}
+
+/// The row a probed install becomes: offered only when its kind has an update channel, the
+/// machine's login PATH is known, its version was read and a newer one is published.
+fn install_snapshot(
+    install: &RuntimeInstall,
+    current: Option<String>,
+    latest: Result<String, LatestVersionMiss>,
+    login_path_known: bool,
+    role: &RoleRead,
+) -> RuntimeProbeSnapshot {
+    let available = latest.as_ref().ok().cloned();
+    let update_avail = runtime_update_available(current.as_deref(), available.as_deref());
+    // A machine whose OpenCodex role is unknown may be a Child: no update outside Home-first order.
+    let unknown_role = match role {
+        RoleRead::Unknown(why) if install.row == OPENCODEX_RUNTIME => {
+            Some(unknown_role_reason(why))
+        }
+        _ => None,
+    };
+    let refusal = install.refusal().or(unknown_role);
+    let (selectable, reason) = if current.is_some() && available.is_some() && !update_avail {
+        (false, Some("up_to_date".to_owned()))
+    } else if let Some(why) = refusal {
+        (false, Some(why))
+    } else if !login_path_known {
+        (false, Some(NO_LOGIN_PATH.to_owned()))
+    } else if current.is_none() {
+        (
+            false,
+            Some(format!(
+                "GOAT could not read the version of {}, so it will not update it.",
+                install.command
+            )),
+        )
+    } else if let Err(miss) = latest {
+        (false, Some(miss.reason().to_owned()))
+    } else {
+        (true, None)
+    };
+    let is_ocx = install.runtime == OPENCODEX_RUNTIME;
+    RuntimeProbeSnapshot {
+        runtime: install.row.clone(),
+        kind: if is_ocx {
+            FleetRuntimeKind::Opencodex
+        } else {
+            FleetRuntimeKind::ProviderCli
+        },
+        open_codex_role: if install.row == OPENCODEX_RUNTIME {
+            role.role()
+        } else {
+            None
+        },
+        current_version: current,
+        available_version: available,
+        selectable,
+        reason,
+    }
+}
+
+fn unknown_role_reason(why: &str) -> String {
+    format!(
+        "GOAT could not read this machine's OpenCodex role, Home or Child ({why}), so it does not update it outside the Home-first order; check again."
+    )
+}
+
+/// Whether the install's command is an `ocx` to run (an app bundle row is not).
+fn runs_ocx(install: &RuntimeInstall) -> bool {
+    install.command.rsplit('/').next() == Some("ocx")
+}
+
+fn same_version(a: &str, b: &str) -> bool {
+    a.trim().trim_start_matches('v') == b.trim().trim_start_matches('v')
 }
 
 #[async_trait]
@@ -2665,61 +3241,46 @@ impl FleetBackend for LiveFleetBackend {
         &self,
         target: &FleetTarget,
     ) -> Result<Vec<RuntimeProbeSnapshot>, String> {
-        let (installed, ocx_role, platform): (
-            Vec<(String, String)>,
-            Option<OpenCodexRole>,
-            Option<RuntimePlatform>,
-        ) = if target.is_local {
-            let mut found = Vec::new();
-            for &runtime in PROVIDER_CLI_RUNTIMES {
-                let Some(bin) = runtime_binary_name(runtime) else {
-                    continue;
-                };
-                if let Some(version) = self.probe_local_cli_version(bin).await {
-                    found.push((runtime.to_string(), version));
-                }
-            }
-            let role = if let Some(version) = self.probe_local_cli_version("ocx").await {
-                found.push((OPENCODEX_RUNTIME.to_string(), version));
-                self.probe_local_opencodex_role().await
-            } else {
-                None
-            };
-            (found, role, local_platform())
+        let (facts, login_path) = self.runtime_facts(target).await?;
+        let platform = if target.is_local {
+            local_platform()
         } else {
-            // Single combined SSH round-trip; surfaces SSH failures as Err instead of swallowing them.
-            self.probe_remote_runtimes_combined(&target.host).await?
+            facts.platform
         };
-
+        let installs = runtime_install::installs(&facts);
+        let role = match installs
+            .iter()
+            .find(|i| i.row == OPENCODEX_RUNTIME && runs_ocx(i))
+        {
+            Some(ocx) => {
+                self.opencodex_role(target, ocx, login_path.as_deref())
+                    .await
+            }
+            None => RoleRead::Unknown("no OpenCodex command to ask".into()),
+        };
         let mut snapshots = Vec::new();
-        for (runtime, version) in installed {
-            let is_ocx = runtime == OPENCODEX_RUNTIME;
-            let latest = self.fetch_latest_runtime_version(&runtime, platform).await;
-            let available_version = latest.as_ref().ok().cloned();
-            let update_avail =
-                runtime_update_available(Some(version.as_str()), available_version.as_deref());
-            let (selectable, reason) = if let Err(miss) = latest {
-                (false, Some(miss.reason().to_string()))
-            } else if !update_avail {
-                (false, Some("up_to_date".to_string()))
-            } else {
-                (true, None)
-            };
-            snapshots.push(RuntimeProbeSnapshot {
-                runtime,
-                kind: if is_ocx {
-                    FleetRuntimeKind::Opencodex
-                } else {
-                    FleetRuntimeKind::ProviderCli
-                },
-                open_codex_role: if is_ocx { ocx_role } else { None },
-                current_version: Some(version),
-                available_version,
-                selectable,
-                reason,
-            });
+        for install in &installs {
+            let current = (!install.version_text.is_empty())
+                .then(|| extract_version_token(&install.version_text))
+                .flatten();
+            self.checked_installs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(
+                    (target.id.clone(), install.row.clone()),
+                    (current.clone(), install.identity()),
+                );
+            let latest = self
+                .fetch_latest_runtime_version(&install.runtime, platform)
+                .await;
+            snapshots.push(install_snapshot(
+                install,
+                current,
+                latest,
+                login_path.is_some(),
+                &role,
+            ));
         }
-
         Ok(snapshots)
     }
 
@@ -2825,15 +3386,16 @@ impl FleetBackend for LiveFleetBackend {
         target: &FleetTarget,
         entry: &FleetRuntimeUpdateEntry,
     ) -> Result<ApplyStepOutcome, String> {
-        let Some(default_cmd) = runtime_update_shell_command(&entry.runtime) else {
-            return Err(format!("unsupported runtime for update: {}", entry.runtime));
-        };
-        if entry.available_version.is_none() {
+        let Some(version) = entry
+            .available_version
+            .as_deref()
+            .filter(|v| is_valid_version_string(v))
+        else {
             return Err(format!(
                 "latest version for `{}` is unknown; cannot apply update",
                 entry.runtime
             ));
-        }
+        };
         if !entry.update_available {
             return Ok(ApplyStepOutcome {
                 status: FleetApplyItemStatus::AlreadyCurrent,
@@ -2841,75 +3403,179 @@ impl FleetBackend for LiveFleetBackend {
                 to_version: entry.current_version.clone(),
             });
         }
-
-        // OpenCodex goes to exactly the version the check offered (ocx's orchestrated apply,
-        // `ocx update --yes --json --version`): a release published after the check must not
-        // move a Child past its Home.
-        let pinned_ocx = entry
-            .available_version
-            .as_deref()
-            .filter(|v| entry.runtime == OPENCODEX_RUNTIME && is_valid_version_string(v));
-        let update_cmd = match pinned_ocx {
-            Some(version) => format!("ocx update --yes --json --version {version}"),
-            None => default_cmd.to_owned(),
+        // Probe again: the update runs against the install as it is now, never a stale snapshot.
+        let (facts, login_path) = self.runtime_facts(target).await?;
+        let Some(install) = runtime_install::installs(&facts)
+            .into_iter()
+            .find(|i| i.row == entry.runtime)
+        else {
+            return Err(format!(
+                "{} is no longer installed on {}",
+                entry.runtime,
+                where_label(target)
+            ));
         };
-        let update_cmd = update_cmd.as_str();
-        let apply_timeout = Duration::from_secs(120);
-        if target.is_local {
-            // Windows has no `sh`; the update commands are plain program invocations cmd runs.
-            let (shell, flag) = if cfg!(windows) {
-                ("cmd", "/C")
-            } else {
-                ("sh", "-c")
-            };
-            let (ok, _stdout, stderr) = self
-                .run_local_command(shell, &[flag, update_cmd], apply_timeout)
-                .await?;
-            if !ok {
-                return Err(format!(
-                    "local update for `{}` failed: {}",
-                    entry.runtime,
-                    failure_detail(&stderr)
-                ));
-            }
-        } else {
-            let (ok, _stdout, stderr) = self
-                .run_ssh_command(&target.host, update_cmd, apply_timeout)
-                .await?;
-            if !ok {
-                return Err(format!(
-                    "remote update for `{}` on `{}` failed: {}",
-                    entry.runtime,
-                    target.host,
-                    failure_detail(&stderr)
-                ));
+        let current = extract_version_token(&install.version_text)
+            .filter(|_| !install.version_text.is_empty());
+        if let Some(now) = current.as_deref()
+            && !runtime_update_available(Some(now), Some(version))
+        {
+            return Ok(ApplyStepOutcome {
+                status: FleetApplyItemStatus::AlreadyCurrent,
+                from_version: current.clone(),
+                to_version: current.clone(),
+            });
+        }
+        if current != entry.current_version {
+            return Err(format!(
+                "{} on {} changed from {} to {} since the check; check again",
+                entry.runtime,
+                where_label(target),
+                entry.current_version.as_deref().unwrap_or("unknown"),
+                current.as_deref().unwrap_or("unknown"),
+            ));
+        }
+        // The same install the check offered: same command, real path and update channel.
+        let checked = self
+            .checked_installs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&(target.id.clone(), entry.runtime.clone()))
+            .cloned();
+        if checked != Some((entry.current_version.clone(), install.identity())) {
+            return Err(format!(
+                "{} on {} is not the install that was checked (it is now {}); check again",
+                entry.runtime,
+                where_label(target),
+                install.command
+            ));
+        }
+        if let Some(why) = install.refusal() {
+            return Err(why);
+        }
+        // OpenCodex updates in Home-first order, so its role is read again: an unknown role or one
+        // that is no longer the checked one stops the update.
+        if install.row == OPENCODEX_RUNTIME {
+            match self
+                .opencodex_role(target, &install, login_path.as_deref())
+                .await
+            {
+                RoleRead::Unknown(why) => return Err(unknown_role_reason(&why)),
+                now if now.role() != entry.open_codex_role => {
+                    let name = |role: Option<OpenCodexRole>| match role {
+                        Some(OpenCodexRole::Home) => "Home",
+                        Some(OpenCodexRole::Child) => "Child",
+                        None => "standalone",
+                    };
+                    return Err(format!(
+                        "OpenCodex's role on {} changed from {} to {} since the check; check again",
+                        where_label(target),
+                        name(entry.open_codex_role),
+                        name(now.role())
+                    ));
+                }
+                _ => {}
             }
         }
-
-        let to_version = if let Some(bin) = runtime_binary_name(&entry.runtime) {
-            if target.is_local {
-                self.probe_local_cli_version(bin).await
-            } else {
-                self.probe_remote_cli_version(&target.host, bin)
-                    .await
-                    .ok()
-                    .flatten()
+        let Some(login_path) = login_path else {
+            return Err(NO_LOGIN_PATH.to_owned());
+        };
+        // OpenCodex decides from its own install-local state whether an update may start: its
+        // plan reads its on-disk update mutex, lease and marker (updateInFlight), and the update
+        // is bound to that plan (--expect-plan), so a second controller, a restarted GOAT or an
+        // earlier unverified update (exit 12) never starts another one.
+        let plan_token = if matches!(
+            install.kind,
+            runtime_install::InstallKind::OpenCodexPackage { .. }
+        ) {
+            match self
+                .opencodex_plan(target, &install, &login_path, version)
+                .await?
+            {
+                OcxPlan::Apply(token) => Some(token),
+                OcxPlan::UpToDate => {
+                    return Ok(ApplyStepOutcome {
+                        status: FleetApplyItemStatus::AlreadyCurrent,
+                        from_version: current.clone(),
+                        to_version: current.clone(),
+                    });
+                }
             }
         } else {
             None
+        };
+        let command =
+            runtime_install::update_command(&install, &login_path, version, plan_token.as_deref())?;
+        let out = self
+            .run_update_script(target, &entry.runtime, &command.script, self.update_wait)
+            .await
+            .map_err(|e| format!("{} on {} {e}", command.label, where_label(target)))?;
+        if out.code != Some(0) {
+            if matches!(
+                install.kind,
+                runtime_install::InstallKind::OpenCodexPackage { .. }
+            ) {
+                return Err(format!(
+                    "{} on {} {}",
+                    command.label,
+                    where_label(target),
+                    ocx_update_failure(&out)
+                ));
+            }
+            return Err(format!(
+                "{} on {} {}",
+                command.label,
+                where_label(target),
+                out.failure()
+            ));
         }
-        .or_else(|| entry.available_version.clone());
-
-        if let (Some(pinned), Some(actual)) = (pinned_ocx, to_version.as_deref())
-            && actual.trim().trim_start_matches('v') != pinned.trim().trim_start_matches('v')
+        let check = runtime_install::version_command(&install, &login_path);
+        let after = match self
+            .run_runtime_script(target, &check, self.command_timeout)
+            .await
         {
-            return Err(format!("OpenCodex came up on {actual} instead of {pinned}"));
+            Ok(out) if out.code == Some(0) => extract_version_token(&out.stdout)
+                .filter(|_| !out.stdout.trim().is_empty())
+                .ok_or_else(|| "it printed no version".to_owned()),
+            Ok(out) => Err(out.failure()),
+            Err(e) => Err(e),
+        };
+        let after = after.map_err(|why| {
+            format!(
+                "{} finished, but GOAT could not read the version of {} afterwards ({why}); check again",
+                command.label, install.command
+            )
+        })?;
+        let from = current.unwrap_or_default();
+        if same_version(&after, &from) {
+            return Err(format!(
+                "{} finished, but {} still reports {after}{}",
+                command.label,
+                install.command,
+                if install.shadowed.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " ({}; other copies on the login PATH: {})",
+                        if install.first_on_path {
+                            "it is first on the login PATH"
+                        } else {
+                            "it is the copy GOAT's provider runs, not the first on the login PATH"
+                        },
+                        install.shadowed.join(", ")
+                    )
+                }
+            ));
         }
-
+        // OpenCodex goes to exactly the offered version: a newer release must not move a Child
+        // past its Home.
+        if install.runtime == OPENCODEX_RUNTIME && !same_version(&after, version) {
+            return Err(format!("OpenCodex came up on {after} instead of {version}"));
+        }
         Ok(ApplyStepOutcome {
             status: FleetApplyItemStatus::Updated,
-            from_version: entry.current_version.clone(),
-            to_version,
+            from_version: Some(from),
+            to_version: Some(after),
         })
     }
 
@@ -2919,40 +3585,149 @@ impl FleetBackend for LiveFleetBackend {
         _role: OpenCodexRole,
     ) -> Result<u32, String> {
         let sync_timeout = Duration::from_secs(30);
-        if target.is_local {
-            let (ok, stdout, stderr) = self
-                .run_local_command("ocx", &["sync", "--json"], sync_timeout)
-                .await?;
-            if ok {
-                return Ok(parse_opencodex_sync_models_count(&stdout));
-            }
-            // Fall back to plain `ocx sync` when older ocx binaries do not recognize `--json`.
-            let (fallback_ok, fallback_out, fallback_err) = self
-                .run_local_command("ocx", &["sync"], sync_timeout)
-                .await?;
-            if fallback_ok {
-                return Ok(parse_opencodex_sync_models_count(&fallback_out));
-            }
-            let detail = failure_detail(if fallback_err.trim().is_empty() {
-                &stderr
-            } else {
-                &fallback_err
-            });
-            Err(format!("local ocx sync failed: {detail}"))
-        } else {
-            let cmd = "ocx sync --json 2>/dev/null || ocx sync";
-            let (ok, stdout, stderr) = self
-                .run_ssh_command(&target.host, cmd, sync_timeout)
-                .await?;
-            if !ok {
-                return Err(format!(
-                    "remote ocx sync failed on `{}`: {}",
-                    target.host,
-                    failure_detail(&stderr)
-                ));
-            }
-            Ok(parse_opencodex_sync_models_count(&stdout))
+        let (facts, login_path) = self.runtime_facts(target).await?;
+        let Some(ocx) = runtime_install::installs(&facts)
+            .into_iter()
+            .find(|i| i.row == OPENCODEX_RUNTIME && runs_ocx(i))
+        else {
+            return Err(format!(
+                "OpenCodex is not installed on {}",
+                where_label(target)
+            ));
+        };
+        let command = runtime_install::sh_quote(&ocx.command);
+        let path = login_path
+            .map(|p| format!("PATH={}; export PATH\n", runtime_install::sh_quote(&p)))
+            .unwrap_or_default();
+        // P1-03.1: an OpenCodex Home's own sync also syncs every connected Child over SSH (its fan-out), with no GOAT
+        // fence. GOAT syncs each Child itself over Pen, so a Home that fans out syncs itself alone (GOAT 1
+        // OpenCodexSync.ts:225-231).
+        let probe =
+            format!("{path}{command} capabilities --contracts --json </dev/null 2>/dev/null\n");
+        let contracts = self
+            .run_runtime_script(target, &probe, self.command_timeout)
+            .await
+            .map_err(|e| format!("ocx capabilities on {}: {e}", where_label(target)))?;
+        let script = super::opencodex_child_sync::home_sync_script(
+            &path,
+            &command,
+            contracts.code,
+            &contracts.stdout,
+        )
+        .map_err(|e| format!("ocx on {}: {e}", where_label(target)))?;
+        let out = self
+            .run_runtime_script(target, &script, sync_timeout)
+            .await
+            .map_err(|e| format!("ocx sync on {}: {e}", where_label(target)))?;
+        if out.code != Some(0) {
+            return Err(format!(
+                "ocx sync on {} {}",
+                where_label(target),
+                out.failure()
+            ));
         }
+        Ok(parse_opencodex_sync_models_count(&out.stdout))
+    }
+
+    async fn latest_server_release(&self) -> Option<String> {
+        self.fetch_latest_server_version().await
+    }
+
+    async fn home_link_status(&self, home: &FleetTarget) -> Result<String, String> {
+        let (facts, login_path) = self.runtime_facts(home).await?;
+        let Some(ocx) = runtime_install::installs(&facts)
+            .into_iter()
+            .find(|i| i.row == OPENCODEX_RUNTIME && runs_ocx(i))
+        else {
+            return Err(format!(
+                "OpenCodex is not installed on {}",
+                where_label(home)
+            ));
+        };
+        let command = runtime_install::sh_quote(&ocx.command);
+        let path = login_path
+            .map(|p| format!("PATH={}; export PATH\n", runtime_install::sh_quote(&p)))
+            .unwrap_or_default();
+        let script = format!("{path}{command} link status --json </dev/null 2>/dev/null\n");
+        let out = self
+            .run_runtime_script(home, &script, self.command_timeout)
+            .await
+            .map_err(|e| format!("ocx link status on {}: {e}", where_label(home)))?;
+        if out.code != Some(0) {
+            return Err(format!(
+                "ocx link status on {} {}",
+                where_label(home),
+                out.failure()
+            ));
+        }
+        Ok(out.stdout)
+    }
+
+    async fn start_bound_child_sync(
+        &self,
+        link_id: &str,
+    ) -> Result<
+        tokio::sync::oneshot::Receiver<Result<BoundSyncEnd, String>>,
+        OpenCodexChildSyncOutcome,
+    > {
+        let failed = |error: String| OpenCodexChildSyncOutcome::Failed {
+            error: super::opencodex_child_sync::one_line(&error),
+        };
+        if !super::opencodex_child_sync::valid_link_id(link_id) {
+            return Err(failed("not an OpenCodex link id".to_owned()));
+        }
+        let this = FleetTarget {
+            id: "local".to_owned(),
+            host: "local".to_owned(),
+            machine_label: self.local_host_label.clone(),
+            is_local: true,
+            platform: "unknown".to_owned(),
+            aliases: Vec::new(),
+        };
+        let (facts, login_path) = self.runtime_facts(&this).await.map_err(failed)?;
+        let Some(ocx) = runtime_install::installs(&facts)
+            .into_iter()
+            .find(|i| i.row == OPENCODEX_RUNTIME && runs_ocx(i))
+        else {
+            return Err(failed(
+                "OpenCodex is not installed on this machine".to_owned(),
+            ));
+        };
+        // An older ocx would not bind the sync to the link: never run it unbound.
+        if !super::opencodex_child_sync::supports_expect_link(&ocx.version_text) {
+            return Err(OpenCodexChildSyncOutcome::Deferred {
+                reason: goat2_contracts::OpenCodexSyncDeferralKnown::OpencodexTooOld.into(),
+                busy_threads: None,
+            });
+        }
+        let command = runtime_install::sh_quote(&ocx.command);
+        let path = login_path
+            .map(|p| format!("PATH={}; export PATH\n", runtime_install::sh_quote(&p)))
+            .unwrap_or_default();
+        let script =
+            format!("{path}exec {command} sync --json --expect-link {link_id} </dev/null\n");
+        let mut cmd = self.runtime_command(&this, &script).map_err(failed)?;
+        // Never stopped: a sync stopped midway can leave the link half applied.
+        cmd.kill_on_drop(false);
+        let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+            .map_err(|e| failed(format!("could not start ocx sync: {e}")))?;
+        let (done, result) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let end = match child.wait_with_output().await {
+                Ok(output) => {
+                    let out = ScriptOutput::from(output);
+                    Ok(BoundSyncEnd {
+                        failure: out.failure(),
+                        code: out.code,
+                        stdout: out.stdout,
+                        stderr: out.stderr,
+                    })
+                }
+                Err(err) => Err(format!("could not wait for ocx sync: {err}")),
+            };
+            let _ = done.send(end);
+        });
+        Ok(result)
     }
 }
 
@@ -2989,6 +3764,10 @@ pub mod test_support {
         pub apply_runtime_delays: Mutex<HashMap<String, Duration>>,
         pub sync_outcomes: Mutex<HashMap<String, Result<u32, String>>>,
         pub sync_delays: Mutex<HashMap<String, Duration>>,
+        /// The Home's `ocx link status --json` (P1-03.1); unset, reading it fails.
+        pub home_links: Mutex<Option<String>>,
+        /// This machine's bound `ocx sync` as a Child: the receiver it hands out once.
+        pub bound_sync: Mutex<Option<tokio::sync::oneshot::Receiver<Result<BoundSyncEnd, String>>>>,
     }
 
     impl MockFleetBackend {
@@ -3006,7 +3785,13 @@ pub mod test_support {
                 apply_runtime_delays: Mutex::new(HashMap::new()),
                 sync_outcomes: Mutex::new(HashMap::new()),
                 sync_delays: Mutex::new(HashMap::new()),
+                home_links: Mutex::new(None),
+                bound_sync: Mutex::new(None),
             }
+        }
+
+        pub fn set_home_links(&self, status_json: &str) {
+            *self.home_links.lock().unwrap() = Some(status_json.to_owned());
         }
 
         pub fn set_server_outcome(
@@ -3185,6 +3970,34 @@ pub mod test_support {
             })
         }
 
+        async fn start_bound_child_sync(
+            &self,
+            link_id: &str,
+        ) -> Result<
+            tokio::sync::oneshot::Receiver<Result<BoundSyncEnd, String>>,
+            OpenCodexChildSyncOutcome,
+        > {
+            self.trace
+                .lock()
+                .unwrap()
+                .push(format!("bound-sync:{link_id}"));
+            self.bound_sync
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or(OpenCodexChildSyncOutcome::Failed {
+                    error: "no bound sync".to_owned(),
+                })
+        }
+
+        async fn home_link_status(&self, _home: &FleetTarget) -> Result<String, String> {
+            self.home_links
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| "no links".to_owned())
+        }
+
         async fn sync_opencodex(
             &self,
             target: &FleetTarget,
@@ -3281,30 +4094,18 @@ mod tests {
         assert_eq!(failure_detail(" plain error \n"), "plain error");
     }
 
-    /// Review R1 P1: names and versions a successful probe keeps are validated, redacted and
-    /// bounded.
+    /// Review R1 P1: versions a successful probe keeps are redacted and bounded.
     #[test]
-    fn probed_runtime_names_and_versions_are_checked() {
+    fn probed_runtime_versions_are_checked() {
         let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB";
         let long = "z".repeat(10_000);
-        let stdout = format!(
-            "RUNTIME\tcodex\tAuthorization: Bearer {token} {long}\n\
-             RUNTIME\tBearer {token}\t1.2.3\n\
-             RUNTIME\t{long}\t1.2.3\n\
-             RUNTIME\tclaude\t2.1.3 (Claude Code)\n"
+        let kept = extract_version_token(&format!("Authorization: Bearer {token} {long}")).unwrap();
+        assert!(!kept.contains(token), "version kept a token");
+        assert!(kept.len() <= MAX_VERSION_TEXT_BYTES, "{} bytes", kept.len());
+        assert_eq!(
+            extract_version_token("2.1.3 (Claude Code)").as_deref(),
+            Some("2.1.3")
         );
-        let (versions, _) = parse_combined_remote_runtimes_output(&stdout);
-        let names: Vec<&str> = versions.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["codex", "claude"]);
-        for (_, version) in &versions {
-            assert!(!version.contains(token), "version kept a token");
-            assert!(
-                version.len() <= MAX_VERSION_TEXT_BYTES,
-                "{} bytes",
-                version.len()
-            );
-        }
-        assert_eq!(versions[1].1, "2.1.3");
         assert!(
             !extract_version_token(&format!("{{\"version\":\"Bearer {token}\"}}"))
                 .expect("version")
@@ -4076,6 +4877,182 @@ mod tests {
         assert_eq!(result.skipped, 0);
     }
 
+    use super::super::opencodex_child_sync::{ChildSyncAnswer, ChildSyncer};
+
+    const LINK_A: &str = "lnk_0000000000000a0a";
+    const LINK_B: &str = "lnk_0000000000000b0b";
+    /// The Home's `ocx link status --json` for child-a and child-b.
+    const CHILD_LINKS: &str = r#"{"links":[{"id":"lnk_0000000000000a0a","alias":"child-a","direction":"hub-initiated","state":"connected"},{"id":"lnk_0000000000000b0b","alias":"child-b","direction":"hub-initiated","state":"connected"}]}"#;
+
+    /// Stands in for the host's Pen side: answers per Child and records what it was asked.
+    struct PenSyncerFake {
+        answers: HashMap<String, ChildSyncAnswer>,
+        asked: Mutex<Vec<(String, String)>>,
+    }
+
+    impl PenSyncerFake {
+        fn answering(answers: &[(&str, ChildSyncAnswer)]) -> Self {
+            Self {
+                answers: answers
+                    .iter()
+                    .map(|(h, a)| ((*h).to_owned(), a.clone()))
+                    .collect(),
+                asked: Mutex::new(Vec::new()),
+            }
+        }
+        fn asked(&self) -> Vec<(String, String)> {
+            let mut asked = self.asked.lock().unwrap().clone();
+            asked.sort();
+            asked
+        }
+    }
+
+    #[async_trait]
+    impl ChildSyncer for PenSyncerFake {
+        async fn child_sync(
+            &self,
+            child: &FleetTarget,
+            link_id: &str,
+            _deadline: Duration,
+        ) -> ChildSyncAnswer {
+            self.asked
+                .lock()
+                .unwrap()
+                .push((child.host.clone(), link_id.to_owned()));
+            self.answers[&child.host].clone()
+        }
+    }
+
+    /// The Child side: admission stays closed (the hold lives) while `ocx` runs, also past the deadline, when the
+    /// answer is unknown; the hold goes only when `ocx` ends.
+    #[tokio::test(start_paused = true)]
+    async fn a_bound_child_sync_holds_new_work_until_ocx_ends() {
+        let backend = Arc::new(MockFleetBackend::new(Vec::new()));
+        let (end, done) = tokio::sync::oneshot::channel();
+        *backend.bound_sync.lock().unwrap() = Some(done);
+        let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+        let hold = Arc::new(());
+        let outcome = updater
+            .run_bound_child_sync(LINK_A, Box::new(Arc::clone(&hold)))
+            .await;
+        assert_eq!(
+            outcome,
+            OpenCodexChildSyncOutcome::Unknown {
+                cause: goat2_contracts::OpenCodexSyncUnknownCauseKnown::TimedOut.into()
+            }
+        );
+        assert_eq!(backend.trace(), vec![format!("bound-sync:{LINK_A}")]);
+        assert_eq!(
+            Arc::strong_count(&hold),
+            2,
+            "ocx still runs: new work stays held"
+        );
+        end.send(Ok(BoundSyncEnd {
+            code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+            failure: String::new(),
+        }))
+        .unwrap();
+        for _ in 0..100 {
+            if Arc::strong_count(&hold) == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(Arc::strong_count(&hold), 1, "ocx ended: the hold is gone");
+
+        // Refused by the link check: typed, and the hold goes with the answer.
+        let (end, done) = tokio::sync::oneshot::channel();
+        *backend.bound_sync.lock().unwrap() = Some(done);
+        end.send(Ok(BoundSyncEnd {
+            code: Some(5),
+            stdout: String::new(),
+            stderr: "{\"phase\":\"child_link_mismatch\",\"reason\":\"disconnected\"}\n".to_owned(),
+            failure: "exited with code 5".to_owned(),
+        }))
+        .unwrap();
+        let hold = Arc::new(());
+        let outcome = updater
+            .run_bound_child_sync(LINK_A, Box::new(Arc::clone(&hold)))
+            .await;
+        assert!(
+            matches!(outcome, OpenCodexChildSyncOutcome::LinkMismatch { ref reason } if reason.as_str() == "disconnected"),
+            "{outcome:?}"
+        );
+        assert_eq!(Arc::strong_count(&hold), 1);
+
+        // A malformed link id runs nothing.
+        let outcome = updater.run_bound_child_sync("lnk_x", Box::new(())).await;
+        assert!(matches!(outcome, OpenCodexChildSyncOutcome::Failed { .. }));
+        assert_eq!(backend.trace().len(), 2);
+    }
+
+    /// Review r1: one fenced sync at a time on a Child (a second Home request is busy, nothing runs), and a hung ocx
+    /// does not hold the machine's work past the ceiling.
+    #[tokio::test(start_paused = true)]
+    async fn a_child_runs_one_bound_sync_at_a_time_and_a_hung_one_releases_the_hold() {
+        let backend = Arc::new(MockFleetBackend::new(Vec::new()));
+        let (end, done) = tokio::sync::oneshot::channel();
+        *backend.bound_sync.lock().unwrap() = Some(done);
+        let updater = Arc::new(FleetUpdater::new(
+            Arc::clone(&backend) as Arc<dyn FleetBackend>
+        ));
+        let hold = Arc::new(());
+        let first = {
+            let updater = Arc::clone(&updater);
+            let hold = Arc::clone(&hold);
+            tokio::spawn(async move { updater.run_bound_child_sync(LINK_A, Box::new(hold)).await })
+        };
+        for _ in 0..100 {
+            if backend.trace().len() == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(backend.trace().len(), 1);
+        let second = updater.run_bound_child_sync(LINK_A, Box::new(())).await;
+        assert!(
+            matches!(&second, OpenCodexChildSyncOutcome::Deferred { reason, .. } if reason.as_str() == "busy"),
+            "{second:?}"
+        );
+        assert_eq!(backend.trace().len(), 1, "the second request ran nothing");
+        // ocx never ends: unknown at the deadline, and the hold goes at the ceiling.
+        assert!(matches!(
+            first.await.unwrap(),
+            OpenCodexChildSyncOutcome::Unknown { .. }
+        ));
+        assert_eq!(Arc::strong_count(&hold), 2);
+        tokio::time::sleep(super::super::opencodex_child_sync::HOLD_CEILING).await;
+        for _ in 0..100 {
+            if Arc::strong_count(&hold) == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            Arc::strong_count(&hold),
+            1,
+            "past the ceiling new work is admitted again"
+        );
+        drop(end);
+    }
+
+    fn home_and_children() -> Vec<MockTargetBehavior> {
+        let opencodex = |id: &str, label: &str, local: bool, role| MockTargetBehavior {
+            target: mk_target(id, id, label, local, &[]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(Some(role), "0.10.0", "0.10.0")]),
+            probe_delay: None,
+            hang_probe: false,
+        };
+        vec![
+            opencodex("home-box", "Home Box", true, OpenCodexRole::Home),
+            opencodex("child-a", "Child A", false, OpenCodexRole::Child),
+            opencodex("child-b", "Child B", false, OpenCodexRole::Child),
+        ]
+    }
+
     #[tokio::test]
     async fn opencodex_sync_syncs_home_then_children_and_reports_models_loaded() {
         let behaviors = vec![
@@ -4127,20 +5104,130 @@ mod tests {
         backend.set_sync_outcome("child-a", Ok(14));
         backend.set_sync_outcome("child-b", Ok(14));
 
+        backend.set_home_links(CHILD_LINKS);
+        let syncer = Arc::new(PenSyncerFake::answering(&[
+            (
+                "child-a",
+                ChildSyncAnswer::Answered(OpenCodexChildSyncOutcome::Synced { models_loaded: 14 }),
+            ),
+            (
+                "child-b",
+                ChildSyncAnswer::Answered(OpenCodexChildSyncOutcome::Synced { models_loaded: 14 }),
+            ),
+        ]));
         let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+        updater.set_child_syncer(syncer.clone());
         let result = updater.opencodex_sync(None).await;
 
         assert_eq!(result.home_host.as_deref(), Some("home-box"));
         assert_eq!(result.synced_hosts, vec!["home-box", "child-a", "child-b"]);
         assert!(result.failed_hosts.is_empty());
+        assert!(result.deferred_hosts.is_empty() && result.unknown_hosts.is_empty());
         assert_eq!(result.models_loaded, 14);
 
-        let trace = backend.trace();
-        assert_eq!(trace.len(), 6);
-        assert_eq!(trace[0], "start:home-box:home");
-        assert_eq!(trace[1], "finish:home-box:home");
-        assert!(trace[2..].contains(&"start:child-a:child".to_string()));
-        assert!(trace[2..].contains(&"start:child-b:child".to_string()));
+        // P1-03.1: the Home syncs itself first; each Child is asked over Pen for this Home's link to it, and no
+        // `ocx sync` runs here on a Child's behalf.
+        assert_eq!(
+            backend.trace(),
+            vec!["start:home-box:home", "finish:home-box:home"]
+        );
+        assert_eq!(
+            syncer.asked(),
+            vec![
+                ("child-a".to_owned(), LINK_A.to_owned()),
+                ("child-b".to_owned(), LINK_B.to_owned())
+            ]
+        );
+    }
+
+    /// P1-03.1 (GOAT 1 #3004): a Child's `ocx sync` restarts its OpenCodex runtime and ends the turns it relays. A host
+    /// that cannot reach its Children over Pen (nothing there can hold their work) never runs it for them: they are
+    /// deferred as not fenced. Before, the Home ran `ocx sync` on every Child over SSH.
+    #[tokio::test]
+    async fn opencodex_sync_never_runs_an_unfenced_child_sync() {
+        let backend = Arc::new(MockFleetBackend::new(home_and_children()));
+        backend.set_sync_outcome("home-box", Ok(14));
+        backend.set_sync_outcome("child-a", Ok(14));
+        backend.set_sync_outcome("child-b", Ok(14));
+        backend.set_home_links(CHILD_LINKS);
+        let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+        let result = updater.opencodex_sync(None).await;
+
+        assert_eq!(result.synced_hosts, vec!["home-box"]);
+        assert_eq!(
+            backend.trace(),
+            vec!["start:home-box:home", "finish:home-box:home"]
+        );
+        let deferred: Vec<_> = result
+            .deferred_hosts
+            .iter()
+            .map(|d| (d.host.as_str(), d.reason.as_str()))
+            .collect();
+        assert_eq!(
+            deferred,
+            vec![("child-a", "not_fenced"), ("child-b", "not_fenced")]
+        );
+    }
+
+    /// A busy Child, a Child on another link, and one whose answer never came each land in their own list; none is
+    /// reported as synced, and none is retried.
+    #[tokio::test]
+    async fn opencodex_sync_reports_busy_mismatched_and_unknown_children_apart() {
+        let backend = Arc::new(MockFleetBackend::new(home_and_children()));
+        backend.set_sync_outcome("home-box", Ok(14));
+        backend.set_home_links(CHILD_LINKS);
+        let syncer = Arc::new(PenSyncerFake::answering(&[
+            (
+                "child-a",
+                ChildSyncAnswer::Answered(OpenCodexChildSyncOutcome::Deferred {
+                    reason: goat2_contracts::OpenCodexSyncDeferralKnown::Busy.into(),
+                    busy_threads: Some(3),
+                }),
+            ),
+            (
+                "child-b",
+                ChildSyncAnswer::Answered(OpenCodexChildSyncOutcome::LinkMismatch {
+                    reason: goat2_contracts::OpenCodexLinkMismatchReasonKnown::OtherLink.into(),
+                }),
+            ),
+        ]));
+        let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+        updater.set_child_syncer(syncer.clone());
+        let result = updater.opencodex_sync(None).await;
+        assert_eq!(result.synced_hosts, vec!["home-box"]);
+        assert_eq!(result.deferred_hosts.len(), 1);
+        assert_eq!(result.deferred_hosts[0].host, "child-a");
+        assert_eq!(result.deferred_hosts[0].busy_threads, Some(3));
+        assert_eq!(result.failed_hosts.len(), 1);
+        assert_eq!(
+            result.failed_hosts[0]
+                .link_mismatch
+                .as_ref()
+                .map(|m| m.as_str()),
+            Some("other_link")
+        );
+
+        let syncer = Arc::new(PenSyncerFake::answering(&[
+            (
+                "child-a",
+                ChildSyncAnswer::Lost(
+                    goat2_contracts::OpenCodexSyncUnknownCauseKnown::StreamLost.into(),
+                ),
+            ),
+            (
+                "child-b",
+                ChildSyncAnswer::Answered(OpenCodexChildSyncOutcome::Synced { models_loaded: 9 }),
+            ),
+        ]));
+        let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+        updater.set_child_syncer(syncer.clone());
+        let result = updater.opencodex_sync(None).await;
+        assert_eq!(result.synced_hosts, vec!["home-box", "child-b"]);
+        assert_eq!(result.unknown_hosts.len(), 1);
+        assert_eq!(result.unknown_hosts[0].host, "child-a");
+        assert_eq!(result.unknown_hosts[0].cause.as_str(), "stream_lost");
+        // Asked once each: an unknown outcome is never retried.
+        assert_eq!(syncer.asked().len(), 2);
     }
 
     #[tokio::test]
@@ -4250,10 +5337,20 @@ mod tests {
 
         let backend = Arc::new(MockFleetBackend::new(behaviors));
         backend.set_sync_outcome("home-box", Ok(10));
-        backend.set_sync_outcome("child-a", Err("ssh connection reset".to_string()));
-        backend.set_sync_outcome("child-b", Ok(10));
+        backend.set_home_links(CHILD_LINKS);
+        let syncer = Arc::new(PenSyncerFake::answering(&[
+            (
+                "child-a",
+                ChildSyncAnswer::Unreachable("ssh connection reset".to_string()),
+            ),
+            (
+                "child-b",
+                ChildSyncAnswer::Answered(OpenCodexChildSyncOutcome::Synced { models_loaded: 10 }),
+            ),
+        ]));
 
         let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+        updater.set_child_syncer(syncer);
         let result = updater.opencodex_sync(None).await;
 
         assert_eq!(result.home_host.as_deref(), Some("home-box"));
@@ -4624,3 +5721,7 @@ mod tests {
         assert!(is_update_available(Some("0.170.0"), Some("0.169.0")));
     }
 }
+
+#[cfg(test)]
+#[path = "fleet_updater_install_tests.rs"]
+mod install_tests;

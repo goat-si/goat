@@ -284,13 +284,42 @@ struct OverlayShowPlan: Equatable {
   let escEnabled: Bool
   let customStatus: String?
   let borderStyle: OverlayBorderStyle.Resolved
+  /// The scoped owner that sent this show (nil for an unscoped show).
+  let owner: OverlayCursorOwner?
 
   var cursorVisible: Bool { showCursor && point != nil }
   var animateMovement: Bool { phase == "moving" || phase == "acting" }
   var followPhase: OverlayFollowPhase { (phase == "resting" && !needsYou) ? .resting : .active }
+  /// v1 agentBrowserCursorOpacity (`apps/web/src/components/preview/agentBrowserCursorLogic.ts:3-6`
+  /// @ `916b5ccc1b2`): a resting agent cursor is dimmed to 0.35, every other visible phase draws at
+  /// full opacity, the same as the TS preview, app picture and recording cursors.
+  var cursorOpacity: Float { (phase == "resting" && !needsYou) ? 0.35 : 1.0 }
 
   func thinkVisible(reducedMotion: Bool) -> Bool {
     phase == "thinking" && !reducedMotion && cursorVisible
+  }
+}
+
+/// When an acting show plays the click ring (v1 `apps/web/src/browser/recordingCompositor.ts:157-183`
+/// @ `916b5ccc1b2`: a 20 pt ring at the tip that grows to 1.5x and fades from 0.9 over 600 ms): once per
+/// new owner identity or sequence, with a visible cursor, never under reduced motion. A redraw of the
+/// same owner, generation and sequence (overlay-only or after a capture hide) does not ring again.
+struct OverlayClickRingGate {
+  static let radius: CGFloat = 20
+  static let lineWidth: CGFloat = 2
+  static let fillAlpha: CGFloat = 0.15
+  static let startOpacity: Float = 0.9
+  static let endScale: CGFloat = 1.5
+  static let duration: Double = 0.6
+
+  private var last: OverlayCursorOwner?
+
+  mutating func shouldRing(_ plan: OverlayShowPlan, reducedMotion: Bool) -> Bool {
+    guard plan.phase == "acting", plan.cursorVisible, !reducedMotion, let owner = plan.owner
+    else { return false }
+    if last == owner { return false }
+    last = owner
+    return true
   }
 }
 
@@ -523,7 +552,8 @@ struct OverlayCommandReducer {
         needsYou: needsYou,
         escEnabled: escEnabled,
         customStatus: customStatus.flatMap { $0.isEmpty ? nil : $0 },
-        borderStyle: borderStyle))
+        borderStyle: borderStyle,
+        owner: identity))
   }
 
   private mutating func applyHide(

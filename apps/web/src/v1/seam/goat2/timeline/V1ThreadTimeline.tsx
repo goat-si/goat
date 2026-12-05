@@ -4,7 +4,7 @@
 // (deriveTurnDiffSummaries + onOpenTurnDiff -> DiffPanel), Turn Fork (onForkFromRun + TurnForkMenu),
 // Checkpoint Rollback (onRevertToTurnCount + onRollbackCheckpoint + CheckpointRollbackDialog + Undo safety),
 // scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
 import { RunId, ThreadId, type AssistantCitation, type MessageId, type OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
@@ -51,14 +51,15 @@ import {
   type PendingOutboxMeta,
   type PendingTimelineMessage,
 } from "./outboxTimeline.tsx";
+import { replyCaptionFor, withReplyCaptionRows, type ReplyCaptionProps } from "./replyCaptionRows.tsx";
 import { composerDraftKeyForThread, setComposerDraftText } from "../composer/composerDraftStore.ts";
 import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
-import { useChildCardsForThread } from "./childSubagentRows.ts";
+import { useChildCardsForThread, type ThreadMachineProviders } from "./childSubagentRows.ts";
 import { installTimelineHost } from "./hostItems.ts";
 import {
-  extractConversationSubagents,
   type ConversationSubagentCandidate,
 } from "./conversationLinks.ts";
+import { timelineBodyPropsEqual, useStableTimelineProps, type V1ThreadTimelineBodyProps } from "./stableTimelineProps.ts";
 import {
   TimelineConversationLinkContext,
   TimelineCheckpointPendingContext,
@@ -67,9 +68,8 @@ import {
   TimelineProjectedItemsContext,
   TimelineThreadContext,
   TimelineWorkspaceContext,
-  type TimelineConversationLinkContextValue,
 } from "./threadContext.ts";
-import { projectGoat2Lines, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
+import { createDecodeCache, projectGoat2Lines, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
 import { createForkHistoryProjection, qualifyForkDiffSummaries, resolveForkRun, useHistoryAddresses, useInheritedHistory } from "./forkHistoryProjection.ts";
 import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
@@ -96,13 +96,13 @@ import {
 } from "../../state/checkpointRollback.ts";
 import { ComputerUseApprovalReceipt, ComputerUseEscStopHistoryLine, type CuaLocale } from "../cua/index.ts";
 import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
-import { findThreadCard, threadKeyParts } from "../../../../host/threadIdentity.ts";
+import { findThreadCard, threadKey as machineThreadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { SetupRefusalContext } from "../worktree/setupRefusalContext.tsx";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable } from "./timelineHelpers.tsx";
 import { itemsMayNameSkills, useThreadMessageSkills } from "./messageSkills.ts";
 
-export interface V1ThreadTimelineProps extends Goat2ThreadInput {
+export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionProps {
   readonly onOpenThread: (threadId: string) => void;
   readonly parentThreadLink?: { readonly threadId: string; readonly title: string } | null;
   readonly forkedFromLink?: { readonly threadId: string; readonly title: string } | null;
@@ -125,8 +125,6 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly starting?: boolean;
   /** The host stopped writing this thread (card.fenced, lane C C5-3): no run is live, whatever the log says. */
   readonly stopped?: boolean;
-  /** Provider work the turn left running holds it open (v1 backgroundWorkHoldsCompletion): the working row stays. */
-  readonly backgroundWork?: boolean;
   readonly isCompacting?: boolean;
   readonly awaitingRequestId?: string | null;
   readonly runs?: ReadonlyArray<HandoffTimelineRun>;
@@ -173,22 +171,33 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onResumeComputerUse?: (() => void | Promise<unknown>) | undefined;
   /** The composer area below the timeline (for ScrollToEndButton clearance and centering parity with GOAT 1). */
   readonly composerArea?: HTMLElement | null | undefined;
+  /** A strip between the timeline and its composer where the Scroll to end pill sits, off the text (agent detail). */
+  readonly scrollToEndDock?: HTMLElement | null | undefined;
+  /** The provider list of the machine a remote thread runs on (useMachineProviders): drivers for its child rows. */
+  readonly threadMachineProviders?: ThreadMachineProviders | undefined;
 }
 export { renderComputerUseHistoryEntry };
+
+/** Part 3 #4: the body is memoized on stable callbacks; subagents reach rows through the link context (stableTimelineProps.ts). */
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
+  const { body, conversationLinkContext } = useStableTimelineProps(props);
+  return <TimelineConversationLinkContext.Provider value={conversationLinkContext}><V1ThreadTimelineMemo {...body} /></TimelineConversationLinkContext.Provider>;
+}
+
+const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadTimelineBodyProps) {
   const {
     threadId, lines, streaming, streamKinds, running, childCards: childCardsProp, onOpenThread,
     parentThreadLink, forkedFromLink, variant = "thread", footer, history, cwd, awaitingUser = null,
     awaitingRequestId = null, isCompacting = false, runs: runsProp, onUnsnooze, onUnsettle, pending,
-    starting = false, stopped = false, backgroundWork = false, onRetryWorkspacePreparation,
+    starting = false, stopped = false, onRetryWorkspacePreparation,
     onSkipSetup, onCancelSetup, setupWorkspace, onRunShellCommand, onOpenTurnDiff: onOpenTurnDiffProp,
     onShowTurnDiff, onForkFromRun: onForkFromRunProp, enableTurnFork, enableCheckpointRollback,
-    isGitRepo: isGitRepoProp, onSetComposerDraft, conversationSubagents, onOpenAgentsPanel, rowsFilter,
+    isGitRepo: isGitRepoProp, onSetComposerDraft, rowsFilter,
     enableFind = false, skills,
     botName,
     locale,
     onResumeComputerUse,
-    composerArea = null,
+    composerArea = null, scrollToEndDock = null, threadMachineProviders = null, replyCaptions,
   } = props;
   const webT = useWebT();
   const listRef = useRef<LegendListRef | null>(null);
@@ -269,7 +278,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   // Optional: a timeline rendered without a host (browser tests) has none, and its inspector says not connected.
   const client = useOptionalHostClient();
   const providers = useProviderEntries();
-  const hostChildCards = useChildCardsForThread(client, threadId, providers);
+  const hostChildCards = useChildCardsForThread(client, threadId, providers, threadMachineProviders);
   const childCards = childCardsProp ?? hostChildCards;
   useLayoutEffect(() => (client ? installTimelineHost(client) : undefined), [client]);
 
@@ -347,16 +356,16 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
       }).then((error) => {
         if (error !== null) {
           setProjectScriptRunError(threadId, error);
-          toastManager.add({ type: "error", title: "Could not run command", description: error });
+          toastManager.add({ type: "error", title: webT("timeline.toast.runCommandFailed"), description: error });
         }
       });
     },
     [client, cwd, onRunShellCommand, threadId],
   );
 
-  // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
-  // 60fps, no task over 50 ms).
-  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards), [threadId, lines, childCards]);
+  // Lines project once per new line, decoding only the items it changed (DecodeCache); a streamed delta decodes only the streaming items.
+  const [decodeCache] = useState(createDecodeCache);
+  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards, decodeCache, variant === "bot" || card?.kind === "bot"), [threadId, lines, childCards, decodeCache, variant, card?.kind]);
   const screenCellImages = cachedScreenCellImagesByToolItem(lines);
   const toolRowDecorations = cachedToolRowDecorations(lines, running);
   let latestEscStopAttachmentId: string | null = null;
@@ -371,13 +380,14 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
       if (entry.outbox) outboxById.set(resolvePendingMessageId(entry), entry.outbox);
     }
   }
-  const effectiveRowsFilter =
+  const effectiveRowsFilter = withReplyCaptionRows(
     outboxById.size > 0
       ? (rows: MessagesTimelineRow[]) => insertOutboxStatusRows(rowsFilter ? rowsFilter(rows) : rows, outboxById)
-      : rowsFilter;
+      : rowsFilter, replyCaptions);
   const renderCuaOrHtmlRow =
-    projectedLines.computerUseHistoryByAttachmentId.size > 0 || outboxById.size > 0
+    projectedLines.computerUseHistoryByAttachmentId.size > 0 || outboxById.size > 0 || (replyCaptions?.size ?? 0) > 0
       ? (row: Extract<MessagesTimelineRow, { kind: "html-render" }>) => {
+          const caption = replyCaptionFor(row.htmlRender.attachmentId, replyCaptions); if (caption !== undefined) return caption;
           if (row.htmlRender.attachmentId.startsWith(OUTBOX_STATUS_PREFIX)) {
             const outboxId = row.htmlRender.attachmentId.slice(OUTBOX_STATUS_PREFIX.length);
             const meta = outboxById.get(outboxId);
@@ -448,7 +458,9 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   }, [projectedLines.visibleTurnItems]);
 
   const cardRun = stopped ? null : cardActiveRun(card, lines);
-  const isWorking = !stopped && (projected.activeRunId !== null || starting || cardRun !== null || backgroundWork);
+  // Background work an ended turn left running parks it at idle: banner only, no Working/Thinking row (GOAT 1
+  // shellRuntime parkAtIdle, models.ts:252-266; ChatView.tsx:1458-1464 isWorking from that phase @ 916b5ccc1b2).
+  const isWorking = !stopped && (projected.activeRunId !== null || starting || cardRun !== null);
   const completedRunCount = projectedLines.runs.filter((run) => run.finishedAt !== null).length;
   // Checkpoint rollback store & host turn discovery (local git repos only).
   const rollbackEpoch = useCheckpointRollbackStore((state) => state.diffEpochByThread[threadId] ?? 0);
@@ -577,15 +589,15 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     if (!client) {
       toastManager.add({
         type: "error",
-        title: "Could not fork thread",
-        description: "Not connected to GOAT host.",
+        title: webT("sidebar.toast.forkFailed"),
+        description: webT("sidebar.toast.notConnected"),
       });
       return;
     }
     forkInFlightRef.current = true;
     setForking(true);
     try {
-      await forkOperation({ client, threadId: sourceThreadId, runId, ...(worktree ? { worktree } : {}), open: onOpenThread,
+      await forkOperation({ client, threadId: card?.machine && card.id === sourceThreadId ? machineThreadKey(card.id, card.machine) : sourceThreadId, runId, ...(worktree ? { worktree } : {}), open: onOpenThread,
         onCreated: (forkedId) => {
           setForkMenu(null);
           setEditFromHereMenu(null);
@@ -714,8 +726,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     if (matchedTurn === null) {
       toastManager.add({
         type: "error",
-        title: "Could not roll back checkpoint",
-        description: "The target turn for this checkpoint could not be identified.",
+        title: webT("rollback.error.revertTitle"),
+        description: webT("timeline.toast.checkpointTurnUnknown"),
       });
       return;
     }
@@ -793,19 +805,6 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     : undefined;
   const undecodable = projected.undecodable.length;
 
-  const mergedConversationSubagents = useMemo(
-    () => extractConversationSubagents(lines, running, conversationSubagents),
-    [lines, running, conversationSubagents],
-  );
-  const conversationLinkContext = useMemo<TimelineConversationLinkContextValue>(
-    () => ({
-      subagents: mergedConversationSubagents,
-      onOpenThread,
-      ...(onOpenAgentsPanel ? { onOpenAgentsPanel } : {}),
-    }),
-    [mergedConversationSubagents, onOpenThread, onOpenAgentsPanel],
-  );
-
   const statusLine = useThreadStatusLineNode({ card, client, onUnsnooze, onUnsettle });
   const timelineRuns = runsProp ?? deriveHandoffTimelineRuns(projected.runs, lines, card?.engine);
 
@@ -818,7 +817,6 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         <TimelineCopyToComposerContext.Provider value={isConfirmedNonGit || checkpointPending === "checking" || checkpointPending === "error" ? applyMessageToComposer : null}>
         <TimelineProjectedItemsContext.Provider value={projectedItemsById}>
         <SetupRefusalContext.Provider value={setupRefusal}>
-        <TimelineConversationLinkContext.Provider value={conversationLinkContext}>
         <ScreenCellImagesContext value={historyScreenCellImages}>
         <ToolRowDecorationsContext value={historyToolDecorations}>
         <ComposerHandleContext.Provider value={composerHandleRef}>
@@ -829,7 +827,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
           <ThreadFind enabled={enableFind} threadKey={threadKey} items={projected.visibleTurnItems} cwd={cwd} skills={skills ?? messageSkills} hasOlder={history?.hasOlder ?? false} loading={history?.loading ?? false} pageError={history?.error ?? null} onLoadOlder={history?.onLoadOlder ?? noop} connected={connected}>
-          {inherited?.status === "incomplete" ? <div role="status" className="mx-auto w-full max-w-3xl px-5 pt-1 text-sm text-muted-foreground">Some inherited history is unavailable.</div> : null}
+          {inherited?.status === "incomplete" ? <div role="status" className="mx-auto w-full max-w-3xl px-5 pt-1 text-sm text-muted-foreground">{webT("timeline.inheritedHistoryIncomplete")}</div> : null}
           {!parentThreadLink && forkedFromLink ? (
             <div data-forked-from-divider="" className="mx-auto w-full max-w-3xl px-5 pt-1 sm:pt-2">
               <TimelineSystemDivider
@@ -916,7 +914,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
                   {statusLine}
                   {undecodable > 0 ? (
                     <div role="alert" data-v1-undecodable={undecodable} className="px-1 pb-2 text-destructive text-xs">
-                      {undecodable === 1 ? "1 item in this thread could not be shown." : `${undecodable} items in this thread could not be shown.`}
+                      {undecodable === 1 ? webT("timeline.undecodableOne") : webT("timeline.undecodableOther", { count: undecodable })}
                     </div>
                   ) : null}
                 </>
@@ -925,21 +923,19 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           />
           </ThreadFind>
           {scrollToEndVisible ? (() => {
+            const pillHost = scrollToEndDock ?? scrollToEndPlacement.overlayHost;
             const pill = (
               <ScrollToEndButton
+                docked={scrollToEndDock !== null}
                 bottom={scrollToEndPlacement.bottom}
                 buttonRef={scrollToEndButtonRef}
                 onScrollToEnd={handleScrollToEnd}
               />
             );
-            if (!scrollToEndPlacement.overlayHost) return pill;
+            if (!pillHost) return pill;
             return createPortal(
-              scrollToEndPlacement.needsV1Boundary ? (
-                <V1Boundary style={{ display: "contents" }}>{pill}</V1Boundary>
-              ) : (
-                pill
-              ),
-              scrollToEndPlacement.overlayHost,
+              pillHost.closest("[data-v1]") === null ? <V1Boundary style={{ display: "contents" }}>{pill}</V1Boundary> : pill,
+              pillHost,
             );
           })() : null}
           {expandedImage ? (
@@ -984,7 +980,6 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         </ComposerHandleContext.Provider>
         </ToolRowDecorationsContext>
         </ScreenCellImagesContext>
-        </TimelineConversationLinkContext.Provider>
         </SetupRefusalContext.Provider>
         </TimelineProjectedItemsContext.Provider>
         </TimelineCopyToComposerContext.Provider>
@@ -993,4 +988,4 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
       </TimelineWorkspaceContext.Provider>
     </TimelineThreadContext.Provider>
   );
-}
+}, timelineBodyPropsEqual);

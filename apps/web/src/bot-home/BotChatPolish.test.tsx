@@ -4,6 +4,12 @@
 import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// The list's own scroll calls, so a test can say nothing moved the chat.
+const legend = vi.hoisted(() => ({
+  scrollToEnd: vi.fn(),
+  scrollToIndex: vi.fn(),
+  scrollToOffset: vi.fn(),
+}));
 vi.mock("@legendapp/list/react", () => ({
   LegendList: (props: {
     readonly data: ReadonlyArray<unknown>;
@@ -16,9 +22,9 @@ vi.mock("@legendapp/list/react", () => ({
     const { createElement: h, Fragment, useLayoutEffect } = require("react");
     useLayoutEffect(() => {
       const handle = {
-        scrollToEnd: () => {},
-        scrollToIndex: () => {},
-        scrollToOffset: () => {},
+        scrollToEnd: legend.scrollToEnd,
+        scrollToIndex: legend.scrollToIndex,
+        scrollToOffset: legend.scrollToOffset,
         getScrollableNode: () => null,
         getState: () => ({ listen: () => () => {}, scroll: 0, scrollLength: 0, contentLength: 0, isAtEnd: true }),
       };
@@ -259,6 +265,46 @@ describe("BotChat unread jump pill (RM-11)", () => {
 
     setScroll(host, { scrollTop: 1600 });
     await answer(3, "msg-3", "At the bottom.");
+    expect(host.querySelector("[data-bot-unread-pill]")).toBeNull();
+  });
+
+  it("holds the reader's place through streaming text and a multi-bubble reply, counting each bubble", async () => {
+    const { host, transport, answer } = await openBotChat();
+    await answer(1, "msg-1", "Older answer.");
+    const scroller = setScroll(host, { scrollTop: 100 });
+    legend.scrollToEnd.mockClear();
+    legend.scrollToIndex.mockClear();
+    legend.scrollToOffset.mockClear();
+    const subId = threadSubId(transport);
+    const at = (seq: number) => new Date(Date.UTC(2026, 10, 30, 0, 0, seq)).toISOString();
+    const notify = async (seq: number, kind: "ack" | "result", text: string) => {
+      act(() =>
+        transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq, at: at(seq), type: "user.notified", runId: "r-2", kind, text, source: "session" } }),
+      );
+      await flush();
+    };
+    act(() => {
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 2, at: at(2), type: "run.started", runId: "r-2", inputIds: [], generation: 1, engineRef: null } });
+      transport.emit({ type: "text_append", subId, threadId: THREAD, itemId: "stream-2", streamKind: "assistant_text", offset: 0, text: "Looking at the" });
+      transport.emit({ type: "text_append", subId, threadId: THREAD, itemId: "stream-2", streamKind: "assistant_text", offset: 14, text: " build logs" });
+    });
+    await flush();
+    // Text still streaming is not a message yet.
+    expect(host.querySelector("[data-bot-unread-pill]")).toBeNull();
+    await notify(3, "ack", "On it.");
+    await notify(4, "result", "The cache was stale.");
+    expect(host.querySelector("[data-bot-unread-pill]")?.textContent).toContain("2 new messages");
+    await notify(5, "result", "Cleared it; the build passes.");
+    expect(host.querySelector("[data-bot-unread-pill]")?.textContent).toContain("3 new messages");
+    // Nothing moved the chat while the reply came in.
+    expect(scroller.scrollTop).toBe(100);
+    expect(legend.scrollToEnd).not.toHaveBeenCalled();
+    expect(legend.scrollToIndex).not.toHaveBeenCalled();
+    expect(legend.scrollToOffset).not.toHaveBeenCalled();
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    // The pill goes to the first bubble of the batch.
+    act(() => host.querySelector<HTMLButtonElement>("[data-bot-unread-pill] button[data-bot-unread-jump]")?.click());
+    expect(scrollIntoView.mock.contexts[0]).toBe(row(host, "notify:3"));
     expect(host.querySelector("[data-bot-unread-pill]")).toBeNull();
   });
 });

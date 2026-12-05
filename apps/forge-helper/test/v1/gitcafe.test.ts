@@ -10,6 +10,21 @@ const snapshot = (value: string) => ({ provider: "gitcafe", origin: "https://git
 const key = { cwd: process.cwd(), host: "git.cafe", repository: "acme/repo", number: 7 };
 const pull = (account: string) => ({ id: "pr_one", number: 7, title: account, state: "open", draft: false, sourceBranch: "feature", targetBranch: "main", headOid: null, author: { kind: "local", actorId: "act_one", handle: account, displayName: null, avatarUrl: null }, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", version: 1, description: `body ${account}`, closedAt: null, mergedAt: null, sourceRepo: null, capabilities: { comment: true, review: true, merge: true, edit: true, moderate: true } });
 
+test("GitCafe comment writes never replay a redirected request", async (t) => {
+  let writes = 0;
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (request.method === "POST") writes++;
+    return new Response("", { status: 307, headers: { location: "https://git.cafe/api/replayed" } });
+  });
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} }) as never });
+  try {
+    const adapter = await createGitCafeAdapter(runtime);
+    await assert.rejects(adapter.writePullRequest!("pr.comment", key, { body: "hello" }, snapshot("synthetic-A"), new AbortController().signal));
+    assert.equal(writes, 1);
+  } finally { await runtime.dispose(); }
+});
+
 test("GitCafe actual driver uses only the admitted snapshot for status, summary and detail", async () => {
   const sent: Array<{ url: string; auth: string | undefined }> = [];
   let evilRequests = 0; let redirectCode = 302;

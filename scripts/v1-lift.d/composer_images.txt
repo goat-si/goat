@@ -1,0 +1,6 @@
+# lane goat2_ts_p6_voice_offline S5: composer images are fitted to 2000 px and compressed under the 10 MB image limit
+# before upload, as GOAT 1's useComposerAttachmentIntake.ts:262-285 does (screenshots from Retina displays).
+apps/web/src/lib/imageCompression.ts
+apps/web/src/lib/imageCanvas.ts
+apps/web/src/lib/imageCompression.worker.ts
+pkg:@goat/client-runtime/image-attachment-size
