@@ -129,6 +129,6 @@ The owner records the workspace and continuation, then reports setup and continu
 
 GOAT 1 resolves a removal by thread ID to that thread’s worktree, refuses unmanaged checkouts, and rereads repository facts while holding removal leases
 (`apps/server/src/mcp/WorktreeInventoryService.ts:756–773,795–799,642–673` at `916b5ccc1b2`).
-For a remote removal, GOAT 2 also requires ManageThreads on the owner and checks its managed record against the checkout identity.
+For a remote removal, GOAT 2 also requires ManageThreads on the owner and checks its managed record against the checkout identity. Only owners with Unix managed-record identity support advertise the removal capability. A Windows client can forward a request to a capable owner.
 
 **S1 review follow-ups.** Preserve the person’s handoff request key and recovery feedback if its reply is lost after binding. Extend managed-record recovery at lease acquisition to MCP-initiated handoffs. The person’s handoff has the durable recovery path from S1.

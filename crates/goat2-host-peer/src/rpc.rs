@@ -960,6 +960,10 @@ mod tests {
 
     #[test]
     fn remote_remove_worktree_accepts_only_thread_target() {
+        assert_eq!(
+            crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_REMOVE_WORKTREE),
+            cfg!(unix)
+        );
         let request = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type":"remove_worktree","reqId":"r","clientRequestId":"c","threadId":"t","force":true}}});
         let parsed: PeerRpcRequest = serde_json::from_value(request.clone()).unwrap();
         let wire = serde_json::to_value(parsed).unwrap();

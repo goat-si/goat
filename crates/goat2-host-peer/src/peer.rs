@@ -120,7 +120,7 @@ pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_wo
 /// (docs/lanes/goat2_mcp_reply_delivery.md S1). Older peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so it is asked only of a peer that advertises this.
 pub const MESH_CAP_REMOTE_WAIT_REPLY: &str = "remote_dispatch.wait_reply/1";
-pub const MESH_CAPABILITIES: [&str; 42] = [
+pub const MESH_CAPABILITIES: [&str; 41 + cfg!(unix) as usize] = [
     "cards",
     "host_status",
     "usage",
@@ -147,6 +147,8 @@ pub const MESH_CAPABILITIES: [&str; 42] = [
     MESH_CAP_UI_SIDE_CHAT_FORK,
     MESH_CAP_UI_MORE_THREAD_COMMANDS,
     MESH_CAP_UI_THREAD_WORKSPACE,
+    // The owner currently verifies managed-record device/inode identity only on Unix.
+    #[cfg(unix)]
     MESH_CAP_UI_REMOVE_WORKTREE,
     MESH_CAP_UI_ASSETS,
     MESH_CAP_UI_REMOTE_SKILLS,
