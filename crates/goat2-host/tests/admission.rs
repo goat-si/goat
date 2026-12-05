@@ -49,11 +49,11 @@ fn calm() -> Sample {
     }
 }
 
-/// v1's critical memory reading (5% free or less).
-fn memory_critical() -> Sample {
+/// Load-only critical pressure retains the legacy single-start lane.
+fn load_critical() -> Sample {
     Sample {
-        load_per_core: Some(0.2),
-        memory_free_ratio: Some(0.01),
+        load_per_core: Some(4.0),
+        memory_free_ratio: Some(0.5),
         ..Sample::default()
     }
 }
@@ -93,6 +93,7 @@ async fn setup_with_disk_reader(
         pressure_settings: Settings {
             sustain: Duration::from_millis(1),
             recover: Duration::from_millis(1),
+            critical_recover: Duration::from_millis(1),
             ..Settings::default()
         },
         pressure_interval: Duration::from_millis(20),
@@ -202,15 +203,25 @@ async fn stale_disk_after_start_slot_requeues_with_backoff_then_retry() {
 
 #[tokio::test]
 async fn overflow_requeues_a_granted_run_and_rechecks_its_cwd() {
-    overflow_requeues_run(false).await;
+    overflow_requeues_run(false, false).await;
 }
 
 #[tokio::test]
 async fn overflow_requeues_a_warm_run_and_rechecks_its_cwd() {
-    overflow_requeues_run(true).await;
+    overflow_requeues_run(true, false).await;
 }
 
-async fn overflow_requeues_run(warm: bool) {
+#[tokio::test]
+async fn hard_pressure_requeues_a_granted_cold_run() {
+    overflow_requeues_run(false, true).await;
+}
+
+#[tokio::test]
+async fn hard_pressure_requeues_a_granted_warm_run() {
+    overflow_requeues_run(true, true).await;
+}
+
+async fn overflow_requeues_run(warm: bool, hard: bool) {
     let blocked_read = if warm { 2 } else { 1 };
     let gate = Arc::new((
         Mutex::new((0usize, false, false)),
@@ -258,15 +269,23 @@ async fn overflow_requeues_run(warm: bool) {
         gate.0.lock().unwrap().0 == blocked_read
     })
     .await;
-    for n in 0..if warm { 14 } else { 15 } {
+    if hard {
+        t.machine.set(Sample {
+            thermal_critical: Some(true),
+            ..calm()
+        });
+        eventually("hard pressure", || t.host.pressure().hard_hold).await;
+    } else {
+        for n in 0..if warm { 14 } else { 15 } {
+            t.host
+                .check_start_disk(std::path::Path::new(&format!("/overflow-fill-{n}")))
+                .await;
+        }
         t.host
-            .check_start_disk(std::path::Path::new(&format!("/overflow-fill-{n}")))
+            .check_start_disk(std::path::Path::new("/overflow-critical"))
             .await;
+        assert!(t.host.disk_overflow_active());
     }
-    t.host
-        .check_start_disk(std::path::Path::new("/overflow-critical"))
-        .await;
-    assert!(t.host.disk_overflow_active());
     {
         let mut state = gate.0.lock().unwrap();
         state.1 = true;
@@ -304,17 +323,24 @@ async fn overflow_requeues_run(warm: bool) {
             .count(),
         usize::from(warm)
     );
-    gate.0.lock().unwrap().2 = true;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while t.host.disk_overflow_active() {
-            t.host
-                .check_start_disk(std::path::Path::new("/overflow-critical"))
-                .await;
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("overflow recovers");
+    if hard {
+        t.machine.set(Sample {
+            thermal_critical: Some(false),
+            ..calm()
+        });
+    } else {
+        gate.0.lock().unwrap().2 = true;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while t.host.disk_overflow_active() {
+                t.host
+                    .check_start_disk(std::path::Path::new("/overflow-critical"))
+                    .await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("overflow recovers");
+    }
     eventually("run starts after overflow clears", || running(&t, &id)).await;
     assert!(
         gate.0.lock().unwrap().0 > held_reads,
@@ -325,6 +351,15 @@ async fn overflow_requeues_run(warm: bool) {
 
 #[tokio::test]
 async fn overflow_requeues_a_cold_start_after_waiting_for_a_start_slot() {
+    pressure_requeues_after_start_slot(false).await;
+}
+
+#[tokio::test]
+async fn hard_pressure_requeues_a_cold_start_after_waiting_for_a_start_slot() {
+    pressure_requeues_after_start_slot(true).await;
+}
+
+async fn pressure_requeues_after_start_slot(hard: bool) {
     let gate = Arc::new((
         Mutex::new((0usize, false, false)),
         std::sync::Condvar::new(),
@@ -370,15 +405,23 @@ async fn overflow_requeues_a_cold_start_after_waiting_for_a_start_slot() {
     t.fake.hold_starts(false);
     eventually("first running", || running(&t, &first)).await;
     eventually("slot recheck held", || gate.0.lock().unwrap().0 == 3).await;
-    for n in 0..15 {
+    if hard {
+        t.machine.set(Sample {
+            thermal_critical: Some(true),
+            ..calm()
+        });
+        eventually("hard pressure", || t.host.pressure().hard_hold).await;
+    } else {
+        for n in 0..15 {
+            t.host
+                .check_start_disk(std::path::Path::new(&format!("/overflow-fill-{n}")))
+                .await;
+        }
         t.host
-            .check_start_disk(std::path::Path::new(&format!("/overflow-fill-{n}")))
+            .check_start_disk(std::path::Path::new("/overflow-critical"))
             .await;
+        assert!(t.host.disk_overflow_active());
     }
-    t.host
-        .check_start_disk(std::path::Path::new("/overflow-critical"))
-        .await;
-    assert!(t.host.disk_overflow_active());
     {
         let mut state = gate.0.lock().unwrap();
         state.1 = true;
@@ -403,17 +446,24 @@ async fn overflow_requeues_a_cold_start_after_waiting_for_a_start_slot() {
     assert!(!t.fake.calls().iter().any(|call| matches!(call,
         goat2_host::engine::fake::FakeCall::Start { thread_id, .. } if thread_id == &second
     )));
-    gate.0.lock().unwrap().2 = true;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while t.host.disk_overflow_active() {
-            t.host
-                .check_start_disk(std::path::Path::new("/overflow-critical"))
-                .await;
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("overflow recovers");
+    if hard {
+        t.machine.set(Sample {
+            thermal_critical: Some(false),
+            ..calm()
+        });
+    } else {
+        gate.0.lock().unwrap().2 = true;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while t.host.disk_overflow_active() {
+                t.host
+                    .check_start_disk(std::path::Path::new("/overflow-critical"))
+                    .await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("overflow recovers");
+    }
     eventually("second starts after recovery", || running(&t, &second)).await;
     assert!(
         gate.0.lock().unwrap().0 > held_reads,
@@ -719,8 +769,72 @@ async fn starting_slot_holder(t: &T) -> (ThreadId, ProbeHold) {
 }
 
 async fn critical(t: &T) {
-    t.machine.set(memory_critical());
+    t.machine.set(load_critical());
     eventually("critical", || t.host.pressure().level == Level::Critical).await;
+}
+
+#[tokio::test]
+async fn hard_resources_hold_the_first_run_until_a_healthy_reading() {
+    let cases = [
+        (
+            "memory",
+            Sample {
+                memory_free_ratio: Some(0.01),
+                ..calm()
+            },
+            calm(),
+        ),
+        (
+            "commit",
+            Sample {
+                commit_ratio: Some(0.99),
+                ..calm()
+            },
+            Sample {
+                commit_ratio: Some(0.1),
+                ..calm()
+            },
+        ),
+        (
+            "disk",
+            Sample {
+                disk_available_bytes: Some(1),
+                disk_total_bytes: Some(100_000_000_000),
+                ..calm()
+            },
+            Sample {
+                disk_available_bytes: Some(90_000_000_000),
+                disk_total_bytes: Some(100_000_000_000),
+                ..calm()
+            },
+        ),
+        (
+            "thermal",
+            Sample {
+                thermal_critical: Some(true),
+                ..calm()
+            },
+            Sample {
+                thermal_critical: Some(false),
+                ..calm()
+            },
+        ),
+    ];
+    for (name, critical, healthy) in cases {
+        let t = setup().await;
+        t.machine.set(critical);
+        eventually("hard pressure", || t.host.pressure().hard_hold).await;
+        let held = start_thread(&t, name).await;
+        eventually("first run held", || {
+            t.host.admission().held_by_pressure == vec![held.clone()]
+        })
+        .await;
+        assert_eq!(status(&t, &held), ThreadStatus::Queued, "{name}");
+        assert!(!running(&t, &held), "{name}");
+        t.machine.set(healthy);
+        eventually("run starts on recovery", || running(&t, &held)).await;
+        assert!(t.host.admission().held_by_pressure.is_empty(), "{name}");
+    }
 }
 
 #[tokio::test]
@@ -744,12 +858,12 @@ async fn critical_pressure_admits_one_starting_run_and_holds_the_rest_with_a_rea
     let busy = start_thread(&t, "already-running").await;
     eventually("the first run", || running(&t, &busy)).await;
 
-    t.machine.set(memory_critical());
+    t.machine.set(load_critical());
     eventually("critical", || t.host.pressure().level == Level::Critical).await;
     let snapshot = t.host.pressure();
     assert_eq!(
         snapshot.busy_message(),
-        "This Mac is busy: memory 1% free (threshold 5%)"
+        "This Mac is busy: load 4 per core (threshold 3)"
     );
 
     // G15: one new run is admitted while critical; work already running does not count. Its
@@ -938,19 +1052,28 @@ async fn a_mac_that_is_only_caching_admits_and_its_kernels_critical_level_holds(
         t.host.pressure().busy_message(),
         "This Mac is busy: macOS memory pressure critical"
     );
-    let (slot, hold) = starting_slot_holder(&t).await;
     let held = start_thread(&t, "held").await;
-    eventually("held by pressure", || {
+    eventually("first run held by pressure", || {
         t.host.admission().held_by_pressure == vec![held.clone()]
     })
     .await;
-    t.machine.set(calm());
-    eventually("the held run is admitted", || {
-        t.fake.turn_starts_held_by_all() == 2
-    })
-    .await;
-    hold.release();
-    eventually("both run", || running(&t, &slot) && running(&t, &held)).await;
+    assert_eq!(status(&t, &held), ThreadStatus::Queued);
+    assert!(!running(&t, &held));
+    t.machine.set(Sample {
+        macos: true,
+        ..calm()
+    });
+    let seen = t.machine.reads();
+    eventually("unknown readings arrive", || t.machine.reads() >= seen + 3).await;
+    assert_eq!(t.host.admission().held_by_pressure, vec![held.clone()]);
+    assert!(!running(&t, &held));
+    t.machine.set(Sample {
+        kernel_memory_pressure: Some(KernelPressure::Normal),
+        macos: true,
+        ..calm()
+    });
+    eventually("the held run starts on recovery", || running(&t, &held)).await;
+    assert!(t.host.admission().held_by_pressure.is_empty());
 }
 
 #[tokio::test]
@@ -967,7 +1090,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
     );
     assert_eq!(calm_value.admission.max_runs, None);
 
-    t.machine.set(memory_critical());
+    t.machine.set(load_critical());
     eventually("critical", || t.host.pressure().level == Level::Critical).await;
     let (_slot, _hold) = starting_slot_holder(&t).await;
     let held = start_thread(&t, "held").await;
@@ -987,7 +1110,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
     );
     assert_eq!(
         value.pressure.reasons[0].message,
-        "memory 1% free (threshold 5%)"
+        "load 4 per core (threshold 3)"
     );
     assert_eq!(value.admission.waiting, 1);
     let frame = serde_json::to_value(goat2_contracts::HostFrame::HostStatus {
@@ -1042,7 +1165,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
     })
     .expect("passes the contract's checks");
     assert_eq!(frame["type"], "host_status");
-    assert_eq!(frame["pressure"]["reasons"][0]["signal"], "memory");
+    assert_eq!(frame["pressure"]["reasons"][0]["signal"], "load");
     assert_eq!(frame["admission"]["waitingThreadIds"][0], held.as_str());
     assert!(frame["admission"]["maxRuns"].is_null());
 }
@@ -1050,7 +1173,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
 #[tokio::test]
 async fn a_thread_stopped_while_held_by_pressure_no_longer_reads_as_waiting() {
     let t = setup().await;
-    t.machine.set(memory_critical());
+    t.machine.set(load_critical());
     eventually("critical", || t.host.pressure().level == Level::Critical).await;
     let (_slot, _hold) = starting_slot_holder(&t).await;
     let held = start_thread(&t, "held").await;
@@ -1115,7 +1238,7 @@ async fn a_stop_while_held_wakes_the_admission_feed_at_once() {
         ..FakeScript::default()
     });
     let machine = Arc::new(Scripted::default());
-    machine.set(memory_critical());
+    machine.set(load_critical());
     let opts = HostOptions {
         idle_stop: Duration::from_secs(30),
         memory_sample: Duration::from_secs(3600),
@@ -1124,6 +1247,7 @@ async fn a_stop_while_held_wakes_the_admission_feed_at_once() {
         pressure_settings: Settings {
             sustain: Duration::from_millis(1),
             recover: Duration::from_millis(1),
+            critical_recover: Duration::from_millis(1),
             ..Settings::default()
         },
         pressure_interval: Duration::from_secs(3600),
@@ -1142,7 +1266,7 @@ async fn a_stop_while_held_wakes_the_admission_feed_at_once() {
     };
     tokio::time::sleep(Duration::from_millis(50)).await;
     for _ in 0..3 {
-        t.host.pressure_reading(&memory_critical());
+        t.host.pressure_reading(&load_critical());
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     eventually("critical", || t.host.pressure().level == Level::Critical).await;
