@@ -34,6 +34,7 @@ fn settings() -> TurnSettings {
 }
 fn spec(id: &str) -> SessionSpec {
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::from(id),
         engine: EngineConfig {
             interaction_mode: None,
@@ -77,6 +78,10 @@ fn launch_mut(spec: &mut SessionSpec) -> &mut LaunchSpec {
 
 fn input(text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
         input_id: InputId::from("input"),
         text: text.into(),
         attachments: vec![],

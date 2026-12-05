@@ -88,6 +88,7 @@ fn spec(dir: &Path, url: &str, env: &[(&str, &str)]) -> SessionSpec {
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: "t".into(),
         engine: EngineConfig {
             interaction_mode: None,
@@ -160,6 +161,10 @@ async fn run(
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
                 input_id: "i".into(),
                 text: "go".into(),
                 attachments: vec![],
@@ -434,6 +439,10 @@ async fn run_permission_choice(
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
                 input_id: "i".into(),
                 text: "go".into(),
                 attachments: vec![],

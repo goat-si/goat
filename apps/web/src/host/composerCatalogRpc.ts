@@ -168,6 +168,7 @@ function parseSkillEntry(value: unknown): ComposerSkillEntry | null {
   const alsoIn = parseSkillSourceList(value.alsoIn, source);
   const shadowed = mergeUniqueSources(source, parseSkillSourceList(value.shadowed, source), alsoIn);
   return {
+    pickBehavior: "skill-chip",
     name: token,
     ...(displayName !== undefined ? { displayName } : {}),
     ...(description !== undefined ? { description } : {}),

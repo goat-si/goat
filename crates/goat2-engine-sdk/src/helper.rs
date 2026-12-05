@@ -2191,6 +2191,7 @@ mod auth_tests {
         let cursor = HelperFactory::new(EngineDriver::Cursor, launch).unwrap();
 
         let base_spec = |servers: Vec<ResolvedExternalMcpServer>| SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::from("thr-sdk-1"),
             engine: EngineConfig {
                 interaction_mode: None,
@@ -2312,6 +2313,7 @@ mod auth_tests {
         };
 
         let spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::from("thr_oc"),
             engine: EngineConfig {
                 interaction_mode: None,
@@ -2392,6 +2394,7 @@ mod auth_tests {
         )
         .expect("cursor factory");
         let mut spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::new("th-sdk-skills"),
             engine: EngineConfig {
                 interaction_mode: None,
