@@ -3231,8 +3231,17 @@ impl FleetBackend for LiveFleetBackend {
         let from = current.unwrap_or_default();
         if same_version(&after, &from) {
             return Err(format!(
-                "{} finished, but {} still reports {after}",
-                command.label, install.command
+                "{} finished, but {} still reports {after}{}",
+                command.label,
+                install.command,
+                if install.shadowed.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " (it is first on the login PATH; other copies there: {})",
+                        install.shadowed.join(", ")
+                    )
+                }
             ));
         }
         // OpenCodex goes to exactly the offered version: a newer release must not move a Child
