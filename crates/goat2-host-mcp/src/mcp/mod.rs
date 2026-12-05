@@ -322,6 +322,8 @@ pub(crate) fn check_outside_client_policy(
             | "pull_request.link"
             | "worktree.handoff"
             | "worktree.status"
+            | "storage.usage"
+            | "storage.clean"
             | "queue.promote_to_steer"
             | "queue.edit"
             | "queue.cancel"
@@ -1379,6 +1381,14 @@ async fn dispatch(
         }
         "host.diagnostics" => {
             host.mcp_host_diagnostics(caller, decode!(args, e, api::HostDiagnosticsArgs))
+                .await
+        }
+        "storage.usage" => {
+            host.storage_usage(caller, decode!(args, e, api::StorageUsageArgs))
+                .await
+        }
+        "storage.clean" => {
+            host.storage_clean(caller, decode!(args, e, api::StorageCleanArgs))
                 .await
         }
         "environment.settings_read" => {

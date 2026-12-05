@@ -1895,6 +1895,37 @@ try {
 }
 
 #[tokio::test]
+async fn storage_clean_ticket_is_omitted_from_inner_call_progress() {
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::with_default_config();
+    let grant = host.grant("claude").unwrap();
+    let _ = svc.call(&breaker, grant, "code.run", json!({
+        "code": "try { await goat.call('storage.clean', {clientRequestId:'r', approvalToken:'fixture-opaque-ticket'}); } catch (_) {} return true;"
+    })).await;
+    let finished = host.finished_progress.lock().unwrap();
+    let calls = &finished.first().expect("cell progress").1;
+    let call = calls
+        .iter()
+        .find(|c| c.path == "storage.clean")
+        .expect("cleanup call recorded");
+    assert!(call.args_summary.is_none());
+    assert!(
+        call.summary
+            .as_deref()
+            .is_none_or(|s| !s.contains("fixture-opaque-ticket"))
+    );
+    let progress = host.progress_updates.lock().unwrap();
+    assert!(
+        progress
+            .iter()
+            .flat_map(|(_, calls, _)| calls)
+            .filter(|c| c.path == "storage.clean")
+            .all(|c| c.args_summary.is_none())
+    );
+}
+
+#[tokio::test]
 async fn code_run_records_inner_calls_emits_progress_and_redacts_secrets() {
     let host = CodeModeMockHost::new();
     let svc = host.service();

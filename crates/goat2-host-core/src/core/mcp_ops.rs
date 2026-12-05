@@ -7691,6 +7691,182 @@ impl McpHost for Host {
         }
     }
 
+    async fn storage_usage(
+        &self,
+        caller: &Caller,
+        _args: crate::api::StorageUsageArgs,
+    ) -> SurfaceResult {
+        if outside_client_for_caller(caller).is_some() {
+            return err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "Storage inventory requires a local thread",
+            );
+        }
+        let measurement = match goat2_host_ports::storage_measure::measure(Some(
+            self.inner.opts.data_dir.clone(),
+        ))
+        .await
+        {
+            Ok(value) => value,
+            Err(_) => {
+                return err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "Storage measurement is unavailable",
+                );
+            }
+        };
+        let candidates = match crate::diagnostics::storage_cleanup::candidates(self).await {
+            Ok(value) => value,
+            Err(_) => {
+                return err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "Storage inventory is unavailable",
+                );
+            }
+        };
+        SurfaceResult::ok(json!({"measurement": measurement, "candidates": candidates}))
+    }
+
+    async fn storage_clean(
+        &self,
+        caller: &Caller,
+        args: crate::api::StorageCleanArgs,
+    ) -> SurfaceResult {
+        if outside_client_for_caller(caller).is_some() {
+            return err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "Storage cleanup requires a local thread",
+            );
+        }
+        if !self.serves_storage_cleanup_approval() {
+            return err(
+                ErrorCode::Unavailable,
+                "not_available",
+                "Storage cleanup is unavailable",
+            );
+        }
+        if args.client_request_id.is_empty()
+            || args.client_request_id.len() > 256
+            || args.client_request_id.chars().any(char::is_control)
+        {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "Invalid client request ID",
+            );
+        }
+        let _fence = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        if let Err(e) = self.authorize_worktree_remover(caller) {
+            return (*e).into();
+        }
+        match (args.item_ids, args.approval_token) {
+            (Some(ids), None) => match crate::diagnostics::storage_cleanup::request(
+                self,
+                &args.client_request_id,
+                &ids,
+                Some(&caller.thread_id),
+            )
+            .await
+            {
+                Ok(approval)
+                    if approval.status
+                        == goat2_contracts::StorageCleanupApprovalStatus::Approved =>
+                {
+                    SurfaceResult::ok(
+                        json!({"status":"approved", "approvalToken":approval.approval_token}),
+                    )
+                }
+                Ok(approval) => SurfaceResult::needs_human(
+                    Handoff {
+                        handoff_id: approval.request_id,
+                        kind: "approval".into(),
+                        title: "Approve storage cleanup".into(),
+                        state: "open".into(),
+                        expires_at: Some(approval.expires_at),
+                        target_path: "storage.clean".into(),
+                    },
+                    Some(NextCall {
+                        after: "approval".into(),
+                        path: "storage.clean".into(),
+                        args: Some(
+                            json!({"clientRequestId": args.client_request_id, "approvalToken": approval.approval_token}),
+                        ),
+                    }),
+                ),
+                Err(e) => SurfaceError {
+                    code: e.code,
+                    reason: e.reason,
+                    message: e.message,
+                    retryable: e.retryable,
+                    details: e.details,
+                }
+                .into(),
+            },
+            (None, Some(token)) => match crate::diagnostics::storage_execute::execute(
+                self,
+                &args.client_request_id,
+                &token,
+                Some(&caller.thread_id),
+            )
+            .await
+            {
+                Ok(result) => SurfaceResult::ok(result),
+                Err(e) => {
+                    if let Ok(Some(pending)) =
+                        crate::diagnostics::storage_execute::pending_approval(
+                            self,
+                            &token,
+                            Some(&caller.thread_id),
+                        )
+                        .await
+                    {
+                        let expires_at = i64::try_from(pending.expires_at_ms)
+                            .ok()
+                            .and_then(chrono::DateTime::from_timestamp_millis)
+                            .map(|t| t.to_rfc3339());
+                        return SurfaceResult::needs_human(
+                            Handoff {
+                                handoff_id: pending.request_id,
+                                kind: "approval".into(),
+                                title: "Approve storage cleanup".into(),
+                                state: "open".into(),
+                                expires_at,
+                                target_path: "storage.clean".into(),
+                            },
+                            Some(NextCall {
+                                after: "approval".into(),
+                                path: "storage.clean".into(),
+                                args: Some(
+                                    json!({"clientRequestId": args.client_request_id, "approvalToken": token}),
+                                ),
+                            }),
+                        );
+                    }
+                    SurfaceError {
+                        code: e.code,
+                        reason: e.reason,
+                        message: e.message,
+                        retryable: e.retryable,
+                        details: e.details,
+                    }
+                    .into()
+                }
+            },
+            _ => err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "Supply itemIds or an approvalToken, exclusively",
+            ),
+        }
+    }
+
     async fn authorize_queued_run_start(
         &self,
         caller: &Caller,
@@ -13714,6 +13890,43 @@ mod mcp3b_contract_tests {
             );
         }
 
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn mcp_storage_clean_refuses_when_capability_is_off() {
+        let (_dir, host, _thread, caller) = make_host();
+        let result = host
+            .storage_clean(
+                &caller,
+                crate::api::StorageCleanArgs {
+                    client_request_id: "storage-test".into(),
+                    item_ids: Some(vec!["unknown".into()]),
+                    approval_token: None,
+                },
+            )
+            .await;
+        let SurfaceResult::Error { error } = result else {
+            panic!("disabled cleanup must refuse")
+        };
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert_eq!(error.reason, "not_available");
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn mcp_storage_usage_available_when_cleanup_is_off() {
+        let (_dir, host, _thread, caller) = make_host();
+        assert!(!host.serves_storage_cleanup_approval());
+        let SurfaceResult::Ok { value, .. } = host
+            .storage_usage(&caller, crate::api::StorageUsageArgs {})
+            .await
+        else {
+            panic!("read-only storage inventory must remain available");
+        };
+        assert!(value["measurement"]["categories"].is_object());
+        assert!(value["measurement"]["threads"].is_object());
+        assert!(value["candidates"]["items"].is_array());
         host.shutdown().await;
     }
 

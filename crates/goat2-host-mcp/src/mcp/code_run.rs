@@ -371,7 +371,12 @@ impl GoatCallPort for ServiceGoatCallPort {
             resolved.and_then(|e| e["path"].as_str()).unwrap_or(path)
         };
 
-        let inner_args_summary = self.format_inner_args_summary(&args);
+        // Cleanup tickets are bearer values; never persist them in cell progress.
+        let inner_args_summary = if canonical_path == "storage.clean" {
+            None
+        } else {
+            self.format_inner_args_summary(&args)
+        };
         let (call_idx, start_snapshot, start_total) = {
             let mut calls = self.recorded_calls.lock().expect("recorded_calls");
             let idx = calls.len();
@@ -440,10 +445,14 @@ impl GoatCallPort for ServiceGoatCallPort {
                 .unwrap_or_else(|| step_fingerprint(canonical_path, &args));
             let raw_args = canonical_json(&args);
             let redacted_args = self.redact_text(&raw_args);
-            let args_summary = Some(truncate_args_summary(
-                &redacted_args,
-                MAX_ARGS_SUMMARY_BYTES,
-            ));
+            let args_summary = if canonical_path == "storage.clean" {
+                None
+            } else {
+                Some(truncate_args_summary(
+                    &redacted_args,
+                    MAX_ARGS_SUMMARY_BYTES,
+                ))
+            };
 
             // Inject host-authoritative lineageId idempotency key when the target accepts
             // `clientRequestId` and the script did not supply one.

@@ -45,6 +45,10 @@ pub const SOURCES: &[Source] = &[
         json: include_str!("catalog/host.json"),
     },
     Source {
+        name: "catalog/storage.json",
+        json: include_str!("catalog/storage.json"),
+    },
+    Source {
         name: "catalog/remote_dispatch.json",
         json: include_str!("catalog/remote_dispatch.json"),
     },

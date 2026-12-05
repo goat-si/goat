@@ -679,6 +679,42 @@ pub struct HostDiagnosticsArgs {
     pub host: Option<String>,
 }
 
+/// Local storage inventory; no peer or filesystem path can be supplied.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageUsageArgs {}
+
+/// Request approval for selected host-issued IDs, or execute an approved ticket.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageCleanArgs {
+    pub client_request_id: String,
+    #[serde(default)]
+    pub item_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub approval_token: Option<String>,
+}
+
+#[cfg(test)]
+mod storage_mcp_args_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_paths_hosts_and_caller_supplied_scope() {
+        for args in [
+            serde_json::json!({"clientRequestId":"x", "path":"/tmp"}),
+            serde_json::json!({"clientRequestId":"x", "host":"peer"}),
+            serde_json::json!({"clientRequestId":"x", "threadId":"other"}),
+            serde_json::json!({"clientRequestId":"x", "items":[{"id":"x", "path":"/tmp"}]}),
+        ] {
+            assert!(serde_json::from_value::<StorageCleanArgs>(args).is_err());
+        }
+        assert!(
+            serde_json::from_value::<StorageUsageArgs>(serde_json::json!({"host":"peer"})).is_err()
+        );
+    }
+}
+
 /// What the MCP module needs from the host. The MCP module owns the registry, `goat_describe`,
 /// argument decoding, `clientRequestId` reservation and the HTTP/auth layer; the host owns the
 /// effects. Every method returns the v1 three-shape envelope.
@@ -1044,6 +1080,22 @@ pub trait McpHost: Send + Sync + 'static {
             ErrorCode::Unavailable,
             "not_supported",
             "host.diagnostics is not supported here",
+            false,
+        )
+    }
+    async fn storage_usage(&self, _caller: &Caller, _args: StorageUsageArgs) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_available",
+            "Storage usage is unavailable",
+            false,
+        )
+    }
+    async fn storage_clean(&self, _caller: &Caller, _args: StorageCleanArgs) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_available",
+            "Storage cleanup is unavailable",
             false,
         )
     }

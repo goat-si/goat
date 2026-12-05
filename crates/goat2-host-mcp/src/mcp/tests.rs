@@ -1762,6 +1762,8 @@ fn registry_examples_decode() {
                 "host.diagnostics" => {
                     serde_json::from_value::<api::HostDiagnosticsArgs>(a).map(|_| ())
                 }
+                "storage.usage" => serde_json::from_value::<api::StorageUsageArgs>(a).map(|_| ()),
+                "storage.clean" => serde_json::from_value::<api::StorageCleanArgs>(a).map(|_| ()),
                 "environment.settings_read" => {
                     serde_json::from_value::<api::EnvironmentSettingsReadArgs>(a).map(|_| ())
                 }
@@ -2185,6 +2187,24 @@ fn surface_schemas_reject_wrong_types_and_unknown_fields() {
 }
 
 #[test]
+fn storage_tools_refuse_external_client_even_with_scopes() {
+    let client = crate::auth::ClientTokenGrant {
+        token_id: "fixture".into(),
+        label: "fixture".into(),
+        mode: crate::auth::ClientTokenMode::ReadOnly,
+        scopes: vec![
+            crate::auth::SCOPE_DIAGNOSTICS_READ.into(),
+            crate::auth::SCOPE_ORCHESTRATION_READ.into(),
+        ],
+    };
+    for path in ["storage.usage", "storage.clean"] {
+        let error = super::check_outside_client_policy(&client, path, entry(path).unwrap(), None)
+            .unwrap_err();
+        assert_eq!(error.reason, "thread_credential_required");
+    }
+}
+
+#[test]
 fn registry_schema_fields_match_structs() {
     /// Property names and required keys match the contract's generated schema (the catalog schema adds
     /// hand-written bounds and descriptions, so the two are not equal as values).
@@ -2313,6 +2333,8 @@ fn registry_schema_fields_match_structs() {
             "queued_run.start" => fields::<api::QueuedRunStartArgs>(e),
             "host.status" => fields::<api::HostStatusArgs>(e),
             "host.diagnostics" => fields::<api::HostDiagnosticsArgs>(e),
+            "storage.usage" => fields::<api::StorageUsageArgs>(e),
+            "storage.clean" => fields::<api::StorageCleanArgs>(e),
             "environment.settings_read" => fields::<api::EnvironmentSettingsReadArgs>(e),
             "environment.settings_update" => fields::<api::EnvironmentSettingsUpdateArgs>(e),
             "environment.usage" => fields::<api::EnvironmentUsageArgs>(e),

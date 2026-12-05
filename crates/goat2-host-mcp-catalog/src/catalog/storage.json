@@ -1,0 +1,35 @@
+[
+  {
+    "path": "storage.usage",
+    "name": "goat_storage_usage",
+    "requires": "thread",
+    "hostRoutable": false,
+    "effect": "read",
+    "summary": "Measure local GOAT storage and list cleanup candidates",
+    "description": "Measure categories and thread folders and list bounded host-derived cleanup candidates.",
+    "guide": "Call without arguments. Measurements can be partial. Candidate IDs are opaque and are the only selections accepted by storage.clean.",
+    "annotations": {"idempotentHint": true, "openWorldHint": false},
+    "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
+    "outputSchema": {"type": "object", "properties": {"measurement": {"type": "object"}, "candidates": {"type": "object"}}, "required": ["measurement", "candidates"]},
+    "examples": [{"title": "Measure storage", "args": {}}]
+  },
+  {
+    "path": "storage.clean",
+    "name": "goat_storage_clean",
+    "requires": "thread",
+    "hostRoutable": false,
+    "effect": "destructive",
+    "summary": "Request approval for selected storage or execute an approved ticket",
+    "description": "Request a person to approve exact host-issued candidate IDs, or execute a previously approved one-time ticket for this thread.",
+    "guide": "Supply itemIds and clientRequestId to request approval. After a person approves, call again with the approvalToken and clientRequestId. The current caller must have an active full-access run and own the selected worktree. Paths and remote hosts are not accepted.",
+    "capability": "none",
+    "capabilityReason": "Cleanup requires a person-approved one-time ticket and is disabled when the host does not provide the complete workflow.",
+    "idempotencyReason": "The host reserves approval requests and claims approved tickets once.",
+    "dryRun": "unsupported",
+    "humanSteps": ["approval"],
+    "annotations": {"idempotentHint": false, "openWorldHint": false},
+    "inputSchema": {"type": "object", "properties": {"clientRequestId": {"type": "string", "minLength": 1, "maxLength": 256}, "itemIds": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "string"}}, "approvalToken": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["clientRequestId"], "additionalProperties": false},
+    "outputSchema": {"type": "object"},
+    "examples": [{"title": "Request cleanup approval", "args": {"clientRequestId": "cleanup-1", "itemIds": ["candidate-id"]}}]
+  }
+]

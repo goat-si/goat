@@ -15,6 +15,7 @@ pub mod core;
 pub mod forge;
 pub mod mcp;
 pub mod scheduled_tasks;
+pub mod storage_measure;
 pub mod terminal;
 pub mod vcs_refs;
 pub mod ws;
