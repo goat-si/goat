@@ -95,7 +95,13 @@ turn start would carry them). No `goat2-contracts` change.
   `engine.ts`, required for every engine). OpenCode 2 rewrites the `goat` entry with the replacement's
   `appendSystemPrompt` or `""` when there is none, bounded at 10 s (the session's injectable timer; `opencode2/goatEntry.ts`), after any
   entry write already in flight (writes of the entry go one at a time, in call order, so the replacement lands
-  last), and later turns write the replacement. OpenCode 1.x replaces the instructions it sends as `system` with
+  last), and later turns write the replacement. That order is the helper's: a write the helper abandoned (aborted at
+  its bound, as a turn start's write can be) may still reach the server after a later one, so a withdrawal that
+  follows an abandoned write waits 1 s (`GOAT_ENTRY_SETTLE_MS`) and writes the replacement again, all inside its 10 s
+  bound (review R1 P2-2; best effort: a request held longer than that by the network can still land later). Every
+  OpenCode 2 session also writes the entry when it starts or resumes (`""` without instructions; bounded 10 s, a
+  failed write fails the start), so a fresh session overwrites what an earlier one left there (a host restart, a
+  withdrawal that failed) before anything else (review R1 P2-1). OpenCode 1.x replaces the instructions it sends as `system` with
   every prompt and steer; Cursor and Muse replace the preamble they would prepend to the first prompt (nothing once
   the first prompt carried it), with no remote call. The SDK helper session sends the request through the JSONL
   writer as a plain record (no permit: memory is already off, the gate refuses), bounded at 10 s; any failure is
@@ -108,15 +114,26 @@ turn start would carry them). No `goat2-contracts` change.
   `Msg::WithdrawMemory` to the actor of each thread with a live session (one thread for a ceiling change). An actor
   whose session is withdrawn (`session_memory_withdrawn()`) and not asked before calls `withdraw_memory` once per
   session on its own task, bounded by `MEMORY_WITHDRAW_BOUND` (10 s), so one slow helper never delays another and the
-  actor keeps handling messages. On an error or timeout it logs and sends itself `Msg::MemoryWithdrawalFailed`,
+  actor keeps handling messages. The 10 s run from when the actor handles `Msg::WithdrawMemory` (or the stop below
+  starts the call), not from the commit: the message waits behind whatever the actor is awaiting then. On an error or
+  timeout it logs and sends itself `Msg::MemoryWithdrawalFailed`,
   which stops that session (and fails a run on it, as the memory limit does). A session that finishes starting
   across the change withdraws on its own after its first run begins. The session is still restarted before its next
   turn, as before. The memory-off command answers once the policy is stored and never waits for a withdrawal.
+- Stop after withdrawal (review R1 P2-1): any stop of a session whose memory is withdrawn (`stop_session`: the
+  restart before the next turn, a refused turn, idle, delete, a provider switch, ...) can reach the actor before
+  `Msg::WithdrawMemory`, and the engine's shutdown would cancel a withdrawal still in flight (OpenCode 2 aborts its
+  entry write with the session). So `stop_session` first starts the session's withdrawal if none was asked, or
+  takes the one in flight, and awaits its verdict before it sends the shutdown; the call keeps its 10 s bound (the
+  stop waits at most 1 s more, for a call task that never ran) and an error or timeout is counted failed while the
+  stop goes on. A withdrawal that already ended (done or failed) is not run again. A failure that comes after the
+  host itself sent the shutdown (only when that extra second ran out) is the stop's doing and is not counted.
 - Committed paths: the settings change (`commands.rs`), the Dev import (`dev_import.rs`), and ceiling changes
   through `Host::set_thread_ceiling` (it wraps `MemoryService::set_thread_ceiling`). Pinned by
   `every_memory_turn_off_and_ceiling_path_withdraws_live_memory`: both turn-off paths call
-  `withdraw_live_memory(None)`, and no production code but the wrapper calls `memory.set_thread_ceiling` (no
-  production caller exists today, so a new one fails the pin until it uses the wrapper).
+  `withdraw_live_memory(None)`, and no production code but the wrapper calls `set_thread_ceiling` on the memory
+  service (`memory.`, `memory().` or `MemoryService::`; no production caller exists today, so a new one fails the
+  pin until it uses the wrapper).
 - Visibility: `MemoryWithdrawals` counts live sessions whose withdrawal is pending (in flight) or failed (error or
   timeout; counted until that thread's next session replaces it, or the thread is deleted, since an engine copy
   outside this process, like an external OpenCode 2 server's entry, may hold the memory until that session rewrites
@@ -130,12 +147,15 @@ turn start would carry them). No `goat2-contracts` change.
   provider call (no recheck after the helper's own write inside `turn.start`) stays the tracked follow-up under
   "Limit".
 - Tests: `apps/engine-helper/test/withdraw-memory.test.ts` (OpenCode 2 entry rewrite and clear, order after a write
-  in flight, the 10 s bound; OpenCode 1.x, Muse and Cursor over the helper protocol; malformed params),
+  in flight, the 10 s bound, the entry written at start and resume, the replacement written again after an abandoned
+  write lands late; OpenCode 1.x, Muse and Cursor over the helper protocol; malformed params and params that are not
+  an object; `opencode-external-server.test.ts` checks the external server's entry is overwritten at start),
   `goat2-engine-sdk` `tests/helper_withdraw_memory.rs` (a plain record written while the session gate refuses, null
   for None, an engine error), `goat2-host-core` `core/memory_withdraw_tests.rs` (once per live session with
   memory, memory-free replacement, the command does not wait; a held withdrawal does not delay another and stops
   its session at a short test bound; an error counts as failed, stops the session and shows on the diagnostics
-  snapshot; a ceiling change; a memory-off Dev import).
+  snapshot; a ceiling change; a memory-off Dev import; a restart that reaches the actor before `Msg::WithdrawMemory`
+  withdraws once before its shutdown; a restart waits for a withdrawal in flight before the shutdown).
 
 Codex is gated (branch `goat2_p0_send_gate_codex_v2`): the transport's writer task takes the permit right before it
 writes a gated frame (`Connection::request_value_gated`, the gate rides on the outbox frame), holds it across
@@ -348,7 +368,8 @@ running turn), so gating `turn.start` with the session's gate fences them:
   remote write, so a pause landing between the `turn.start` handoff and that write still lets this turn's write
   through (the limit above); closing that needs a helper-to-host recheck (protocol change). Since branch
   `goat2_p0_send_gate_opencode` the host rewrites the entry without memory as soon as a memory-off or ceiling change
-  commits (`session.withdraw_memory`), so the server no longer reads it until the restart.
+  commits (`session.withdraw_memory`, before any stop of that session), so the server no longer reads it until the
+  restart, and every OpenCode 2 session writes the entry when it starts or resumes (review R1 P2-1).
 
 ## Slices
 

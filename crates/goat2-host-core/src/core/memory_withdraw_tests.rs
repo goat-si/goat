@@ -543,9 +543,15 @@ fn every_memory_turn_off_and_ceiling_path_withdraws_live_memory() {
             "{path} can turn memory off but does not withdraw live memory"
         );
     }
+    // The receiver forms every_memory_turn_off_path_revokes_first matches (`memory.`, also as
+    // `inner.memory.` or a local binding, and `memory().`), plus a call by path.
     let ceiling_setters: Vec<&str> = sources
         .iter()
-        .filter(|(_, code)| code.contains(".memory.set_thread_ceiling("))
+        .filter(|(_, code)| {
+            code.contains("memory.set_thread_ceiling(")
+                || code.contains("memory().set_thread_ceiling(")
+                || code.contains("MemoryService::set_thread_ceiling(")
+        })
         .map(|(rel, _)| rel.as_str())
         .collect();
     assert_eq!(
