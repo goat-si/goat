@@ -1,3 +1,4 @@
+import { useWebT, webT } from "../../../../i18n/index";
 import { runGitPull } from "./runGitPull";
 import { RemoteSurfaceNotice } from "../remote/RemoteSurfaceNotice";
 import { GitCommitTextFields, useGitTextGeneration } from "./GitCommitTextFields";
@@ -70,8 +71,6 @@ import {
 import {
   buildGitActionMenuItems,
   changeRequestShortLabel,
-  COMMIT_DIALOG_DESCRIPTION,
-  COMMIT_DIALOG_TITLE,
   type DefaultBranchConfirmableAction,
   getGitMenuActionDisabledReason,
   type GitActionMenuItem,
@@ -129,9 +128,10 @@ interface PendingDefaultBranchAction {
   readonly prBody?: string;
 }
 export function V1GitActionsControl(props: V1GitActionsControlProps) {
+  const t = useWebT();
   const draft = useNewThreadDraft();
   const remoteDraft = props.draftId ? draft.machine : null;
-  return remoteDraft ? (props.displayMode === "panel" ? <RemoteSurfaceNotice surface="Version control" machine={remoteDraft} /> : null) : <LocalGitActionsControl {...props} />;
+  return remoteDraft ? (props.displayMode === "panel" ? <RemoteSurfaceNotice surface={t("forge.versionControl")} machine={remoteDraft} /> : null) : <LocalGitActionsControl {...props} />;
 }
 function LocalGitActionsControl({
   threadId,
@@ -147,6 +147,7 @@ function LocalGitActionsControl({
   onStatusChange,
   onOpenProjectSettings,
 }: V1GitActionsControlProps) {
+  const t = useWebT();
   const client = useOptionalHostClient();
   const gitTextGeneration = useGitTextGeneration(client);
   const { port, enabled, version } = useForgePort(client);
@@ -154,7 +155,7 @@ function LocalGitActionsControl({
   const serverThread = useQuietThreadShell(toScopedThreadRef(draftId, activeThreadRef));
   const openPublishLink = useOpenLink(toScopedThreadRef(draftId, activeThreadRef));
   const draftWriteBlocked = draftId === GOAT2_NEW_THREAD_DRAFT_ID && draftWorkspace.envMode === "worktree" && !draftWorkspace.worktreePath;
-  const draftWriteReason = "Start the worktree thread before changing Git.";
+  const draftWriteReason = t("forge.draftWriteReason");
   const resolvedThreadId = draftId ? null : threadId ?? activeThreadRef?.threadId ?? null;
   const scopeMachine = client && resolvedThreadId ? findThreadCard(client.getSnapshot().state.cards, resolvedThreadId)?.machine : undefined;
   const workspaceMutationRevision = useWorkspaceMutationRevision(client, gitCwd, resolvedThreadId);
@@ -323,7 +324,7 @@ function LocalGitActionsControl({
           setStatusEntry((prev) => ({
             scope: currentScope,
             status: prev.scope === currentScope ? prev.status : null,
-            error: error instanceof Error ? error.message : "Could not load Git status.",
+            error: error instanceof Error ? error.message : webT("forge.statusFailed"),
           }));
         });
     };
@@ -350,24 +351,24 @@ function LocalGitActionsControl({
       error: enabled ? statusError : null, pending: enabled && !!gitCwd && !gitStatus && !statusError });
   }, [onStatusChange, currentScope, enabled, gitCwd, gitStatus, statusError]);
   if (!gitCwd) return null;
-  if (!enabled) return isPanel ? <div className="mx-2 my-2 text-xs text-muted-foreground">Version control unavailable</div> : null;
+  if (!enabled) return isPanel ? <div className="mx-2 my-2 text-xs text-muted-foreground">{t("forge.versionUnavailable")}</div> : null;
   if (isPanel && statusError === "Workspace folder is unavailable." && onOpenProjectSettings) return <div role="alert" className="my-2 min-w-0 px-2 text-xs text-muted-foreground">
-    <p>Workspace folder is unavailable. Restore it at its original location to use this thread. You can also change the project folder or remove the project in settings; existing threads keep their original folder.</p>
-    <div className="flex flex-wrap gap-2"><ThreadDetailsControl part="meta" className="w-auto" size="xs" variant="ghost" onClick={onOpenProjectSettings}>Project settings</ThreadDetailsControl><ThreadDetailsControl part="meta" className="w-auto" size="xs" variant="ghost" onClick={() => { setStatusEntry({ scope: currentScope, status: null, error: null }); setReloadTick((tick) => tick + 1); }}>Retry</ThreadDetailsControl></div>
+    <p>{t("forge.workspaceMissing")}</p>
+    <div className="flex flex-wrap gap-2"><ThreadDetailsControl part="meta" className="w-auto" size="xs" variant="ghost" onClick={onOpenProjectSettings}>{t("sidebar.projects.menuProjectSettings")}</ThreadDetailsControl><ThreadDetailsControl part="meta" className="w-auto" size="xs" variant="ghost" onClick={() => { setStatusEntry({ scope: currentScope, status: null, error: null }); setReloadTick((tick) => tick + 1); }}>{t("status.action.retry")}</ThreadDetailsControl></div>
   </div>;
   if (isPanel && statusError) return <div role="alert" className="my-2 flex min-w-0 w-full items-center gap-2 px-2 text-xs text-muted-foreground">
-    <span className="min-w-0 flex-1 break-words">{statusError}</span><ThreadDetailsControl part="meta" className="w-auto shrink-0" size="xs" variant="ghost" onClick={() => { setStatusEntry({ scope: currentScope, status: null, error: null }); setReloadTick((tick) => tick + 1); }}>Retry</ThreadDetailsControl>
+    <span className="min-w-0 flex-1 break-words">{statusError}</span><ThreadDetailsControl part="meta" className="w-auto shrink-0" size="xs" variant="ghost" onClick={() => { setStatusEntry({ scope: currentScope, status: null, error: null }); setReloadTick((tick) => tick + 1); }}>{t("status.action.retry")}</ThreadDetailsControl>
   </div>;
   if (isPanel && !compact && gitStatus === null) return <div role="status" data-git-status-loading="" className="mx-2 my-2 flex items-center gap-2 text-xs text-muted-foreground">
     <Spinner aria-hidden className="size-3.5 shrink-0" />
-    <span>Loading Git status...</span>
+    <span>{t("forge.statusLoading")}</span>
   </div>;
   if (gitStatus !== null && !gitStatus.isRepo) return isPanel ? <InitializeGitRow disabled={draftWriteBlocked || (!resolvedThreadId && !draftId)} run={async () => { await port.initGit({ cwd: gitCwd, ...(resolvedThreadId ? { threadId: resolvedThreadId } : { cwdOnlyIntent: "local_draft" as const }) }); notifyWorkspaceMutation(gitCwd, resolvedThreadId && client ? findThreadCard(client.getSnapshot().state.cards, resolvedThreadId)?.machine?.nodeId : undefined); setReloadTick((tick) => tick + 1); }} /> : null;
   const activeActionProgress = actionProgress?.scope === currentScope ? actionProgress : null;
   const gitActionProgress = resolveGitActionProgressPresentation({
     isRunning: isBusy && activeActionProgress !== null,
     operation: activeActionProgress ? "run_change_request" : null,
-    currentLabel: activeActionProgress?.currentLabel ?? null,
+    currentLabel: activeActionProgress?.hookName ? t("forge.hookRunning", { hook: activeActionProgress.hookName }) : activeActionProgress?.currentLabel ?? null,
     lastOutputLine: activeActionProgress?.lastOutputLine ?? null,
     phaseStartedAtMs: activeActionProgress?.phaseStartedAtMs ?? null,
     hookStartedAtMs: activeActionProgress?.hookStartedAtMs ?? null,
@@ -379,7 +380,7 @@ function LocalGitActionsControl({
   const menuItems = buildGitActionMenuItems(gitStatus, isBusy, hasPrimaryRemote);
   const quickAction = resolveGitQuickAction(gitStatus, isBusy, isDefaultRef, hasPrimaryRemote, port.supportsGitPull?.() === true);
   const quickDisabledReason = draftWriteBlocked ? draftWriteReason : quickAction.disabled
-    ? (quickAction.hint ?? "This action is currently unavailable.")
+    ? (quickAction.hint ?? t("forge.actionUnavailable"))
     : null;
   const allFiles = gitStatus?.workingTree.files ?? [];
   const selectedFiles = allFiles.filter((file) => !excludedFiles.has(file.path));
@@ -470,8 +471,8 @@ function LocalGitActionsControl({
     } catch (error: unknown) {
       toastManager.add({
         type: "error",
-        title: "Git action failed",
-        description: error instanceof Error ? error.message : "Unable to run Git action.",
+        title: t("forge.actionFailed"),
+        description: error instanceof Error ? error.message : t("forge.actionFailedDescription"),
       });
     } finally {
       setActionProgress((prev) => (prev?.scope === actionScope ? null : prev));
@@ -559,7 +560,7 @@ function LocalGitActionsControl({
     <>
       <ActionGroup
         role="group"
-        aria-label="Git actions"
+        aria-label={t("forge.actions")}
         data-git-actions-control=""
         {...(isPanel ? { ref: panelAnchorRef } : {})}
         className={cn(
@@ -592,7 +593,7 @@ function LocalGitActionsControl({
               render={
                 <ThreadDetailsControl
                   aria-disabled="true"
-                  aria-label={`${quickAction.label}: ${quickDisabledReason}`}
+                  aria-label={t("forge.actionWithReason", { action: quickAction.label, reason: quickDisabledReason })}
                   part="primary"
                   panel={isPanel}
                   size="xs"
@@ -663,7 +664,7 @@ function LocalGitActionsControl({
                     <MenuTrigger
                       render={
                         <ThreadDetailsControl
-                          aria-label="Git action options"
+                          aria-label={t("forge.actionOptions")}
                           data-toolbar-control=""
                           size={isPanel ? "sm" : "icon-xs"}
                           variant={isPanel ? "ghost" : "outline"}
@@ -680,7 +681,7 @@ function LocalGitActionsControl({
                     className={isPanel ? THREAD_DETAILS_PANEL_CHEVRON_CLASS : "size-3.5"}
                   />
                 </TooltipTrigger>
-                <TooltipPopup side="bottom">Git action options</TooltipPopup>
+                <TooltipPopup side="bottom">{t("forge.actionOptions")}</TooltipPopup>
               </Tooltip>
               <MenuPopup
                 align="end"
@@ -702,7 +703,7 @@ function LocalGitActionsControl({
                           nativeButton={false}
                           render={<span className="block w-full cursor-not-allowed" />}
                         >
-                          <MenuItem className="w-full" disabled aria-label={`${item.label}: ${disabledReason}`}>
+                          <MenuItem className="w-full" disabled aria-label={t("forge.actionWithReason", { action: item.label, reason: disabledReason })}>
                             <ActionIcon icon={item.icon} />
                             <MenuItemLabel>{item.label}</MenuItemLabel>
                           </MenuItem>
@@ -724,11 +725,11 @@ function LocalGitActionsControl({
                     </MenuItem>
                   );
                 })}
-                {gitStatus?.isRepo && (!hasPrimaryRemote || gitStatus.publishPending) && <MenuItem disabled={isBusy || draftWriteBlocked || (!resolvedThreadId && !draftId)} onClick={() => setPublishOpen(true)}><MenuItemLabel>{gitStatus.publishPending ? "Resume publishing..." : "Publish repository..."}</MenuItemLabel></MenuItem>}
+                {gitStatus?.isRepo && (!hasPrimaryRemote || gitStatus.publishPending) && <MenuItem disabled={isBusy || draftWriteBlocked || (!resolvedThreadId && !draftId)} onClick={() => setPublishOpen(true)}><MenuItemLabel>{gitStatus.publishPending ? t("forge.resumePublishing") : t("forge.publishRepository")}</MenuItemLabel></MenuItem>}
                 <BehindUpstreamHint gitStatus={gitStatus} />
                 {gitStatus && gitStatus.refName === null ? (
                   <p className="px-2 py-1.5 text-xs text-warning">
-                    Detached HEAD: check out a branch to push or create a {shortLabel}.
+                    {t("forge.detachedWarning", { kind: shortLabel })}
                   </p>
                 ) : null}
                 {statusError ? (
@@ -769,28 +770,28 @@ function LocalGitActionsControl({
           <DialogHeader>
             <DialogTitle>
               {visibleDialog === "push"
-                ? "Push commits"
+                ? t("forge.pushCommits")
                 : visibleDialog === "create_pr"
-                  ? `Create ${shortLabel}`
-                  : COMMIT_DIALOG_TITLE}
+                  ? t("forge.createKind", { kind: shortLabel })
+                  : t("forge.commitChanges")}
             </DialogTitle>
             <DialogDescription>
               {visibleDialog === "push"
-                ? `Push ${gitStatus?.aheadCount ?? 0} local commit(s) from ${gitStatus?.refName ?? "current branch"}.`
+                ? t((gitStatus?.aheadCount ?? 0) === 1 ? "forge.pushDescriptionOne" : "forge.pushDescriptionOther", { count: gitStatus?.aheadCount ?? 0, branch: gitStatus?.refName ?? t("forge.currentBranch") })
                 : visibleDialog === "create_pr"
-                  ? `Open a ${shortLabel} for ${gitStatus?.refName ?? "current branch"}. Leave fields blank to auto-generate.`
-                  : COMMIT_DIALOG_DESCRIPTION}
+                  ? t("forge.createDescription", { kind: shortLabel, branch: gitStatus?.refName ?? t("forge.currentBranch") })
+                  : t("forge.commitHelp")}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
             <div className="space-y-3 rounded-xl bg-muted/40 p-3 text-sm ring-1 ring-border/60">
               <div className="grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-1">
-                <span className="text-muted-foreground">Branch</span>
+                <span className="text-muted-foreground">{t("settings.developer.branch")}</span>
                 <span className="flex items-center justify-between gap-2">
                   <span className="font-medium font-mono text-xs">
-                    {gitStatus?.refName ?? "(detached HEAD)"}
+                    {gitStatus?.refName ?? t("forge.detachedHead")}
                   </span>
-                  {isDefaultRef ? <span className="text-right text-xs text-warning">Default branch</span> : null}
+                  {isDefaultRef ? <span className="text-right text-xs text-warning">{t("forge.defaultBranch")}</span> : null}
                 </span>
               </div>
               {activeDialog === "commit" ? (
@@ -799,7 +800,7 @@ function LocalGitActionsControl({
                     <div className="flex items-center gap-2">
                       {isEditingFiles && allFiles.length > 0 ? (
                         <Checkbox
-                          aria-label="Include all files"
+                          aria-label={t("forge.includeAll")}
                           checked={allSelected}
                           indeterminate={!allSelected && !noneSelected}
                           onCheckedChange={() => {
@@ -809,10 +810,10 @@ function LocalGitActionsControl({
                           }}
                         />
                       ) : null}
-                      <span className="text-muted-foreground">Files</span>
+                      <span className="text-muted-foreground">{t("botSidebar.libraryFiles")}</span>
                       {!allSelected && !isEditingFiles ? (
                         <span className="text-muted-foreground text-xs">
-                          ({selectedFiles.length} of {allFiles.length})
+                          {t("forge.selectedCount", { selected: selectedFiles.length, total: allFiles.length })}
                         </span>
                       ) : null}
                     </div>
@@ -822,12 +823,12 @@ function LocalGitActionsControl({
                         size="xs"
                         onClick={() => setIsEditingFiles((prev) => !prev)}
                       >
-                        {isEditingFiles ? "Done" : "Edit"}
+                        {isEditingFiles ? t("devImport.done") : t("settings.memory.file.edit")}
                       </Button>
                     ) : null}
                   </div>
                   {allFiles.length === 0 ? (
-                    <p className="font-medium text-xs">none</p>
+                    <p className="font-medium text-xs">{t("forge.none")}</p>
                   ) : (
                     <div className="space-y-2">
                       <div className="h-40 rounded-lg bg-card ring-1 ring-border/60">
@@ -842,7 +843,7 @@ function LocalGitActionsControl({
                                 >
                                   {isEditingFiles ? (
                                     <Checkbox
-                                      aria-label={`Include ${file.path}`}
+                                      aria-label={t("forge.includeFile", { path: file.path })}
                                       checked={!isExcluded}
                                       onCheckedChange={() => {
                                         setExcludedFiles((prev) => {
@@ -857,7 +858,7 @@ function LocalGitActionsControl({
                                   <CommitFileOpenButton path={file.path} rootPath={gitStatus?.workingTree.rootPath ?? null} threadId={resolvedThreadId} excluded={isExcluded} />
                                   <span className="shrink-0 tabular-nums">
                                     {isExcluded ? (
-                                      <span className="text-muted-foreground">Excluded</span>
+                                      <span className="text-muted-foreground">{t("settings.memory.prompt.excluded")}</span>
                                     ) : (
                                       <>
                                         <span className="text-diff-addition">+{file.insertions}</span>
@@ -892,27 +893,27 @@ function LocalGitActionsControl({
             {activeDialog === "create_pr" ? (
               <div className="mt-3 space-y-3">
                 <div className="space-y-1">
-                  <p className="text-sm font-medium">{gitTextGeneration ? "Title (optional)" : "Title"}</p>
-                  <Textarea aria-label="Pull request title" value={prTitle} onChange={(event) => setPrTitle(event.target.value)} placeholder={gitTextGeneration ? "Leave empty to auto-generate from commits" : "Describe your changes"} rows={1} size="sm" />
+                  <p className="text-sm font-medium">{gitTextGeneration ? t("forge.titleOptional") : t("forge.title")}</p>
+                  <Textarea aria-label={t("forge.pullRequestTitle")} value={prTitle} onChange={(event) => setPrTitle(event.target.value)} placeholder={gitTextGeneration ? t("forge.autoFromCommits") : t("forge.describeChanges")} rows={1} size="sm" />
                 </div>
                 <div className="space-y-1">
-                  <p className="text-sm font-medium">Description (optional)</p>
-                  <Textarea aria-label="Pull request description" value={prBody} onChange={(event) => setPrBody(event.target.value)} placeholder="Summarize your changes" size="sm" />
+                  <p className="text-sm font-medium">{t("settings.secrets.descriptionLabel")}</p>
+                  <Textarea aria-label={t("forge.prDescription")} value={prBody} onChange={(event) => setPrBody(event.target.value)} placeholder={t("forge.summarizeChanges")} size="sm" />
                 </div>
                 <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
                   <Checkbox
-                    aria-label="Create as draft"
+                    aria-label={t("forge.createDraft")}
                     checked={isDraftPr}
                     onCheckedChange={(checked) => setIsDraftPr(checked === true)}
                   />
-                  <span>Create as draft {shortLabel}</span>
+                  <span>{t("forge.createDraftKind", { kind: shortLabel })}</span>
                 </label>
               </div>
             ) : null}
           </DialogPanel>
           <DialogFooter variant="bare">
             <Button variant="outline" size="sm" onClick={resetDialogState}>
-              Cancel
+              {t("settings.archived.cancel")}
             </Button>
             {activeDialog === "commit" ? (
               <>
@@ -922,23 +923,23 @@ function LocalGitActionsControl({
                   disabled={noneSelected || isBusy || (!gitTextGeneration && (!commitMessage.trim() || (dialogCommitAction === "commit_push_pr" && !prTitle.trim())))}
                   onClick={() => handleDialogSubmit(true)}
                 >
-                  Commit on new branch
+                  {t("forge.commitNewBranch")}
                 </Button>
                 <Button
                   size="sm"
                   disabled={noneSelected || isBusy || (!gitTextGeneration && (!commitMessage.trim() || (dialogCommitAction === "commit_push_pr" && !prTitle.trim())))}
                   onClick={() => handleDialogSubmit(false)}
                 >
-                  Commit
+                  {t("settings.developer.commit")}
                 </Button>
               </>
             ) : activeDialog === "push" ? (
               <Button size="sm" disabled={isBusy} onClick={() => handleDialogSubmit(false)}>
-                Push
+                {t("forge.push")}
               </Button>
             ) : (
               <Button size="sm" disabled={isBusy || (!gitTextGeneration && !prTitle.trim())} onClick={() => handleDialogSubmit(false)}>
-                {isDraftPr ? `Create draft ${shortLabel}` : `Create ${shortLabel}`}
+                {isDraftPr ? t("forge.createDraftButton", { kind: shortLabel }) : t("forge.createKind", { kind: shortLabel })}
               </Button>
             )}
           </DialogFooter>

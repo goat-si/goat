@@ -1,3 +1,4 @@
+import { webT } from "../../../../i18n/index";
 import { useTimelineThreadId } from "../../goat2/timeline/threadContext.ts";
 // Seam (lane P3-F): replaces v1 apps/web/src/components/files/useDirectoryEntries.ts @916b5cc. Same hook, same result
 // shape and the same request rules (at most 4 listings at once, a folder read once until refreshed, a refresh reads the
@@ -158,7 +159,7 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
           });
         } else {
           loaded.current.delete(directoryPath);
-          const message = (!result.ok && result.error?.message) || "Unable to load folder.";
+          const message = (!result.ok && result.error?.message) || webT("files.loadFolderFailed");
           setErrors((previous) => new Map(previous).set(directoryPath, message));
         }
       })

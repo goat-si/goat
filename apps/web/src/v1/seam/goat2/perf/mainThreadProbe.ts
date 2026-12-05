@@ -44,7 +44,7 @@ export function moduleGroup(url: string): string {
 }
 
 /** A CPU profile from now until stop(): self milliseconds by module group and the top functions. */
-export async function startProfile(intervalUs = 500) {
+export async function startProfile(intervalUs = 500, callersOf?: RegExp) {
   const session = cdp()
   await session.send('Profiler.enable')
   await session.send('Profiler.setSamplingInterval', { interval: intervalUs })
@@ -70,7 +70,27 @@ export async function startProfile(intervalUs = 500) {
       }
       const round = (o: Record<string, number>) => Object.fromEntries(Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, Math.round(v)]))
       const top = [...fns].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k, v]) => k + ' ' + Math.round(v))
-      return { groups: round(groups), top }
+      // For self time in frames whose URL matches callersOf: the nearest app frame above them (who called the dependency).
+      const callers = new Map<string, number>()
+      if (callersOf) {
+        const parent = new Map<number, number>()
+        for (const n of profile.nodes) for (const c of n.children ?? []) parent.set(c, n.id)
+        for (const [id, ms] of self) {
+          const node = byId.get(id)
+          if (!node || !callersOf.test(node.callFrame.url)) continue
+          let up = parent.get(id)
+          while (up !== undefined) {
+            const f = byId.get(up)?.callFrame
+            if (f?.url && moduleGroup(f.url) === 'app') break
+            up = parent.get(up)
+          }
+          const f = up === undefined ? null : byId.get(up)?.callFrame ?? null
+          const key = f ? (f.functionName || '(anonymous)') + ' ' + (f.url.split('?')[0]?.split('/').slice(-2).join('/') ?? '') : '(none)'
+          callers.set(key, (callers.get(key) ?? 0) + ms)
+        }
+      }
+      const matchedMs = Math.round([...callers.values()].reduce((a, b) => a + b, 0))
+      return { groups: round(groups), top, ...(callersOf ? { matchedMs, callers: [...callers].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([k, v]) => k + ' ' + Math.round(v)) } : {}) }
     },
   }
 }

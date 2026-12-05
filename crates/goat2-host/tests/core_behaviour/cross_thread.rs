@@ -136,7 +136,7 @@ async fn a_thread_reads_an_unrelated_local_thread_but_cannot_write_to_it() {
             ThreadInterruptArgs {
                 thread_id: b.clone(),
                 host: None,
-                run_id: run,
+                run_id: Some(run),
                 reason: None,
                 stop_cascade: false,
                 client_request_id: "xt-interrupt".into(),

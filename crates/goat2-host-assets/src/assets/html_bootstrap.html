@@ -461,6 +461,23 @@ function unlockStreamControls(root) {
   }
 }
 
+function ensureChartRuntime(runtimeJs) {
+  if (typeof runtimeJs !== "string" || !runtimeJs || window.__goatChartRuntimeLoaded) return;
+  if (window.GoatViz) {
+    window.__goatChartRuntimeLoaded = true;
+    return;
+  }
+  window.__goatChartRuntimeLoaded = true;
+  var s = document.createElement("script");
+  s.dataset.goatChartRuntime = "1";
+  s.textContent = runtimeJs;
+  var target = document.head || document.documentElement || document.body;
+  if (target) {
+    if (nodeAppendChild) reflectApply(nodeAppendChild, target, [s]);
+    else target.appendChild(s);
+  }
+}
+
 function executePendingScripts(root, scripts) {
   for (var i = 0; i < scripts.length; i++) {
     var spec = scripts[i];
@@ -527,6 +544,9 @@ function applyPatch(msg) {
     unlockStreamControls(root);
     if (isNewFinal) {
       lastFinalSeq = seq;
+      if (typeof msg.runtimeJs === "string" && msg.runtimeJs) {
+        ensureChartRuntime(msg.runtimeJs);
+      }
       executePendingScripts(root, pendingScripts);
     }
     initAutoTabs(root);

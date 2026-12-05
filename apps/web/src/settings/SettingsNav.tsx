@@ -686,7 +686,7 @@ export function SettingsNav({ path, onOpen, memoryReviewPending = false }: { pat
                           paddingInline: 4,
                         }}
                       >
-                        Planned
+                        {webT("settings.account.plannedBadge")}
                       </span>
                     ) : null}
                   </button>

@@ -11,7 +11,7 @@ import { OfflineTransport, WebSocketTransport, type Transport } from "./transpor
 import { FakeHost } from "./fakeHost.ts";
 import { keyMachine } from "./threadIdentity.ts";
 import { FakeProviders, demoProviderEntries, firstRunProviderEntries } from "./fakeProviders.ts";
-import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withOmittedOutput, withPlanAndCompaction, withQueue, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
+import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
 import { deriveThread, stoppedThread, streamingEntries, type DerivedThread, type ThreadView } from "./store.ts";
 
 export interface Goat2HostConfig { wsUrl: string | null; token: string; build?: { commit: string; branch: string; builtAt: string; dirty?: boolean } }
@@ -52,7 +52,8 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
   }
   const scene = fakeScene ?? "demo";
   const world = scene === "worktree-restore" ? withWorktreeRestore(demoWorld()) : scene === "worktree-cleanup" || scene === "worktree-cleanup-confirm" ? withWorktreeCleanup(demoWorld(), scene === "worktree-cleanup-confirm") : scene === "many-threads" ? withManyThreads(demoWorld()) : scene === "1OXX-1" ? withQueue(demoWorld()) : scene === "v1-rows" ? withPlanAndCompaction(demoWorld()) : scene === "v1-interrupted" ? withInterruptedRun(demoWorld())
-    : scene === "v1-toolcalls" ? withExploredReads(demoWorld()) : scene === "v1-minimap" ? withMinimapTurns(demoWorld()) : scene === "v1-inspector" ? withOmittedOutput(demoWorld()) : scene === "v1-live-output" ? withLiveCommand(demoWorld()) : scene === "v1-html-render" ? withHtmlRender(demoWorld()) : scene === "v1-html-lost" ? withLostHtmlRender(demoWorld()) : demoWorld();
+    : scene === "v1-toolcalls" ? withExploredReads(demoWorld()) : scene === "v1-minimap" ? withMinimapTurns(demoWorld()) : scene === "v1-inspector" ? withOmittedOutput(demoWorld()) : scene === "v1-live-output" ? withLiveCommand(demoWorld()) : scene === "v1-html-render" ? withHtmlRender(demoWorld()) : scene === "v1-html-lost" ? withLostHtmlRender(demoWorld())
+    : scene === "agents-running" ? withRunningSubagents(demoWorld()) : demoWorld();
   // Scenes freeze the boards' clock so times read as on the boards; the prototype demo keeps real time.
   const frozen = fakeScene !== null;
   // Providers of Paper board 1PBB-2 (fakeProviders.ts); demo flows only, never a real provider.

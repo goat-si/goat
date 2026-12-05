@@ -7,16 +7,18 @@ import { tryToServerProvider } from "../providerPort";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import { Button } from "../../../components/ui/button";
 import { ArrowUpRightIcon } from "../../../components/solar";
+import { useWebT } from "../../../../i18n/index.ts";
 
 // The default remains the lifted row. App-owned children can supply their face.
 export function V1AgentInlineRow({ avatar, onOpenAgent, ...props }: V1ProviderSubagentRowProps & {
   readonly avatar?: ReactNode;
   readonly onOpenAgent?: (() => void) | null;
 }) {
+  const t = useWebT();
   const rowProps = onOpenAgent ? {
     ...props,
     onOpenParent: null,
-    actions: <>{props.actions}<Button size="sm" variant="ghost" onClick={onOpenAgent} aria-label="Open agent"><ArrowUpRightIcon /><span className="@max-[320px]/composer-surface:sr-only">Open agent</span></Button></>,
+    actions: <>{props.actions}<Button size="sm" variant="ghost" onClick={onOpenAgent} aria-label={t("agents.row.open")}><ArrowUpRightIcon /><span className="@max-[320px]/composer-surface:sr-only">{t("agents.row.open")}</span></Button></>,
   } : props;
   if (!avatar) return <V1ProviderSubagentRow {...rowProps} />;
   return (

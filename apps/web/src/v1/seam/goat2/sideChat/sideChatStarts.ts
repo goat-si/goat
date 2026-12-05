@@ -1,3 +1,4 @@
+import { webT } from "../../../../i18n/index";
 // P3-T: the side chat a main thread is starting, kept per main thread outside any tab, so double clicks, repeated keys
 // and remounts never send a second start_thread for one main thread while one is in flight (P3-T wp5b review: one
 // in-flight start per parent). A started side chat still counts as starting until its card arrives, since the next
@@ -38,7 +39,7 @@ export function startSideChat(parentId: string, create: () => Promise<SideChatCr
   const fail = (message: string) => put(parentId, { state: "failed", message });
   void create().then(
     (created) => (created.ok ? put(parentId, { state: "started", threadId: created.threadId }) : fail(created.message)),
-    (error: unknown) => fail(error instanceof Error ? error.message : "Could not start the side chat."),
+    (error: unknown) => fail(error instanceof Error ? error.message : webT("sideChat.startFailed")),
   );
   return true;
 }

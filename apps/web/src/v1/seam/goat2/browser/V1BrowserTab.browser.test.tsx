@@ -50,6 +50,11 @@ const fakePreview = Object.freeze({
 });
 (window as unknown as { goat2Desktop: unknown }).goat2Desktop = Object.freeze({ platform: "darwin", preview: fakePreview });
 
+// The machine name the engine pill reads (localMachineName.ts reads it from the host's fleet snapshot; its own test
+// covers that). Null by default: the pill then names the engine only.
+const localMachine = vi.hoisted(() => ({ name: null as string | null }));
+vi.mock("./localMachineName", () => ({ useLocalMachineName: () => localMachine.name }));
+
 // Loaded after the fake bridge exists: the bridge seam reads window.goat2Desktop.preview once, as v1 reads desktopBridge.
 const { useRightPanelStore } = await import("../../../rightPanelStore");
 const { V1Boundary } = await import("../../V1Boundary");
@@ -64,6 +69,7 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
   useRightPanelStore.getState().removeThread(ref);
   calls.length = 0;
+  localMachine.name = null;
 });
 
 async function mount(onAsk?: (page: { url: string; title: string }) => void, options?: { waitForTabbar?: boolean }) {
@@ -95,6 +101,40 @@ const activeBrowserTabId = () => {
   const id = useRightPanelStore.getState().byThreadKey[Object.keys(useRightPanelStore.getState().byThreadKey).find((key) => key.includes(THREAD))!]?.activeSurfaceId;
   return id?.startsWith("browser:") ? id.slice("browser:".length) : null;
 };
+
+/** The pill's text a person sees (the part laid out), its accessible name and its box. */
+function enginePill() {
+  const pill = document.querySelector<HTMLElement>("[data-surface-subheader] [data-browser-engine-pill]");
+  if (!pill) return null;
+  const shown = [...pill.querySelectorAll<HTMLElement>("span")].filter((span) => span.getClientRects().length > 0);
+  return { pill, seen: shown.map((span) => span.textContent).join(""), label: pill.getAttribute("aria-label") };
+}
+
+it("says in the address row which engine draws the tab and on which machine (PRD engines.md:181)", async () => {
+  localMachine.name = "mac-studio";
+  useRightPanelStore.getState().openBrowser(ref, null);
+  await mount();
+  await expect.poll(addressInput).not.toBeNull();
+
+  // A normal panel: the machine name, before the address field, which keeps its room; the full text is its name.
+  await expect.poll(() => enginePill()?.seen).toBe("mac-studio");
+  const narrow = enginePill()!;
+  expect(narrow.pill.getAttribute("data-browser-engine-pill")).toBe("builtin");
+  expect(narrow.label).toBe("in GOAT browser · mac-studio");
+  expect(narrow.pill.getBoundingClientRect().right).toBeLessThanOrEqual(addressInput()!.getBoundingClientRect().left);
+  expect(addressInput()!.getBoundingClientRect().width).toBeGreaterThanOrEqual(120);
+
+  // A wide panel: the whole "in GOAT browser · mac-studio".
+  useRightPanelStore.getState().setMaximized(ref, true);
+  await expect.poll(() => enginePill()?.seen).toBe("in GOAT browser · mac-studio");
+});
+
+it("names only the engine while the machine is not known yet", async () => {
+  useRightPanelStore.getState().openBrowser(ref, null);
+  await mount();
+  await expect.poll(() => enginePill()?.seen).toBe("in GOAT browser");
+  expect(enginePill()!.label).toBe("in GOAT browser");
+});
 
 it("shows the v1 address row with Ask last, turns a new tab into a real one on submit and navigates after that", async () => {
   useRightPanelStore.getState().openBrowser(ref, null);

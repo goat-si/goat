@@ -10,6 +10,7 @@ import { threadKey } from "../host/threadIdentity.ts";
 import { duration } from "../lib/format.ts";
 import * as P from "../paper/parts.tsx";
 import { plannedProps } from "../planned/Planned.tsx";
+import { EditChromeIcon, HomeTabIcon, LibraryTabIcon, RoutineSparkIcon, SlackBadgeIcon, SlidersChromeIcon } from "./BotChromeChips.tsx";
 import { BotLibrary } from "./BotLibrary.tsx";
 import { BotOverviewBody } from "./BotOverviewBody.tsx";
 import { HostBotOverviewComputers } from "./BotOverviewComputers.tsx";
@@ -49,6 +50,14 @@ function suggestionCopy(id: SuggestionId, copy: BotSidebarCopy): { readonly titl
     case "create-routine":
       return { title: copy.suggestRoutineTitle, body: copy.suggestRoutineBody, action: copy.suggestRoutineAction };
   }
+}
+
+function SuggestionIcon({ id }: { readonly id: SuggestionId }) {
+  return (
+    <span className="bh-icon-badge" data-suggestion-icon={id}>
+      {id === "connect-slack" ? <SlackBadgeIcon size={16} /> : <RoutineSparkIcon size={16} />}
+    </span>
+  );
 }
 
 function Section({ title, children, data }: { readonly title: string; readonly children: ReactNode; readonly data: string }) {
@@ -119,7 +128,10 @@ export function BotInspector({ bot, scene, hiddenSuggestions, onHideSuggestion, 
             <h2 style={{ color: INK, fontSize: 16, fontWeight: 600, lineHeight: "20px", margin: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{bot.name}</h2>
             <span data-inspector-role="" style={{ color: MUTED, fontSize: 12, lineHeight: "16px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{role}</span>
           </span>
-          <button type="button" className="bh-button" data-variant="outline" data-inspector-edit="" aria-label={fillCopy(copy.editLabel, { name: bot.name })} onClick={onEdit}>{copy.edit}</button>
+          <button type="button" className="bh-button" data-variant="outline" data-inspector-edit="" aria-label={fillCopy(copy.editLabel, { name: bot.name })} onClick={onEdit}>
+            <EditChromeIcon size={13} />
+            {copy.edit}
+          </button>
         </header>
         <div role="tablist" aria-label={fillCopy(copy.tabsLabel, { name: bot.name })} className="bh-tabs">
           {tabs.map((t) => (
@@ -137,6 +149,7 @@ export function BotInspector({ bot, scene, hiddenSuggestions, onHideSuggestion, 
               onClick={() => setTab(t.id)}
               onKeyDown={onTabKey}
             >
+              {t.id === "home" ? <HomeTabIcon size={14} /> : <LibraryTabIcon size={14} />}
               {t.label}
             </button>
           ))}
@@ -150,11 +163,14 @@ export function BotInspector({ bot, scene, hiddenSuggestions, onHideSuggestion, 
                   {suggested.map((id) => {
                     const text = suggestionCopy(id, copy);
                     return (
-                      <div key={id} className="bh-card" data-suggestion={id} style={{ display: "flex", flexDirection: "column", gap: 8, padding: "10px 10px 10px 12px" }}>
-                        <span style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                          <span style={{ color: INK, fontSize: 13, fontWeight: 600, lineHeight: "16px" }}>{text.title}</span>
-                          <span className="bh-note">{text.body}</span>
-                        </span>
+                      <div key={id} className="bh-card" data-suggestion={id} style={{ display: "flex", flexDirection: "column", gap: 10, padding: "11px 12px" }}>
+                        <div style={{ alignItems: "flex-start", display: "flex", gap: 10 }}>
+                          <SuggestionIcon id={id} />
+                          <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                            <span style={{ color: INK, fontSize: 13, fontWeight: 600, lineHeight: "17px" }}>{text.title}</span>
+                            <span className="bh-note">{text.body}</span>
+                          </span>
+                        </div>
                         <span style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
                           <button type="button" className="bh-button" data-variant="quiet" data-suggestion-hide={id} aria-label={fillCopy(copy.hideLabel, { title: text.title })} onClick={() => onHideSuggestion(id)}>{copy.hide}</button>
                           <button type="button" className="bh-button" data-variant="outline" data-suggestion-action={id} onClick={runSuggestion[id]}>{text.action}</button>
@@ -171,9 +187,14 @@ export function BotInspector({ bot, scene, hiddenSuggestions, onHideSuggestion, 
                 <p data-computers-scope="" className="bh-note" style={{ margin: 0, paddingInline: 8 }}>{computersNote}</p>
               </div>
               <Section title={copy.customizeTitle} data="customize">
-                <div className="bh-card" style={{ alignItems: "center", display: "flex", gap: 10, padding: "10px 10px 10px 12px" }}>
-                  <span className="bh-note" style={{ flex: "1 1 0%", minWidth: 0 }}>{copy.customizeBody}</span>
-                  <button type="button" className="bh-button" data-variant="outline" data-inspector-customize="" onClick={onEdit}>{copy.customizeAction}</button>
+                <div className="bh-card" style={{ display: "flex", flexDirection: "column", gap: 10, padding: "11px 12px" }}>
+                  <div style={{ alignItems: "flex-start", display: "flex", gap: 10 }}>
+                    <span className="bh-icon-badge" data-chrome-icon="customize"><SlidersChromeIcon size={15} /></span>
+                    <span className="bh-note" style={{ flex: "1 1 0%", minWidth: 0 }}>{copy.customizeBody}</span>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                    <button type="button" className="bh-button" data-variant="outline" data-inspector-customize="" onClick={onEdit}>{copy.customizeAction}</button>
+                  </div>
                 </div>
               </Section>
             </BotOverviewBody>

@@ -71,6 +71,7 @@ import {
 import { quitButtons, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 import { applyEngineHelperEnv } from "./backend/engineHelperEnv.ts";
 import { applyForgeHelperEnv } from "./backend/forgeHelperEnv.ts";
+import { applySpeechHelperEnv } from "./backend/speechHelperEnv.ts";
 import { applyBrowserHelperEnv } from "./backend/browserHelperEnv.ts";
 import {
   classifyIncomingDeepLink,
@@ -430,6 +431,12 @@ const forgeHelperEntry = applyForgeHelperEnv(hostEnv, {
   exists: existsSync,
 });
 const browserHelperEntry = applyBrowserHelperEnv(hostEnv, {
+  packaged: app.isPackaged,
+  resourcesPath: process.resourcesPath,
+  execPath: process.execPath,
+  exists: existsSync,
+});
+const speechHelperEntry = applySpeechHelperEnv(hostEnv, {
   packaged: app.isPackaged,
   resourcesPath: process.resourcesPath,
   execPath: process.execPath,
@@ -1595,6 +1602,7 @@ if (!app.requestSingleInstanceLock()) {
     log(`engine helper: ${engineHelperEntry ?? "none (Cursor, OpenCode and Muse are not offered)"}`);
     log(`forge helper: ${forgeHelperEntry ?? "none (forge providers are unavailable)"}`);
     log(`browser helper: ${browserHelperEntry ?? "none (headless browser helper is unavailable)"}`);
+    log(`speech helper: ${speechHelperEntry ?? "none (local voice input is unavailable)"}`);
     // v1 DesktopAppIdentity.configure: About shows the app version and the build commit.
     app.setAboutPanelOptions({
       applicationName: DISPLAY_NAME,

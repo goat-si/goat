@@ -7,6 +7,7 @@
 // Both ask first through the app-root ConfirmDialogHost (lane neon 8a5139c3d6). It is a security notice, so it is red
 // (v1 FleetConsole ALERT_DOT destructive), never needs-you blue (owner 2026-11-30).
 import { useCallback, useMemo, useSyncExternalStore, type CSSProperties } from "react";
+import { webT, useWebT } from "../i18n/index.ts";
 import type { FleetAlert, FleetSnapshot } from "@goat2/contracts-rs";
 import { confirmDialog } from "@v1/surfaces";
 import { useClient } from "../host/HostProvider.tsx";
@@ -34,24 +35,20 @@ export function identityAlerts(snapshot: FleetSnapshot | null): readonly FleetAl
 export function trustQuestion(alert: FleetAlert): string | null {
   const holder = alert.holder;
   if (holder === undefined) return null;
-  return `Trust this machine as "${holder.name}"?\n`
-    + `An unknown machine (Pen node ${alert.machine.nodeId}) says it is ${holder.name} (device ${holder.nodeId}). `
-    + `If you trust it, it takes over that device: the machine paired as ${holder.name} now loses its link and its threads here, `
-    + `and is refused when it connects again.\nOnly do this if you replaced or reinstalled ${holder.name}.`;
+  return webT("fleet.security.trustQuestion", { name: holder.name, machineId: alert.machine.nodeId, deviceId: holder.nodeId });
 }
 
 export function forgetQuestion(name: string): string {
-  return `Forget "${name}"?\nGOAT drops this device's pairing and its link; its threads leave this list until it connects again. `
-    + "For 5 minutes only the same machine can pair as this device again.";
+  return webT("fleet.security.forgetQuestion", { name });
 }
 
 /** What a refused command says to the person; null when it went through. */
 export function commandMessage(result: CommandResult): string | null {
   if (result.ok) return null;
   const error = result.error;
-  if (error?.reason === "identity_changed") return "The machine's claim changed meanwhile. Check the alert again before deciding.";
-  if (error?.reason === "machine_not_found") return "That machine is no longer known to this host.";
-  return error?.message ?? "The host did not take this.";
+  if (error?.reason === "identity_changed") return webT("fleet.security.identityChanged");
+  if (error?.reason === "machine_not_found") return webT("fleet.security.machineNotFound");
+  return error?.message ?? webT("app.hostRefused");
 }
 
 export interface MachineActions {
@@ -137,6 +134,7 @@ export function IdentityAlertCard(props: {
   /** Without a holder the recovery is on the replaced machine's own row: open Settings › Machines (Fleet only). */
   readonly onOpenSettings?: (() => void) | undefined;
 }) {
+  const translate = useWebT();
   const { alert, actions } = props;
   const holder = alert.holder;
   const busy = actions.pending.has(alert.key);
@@ -150,24 +148,25 @@ export function IdentityAlertCard(props: {
         <div style={t(12, 16, MUTED)}>{alert.detail}</div>
         <div style={t(12, 16, MUTED)}>
           {holder !== undefined
-            ? `It says it is ${holder.name}. Trust it only if you replaced or reinstalled ${holder.name}.`
-            : "To let it in, forget the device it replaced (or one you no longer use) on that machine's row in Machine settings."}
+            ? translate("fleet.security.trustExplanation", { name: holder.name })
+            : translate("fleet.security.forgetExplanation")}
         </div>
         {error === undefined ? null : <div role="alert" style={t(12, 16, SECURITY_RED)}>{error}</div>}
       </div>
       {holder !== undefined
-        ? <button type="button" disabled={busy} onClick={() => actions.trust(alert)} style={{ ...BUTTON, opacity: busy ? 0.5 : 1 }}>Trust this machine</button>
+        ? <button type="button" disabled={busy} onClick={() => actions.trust(alert)} style={{ ...BUTTON, opacity: busy ? 0.5 : 1 }}>{translate("fleet.security.trust")}</button>
         : props.onOpenSettings === undefined ? null
-          : <button type="button" onClick={props.onOpenSettings} style={BUTTON}>Machine settings…</button>}
+          : <button type="button" onClick={props.onOpenSettings} style={BUTTON}>{translate("fleet.sidebar.machineSettings")}</button>}
     </div>
   );
 }
 
 /** Fleet's health warning: every identity alert, above the graph (Table) or under the header (Analysis). */
 export function IdentityAlertList(props: { readonly alerts: readonly FleetAlert[]; readonly actions: MachineActions; readonly onOpenSettings: (alert: FleetAlert) => void }) {
+  const translate = useWebT();
   if (props.alerts.length === 0) return null;
   return (
-    <section aria-label="Security alerts" data-fleet-security="" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+    <section aria-label={translate("settings.machines.securityAlerts")} data-fleet-security="" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       {props.alerts.map((alert) => <IdentityAlertCard key={alert.key} alert={alert} actions={props.actions} onOpenSettings={() => props.onOpenSettings(alert)} />)}
     </section>
   );

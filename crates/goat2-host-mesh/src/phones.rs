@@ -270,8 +270,9 @@ pub struct Phones {
     /// one starts with no clients and gets the list in attach): review of 9942f1b53cc, finding 1b.
     rejoin: tokio::sync::Notify,
     /// GOAT2_PHONE_QR_DIRECT: pairing QRs carry this machine's private and Tailscale addresses (Pen v1.7 "Pairing QR"
-    /// version 2), so a phone pairs without a relay. Off by default: a phone build older than the one that dials QR
-    /// addresses refuses a version 2 QR, so it stays off until such a build ships.
+    /// version 2), so a phone pairs without a relay. On by default since TestFlight 29938981 (built from goat2
+    /// 8112ebb6711c, which dials QR addresses) shipped; 0, false or off turns it off for phones older than that build,
+    /// which refuse a version 2 QR as an unknown version.
     qr_direct: std::sync::atomic::AtomicBool,
 }
 
@@ -319,10 +320,20 @@ fn rows(list: &[StoredPhone], connected: &BTreeMap<String, usize>) -> Vec<PhoneR
     rows
 }
 
-/// GOAT2_PHONE_QR_DIRECT is on when it reads 1, true or on (any case); anything else, or unset, is off.
+/// GOAT2_PHONE_QR_DIRECT: on unless it reads 0, false or off (any case, trimmed), as GOAT2_SOFT_DELETE_RECEIPTS reads its
+/// opt-out; unset is on.
 fn qr_direct_from_env() -> bool {
-    std::env::var("GOAT2_PHONE_QR_DIRECT")
-        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"))
+    qr_direct_setting(std::env::var("GOAT2_PHONE_QR_DIRECT").ok().as_deref())
+}
+
+/// The switch's value from its text (None: unset).
+fn qr_direct_setting(value: Option<&str>) -> bool {
+    value.is_none_or(|v| {
+        !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off"
+        )
+    })
 }
 
 fn now_ms() -> u64 {

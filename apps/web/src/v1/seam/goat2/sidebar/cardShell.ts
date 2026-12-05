@@ -82,6 +82,8 @@ export interface Goat2SidebarCard {
     readonly runId: string | null;
   } | null | undefined;
   readonly effectiveCwd?: string | undefined;
+  /** The repository grouping key of the card's folder, served by its owning host (ThreadCard.repositoryKey). */
+  readonly repositoryKey?: string | undefined;
   readonly engine: { readonly providerInstanceId: string; readonly modelSelection: { readonly instanceId: string; readonly model: string }; readonly runtimeMode: string; readonly cwd: string };
   readonly status: string;
   readonly needsYou: { readonly kind: string; readonly summary: string } | null;

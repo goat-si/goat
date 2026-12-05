@@ -12,7 +12,7 @@ import { isKnownTurnItem, type ThreadCard } from "@goat2/contracts-rs";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useClient, useThread, useThreadView } from "../../../../host/HostProvider.tsx";
 import type { DiffFileStat, LogLine } from "../../../../host/wire.ts";
-import { useWebT } from "../../../../i18n/index.ts";
+import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 import { useHideTestFiles } from "../../../components/diffs/useHideTestFiles";
 import { RotateCcwIcon } from "../../../components/solar";
@@ -93,11 +93,11 @@ export function resolveDefaultDiffSelection(
   return BRANCH_DEFAULT_SELECTION;
 }
 
-const STATUS_OPTIONS: readonly { readonly value: ChangesStatusFilter; readonly label: string }[] = [
-  { value: "all", label: "All" },
-  { value: "added", label: "Added" },
-  { value: "modified", label: "Modified" },
-  { value: "deleted", label: "Deleted" },
+const STATUS_OPTIONS: readonly { readonly value: ChangesStatusFilter; readonly labelKey: WebTranslationKey }[] = [
+  { value: "all", labelKey: "fleet.filter.all" },
+  { value: "added", labelKey: "providers.badge.added" },
+  { value: "modified", labelKey: "changes.modified" },
+  { value: "deleted", labelKey: "changedFiles.deleted" },
 ];
 
 const STATUS_BADGE: Record<NormalizedChangeStatus, { readonly code: string; readonly className: string }> = {
@@ -158,6 +158,7 @@ export function ChangesFilterToolbar({
   onSelectFile,
   trailingAction,
 }: ChangesFilterToolbarProps) {
+  const t = useWebT();
   const filter = useChangesFilterStore((state) => selectChangesFilter(state.byThreadId, threadId));
   const setQuery = useChangesFilterStore((state) => state.setQuery);
   const setStatus = useChangesFilterStore((state) => state.setStatus);
@@ -181,14 +182,14 @@ export function ChangesFilterToolbar({
     <div
       data-changes-frontier-filters=""
       role="region"
-      aria-label="Find changed files"
+      aria-label={t("changes.findFiles")}
       className="flex shrink-0 flex-col gap-1.5 border-b border-border/60 bg-background px-2.5 py-1.5 text-xs"
     >
       <div className="flex flex-wrap items-center gap-1.5">
         <input
           type="search"
-          aria-label="Find changed files"
-          placeholder="Find changed files..."
+          aria-label={t("changes.findFiles")}
+          placeholder={t("changes.findPlaceholder")}
           value={filter.query}
           onChange={(event) => setQuery(threadId, event.currentTarget.value)}
           onKeyDown={(event) => {
@@ -201,7 +202,7 @@ export function ChangesFilterToolbar({
           }}
           className="h-6 min-w-32 flex-1 rounded-md border border-border bg-muted/40 px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
         />
-        <div role="group" aria-label="Find by change status" className="flex items-center gap-1">
+        <div role="group" aria-label={t("changes.statusFilter")} className="flex items-center gap-1">
           {STATUS_OPTIONS.map((option) => {
             const pressed = filter.status === option.value;
             const count = counts[option.value];
@@ -218,7 +219,7 @@ export function ChangesFilterToolbar({
                     : "inline-flex h-6 items-center gap-1 rounded-md border border-transparent px-2 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
                 }
               >
-                <span>{option.label}</span>
+                <span>{t(option.labelKey)}</span>
                 <span className="tabular-nums opacity-75">{count}</span>
               </button>
             );
@@ -235,19 +236,19 @@ export function ChangesFilterToolbar({
               : "inline-flex h-6 items-center rounded-md border border-border/60 px-2 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
           }
         >
-          Hide generated
+          {t("changes.hideGenerated")}
         </button>
         {filterActive ? (
           <div className="ml-auto flex items-center gap-1.5">
             <span data-changes-match-count="" className="tabular-nums text-muted-foreground">
-              {`${matchingFiles.length} / ${visibleFiles.length} files`}
+              {t(visibleFiles.length === 1 ? "changes.matchCountOne" : "changes.matchCountOther", { shown: matchingFiles.length, total: visibleFiles.length })}
             </span>
             <button
               type="button"
               onClick={() => resetFilter(threadId)}
               className="inline-flex h-6 items-center rounded-md px-1.5 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
             >
-              Clear
+              {t("settings.memory.search.clear")}
             </button>
           </div>
         ) : null}
@@ -263,19 +264,19 @@ export function ChangesFilterToolbar({
             data-changes-filter-empty=""
             className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 text-muted-foreground"
           >
-            <span>No matching files in this diff</span>
+            <span>{t("changes.noMatchingFiles")}</span>
             <button
               type="button"
               onClick={() => resetFilter(threadId)}
               className="inline-flex h-6 shrink-0 items-center rounded-md border border-border bg-background px-2 font-medium text-foreground hover:bg-muted/60"
             >
-              Reset
+              {t("settings.projects.reset")}
             </button>
           </div>
         ) : (
           <ul
             data-changes-filtered-list=""
-            aria-label="Matching changed files"
+            aria-label={t("changes.matchingFiles")}
             className="flex max-h-24 flex-wrap gap-1 overflow-y-auto pt-0.5"
           >
             {matchingFiles.map((file) => {
