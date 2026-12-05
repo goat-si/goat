@@ -371,8 +371,8 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 25] = [
-    // 12 agent-writable keys (matches crates/goat2-host/src/control/settings.rs)
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 30] = [
+    // Agent-writable keys match control/settings.rs.
     SettingSchemaSpec {
         key: "computerUseEnabled",
         value_type: "boolean",
@@ -404,6 +404,33 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 25] = [
         key: "threadTitleInstructions",
         value_type: "string",
         description: "Optional extra guidance appended to automatic thread title generation (at most 4096 UTF-16 units).",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "sourceControlWritingStyle",
+        value_type: "string",
+        description: "Writing style for generated commit and pull request text.",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: Some(&["repo_conventions", "conventional_commits", "custom"]),
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "sourceControlCustomInstructions",
+        value_type: "string",
+        description: "Custom instructions for generated source-control text.",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "followChangeRequestTemplates",
+        value_type: "boolean",
+        description: "Use the repository's change request template when available.",
         writable_by: "agent",
         readable_by_agent: true,
         allowed_values: None,
@@ -510,6 +537,24 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 25] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some("Machine sleep policy is person-only via CLI or settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "automaticRuntimeUpdates",
+        value_type: "boolean",
+        description: "Whether provider CLIs and OpenCodex update on their own while this machine is idle (an OpenCodex Child follows its Home).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Automatic update policy is person-only via CLI or settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "automaticServerUpdates",
+        value_type: "boolean",
+        description: "Whether this machine's GOAT 2 server (and the desktop app's installs) update on their own while idle (an OpenCodex Child follows its Home).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Automatic update policy is person-only via CLI or settings UI."),
     },
     SettingSchemaSpec {
         key: "enableAgentThemeWrites",

@@ -168,6 +168,49 @@
       ],
       "type": "object"
     },
+    "CardKey": {
+      "additionalProperties": false,
+      "description": "One card on a cards subscription: a thread and the machine it lives on.",
+      "properties": {
+        "nodeId": {
+          "description": "The machine (`MachineRef.nodeId`) of a remote card; absent for this host's own cards\n(null is invalid).",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "CardsOptions": {
+      "additionalProperties": false,
+      "description": "What a `subscribe_cards` asks for beyond today's cards stream (capability [PUSH_CAPABILITY]).\nEvery field is absent-only (null is invalid); an empty object asks for nothing.",
+      "properties": {
+        "foldLaunched": {
+          "description": "Fold launched threads under their launcher (see [ROUTINE_CARD_FIELDS] and `launch_fold`).",
+          "type": "boolean"
+        },
+        "known": {
+          "$ref": "#/$defs/KnownCards",
+          "description": "Resume a cursorless subscription from the card versions the client holds."
+        },
+        "open": {
+          "description": "The launch groups and threads open at subscribe (as `set_cards_open`).",
+          "items": {
+            "$ref": "#/$defs/CardKey"
+          },
+          "maxItems": 256,
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "ChatAttachmentInput": {
       "properties": {
         "blob": {
@@ -590,6 +633,17 @@
         }
       ]
     },
+    "DiffFileChangeType": {
+      "description": "File change kind for `vcs_diff_file_contents` (v1 `ReviewDiffFileContentsInput[\"changeType\"]`,\n`packages/contracts/src/review.ts:82` @ 064e2b2814d).",
+      "enum": [
+        "change",
+        "rename-pure",
+        "rename-changed",
+        "new",
+        "deleted"
+      ],
+      "type": "string"
+    },
     "DiffScope": {
       "anyOf": [
         {
@@ -767,6 +821,85 @@
     "ItemId": {
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
+    },
+    "KnownCard": {
+      "additionalProperties": false,
+      "description": "One card version a client holds.",
+      "properties": {
+        "cardSeq": {
+          "description": "The card's `cardSeq` as the client got it.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nodeId": {
+          "description": "As [CardKey::node_id].",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "cardSeq"
+      ],
+      "type": "object"
+    },
+    "KnownCards": {
+      "additionalProperties": false,
+      "description": "The cards a client holds without a cursor (`subscribe_cards.options.known`, with `after: null`).\n\nThe host sends, before the first `cards_caught_up`: every card it would send a cursorless\nsubscription except those listed here at the same `cardSeq` under the same generation\n(`epoch` for this host's cards, `remotes[].epoch` for a machine's); and `card_removed` for\neach listed card it no longer has under that generation. A listed card of another generation,\nor of a machine absent from the first `cards_caught_up` cursor, is not confirmed: the client\ndrops each such card it was not sent again before that `cards_caught_up`. The rest of the\nsubscription is a cursorless one's: the first `cards_caught_up` carries the whole cursor.",
+      "properties": {
+        "cards": {
+          "description": "At most [KNOWN_CARDS_MAX], one per card.",
+          "items": {
+            "$ref": "#/$defs/KnownCard"
+          },
+          "maxItems": 20000,
+          "type": "array"
+        },
+        "epoch": {
+          "$ref": "#/$defs/Epoch",
+          "description": "This host's card generation (`CardCursor.epoch`) the local entries belong to."
+        },
+        "remotes": {
+          "description": "One per machine with entries, sorted by `nodeId`, no repeats, at most\n[KNOWN_REMOTES_MAX]; absent when empty.",
+          "items": {
+            "$ref": "#/$defs/KnownRemote"
+          },
+          "maxItems": 256,
+          "type": "array"
+        }
+      },
+      "required": [
+        "epoch",
+        "cards"
+      ],
+      "type": "object"
+    },
+    "KnownRemote": {
+      "additionalProperties": false,
+      "description": "The generation a remote machine's known cards belong to (the `epoch` of its\n`RemoteCardCursor` when the client got them).",
+      "properties": {
+        "epoch": {
+          "$ref": "#/$defs/Epoch"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "epoch"
+      ],
+      "type": "object"
     },
     "MachineInterest": {
       "anyOf": [
@@ -1581,6 +1714,22 @@
       ],
       "description": "v1 `ProviderOptionSelectionValue`: a trimmed string or a boolean."
     },
+    "PublishProtocol": {
+      "enum": [
+        "auto",
+        "ssh",
+        "https"
+      ],
+      "type": "string"
+    },
+    "PublishVisibility": {
+      "description": "Repository created by a publish operation.",
+      "enum": [
+        "private",
+        "public"
+      ],
+      "type": "string"
+    },
     "PullRequestInvolvement": {
       "enum": [
         "all",
@@ -1716,6 +1865,22 @@
     "RunId": {
       "description": "A run: one batch of inputs sent to the engine until the answer ends.",
       "type": "string"
+    },
+    "RuntimeMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "RuntimeModeKnown": {
       "enum": [
@@ -2443,6 +2608,258 @@
       ],
       "type": "string"
     },
+    "SlackAuthMode": {
+      "description": "Identity authorization policy for inbound Slack messages.\n\nDefaults to [`SlackAuthMode::Linked`] so unlinked Slack users are denied unless a workspace\nowner explicitly opts into [`SlackAuthMode::Workspace`].",
+      "oneOf": [
+        {
+          "const": "linked",
+          "description": "Only Slack users whose account has been linked to GOAT may start or continue work.",
+          "type": "string"
+        },
+        {
+          "const": "workspace",
+          "description": "Any user in the connected Slack workspace may start work up to\n`unlinkedRuntimeModeCeiling`.",
+          "type": "string"
+        }
+      ]
+    },
+    "SlackBotBinding": {
+      "description": "Maps a Slack channel ID to a specific GOAT bot.",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "channelId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "channelId",
+        "botId"
+      ],
+      "type": "object"
+    },
+    "SlackChannelOp": {
+      "description": "One Slack settings operation, carried by the `slack_channel` command (Settings > Channels >\nSlack). A host serves it when `host_status.slackChannel` is true.",
+      "oneOf": [
+        {
+          "description": "The saved connection (none before the first save) and its linked Slack users.",
+          "properties": {
+            "op": {
+              "const": "get_settings",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Create or update the connection; enabling it starts the Socket Mode bridge.",
+          "properties": {
+            "allowedChannelIds": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "authMode": {
+              "$ref": "#/$defs/SlackAuthMode"
+            },
+            "botBindings": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/SlackBotBinding"
+              },
+              "type": "array"
+            },
+            "channelScope": {
+              "$ref": "#/$defs/SlackChannelScope"
+            },
+            "connectionId": {
+              "description": "Absent: this host's one Slack connection.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "credentials": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SlackCredentialsInput"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "op": {
+              "const": "configure",
+              "type": "string"
+            },
+            "unlinkedRuntimeModeCeiling": {
+              "$ref": "#/$defs/RuntimeMode"
+            }
+          },
+          "required": [
+            "op",
+            "enabled",
+            "authMode",
+            "unlinkedRuntimeModeCeiling",
+            "channelScope"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Verify the stored tokens with Slack and report readiness.",
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "test_ping",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "connectionId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Drop and re-establish the Socket Mode connection.",
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "reconnect",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "connectionId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stop the bridge and disable the connection (credentials stay).",
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "disconnect",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "connectionId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A one-time code a Slack user sends the bot in a DM (`link <code>`) to link their account.",
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "issue_link_code",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "connectionId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "unlink_user",
+              "type": "string"
+            },
+            "slackUserId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "connectionId",
+            "slackUserId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SlackChannelScope": {
+      "description": "Which channels a Slack connection accepts inbound messages from.",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "Every channel the Slack bot is a member of.",
+          "type": "string"
+        },
+        {
+          "const": "listed",
+          "description": "Only channel IDs explicitly listed in `allowedChannelIds`.",
+          "type": "string"
+        }
+      ]
+    },
+    "SlackCredentialsInput": {
+      "description": "Write-only Slack credentials on a `configure` op. Omitted values keep the stored secret;\n`clearCredentials` removes all three first. Never returned on any host frame.",
+      "properties": {
+        "appToken": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretPlaintext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "botToken": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretPlaintext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clearCredentials": {
+          "default": false,
+          "type": "boolean"
+        },
+        "signingSecret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretPlaintext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "SnoozePresetDayKnown": {
       "enum": [
         "today",
@@ -2510,6 +2927,15 @@
         "auto",
         "ssh",
         "https"
+      ],
+      "type": "string"
+    },
+    "SourceControlWritingStyle": {
+      "description": "Source-control writing style (v1 settings.ts:887-902).",
+      "enum": [
+        "repo_conventions",
+        "conventional_commits",
+        "custom"
       ],
       "type": "string"
     },
@@ -2999,6 +3425,36 @@
     },
     {
       "additionalProperties": false,
+      "description": "Locate a thread on this host or its bound peers.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "locate_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Open a remote machine. R-D handles remote connections; until then it is unavailable.",
       "properties": {
         "clientRequestId": {
@@ -3417,6 +3873,10 @@
     },
     {
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true)."
+        },
         "subId": {
           "maxLength": 256,
           "minLength": 1,
@@ -3487,6 +3947,10 @@
     {
       "description": "Start the settings feed: `settings` at subscribe and after each change.",
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true)."
+        },
         "subId": {
           "maxLength": 256,
           "minLength": 1,
@@ -3953,6 +4417,14 @@
           "description": "Sets [crate::HostSettings::auto_resume_limited_threads]. Absent leaves it; null is invalid.",
           "type": "boolean"
         },
+        "automaticRuntimeUpdates": {
+          "description": "Sets [crate::HostSettings::automatic_runtime_updates]. Absent leaves it; null is invalid.\nA person's setting: this frame is the only way to change it.",
+          "type": "boolean"
+        },
+        "automaticServerUpdates": {
+          "description": "Sets [crate::HostSettings::automatic_server_updates]. Absent leaves it; null is invalid.\nA person's setting: this frame is the only way to change it.",
+          "type": "boolean"
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -3988,6 +4460,9 @@
           "description": "Sets [crate::HostSettings::enable_agent_theme_writes]. Absent leaves it as it is; null is invalid.",
           "type": "boolean"
         },
+        "followChangeRequestTemplates": {
+          "type": "boolean"
+        },
         "goatBotAlerts": {
           "anyOf": [
             {
@@ -4001,6 +4476,10 @@
         "keepAwakeWhileAgentsWork": {
           "description": "Sets [crate::HostSettings::keep_awake_while_agents_work] (C5-35). Absent leaves it; null is\ninvalid. A person's setting: this frame is the only way to change it.",
           "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true)."
         },
         "memoryDreamEnabled": {
           "description": "Sets [crate::HostSettings::memory_dream_enabled]. Absent leaves it; null is invalid.",
@@ -4050,6 +4529,12 @@
           },
           "maxItems": 8,
           "type": "array"
+        },
+        "sourceControlCustomInstructions": {
+          "type": "string"
+        },
+        "sourceControlWritingStyle": {
+          "$ref": "#/$defs/SourceControlWritingStyle"
         },
         "storageCleanup": {
           "$ref": "#/$defs/StorageCleanupSettingsPatch",
@@ -4167,6 +4652,10 @@
           "description": "When `true`, also append named built-in skills (`goat-discipline`, `goat-docs`) at\nlowest precedence after disk roots. Absent-only.",
           "type": "boolean"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host asks that machine for the\nthread's skills (its global and workspace skill roots; `cwd` is not sent) (host status\n`remoteSkills`). A host before it refuses the field."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -4227,6 +4716,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host sends the answer to that\nmachine only, over the direct peer link, before any cache (host status\n`remoteSecretAnswers`). A host before it refuses the field."
         },
         "reqId": {
           "maxLength": 256,
@@ -4387,6 +4880,35 @@
         "reqId",
         "clientRequestId",
         "id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Slack channel settings (Settings > Channels > Slack); served when `host_status.slackChannel`.\nA `configure` op carries write-only tokens: never log or persist this frame.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/SlackChannelOp"
+        },
+        "type": {
+          "const": "slack_channel",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "request"
       ],
       "type": "object"
     },
@@ -4716,6 +5238,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host asks that machine for the URL\nand serves its bytes itself (host status `remoteAssets`). A host before it refuses the field."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -4833,6 +5359,10 @@
               "type": "null"
             }
           ]
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true)."
         },
         "refreshModels": {
           "type": [
@@ -5195,6 +5725,10 @@
         "instanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5225,6 +5759,10 @@
         },
         "instanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true)."
         },
         "reqId": {
           "maxLength": 256,
@@ -5261,6 +5799,10 @@
           "description": "`true`: also send remote machines' cards (R-D; absent-only, null is invalid). Absent or `false`: local\ncards only, as before; such a subscription never sees a remote card or a machine-scoped reset, and\n`after.remotes` is ignored.",
           "type": "boolean"
         },
+        "options": {
+          "$ref": "#/$defs/CardsOptions",
+          "description": "Push budget opt-ins (capability [crate::PUSH_CAPABILITY]; [crate::CardsOptions]). Absent-only\n(null is invalid); a host without the capability ignores it."
+        },
         "subId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5274,6 +5816,53 @@
       "required": [
         "type",
         "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "This connection's push policy (capability [crate::PUSH_CAPABILITY]): `coalesceMs` 0 (off,\nthe default) or [crate::PUSH_COALESCE_MIN_MS]..=[crate::PUSH_COALESCE_MAX_MS]. While on, every\ncards subscription of the connection holds a card frame for at most `coalesceMs` and sends\nonly the newest version of each card (machine, thread), several of them as one `cards_changed`;\nany other frame of that subscription sends what it holds first, so frames keep their order\nacross types (card frames of different cards may go out in either order). A card of a thread this\nconnection has a `subscribe_thread` for is never held: it goes out at once, possibly before\nother cards' held versions.\nThe fleet, fleet summary, host status and usage feeds send at most one frame per `coalesceMs`,\nthe latest (a fleet delta then covers every change since the previous one). No `command_result`; a bad value or a host without the capability answers `error`.",
+      "properties": {
+        "coalesceMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "set_push",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "coalesceMs"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The launch groups and launched threads the client shows open on a `foldLaunched` cards\nsubscription (capability [crate::PUSH_CAPABILITY]); replaces the set (at most\n[crate::CARDS_OPEN_MAX]). A launched thread whose launcher or itself is open is not folded; on\nopening, the host sends the newest card of each such thread whose newest version this\nsubscription has not sent, or whose version the client holds it does not know (a card an answer\nfor the client's cursor did not send). No `command_result`; an unknown `subId` or a host without the capability answers `error`.",
+      "properties": {
+        "open": {
+          "items": {
+            "$ref": "#/$defs/CardKey"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "set_cards_open",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "open"
       ],
       "type": "object"
     },
@@ -5522,6 +6111,61 @@
         "from",
         "to",
         "paths"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Full old and new file contents between two commits a `vcs_diff` answer named (`from`, `to`)\nso DiffPanel can expand unchanged context lines (v1 `review.getDiffFileContents`,\n`packages/contracts/src/review.ts:79-94` @ 064e2b2814d). Answer: `vcs_diff_file_contents`\nwith the same `reqId`, or `error` naming it.",
+      "properties": {
+        "changeType": {
+          "$ref": "#/$defs/DiffFileChangeType"
+        },
+        "from": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "newPath": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "oldPath": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "to": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "vcs_diff_file_contents",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "from",
+        "to",
+        "oldPath",
+        "newPath",
+        "changeType"
       ],
       "type": "object"
     },
@@ -5897,6 +6541,47 @@
     },
     {
       "additionalProperties": false,
+      "description": "Fast-forward the current branch from its upstream.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "cwdOnlyIntent": {
+          "$ref": "#/$defs/GitCwdOnlyIntent"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "git_pull",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Run a local Git commit / push / create-PR stacked action (P3-G; v1 `git.runStackedAction`,\n`packages/contracts/src/git.ts:126-136,314-341` @ 916b5ccc1b2). Answer: `command_result`\nwith `gitAction`. Deduped by `clientRequestId`, serialized per repository outside the\nglobal command lock.",
       "properties": {
         "action": {
@@ -6077,6 +6762,120 @@
         "clientRequestId",
         "cwd",
         "branch"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Publish a local Git repository to a source control provider.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "cwdOnlyIntent": {
+          "$ref": "#/$defs/GitCwdOnlyIntent"
+        },
+        "expectedAccount": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "protocol": {
+          "$ref": "#/$defs/PublishProtocol"
+        },
+        "provider": {
+          "maxLength": 32,
+          "minLength": 1,
+          "type": "string"
+        },
+        "remoteName": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "repository": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "publish_repository",
+          "type": "string"
+        },
+        "visibility": {
+          "$ref": "#/$defs/PublishVisibility"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "provider",
+        "repository",
+        "expectedAccount",
+        "visibility",
+        "remoteName",
+        "protocol"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Initialize Git in a workspace folder.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "cwdOnlyIntent": {
+          "$ref": "#/$defs/GitCwdOnlyIntent"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "git_init",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd"
       ],
       "type": "object"
     },
@@ -7389,7 +8188,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Stop chosen agents of `threadId` (the parent): app-owned child threads and provider-native\nsubagents, each fenced by the run the client saw (P3-A agents view). Closed like the other\nclosed frames, with 1..=256 `targets`, each agent named once (a repeat refuses the frame).\nAnswer: `command_result` with `value.stopAgents`, one [crate::StopAgentResult] per target\nin request order; a `threadId` that does not exist answers `thread_not_found` and stops\nnothing. The real host refuses with\n`not_available` (through normal deduplication) until lane E2 builds it; the host it builds\nmust follow these rules:\n\n- Fence: stop only the run `expectedRunId` names: for a thread target, that child's active\n  run; for a native target, the subagent while the parent's active run is `expectedRunId`.\n  Any other active run, or none, answers `not_running` and stops nothing, so a run started\n  after the client's snapshot is never stopped.\n- A thread target interrupts that one run and then always holds that child's queue, the\n  same hold `stop_thread` sets and released the same way: queued follow-ups stay queued\n  (not cancelled) until `resume_queue` or the next send that releases a `stop_thread` hold\n  (a person's input to the child, or the parent's `thread.send` to it). A stop never\n  releases it. No cascade: if the interrupted child run was waiting on its own\n  children, those waits end with the run, but the grandchildren keep running and are not\n  reported as stopped; stop them with their own targets. A thread target that is not a\n  child of `threadId` answers `failed` and stops nothing.\n- `stopped` only after the terminal outcome: for a thread target that run's `run.finished`,\n  for a native target the subagent item's terminal status. The host waits at most 10 s per\n  command, for all targets in parallel; a target not terminal by then answers `stopping`,\n  and the client follows the card / item stream (it never infers the outcome from coalesced\n  cards). `runId` names the run stopped or stopping.\n- `unsupported`: the driver has no single-subagent stop. The planned engine capability is\n  `EngineSession::stop_subagent(subagent_id) -> Stopped | NotRunning | Unsupported`\n  (default `Unsupported`) in lane E's engine-api crate; it does not exist yet.\n- `failed`: the stop could not be delivered (engine error) or the target is not this\n  thread's agent.\n- Idempotency: `clientRequestId` reserves its arguments (other arguments with the same key\n  answer `idempotency_conflict`), but the result is not replayed: a retry with the same key\n  and arguments runs again and reports the current state, and the run fence means it never\n  stops a later run.",
+      "description": "Stop chosen agents of `threadId` (the parent): app-owned child threads and provider-native\nsubagents, each fenced by the run the client saw (P3-A agents view). Closed like the other\nclosed frames, with 1..=256 `targets`, each agent named once (a repeat refuses the frame).\nAnswer: `command_result` with `value.stopAgents`, one [crate::StopAgentResult] per target\nin request order; a `threadId` that does not exist answers `thread_not_found` and stops\nnothing. The real host refuses with\n`not_available` (through normal deduplication) until lane E2 builds it; the host it builds\nmust follow these rules:\n\n- Fence: stop only the run `expectedRunId` names: for a thread target, that child's active\n  run; for a native target, the subagent while the parent's active run is `expectedRunId`.\n  Any other active run, or none, answers `not_running` and stops nothing, so a run started\n  after the client's snapshot is never stopped.\n- A thread target interrupts that one run and then always holds that child's queue, the\n  same hold `stop_thread` sets and released the same way: queued follow-ups stay queued\n  (not cancelled) until `resume_queue` or the next send that releases a `stop_thread` hold\n  (a person's input to the child, or the parent's `thread.send` to it). A stop never\n  releases it. Cascades to active descendants: when `expectedRunId` matches the child's\n  active run, wait-mode children and active app-owned descendant threads under that child\n  also receive a stop (`hold: true`), while the response still reports only the requested\n  target thread; when `expectedRunId` does not match (`not_running`), neither the child nor\n  any descendant is touched. A thread target that is not a child of `threadId` answers\n  `failed` and stops nothing.\n- `stopped` only after the terminal outcome: for a thread target that run's `run.finished`,\n  for a native target the subagent item's terminal status. The host waits at most 10 s per\n  command, for all targets in parallel; a target not terminal by then answers `stopping`,\n  and the client follows the card / item stream (it never infers the outcome from coalesced\n  cards). `runId` names the run stopped or stopping.\n- `unsupported`: the driver has no single-subagent stop. The planned engine capability is\n  `EngineSession::stop_subagent(subagent_id) -> Stopped | NotRunning | Unsupported`\n  (default `Unsupported`) in lane E's engine-api crate; it does not exist yet.\n- `failed`: the stop could not be delivered (engine error) or the target is not this\n  thread's agent.\n- Idempotency: `clientRequestId` reserves its arguments (other arguments with the same key\n  answer `idempotency_conflict`), but the result is not replayed: a retry with the same key\n  and arguments runs again and reports the current state, and the run fence means it never\n  stops a later run.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,

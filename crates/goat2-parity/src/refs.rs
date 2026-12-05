@@ -46,12 +46,12 @@ pub fn check_with_options(
             continue;
         }
         if root.join(".git").exists() {
-            match Command::new("git")
-                .args(["-C"])
-                .arg(root)
-                .args(["rev-parse", "HEAD"])
-                .output()
-            {
+            match crate::locked::output(
+                Command::new("git")
+                    .args(["-C"])
+                    .arg(root)
+                    .args(["rev-parse", "HEAD"]),
+            ) {
                 Ok(o) if o.status.success() => {
                     let head = String::from_utf8_lossy(&o.stdout).trim().to_owned();
                     output.push_str(&format!("{} HEAD {head}\n", root.display()));

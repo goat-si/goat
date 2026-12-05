@@ -23,7 +23,7 @@
 // Adapted from GOAT v1 @ 916b5ccc1b2: the cell-budget rule of apps/server/src/screenCode/PreviewTargetHost.ts:763-773
 // (input operations carry the cell's remaining budget to the browser broker). No Electron imports: runs under
 // node --test.
-import { deadlineClock, type AgentTabRef, type AutomationEvent, type AutomationPort, type AutomationReceipt, type AutomationRefusal } from "../preview/automation/AutomationPort.ts";
+import { cancelRelayRequest, deadlineClock, settleRelayRequest, type AgentTabRef, type AutomationEvent, type AutomationPort, type AutomationReceipt, type AutomationRefusal } from "../preview/automation/AutomationPort.ts";
 import { EFFECTING_OPS, KNOWN_OPS, serveExtendedTabOp, serveTablessOp, type ScreenTabOutcome } from "./ScreenTabOps.ts";
 import { attachVerification, captureActionSnapshot, classifyBrowserActionOutcome } from "./ScreenTabVerify.ts";
 
@@ -327,6 +327,18 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     // An id the adapter cannot read is never served (fail closed).
     return parts === null || parts.seq <= (expiredFloor.get(parts.client) ?? 0);
   };
+  /**
+   * Requests being served, by id. The host sends screen_tab_cancel when the cell behind one stopped waiting (Stop,
+   * the cell ended): its deadline then counts as passed, here and in the automation port (relayDeadlinePassed), so
+   * every check made right before the page is touched refuses the rest synchronously (GOAT 1 #1303). A step already
+   * dispatched stays dispatched; the host reports that request as unknown. An id not being served is ignored, and
+   * requests still served when the host connection goes are cancelled the same way: nobody waits for them any more.
+   */
+  const serving = new Map<string, { cancelled: boolean }>();
+  const cancelServing = (id: string, entry: { cancelled: boolean }) => {
+    entry.cancelled = true;
+    cancelRelayRequest(id);
+  };
   /** This connection's ports, one per thread, with their event subscriptions. */
   const ports = new Map<string, { readonly port: AutomationPort; readonly off: () => void }>();
 
@@ -349,6 +361,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     }, ms);
   };
   const drop = () => {
+    for (const [id, entry] of serving) cancelServing(id, entry);
     guideGeneration++;
     if (activeGuideId !== null) deps.guide?.closePermissionGuide(activeGuideId);
     for (const id of pendingGuides) deps.guide?.closePermissionGuide(id);
@@ -424,7 +437,20 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
       reply(refused("expired"));
       return;
     }
-    void serveRequest(portFor(own, threadKey), id, request as Record<string, unknown>, deadline, monotonic, deps.log).then((outcome) => {
+    // The host never repeats an id it is still waiting for; a repeat is refused and the first keeps its entry.
+    if (serving.has(id)) {
+      reply(refused("expired"));
+      return;
+    }
+    const port = portFor(own, threadKey);
+    const entry = { cancelled: false };
+    serving.set(id, entry);
+    const clock = () => (entry.cancelled ? Number.POSITIVE_INFINITY : monotonic());
+    void serveRequest(port, id, request as Record<string, unknown>, deadline, clock, deps.log).then((outcome) => {
+      if (serving.get(id) === entry) {
+        serving.delete(id);
+        settleRelayRequest(id);
+      }
       if (outcome.kind === "refused" && outcome.reason === "expired") rememberExpired(id);
       reply(outcome);
     });
@@ -516,6 +542,11 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
       case "screen_tab_request":
         onRequest(own, frame);
         return;
+      case "screen_tab_cancel": {
+        const entry = attached && typeof frame["id"] === "string" ? serving.get(frame["id"]) : undefined;
+        if (entry) cancelServing(frame["id"] as string, entry);
+        return;
+      }
       case "show_permission_guide":
         onGuide(own, frame);
         return;

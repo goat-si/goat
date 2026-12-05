@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 const state = vi.hoisted(() => ({
   scopes: new Set<string>(),
   primaryScopes: new Set<string>(),
+  isGoat2Pen: false,
   branch: "main",
   worktrees: [] as string[],
   thread: {
@@ -37,6 +38,7 @@ vi.mock("./session", () => ({
     (environmentId === state.thread.environmentId ? state.scopes : state.primaryScopes).has(scope),
   readEnvironmentScope: (environmentId: unknown, scope: string) =>
     (environmentId === state.thread.environmentId ? state.scopes : state.primaryScopes).has(scope),
+  useEnvironmentIsGoat2Pen: () => state.isGoat2Pen,
 }));
 vi.mock("./use-thread-selection", () => ({
   useThreadSelection: () => ({
@@ -132,6 +134,7 @@ describe("thread Git mutation permissions", () => {
   beforeEach(() => {
     state.scopes = new Set([AuthSourceControlWriteScope]);
     state.primaryScopes = new Set([AuthSourceControlWriteScope, AuthOrchestrationOperateScope]);
+    state.isGoat2Pen = false;
     state.branch = "main";
     state.worktrees = [];
     state.thread.branch = "main";
@@ -345,5 +348,22 @@ describe("automatic feature branch refs", () => {
     expect(state.results).toEqual([
       { type: "error", title: "Git action failed", description: "Cannot list refs" },
     ]);
+  });
+
+  it("hides local-only branch/worktree ref management on GOAT 2 Pen while keeping commit feature-branch capability", () => {
+    state.scopes = new Set([AuthSourceControlWriteScope, AuthOrchestrationOperateScope]);
+    state.isGoat2Pen = false;
+    expect(useSelectedThreadGitActions()).toMatchObject({
+      canWriteSourceControl: true,
+      canChangeThreadBranch: true,
+      canManageBranchRefs: true,
+    });
+
+    state.isGoat2Pen = true;
+    expect(useSelectedThreadGitActions()).toMatchObject({
+      canWriteSourceControl: true,
+      canChangeThreadBranch: true,
+      canManageBranchRefs: false,
+    });
   });
 });

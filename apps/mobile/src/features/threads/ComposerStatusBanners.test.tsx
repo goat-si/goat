@@ -691,7 +691,7 @@ describe("mobile composer status banners", () => {
     expect(view.container.textContent).toContain("1/2");
 
     const agentsBtn = view.container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open agents, 1 of 2 agents working"]',
+      'button[aria-label="1 of 2 agents working"]',
     );
     expect(agentsBtn).not.toBeNull();
     await act(async () => agentsBtn!.click());
@@ -843,7 +843,7 @@ describe("mobile composer status banners", () => {
     expect(onOpenBackground).toHaveBeenCalledOnce();
 
     const agentsBtn = view.container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open agents, 1 of 1 agents working"]',
+      'button[aria-label="1 of 1 agents working"]',
     );
     expect(agentsBtn).not.toBeNull();
     await act(async () => agentsBtn!.click());
@@ -1034,5 +1034,51 @@ describe("mobile composer status banners", () => {
     expect(
       view.container.querySelectorAll('button[aria-label="Stop background work"]'),
     ).toHaveLength(1);
+  });
+
+  it("collapses expanded tasks and hides the tasks drawer when hasBlockingTopDrawer is true", async () => {
+    const tasks = {
+      runId: RunId.make("run-1"),
+      explanation: null,
+      countLabel: "1/2 tasks",
+      currentStep: "Inspect changes",
+      completedSteps: 1,
+      totalSteps: 2,
+      live: true,
+      steps: [
+        { id: "s1", text: "Read files", status: "completed" as const },
+        { id: "s2", text: "Inspect changes", status: "running" as const },
+      ],
+    };
+
+    const makeBanner = (hasBlockingTopDrawer: boolean) => (
+      <ComposerStatusBanners
+        tasks={tasks}
+        goal={null}
+        activeThreadBusy={true}
+        canOperateThread={true}
+        hasBlockingTopDrawer={hasBlockingTopDrawer}
+        pendingBackgroundTasks={[]}
+        backgroundStopPending={false}
+        onOpenBackgroundWork={vi.fn()}
+        onStopBackgroundWork={vi.fn()}
+      />
+    );
+
+    await using view = await renderIntoDom(makeBanner(false));
+    const toggle = view.container.querySelector<HTMLButtonElement>("button");
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => {
+      toggle?.click();
+    });
+    expect(view.container.querySelector("button")?.getAttribute("aria-expanded")).toBe("true");
+    expect(view.container.textContent).toContain("Read files");
+
+    await view.rerender(makeBanner(true));
+    expect(view.container.textContent).not.toContain("Read files");
+    expect(view.container.textContent).not.toContain("1/2 tasks");
+
+    await view.rerender(makeBanner(false));
+    expect(view.container.querySelector("button")?.getAttribute("aria-expanded")).toBe("false");
   });
 });

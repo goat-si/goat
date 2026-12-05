@@ -3,11 +3,19 @@ import { describe, expect, it } from "vitest";
 import { blankCard } from "../../../host/fakeHost.ts";
 import type { ThreadCard } from "../../../host/wire.ts";
 import { inboxShellIds } from "./decisionInbox";
+import { threadKey } from "../../../host/threadIdentity.ts";
 
 const card = (id: string, patch: Partial<ThreadCard> = {}): ThreadCard =>
   ({ ...blankCard(id, "user", id, "2026-11-30T00:00:00Z", { botId: null, parent: null, model: "m", cwd: "/w" }), cardSeq: 1, ...patch });
 
 describe("inboxShellIds", () => {
+  it("follows the remote waiting thread to its remote parent on an id collision", () => {
+    const machine = { nodeId: "peer", name: "Peer" };
+    const parent = card("parent", { machine });
+    const child = card("child", { machine, openAsks: 1, parent: { threadId: "parent" } as ThreadCard["parent"] });
+    expect([...inboxShellIds({ parent: card("parent"), [threadKey("parent", machine)]: parent, [threadKey("child", machine)]: child })].sort())
+      .toEqual([threadKey("child", machine), threadKey("parent", machine)].sort());
+  });
   it("takes every card waiting on the person and its launcher chain, and nothing else", () => {
     const cards: Record<string, ThreadCard> = {};
     for (let i = 0; i < 10_000; i++) cards["t" + i] = card("t" + i, { status: i % 2 ? "running" : "idle" });

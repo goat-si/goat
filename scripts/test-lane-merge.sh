@@ -48,7 +48,18 @@ fixture() {
   (
     cd "$d/seed"
     git checkout -q -b goat2
-    echo base > base.txt; git add base.txt; git commit -q -m base
+    echo base > base.txt; mkdir -p apps/web crates/k/src; printf '1
+2
+3
+4
+5
+' > apps/web/shared.ts
+    printf '1
+2
+3
+4
+5
+' > crates/k/src/lib.rs; git add base.txt apps crates; git commit -q -m base
     git push -q origin goat2
     lane() { git checkout -q -b "$1" goat2; shift; "$@"; git push -q origin HEAD; }
     lane goat2_a sh -c 'echo a > a.txt && git add a.txt && git commit -q -m a1 && echo a2 >> a.txt && git commit -qam a2'
@@ -59,6 +70,11 @@ fixture() {
     lane goat2_y sh -c 'echo y > base.txt && git commit -qam y'
     lane goat2_late sh -c 'echo ok > late.txt && git add late.txt && git commit -q -m approved && echo unreviewed > late2.txt && git add late2.txt && git commit -q -m unreviewed'
     lane goat2_done true
+    lane goat2_tsm sh -c "sed -i.bak 's/^1\$/one/' apps/web/shared.ts && rm apps/web/shared.ts.bak && git commit -qam tsm"
+    lane goat2_rsm sh -c "sed -i.bak 's/^1\$/one/' crates/k/src/lib.rs && rm crates/k/src/lib.rs.bak && git commit -qam rsm"
+    # Not pushed: each lands on goat2 later, while a train gated on the older goat2 (overlap re-gate cases).
+    git checkout -q -b goat2_tst goat2; sed -i.bak 's/^5$/five/' apps/web/shared.ts; rm apps/web/shared.ts.bak; git commit -qam tst
+    git checkout -q -b goat2_rst goat2; sed -i.bak 's/^5$/five/' crates/k/src/lib.rs; rm crates/k/src/lib.rs.bak; git commit -qam rst
     git checkout -q -b goat2_other goat2
     echo other > other.txt; git add other.txt; git commit -q -m other
   )
@@ -192,6 +208,70 @@ expect "batch: origin moved without overlap -> cherry-pick the whole train" 0 "f
 [ "$(git -C "$D/origin.git" rev-list --count "$G2..goat2")" = 2 ] && [ "$(sha "$D" goat2~2)" = "$G2" ] &&
   git -C "$D/origin.git" cat-file -e goat2:other.txt &&
   ok "batch: fast path keeps both squashes on top of the new goat2" || fail "batch: fast path result"
+
+# Overlap re-gate. land_on_goat2 <branch>: a lane lands <branch> (rebased onto the current goat2) after the train's round 1.
+land_on_goat2() {
+  git -C "$D/seed" fetch -q origin goat2 && git -C "$D/seed" rebase -q origin/goat2 "$1" && git -C "$D/seed" push -q origin "$1:goat2"
+  git -C "$D/desk" fetch -q origin
+}
+# TS-only: the train and the newer goat2 both edit apps/web/shared.ts (other lines). goat2 moved only in TS paths since
+# the round-1 gate, so round 2 re-gates without cargo and the train lands on the new goat2.
+TSM=$(sha "$D" goat2_tsm); G4=$(sha "$D" goat2); land_on_goat2 goat2_tst; G5=$(sha "$D" goat2)
+GOAT2_MERGE_TEST_BASE=$G4 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_tsm@$TSM" "tsm"
+expect "overlap: TS-only goat2 move re-gates without cargo" 0 "re-gating on the new goat2 without cargo \(goat2 moved only in TS/docs paths since cargo passed on ${G4:0:11}\)"
+expect "overlap: TS-only re-gate lands the train" 0 "^MERGED train of 1 squashes \(goat2_tsm@$TSM\)"
+[ "$(sha "$D" goat2~1)" = "$G5" ] && [ "$(git -C "$D/origin.git" show goat2:apps/web/shared.ts | tr '\n' ' ')" = "one 2 3 4 five " ] &&
+  ok "overlap: TS-only train sits on the new goat2 with both edits" || fail "overlap: TS-only result"
+# Rust: the same with crates/k/src/lib.rs re-gates in full (cargo runs again).
+RSM=$(sha "$D" goat2_rsm); G6=$(sha "$D" goat2); land_on_goat2 goat2_rst
+GOAT2_MERGE_TEST_BASE=$G6 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_rsm@$RSM" "rsm"
+expect "overlap: Rust goat2 move re-gates in full" 0 "with overlap \(paths: crates/k/src/lib.rs \): re-gating on the new goat2$"
+expect "overlap: Rust re-gate lands the train" 0 "^MERGED train of 1 squashes \(goat2_rsm@$RSM\)"
+grep -q "without cargo" <<<"$OUT" && fail "overlap: Rust move skipped cargo" || ok "overlap: Rust move never skips cargo"
+
+# ---- gate budget (P1 backlog: host-test OOM kills on 48/64 GB Macs) ---------------------------------------------
+# The real gate runs against a fake cargo and pnpm that record what they were given. A Rust squash (crates/k) must reach
+# cargo clippy and cargo test with the gate's budget: RUST_TEST_THREADS=4 and CARGO_BUILD_JOBS from RAM and cores, even
+# when the caller's shell sets bigger values; GOAT2_MERGE_JOBS / GOAT2_MERGE_TEST_THREADS override it.
+D=$WORK/budget; mkdir -p "$D"; fixture "$D"
+FAKE="$D/fakebin"; mkdir -p "$FAKE"
+cat > "$FAKE/cargo" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = metadata ]; then
+  printf '{"workspace_root":"%s","packages":[{"name":"k","manifest_path":"%s/crates/k/Cargo.toml"}]}\n' "$PWD" "$PWD"; exit 0
+fi
+echo "$* | CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS-unset} RUST_TEST_THREADS=${RUST_TEST_THREADS-unset}" >> "$CARGO_LOG"
+EOF
+printf '#!/bin/sh\nexit 0\n' > "$FAKE/pnpm"
+chmod +x "$FAKE/cargo" "$FAKE/pnpm"
+CORES=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)
+export CARGO_LOG="$D/cargo.log"
+: > "$CARGO_LOG"
+PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_MERGE_DRY=1 RUST_TEST_THREADS=64 CARGO_BUILD_JOBS=99 \
+  run "$D" "$NEW_SCRIPT" "$D/desk" goat2_rsm "rsm"
+expect "budget: a Rust squash gates with fake cargo and merges (dry run)" 0 "^MERGED goat2_rsm -> goat2 .*\[DRY RUN\]"
+WANT_THREADS=4; [ "$CORES" -lt 4 ] && WANT_THREADS=$CORES
+expect "budget: the gate prints its budget" 0 "^gate budget: CARGO_BUILD_JOBS=[0-9]+ RUST_TEST_THREADS=$WANT_THREADS "
+for sub in clippy test; do
+  line=$(grep "^$sub .*-p k" "$CARGO_LOG" | head -1 || true)
+  jobs=$(sed -n 's/.*CARGO_BUILD_JOBS=\([0-9]*\) .*/\1/p' <<<"$line")
+  if grep -q "RUST_TEST_THREADS=$WANT_THREADS\$" <<<"$line" && [ -n "$jobs" ] && [ "$jobs" -ge 1 ] && [ "$jobs" -le "$CORES" ]; then
+    ok "budget: cargo $sub -p k ran with RUST_TEST_THREADS=$WANT_THREADS and CARGO_BUILD_JOBS=$jobs (<= $CORES cores), not the caller's 64/99"
+  else
+    fail "budget: cargo $sub -p k ran without the budget: '${line:-not run}'"
+  fi
+done
+: > "$CARGO_LOG"
+PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_MERGE_DRY=1 GOAT2_MERGE_JOBS=1 GOAT2_MERGE_TEST_THREADS=2 \
+  run "$D" "$NEW_SCRIPT" "$D/desk" goat2_rsm "rsm"
+expect "budget: overrides still merge (dry run)" 0 "^MERGED goat2_rsm -> goat2 "
+grep -q '^test .*-p k.*| CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=2$' "$CARGO_LOG" &&
+  ok "budget: GOAT2_MERGE_JOBS / GOAT2_MERGE_TEST_THREADS override the budget" ||
+  { fail "budget: overrides not applied:"; sed 's/^/    /' "$CARGO_LOG"; }
+PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_MERGE_DRY=1 GOAT2_MERGE_GB_PER_JOB=0 \
+  run "$D" "$NEW_SCRIPT" "$D/desk" goat2_rsm "rsm"
+expect "budget: a bad GOAT2_MERGE_GB_PER_JOB stops the gate with a message" 1 "^gate budget: GOAT2_MERGE_GB_PER_JOB"
+unset CARGO_LOG
 
 echo
 if [ "$FAILS" -gt 0 ]; then echo "test-lane-merge: $FAILS failure(s)"; exit 1; fi

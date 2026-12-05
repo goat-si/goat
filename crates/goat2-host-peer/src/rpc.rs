@@ -5,8 +5,8 @@
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    InputMode, LaunchLineage, ModelSelection, ProjectId, RunId, RuntimeMode, ThreadId,
-    WorkspaceStrategy,
+    BotWorkKindKnown, InputMode, LaunchLineage, ModelSelection, ProjectId, RunId, RuntimeMode,
+    ThreadId, WorkspaceStrategy,
 };
 use goat2_host_api::{
     ErrorCode, OriginReportStatus, ReportDeliveryMode, SurfaceResult, ThreadListArgs,
@@ -69,6 +69,24 @@ pub enum PeerRpcBody {
         #[serde(deserialize_with = "crate::ws::remote_panel::deserialize_ui_thread_panel")]
         frame: Box<goat2_contracts::ClientFrame>,
     },
+    /// Machine-scoped settings and provider reads/mutations ([crate::peer::MESH_CAP_UI_REMOTE_SETTINGS]).
+    /// Closed allowlist; requires [crate::peer::PeerCapability::ManageSettings] (full peers only).
+    UiSettings {
+        #[serde(deserialize_with = "crate::ws::remote_settings::deserialize_ui_settings")]
+        frame: Box<goat2_contracts::ClientFrame>,
+    },
+    /// Target-side partial patch of an existing provider instance (`enabled` and/or `codeMode`),
+    /// preserving authoritative `driver`, `acpAgentId`, `displayName`, secrets, and other config
+    /// keys on the target host without round-tripping sanitized snapshots. Requires
+    /// [crate::peer::PeerCapability::ManageSettings] (full peers only).
+    UiPatchProviderInstance {
+        client_request_id: String,
+        instance_id: goat2_contracts::ProviderInstanceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enabled: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code_mode: Option<goat2_contracts::ProviderCodeMode>,
+    },
     /// A person's attachment for one of the receiving host's threads ([crate::peer::MESH_CAP_UI_ATTACHMENTS]):
     /// the receiver makes (or finds) its own upload for these bytes and answers
     /// [UiAttachmentOffered]. Needs the same peer capability as [PeerRpcBody::UiThreadControl].
@@ -92,6 +110,22 @@ pub enum PeerRpcBody {
         data: String,
         last: bool,
     },
+    /// A URL for one of the receiving host's thread files ([crate::peer::MESH_CAP_UI_ASSETS]): the
+    /// sender cleared `machine` from a person's `create_asset_url` or `workspace_asset_url`, and
+    /// the receiver runs it as its own command (its thread, blob and workspace checks) and answers
+    /// its [goat2_contracts::mcp_app::AssetUrl]. The sender keeps that URL's token to itself.
+    UiAssetOpen {
+        #[serde(deserialize_with = "deserialize_ui_asset_open")]
+        frame: goat2_contracts::ClientFrame,
+    },
+    /// Bytes of an asset the receiver minted for [PeerRpcBody::UiAssetOpen], at most
+    /// [REMOTE_ASSET_CHUNK_BYTES] from `offset`. Answer: [UiAssetChunk].
+    UiAssetRead {
+        /// The token of the receiver's own asset URL.
+        token: String,
+        offset: u64,
+        len: u32,
+    },
     LaunchThread {
         caller_thread_id: ThreadId,
         caller_runtime_mode: RuntimeMode,
@@ -110,6 +144,8 @@ pub enum PeerRpcBody {
         fallback_model_selection: Option<ModelSelection>,
         #[serde(default)]
         runtime_mode: Option<RuntimeMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
         #[serde(default)]
         workspace_strategy: Option<WorkspaceStrategy>,
         #[serde(default)]
@@ -124,6 +160,10 @@ pub enum PeerRpcBody {
         caller_thread_title: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launched_by: Option<LaunchLineage>,
+        /// What the launching bot dispatched this thread for; the receiver records it on the new
+        /// card. Sent only to a peer with [crate::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bot_work_kind: Option<BotWorkKindKnown>,
     },
     SendThread {
         caller_thread_id: ThreadId,
@@ -215,6 +255,8 @@ pub struct UiStartRequest {
     pub title: Option<String>,
     pub model_selection: ModelSelection,
     pub runtime_mode: Option<RuntimeMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     pub cwd: Option<String>,
     pub text: Option<String>,
     pub project_id: Option<ProjectId>,
@@ -327,10 +369,24 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "turn",
             "undo",
         ],
+        // ui_thread_control.secret_answers/1: the value stays out of every error text below.
+        Some("answer_secret_request") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "requestId",
+            "answer",
+        ],
         _ => return Err(D::Error::custom("unsupported UI command")),
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err(D::Error::custom("unknown UI command field"));
+    }
+    if object.get("type").and_then(Value::as_str) == Some("answer_secret_request") {
+        // A serde type error quotes the offending value, which may be the secret itself.
+        return serde_json::from_value(value)
+            .map_err(|_| D::Error::custom("invalid answer_secret_request"));
     }
     serde_json::from_value(value).map_err(D::Error::custom)
 }
@@ -342,6 +398,62 @@ fn default_true() -> bool {
 /// Raw bytes in one [PeerRpcBody::UiAttachmentChunk] (1 MiB; about 1.4 MB as base64, well under
 /// the 8 MiB frame cap).
 pub const REMOTE_ATTACHMENT_CHUNK_BYTES: usize = 1024 * 1024;
+
+/// Most bytes one [PeerRpcBody::UiAssetRead] asks for (base64 grows them by a third, under the
+/// peer frame limit).
+pub const REMOTE_ASSET_CHUNK_BYTES: u32 = 1024 * 1024;
+
+/// The answer to [PeerRpcBody::UiAssetRead]: the bytes from `offset` (fewer than asked at the
+/// end), the whole asset's size and type, and its strong ETag when the owner has one (a changed
+/// ETag between two chunks means the file changed under the read).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UiAssetChunk {
+    /// Base64 (standard alphabet, padded).
+    pub data: String,
+    pub total: u64,
+    pub content_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
+}
+
+/// [PeerRpcBody::UiAssetOpen]'s frame: a person's asset URL request with `machine` cleared, each
+/// type with its own closed field list.
+fn deserialize_ui_asset_open<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<goat2_contracts::ClientFrame, D::Error> {
+    use serde::de::Error;
+    let value = Value::deserialize(d)?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| D::Error::custom("expected asset URL request"))?;
+    let allowed: &[&str] = match object.get("type").and_then(Value::as_str) {
+        Some("create_asset_url") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "attachmentId",
+        ],
+        Some("workspace_asset_url") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "cwd",
+            "relativePath",
+        ],
+        _ => return Err(D::Error::custom("unsupported asset URL request")),
+    };
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(D::Error::custom("unknown asset URL request field"));
+    }
+    // A person's thread file: the owner checks it belongs to that thread.
+    if object.get("threadId").is_none_or(Value::is_null) {
+        return Err(D::Error::custom("asset URL request without a thread"));
+    }
+    serde_json::from_value(value).map_err(D::Error::custom)
+}
 
 /// What an offered attachment is, as the sender's upload recorded it. Checked by the receiver
 /// against its own limits (a size or type it does not take is refused before any bytes move).
@@ -521,6 +633,82 @@ pub trait PeerDialer: Send + Sync + 'static {
 mod tests {
     use super::*;
 
+    /// S1b: `launch_thread` carries `botWorkKind` only when set (an older peer decodes the frame
+    /// with `deny_unknown_fields`), reads a frame without it, refuses an unknown kind, and
+    /// this host advertises the capability the sender checks.
+    #[test]
+    fn launch_thread_bot_work_kind_is_optional_closed_and_advertised() {
+        let frame = |kind: Option<Value>| {
+            let mut body = json!({"op":"launch_thread", "callerThreadId":"thr_a",
+                "callerRuntimeMode":"auto", "correlationId":"corr", "workKind":"launch",
+                "title":"Work"});
+            if let Some(kind) = kind {
+                body["botWorkKind"] = kind;
+            }
+            json!({"reqId":"r", "body": body})
+        };
+        let plain: PeerRpcRequest = serde_json::from_value(frame(None)).unwrap();
+        assert!(
+            serde_json::to_value(&plain).unwrap()["body"]
+                .get("botWorkKind")
+                .is_none()
+        );
+        let coding: PeerRpcRequest = serde_json::from_value(frame(Some(json!("coding")))).unwrap();
+        match &coding.body {
+            PeerRpcBody::LaunchThread { bot_work_kind, .. } => {
+                assert_eq!(*bot_work_kind, Some(BotWorkKindKnown::Coding));
+            }
+            other => panic!("expected launch_thread, got {other:?}"),
+        }
+        assert_eq!(
+            serde_json::to_value(&coding).unwrap()["body"]["botWorkKind"],
+            json!("coding")
+        );
+        assert!(serde_json::from_value::<PeerRpcRequest>(frame(Some(json!("chore")))).is_err());
+        // Like the other optional launch fields on this wire, null reads as absent.
+        let null: PeerRpcRequest = serde_json::from_value(frame(Some(Value::Null))).unwrap();
+        assert!(
+            serde_json::to_value(&null).unwrap()["body"]
+                .get("botWorkKind")
+                .is_none()
+        );
+        assert!(
+            crate::peer::MESH_CAPABILITIES
+                .contains(&crate::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND)
+        );
+    }
+
+    #[test]
+    fn ui_patch_provider_instance_wire_is_closed() {
+        let valid = json!({
+            "reqId": "r1",
+            "body": {
+                "op": "ui_patch_provider_instance",
+                "clientRequestId": "k1",
+                "instanceId": "codex",
+                "enabled": false,
+                "codeMode": "off"
+            }
+        });
+        assert!(serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok());
+        for forbidden in [
+            "displayName",
+            "acpAgentId",
+            "driver",
+            "config",
+            "environment",
+            "binaryPath",
+            "machine",
+        ] {
+            let mut bad = valid.clone();
+            bad["body"][forbidden] = json!("x");
+            assert!(
+                serde_json::from_value::<PeerRpcRequest>(bad).is_err(),
+                "ui_patch_provider_instance must reject {forbidden}"
+            );
+        }
+    }
+
     #[test]
     fn ui_control_wire_rejects_other_commands_extra_fields_and_forwarding() {
         let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type":"stop_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}}});
@@ -597,14 +785,43 @@ mod tests {
                 );
             }
         }
-        // Still closed: fork and a secret answer are not forwarded by this surface (delete and archive
-        // are, under ui_thread_control.delete_archive/1).
-        for kind in ["fork_thread", "answer_secret_request"] {
-            let frame = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type": kind, "reqId":"r", "clientRequestId":"c", "threadId":"t"}}});
+        // Still closed: fork is not forwarded by this surface (delete and archive are, under
+        // ui_thread_control.delete_archive/1; a secret answer under ui_thread_control.secret_answers/1).
+        let frame = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type": "fork_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}}});
+        assert!(
+            serde_json::from_value::<PeerRpcRequest>(frame).is_err(),
+            "fork_thread"
+        );
+    }
+
+    #[test]
+    fn a_secret_answer_is_closed_and_its_value_never_reaches_an_error() {
+        // ui_thread_control.secret_answers/1: the sending host cleared `machine`.
+        let frame = json!({"type":"answer_secret_request", "reqId":"r", "clientRequestId":"c", "threadId":"t",
+            "requestId":"q", "answer": {"type":"save", "secret":"CANARY-SECRET-VALUE"}});
+        let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame": frame}});
+        assert!(serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok());
+        for field in ["machine", "unexpected"] {
+            let mut invalid = valid.clone();
+            invalid["body"]["frame"][field] = json!({"nodeId":"x", "name":"x"});
             assert!(
-                serde_json::from_value::<PeerRpcRequest>(frame).is_err(),
-                "{kind}"
+                serde_json::from_value::<PeerRpcRequest>(invalid).is_err(),
+                "{field}"
             );
+        }
+        // A malformed answer (the secret where the answer object belongs, or a wrong field type)
+        // is refused without quoting it.
+        for answer in [
+            json!("CANARY-SECRET-VALUE"),
+            json!({"type":"save", "secret": ["CANARY-SECRET-VALUE"]}),
+            json!({"type":"CANARY-SECRET-VALUE"}),
+        ] {
+            let mut invalid = valid.clone();
+            invalid["body"]["frame"]["answer"] = answer;
+            let error = serde_json::from_value::<PeerRpcRequest>(invalid)
+                .unwrap_err()
+                .to_string();
+            assert!(!error.contains("CANARY"), "{error}");
         }
     }
 }

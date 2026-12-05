@@ -1,7 +1,164 @@
-// Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/components/chat/SkillInlineText.tsx @916b5cc. No skill chips in GOAT 2: the text stays as written.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { ReactNode } from "react";
+// Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/components/chat/SkillInlineText.tsx.
+// Lifted from GOAT 1 (origin/dev @905c3e48af9, SkillInlineText.tsx:1-133, with ContextChipPopover from
+// contextChipParts.tsx:68-98): an installed `$skill` in message markdown is a skill chip (package icon, the skill's
+// name) whose popover shows its description and opens its instructions. GOAT 2 adaptations: plain English strings
+// in place of gt-react; the timeline passes the thread's composer catalog (seam/goat2/timeline/messageSkills.ts),
+// so an unknown `$word` stays text. Code and links are left as written. Listed in docs/PROVENANCE.md.
+import type { ScopedThreadRef, ServerProviderSkill } from "@goat/contracts";
+import { formatProviderSkillDisplayName, matchInlineSkills } from "@goat/shared/inlineSkills";
+import { Children, cloneElement, isValidElement, type ReactNode } from "react";
 
-export function renderSkillInlineMarkdownChildren(children: ReactNode, _skills: ReadonlyArray<unknown>, _threadRef: unknown): ReactNode {
-  return children;
+import { useRightPanelStore } from "../../../rightPanelStore";
+import { ContextChip, ContextChipLabel, type ContextChipKind } from "../../../components/ContextChip";
+import { SKILL_CHIP_ICON_SVG } from "../../../components/composerInlineChip";
+import { Button } from "../../../components/ui/button";
+import { Popover, PopoverClose, PopoverPopup, PopoverTitle, PopoverTrigger } from "../../../components/ui/popover";
+
+function SkillInlineText(props: {
+  text: string;
+  skills: ReadonlyArray<ServerProviderSkill>;
+  threadRef: ScopedThreadRef | undefined;
+}) {
+  const nodes: ReactNode[] = [];
+  let cursor = 0;
+
+  for (const { start, end, skill, rawText } of matchInlineSkills(props.text, props.skills)) {
+    if (start > cursor) {
+      nodes.push(props.text.slice(cursor, start));
+    }
+    nodes.push(
+      <SkillChip
+        key={`${start}:${skill.name}`}
+        skill={skill}
+        rawText={rawText}
+        threadRef={props.threadRef}
+      />,
+    );
+    cursor = end;
+  }
+
+  if (cursor === 0) {
+    return <>{props.text}</>;
+  }
+  if (cursor < props.text.length) {
+    nodes.push(props.text.slice(cursor));
+  }
+  return <>{nodes}</>;
+}
+
+export function renderSkillInlineMarkdownChildren(
+  children: ReactNode,
+  skills: ReadonlyArray<ServerProviderSkill>,
+  threadRef: ScopedThreadRef | undefined,
+): ReactNode {
+  if (skills.length === 0) return children;
+  return Children.map(children, (child) => {
+    if (typeof child === "string") {
+      return <SkillInlineText text={child} skills={skills} threadRef={threadRef} />;
+    }
+    if (!isValidElement<{ children?: ReactNode; node?: { tagName?: string } }>(child)) {
+      return child;
+    }
+    // Custom markdown components replace intrinsic types; check their hast tags.
+    const markdownTagName = typeof child.type === "string" ? child.type : child.props.node?.tagName;
+    if (markdownTagName === "code" || markdownTagName === "a") {
+      return child;
+    }
+    if (!("children" in child.props)) {
+      return child;
+    }
+    return cloneElement(
+      child,
+      undefined,
+      renderSkillInlineMarkdownChildren(child.props.children, skills, threadRef),
+    );
+  });
+}
+
+function SkillChip(props: {
+  skill: ServerProviderSkill;
+  rawText: string;
+  threadRef: ScopedThreadRef | undefined;
+}) {
+  const label = formatProviderSkillDisplayName(props.skill);
+  const description = props.skill.description?.trim() || props.skill.shortDescription?.trim();
+  return (
+    <SkillDetailsPopover label={label} description={description} copyMarkdown={props.rawText}>
+      {props.threadRef && props.skill.path ? (
+        <PopoverClose
+          render={<Button variant="outline" size="sm" />}
+          onClick={() => {
+            if (props.threadRef)
+              useRightPanelStore.getState().openFile(props.threadRef, props.skill.path);
+          }}
+        >
+          View instructions
+        </PopoverClose>
+      ) : null}
+    </SkillDetailsPopover>
+  );
+}
+
+export function SkillDetailsPopover(props: {
+  label: string;
+  description: string | null | undefined;
+  copyMarkdown?: string;
+  children: ReactNode;
+}) {
+  return (
+    <ContextChipPopover
+      kind="skill"
+      icon={<SkillChipIcon />}
+      label={props.label}
+      accessibleLabel={`Skill ${props.label}`}
+      {...(props.copyMarkdown === undefined ? {} : { copyMarkdown: props.copyMarkdown })}
+    >
+      <div className="space-y-3 p-2 text-sm">
+        <p className="font-medium">{props.label}</p>
+        <p>{props.description || "No description is available for this skill."}</p>
+        {props.children}
+      </div>
+    </ContextChipPopover>
+  );
+}
+
+function ContextChipPopover(props: {
+  kind: ContextChipKind;
+  icon: ReactNode;
+  label: string;
+  copyMarkdown?: string;
+  accessibleLabel: string;
+  children: ReactNode;
+}) {
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={
+          <ContextChip
+            kind={props.kind}
+            render={<button type="button" />}
+            aria-label={`${props.accessibleLabel}. Show details`}
+            data-markdown-copy={props.copyMarkdown}
+          />
+        }
+      >
+        {props.icon}
+        <ContextChipLabel>{props.label}</ContextChipLabel>
+      </PopoverTrigger>
+      <PopoverPopup side="top" width="lg" padding="compact">
+        <PopoverTitle className="sr-only">{props.accessibleLabel}</PopoverTitle>
+        {props.children}
+      </PopoverPopup>
+    </Popover>
+  );
+}
+
+export function SkillChipIcon() {
+  return (
+    <span
+      aria-hidden="true"
+      className="contents"
+      dangerouslySetInnerHTML={{ __html: SKILL_CHIP_ICON_SVG }}
+    />
+  );
 }

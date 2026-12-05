@@ -5,12 +5,15 @@ import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
 import type { BotFace } from "./BotFace.ts";
 import type { BotId } from "./BotId.ts";
 import type { CardCursor } from "./CardCursor.ts";
+import type { CardKey } from "./CardKey.ts";
+import type { CardsOptions } from "./CardsOptions.ts";
 import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
 import type { CleanupPreviewId } from "./CleanupPreviewId.ts";
 import type { CleanupPreviewResponse } from "./CleanupPreviewResponse.ts";
 import type { ClosedModelSelection } from "./ClosedModelSelection.ts";
 import type { ComposerContextRecord } from "./ComposerContextRecord.ts";
 import type { CursorNameLabel } from "./CursorNameLabel.ts";
+import type { DiffFileChangeType } from "./DiffFileChangeType.ts";
 import type { DiffScope } from "./DiffScope.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
 import type { ForkWorktreeOptions } from "./ForkWorktreeOptions.ts";
@@ -42,6 +45,8 @@ import type { ProviderConfigPatch } from "./ProviderConfigPatch.ts";
 import type { ProviderEnvironmentPatch } from "./ProviderEnvironmentPatch.ts";
 import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
 import type { ProviderInteractionModeKnown } from "./ProviderInteractionModeKnown.ts";
+import type { PublishProtocol } from "./PublishProtocol.ts";
+import type { PublishVisibility } from "./PublishVisibility.ts";
 import type { PullRequestInvolvement } from "./PullRequestInvolvement.ts";
 import type { PullRequestListCursor } from "./PullRequestListCursor.ts";
 import type { PullRequestListState } from "./PullRequestListState.ts";
@@ -68,8 +73,10 @@ import type { SearchQuery } from "./SearchQuery.ts";
 import type { SecretPlaintext } from "./SecretPlaintext.ts";
 import type { SecretRequestAnswer } from "./SecretRequestAnswer.ts";
 import type { SecretScope } from "./SecretScope.ts";
+import type { SlackChannelOp } from "./SlackChannelOp.ts";
 import type { SnoozePresetInput } from "./SnoozePresetInput.ts";
 import type { SourceControlCloneProtocol } from "./SourceControlCloneProtocol.ts";
+import type { SourceControlWritingStyle } from "./SourceControlWritingStyle.ts";
 import type { StartMode } from "./StartMode.ts";
 import type { StopAgentTarget } from "./StopAgentTarget.ts";
 import type { StorageCleanupSettingsPatch } from "./StorageCleanupSettingsPatch.ts";
@@ -100,12 +107,16 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * envelopes small. JSON Schema counts code points rather than UTF-16 units; serde is
  * authoritative.
  */
-export type ClientFrame = { "type": "get_machine_new_thread_options", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_fleet_summary", subId: string, } | { "type": "subscribe_phones", subId: string, } | { "type": "subscribe_storage_cleanup", subId: string, } | { "type": "run_storage_cleanup", reqId: string, clientRequestId: string, } | { "type": "respond_worktree_cleanup_preview", reqId: string, clientRequestId: string, previewId: CleanupPreviewId, response: CleanupPreviewResponse, } | { "type": "list_worktrees", reqId: string, clientRequestId: string, repo?: string, } | { "type": "remove_worktree", reqId: string, clientRequestId: string, path?: string, threadId?: ThreadId, force?: boolean, deleteBranch?: boolean, deleteUnsavedBranch?: boolean, } | { "type": "get_thread_workspace_status", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "restore_thread_workspace", reqId: string, clientRequestId: string, threadId: ThreadId, mode: WorkspaceRestoreMode, } | { "type": "revert_checkpoint", reqId: string, clientRequestId: string, threadId: ThreadId,
+export type ClientFrame = { "type": "get_machine_new_thread_options", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "locate_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_fleet_summary", subId: string, } | { "type": "subscribe_phones", subId: string, } | { "type": "subscribe_storage_cleanup", subId: string, } | { "type": "run_storage_cleanup", reqId: string, clientRequestId: string, } | { "type": "respond_worktree_cleanup_preview", reqId: string, clientRequestId: string, previewId: CleanupPreviewId, response: CleanupPreviewResponse, } | { "type": "list_worktrees", reqId: string, clientRequestId: string, repo?: string, } | { "type": "remove_worktree", reqId: string, clientRequestId: string, path?: string, threadId?: ThreadId, force?: boolean, deleteBranch?: boolean, deleteUnsavedBranch?: boolean, } | { "type": "get_thread_workspace_status", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "restore_thread_workspace", reqId: string, clientRequestId: string, threadId: ThreadId, mode: WorkspaceRestoreMode, } | { "type": "revert_checkpoint", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
  */
-machine?: MachineRef, turn?: number, restoreFiles: boolean, undo?: boolean, } | { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string,
+machine?: MachineRef, turn?: number, restoreFiles: boolean, undo?: boolean, } | { "type": "subscribe_providers", subId: string,
+/**
+ * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+ */
+machine?: MachineRef, } | { "type": "subscribe_inbox", subId: string,
 /**
  * `true`: this client understands `inbox` frames with `part` (C5-20; absent-only, null is
  * invalid). Absent or `false`: the host sends every `inbox` frame whole, as before, and
@@ -117,7 +128,11 @@ machine?: MachineRef, turn?: number, restoreFiles: boolean, undo?: boolean, } | 
  * wants the list anyway unsubscribes and subscribes again with a new `subId` and
  * `acceptParts: true`.
  */
-acceptParts?: boolean, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string, } | { "type": "subscribe_usage", subId: string, } | { "type": "subscribe_preview_frames", subId: string, threadId: ThreadId, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_project_clones", subId: string, } | { "type": "clone_project", reqId: string, clientRequestId: string, remoteUrl: string, destinationPath: string, title?: string, protocol?: SourceControlCloneProtocol, } | { "type": "cancel_project_clone", reqId: string, clientRequestId: string, cloneId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
+acceptParts?: boolean, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string,
+/**
+ * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+ */
+machine?: MachineRef, } | { "type": "subscribe_usage", subId: string, } | { "type": "subscribe_preview_frames", subId: string, threadId: ThreadId, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_project_clones", subId: string, } | { "type": "clone_project", reqId: string, clientRequestId: string, remoteUrl: string, destinationPath: string, title?: string, protocol?: SourceControlCloneProtocol, } | { "type": "cancel_project_clone", reqId: string, clientRequestId: string, cloneId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
 /**
  * Absent or null: no default model.
  */
@@ -161,6 +176,16 @@ autoResumeLimitedThreads?: boolean,
  * invalid. A person's setting: this frame is the only way to change it.
  */
 keepAwakeWhileAgentsWork?: boolean,
+/**
+ * Sets [crate::HostSettings::automatic_runtime_updates]. Absent leaves it; null is invalid.
+ * A person's setting: this frame is the only way to change it.
+ */
+automaticRuntimeUpdates?: boolean,
+/**
+ * Sets [crate::HostSettings::automatic_server_updates]. Absent leaves it; null is invalid.
+ * A person's setting: this frame is the only way to change it.
+ */
+automaticServerUpdates?: boolean,
 /**
  * Sets [crate::HostSettings::computer_use_enabled]. Absent leaves it; null is invalid.
  * A person's setting: when false, computer use fails closed on the host.
@@ -211,7 +236,7 @@ newWorktreesStartFromOrigin?: boolean,
  * Sets [crate::HostSettings::text_generation_model_selection]. Absent leaves it; null is
  * invalid.
  */
-textGenerationModelSelection?: ModelSelection,
+textGenerationModelSelection?: ModelSelection, sourceControlWritingStyle?: SourceControlWritingStyle, sourceControlCustomInstructions?: string, followChangeRequestTemplates?: boolean,
 /**
  * Sets [crate::HostSettings::thread_title_instructions] (trimmed, bounded the same way; ""
  * clears it). Absent leaves it; null is invalid.
@@ -232,12 +257,22 @@ enableAgentThemeWrites?: boolean,
 /**
  * Sets [crate::HostSettings::disabled_built_in_skills]. Absent leaves it as it is; null is invalid.
  */
-disabledBuiltInSkills?: Array<string>, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput, } | { "type": "remove_mcp_server", reqId: string, clientRequestId: string, name: string, } | { "type": "rescan_global_skills", reqId: string, clientRequestId: string,
+disabledBuiltInSkills?: Array<string>,
+/**
+ * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+ */
+machine?: MachineRef, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput, } | { "type": "remove_mcp_server", reqId: string, clientRequestId: string, name: string, } | { "type": "rescan_global_skills", reqId: string, clientRequestId: string,
 /**
  * Optional active thread whose workspace (`cwd`) skill roots are included ahead of global
  * skill roots. Absent-only.
  */
 threadId?: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host asks that machine for the
+ * thread's skills (its global and workspace skill roots; `cwd` is not sent) (host status
+ * `remoteSkills`). A host before it refuses the field.
+ */
+machine?: MachineRef,
 /**
  * Optional absolute workspace directory whose local skill roots are included ahead of
  * global skill roots when `threadId` is omitted or has no cwd. Absent-only.
@@ -247,7 +282,13 @@ cwd?: string,
  * When `true`, also append named built-in skills (`goat-discipline`, `goat-docs`) at
  * lowest precedence after disk roots. Absent-only.
  */
-includeBuiltIn?: boolean, } | { "type": "remove_global_skill", reqId: string, clientRequestId: string, name: string, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "list_secrets", reqId: string, clientRequestId: string, } | { "type": "create_secret", reqId: string, clientRequestId: string, name: string, scope: SecretScope, domain?: string, description?: string, value: SecretPlaintext, } | { "type": "rotate_secret", reqId: string, clientRequestId: string, id: string, value: SecretPlaintext, } | { "type": "revoke_secret", reqId: string, clientRequestId: string, id: string, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
+includeBuiltIn?: boolean, } | { "type": "remove_global_skill", reqId: string, clientRequestId: string, name: string, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host sends the answer to that
+ * machine only, over the direct peer link, before any cache (host status
+ * `remoteSecretAnswers`). A host before it refuses the field.
+ */
+machine?: MachineRef, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "list_secrets", reqId: string, clientRequestId: string, } | { "type": "create_secret", reqId: string, clientRequestId: string, name: string, scope: SecretScope, domain?: string, description?: string, value: SecretPlaintext, } | { "type": "rotate_secret", reqId: string, clientRequestId: string, id: string, value: SecretPlaintext, } | { "type": "revoke_secret", reqId: string, clientRequestId: string, id: string, } | { "type": "slack_channel", reqId: string, clientRequestId: string, request: SlackChannelOp, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
 /**
  * v1 `BotInstructions`: at most 16384 characters (as `BotProfile.instructions`).
  */
@@ -274,7 +315,12 @@ machine?: MachineRef, itemId: ItemId,
  * 1..=256 UTF-16 units like the other client frame ids (serde; the schema's `maxLength`
  * counts code points, so it admits up to 256 supplementary characters that serde refuses).
  */
-runId?: RunId, } | { "type": "create_asset_url", reqId: string, clientRequestId: string, threadId: ThreadId, attachmentId: string, } | { "type": "create_attachment_upload_url", reqId: string, clientRequestId: string,
+runId?: RunId, } | { "type": "create_asset_url", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host asks that machine for the URL
+ * and serves its bytes itself (host status `remoteAssets`). A host before it refuses the field.
+ */
+machine?: MachineRef, attachmentId: string, } | { "type": "create_attachment_upload_url", reqId: string, clientRequestId: string,
 /**
  * The thread the bytes are for. Absent for a new-thread draft (v1 minted per environment,
  * attachmentUploadQueue.ts:287): the upload is then bound to the thread of the first
@@ -283,7 +329,11 @@ runId?: RunId, } | { "type": "create_asset_url", reqId: string, clientRequestId:
  * `attachment_not_uploaded`; the host reveals nothing about other threads. An unbound upload's token covers only the
  * attachment's own id, type, name, MIME type and size. Absent-only; null is invalid.
  */
-threadId?: ThreadId, attachment: AttachmentUploadRequest, } | { "type": "mcp_app_request", reqId: string, clientRequestId: string, threadId: ThreadId, itemId: ItemId, request: McpAppRequestBody, } | { "type": "refresh_providers", reqId: string, clientRequestId: string, instanceId?: ProviderInstanceId, cwd?: string, refreshModels?: boolean, } | { "type": "provider_install_start", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "provider_install_cancel", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, operationId: string, } | { "type": "provider_auth_start", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, methodId?: string, } | { "type": "provider_auth_respond", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, interactionId: string, response: ProviderAuthResponse, } | { "type": "provider_auth_cancel", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, } | { "type": "provider_auth_logout", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "accept_acp_registry_url_auth", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, elicitationId: string, } | { "type": "search_acp_registry", reqId: string, clientRequestId: string, query: string, limit?: number, } | { "type": "prepare_acp_registry_agent", reqId: string, clientRequestId: string, agentId: string, } | { "type": "set_provider_instance", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, driver: string, acpAgentId?: string, enabled: boolean, displayName?: string,
+threadId?: ThreadId, attachment: AttachmentUploadRequest, } | { "type": "mcp_app_request", reqId: string, clientRequestId: string, threadId: ThreadId, itemId: ItemId, request: McpAppRequestBody, } | { "type": "refresh_providers", reqId: string, clientRequestId: string, instanceId?: ProviderInstanceId, cwd?: string, refreshModels?: boolean,
+/**
+ * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+ */
+machine?: MachineRef, } | { "type": "provider_install_start", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "provider_install_cancel", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, operationId: string, } | { "type": "provider_auth_start", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, methodId?: string, } | { "type": "provider_auth_respond", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, interactionId: string, response: ProviderAuthResponse, } | { "type": "provider_auth_cancel", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, } | { "type": "provider_auth_logout", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "accept_acp_registry_url_auth", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, elicitationId: string, } | { "type": "search_acp_registry", reqId: string, clientRequestId: string, query: string, limit?: number, } | { "type": "prepare_acp_registry_agent", reqId: string, clientRequestId: string, agentId: string, } | { "type": "set_provider_instance", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, driver: string, acpAgentId?: string, enabled: boolean, displayName?: string,
 /**
  * v1 `ProviderUpdateInput.config`: driver settings merged key by key, `null` removes one.
  */
@@ -292,13 +342,26 @@ config?: ProviderConfigPatch,
  * v1 `EnvironmentPatch`: variables set or removed by name. Values are secrets: never
  * log or persist this frame (goat.jsonl, tracing), never echo the values.
  */
-environment?: Array<ProviderEnvironmentPatch>, } | { "type": "delete_provider_instance", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "subscribe_cards", subId: string, after: CardCursor | null,
+environment?: Array<ProviderEnvironmentPatch>,
+/**
+ * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+ */
+machine?: MachineRef, } | { "type": "delete_provider_instance", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId,
+/**
+ * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+ */
+machine?: MachineRef, } | { "type": "subscribe_cards", subId: string, after: CardCursor | null,
 /**
  * `true`: also send remote machines' cards (R-D; absent-only, null is invalid). Absent or `false`: local
  * cards only, as before; such a subscription never sees a remote card or a machine-scoped reset, and
  * `after.remotes` is ignored.
  */
-includeRemote?: boolean, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId,
+includeRemote?: boolean,
+/**
+ * Push budget opt-ins (capability [crate::PUSH_CAPABILITY]; [crate::CardsOptions]). Absent-only
+ * (null is invalid); a host without the capability ignores it.
+ */
+options?: CardsOptions, } | { "type": "set_push", coalesceMs: number, } | { "type": "set_cards_open", subId: string, open: Array<CardKey>, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId,
 /**
  * Destination machine; omitted for this host.
  */
@@ -337,7 +400,7 @@ machine?: MachineRef, before: number, limit: number, includeInherited?: boolean,
  * `origin/main`, or a full `refs/heads/` / `refs/remotes/` ref; v1 `baseRef`). Absent:
  * the host picks it as v1 does (configured base, upstream, remote default, main/master).
  */
-baseRef?: GitRefName, machine?: MachineRef, } | { "type": "vcs_patch", reqId: string, threadId: ThreadId, from: string, to: string, paths: Array<string>, ignoreWhitespace?: boolean, machine?: MachineRef, } | { "type": "terminal_open", reqId: string, clientRequestId: string, threadId: ThreadId, cwd?: string, shell?: Array<string>, cols: number, rows: number, machine?: MachineRef, } | { "type": "terminal_open_tui", reqId: string, clientRequestId: string, threadId: ThreadId, cols: number, rows: number, machine?: MachineRef, } | { "type": "terminal_list", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "terminal_close", reqId: string, clientRequestId: string, terminalId: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_clear", reqId: string, clientRequestId: string, terminalId: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_restart", reqId: string, clientRequestId: string, terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "list_refs", reqId: string, clientRequestId: string, cwd: string,
+baseRef?: GitRefName, machine?: MachineRef, } | { "type": "vcs_patch", reqId: string, threadId: ThreadId, from: string, to: string, paths: Array<string>, ignoreWhitespace?: boolean, machine?: MachineRef, } | { "type": "vcs_diff_file_contents", reqId: string, threadId: ThreadId, from: string, to: string, oldPath: string, newPath: string, changeType: DiffFileChangeType, machine?: MachineRef, } | { "type": "terminal_open", reqId: string, clientRequestId: string, threadId: ThreadId, cwd?: string, shell?: Array<string>, cols: number, rows: number, machine?: MachineRef, } | { "type": "terminal_open_tui", reqId: string, clientRequestId: string, threadId: ThreadId, cols: number, rows: number, machine?: MachineRef, } | { "type": "terminal_list", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "terminal_close", reqId: string, clientRequestId: string, terminalId: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_clear", reqId: string, clientRequestId: string, terminalId: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_restart", reqId: string, clientRequestId: string, terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "list_refs", reqId: string, clientRequestId: string, cwd: string,
 /**
  * Case-insensitive substring of the ref name (v1 `filterBranchesForListQuery`).
  */
@@ -362,7 +425,7 @@ machine?: MachineRef, } | { "type": "git_status", reqId: string, clientRequestId
  * When true, also consult the linked/open PR for the current branch (default false: zero
  * forge I/O on passive status reads).
  */
-includePr?: boolean, machine?: MachineRef, } | { "type": "git_run_action", reqId: string, clientRequestId: string, cwd: string, action: GitStackedAction, commitMessage?: string, featureBranch?: boolean, branchName?: string, filePaths?: Array<string>, prTitle?: string, prBody?: string, prBaseBranch?: string, prDraft?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_create_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, startPoint?: string, checkout?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_checkout_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_delete_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, force?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "forge_providers", reqId: string, clientRequestId: string, cwd?: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_list", reqId: string, clientRequestId: string, cwd: string, host?: string, repository?: string, query?: string, state: PullRequestListState, involvement: PullRequestInvolvement, limit: number, cursor?: PullRequestListCursor, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_get", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, includeDetail?: boolean, refresh?: boolean, threadId?: ThreadId, machine?: MachineRef, } | { "type": "thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, refresh?: boolean, machine?: MachineRef, } | { "type": "link_thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, pullRequest: PullRequestRef, url?: string, machine?: MachineRef, } | { "type": "unlink_thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, pullRequest: PullRequestRef, machine?: MachineRef, } | { "type": "subscribe_pull_request", subId: string, cwd: string, pullRequest: PullRequestRef, threadId?: ThreadId, machine?: MachineRef, } | { "type": "search_threads", reqId: string, clientRequestId: string,
+includePr?: boolean, machine?: MachineRef, } | { "type": "git_pull", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_run_action", reqId: string, clientRequestId: string, cwd: string, action: GitStackedAction, commitMessage?: string, featureBranch?: boolean, branchName?: string, filePaths?: Array<string>, prTitle?: string, prBody?: string, prBaseBranch?: string, prDraft?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_create_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, startPoint?: string, checkout?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_checkout_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "publish_repository", reqId: string, clientRequestId: string, cwd: string, provider: string, repository: string, expectedAccount: string, visibility: PublishVisibility, remoteName: string, protocol: PublishProtocol, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_init", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_delete_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, force?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "forge_providers", reqId: string, clientRequestId: string, cwd?: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_list", reqId: string, clientRequestId: string, cwd: string, host?: string, repository?: string, query?: string, state: PullRequestListState, involvement: PullRequestInvolvement, limit: number, cursor?: PullRequestListCursor, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_get", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, includeDetail?: boolean, refresh?: boolean, threadId?: ThreadId, machine?: MachineRef, } | { "type": "thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, refresh?: boolean, machine?: MachineRef, } | { "type": "link_thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, pullRequest: PullRequestRef, url?: string, machine?: MachineRef, } | { "type": "unlink_thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, pullRequest: PullRequestRef, machine?: MachineRef, } | { "type": "subscribe_pull_request", subId: string, cwd: string, pullRequest: PullRequestRef, threadId?: ThreadId, machine?: MachineRef, } | { "type": "search_threads", reqId: string, clientRequestId: string,
 /**
  * Trimmed, then 2..=200 UTF-16 units (the MCP `thread.search` query type).
  */

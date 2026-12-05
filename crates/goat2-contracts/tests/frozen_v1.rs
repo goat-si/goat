@@ -13,6 +13,10 @@ const CARD: &str = include_str!("frozen_v1/card.json");
 /// have a canonical `log_line` fixture instead. Add a type here only when it is new.
 const ADDED_AFTER_FREEZE: &[(&str, &str)] = &[
     (
+        "goal.updated",
+        include_str!("fixtures/log_line/goal_updated.json"),
+    ),
+    (
         "input.steering",
         include_str!("fixtures/log_line/input_steering.json"),
     ),

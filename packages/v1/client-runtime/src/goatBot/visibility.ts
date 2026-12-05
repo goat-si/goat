@@ -27,6 +27,8 @@ export interface GoatBotVisibilityThread {
           "kind" | "threadId" | "environmentId" | "via" | "workKind"
         >
       | undefined;
+    /** What the bot that started the thread dispatched it for (GOAT 2), when one did. */
+    readonly botWorkKind?: OrchestrationV2ThreadShell["botWorkKind"];
   };
 }
 
@@ -69,6 +71,8 @@ export const isGoatBotLaunch = (
 export function isGoatBotOwnWork(thread: GoatBotVisibilityThread): boolean {
   const launcher = thread.source.launchedBy;
   if (launcher?.kind === "promotion") return false;
+  // GOAT 2 records the kind on the thread itself; general work stays under the bot.
+  if (thread.source.botWorkKind === "general") return true;
   if (isChannelWorkerThreadId(thread.id) || isRemoteChannelWorkerThreadId(thread.id)) return true;
   if (launcher?.kind !== "launch" || launcher.via === "delegate_task") return false;
   if (launcher.workKind !== undefined) return launcher.workKind === "chore";

@@ -1154,6 +1154,22 @@ export const client_frame__git_delete_branch = {
   "type": "git_delete_branch"
 } satisfies ClientFrame;
 
+export const client_frame__git_init = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "reqId": "r",
+  "threadId": "t1",
+  "type": "git_init"
+} satisfies ClientFrame;
+
+export const client_frame__git_pull = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "reqId": "r",
+  "threadId": "t1",
+  "type": "git_pull"
+} satisfies ClientFrame;
+
 export const client_frame__git_run_action = {
   "action": "commit_push_pr",
   "clientRequestId": "c",
@@ -1282,6 +1298,13 @@ export const client_frame__list_secrets = {
   "clientRequestId": "c",
   "reqId": "r",
   "type": "list_secrets"
+} satisfies ClientFrame;
+
+export const client_frame__locate_thread = {
+  "clientRequestId": "locate-1",
+  "reqId": "r",
+  "threadId": "thread-1",
+  "type": "locate_thread"
 } satisfies ClientFrame;
 
 export const client_frame__mark_read = {
@@ -1717,6 +1740,20 @@ export const client_frame__provider_install_start = {
   "type": "provider_install_start"
 } satisfies ClientFrame;
 
+export const client_frame__publish_repository = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "expectedAccount": "owner",
+  "protocol": "ssh",
+  "provider": "github",
+  "remoteName": "origin",
+  "repository": "owner/repo",
+  "reqId": "r",
+  "threadId": "t1",
+  "type": "publish_repository",
+  "visibility": "private"
+} satisfies ClientFrame;
+
 export const client_frame__pull_request_get = {
   "clientRequestId": "c",
   "cwd": "/work/repo",
@@ -2019,6 +2056,20 @@ export const client_frame__set_auto_settle = {
   "type": "set_auto_settle"
 } satisfies ClientFrame;
 
+export const client_frame__set_cards_open = {
+  "open": [
+    {
+      "threadId": "launcher"
+    },
+    {
+      "nodeId": "machine-a",
+      "threadId": "child"
+    }
+  ],
+  "subId": "cards",
+  "type": "set_cards_open"
+} satisfies ClientFrame;
+
 export const client_frame__set_machine_interest = {
   "clientRequestId": "interest-1",
   "level": "visible",
@@ -2064,12 +2115,43 @@ export const client_frame__set_provider_instance_config = {
   "type": "set_provider_instance"
 } satisfies ClientFrame;
 
+export const client_frame__set_push = {
+  "coalesceMs": 300,
+  "type": "set_push"
+} satisfies ClientFrame;
+
 export const client_frame__settle_thread = {
   "clientRequestId": "c",
   "expectedLatestRunId": "run",
   "reqId": "r",
   "threadId": "t",
   "type": "settle_thread"
+} satisfies ClientFrame;
+
+export const client_frame__slack_channel = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "request": {
+    "allowedChannelIds": [
+      "C0123456789"
+    ],
+    "authMode": "linked",
+    "botBindings": [
+      {
+        "botId": "goat",
+        "channelId": "C0123456789"
+      }
+    ],
+    "channelScope": "listed",
+    "credentials": {
+      "botToken": "xoxb-fixture",
+      "clearCredentials": false
+    },
+    "enabled": true,
+    "op": "configure",
+    "unlinkedRuntimeModeCeiling": "approval-required"
+  },
+  "type": "slack_channel"
 } satisfies ClientFrame;
 
 export const client_frame__snooze_thread = {
@@ -2192,6 +2274,41 @@ export const client_frame__subscribe_attention_from_start = {
 export const client_frame__subscribe_cards = {
   "after": null,
   "subId": "example",
+  "type": "subscribe_cards"
+} satisfies ClientFrame;
+
+export const client_frame__subscribe_cards_options = {
+  "after": null,
+  "includeRemote": true,
+  "options": {
+    "foldLaunched": true,
+    "known": {
+      "cards": [
+        {
+          "cardSeq": 4,
+          "threadId": "t1"
+        },
+        {
+          "cardSeq": 9,
+          "nodeId": "machine-a",
+          "threadId": "t2"
+        }
+      ],
+      "epoch": "local-epoch",
+      "remotes": [
+        {
+          "epoch": "epoch-a",
+          "nodeId": "machine-a"
+        }
+      ]
+    },
+    "open": [
+      {
+        "threadId": "launcher"
+      }
+    ]
+  },
+  "subId": "cards",
   "type": "subscribe_cards"
 } satisfies ClientFrame;
 
@@ -2556,6 +2673,17 @@ export const client_frame__vcs_diff = {
   "scope": "turn",
   "threadId": "example",
   "type": "vcs_diff"
+} satisfies ClientFrame;
+
+export const client_frame__vcs_diff_file_contents = {
+  "changeType": "change",
+  "from": "1111111111111111111111111111111111111111",
+  "newPath": "src/a.rs",
+  "oldPath": "src/a.rs",
+  "reqId": "example",
+  "threadId": "example",
+  "to": "2222222222222222222222222222222222222222",
+  "type": "vcs_diff_file_contents"
 } satisfies ClientFrame;
 
 export const client_frame__vcs_patch = {
@@ -3990,6 +4118,34 @@ export const host_frame__cards_caught_up = {
   "type": "cards_caught_up"
 } satisfies HostFrame;
 
+export const host_frame__cards_caught_up_delta = {
+  "cursor": {
+    "cardSeq": 1,
+    "epoch": "example",
+    "remotes": [
+      {
+        "cardSeq": 4,
+        "epoch": "epoch-a",
+        "nodeId": "machine-a"
+      },
+      {
+        "cardSeq": 2,
+        "epoch": "epoch-b",
+        "nodeId": "machine-b"
+      }
+    ]
+  },
+  "delta": true,
+  "remotesTruncated": [
+    {
+      "nodeId": "machine-b",
+      "omittedCards": 12
+    }
+  ],
+  "subId": "example",
+  "type": "cards_caught_up"
+} satisfies HostFrame;
+
 export const host_frame__cards_caught_up_remote = {
   "cursor": {
     "cardSeq": 1,
@@ -4015,6 +4171,75 @@ export const host_frame__cards_caught_up_remote = {
   ],
   "subId": "example",
   "type": "cards_caught_up"
+} satisfies HostFrame;
+
+export const host_frame__cards_changed = {
+  "cards": [
+    {
+      "appliedSeq": 1,
+      "archivedAt": null,
+      "botId": null,
+      "cardSeq": 1,
+      "children": {
+        "running": 1,
+        "total": 1
+      },
+      "engine": {
+        "cwd": "example",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "example"
+        },
+        "providerInstanceId": "codex",
+        "runtimeMode": "auto"
+      },
+      "engineRef": null,
+      "epoch": "example",
+      "followUpMode": "steer",
+      "id": "example",
+      "kind": "bot",
+      "latestAnswerExcerpt": "example",
+      "needsYou": null,
+      "parent": null,
+      "projectId": null,
+      "status": "idle",
+      "title": "example",
+      "updatedAt": "2026-11-28T10:00:00Z"
+    },
+    {
+      "appliedSeq": 1,
+      "archivedAt": null,
+      "botId": null,
+      "cardSeq": 2,
+      "children": {
+        "running": 1,
+        "total": 1
+      },
+      "engine": {
+        "cwd": "example",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "example"
+        },
+        "providerInstanceId": "codex",
+        "runtimeMode": "auto"
+      },
+      "engineRef": null,
+      "epoch": "example",
+      "followUpMode": "steer",
+      "id": "second",
+      "kind": "bot",
+      "latestAnswerExcerpt": "example",
+      "needsYou": null,
+      "parent": null,
+      "projectId": null,
+      "status": "idle",
+      "title": "example",
+      "updatedAt": "2026-11-28T10:00:00Z"
+    }
+  ],
+  "subId": "cards",
+  "type": "cards_changed"
 } satisfies HostFrame;
 
 export const host_frame__cards_reset = {
@@ -4654,6 +4879,22 @@ export const host_frame__command_result_terminal = {
   }
 } satisfies HostFrame;
 
+export const host_frame__command_result_thread_location = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "threadLocation": {
+      "machine": {
+        "name": "B",
+        "nodeId": "device-b"
+      },
+      "outcome": "remote",
+      "threadId": "thread-1"
+    }
+  }
+} satisfies HostFrame;
+
 export const host_frame__command_result_workspace_asset_url = {
   "ok": true,
   "reqId": "r",
@@ -5117,6 +5358,39 @@ export const host_frame__host_status_permission_guide = {
   "type": "host_status"
 } satisfies HostFrame;
 
+export const host_frame__host_status_push = {
+  "admission": {
+    "maxRuns": null,
+    "running": 2,
+    "waiting": 3,
+    "waitingThreadIds": [
+      "thread-1"
+    ]
+  },
+  "disk": {
+    "availableBytes": 100,
+    "level": "ok",
+    "since": "2026-11-29T00:00:00Z",
+    "totalBytes": 200
+  },
+  "pressure": {
+    "eventLoopDelayMs": null,
+    "level": "elevated",
+    "loadPerCore": 1.5,
+    "reasons": [
+      {
+        "level": "elevated",
+        "message": "CPU busy",
+        "signal": "cpu"
+      }
+    ],
+    "since": "2026-11-29T00:00:00Z"
+  },
+  "push": true,
+  "subId": "status",
+  "type": "host_status"
+} satisfies HostFrame;
+
 export const host_frame__host_status_screen_relay = {
   "admission": {
     "maxRuns": null,
@@ -5309,6 +5583,51 @@ export const host_frame__item_started = {
   "subId": "s",
   "threadId": "t",
   "type": "item_started"
+} satisfies HostFrame;
+
+export const host_frame__launch_fold = {
+  "launcher": {
+    "threadId": "launcher"
+  },
+  "subId": "cards",
+  "summary": {
+    "attention": 1,
+    "dots": [
+      {
+        "card": {
+          "threadId": "a"
+        },
+        "state": "attention"
+      },
+      {
+        "card": {
+          "nodeId": "machine-a",
+          "threadId": "b"
+        },
+        "state": "working"
+      },
+      {
+        "card": {
+          "threadId": "c"
+        },
+        "state": "finished"
+      }
+    ],
+    "finished": 1,
+    "total": 3,
+    "unread": 1,
+    "working": 1
+  },
+  "type": "launch_fold"
+} satisfies HostFrame;
+
+export const host_frame__launch_fold_cleared = {
+  "launcher": {
+    "nodeId": "machine-a",
+    "threadId": "launcher"
+  },
+  "subId": "cards",
+  "type": "launch_fold"
 } satisfies HostFrame;
 
 export const host_frame__memory_status = {
@@ -5737,7 +6056,8 @@ export const host_frame__providers = {
         ],
         "status": "ready",
         "version": "2.1.4"
-      }
+      },
+      "showInteractionModeToggle": false
     }
   ],
   "subId": "s",
@@ -5922,7 +6242,8 @@ export const host_frame__providers_handoff = {
         ],
         "status": "ready",
         "version": "2.1.4"
-      }
+      },
+      "showInteractionModeToggle": false
     }
   ],
   "subId": "s",
@@ -5959,6 +6280,11 @@ export const host_frame__pull_request_changed = {
   "type": "pull_request_changed"
 } satisfies HostFrame;
 
+export const host_frame__screen_tab_cancel = {
+  "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
+  "type": "screen_tab_cancel"
+} satisfies HostFrame;
+
 export const host_frame__screen_tab_request = {
   "budgetMs": 5000,
   "deadlineAtMs": 1800000000000,
@@ -5983,12 +6309,15 @@ export const host_frame__settings = {
   "settings": {
     "agentToolListing": "core",
     "autoResumeLimitedThreads": false,
+    "automaticRuntimeUpdates": true,
+    "automaticServerUpdates": true,
     "computerUseEnabled": true,
     "cursorNameLabel": "minimal",
     "cursorWindowBorder": true,
     "disabledBuiltInSkills": [],
     "disabledGlobalSkills": [],
     "enableAgentThemeWrites": false,
+    "followChangeRequestTemplates": true,
     "goatBotAlerts": "needs_you",
     "keepAwakeWhileAgentsWork": true,
     "mcpServers": {},
@@ -6026,6 +6355,8 @@ export const host_frame__settings = {
         "time": "09:00"
       }
     ],
+    "sourceControlCustomInstructions": "",
+    "sourceControlWritingStyle": "repo_conventions",
     "storageCleanup": {
       "worktreeAfterDays": 7,
       "worktreeCleanupPreview": true,
@@ -6386,6 +6717,16 @@ export const host_frame__vcs_diff = {
   "type": "vcs_diff"
 } satisfies HostFrame;
 
+export const host_frame__vcs_diff_file_contents = {
+  "contents": {
+    "newContents": "line 1\nline 2 changed\n",
+    "oldContents": "line 1\nline 2\n"
+  },
+  "reqId": "example",
+  "threadId": "example",
+  "type": "vcs_diff_file_contents"
+} satisfies HostFrame;
+
 export const host_frame__vcs_diff_waiting = {
   "diff": {
     "files": [],
@@ -6515,12 +6856,15 @@ export const host_settings_file__example = {
   "settings": {
     "agentToolListing": "core",
     "autoResumeLimitedThreads": false,
+    "automaticRuntimeUpdates": true,
+    "automaticServerUpdates": true,
     "computerUseEnabled": true,
     "cursorNameLabel": "minimal",
     "cursorWindowBorder": true,
     "disabledBuiltInSkills": [],
     "disabledGlobalSkills": [],
     "enableAgentThemeWrites": false,
+    "followChangeRequestTemplates": true,
     "goatBotAlerts": "off",
     "keepAwakeWhileAgentsWork": true,
     "mcpServers": {},
@@ -6558,6 +6902,8 @@ export const host_settings_file__example = {
         "time": "09:00"
       }
     ],
+    "sourceControlCustomInstructions": "",
+    "sourceControlWritingStyle": "repo_conventions",
     "storageCleanup": {
       "worktreeAfterDays": 7,
       "worktreeCleanupPreview": true,
@@ -6584,6 +6930,8 @@ export const host_settings_file__future_values = {
   "settings": {
     "agentToolListing": "full",
     "autoResumeLimitedThreads": false,
+    "automaticRuntimeUpdates": true,
+    "automaticServerUpdates": true,
     "computerUseEnabled": true,
     "cursorNameLabel": "minimal",
     "cursorWindowBorder": true,
@@ -6594,6 +6942,7 @@ export const host_settings_file__future_values = {
       "goat:my-skill"
     ],
     "enableAgentThemeWrites": true,
+    "followChangeRequestTemplates": true,
     "goatBotAlerts": "digest_only",
     "keepAwakeWhileAgentsWork": true,
     "mcpServers": {
@@ -6643,6 +6992,8 @@ export const host_settings_file__future_values = {
         "time": "09:00"
       }
     ],
+    "sourceControlCustomInstructions": "",
+    "sourceControlWritingStyle": "repo_conventions",
     "storageCleanup": {
       "worktreeAfterDays": 7,
       "worktreeCleanupPreview": true,
@@ -6910,6 +7261,17 @@ export const log_event__fork_thread_created = {
     "root": "/repo",
     "worktreePath": null
   }
+} satisfies LogEvent;
+
+export const log_event__goal_updated = {
+  "goal": {
+    "objective": "Ship",
+    "status": "active",
+    "timeUsedSeconds": 3,
+    "tokenBudget": null,
+    "tokensUsed": 5
+  },
+  "type": "goal.updated"
 } satisfies LogEvent;
 
 export const log_event__input_accepted = {
@@ -8489,6 +8851,20 @@ export const log_line__fork_thread_created = {
     "root": "/repo",
     "worktreePath": null
   }
+} satisfies LogLine;
+
+export const log_line__goal_updated = {
+  "at": "2026-12-02T00:00:01Z",
+  "goal": {
+    "objective": "Ship",
+    "status": "active",
+    "timeUsedSeconds": 3,
+    "tokenBudget": null,
+    "tokensUsed": 5
+  },
+  "seq": 2,
+  "type": "goal.updated",
+  "v": 3
 } satisfies LogLine;
 
 export const log_line__input_accepted = {
@@ -12262,7 +12638,8 @@ export const server_provider_entry__codex = {
     ],
     "status": "ready",
     "version": "2.1.4"
-  }
+  },
+  "showInteractionModeToggle": false
 } satisfies ServerProviderEntry;
 
 export const server_provider_entry__codex_configured = {
@@ -12447,7 +12824,8 @@ export const server_provider_entry__codex_configured = {
     ],
     "status": "ready",
     "version": "2.1.4"
-  }
+  },
+  "showInteractionModeToggle": false
 } satisfies ServerProviderEntry;
 
 export const server_provider_entry__codex_signing_in = {
@@ -12639,7 +13017,8 @@ export const server_provider_entry__codex_signing_in = {
     ],
     "status": "ready",
     "version": "2.1.4"
-  }
+  },
+  "showInteractionModeToggle": false
 } satisfies ServerProviderEntry;
 
 export const server_provider_entry__usage = {
@@ -12818,6 +13197,7 @@ export const server_provider_entry__usage = {
     "status": "ready",
     "version": "2.1.4"
   },
+  "showInteractionModeToggle": false,
   "usage": {
     "checkedAt": "2026-11-30T00:00:00Z",
     "providerInstanceId": "codex",

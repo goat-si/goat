@@ -210,12 +210,21 @@ fn sanitize_skill_paths(
 
 fn codex_commands(_managed: bool) -> Vec<goat2_contracts::ServerProviderSlashCommand> {
     use goat2_contracts::ServerProviderSlashCommand as Command;
-    // Goal and feedback require native dispatch and are advertised only once that lands.
-    vec![Command {
-        name: "compact".into(),
-        description: Some("Summarize the conversation and reduce context usage".into()),
-        input: None,
-    }]
+    // Feedback still requires native dispatch.
+    vec![
+        Command {
+            name: "compact".into(),
+            description: Some("Summarize the conversation and reduce context usage".into()),
+            input: None,
+        },
+        Command {
+            name: "goal".into(),
+            description: Some("Set a goal Codex keeps working toward until it is done".into()),
+            input: Some(goat2_contracts::ServerProviderSlashCommandInput {
+                hint: "Objective, or pause, resume, clear".into(),
+            }),
+        },
+    ]
 }
 
 /// Probe the Codex this factory would start.
@@ -1253,7 +1262,11 @@ fn account_status(
         ServerProviderAuthStatus::Unknown
     });
     if let Some(a) = &account.account {
-        let kind = a.get("type").and_then(Value::as_str);
+        let kind = a
+            .get("type")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|k| !k.is_empty());
         auth.auth_type = kind.map(str::to_string);
         auth.label = match kind {
             Some("apiKey") => Some("OpenAI API Key".into()),
@@ -1268,6 +1281,7 @@ fn account_status(
             auth.email = a
                 .get("email")
                 .and_then(Value::as_str)
+                .map(str::trim)
                 .filter(|e| !e.is_empty())
                 .map(str::to_string);
         }
@@ -2009,7 +2023,8 @@ async fn cli_version(
     if !summary.status.is_some_and(|s| s.success()) {
         return Ok(None);
     }
-    Ok(version_from_cli_output(&String::from_utf8_lossy(&output)))
+    Ok(version_from_cli_output(&String::from_utf8_lossy(&output))
+        .or_else(|| version_from_cli_output(&child.stderr_tail())))
 }
 
 fn could_not_start(program: &Path) -> String {
@@ -2137,19 +2152,20 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&normal).unwrap(),
             json!([
-                {"name":"compact","description":"Summarize the conversation and reduce context usage"}
+                {"name":"compact","description":"Summarize the conversation and reduce context usage"},
+                {"name":"goal","description":"Set a goal Codex keeps working toward until it is done","input":{"hint":"Objective, or pause, resume, clear"}}
             ])
         );
         assert_eq!(
             normal.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
-            ["compact"]
+            ["compact", "goal"]
         );
         assert_eq!(
             codex_commands(true)
                 .iter()
                 .map(|c| c.name.as_str())
                 .collect::<Vec<_>>(),
-            ["compact"]
+            ["compact", "goal"]
         );
     }
 

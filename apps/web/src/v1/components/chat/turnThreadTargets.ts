@@ -9,8 +9,10 @@ export interface TurnThreadTarget {
   readonly threadId: string;
   readonly title: string | null;
   readonly via: "launch" | "send";
-  /** The machine the thread runs on when it is not this environment's. */
+  /** The machine the thread runs on when it is not this environment's: the label the call named it by... */
   readonly host: string | null;
+  /** ...and its node id when the result names the peer (a launch or send over Pen 2). */
+  readonly nodeId: string | null;
 }
 
 export function turnThreadTargetsEqual(
@@ -24,7 +26,8 @@ export function turnThreadTargetsEqual(
         target.threadId === right[index]?.threadId &&
         target.title === right[index]?.title &&
         target.via === right[index]?.via &&
-        target.host === right[index]?.host,
+        target.host === right[index]?.host &&
+        target.nodeId === right[index]?.nodeId,
     )
   );
 }
@@ -34,16 +37,33 @@ function collectTurnThreadTargets(
   timelineEntries: ReadonlyArray<TimelineEntry>,
 ): ReadonlyMap<RunId, TurnThreadTarget[]> {
   const byRun = new Map<RunId, TurnThreadTarget[]>();
-  const add = (runId: RunId | null | undefined, target: TurnThreadTarget) => {
+  // thread_created items name no machine (a remote launch's too); only the launch call that made one places it.
+  const created = new Set<TurnThreadTarget>();
+  const placesCreated = (item: TurnThreadTarget, call: TurnThreadTarget) =>
+    created.has(item) && call.via === "launch" && !created.has(call);
+  const add = (runId: RunId | null | undefined, target: TurnThreadTarget, fromItem = false) => {
     if (runId == null) return;
     const targets = byRun.get(runId) ?? [];
     const same = targets.find(
-      (existing) => existing.threadId === target.threadId && existing.host === target.host,
+      (existing) =>
+        existing.threadId === target.threadId &&
+        ((existing.host === target.host && existing.nodeId === target.nodeId) ||
+          (fromItem ? existing.via === "launch" && !created.has(existing) : placesCreated(existing, target))),
     );
-    if (same === undefined) targets.push(target);
-    // A launch outranks a later send to the same thread; a title fills in when first known.
-    else if (same.title === null && target.title !== null)
-      targets[targets.indexOf(same)] = { ...same, title: target.title };
+    if (same === undefined) {
+      targets.push(target);
+      if (fromItem) created.add(target);
+    }
+    // A launch outranks a later send to the same thread; a title and machine fill in when first known.
+    else {
+      const placedBy = created.has(same) ? target : same;
+      targets[targets.indexOf(same)] = {
+        ...same,
+        title: same.title ?? target.title,
+        host: placedBy.host,
+        nodeId: placedBy.nodeId,
+      };
+    }
     byRun.set(runId, targets);
   };
   for (const entry of timelineEntries) {
@@ -54,12 +74,11 @@ function collectTurnThreadTargets(
           ? entry.projectedItem
           : undefined;
     if (projected?.item.type === "thread_created") {
-      add(projected.item.runId, {
-        threadId: projected.item.targetThreadId,
-        title: projected.item.title,
-        via: "launch",
-        host: null,
-      });
+      add(
+        projected.item.runId,
+        { threadId: projected.item.targetThreadId, title: projected.item.title, via: "launch", host: null, nodeId: null },
+        true,
+      );
       continue;
     }
     if (entry.kind !== "work") continue;
@@ -70,7 +89,8 @@ function collectTurnThreadTargets(
         threadId,
         title: call.kind === "send" || call.threadIds.length > 1 ? null : call.title,
         via: call.kind === "send" ? "send" : "launch",
-        host: call.kind === "ssh_launch" || call.kind === "send" ? call.host : null,
+        host: call.host,
+        nodeId: call.nodeId,
       });
     }
   }

@@ -41,6 +41,8 @@
     "snoozeLimitedThreads": false,
     "autoResumeLimitedThreads": false,
     "keepAwakeWhileAgentsWork": true,
+    "automaticRuntimeUpdates": true,
+    "automaticServerUpdates": true,
     "computerUseEnabled": true,
     "showAgentCursor": true,
     "cursorNameLabel": "minimal",
@@ -63,6 +65,9 @@
       "worktreeKeepRecent": 15,
       "worktreeCleanupPreview": true,
       "worktreeSnapshotDays": 30
-    }
+    },
+    "sourceControlWritingStyle": "repo_conventions",
+    "sourceControlCustomInstructions": "",
+    "followChangeRequestTemplates": true
   }
 }

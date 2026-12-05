@@ -13,9 +13,8 @@ use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
 use super::{panel_machine, panel_thread_id};
 use crate::api::{Reason, command_error};
-use crate::mcp::remote_dispatch::PeerDialer;
-use crate::remote_links::{HelloCheck, read_hello, ws_config};
-use crate::ws::peer::{MESH_CAP_UI_REMOTE_PANELS, PEER_CARDS_PATH, PEER_PANEL_STREAM_PATH, PeerIo};
+use crate::ws::peer::{MESH_CAP_UI_REMOTE_PANELS, PEER_PANEL_STREAM_PATH, PeerIo};
+use crate::ws::peer_open::{OpenRefusal, open_capable};
 use crate::ws::{Sub, Tx, WsHost, error, send};
 
 type TerminalInputMap =
@@ -342,20 +341,20 @@ pub(in crate::ws) fn handle_ui_frame(
             subs.insert(sub_id, Sub::new(handle, None, live));
             None
         }
-        ClientFrame::WorkspaceAssetUrl { req_id, .. } => {
-            send(
-                tx,
-                HostFrame::command_err(
-                    req_id,
-                    command_error(
-                        Reason::NotAvailable,
-                        format!(
-                            "Binary and media file preview on {} isn't available yet",
-                            machine_label(&machine)
-                        ),
-                    ),
-                ),
-            );
+        ClientFrame::WorkspaceAssetUrl { ref req_id, .. } => {
+            // H3: that machine mints the URL, this host serves its bytes over the peer link.
+            let (host, tx, req_id) = (host.clone(), tx.clone(), req_id.clone());
+            let frame = frame.clone();
+            tokio::spawn(async move {
+                let reply = Box::pin(host.remote_asset_url(&machine, frame)).await;
+                send(
+                    &tx,
+                    match reply {
+                        Ok(value) => HostFrame::command_ok(req_id, value),
+                        Err(error) => HostFrame::command_err(req_id, error),
+                    },
+                );
+            });
             None
         }
         other => {
@@ -386,10 +385,11 @@ async fn forward_unary(
 ) {
     let is_vcs_diff = matches!(*frame, ClientFrame::VcsDiff { .. });
     let is_vcs_patch = matches!(*frame, ClientFrame::VcsPatch { .. });
+    let is_vcs_file_contents = matches!(*frame, ClientFrame::VcsDiffFileContents { .. });
     let req_id = match &*frame {
-        ClientFrame::VcsDiff { req_id, .. } | ClientFrame::VcsPatch { req_id, .. } => {
-            req_id.clone()
-        }
+        ClientFrame::VcsDiff { req_id, .. }
+        | ClientFrame::VcsPatch { req_id, .. }
+        | ClientFrame::VcsDiffFileContents { req_id, .. } => req_id.clone(),
         _ => match serde_json::to_value(&*frame)
             .ok()
             .and_then(|v| v.get("reqId").and_then(Value::as_str).map(str::to_owned))
@@ -408,7 +408,7 @@ async fn forward_unary(
                 Reason::InvalidRequest,
                 "remote panel request requires threadId",
             );
-            if is_vcs_diff || is_vcs_patch {
+            if is_vcs_diff || is_vcs_patch || is_vcs_file_contents {
                 error(&tx, None, Some(req_id), &err.reason, &err.message);
             } else {
                 send(&tx, HostFrame::command_err(req_id, err));
@@ -463,6 +463,28 @@ async fn forward_unary(
                         ),
                     ),
                 }
+            } else if is_vcs_file_contents {
+                match serde_json::from_value(value) {
+                    Ok(contents) => send(
+                        &tx,
+                        HostFrame::VcsDiffFileContents {
+                            machine: Some(actual_machine),
+                            req_id,
+                            thread_id,
+                            contents,
+                        },
+                    ),
+                    Err(_) => error(
+                        &tx,
+                        None,
+                        Some(req_id),
+                        "remote_error",
+                        format!(
+                            "{} returned an invalid diff file contents response",
+                            machine_label(&machine)
+                        ),
+                    ),
+                }
             } else {
                 match serde_json::from_value::<CommandValue>(value) {
                     Ok(cmd_val) => send(&tx, HostFrame::command_ok(req_id, cmd_val)),
@@ -483,7 +505,7 @@ async fn forward_unary(
             }
         }
         Err(err) => {
-            if is_vcs_diff || is_vcs_patch {
+            if is_vcs_diff || is_vcs_patch || is_vcs_file_contents {
                 error(&tx, None, Some(req_id), &err.reason, &err.message);
             } else {
                 send(&tx, HostFrame::command_err(req_id, err));
@@ -497,36 +519,6 @@ pub(super) enum StreamKind {
     Terminal,
     Workspace,
     PullRequest,
-}
-
-async fn open_panel_stream(
-    dialer: &dyn PeerDialer,
-    machine: &MachineRef,
-    path: &str,
-) -> Result<(WebSocketStream<PeerIo>, crate::remote_links::PeerHello), ()> {
-    let opened = dialer
-        .open_rpc_stream(&machine.node_id)
-        .await
-        .map_err(|_| ())?;
-    if opened.expect_device.as_deref() != Some(machine.node_id.as_str()) {
-        return Err(());
-    }
-    let (mut socket, _) = tokio_tungstenite::client_async_with_config(
-        format!("ws://goat2{path}"),
-        opened.stream,
-        Some(ws_config()),
-    )
-    .await
-    .map_err(|_| ())?;
-    let hello = read_hello(
-        &mut socket,
-        &HelloCheck {
-            expect_device: opened.expect_device,
-        },
-    )
-    .await
-    .map_err(|_| ())?;
-    Ok((socket, hello))
 }
 
 async fn write_message(socket: &mut WebSocketStream<PeerIo>, msg: Message) -> bool {
@@ -570,35 +562,16 @@ async fn forward_panel_stream(
         fail("remote_unreachable", offline());
         return;
     };
-    let setup = async {
-        let (cards, hello) = open_panel_stream(&*dialer, &machine, PEER_CARDS_PATH)
-            .await
-            .map_err(|_| false)?;
-        drop(cards);
-        if !hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == MESH_CAP_UI_REMOTE_PANELS)
-        {
-            return Err(true);
-        }
-        open_panel_stream(&*dialer, &machine, PEER_PANEL_STREAM_PATH)
-            .await
-            .map_err(|_| false)
-    };
+    // One dial: the panel stream's own hello says whether the owner serves remote panels.
+    let setup = open_capable(
+        &*dialer,
+        &machine,
+        PEER_PANEL_STREAM_PATH,
+        MESH_CAP_UI_REMOTE_PANELS,
+    );
     let (mut socket, _hello) = match tokio::time::timeout(Duration::from_secs(10), setup).await {
-        Ok(Ok(result))
-            if result
-                .1
-                .hello
-                .capabilities
-                .iter()
-                .any(|c| c == MESH_CAP_UI_REMOTE_PANELS) =>
-        {
-            result
-        }
-        Ok(Err(true)) => {
+        Ok(Ok(opened)) => (opened.socket, opened.hello),
+        Ok(Err(OpenRefusal::Outdated)) => {
             fail(
                 "remote_outdated",
                 format!(

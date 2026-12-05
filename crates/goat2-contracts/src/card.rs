@@ -9,6 +9,8 @@ use crate::limits::{CARD_EXCERPT_MAX_CHARS, CARD_TITLE_MAX_CHARS, NEEDS_YOU_SUMM
 use crate::log::Fold;
 use crate::model::{ModelSelection, ProviderInteractionMode, RuntimeMode};
 
+pub use crate::goal::{ProviderGoal, ProviderGoalStatus};
+
 crate::open_enum! {
     pub enum TitleRegenerationOutcome {
         Renamed => "renamed",
@@ -106,6 +108,21 @@ crate::open_enum! {
     Worker => "worker",
     /// Started by a person.
     User => "user",
+    }
+}
+
+crate::open_enum! {
+    /// What a bot dispatched a thread for (S1b, owner decision D5): the Threads list's
+    /// `Bots · N running` row counts a bot's threads whose kind is `coding` and whose
+    /// `activeRunId` is set. GOAT 1 recorded the same on its launcher as `workKind`
+    /// (`coding | chore`, goat `packages/contracts/src/channelChildWork.ts:37` @916b5ccc1b2);
+    /// GOAT 2 names v1's `chore` `general`. A value written by a newer build reads as
+    /// [BotWorkKind::Unknown], which a client must not count as coding.
+    pub enum BotWorkKind => BotWorkKindKnown {
+    /// Code work: a client lists it with the bot's running coding threads.
+    Coding => "coding",
+    /// Any other work a bot does (answers, chats, chores): a client keeps it under the bot.
+    General => "general",
     }
 }
 
@@ -483,6 +500,10 @@ pub struct ThreadCard {
     #[ts(optional)]
     #[schemars(with = "bool")]
     pub has_delivered_conversation: Option<bool>,
+    /// The latest provider goal, absent after it is cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub goal: Option<ProviderGoal>,
     /// Effective host-projected mode; not a durable thread setting.
     #[serde(
         default,
@@ -586,6 +607,22 @@ pub struct ThreadCard {
     #[ts(optional)]
     #[schemars(with = "crate::LaunchLineage")]
     pub launched_by: Option<crate::LaunchLineage>,
+    /// What the bot that started this thread dispatched it for ([BotWorkKind]), recorded once by
+    /// the host when the thread is created (`thread.created` `botWorkKind`) and never changed.
+    /// Set only on threads a bot's thread started or launched (a registered bot's session thread,
+    /// or a thread that itself carries a kind; a card's `botId` alone does not count): the bot's
+    /// `botWorkKind` argument, else GOAT 1's rule (a worktree outside Scratch is `coding`,
+    /// anything else `general`). Absent-only; null is invalid. Absent means not a bot's work, or
+    /// unknown on a card created before S1b or relayed from an older host; a client never counts
+    /// an absent kind as coding. Whether the thread runs is `activeRunId`, never `status`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "BotWorkKind")]
+    pub bot_work_kind: Option<BotWorkKind>,
     /// The main thread for a side chat (v1 `sideChatOf`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -793,6 +830,20 @@ pub struct ThreadCard {
     #[serde(default, skip_serializing_if = "is_false")]
     #[ts(as = "Option<bool>", optional)]
     pub unread: bool,
+    /// Host-derived active timer snooze wake timestamp (RFC 3339 UTC). Set when the host's
+    /// snooze timer retires an expired snooze; cleared when `mark_read` advances `lastReadSeq`
+    /// past the wake seq, when a person replies, or when the thread is snoozed, settled,
+    /// archived, or pinned at/after the wake. Manual unsnooze never sets `woke_at`. Derived by
+    /// the host from `~/.goat2/ui-state.json` on serve, never written to `card.json` or
+    /// `goat.jsonl`. Omitted when None.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::rfc3339_opt"
+    )]
+    #[ts(optional = nullable, as = "Option<String>")]
+    #[schemars(with = "Option<String>")]
+    pub woke_at: Option<String>,
     /// The last finished run's token usage (v1 provider thread `contextUsage`), folded from
     /// `run.finished.tokenUsage`; a run without one keeps the previous value. Live numbers during a
     /// run arrive as the non-stored `thread_usage` frame.
@@ -809,7 +860,8 @@ pub struct ThreadCard {
 
 /// `threads/<threadId>/card.json`: `{"v":1,"card":ThreadCard,"fold":Fold}`, replaced atomically. `v` is
 /// [crate::limits::CARD_FILE_PENDING_HANDOFF_VERSION] (2) while the fold holds a pending handoff
-/// ([CardFile::version_for]; C5-24); the card index row stores the same document.
+/// ([CardFile::version_for]; C5-24). A card with a goal uses
+/// [crate::limits::CARD_FILE_GOAL_VERSION]; the card index row stores the same document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CardFile {
@@ -819,10 +871,10 @@ pub struct CardFile {
 }
 
 impl CardFile {
-    /// A card file at [CardFile::version_for] its fold.
+    /// A card file at [CardFile::version_for_card] its card and fold.
     pub fn new(card: ThreadCard, fold: Fold) -> Self {
         Self {
-            v: Self::version_for(&fold),
+            v: Self::version_for_card(&card, &fold),
             card,
             fold,
         }
@@ -835,6 +887,15 @@ impl CardFile {
             crate::limits::CARD_FILE_PENDING_HANDOFF_VERSION
         } else {
             crate::limits::CARD_FILE_FORMAT_VERSION
+        }
+    }
+
+    /// Version a cached card and its fold, including the goal downgrade fence.
+    pub fn version_for_card(card: &ThreadCard, fold: &Fold) -> u32 {
+        if card.goal.is_some() {
+            crate::limits::CARD_FILE_GOAL_VERSION
+        } else {
+            Self::version_for(fold)
         }
     }
 }

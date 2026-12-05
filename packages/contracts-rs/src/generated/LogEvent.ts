@@ -2,6 +2,7 @@
 import type { Checkpoint } from "./Checkpoint.ts";
 import type { ChildReported } from "./ChildReported.ts";
 import type { ChildStarted } from "./ChildStarted.ts";
+import type { GoalUpdated } from "./GoalUpdated.ts";
 import type { InputAccepted } from "./InputAccepted.ts";
 import type { InputChanged } from "./InputChanged.ts";
 import type { InputDelivered } from "./InputDelivered.ts";
@@ -18,6 +19,6 @@ import type { ThreadCreated } from "./ThreadCreated.ts";
 import type { UserNotified } from "./UserNotified.ts";
 
 /**
- * The 17 log events.
+ * The log events.
  */
-export type LogEvent = { "type": "thread.created" } & ThreadCreated | { "type": "thread.changed" } & ThreadChanged | { "type": "input.accepted" } & InputAccepted | { "type": "input.changed" } & InputChanged | { "type": "input.delivered" } & InputDelivered | { "type": "input.steering" } & InputSteering | { "type": "run.started" } & RunStarted | { "type": "run.accepted" } & RunAccepted | { "type": "item.completed" } & ItemCompleted | { "type": "request.opened" } & RequestOpened | { "type": "request.resolved" } & RequestResolved | { "type": "run.finished" } & RunFinished | { "type": "child.started" } & ChildStarted | { "type": "child.reported" } & ChildReported | { "type": "user.notified" } & UserNotified | { "type": "checkpoint" } & Checkpoint | { "type": "provider.switched" } & ProviderSwitched;
+export type LogEvent = { "type": "goal.updated" } & GoalUpdated | { "type": "thread.created" } & ThreadCreated | { "type": "thread.changed" } & ThreadChanged | { "type": "input.accepted" } & InputAccepted | { "type": "input.changed" } & InputChanged | { "type": "input.delivered" } & InputDelivered | { "type": "input.steering" } & InputSteering | { "type": "run.started" } & RunStarted | { "type": "run.accepted" } & RunAccepted | { "type": "item.completed" } & ItemCompleted | { "type": "request.opened" } & RequestOpened | { "type": "request.resolved" } & RequestResolved | { "type": "run.finished" } & RunFinished | { "type": "child.started" } & ChildStarted | { "type": "child.reported" } & ChildReported | { "type": "user.notified" } & UserNotified | { "type": "checkpoint" } & Checkpoint | { "type": "provider.switched" } & ProviderSwitched;

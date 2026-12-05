@@ -2834,3 +2834,383 @@ async fn diff_list_bounds_restore_safety_by_baseline_budget() {
     assert_eq!(list.restore_safety, None);
     drop(held);
 }
+
+#[tokio::test]
+async fn file_contents_serves_change_new_deleted_and_renames_from_issued_commits() {
+    let fx = Fixture::new();
+    let long_old: String = (1..=40).map(|i| format!("line-{i}\n")).collect();
+    write(&fx.repo, "change.txt", &long_old);
+    write(&fx.repo, "delete.txt", "gone-old\n");
+    write(&fx.repo, "rename_pure_old.txt", "pure-1\npure-2\n");
+    write(
+        &fx.repo,
+        "rename_chg_old.txt",
+        "chg-1\nchg-2\nchg-3\nchg-4\n",
+    );
+    git(&fx.repo, &["add", "-A"]);
+    git(&fx.repo, &["commit", "-q", "-m", "fixture-base"]);
+
+    let long_new = long_old.replace("line-30\n", "line-30-edited\n");
+    write(&fx.repo, "change.txt", &long_new);
+    write(&fx.repo, "added.txt", "brand-new\n");
+    std::fs::remove_file(fx.repo.join("delete.txt")).unwrap();
+    std::fs::rename(
+        fx.repo.join("rename_pure_old.txt"),
+        fx.repo.join("rename_pure_new.txt"),
+    )
+    .unwrap();
+    std::fs::remove_file(fx.repo.join("rename_chg_old.txt")).unwrap();
+    write(
+        &fx.repo,
+        "rename_chg_new.txt",
+        "chg-1\nchg-2-mod\nchg-3\nchg-4\n",
+    );
+
+    let list = fx.list(DiffScope::Uncommitted).await;
+    assert_eq!(list.state, DiffListState::Ready);
+    let from = list.from.as_deref().expect("from oid");
+    let to = list.to.as_deref().expect("to oid");
+
+    // Mutate disk after vcs_diff; snapshot reads must still match the issued (from, to) commits.
+    write(&fx.repo, "change.txt", "mutated-after-vcs-diff\n");
+
+    let changed = fx
+        .svc
+        .file_contents(
+            &fx.thread,
+            fx.cwd(),
+            from,
+            to,
+            "change.txt",
+            "change.txt",
+            DiffFileChangeType::Change,
+        )
+        .await
+        .expect("change contents");
+    assert_eq!(changed.old_contents, long_old);
+    assert_eq!(changed.new_contents, long_new);
+
+    let added = fx
+        .svc
+        .file_contents(
+            &fx.thread,
+            fx.cwd(),
+            from,
+            to,
+            "added.txt",
+            "added.txt",
+            DiffFileChangeType::New,
+        )
+        .await
+        .expect("new contents");
+    assert_eq!(added.old_contents, "");
+    assert_eq!(added.new_contents, "brand-new\n");
+
+    let deleted = fx
+        .svc
+        .file_contents(
+            &fx.thread,
+            fx.cwd(),
+            from,
+            to,
+            "delete.txt",
+            "delete.txt",
+            DiffFileChangeType::Deleted,
+        )
+        .await
+        .expect("deleted contents");
+    assert_eq!(deleted.old_contents, "gone-old\n");
+    assert_eq!(deleted.new_contents, "");
+
+    let pure_rename = fx
+        .svc
+        .file_contents(
+            &fx.thread,
+            fx.cwd(),
+            from,
+            to,
+            "rename_pure_old.txt",
+            "rename_pure_new.txt",
+            DiffFileChangeType::RenamePure,
+        )
+        .await
+        .expect("pure rename contents");
+    assert_eq!(pure_rename.old_contents, "pure-1\npure-2\n");
+    assert_eq!(pure_rename.new_contents, "pure-1\npure-2\n");
+
+    let changed_rename = fx
+        .svc
+        .file_contents(
+            &fx.thread,
+            fx.cwd(),
+            from,
+            to,
+            "rename_chg_old.txt",
+            "rename_chg_new.txt",
+            DiffFileChangeType::RenameChanged,
+        )
+        .await
+        .expect("changed rename contents");
+    assert_eq!(changed_rename.old_contents, "chg-1\nchg-2\nchg-3\nchg-4\n");
+    assert_eq!(
+        changed_rename.new_contents,
+        "chg-1\nchg-2-mod\nchg-3\nchg-4\n"
+    );
+}
+
+#[tokio::test]
+async fn file_contents_refuses_unissued_invalid_binary_and_over_limit_files() {
+    let fx = Fixture::new();
+    std::fs::write(fx.repo.join("bin.dat"), b"abc\x00def").unwrap();
+    let exact_limit = "x".repeat(DIFF_FILE_CONTENTS_MAX_BYTES);
+    let over_limit = "y".repeat(DIFF_FILE_CONTENTS_MAX_BYTES + 1);
+    write(&fx.repo, "exact.txt", &exact_limit);
+    write(&fx.repo, "over.txt", &over_limit);
+
+    let list = fx.list(DiffScope::Uncommitted).await;
+    assert_eq!(list.state, DiffListState::Ready);
+    let from = list.from.as_deref().expect("from oid");
+    let to = list.to.as_deref().expect("to oid");
+
+    // Exact 1 MiB limit succeeds.
+    let exact = fx
+        .svc
+        .file_contents(
+            &fx.thread,
+            fx.cwd(),
+            from,
+            to,
+            "exact.txt",
+            "exact.txt",
+            DiffFileChangeType::New,
+        )
+        .await
+        .expect("exact 1 MiB blob should succeed");
+    assert_eq!(exact.new_contents.len(), DIFF_FILE_CONTENTS_MAX_BYTES);
+
+    // 1 MiB + 1 byte fails with TooLarge matching v1 message.
+    let too_large = fx
+        .svc
+        .file_contents(
+            &fx.thread,
+            fx.cwd(),
+            from,
+            to,
+            "over.txt",
+            "over.txt",
+            DiffFileChangeType::New,
+        )
+        .await
+        .expect_err("over 1 MiB blob must fail");
+    assert!(
+        matches!(too_large, DiffFileContentsError::TooLarge(_)),
+        "expected TooLarge, got {too_large:?}"
+    );
+    assert_eq!(
+        too_large.to_string(),
+        "Diff file 'over.txt' exceeds the 1 MB expansion limit."
+    );
+
+    // Binary file with NUL byte fails with Binary matching v1 message.
+    let binary = fx
+        .svc
+        .file_contents(
+            &fx.thread,
+            fx.cwd(),
+            from,
+            to,
+            "bin.dat",
+            "bin.dat",
+            DiffFileChangeType::New,
+        )
+        .await
+        .expect_err("binary blob must fail");
+    assert!(
+        matches!(binary, DiffFileContentsError::Binary(_)),
+        "expected Binary, got {binary:?}"
+    );
+    assert_eq!(binary.to_string(), "Cannot expand binary file 'bin.dat'.");
+
+    // Unissued path, invalid OID, and traversal paths are refused.
+    for (bad_from, bad_to, bad_path) in [
+        (from, to, "a.txt"),
+        ("HEAD", to, "exact.txt"),
+        (from, to, "../exact.txt"),
+        (from, to, "./exact.txt"),
+        (from, to, "/exact.txt"),
+    ] {
+        let err = fx
+            .svc
+            .file_contents(
+                &fx.thread,
+                fx.cwd(),
+                bad_from,
+                bad_to,
+                bad_path,
+                bad_path,
+                DiffFileChangeType::New,
+            )
+            .await
+            .expect_err("invalid or unissued file_contents must fail");
+        assert!(
+            matches!(err, DiffFileContentsError::Invalid(_)),
+            "expected Invalid for ({bad_from}, {bad_to}, {bad_path}), got {err:?}"
+        );
+    }
+}
+
+// GOAT 1 #3703 (R2 P1, goat2_p0_worktree_safety): a run start in a folder around or inside a
+// folder being restored waits for the restore, as v1 reserveTurnStart, not only one in the same folder.
+#[tokio::test]
+async fn a_run_start_in_an_overlapping_folder_waits_for_a_restore() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "turn1\n"))
+        .await;
+    write(&fx.repo, "a.txt", "dirty\n");
+    std::fs::create_dir_all(fx.repo.join("sub")).unwrap();
+    let (entered, release) = fx.svc.arm_restore_pause();
+    let restore = {
+        let (svc, thread, cwd) = (fx.svc.clone(), fx.thread.clone(), fx.cwd().to_owned());
+        tokio::spawn(async move { svc.restore_checkpoint(&thread, &cwd, 1).await })
+    };
+    entered.await.unwrap();
+    let around = fx.repo.parent().unwrap().to_string_lossy().into_owned();
+    let inside = fx.repo.join("sub").to_string_lossy().into_owned();
+    for folder in [&around, &inside] {
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(300),
+                fx.svc.wait_while_restoring(folder)
+            )
+            .await
+            .is_err(),
+            "a run start in {folder} went ahead during the restore"
+        );
+    }
+    release.send(()).unwrap();
+    restore.await.unwrap().unwrap();
+    for folder in [&around, &inside] {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            fx.svc.wait_while_restoring(folder),
+        )
+        .await
+        .unwrap();
+    }
+}
+
+// The other order (R2 P1): a run start already under way in an overlapping folder (here inside it,
+// held in its baseline by the folder lock) when a restore begins: the restore waits for it.
+#[tokio::test]
+async fn a_restore_waits_for_an_overlapping_run_start_under_way() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "turn1\n"))
+        .await;
+    write(&fx.repo, "a.txt", "dirty\n");
+    let sub = fx.repo.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(fx.data.join("threads").join("thread-2")).unwrap();
+    let lock = fx.svc.lock_for(&sub);
+    let idle = std::sync::Arc::strong_count(&lock);
+    let held = lock.clone().lock_owned().await;
+    let start = {
+        let (svc, cwd) = (fx.svc.clone(), sub.to_string_lossy().into_owned());
+        tokio::spawn(async move {
+            svc.before_run(&ThreadId::new("thread-2"), &cwd, &RunId::new("run-other"))
+                .await
+        })
+    };
+    // Under way: its baseline took the folder lock's handle and waits on it (bounded poll).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::sync::Arc::strong_count(&lock) <= idle + 1 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the start never reached its baseline"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let mut restore = {
+        let (svc, thread, cwd) = (fx.svc.clone(), fx.thread.clone(), fx.cwd().to_owned());
+        tokio::spawn(async move { svc.restore_checkpoint(&thread, &cwd, 1).await })
+    };
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(500), &mut restore)
+            .await
+            .is_err(),
+        "the restore rewrote files while a run start was under way inside its folder"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
+        "dirty\n"
+    );
+    drop(held);
+    start.await.unwrap();
+    restore.await.unwrap().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
+        "turn1\n"
+    );
+}
+
+// backlog P1.md:318 (marker half): the host marks the turns a file restore undid, keeps the marks
+// across a restart (not in a browser), takes them back on Undo and puts them back on a second
+// Undo; a new run start keeps the marks but drops what an Undo took back; a bad file is no marks.
+#[tokio::test]
+async fn reverted_turns_are_marked_by_the_host_and_follow_undo() {
+    let fx = Fixture::new();
+    for (run, text) in [("run-1", "one\n"), ("run-2", "two\n"), ("run-3", "three\n")] {
+        fx.run_turn(run, |repo| write(repo, "a.txt", text)).await;
+    }
+    let marked = |list: &goat2_contracts::DiffList| -> Vec<u32> {
+        list.turns
+            .iter()
+            .filter(|t| t.reverted)
+            .map(|t| t.turn)
+            .collect()
+    };
+    assert!(marked(&fx.list(DiffScope::Turn).await).is_empty());
+
+    fx.svc
+        .restore_checkpoint(&fx.thread, fx.cwd(), 1)
+        .await
+        .unwrap();
+    assert_eq!(marked(&fx.list(DiffScope::Turn).await), vec![2, 3]);
+    // A restart (another service on the same data folder) reads them back.
+    let restarted = Fixture {
+        svc: CheckpointService::new(&fx.data),
+        ..fx
+    };
+    let fx = restarted;
+    assert_eq!(marked(&fx.list(DiffScope::Turn).await), vec![2, 3]);
+
+    fx.svc.undo_restore(&fx.thread, fx.cwd()).await.unwrap();
+    assert!(
+        marked(&fx.list(DiffScope::Turn).await).is_empty(),
+        "Undo takes them back"
+    );
+    fx.svc.undo_restore(&fx.thread, fx.cwd()).await.unwrap();
+    assert_eq!(
+        marked(&fx.list(DiffScope::Turn).await),
+        vec![2, 3],
+        "Undo of the Undo"
+    );
+
+    fx.svc.undo_restore(&fx.thread, fx.cwd()).await.unwrap();
+    fx.run_turn("run-4", |repo| write(repo, "a.txt", "four\n"))
+        .await;
+    assert!(marked(&fx.list(DiffScope::Turn).await).is_empty());
+
+    fx.svc
+        .restore_checkpoint(&fx.thread, fx.cwd(), 2)
+        .await
+        .unwrap();
+    assert_eq!(marked(&fx.list(DiffScope::Turn).await), vec![3, 4]);
+    let file = fx.data.join("threads/thread-1/checkpoints/reverts.json");
+    std::fs::write(&file, b"{ not json").unwrap();
+    let list = fx.list(DiffScope::Turn).await;
+    assert_eq!(list.state, DiffListState::Ready);
+    assert!(
+        marked(&list).is_empty(),
+        "an unreadable file is no marks, never a failure"
+    );
+}

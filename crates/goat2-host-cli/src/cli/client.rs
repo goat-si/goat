@@ -334,6 +334,7 @@ impl HostClient {
         let sub_id = self.next_id("settings");
         self.send_frame(&ClientFrame::SubscribeSettings {
             sub_id: sub_id.clone(),
+            machine: None,
         })
         .await?;
 
@@ -366,6 +367,7 @@ impl HostClient {
         let sub_id = self.next_id("providers");
         self.send_frame(&ClientFrame::SubscribeProviders {
             sub_id: sub_id.clone(),
+            machine: None,
         })
         .await?;
 
@@ -431,6 +433,7 @@ impl HostClient {
             sub_id: sub_id.clone(),
             after: None,
             include_remote: None,
+            options: None,
         })
         .await?;
 
@@ -678,7 +681,7 @@ impl HostClient {
 /// Executes one parsed CLI command against the verified host at `data_dir`.
 pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
     match command {
-        CliCommand::Help => CliOutcome::Applied(json!({})),
+        CliCommand::Help | CliCommand::Version => CliOutcome::Applied(json!({})),
         CliCommand::SettingsGet { key } => execute_settings_get(data_dir, key.as_deref()).await,
         CliCommand::SettingsSet { key, value } => execute_settings_set(data_dir, key, value).await,
         CliCommand::ProviderList => execute_provider_list(data_dir).await,
@@ -1023,6 +1026,7 @@ async fn execute_provider_toggle(data_dir: &Path, instance_id: &str, enabled: bo
         display_name: entry.display_name,
         config: ProviderConfigPatch::default(),
         environment: Vec::new(),
+        machine: None,
     };
 
     let res = client.send_command(&req_id, &frame, COMMAND_TIMEOUT).await;
@@ -1097,6 +1101,7 @@ async fn execute_provider_update(
         display_name: entry.display_name,
         config,
         environment: Vec::new(),
+        machine: None,
     };
 
     let res = client.send_command(&req_id, &frame, COMMAND_TIMEOUT).await;
@@ -1160,6 +1165,7 @@ async fn execute_provider_default(
         display_name: entry.display_name,
         config: ProviderConfigPatch::default(),
         environment: Vec::new(),
+        machine: None,
     };
 
     if let Err(err) = client
@@ -1190,6 +1196,7 @@ async fn execute_provider_default(
                     client_request_id: client.next_id("req"),
                     instance_id: Some(entry.instance_id.clone()),
                     refresh_models: Some(false),
+                    machine: None,
                 };
                 if let Err(err) = client
                     .send_command(&refresh_req_id, &refresh_frame, REFRESH_PROVIDERS_TIMEOUT)
@@ -1273,6 +1280,7 @@ async fn execute_provider_check(
         client_request_id: client.next_id("req"),
         instance_id: instance_id.map(ProviderInstanceId::from),
         refresh_models: refresh_models.then_some(true),
+        machine: None,
     };
 
     if let Err(err) = client
@@ -1565,12 +1573,17 @@ fn update_settings_frame(
         snooze_limited_threads: None,
         auto_resume_limited_threads: None,
         keep_awake_while_agents_work: None,
+        automatic_runtime_updates: None,
+        automatic_server_updates: None,
         computer_use_enabled,
         show_agent_cursor: None,
         cursor_name_label: None,
         cursor_window_border: None,
         new_worktrees_start_from_origin: None,
         text_generation_model_selection,
+        source_control_writing_style: None,
+        source_control_custom_instructions: None,
+        follow_change_request_templates: None,
         thread_title_instructions: None,
         disabled_global_skills: None,
         agent_tool_listing: None,
@@ -1582,5 +1595,6 @@ fn update_settings_frame(
         memory_dream_enabled: None,
         memory_dream_require_l1_approval: None,
         memory_semantic_enabled: None,
+        machine: None,
     }
 }

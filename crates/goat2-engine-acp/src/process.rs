@@ -947,9 +947,15 @@ mod unix {
     }
 
     pub fn group_rss_bytes(pgid: u32) -> io::Result<u64> {
-        let output = Command::new("/bin/ps")
-            .args(["-A", "-o", "pgid=,rss="])
-            .output()?;
+        // std output()'s stdio, spawned under the host's spawn lock (goat2_engine_api::spawn_guard);
+        // the wait runs outside it.
+        let mut ps = Command::new("/bin/ps");
+        ps.args(["-A", "-o", "pgid=,rss="])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let output =
+            goat2_engine_api::spawn_guard::spawn_locked(|| ps.spawn())?.wait_with_output()?;
         if !output.status.success() {
             return Err(io::Error::other(format!("ps failed: {}", output.status)));
         }
@@ -1024,7 +1030,9 @@ fn spawn_once(command: &mut Command) -> io::Result<Child> {
     if text_busy_seam::take() {
         return Err(io::Error::from_raw_os_error(libc::ETXTBSY));
     }
-    command.spawn()
+    // Under the host's spawn lock (goat2_engine_api::spawn_guard): the agent's stdio pipes are made here,
+    // so no guarded spawn on another thread inherits them. Each retry attempt takes the lock on its own.
+    goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
 }
 
 /// Test seam: the next `count` spawn attempts on this thread ([spawn_once]) fail with ETXTBSY.

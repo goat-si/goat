@@ -265,13 +265,21 @@ impl PeerAccess {
         // receipt replays. New placements are gated fail-closed in `handle_remote_launch`.
         match (role, capability) {
             (PeerRole::Phone, _) => false,
-            // Remote updates are the default full-peer role's only (fail closed for every narrower role).
-            (PeerRole::Peer, PeerCapability::RemoteUpdate) => true,
-            (PeerRole::Voter | PeerRole::Worker, PeerCapability::RemoteUpdate) => false,
-            // Deleting or archiving this machine's threads from another machine's UI: owner-trusted
-            // (full) peers only (D-2026-12-03-B).
-            (PeerRole::Peer, PeerCapability::ManageThreads) => true,
-            (PeerRole::Voter | PeerRole::Worker, PeerCapability::ManageThreads) => false,
+            // Remote updates, thread deletion/archive (D-2026-12-03-B), and settings management
+            // (since a binary path decides what executables this machine runs) are full-peer only,
+            // failing closed for every narrower role.
+            (
+                PeerRole::Peer,
+                PeerCapability::RemoteUpdate
+                | PeerCapability::ManageThreads
+                | PeerCapability::ManageSettings,
+            ) => true,
+            (
+                PeerRole::Voter | PeerRole::Worker,
+                PeerCapability::RemoteUpdate
+                | PeerCapability::ManageThreads
+                | PeerCapability::ManageSettings,
+            ) => false,
             // Witness-only consensus voters speak the control Raft transport; they read cards and host status only.
             (
                 PeerRole::Voter,

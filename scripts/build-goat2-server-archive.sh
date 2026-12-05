@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the GOAT 2 server core archive for this Linux machine, the same archive the release ships
-# (goat2-host-linux-<arch>.tar.gz: goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell, the engine, forge and
-# browser helpers, the pinned Node they run on and herdr-core hc), writes SHA256SUMS beside it and verifies it.
+# (goat2-host-linux-<arch>.tar.gz: goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell, the Pen 2 node goat2-pen,
+# the engine, forge and browser helpers, the pinned Node they run on and herdr-core hc), writes SHA256SUMS beside it and
+# verifies it. Needs go (pen/go.mod) for goat2-pen.
 # For fleet and dev installs: the cc fleet's 0.0.0+03ad00b6949b install was a hand-made tarball of goat2 and goat2-host
 # only, so those hosts had no sidecars, helpers or hc. Install the result with:
 #   scripts/install-goat2-server.sh --archive <out-dir>/goat2-host-linux-<arch>.tar.gz --version <version>
@@ -31,8 +32,8 @@ done
 PUBLIC_KEY_FILE="$(cd "$(dirname "$PUBLIC_KEY_FILE")" && pwd)/$(basename "$PUBLIC_KEY_FILE")"
 [[ "$(uname -s)" == Linux ]] || { echo "build-goat2-server-archive: Linux only (macOS builds come from the release)" >&2; exit 1; }
 case "$(uname -m)" in
-  x86_64|amd64) ARCH=x64 ;;
-  aarch64|arm64) ARCH=arm64 ;;
+  x86_64|amd64) ARCH=x64; GOARCH=amd64 ;;
+  aarch64|arm64) ARCH=arm64; GOARCH=arm64 ;;
   *) echo "unsupported architecture $(uname -m)" >&2; exit 1 ;;
 esac
 cd "$REPO"
@@ -46,6 +47,9 @@ DOWNLOADS="${HOME}/.cache/goat2/server-runtime-downloads"
 
 echo "==> goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell (release, ${SHA:0:12})"
 GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell
+
+echo "==> goat2-pen (Pen 2 node, release channel, $VERSION)"
+bash scripts/release/build-pen.sh --goos linux --goarch "$GOARCH" --version "$VERSION" --out target/release/goat2-pen
 
 echo "==> helpers (hoisted, link-free)"
 pnpm install --frozen-lockfile

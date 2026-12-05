@@ -1257,6 +1257,7 @@ name = "goat2-fleet"
 version = "0.0.0"
 dependencies = [
  "goat2-contracts",
+ "goat2-engine-api",
  "libc",
  "serde_json",
  "tempfile",
@@ -1442,6 +1443,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "goat2-contracts",
+ "goat2-engine-api",
  "goat2-host-api",
  "goat2-host-engines",
  "goat2-host-gateway",
@@ -1554,6 +1556,7 @@ dependencies = [
  "cua-driver-contract",
  "futures-util",
  "goat2-contracts",
+ "goat2-engine-api",
  "goat2-host-api",
  "goat2-host-kit",
  "goat2-host-screen",
@@ -1580,6 +1583,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "futures-util",
+ "goat2-engine-api",
  "goat2-host-kit",
  "hmac",
  "libc",
@@ -1603,6 +1607,7 @@ version = "0.0.0"
 dependencies = [
  "chrono",
  "goat2-contracts",
+ "goat2-engine-api",
  "goat2-host-kit",
  "goat2-host-testkit",
  "goat2-secret-redaction",
@@ -1706,6 +1711,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "goat2-contracts",
+ "goat2-engine-api",
  "goat2-fleet",
  "hmac",
  "libc",
@@ -1774,6 +1780,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "goat2-contracts",
+ "goat2-engine-api",
  "goat2-host-api",
  "goat2-host-kit",
  "goat2-host-peer",
@@ -1909,6 +1916,7 @@ version = "0.0.0"
 dependencies = [
  "chrono",
  "goat2-contracts",
+ "goat2-engine-api",
  "goat2-host-assets",
  "goat2-host-testkit",
  "goat2-host-worktree",
@@ -2199,6 +2207,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "goat2-contracts",
+ "goat2-engine-api",
  "hmac",
  "rand 0.9.5",
  "serde",
@@ -2218,6 +2227,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "goat2-contracts",
+ "goat2-engine-api",
  "schemars 0.8.22",
  "serde",
  "serde_json",
@@ -2913,6 +2923,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "libloading"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1832accd5a4ca2795ace4d05d15c4039be15b62d3b950eff99746a990e3cc10"
+dependencies = [
+ "cfg-if",
+ "windows-link",
+]
+
+[[package]]
 name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3358,6 +3378,7 @@ version = "2.0.0-rc.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37c87aa7a90b7ff3e0fe36cccd475df8d67f15f07f4d6c370c4b38464232813c"
 dependencies = [
+ "libloading",
  "ndarray",
  "ort-sys",
  "smallvec",

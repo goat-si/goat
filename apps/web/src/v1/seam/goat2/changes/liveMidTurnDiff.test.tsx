@@ -259,6 +259,7 @@ describe("Live mid-turn diff refresh, Changes rollback strip & Codex inline patc
         { turn: 0, runId: null, status: "ready", capturedAt: t0 },
         { turn: 2, runId: "r-2", status: "ready", capturedAt: t0 },
       ],
+      restoreSafety: { externalEditCount: 0, externalEditPaths: [], truncated: false },
     });
 
     await import("../../../components/DiffPanel.tsx");
@@ -289,8 +290,11 @@ describe("Live mid-turn diff refresh, Changes rollback strip & Codex inline patc
     await act(async () => {
       rbBtn!.click();
     });
+    // The dialog enables restore only after its own fresh restoreSafety read succeeds.
+    await settle(20);
     const confirmBtn = document.querySelector<HTMLButtonElement>('[data-checkpoint-confirm-restore]');
     expect(confirmBtn).not.toBeNull();
+    expect(confirmBtn?.disabled).toBe(false);
 
     const callsBeforeRollback = vcsDiffSpy.mock.calls.length;
     await act(async () => {

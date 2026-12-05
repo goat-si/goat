@@ -2004,6 +2004,15 @@ export const Goat2ProviderWait = Schema.Struct({
 });
 export type Goat2ProviderWait = typeof Goat2ProviderWait.Type;
 
+/**
+ * GOAT 2: what the bot that started a thread dispatched it for (`ThreadCard.botWorkKind`).
+ * `coding` threads with an active run fill the Threads list's `Bots · N running` row; `general`
+ * work stays under the bot. A kind a newer host writes still decodes and is never counted as
+ * coding. Absent on threads no bot started and from older servers.
+ */
+export type OrchestrationV2BotWorkKind = "coding" | "general" | (string & {});
+export const OrchestrationV2BotWorkKind: Schema.Codec<OrchestrationV2BotWorkKind> = Schema.String;
+
 export const OrchestrationV2ThreadShell = Schema.Struct({
   ...OrchestrationV2CreationFields,
   /** Machine owning a GOAT 2 remote card; environmentId remains its transport. */
@@ -2014,6 +2023,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   remoteOpenAsks: Schema.optional(NonNegativeInt),
   /** GOAT 2: the active run waits on its model ([Goat2ProviderWait]). */
   providerWait: Schema.optional(Goat2ProviderWait),
+  /** GOAT 2: what a bot started this thread for ([OrchestrationV2BotWorkKind]). */
+  botWorkKind: Schema.optional(OrchestrationV2BotWorkKind),
   id: ThreadId,
   projectId: ProjectId,
   title: Schema.String,
@@ -2092,6 +2103,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  wokeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2705,6 +2717,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  wokeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),

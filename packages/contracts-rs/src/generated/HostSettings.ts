@@ -6,6 +6,7 @@ import type { McpServerConfig } from "./McpServerConfig.ts";
 import type { MemoryEpisodicRetention } from "./MemoryEpisodicRetention.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { SnoozePreset } from "./SnoozePreset.ts";
+import type { SourceControlWritingStyle } from "./SourceControlWritingStyle.ts";
 import type { StorageCleanupSettings } from "./StorageCleanupSettings.ts";
 import type { WorktreeCleanup } from "./WorktreeCleanup.ts";
 
@@ -34,7 +35,7 @@ newWorktreesStartFromOrigin: boolean,
  * as the default; an older build that rewrites the file drops it, and it reads back as the
  * default.
  */
-textGenerationModelSelection: ModelSelection,
+textGenerationModelSelection: ModelSelection, sourceControlWritingStyle: SourceControlWritingStyle, sourceControlCustomInstructions: string, followChangeRequestTemplates: boolean,
 /**
  * Extra instructions for generated thread titles (v1 `threadTitleInstructions`,
  * settings.ts:1331, a TrimmedString defaulting to ""). Trimmed of ECMAScript whitespace on
@@ -105,6 +106,19 @@ autoResumeLimitedThreads: boolean,
  * machine awake only where `host_status.keepAwakeWhileAgentsWork` says it can.
  */
 keepAwakeWhileAgentsWork: boolean,
+/**
+ * Provider CLIs and OpenCodex update on their own while this machine is idle (S2; GOAT 1
+ * updated runtimes for a person through `automaticServerUpdates`, settings.ts:1219, default
+ * on). An OpenCodex Child follows its Home's switch. Default true, so a settings.json written
+ * before reads true; an older build that rewrites the file drops it and it reads back true.
+ */
+automaticRuntimeUpdates?: boolean,
+/**
+ * This machine's GOAT 2 server updates on its own, on this build's channel, while idle (S3;
+ * v1 `automaticServerUpdates`, settings.ts:1219, default true). The desktop app updates
+ * itself. An OpenCodex Child follows its Home's switch.
+ */
+automaticServerUpdates?: boolean,
 /**
  * Whether computer use is enabled on this host (default true; persisted in settings.json).
  * When false, computer use requests fail closed without launching or touching desktop apps.

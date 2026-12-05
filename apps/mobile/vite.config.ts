@@ -6,6 +6,9 @@ import "vite-plus/test/config";
 const reactTests = [
   "src/features/threads/DraftThreadHeader.test.tsx",
   "src/features/threads/ThreadGitControls.draft.test.tsx",
+  "src/features/threads/ThreadGitControls.terminalClose.test.tsx",
+  "src/features/terminal/TerminalHeader.close.test.tsx",
+  "src/features/threads/useSideChatHeader.test.tsx",
   "src/features/workspace/LibraryTabScreen.test.tsx",
   "src/features/review/useReviewDiffData.test.tsx",
   "src/components/ui/ListToggleRow.test.tsx",
@@ -39,6 +42,7 @@ const reactTests = [
   "src/features/threads/work-shimmer-arbiter.test.tsx",
   "src/features/threads/ComposerSlot.test.tsx",
   "src/features/threads/ComposerStatusBanners.test.tsx",
+  "src/features/threads/FloatingWorkingControl.screen.test.tsx",
   "src/features/review/ReviewCommentComposerSheet.test.tsx",
   "src/features/pull-requests/usePullRequestList.test.tsx",
   "src/features/pull-requests/usePullRequestList.pending.test.tsx",
@@ -224,6 +228,7 @@ const reactTests = [
   "src/native/GoatComposerEditor.ios.test.tsx",
   "src/native/useRetryingImageSource.test.tsx",
   "src/state/queries.debounce.test.tsx",
+  "src/state/session.reconcile.test.tsx",
   "src/state/use-selected-thread-git-state.test.tsx",
   "src/state/use-selected-thread-worktree.test.tsx",
   "src/features/terminal/useTerminalExitNavigation.test.tsx",
@@ -240,6 +245,7 @@ const reactTests = [
   "src/features/voice-input/useVoiceInputController.test.tsx",
   "src/features/workspace/WorkspaceMuseDock.test.tsx",
   "src/features/pull-requests/PullRequestsRouteScreen.test.tsx",
+  "src/features/threads/ThreadDetailScreen.subagentStop.test.tsx",
 ];
 
 const sourceRoot = `${normalizePath(NodeURL.fileURLToPath(new URL("./src", import.meta.url)))}/`;
@@ -255,6 +261,7 @@ const devCompiledSources = [
   "/features/goat-bot/MobileBotRowMenu.tsx",
   "/features/goat-bot/MobileBotRosterPanel.tsx",
   "/features/threads/useThreadHistoryControls.ts",
+  "/features/terminal/TerminalHeader.tsx",
 ];
 const require = NodeModule.createRequire(import.meta.url);
 const babel: {

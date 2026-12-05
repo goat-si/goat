@@ -6,6 +6,7 @@ pub mod compare;
 pub mod goat2_map;
 pub mod goat2_runner;
 pub mod loader;
+mod locked;
 pub mod refs;
 pub mod target;
 pub mod transcript;

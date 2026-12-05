@@ -748,7 +748,12 @@ async function probe(params: ProbeParams, host: EngineHost): Promise<ProbeResult
   let version: string | null = null;
   try {
     const result = await promisify(execFile)(options.binary, [...(options.args ?? []), "--version"], { cwd: options.cwd, env: museEnvironment(options.env), timeout: 8000, maxBuffer: 65536 });
-    version = result.stdout.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/)?.[0] ?? null;
+    const parseVersion = (output: string | Buffer | undefined): string | null => {
+      const text = typeof output === "string" ? output : output?.toString("utf8") ?? "";
+      const found = text.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/)?.[0]?.trim();
+      return found && found.length > 0 ? found : null;
+    };
+    version = parseVersion(result.stdout) ?? parseVersion(result.stderr);
   } catch (error) { const missing = (error as NodeJS.ErrnoException).code === "ENOENT"; return { ...base, installed: !missing, status: "error", message: missing ? "Muse CLI was not found" : "Muse CLI version check failed" }; }
   let native: Host | undefined;
   try {

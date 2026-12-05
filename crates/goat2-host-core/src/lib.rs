@@ -9,6 +9,7 @@
 
 pub mod api;
 pub mod appearance;
+pub mod auto_update;
 
 pub mod assets;
 pub mod bot;
@@ -26,7 +27,10 @@ pub mod diagnostics;
 pub mod engine;
 pub mod files;
 pub mod forge;
+pub mod gate_log;
 pub mod gateway;
+mod git_text;
+mod git_text_history;
 pub mod grants;
 pub mod html_render;
 pub mod keep_awake;
@@ -54,6 +58,8 @@ pub mod ssh;
 pub mod stall;
 pub mod store;
 pub mod terminal;
+#[cfg(test)]
+pub(crate) mod test_store;
 pub mod thread_actions;
 pub mod update;
 pub mod util;

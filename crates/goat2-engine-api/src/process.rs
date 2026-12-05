@@ -62,6 +62,17 @@ pub fn bundled_node(dir: &std::path::Path) -> Option<std::path::PathBuf> {
     node.is_file().then_some(node)
 }
 
+/// The V8 old-space ceiling for one of GOAT's own Node helpers (PERF-P1-04), as a command-line flag that goes
+/// before the helper's entry. Without it a helper may grow to V8's default ceiling, which scales with the
+/// machine's memory (2,144 MB for Node 26 on a 15 GB Linux machine, 4,192 MB for Electron as Node), and the engine
+/// helper runs once per thread. The flag rides on the command line because the desktop app's Electron fuses turn
+/// `NODE_OPTIONS` off (apps/desktop/scripts/set-electron-fuses.ts), while Electron as Node still reads V8 flags
+/// from its arguments. A helper that reaches the ceiling ends with V8's out-of-memory error and its caller's
+/// crash handling applies (an engine helper ends its thread's run, the forge helper is started again).
+pub fn node_heap_limit_arg(megabytes: u32) -> std::ffi::OsString {
+    format!("--max-old-space-size={megabytes}").into()
+}
+
 /// Removes [HOST_RUNTIME_ENV_KEYS] and `ELECTRON_RUN_AS_NODE` from `command` (including any
 /// case-variant keys currently present in this process's environment).
 pub fn scrub_host_runtime_env(command: &mut std::process::Command) {
@@ -473,6 +484,30 @@ mod working_folder_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // PERF-P1-04: the flag is spelled the way Node reads it. Runs the machine's node (every lane machine and CI
+    // job has one, and goat2-engine-sdk's tests need it too); its heap ceiling drops from the default (2,144 MB or
+    // more) to about 256 MB plus the young generation.
+    #[test]
+    fn node_reads_the_helper_heap_limit_flag() {
+        let output = std::process::Command::new("node")
+            .arg(node_heap_limit_arg(256))
+            .args([
+                "-e",
+                "process.stdout.write(String(require('v8').getHeapStatistics().heap_size_limit))",
+            ])
+            .output()
+            .expect("node on PATH");
+        assert!(output.status.success(), "{output:?}");
+        let limit: u64 = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            (256 << 20..512 << 20).contains(&limit),
+            "heap limit {limit} bytes"
+        );
+    }
 
     #[test]
     fn a_cut_stderr_tail_starts_at_a_whole_line() {

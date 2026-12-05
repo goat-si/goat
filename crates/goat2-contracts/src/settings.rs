@@ -32,6 +32,16 @@ pub enum CursorNameLabel {
     Always,
 }
 
+/// Source-control writing style (v1 settings.ts:887-902).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceControlWritingStyle {
+    #[default]
+    RepoConventions,
+    ConventionalCommits,
+    Custom,
+}
+
 /// Settings the host applies. Each field has a default, so a file written by an older build reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -55,6 +65,14 @@ pub struct HostSettings {
     /// default.
     #[serde(default = "default_text_generation_model_selection")]
     pub text_generation_model_selection: ModelSelection,
+    #[serde(default)]
+    pub source_control_writing_style: SourceControlWritingStyle,
+    #[serde(default, with = "source_control_instructions")]
+    #[ts(as = "String")]
+    #[schemars(with = "String")]
+    pub source_control_custom_instructions: String,
+    #[serde(default = "default_true")]
+    pub follow_change_request_templates: bool,
     /// Extra instructions for generated thread titles (v1 `threadTitleInstructions`,
     /// settings.ts:1331, a TrimmedString defaulting to ""). Trimmed of ECMAScript whitespace on
     /// read like v1; at most [THREAD_TITLE_INSTRUCTIONS_MAX_UTF16] UTF-16 units after trimming
@@ -126,6 +144,19 @@ pub struct HostSettings {
     /// machine awake only where `host_status.keepAwakeWhileAgentsWork` says it can.
     #[serde(default = "default_true")]
     pub keep_awake_while_agents_work: bool,
+    /// Provider CLIs and OpenCodex update on their own while this machine is idle (S2; GOAT 1
+    /// updated runtimes for a person through `automaticServerUpdates`, settings.ts:1219, default
+    /// on). An OpenCodex Child follows its Home's switch. Default true, so a settings.json written
+    /// before reads true; an older build that rewrites the file drops it and it reads back true.
+    #[serde(default = "default_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub automatic_runtime_updates: bool,
+    /// This machine's GOAT 2 server updates on its own, on this build's channel, while idle (S3;
+    /// v1 `automaticServerUpdates`, settings.ts:1219, default true). The desktop app updates
+    /// itself. An OpenCodex Child follows its Home's switch.
+    #[serde(default = "default_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub automatic_server_updates: bool,
     /// Whether computer use is enabled on this host (default true; persisted in settings.json).
     /// When false, computer use requests fail closed without launching or touching desktop apps.
     /// Optional in TypeScript (`computerUseEnabled?: boolean`) so additive consumers stay
@@ -191,6 +222,24 @@ pub fn default_text_generation_model_selection() -> ModelSelection {
     }
 }
 
+pub(crate) mod source_control_instructions {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &str, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(value.trim_matches(crate::serde_util::is_ecmascript_whitespace))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+        Ok(String::deserialize(deserializer)?
+            .trim_matches(crate::serde_util::is_ecmascript_whitespace)
+            .to_owned())
+    }
+    pub fn deserialize_present<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<String>, D::Error> {
+        deserialize(deserializer).map(Some)
+    }
+}
+
 pub(crate) mod title_instructions {
     use serde::{Deserialize, Deserializer, Serializer, de, ser};
 
@@ -222,6 +271,9 @@ impl Default for HostSettings {
             goat_bot_alerts: default_goat_bot_alerts(),
             new_worktrees_start_from_origin: true,
             text_generation_model_selection: default_text_generation_model_selection(),
+            source_control_writing_style: Default::default(),
+            source_control_custom_instructions: String::new(),
+            follow_change_request_templates: true,
             thread_title_instructions: String::new(),
             disabled_global_skills: Vec::new(),
             agent_tool_listing: AgentToolListing::default(),
@@ -234,6 +286,8 @@ impl Default for HostSettings {
             snooze_limited_threads: false,
             auto_resume_limited_threads: false,
             keep_awake_while_agents_work: true,
+            automatic_runtime_updates: true,
+            automatic_server_updates: true,
             computer_use_enabled: true,
             show_agent_cursor: true,
             cursor_name_label: CursorNameLabel::Minimal,
@@ -274,6 +328,12 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         new_worktrees_start_from_origin: bool,
         #[serde(default = "default_text_generation_model_selection")]
         text_generation_model_selection: ModelSelection,
+        #[serde(default)]
+        source_control_writing_style: SourceControlWritingStyle,
+        #[serde(default, deserialize_with = "source_control_instructions::deserialize")]
+        source_control_custom_instructions: String,
+        #[serde(default = "default_true")]
+        follow_change_request_templates: bool,
         #[serde(default, deserialize_with = "title_instructions::deserialize")]
         thread_title_instructions: String,
         #[serde(default)]
@@ -302,6 +362,10 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         #[serde(default = "default_true")]
         keep_awake_while_agents_work: bool,
         #[serde(default = "default_true")]
+        automatic_runtime_updates: bool,
+        #[serde(default = "default_true")]
+        automatic_server_updates: bool,
+        #[serde(default = "default_true")]
         computer_use_enabled: bool,
         #[serde(default = "default_true")]
         show_agent_cursor: bool,
@@ -327,6 +391,9 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         goat_bot_alerts: f.goat_bot_alerts,
         new_worktrees_start_from_origin: f.new_worktrees_start_from_origin,
         text_generation_model_selection: f.text_generation_model_selection,
+        source_control_writing_style: f.source_control_writing_style,
+        source_control_custom_instructions: f.source_control_custom_instructions,
+        follow_change_request_templates: f.follow_change_request_templates,
         thread_title_instructions: f.thread_title_instructions,
         disabled_global_skills: f.disabled_global_skills,
         agent_tool_listing: f.agent_tool_listing,
@@ -339,6 +406,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         snooze_limited_threads: f.snooze_limited_threads,
         auto_resume_limited_threads: f.auto_resume_limited_threads,
         keep_awake_while_agents_work: f.keep_awake_while_agents_work,
+        automatic_runtime_updates: f.automatic_runtime_updates,
+        automatic_server_updates: f.automatic_server_updates,
         computer_use_enabled: f.computer_use_enabled,
         show_agent_cursor: f.show_agent_cursor,
         cursor_name_label: f.cursor_name_label,

@@ -70,6 +70,7 @@ fn target(launch: goat2_engine_api::LaunchSpec) -> Option<goat2_engine_api::Prov
 
 fn settings() -> TurnSettings {
     TurnSettings {
+        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
         run_id: None,
         model_selection: model(),
         runtime_mode: RuntimeMode::FullAccess,
@@ -265,6 +266,7 @@ async fn steer_then_interrupt() {
 async fn set_config_applies_or_reports_unsupported() {
     let mut handle = start("thread-config").await;
     let switched = TurnSettings {
+        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
         run_id: None,
         model_selection: ModelSelection {
             model: "other-model".into(),
@@ -913,6 +915,7 @@ async fn runtime_mode_reaches_each_helper_engine_with_unknown_as_most_restrictiv
                 .await
                 .expect("starts");
             let settings = TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 model_selection: model(),
                 runtime_mode: mode.clone(),
                 run_id: None,
@@ -983,6 +986,7 @@ async fn external_mcp_servers_reach_helper_and_skip_builtin_goat() {
         .await
         .expect("starts");
     let settings = TurnSettings {
+        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
         model_selection: model(),
         runtime_mode: RuntimeMode::ApprovalRequired,
         run_id: None,

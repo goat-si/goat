@@ -93,8 +93,11 @@ pub(crate) fn cli_env(options: &LaunchOptions) -> (Vec<std::ffi::OsString>, Vec<
     (removed, options.env.clone())
 }
 
-/// Runs `claude <args>` with the instance's environment; (success, stdout).
-pub(crate) async fn run(options: &LaunchOptions, args: &[&str]) -> Result<(bool, String), String> {
+/// Runs `claude <args>` with the instance's environment; (success, stdout, stderr).
+pub(crate) async fn run_output(
+    options: &LaunchOptions,
+    args: &[&str],
+) -> Result<(bool, String, String), String> {
     let mut command = Command::new(&options.binary);
     command
         .args(args)
@@ -111,21 +114,154 @@ pub(crate) async fn run(options: &LaunchOptions, args: &[&str]) -> Result<(bool,
         command.env(key, value);
     }
     goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
-    let output = tokio::time::timeout(PROBE_TIMEOUT, command.output())
-        .await
-        .map_err(|_| format!("{} {} timed out", options.binary.display(), args.join(" ")))?
-        .map_err(|error| error.to_string())?;
+    let output = tokio::time::timeout(
+        PROBE_TIMEOUT,
+        goat2_engine_api::spawn_guard::tokio_output(&mut command),
+    )
+    .await
+    .map_err(|_| format!("{} {} timed out", options.binary.display(), args.join(" ")))?
+    .map_err(|error| error.to_string())?;
     Ok((
         output.status.success(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
     ))
 }
 
-/// `2.1.332 (Claude Code)` -> `2.1.332`.
+/// Runs `claude <args>` with the instance's environment; (success, stdout).
+pub(crate) async fn run(options: &LaunchOptions, args: &[&str]) -> Result<(bool, String), String> {
+    let (ok, stdout, _stderr) = run_output(options, args).await?;
+    Ok((ok, stdout))
+}
+
+const MAX_VERSION_SCAN_BYTES: usize = 64 * 1024;
+const MAX_VERSION_LEN: usize = 64;
+
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if ('\x40'..='\x7e').contains(&c) {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Extract a bounded semver token (`2.1.332 (Claude Code)` -> `2.1.332`), ignoring leading
+/// timestamps or diagnostics on stderr.
 pub(crate) fn parse_version(text: &str) -> Option<String> {
-    text.split_whitespace()
-        .find(|word| word.chars().next().is_some_and(|c| c.is_ascii_digit()))
-        .map(str::to_owned)
+    let bounded = match text
+        .char_indices()
+        .take_while(|(i, _)| *i < MAX_VERSION_SCAN_BYTES)
+        .last()
+    {
+        Some((i, c)) => &text[..i + c.len_utf8()],
+        None => return None,
+    };
+    let clean = strip_ansi(bounded);
+    let bytes = clean.as_bytes();
+    let is_before_edge =
+        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b'-');
+    let is_after_edge = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-');
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+
+    let mut i = 0;
+    while i < bytes.len() {
+        if i > 0 && is_before_edge(bytes[i - 1]) {
+            i += 1;
+            continue;
+        }
+        let mut cursor = i;
+        if matches!(bytes.get(cursor), Some(b'v' | b'V')) {
+            cursor += 1;
+        }
+        let ver_start = cursor;
+        let mut ok = true;
+        for part in 0..3 {
+            let start = cursor;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+                cursor += 1;
+            }
+            if cursor == start {
+                ok = false;
+                break;
+            }
+            if part < 2 {
+                if bytes.get(cursor) != Some(&b'.') {
+                    ok = false;
+                    break;
+                }
+                cursor += 1;
+            }
+        }
+        if !ok {
+            i += 1;
+            continue;
+        }
+        if bytes.get(cursor) == Some(&b'-') {
+            let mut sub = cursor + 1;
+            let valid = loop {
+                let seg_start = sub;
+                while sub < bytes.len() && is_ident(bytes[sub]) {
+                    sub += 1;
+                }
+                if sub == seg_start {
+                    break false;
+                }
+                if bytes.get(sub) == Some(&b'.') && bytes.get(sub + 1).is_some_and(|&b| is_ident(b))
+                {
+                    sub += 1;
+                } else {
+                    break true;
+                }
+            };
+            if valid {
+                cursor = sub;
+            }
+        }
+        if bytes.get(cursor) == Some(&b'+') {
+            let mut sub = cursor + 1;
+            let valid = loop {
+                let seg_start = sub;
+                while sub < bytes.len() && is_ident(bytes[sub]) {
+                    sub += 1;
+                }
+                if sub == seg_start {
+                    break false;
+                }
+                if bytes.get(sub) == Some(&b'.') && bytes.get(sub + 1).is_some_and(|&b| is_ident(b))
+                {
+                    sub += 1;
+                } else {
+                    break true;
+                }
+            };
+            if valid {
+                cursor = sub;
+            }
+        }
+        let after_blocked = bytes.get(cursor).is_some_and(|&b| is_after_edge(b));
+        let dotted_word = bytes.get(cursor) == Some(&b'.')
+            && bytes
+                .get(cursor + 1)
+                .is_some_and(|&b| b.is_ascii_alphanumeric());
+        if !after_blocked && !dotted_word {
+            let candidate = &clean[ver_start..cursor];
+            if !candidate.is_empty() && candidate.len() <= MAX_VERSION_LEN {
+                return Some(candidate.to_owned());
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 fn version_parts(version: &str) -> Vec<u64> {
@@ -260,25 +396,20 @@ fn parse_auth_status_with_meta(text: &str) -> AuthProbeStatus {
         None => ServerProviderAuthStatus::Unknown,
     };
     let mut result = auth(status);
-    let method = value
-        .get("authMethod")
-        .and_then(Value::as_str)
-        .filter(|method| *method != "none");
+    let non_empty = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let method = non_empty("authMethod").filter(|method| *method != "none");
     result.auth_type = method.map(str::to_owned);
-    result.email = value
-        .get("email")
-        .and_then(Value::as_str)
+    result.email = non_empty("email").map(str::to_owned);
+    result.label = non_empty("subscriptionType")
+        .or_else(|| non_empty("orgName"))
         .map(str::to_owned);
-    result.label = value
-        .get("subscriptionType")
-        .or_else(|| value.get("orgName"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let api_provider = value
-        .get("apiProvider")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|p| !p.is_empty());
+    let api_provider = non_empty("apiProvider");
     let first_party_provider = api_provider.is_none_or(is_first_party_api_provider);
     let external_key_source = value
         .get("apiKeySource")
@@ -535,8 +666,13 @@ fn has_env_api_key(options: &LaunchOptions) -> bool {
 
 async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
     let checked_at = util::now_rfc3339();
-    let version = match run(options, &["--version"]).await {
-        Ok((true, stdout)) => parse_version(&stdout),
+    let binary_path = {
+        let display = options.binary.display().to_string();
+        let trimmed = display.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    };
+    let version = match run_output(options, &["--version"]).await {
+        Ok((true, stdout, stderr)) => parse_version(&stdout).or_else(|| parse_version(&stderr)),
         _ => {
             return (
                 ProviderProbeResult {
@@ -546,7 +682,7 @@ async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
                     version: None,
                     installed_version: None,
                     cli: Some(ServerProviderCli::Missing),
-                    binary_path: Some(options.binary.display().to_string()),
+                    binary_path,
                     status: ServerProviderState::Error,
                     auth: auth(ServerProviderAuthStatus::Unknown),
                     models: Vec::new(),
@@ -609,7 +745,7 @@ async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
             version,
             installed_version: None,
             cli: Some(ServerProviderCli::Present),
-            binary_path: Some(options.binary.display().to_string()),
+            binary_path,
             status,
             auth,
             checked_at,
@@ -848,7 +984,7 @@ async fn probe_control_initialize_and_usage(
     command.env("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "1");
     goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
 
-    let child = match command.spawn() {
+    let child = match goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()) {
         Ok(child) => child,
         Err(_) => {
             return ControlProbeResult {
@@ -1315,6 +1451,8 @@ mod tests {
         let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
             .join(".cache/goat2/scratch/pc");
         std::fs::create_dir_all(&root).unwrap();
+        // The child reports getcwd(), which resolves symlinks (~/.cache/goat2 may link to another volume).
+        let root = std::fs::canonicalize(root).unwrap();
         let scratch = Scratch(root.join(format!("claude-workspace-{}", util::uuid())));
         std::fs::create_dir(&scratch.0).unwrap();
         let fake = scratch.0.join("fake-claude");

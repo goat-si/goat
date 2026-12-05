@@ -14,6 +14,8 @@ pub mod guards;
 pub mod mcp;
 pub mod models;
 pub mod notes;
+pub mod pool;
+pub mod pool_brain;
 pub mod registry;
 pub mod routing;
 
@@ -33,6 +35,7 @@ pub struct BotState {
     pub(crate) guards: Mutex<guards::Guards>,
     pub(crate) routes: Mutex<routing::Routes>,
     pub(crate) attention: Mutex<attention::Attention>,
+    pub(crate) attention_flush: Mutex<()>,
     pub(crate) alerts: Mutex<alerts::Alerts>,
     /// Newest attention event sequence ([alerts::watch]).
     pub(crate) alerts_seq: tokio::sync::watch::Sender<u64>,
@@ -42,6 +45,18 @@ pub struct BotState {
     pub(crate) seen: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Vec<guards::Seen>>>>,
     /// Batches sent on `seen` ([guards::seen_batches]).
     pub(crate) seen_batches: std::sync::atomic::AtomicU64,
+    /// One Pool join run at a time ([pool::reconcile]).
+    pub(crate) pool_join: tokio::sync::Mutex<()>,
+    /// The Pool switch as host start read it ([pool::start_with]).
+    pub(crate) pool_on: std::sync::atomic::AtomicBool,
+    /// The brain lease this machine holds ([pool_brain]).
+    pub(crate) brain: Mutex<Option<pool_brain::HeldBrain>>,
+    /// A pending takeover: the lapsed lease's fence and when (monotonic) the record first showed
+    /// it pending ([pool_brain::keep_once]).
+    pub(crate) brain_takeover: Mutex<Option<(u64, std::time::Instant)>>,
+    /// Per bot thread, what the last write fence decided ([pool_brain::output_allowed]).
+    pub(crate) brain_permits:
+        Mutex<std::collections::HashMap<ThreadId, Option<pool_brain::BrainPermit>>>,
 }
 
 impl Default for BotState {
@@ -51,11 +66,17 @@ impl Default for BotState {
             guards: Mutex::default(),
             routes: Mutex::default(),
             attention: Mutex::default(),
+            attention_flush: Mutex::default(),
             alerts: Mutex::default(),
             alerts_seq: tokio::sync::watch::channel(0).0,
             inbox_gen: tokio::sync::watch::channel(0).0,
             seen: Mutex::default(),
             seen_batches: std::sync::atomic::AtomicU64::new(0),
+            pool_join: tokio::sync::Mutex::new(()),
+            pool_on: std::sync::atomic::AtomicBool::new(false),
+            brain: Mutex::default(),
+            brain_takeover: Mutex::default(),
+            brain_permits: Mutex::default(),
         }
     }
 }
@@ -76,6 +97,7 @@ pub(crate) fn start(host: &Host) {
     expiry::start(host);
     models::start(host);
     routing::reconcile(host);
+    pool::start(host);
     guards::start(host);
 }
 
@@ -118,6 +140,21 @@ pub(crate) fn input_accepted(host: &Host, card: &ThreadCard, input: &InputId, fr
     if card.kind == ThreadKind::Bot && from.is_human() {
         guards::watch(host, &card.id, input);
     }
+}
+
+/// Hook (the MCP write fence of a bot run): the Pool's main bot replies or dispatches only while
+/// this machine holds the Pool's brain under a fence a quorum confirmed ([pool_brain]). Always
+/// allowed with the Pool off or outside a Pool.
+pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(), String> {
+    pool_brain::output_allowed(host, thread)
+        .await
+        .map_err(|refusal| refusal.to_string())
+}
+
+/// Hook (right before a reply of a bot run is written, under the same fence): the brain
+/// confirmation [output_allowed] got is still good now (the machine did not pause or sleep).
+pub(crate) fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), String> {
+    pool_brain::output_still_valid(host, thread).map_err(|refusal| refusal.to_string())
 }
 
 /// Hook (before a start or a steer goes to the engine, so a goat_send_to_user in the start
@@ -182,6 +219,93 @@ pub(crate) struct PendingBrief {
     record: Option<brief::SessionRecord>,
     /// A worker's brief: the worker and the engine session that takes it.
     worker: Option<(ThreadId, EngineRef)>,
+    /// The notes text this brief put into the first input and what replaces it when they must
+    /// not go after all (P0-01.8), and whether it is the last copy of that text in the input (a
+    /// worker prefix appends its notes after the task, which may quote the same words) or the
+    /// first (a bot brief renders its notes section before the conversation and the message).
+    notes: Option<(String, String, NotesAt)>,
+}
+
+/// Where a brief's notes text sits in the first input (see [PendingBrief::notes]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NotesAt {
+    First,
+    Last,
+}
+
+/// Replaces the brief's own copy of `with` (the first or the last one, per `at`) by
+/// `without`; None when `text` does not contain it.
+fn swap_notes(text: &str, with: &str, without: &str, at: NotesAt) -> Option<String> {
+    let start = match at {
+        NotesAt::First => text.find(with)?,
+        NotesAt::Last => text.rfind(with)?,
+    };
+    Some(format!(
+        "{}{without}{}",
+        &text[..start],
+        &text[start + with.len()..]
+    ))
+}
+
+impl PendingBrief {
+    /// P0-01.8: memory was turned off (or the thread's ceiling changed) after this brief was
+    /// built and before its turn is sent: take the bot's notes out of `text` (the first
+    /// input) and record that the session was given none. True when notes were taken out.
+    pub(crate) fn withhold_notes(&mut self, text: &mut String) -> bool {
+        let Some((with, without, at)) = self.notes.take() else {
+            return false;
+        };
+        let Some(swapped) = swap_notes(text, &with, &without, at) else {
+            return false;
+        };
+        *text = swapped;
+        if let Some(record) = self.record.as_mut() {
+            record.standing_notes.clear();
+            record.delivered_notes = Some(Vec::new());
+            record.notes_section = None;
+        }
+        true
+    }
+
+    /// [Self::withhold_notes] on the first engine input: its authored and source spans move with
+    /// the text after the notes, and a span the swap overlaps is dropped (no native dispatch).
+    pub(crate) fn withhold_notes_in(&mut self, input: &mut EngineInput) -> bool {
+        let Some((with, _, at)) = self.notes.clone() else {
+            return false;
+        };
+        let start = match at {
+            NotesAt::First => input.text.find(&with),
+            NotesAt::Last => input.text.rfind(&with),
+        };
+        let before = input.text.len();
+        if !self.withhold_notes(&mut input.text) {
+            return false;
+        }
+        if let Some(start) = start {
+            move_spans(input, start..start + with.len(), before);
+        }
+        true
+    }
+}
+
+/// After the text in `replaced` (of an input `before` bytes long) was swapped: spans wholly before
+/// it stay, spans after it move by the length change, a span it overlaps is dropped.
+fn move_spans(input: &mut EngineInput, replaced: std::ops::Range<usize>, before: usize) {
+    let after = input.text.len();
+    let moved = |range: std::ops::Range<usize>| {
+        if range.end <= replaced.start {
+            Some(range)
+        } else if range.start >= replaced.end {
+            Some(range.start + after - before..range.end + after - before)
+        } else {
+            None
+        }
+    };
+    input.source_range = input.source_range.take().and_then(moved);
+    input.authored_range = input.authored_range.take().and_then(moved);
+    if input.authored_range.is_none() {
+        input.authored_text = None;
+    }
 }
 
 /// Hook (first turn of a new engine session): a bot thread's first message carries the frozen
@@ -205,27 +329,37 @@ pub(crate) fn apply_brief(
             let (prefix, mut record, message_range) =
                 brief::build_with_handoff_and_range(host, &bot, &first.text, query, &ids, handoff);
             record.engine_ref = Some(engine_ref.clone());
+            let notes = record.notes_section.clone().map(|with| {
+                (
+                    with,
+                    brief::section(brief::SESSION_PREFIX_HEADINGS[1], ""),
+                    NotesAt::First,
+                )
+            });
             apply_bot_message_mapping(first, prefix, message_range);
             Some(PendingBrief {
                 bot,
                 record: Some(record),
                 worker: None,
+                notes,
             })
         }
         ThreadKind::Worker => {
             let parent = card.parent.as_ref()?;
             let bot = registry::bot_of_thread(host, &parent.thread_id)?;
             let first = inputs.first_mut()?;
-            let (text, task_range) = brief::worker_prefix(host, &bot, &first.text, &card.id);
+            let (prefix, notes, task_range) =
+                brief::worker_prefix_with_notes(host, &bot, &first.text, &card.id);
             first.authored_range = first
                 .authored_range
                 .take()
                 .map(|range| range.start + task_range.start..range.end + task_range.start);
-            first.text = text;
+            first.text = prefix;
             Some(PendingBrief {
                 bot,
                 record: None,
                 worker: Some((card.id.clone(), engine_ref.clone())),
+                notes: notes.map(|line| (line, String::new(), NotesAt::Last)),
             })
         }
         ThreadKind::User | ThreadKind::Unknown(_) => None,
@@ -295,7 +429,111 @@ pub(crate) fn run_finished(
     last_answer: &str,
 ) {
     if card_kind == ThreadKind::Bot {
-        guards::run_finished(host, thread, run, outcome, last_answer);
+        brief::note_activity(host, thread, chrono::Utc::now());
+        // A routine run that ends with a silent marker ([SILENT], nothing_to_do) and carries no
+        // person's message sends nothing to the chat; a person's message keeps its answer.
+        let silent = crate::scheduled_tasks::quiet::silent_scheduled_bot_answer(
+            host,
+            thread,
+            run,
+            outcome,
+            last_answer,
+        );
+        guards::run_finished(
+            host,
+            thread,
+            run,
+            outcome,
+            if silent { "" } else { last_answer },
+        );
+    }
+}
+
+#[cfg(test)]
+mod withhold_notes_tests {
+    use super::{EngineInput, NotesAt, move_spans, swap_notes};
+
+    /// Merge with P0-01.8: a bot brief's notes come before the message, so withholding them
+    /// moves the person's authored span with the text; native dispatch still sees "$review".
+    #[test]
+    fn withholding_bot_notes_moves_the_authored_span() {
+        let with = "## Standing notes
+- ship on Fridays";
+        let without = "## Standing notes
+(none)";
+        let text = format!(
+            "## Identity
+x
+
+{with}
+
+## Current message
+check $review"
+        );
+        let at = text.len() - "check $review".len();
+        let mut input = EngineInput {
+            input_id: "first".into(),
+            text: text.clone(),
+            authored_text: Some("check $review".into()),
+            authored_range: Some(at..at + "check $review".len()),
+            source_range: Some(at..at + "check $review".len()),
+            native_skills: None,
+            attachments: vec![],
+        };
+        let start = text.find(with).unwrap();
+        input.text = swap_notes(&text, with, without, NotesAt::First).unwrap();
+        move_spans(&mut input, start..start + with.len(), text.len());
+        let range = input.verified_authored_range().unwrap().unwrap();
+        assert_eq!(&input.text[range], "check $review");
+        assert_eq!(
+            &input.text[input.source_range.clone().unwrap()],
+            "check $review"
+        );
+        // A span the swap overlaps cannot be trusted any more.
+        let mut overlapped = EngineInput {
+            authored_range: Some(start..start + 4),
+            authored_text: Some(text[start..start + 4].to_owned()),
+            ..input.clone()
+        };
+        overlapped.text = text.clone();
+        move_spans(&mut overlapped, start..start + with.len(), text.len());
+        assert!(overlapped.authored_range.is_none() && overlapped.authored_text.is_none());
+    }
+
+    /// Final review P2 (P0-01.8): a worker's task that quotes its notes line word for word keeps
+    /// it; the notes line the prefix appended after the task is the one taken out.
+    #[test]
+    fn a_worker_prefix_loses_its_own_notes_line_not_the_tasks_quote() {
+        let line =
+            "\nStanding notes from the person; follow them. Notes in force:\n- ship on Fridays";
+        let text = format!(
+            "Task: copy this:{line}\n---\nThis work came in through GOAT.{line}\nLeave the bot's notes unchanged."
+        );
+        let swapped = swap_notes(&text, line, "", NotesAt::Last).unwrap();
+        assert_eq!(
+            swapped,
+            format!(
+                "Task: copy this:{line}\n---\nThis work came in through GOAT.\nLeave the bot's notes unchanged."
+            )
+        );
+    }
+
+    /// A bot brief's notes section comes before the conversation and the message, which may
+    /// repeat it: the brief's own (first) copy is the one swapped.
+    #[test]
+    fn a_bot_brief_swaps_its_own_section_not_a_later_quote() {
+        let with = "## Standing notes\n- ship on Fridays";
+        let without = "## Standing notes\n(none)";
+        let text = format!("## Identity\nx\n\n{with}\n\n## Current message\n{with}");
+        let swapped = swap_notes(&text, with, without, NotesAt::First).unwrap();
+        assert_eq!(
+            swapped,
+            format!("## Identity\nx\n\n{without}\n\n## Current message\n{with}")
+        );
+        assert_eq!(
+            swap_notes("no notes here", with, without, NotesAt::First),
+            None
+        );
     }
 }
 

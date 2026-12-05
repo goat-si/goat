@@ -7,8 +7,11 @@
 
 pub mod actor;
 pub mod card_forward;
+pub(crate) mod child_preparation;
 pub(crate) mod command_lock;
 pub(crate) use goat2_host_ports::core::command_receipts;
+#[cfg(test)]
+mod bot_work_kind_tests;
 pub mod commands;
 #[cfg(test)]
 mod context_screen_tests;
@@ -21,6 +24,7 @@ mod mcp_terminal;
 #[cfg(all(test, unix))]
 mod mcp_terminal_tests;
 pub(crate) mod pr_watch;
+pub mod production;
 pub mod provider_wait;
 mod providers_host;
 pub(crate) mod queue_policy;
@@ -50,6 +54,80 @@ pub use goat2_host_ports::core::{
     interaction_mode_escalation_denied_error, is_plan_mode_card, is_plan_mode_selection,
     options_drop_plan_mode, plan_mode_options_of, plan_mode_read_only_error,
 };
+
+/// GOAT 1 resolveInteractionMode, OrchestratorMcpService.ts:443-455.
+pub(crate) fn child_interaction_mode(
+    parent_plan: bool,
+    requested: Option<goat2_contracts::ChildInteractionMode>,
+    action: &str,
+) -> Result<goat2_contracts::ProviderInteractionMode, Box<crate::api::SurfaceResult>> {
+    use goat2_contracts::{ChildInteractionMode as Requested, ProviderInteractionMode as Mode};
+    match requested {
+        Some(Requested::Default) if parent_plan => {
+            Err(Box::new(interaction_mode_escalation_denied_error(action)))
+        }
+        Some(Requested::Plan) => Ok(Mode::Plan),
+        Some(Requested::Default) => Ok(Mode::Default),
+        None | Some(Requested::Inherit) if parent_plan => Ok(Mode::Plan),
+        None | Some(Requested::Inherit) => Ok(Mode::Default),
+    }
+}
+
+pub(crate) async fn check_child_plan_support(
+    host: &Host,
+    selection: &goat2_contracts::ModelSelection,
+    mode: &goat2_contracts::ProviderInteractionMode,
+) -> Result<(), Box<crate::api::SurfaceResult>> {
+    if matches!(mode, goat2_contracts::ProviderInteractionMode::Plan) {
+        let waited = host
+            .inner
+            .providers
+            .instance_plan_mode(
+                host,
+                &selection.instance_id,
+                host.inner.opts.plan_mode_enabled,
+            )
+            .await;
+        // A bounded wait that already refuses says why (a timed-out or failed status check).
+        if !waited.supported {
+            return Err(plan_unsupported(selection, waited.reason));
+        }
+    }
+    check_child_plan_support_now(host, selection, mode)
+}
+
+fn plan_unsupported(
+    selection: &goat2_contracts::ModelSelection,
+    reason: Option<String>,
+) -> Box<crate::api::SurfaceResult> {
+    Box::new(crate::api::SurfaceResult::err(
+        crate::api::ErrorCode::PermissionDenied,
+        "not_allowed",
+        format!(
+            "Provider {} cannot run Plan mode: {}",
+            selection.instance_id,
+            reason.unwrap_or_else(|| "Plan mode is unsupported".into())
+        ),
+        false,
+    ))
+}
+
+pub(crate) fn check_child_plan_support_now(
+    host: &Host,
+    selection: &goat2_contracts::ModelSelection,
+    mode: &goat2_contracts::ProviderInteractionMode,
+) -> Result<(), Box<crate::api::SurfaceResult>> {
+    if matches!(mode, goat2_contracts::ProviderInteractionMode::Plan) {
+        let support = host
+            .inner
+            .providers
+            .instance_plan_mode_now(&selection.instance_id, host.inner.opts.plan_mode_enabled);
+        if !support.supported {
+            return Err(plan_unsupported(selection, support.reason));
+        }
+    }
+    Ok(())
+}
 
 /// How long the host waits for all engine sessions together at shutdown before it kills the
 /// process groups of those that did not stop (the desktop's and `goat2-host stop`'s waits cover it).
@@ -226,6 +304,10 @@ pub struct HostOptions {
     /// tests and fake-engine runs never hit the network; enabled by `server::start` for real
     /// production hosts unless `GOAT2_MEMORY_AUTO_DOWNLOAD=0` or `GOAT2_OFFLINE=1`.
     pub memory_auto_download: bool,
+    /// Automatic runtime and server updates (S2/S3): None (tests and `HostOptions::new`) runs no
+    /// loop; Some(service) runs it on a production host, `service` = it runs as the background
+    /// service and may replace its own server ([production::apply_production_options]).
+    pub auto_update_service: Option<bool>,
     /// Optional explicit override for the GOAT 2 (Dev) source data directory (used in tests;
     /// `None` uses `GOAT2_DEV_DATA_DIR` or `~/.goat2-dev`).
     pub dev_data_dir: Option<PathBuf>,
@@ -310,7 +392,7 @@ impl HostOptions {
             refresh_busy_within: crate::providers::PROBE_DEADLINE,
             stop_agents_wait: Duration::from_secs(10),
             provider_handoff: true,
-            plan_mode_enabled: false,
+            plan_mode_enabled: true,
             auto_settle_after: Some(Duration::from_millis(
                 (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
                     * crate::thread_actions::rules::DAY_MS) as u64,
@@ -345,6 +427,7 @@ impl HostOptions {
             schedule_clock: None,
             browser_helper: None,
             memory_auto_download: false,
+            auto_update_service: None,
             dev_data_dir: None,
         }
     }
@@ -577,6 +660,9 @@ pub struct Inner {
     /// writer of `<data dir>/worktree-snapshots.json`.
     pub worktree_snapshots: crate::worktree::snapshot::SnapshotStore,
     pub store: Arc<dyn ThreadStore>,
+    /// The approval gates' per-thread view of the log (gate_log.rs): a gated call reads only the
+    /// lines written since the previous one.
+    pub gate_logs: crate::gate_log::GateLogs,
     /// Title generations at once (thread_actions/title.rs): one, apart from the run start slots
     /// so a slow title never holds up a thread's start.
     pub title_jobs: Arc<tokio::sync::Semaphore>,
@@ -615,6 +701,11 @@ pub struct Inner {
     pub fleet_updater: Mutex<Arc<crate::service::fleet_updater::FleetUpdater>>,
     /// This machine's paired phones (R-D phones slice 3b): set by the server from the data folder.
     pub phones: OnceLock<Arc<crate::phones::Phones>>,
+    /// Automatic runtime and server updates for this machine (S2/S3); set when the production
+    /// server starts its loop, or on first read of its state.
+    pub auto_update: OnceLock<Arc<crate::service::auto_update::AutoUpdateRunner>>,
+    /// The automatic-update loop, aborted at shutdown.
+    pub auto_update_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Identity alerts (refused mesh hellos), host memory only (R-D S16).
     pub identity_alerts: Arc<crate::pen_links::IdentityAlerts>,
     pub stall: StallRecorder,
@@ -639,6 +730,8 @@ pub struct Inner {
     pub screen: Arc<crate::screen::supervisor::Supervisor>,
     /// Host-authoritative cell replay journals for Universal Code Mode (`goat_run`).
     pub cell_journals: Arc<crate::screen::journal::CellJournalStore>,
+    /// Persistent per-origin browser site notes (`site_notes.sqlite`) for `tab.note`.
+    pub site_notes: Arc<crate::screen::site_notes::SiteNotesStore>,
     /// Ephemeral redacted code-cell script blobs (never persisted to `goat.jsonl`).
     pub ephemeral_scripts: Arc<crate::screen::journal::EphemeralScriptStore>,
     /// 2-layer capability probe & frozen `tools/list` decisions per `(thread_id, process_generation)`.
@@ -687,6 +780,8 @@ pub struct Inner {
     pub(crate) in_flight: Mutex<HashMap<String, commands::InFlight>>,
     pub(crate) fork_cleanup_claims: Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>>,
     pub(crate) command_lock: command_lock::CommandLock,
+    /// One bot reconciliation pass at a time (see [crate::bot::models]).
+    pub(crate) bot_reconcile_lock: tokio::sync::Mutex<()>,
     pub(crate) change_fences: Mutex<HashMap<ThreadId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     pub memory_warned: Mutex<HashSet<(ThreadId, u64)>>,
     /// Terminals in herdr-core (lane P3-T); connects on first use.
@@ -718,7 +813,7 @@ pub struct Inner {
     /// With the order each link was set in (a refreshed link counts as new).
     signin_links: Mutex<SigninLinks>,
     /// Provider instances, probes and the `providers` list (docs/part2/provider-wire.md).
-    pub providers: crate::providers::Providers,
+    pub providers: Arc<crate::providers::Providers>,
     /// Projects in `<dataDir>/projects.json` (lane P5-P), or why the file could not be opened (it is
     /// then never written; the `projects` feed answers with the reason).
     pub projects: Result<Arc<crate::projects::Projects>, String>,
@@ -726,7 +821,7 @@ pub struct Inner {
     /// Project lifecycle scripts (`runOnSettle` dedupe + `runAsCheck` observed check ledger, lane P5-P).
     pub project_scripts: Arc<crate::projects::ProjectScripts>,
     /// <dataDir>/settings.json (subscribe_settings / update_settings).
-    pub settings: crate::settings::SettingsStore,
+    pub settings: Arc<crate::settings::SettingsStore>,
     /// Live host-wide computer-use emergency stop control state broadcast to UI connections.
     pub computer_use_state: tokio::sync::watch::Sender<goat2_contracts::ComputerUseControlState>,
     /// <dataDir>/settings/{client,keybindings}.json (appearance theme, machine color, keybindings).
@@ -748,6 +843,9 @@ pub struct Inner {
     /// Broadcast wakeup for waiting `handoff.create` callers (`Some(thread_id)` on resolution or
     /// run end; `None` on host shutdown).
     pub secret_events: broadcast::Sender<Option<ThreadId>>,
+    /// Slack channel runtime (S4a, `crate::channels::slack_runtime`), opened at host start; None
+    /// before start or when its state could not open.
+    pub(crate) slack: Mutex<Option<Arc<crate::channels::slack_runtime::SlackRuntime>>>,
     /// In-flight `AnswerSecretRequest` counts by `(thread_id, request_id)` so a waiting
     /// `handoff.create` never reads `saved_ref` before `SecretRequests::answer` clears
     /// `unconfirmed`.
@@ -959,7 +1057,7 @@ impl Host {
         stall: StallRecorder,
     ) -> StoreResult<Self> {
         let (cards_tx, _) = broadcast::channel(CARDS_TX_CAPACITY);
-        let providers = crate::providers::Providers::open(&opts.data_dir, factories);
+        let providers = Arc::new(crate::providers::Providers::open(&opts.data_dir, factories));
         let projects = crate::projects::Projects::open(
             crate::projects::ProjectsOptions::for_data_dir(&opts.data_dir),
         )
@@ -975,7 +1073,7 @@ impl Host {
             opts.clone_git_bin.clone(),
         );
         let project_scripts = Arc::new(crate::projects::ProjectScripts::open(&opts.data_dir));
-        let settings = crate::settings::SettingsStore::open(&opts.data_dir);
+        let settings = Arc::new(crate::settings::SettingsStore::open(&opts.data_dir));
         let appearance = Arc::new(crate::appearance::AppearanceStore::open(&opts.data_dir));
         let initial_settings = settings.get();
         let _ = std::fs::create_dir_all(&opts.data_dir);
@@ -1050,6 +1148,13 @@ impl Host {
                 crate::terminal::TerminalConfig::from_env(opts.data_dir.clone())
             }),
         ));
+        // GOAT 1 #3690: a terminal open holds its folder shared (the worktree lease), so it never
+        // starts in a folder a restore or removal holds, and neither starts while it opens.
+        terminals.set_open_guard(Arc::new(|folder: &std::path::Path| {
+            crate::worktree::lease::try_share(folder)
+                .map(|hold| Box::new(hold) as Box<dyn std::any::Any + Send>)
+                .map_err(|reason| format!("A terminal cannot open in this folder now: {reason}."))
+        }));
         let devices =
             crate::device::DeviceService::new(opts.data_dir.clone(), opts.ui_token.clone());
         let mut terminal_token_secret = [0u8; 32];
@@ -1060,13 +1165,25 @@ impl Host {
         // a duplicate/racy async `set_agent_cursor_enabled` task from the `overlay_only` sink.
         let cursor_phases = cursor.phases();
         if let Some(engine) = &app_engine {
-            engine.set_cursor_phases(cursor_phases.clone());
+            engine
+                .clone()
+                .attach_cursor_hub(&cursor, cursor_phases.clone());
         }
         let checkpoints = crate::checkpoint::CheckpointService::new(opts.data_dir.clone());
-        let forge = crate::forge::host::ForgeHost::open(
+        // GOAT 1 #3703: a file restore holds the workspace lease's restore hold.
+        checkpoints.set_folder_claim(Arc::new(|folder: &std::path::Path| {
+            crate::worktree::lease::try_restore(folder)
+                .map(|hold| Box::new(hold) as Box<dyn std::any::Any + Send>)
+                .map_err(str::to_owned)
+        }));
+        let forge = crate::forge::host::ForgeHost::open_with_text_generator(
             opts.data_dir.clone(),
             opts.forge.clone(),
             Some(secret_reader.clone()),
+            Some(Arc::new(crate::git_text::EngineGitTextGenerator::new(
+                providers.clone(),
+                settings.clone(),
+            ))),
         );
         let usage_ledger_config = opts.usage_ledger_config.clone().unwrap_or_else(|| {
             let home = opts
@@ -1124,6 +1241,17 @@ impl Host {
             store.as_ref(),
             &cell_journals,
         );
+        let site_notes = match crate::screen::site_notes::SiteNotesStore::open(
+            &opts.data_dir.join("site_notes.sqlite"),
+        ) {
+            Ok(store) => Arc::new(store),
+            Err(err) => {
+                tracing::warn!(error = %err, "site_notes.sqlite failed to open; site notes running in read-only seed mode");
+                Arc::new(crate::screen::site_notes::SiteNotesStore::unavailable(
+                    err.to_string(),
+                ))
+            }
+        };
         let sandbox_probe = Arc::new(crate::screen::win_sandbox::SandboxProbeState::new());
         let held_queues = load_held_queues(&opts.data_dir);
         let pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>> =
@@ -1206,10 +1334,13 @@ impl Host {
                 ssh_transport: Mutex::new(Arc::new(crate::ssh::host_prepare::ProcessSshTransport)),
                 fleet_updater: Mutex::new(default_fleet_updater),
                 phones: OnceLock::new(),
+                auto_update: OnceLock::new(),
+                auto_update_task: Mutex::new(None),
                 identity_alerts: Arc::default(),
                 machine: OnceLock::new(),
                 opts,
                 store,
+                gate_logs: Default::default(),
                 stall,
                 mcp_url: OnceLock::new(),
                 cards_tx,
@@ -1248,9 +1379,11 @@ impl Host {
                     .with_tab_port(Some(
                         tab_port.clone() as Arc<dyn crate::screen::relay::TabPort>
                     ))
-                    .with_cursor_phases(Some(cursor_phases.clone())),
+                    .with_cursor_phases(Some(cursor_phases.clone()))
+                    .with_site_notes(Some(site_notes.clone())),
                 ),
                 cell_journals,
+                site_notes,
                 ephemeral_scripts: Arc::new(crate::screen::journal::EphemeralScriptStore::new()),
                 code_mode_probes: Arc::new(crate::mcp::code_mode::CodeModeProbeStore::new()),
                 sandbox_probe,
@@ -1278,6 +1411,7 @@ impl Host {
                 in_flight: Mutex::new(HashMap::new()),
                 fork_cleanup_claims: Mutex::new(HashMap::new()),
                 command_lock: command_lock::CommandLock::default(),
+                bot_reconcile_lock: tokio::sync::Mutex::new(()),
                 change_fences: Mutex::new(HashMap::new()),
                 memory_warned: Mutex::new(HashSet::new()),
                 terminals,
@@ -1307,6 +1441,7 @@ impl Host {
                 secret_clock,
                 secret_requests: OnceLock::new(),
                 secret_events,
+                slack: Mutex::new(None),
                 secret_answers_in_flight: Mutex::new(HashMap::new()),
                 acp_registry: OnceLock::new(),
                 search: OnceLock::new(),
@@ -1329,6 +1464,12 @@ impl Host {
             desk.attach(&host);
         }
         card_forward::spawn(&host.inner);
+        // Files of a thread on another machine are read from it over the peer link (H3).
+        host.inner.assets.set_remote_reader(Arc::new(
+            crate::mcp::remote_dispatch::PeerAssetReader {
+                svc: host.inner.remote_dispatch.clone(),
+            },
+        ));
         // host_status.screenRelayReady follows the desktop's attachment (P3-S). The hook holds the
         // scheduler only, never the host (tests take the host's inner with Arc::get_mut).
         let sched = host.inner.sched.clone();
@@ -1528,6 +1669,10 @@ impl Host {
         &self.inner.store
     }
 
+    pub fn site_notes(&self) -> &Arc<crate::screen::site_notes::SiteNotesStore> {
+        &self.inner.site_notes
+    }
+
     /// Threads with a run active or inputs queued: the work that stops when this host stops.
     pub fn busy_threads(&self) -> usize {
         self.inner
@@ -1671,6 +1816,7 @@ impl Host {
         self.spawn_cursor_flusher();
         crate::bot::registry::load_bots(self)?;
         crate::bot::start(self);
+        crate::channels::slack_runtime::start(self);
         inbox_feed::start(self).await;
         commands::rebuild_dedupe(self).await;
         if let Err(err) = fork::merge_receipt::reconcile_startup(
@@ -1704,11 +1850,15 @@ impl Host {
             }
         }
         self.spawn_auto_pull_sweep();
+        self.spawn_repository_identity_sync();
         crate::worktree::cleanup_run::start_schedule(self);
         self.inner.memory.start_background();
         self.start_memory_v2_subsystems();
         self.inner.usage_ledger.start_background();
         self.inner.scheduled_tasks.start_background(self);
+        if let Some(service) = self.inner.opts.auto_update_service {
+            crate::auto_update::start(self, service);
+        }
         pr_watch::start(self);
         self.spawn_memory_sync_trigger_loop();
         self.spawn_stray_scan_loop();
@@ -1763,6 +1913,23 @@ impl Host {
     /// Admits an engine start, or None once shutdown began (nothing new starts after that).
     pub fn memory(&self) -> &Arc<crate::memory::MemoryService> {
         &self.inner.memory
+    }
+
+    /// What only a real server starts (fake-engine test hosts do not): the pricing refresh, and this
+    /// server's place in the machine's workspace lease registry (GOAT 1 #3703: every worktree lease,
+    /// run hold and checkpoint restore is claimed there too, so a server of another data dir, Dev
+    /// beside Nightly, stays out of the same folder). As v1 `holdWorkspaceLeaseRegistry`, a server
+    /// never runs without it: no home or no registry refuses the start. Called before `start`.
+    pub fn start_real_server_services(&self) -> Result<(), String> {
+        let home = crate::config::home_dir().ok_or_else(|| {
+            "no HOME (or USERPROFILE) for the workspace lease registry (~/.goat2/workspace-leases)"
+                .to_owned()
+        })?;
+        crate::worktree::lease::join_registry(&crate::worktree::lease_registry::default_dir(
+            &home,
+        ))?;
+        self.usage_ledger().start_pricing_refresh();
+        Ok(())
     }
 
     pub fn usage_ledger(&self) -> &Arc<crate::providers::usage_ledger::UsageLedgerService> {
@@ -1957,6 +2124,16 @@ impl Host {
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
         let _shutdown = self.inner.shutdown_lock.lock().await;
+        // A round may be mid-update; each step is bounded by its own deadline.
+        if let Some(task) = self
+            .inner
+            .auto_update_task
+            .lock()
+            .expect("auto_update")
+            .take()
+        {
+            task.abort();
+        }
         self.inner.project_clones.shutdown();
         self.inner.memory.shutdown();
         self.inner.usage_ledger.shutdown();
@@ -1981,6 +2158,7 @@ impl Host {
             let _ = self.inner.secret_events.send(None);
             sessions.drain().collect()
         };
+        self.inner.scheduled_tasks.notify_shutdown();
         #[cfg(test)]
         self.inner.merge_shutdown.notify_waiters();
         // Workspace preparations stop with the host: their git and setup children are killed
@@ -2142,6 +2320,7 @@ impl Host {
         // run's end makes are included), off the async workers.
         let host = self.clone();
         let _ = tokio::task::spawn_blocking(move || crate::bot::shutdown(&host)).await;
+        crate::channels::slack_runtime::shutdown(self).await;
         let store = self.inner.store.clone();
         let _ = tokio::task::spawn_blocking(move || store.flush()).await;
         self.inner.card_forward.stop();
@@ -2216,6 +2395,33 @@ impl Host {
             hold: hold_queue,
             reason,
             stopped_by,
+            cascade: false,
+            reply,
+        })
+        .await
+    }
+
+    /// Fenced cascading interrupt for `stop_agents` on a child thread: atomically checks `run_id`
+    /// inside the target actor before holding its queue (`hold_queue`) and stopping wait-mode
+    /// children with `hold_queue`. Keeps [`Self::interrupt_thread`] non-cascading.
+    pub(crate) async fn interrupt_thread_cascading(
+        &self,
+        args: crate::api::InterruptArgs,
+        hold_queue: bool,
+    ) -> Result<crate::api::InterruptOutcome, actor::Refusal> {
+        let crate::api::InterruptArgs {
+            thread_id,
+            run_id,
+            reason,
+            stopped_by,
+            ..
+        } = args;
+        commands::ask(self, &thread_id, |reply| actor::Msg::Interrupt {
+            run_id,
+            hold: hold_queue,
+            reason,
+            stopped_by,
+            cascade: true,
             reply,
         })
         .await
@@ -2348,9 +2554,9 @@ impl Host {
         tx.is_some_and(|tx| tx.send(msg).is_ok())
     }
 
-    /// Re-send a thread's card with its UI fields served again (\`unread\` after \`mark_read\`),
+    /// Re-send a thread's card with its UI fields served again (`unread` after `mark_read`),
     /// under the thread's publish lock and read from the store inside it: a thread deleted
-    /// meanwhile publishes nothing, so a refresh never follows its \`CardRemoved\` (lane E).
+    /// meanwhile publishes nothing, so a refresh never follows its `CardRemoved` (lane E).
     pub(crate) fn publish_refreshed(&self, id: &ThreadId) -> bool {
         // Warm the unread cache first: serve() reads the log only when the thread's newest-news
         // seq is not cached, and that read must not happen under the publish lock.
@@ -2401,6 +2607,7 @@ impl Host {
         let (seq, result) = self.inner.store.delete_seq(id);
         if seq.is_some() {
             self.set_queue_held(id, false);
+            crate::bot::attention::forget(self, id);
         }
         (seq, result)
     }
@@ -2737,6 +2944,77 @@ impl Host {
             self.publish(id, appended);
         }
         Ok(appended)
+    }
+
+    /// Append and broadcast a snooze-timer wake conditionally on `expected`, recording the active
+    /// timer wake in `attention` under the thread's publish lock before the store emits the card
+    /// update so the very first broadcast card already carries `woke_at`.
+    pub(crate) fn append_timer_wake(
+        &self,
+        id: &ThreadId,
+        expected: &ThreadCursor,
+        until: &str,
+        event: LogEvent,
+    ) -> StoreResult<Option<Appended>> {
+        let mut events = vec![event];
+        crate::secrets::redact_tool_outputs(&mut events);
+        let sealed = self.seal_tool_outputs(&mut events);
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let _publication = self.inner.approval_values.publication();
+        self.reseal_tool_outputs(&mut events, sealed);
+        self.redact_approval_events(&mut events);
+        let Some(current) = self.inner.store.card(id) else {
+            return Ok(None);
+        };
+        if current.applied_seq != expected.seq
+            || current.epoch != expected.epoch
+            || current.snoozed_until.as_deref() != Some(until)
+        {
+            return Ok(None);
+        }
+        let expected_seq = expected.seq.saturating_add(1);
+        let (record_wake, previous_wake) =
+            crate::bot::attention::begin_timer_wake(self, id, expected_seq, until);
+        let result = self.inner.store.append_if(id, expected, events);
+        let (committed_wake, superseded_by_read, appended_out) = match result {
+            Ok(Some(appended)) => {
+                let mut committed = false;
+                let mut superseded = false;
+                if record_wake && let Some(actual_seq) = appended.lines.last().map(|l| l.seq) {
+                    if crate::bot::attention::commit_timer_wake(self, id, actual_seq, until) {
+                        committed = true;
+                    } else {
+                        superseded = true;
+                    }
+                } else {
+                    crate::bot::attention::clear_acked_expired_snooze(self, id);
+                }
+                self.publish(id, &appended);
+                (committed, superseded, Ok(Some(appended)))
+            }
+            Ok(None) => {
+                if record_wake {
+                    crate::bot::attention::rollback_timer_wake(self, id, previous_wake);
+                }
+                (false, false, Ok(None))
+            }
+            Err(err) => {
+                if record_wake {
+                    crate::bot::attention::rollback_timer_wake(self, id, previous_wake);
+                }
+                (false, false, Err(err))
+            }
+        };
+        drop(_publication);
+        drop(_ordered);
+        if superseded_by_read {
+            self.note_read_refreshed(id);
+            self.publish_refreshed(id);
+        } else if committed_wake && let Err(err) = crate::bot::attention::flush(self) {
+            tracing::warn!(thread = %id, %err, "ui-state.json not flushed after timer wake");
+        }
+        appended_out
     }
 
     /// Append events built from the thread's current card, as one step with the read (no other
@@ -3341,6 +3619,19 @@ impl Host {
             .remove(parent_run);
     }
 
+    pub(crate) fn forget_wait_mode_children(&self, parent_run: &RunId, children: &[ThreadId]) {
+        if children.is_empty() {
+            return;
+        }
+        let mut wait_mode = self.inner.wait_mode.lock().expect("wait_mode");
+        if let Some(list) = wait_mode.get_mut(parent_run) {
+            list.retain(|id| !children.contains(id));
+            if list.is_empty() {
+                wait_mode.remove(parent_run);
+            }
+        }
+    }
+
     /// Whether a wait call is blocked on this child now (diagnostics and tests).
     pub fn waiting_on(&self, child: &ThreadId) -> bool {
         self.has_live_waiter(child)
@@ -3668,6 +3959,21 @@ impl Host {
         self.track(&task);
     }
 
+    /// P1:281 (GOAT 1 #3236 / P0-01.4): keeps every project's repository identity filled from its configured
+    /// git remote, without credentials ([crate::projects::repository_identity]).
+    fn spawn_repository_identity_sync(&self) {
+        let Ok(projects) = &self.inner.projects else {
+            return;
+        };
+        let task = tokio::spawn(
+            crate::projects::repository_identity::sync_repository_identities(
+                Arc::downgrade(projects),
+                projects.subscribe(),
+            ),
+        );
+        self.track(&task);
+    }
+
     /// Startup, reactive (project update), and periodic fast-forward-only `auto_pull` sweep for
     /// projects with `auto_pull == Some(true)`. Projects without `auto_pull == Some(true)` are
     /// skipped without invoking git.
@@ -3774,6 +4080,7 @@ impl Host {
     /// publication or the thread fence lock).
     pub fn finish_cursor_run(&self, run_id: &str) {
         self.inner.cursor_phases.finish_run(run_id);
+        self.inner.screen.finish_cursor_run(run_id);
         let host = self.clone();
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
@@ -4071,21 +4378,40 @@ impl Host {
     }
 
     /// Person-only import from the local GOAT 2 (Dev) data directory.
-    pub fn import_from_dev(
+    ///
+    /// P0-01.8 (v1 #3973): the import can turn memory off on a live host, so it runs under the
+    /// memory send fence like the settings change: it waits (bounded) for provider writes that
+    /// carry memory to finish and holds new ones until the imported settings are applied; when
+    /// such a write does not finish in time the import is refused and nothing is imported.
+    pub async fn import_from_dev(
         &self,
     ) -> Result<goat2_contracts::DevImportReport, crate::dev_import::DevImportError> {
-        let _guard = self
-            .inner
-            .dev_import_lock
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let result = crate::dev_import::run_import(
-            self,
-            &self.inner.opts.data_dir,
-            self.inner.opts.dev_data_dir.as_deref(),
-        );
-        self.notify_host_status();
-        result
+        let Some(memory_fence) = self.inner.memory.send_fence_pause().await else {
+            return Err(crate::dev_import::DevImportError::Internal(
+                "Nothing was imported: a provider write that carries memory is still in progress. Try again."
+                    .into(),
+            ));
+        };
+        let host = self.clone();
+        // The fence moves into the blocking task: a cancelled caller cannot release it while the
+        // import still runs (a running blocking task is not cancelled with its awaiting future).
+        tokio::task::spawn_blocking(move || {
+            let _memory_fence = memory_fence;
+            let _guard = host
+                .inner
+                .dev_import_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let result = crate::dev_import::run_import(
+                &host,
+                &host.inner.opts.data_dir,
+                host.inner.opts.dev_data_dir.as_deref(),
+            );
+            host.notify_host_status();
+            result
+        })
+        .await
+        .map_err(|e| crate::dev_import::DevImportError::Internal(format!("dev import join: {e}")))?
     }
 
     /// Person-only dismissal of the one-time first-run offer to import from GOAT 2 (Dev).
@@ -4261,9 +4587,15 @@ impl Host {
 /// Read resident set size (bytes) summed by process group id in one O(1) `/bin/ps` invocation.
 #[cfg(unix)]
 fn read_os_group_rss_snapshot() -> Option<HashMap<u32, u64>> {
-    let output = std::process::Command::new("/bin/ps")
-        .args(["-A", "-o", "pgid=,rss="])
-        .output()
+    let mut ps = std::process::Command::new("/bin/ps");
+    ps.args(["-A", "-o", "pgid=,rss="])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    // std output()'s stdio, spawned under the host's spawn lock (goat2_engine_api::spawn_guard);
+    // the wait runs outside it.
+    let output = goat2_engine_api::spawn_guard::spawn_locked(|| ps.spawn())
+        .and_then(std::process::Child::wait_with_output)
         .ok()?;
     if !output.status.success() {
         return None;
@@ -4377,6 +4709,34 @@ impl Host {
     /// (stale selection), `resend_held`, and the terminal UI's refusal. Authority is the
     /// caller's surface's (MCP: the caller's own child).
     pub async fn start_queued_input(
+        &self,
+        thread_id: &ThreadId,
+        input_id: &goat2_contracts::InputId,
+    ) -> Result<QueuedStart, actor::Refusal> {
+        self.probe_queued_start_plan(thread_id).await;
+        self.start_queued_input_after_probe(thread_id, input_id)
+            .await
+    }
+
+    /// Probe without holding the command lock, caller's run fence, or the target actor.
+    /// Admission always checks the current card and provider state again in the actor.
+    async fn probe_queued_start_plan(&self, thread_id: &ThreadId) {
+        if let Some(card) = self.inner.store.card(thread_id)
+            && actor::effective_card_plan(self, &card)
+        {
+            let _ = self
+                .inner
+                .providers
+                .instance_plan_mode(
+                    self,
+                    &card.engine.provider_instance_id,
+                    self.inner.opts.plan_mode_enabled,
+                )
+                .await;
+        }
+    }
+
+    async fn start_queued_input_after_probe(
         &self,
         thread_id: &ThreadId,
         input_id: &goat2_contracts::InputId,
@@ -4505,6 +4865,8 @@ mod command_tail_tests {
 
 #[cfg(test)]
 mod phone_invite_tests;
+#[cfg(test)]
+mod thread_start_replay_tests;
 
 #[cfg(test)]
 mod shutdown_tests {
@@ -4581,6 +4943,7 @@ mod shutdown_tests {
             request_hash: None,
             engine: card.engine,
             follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+            bot_work_kind: None,
         };
         let source = ThreadId::new("cleanup-source");
         store.create(&source, created.clone()).unwrap();
@@ -4855,6 +5218,7 @@ mod shutdown_tests {
                     request_hash: None,
                     engine: card.engine,
                     follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -5289,6 +5653,7 @@ mod tool_output_seal_tests {
                 request_hash: None,
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             }
         };
         let wt_workspace: goat2_contracts::ThreadWorkspace =
@@ -5588,6 +5953,7 @@ mod tool_output_seal_tests {
                     request_hash: None,
                     engine: card.engine,
                     follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -5792,6 +6158,7 @@ mod tool_output_seal_tests {
                 request_hash: None,
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             }
         };
         let t1 = ThreadId::new("thr-restore-1");

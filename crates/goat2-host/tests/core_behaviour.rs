@@ -84,6 +84,7 @@ async fn unknown_secret_answer_is_refused_without_echoing_value() {
             req_id: "request".into(),
             client_request_id: "p3v-answer".into(),
             thread_id: id.clone(),
+            machine: None,
             request_id: "p3v-secret".into(),
             answer: goat2_contracts::SecretRequestAnswer::Save {
                 secret: "P3V_SECRET_CANARY".into(),
@@ -286,6 +287,7 @@ async fn merge_back_refuses_incomplete_run_and_invalid_lineage() {
                 request_hash: None,
                 engine: card.engine.clone(),
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -484,6 +486,7 @@ async fn merge_back_durable_replay_and_busy_target() {
                 request_hash: None,
                 engine: card.engine.clone(),
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -666,6 +669,7 @@ async fn merge_back_expired_key_accepts_different_source_and_target() {
                     request_hash: None,
                     engine: card.engine.clone(),
                     follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -1309,6 +1313,7 @@ async fn child_cap_depth_and_child_wake_order() {
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    interaction_mode: None,
                     task: format!("task {i}"),
                     ..thread_start_input("")
                 },
@@ -1321,6 +1326,7 @@ async fn child_cap_depth_and_child_wake_order() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "task 5".into(),
                 ..thread_start_input("")
             },
@@ -1346,6 +1352,7 @@ async fn child_cap_depth_and_child_wake_order() {
         .thread_start(
             &worker,
             ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "grandchild".into(),
                 ..thread_start_input("")
             },
@@ -1396,6 +1403,7 @@ async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    interaction_mode: None,
                     task: "async".into(),
                     ..thread_start_input("")
                 },
@@ -1408,6 +1416,7 @@ async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
         host.thread_start(
             &me2,
             ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "wait".into(),
                 mode: Some(StartMode::Wait),
                 ..thread_start_input("")
@@ -1485,6 +1494,7 @@ async fn wait_mode_returns_the_result_without_an_extra_parent_input() {
         host.thread_start(
             &me,
             ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "quick".into(),
                 mode: Some(StartMode::Wait),
                 ..thread_start_input("")
@@ -1802,6 +1812,7 @@ async fn restart_settles_runs_and_wakes_parents() {
                     .thread_start(
                         &me,
                         ThreadStartMcpInput {
+                            interaction_mode: None,
                             task: "child".into(),
                             ..thread_start_input("")
                         },
@@ -1964,6 +1975,7 @@ async fn stop_cancels_a_wait_child_that_has_not_started_yet() {
         host.thread_start(
             &me,
             ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "slow".into(),
                 mode: Some(StartMode::Wait),
                 ..thread_start_input("")
@@ -2025,6 +2037,7 @@ async fn parallel_child_starts_cannot_pass_the_cap() {
                 host.thread_start(
                     &me,
                     ThreadStartMcpInput {
+                        interaction_mode: None,
                         task: format!("t{i}"),
                         ..thread_start_input("")
                     },
@@ -2064,6 +2077,7 @@ async fn four_parents_waiting_on_children_do_not_starve_them() {
             host.thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    interaction_mode: None,
                     task: "child".into(),
                     mode: Some(StartMode::Wait),
                     ..thread_start_input("")
@@ -2160,6 +2174,7 @@ async fn child_report_and_wake_input_are_written_together() {
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    interaction_mode: None,
                     task: "c".into(),
                     ..thread_start_input("")
                 },
@@ -2215,6 +2230,7 @@ async fn a_wait_result_lost_in_a_crash_wakes_the_parent_after_restart() {
                 host.thread_start(
                     &me,
                     ThreadStartMcpInput {
+                        interaction_mode: None,
                         task: "c".into(),
                         mode: Some(StartMode::Wait),
                         ..thread_start_input("")
@@ -2270,6 +2286,7 @@ async fn mcp_keys_survive_a_restart() {
                     .thread_start(
                         &me,
                         ThreadStartMcpInput {
+                            interaction_mode: None,
                             task: "c".into(),
                             client_request_id: Some("start-key".into()),
                             ..thread_start_input("")
@@ -2305,6 +2322,7 @@ async fn mcp_keys_survive_a_restart() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "c".into(),
                 client_request_id: Some("start-key".into()),
                 ..thread_start_input("")
@@ -2379,6 +2397,7 @@ async fn a_keyed_retry_finishes_a_half_made_child() {
                 }),
                 engine: parent_card.engine.clone(),
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -2387,6 +2406,7 @@ async fn a_keyed_retry_finishes_a_half_made_child() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "the task".into(),
                 client_request_id: Some("half-key".into()),
                 ..thread_start_input("")
@@ -2423,6 +2443,7 @@ async fn recovery_cut_short_by_a_crash_is_finished_by_the_next_start() {
                 host.thread_start(
                     &me,
                     ThreadStartMcpInput {
+                        interaction_mode: None,
                         task: "c".into(),
                         mode: Some(StartMode::Wait),
                         ..thread_start_input("")
@@ -2482,6 +2503,7 @@ async fn keyed_send_is_found_past_the_recent_lines() {
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    interaction_mode: None,
                     task: "c".into(),
                     ..thread_start_input("")
                 },
@@ -2547,6 +2569,7 @@ async fn recovery_tells_apart_two_results_of_the_same_child() {
                     .thread_start(
                         &me,
                         ThreadStartMcpInput {
+                            interaction_mode: None,
                             task: "c".into(),
                             ..thread_start_input("")
                         },
@@ -2626,6 +2649,7 @@ async fn a_keyed_wait_mode_retry_still_waits() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "c".into(),
                 mode: Some(StartMode::Wait),
                 timeout_ms: Some(50),
@@ -2643,6 +2667,7 @@ async fn a_keyed_wait_mode_retry_still_waits() {
         host.thread_start(
             &me2,
             ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "c".into(),
                 mode: Some(StartMode::Wait),
                 client_request_id: Some("wait-key".into()),
@@ -2680,6 +2705,7 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    interaction_mode: None,
                     task: "c".into(),
                     ..thread_start_input("")
                 },
@@ -3796,6 +3822,7 @@ async fn providers_list_refresh_and_instance_settings() {
         codex.capabilities,
         goat2_host::engine::codex::codex_capabilities()
     );
+    assert_eq!(codex.capabilities.turns.supports_native_goals, Some(true));
     assert_eq!(codex.probe.models[0].slug, "gpt-6.1-terra");
     // Refresh probes again and pushes the new result.
     t.fake.set_probe(Ok(ready_probe("0.168.0")));
@@ -3919,6 +3946,7 @@ fn refresh(key: &str, instance: Option<&str>) -> ClientFrame {
         client_request_id: key.into(),
         instance_id: instance.map(Into::into),
         refresh_models: None,
+        machine: None,
     }
 }
 
@@ -3933,6 +3961,7 @@ fn set_instance(key: &str, id: &str, driver: &str, enabled: bool) -> ClientFrame
         display_name: None,
         config: Default::default(),
         environment: Vec::new(),
+        machine: None,
     }
 }
 
@@ -5899,6 +5928,28 @@ async fn a_failed_log_write_fences_the_thread() {
     assert_eq!(turns(), before, "a fenced thread starts no run");
 }
 
+#[tokio::test]
+async fn goal_append_failure_is_reported_to_the_engine() {
+    let (t, _, fail_type) = flaky_setup(manual()).await;
+    let id = start_user_thread(&t, "goal-failure", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    let goal: goat2_contracts::ProviderGoal =
+        serde_json::from_value(serde_json::json!({"objective":"Ship", "status":"active"})).unwrap();
+    *fail_type.lock().unwrap() = Some("goal.updated");
+    assert!(t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::GoalUpdated {
+            goal: Some(goal.clone())
+        }
+    ));
+    eventually("failed goal acknowledgment", || t.fake.calls().iter().any(|call| matches!(call, FakeCall::GoalRecorded { thread_id, goal: Some(seen), recorded: false } if thread_id == &id && seen == &goal))).await;
+    assert!(
+        !events(&t, &id)
+            .iter()
+            .any(|event| matches!(event, LogEvent::GoalUpdated(_)))
+    );
+}
+
 type CardsWs =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -6119,6 +6170,7 @@ async fn a_fenced_child_reads_as_fenced_to_its_parent_and_stops_counting_as_runn
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    interaction_mode: None,
                     task: "child work".into(),
                     ..thread_start_input("")
                 },
@@ -7151,6 +7203,7 @@ fn set_instance_with(
         acp_agent_id: None,
         enabled: true,
         display_name: None,
+        machine: None,
         config: goat2_contracts::ProviderConfigPatch(
             config
                 .iter()
@@ -7397,6 +7450,7 @@ async fn a_parent_hears_at_once_that_its_child_was_fenced() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "child work".into(),
                 ..thread_start_input("")
             },
@@ -7822,6 +7876,7 @@ async fn direct_child_followup_registers_before_restart() {
                     .thread_start(
                         &me,
                         ThreadStartMcpInput {
+                            interaction_mode: None,
                             task: "first child run".into(),
                             ..thread_start_input("")
                         },
@@ -8015,6 +8070,7 @@ async fn mcp_child(t: &T, parent: &ThreadId, key: &str) -> ThreadId {
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    interaction_mode: None,
                     task: key.into(),
                     ..thread_start_input("")
                 },
@@ -8495,6 +8551,7 @@ async fn an_mcp_call_right_after_the_engine_starts_its_turn_is_accepted() {
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    interaction_mode: None,
                     task: "early".into(),
                     ..thread_start_input("")
                 },
@@ -8542,6 +8599,7 @@ async fn a_declined_start_stops_the_wait_children_an_agent_started_meanwhile() {
         host.thread_start(
             &me,
             ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "waited".into(),
                 mode: Some(StartMode::Wait),
                 ..thread_start_input("")
@@ -9661,6 +9719,46 @@ async fn running_items_are_live_scoped_and_removed_on_completion_and_run_end() {
     assert!(t.host.running_items(&id).is_empty());
 }
 
+#[tokio::test]
+async fn provider_goal_is_recorded_once_and_cleared_while_idle() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "goal-projection", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "done");
+    eventually("idle", || !running(&t, &id)).await;
+    let goal: goat2_contracts::ProviderGoal = serde_json::from_value(serde_json::json!({
+        "objective": "Ship", "status": "paused", "tokensUsed": 12, "tokenBudget": null, "timeUsedSeconds": 2
+    })).unwrap();
+    for _ in 0..2 {
+        assert!(t.fake.emit(
+            &id,
+            goat2_host::engine::EngineEvent::GoalUpdated {
+                goal: Some(goal.clone())
+            }
+        ));
+    }
+    assert!(t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::GoalUpdated { goal: None }
+    ));
+    eventually("goal cleared in log", || {
+        events(&t, &id)
+            .iter()
+            .any(|event| matches!(event, LogEvent::GoalUpdated(e) if e.goal.is_none()))
+    })
+    .await;
+    eventually("goal acknowledgments", || t.fake.calls().iter().filter(|call| matches!(call, FakeCall::GoalRecorded { thread_id, recorded: true, .. } if thread_id == &id)).count() == 3).await;
+    let goals: Vec<_> = events(&t, &id)
+        .into_iter()
+        .filter_map(|event| match event {
+            LogEvent::GoalUpdated(e) => Some(e.goal),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(goals, vec![Some(goal), None]);
+    assert_eq!(t.host.store().card(&id).unwrap().goal, None);
+}
+
 /// Rate limits (EngineEvent::ProviderUsage) are session-level: kept during a run and while the
 /// thread is idle, for the session's own instance only, and shown without the account id.
 #[tokio::test]
@@ -9950,6 +10048,7 @@ async fn a_person_stop_marks_the_run_and_a_parent_stop_does_not() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "child work".into(),
                 ..thread_start_input("")
             },
@@ -10050,6 +10149,7 @@ async fn a_person_stop_is_marked_through_a_restart_and_its_cascade_is_not() {
                     .thread_start(
                         &me,
                         ThreadStartMcpInput {
+                            interaction_mode: None,
                             task: "async".into(),
                             ..thread_start_input("")
                         },
@@ -10061,6 +10161,7 @@ async fn a_person_stop_is_marked_through_a_restart_and_its_cascade_is_not() {
                 host.thread_start(
                     &me,
                     ThreadStartMcpInput {
+                        interaction_mode: None,
                         task: "wait".into(),
                         mode: Some(StartMode::Wait),
                         ..thread_start_input("")
@@ -10177,6 +10278,7 @@ async fn a_person_stop_while_a_parent_stop_is_ending_the_turn_does_not_mark_it()
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    interaction_mode: None,
                     task: "child".into(),
                     ..thread_start_input("")
                 },
@@ -10309,6 +10411,7 @@ async fn fail_before_send_wakes_waiting_parent_immediately_with_reason() {
         t.host.thread_start(
             &me,
             ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "run child".into(),
                 mode: Some(StartMode::Wait),
                 ..thread_start_input("")
@@ -10349,6 +10452,7 @@ async fn after_run_preserves_run_finished_reason_in_child_report() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "do work".into(),
                 ..thread_start_input("")
             },
@@ -10460,6 +10564,7 @@ async fn stop_held_queue_persists_across_restart_until_resumed_or_emptied() {
                 .await
                 .unwrap();
             eventually("first stopped", || run_finishes(&t, &id).len() == 1).await;
+            eventually("held queue is not busy", || t.host.busy_threads() == 0).await;
             assert_eq!(
                 t.host.store().fold(&id).unwrap().queued_inputs.len(),
                 1,
@@ -10482,6 +10587,11 @@ async fn stop_held_queue_persists_across_restart_until_resumed_or_emptied() {
         "held thread must stay idle across restart"
     );
     assert_eq!(t.host.store().fold(&id).unwrap().queued_inputs.len(), 1);
+    assert_eq!(
+        t.host.busy_threads(),
+        0,
+        "held queue remains idle after restart"
+    );
     assert!(
         !t.fake
             .calls()
@@ -10570,6 +10680,7 @@ async fn fail_before_send_on_second_run_does_not_reuse_previous_runs_report_or_a
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "run 1".into(),
                 ..thread_start_input("")
             },

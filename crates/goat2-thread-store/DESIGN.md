@@ -290,6 +290,15 @@ outside the store also drops its subscribers; a resubscribe returns `CorruptLog`
 `goat.jsonl` only grows, so a long thread is compacted. Once the hot file holds more than
 `StoreOptions::compact_bytes` (64 MiB) of lines, the next checkpoint the store writes after `run.finished`
 is a cut: no run is active and the checkpoint carries the whole fold.
+A hot file is also cut once it holds more than 4 MiB of lines and more than half of them are checkpoint lines
+this process appended since it opened or last compacted it (P0-02.4, GOAT 1 #3865). Each checkpoint copies the
+whole card and fold and only the newest is current; with 256 native agents in the fold a copy is ~170 KB, so
+a thread with ~1 KB runs grew ~135 KB per run up to 64 MiB of mostly superseded copies
+(`tests/history_growth.rs`). zstd stores the near-identical copies in a few hundred bytes each. A swap
+subtracts only the copies before its cut: checkpoints appended while the segment was written stay in the hot
+file and stay counted. The count starts at zero when a process opens the thread, so after a restart such a hot file is cut once the new copies
+outweigh what was there (or at 64 MiB). Threads whose runs carry more than their checkpoint never meet the
+second rule.
 
 1. Without the thread lock (the hot file only grows past the cut), the lines before the cut are
    compressed into `goat.<first>-<last>.jsonl.zst.partial`, synced, renamed to

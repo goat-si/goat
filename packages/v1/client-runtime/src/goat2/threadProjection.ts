@@ -34,6 +34,7 @@ import { recordGoat2ProjectionClientRequestIds, recordGoat2ProjectionFollowUpMod
 import {
   buildSpecialRequestCard,
   projectCheckpoints,
+  projectExecutionEntities,
   projectProviderSessionsAndThreads,
   type ProjectGoat2ThreadOptions,
 } from "./threadProjectionDetails.ts";
@@ -87,6 +88,7 @@ export interface Goat2RetainedMeta {
   snoozedAt: DateTime.Utc | null; lastSnoozeWakeAt: DateTime.Utc | null; pinnedAt: DateTime.Utc | null;
   autoSettleDisabledAt: DateTime.Utc | null;
   botId?: string | null; launchedBy?: LaunchLineage | null; engineRef?: EngineRef | null;
+  goal?: ThreadCard["goal"] | null;
   followUpMode?: string;
 }
 export interface Goat2ThreadState {
@@ -118,6 +120,8 @@ const SLUG_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
 
 /** Sentinel question id marking an in-thread GOAT 2 decision ask so `runtime-request.respond` sends `outcome: "decided"`. */
 export const GOAT2_DECISION_QUESTION_ID = "goat2:decision";
+/** Sentinel question id marking an in-thread GOAT 2 resend ask so `runtime-request.respond` sends `outcome: "resend" | "dropped"`. */
+export const GOAT2_RESEND_QUESTION_ID = "goat2:resend";
 
 /** Encodes a reused `(runId, itemId)` pair into a reversible v1 `TurnItemId`. */
 export const encodeScopedTurnItemId = (runId: string, itemId: string): string =>
@@ -295,6 +299,7 @@ const applyLineageMeta = (
 };
 
 const applyCardMeta = (meta: Goat2RetainedMeta, c: ThreadCard, threadId: string) => {
+  meta.goal = c.goal ?? null;
   meta.followUpMode = c.followUpMode;
   meta.title = nonBlank(c.title, meta.title); meta.projectId = c.projectId; meta.cwd = c.engine.cwd;
   meta.providerInstanceId = slug(c.engine.providerInstanceId, meta.providerInstanceId);
@@ -318,6 +323,9 @@ const applyMetaLine = (meta: Goat2RetainedMeta, line: LogLine, threadId: string)
   if (lineAt !== null) { if (meta.createdAt === null) meta.createdAt = lineAt; meta.updatedAt = lineAt; }
   const at = lineAt ?? meta.updatedAt ?? FALLBACK_EPOCH;
   switch (line.type) {
+    case "goal.updated":
+      meta.goal = line.goal;
+      break;
     case "thread.created":
       meta.followUpMode = line.followUpMode;
       meta.title = nonBlank(line.title, "Untitled"); meta.projectId = line.projectId; meta.cwd = line.engine.cwd;
@@ -733,7 +741,7 @@ const mapRunOutcome = (o: string): OrchestrationV2RunStatus =>
 const mapReqKind = (k: string, item: TurnItem | undefined): ProviderRequestKind | "user_input" | "auth_refresh" | null =>
   k === "approval" ? (item !== undefined && isKnownTurnItem(item) && item.type === "approval_request" ? clampReqKind(item.requestKind) : "permission")
     : k === "secret" || k === "handoff" ? "permission"
-    : k === "question" || k === "decision" ? "user_input"
+    : k === "question" || k === "decision" || k === "resend" ? "user_input"
     : k === "signin" ? "auth_refresh" : null;
 
 export const overlayOutput = (item: OrchestrationV2TurnItem, out: Goat2ToolOutput | undefined): OrchestrationV2TurnItem =>
@@ -767,8 +775,20 @@ export function projectGoat2Thread(
   const completedByKey = new Map<string, { readonly seq: number; readonly runId: string; readonly item: TurnItem }>();
   const coveredUserInputIds = new Set<string>();
   const childCardsById = new Map<string, ThreadCard>(
-    (options?.childCards ?? []).map((card) => [card.id, card]),
+    (options?.childCards ?? []).map((card) => [
+      card.machine ? encodeRemoteMachineThreadId(card.machine.nodeId, card.id) : card.id,
+      card,
+    ]),
   );
+  const remoteParent = decodeRemoteMachineThreadId(threadId);
+  const findChildCardForParent = (bareChildId: string): ThreadCard | undefined => {
+    if (remoteParent) {
+      return childCardsById.get(encodeRemoteMachineThreadId(remoteParent.nodeId, bareChildId));
+    }
+    const localCard = childCardsById.get(bareChildId);
+    return localCard !== undefined && !localCard.machine ? localCard : undefined;
+  };
+  const interruptedRuns: Array<{ readonly seq: number; readonly runId: string; readonly at: DateTime.Utc }> = [];
   const childDrafts = new Map<string, ChildSubagentDraft>();
   const childReportStatusById = new Map<string, string>();
   const completedSubagentItems: Array<{ readonly seq: number; readonly runId: string; readonly item: TurnItem }> = [];
@@ -936,6 +956,9 @@ export function projectGoat2Thread(
         const st = mapRunOutcome(line.outcome);
         if (ex !== undefined) { ex.status = st; ex.completedAt = at; }
         else runs.set(line.runId, { id: line.runId, userMessageId: line.runId, providerInstanceId: meta.providerInstanceId, modelSelection: meta.modelSelection, status: st, requestedAt: at, startedAt: at, completedAt: at });
+        if (line.outcome === "interrupted" || line.outcome === "unknown") {
+          interruptedRuns.push({ seq: line.seq, runId: line.runId, at });
+        }
         if (state.usage === null && line.tokenUsage !== undefined) latestUsage = line.tokenUsage;
         break;
       }
@@ -1052,11 +1075,63 @@ export function projectGoat2Thread(
     applyCaughtUpFold();
   }
 
+  const threadCard = options?.threadCard ?? null;
+  const fenced = threadCard?.fenced !== undefined && threadCard?.fenced !== null;
   const effectiveUpdatedAt = meta.updatedAt ?? meta.createdAt ?? FALLBACK_EPOCH;
   const effectiveCreatedAt = meta.createdAt ?? effectiveUpdatedAt;
-  const latestRunId = newestRunId(state.lines) ?? state.checkpointFold?.activeRunId ?? null;
-  const activeRun = latestRunId !== null ? runs.get(latestRunId) : undefined;
-  const activeRunId = activeRun !== undefined && (activeRun.status === "running" || activeRun.status === "waiting") ? activeRun.id : null;
+  const newestSeq = state.lines.reduce(
+    (max, entry) => (entry.seq > max ? entry.seq : max),
+    state.checkpointFoldSeq ?? 0,
+  );
+  const fallbackLatestRunId = newestRunId(state.lines) ?? state.checkpointFold?.activeRunId ?? null;
+  let activeRun: RunDraft | undefined;
+  let activeRunId: string | null = null;
+  if (fenced) {
+    // Match Web ThreadMode.tsx:952 & ThreadCard.ts:55: a fenced thread shows stopped and drops live/queued/starting work.
+    const fencedAt = parseDate(threadCard?.fenced?.at) ?? effectiveUpdatedAt;
+    for (const r of runs.values()) {
+      if (
+        r.status === "running" ||
+        r.status === "waiting" ||
+        r.status === "preparing" ||
+        r.status === "starting"
+      ) {
+        r.status = "interrupted";
+        r.completedAt = r.completedAt ?? fencedAt;
+      }
+    }
+  } else {
+    const latestRunId = newestRunId(state.lines) ?? state.checkpointFold?.activeRunId ?? null;
+    activeRun = latestRunId !== null ? runs.get(latestRunId) : undefined;
+    activeRunId =
+      activeRun !== undefined && (activeRun.status === "running" || activeRun.status === "waiting")
+        ? activeRun.id
+        : null;
+    // Match Web timelineHelpers.tsx:31-40 (cardActiveRun): card counts while its appliedSeq >= newest loaded log seq.
+    if (activeRunId === null && threadCard !== null && newestSeq <= threadCard.appliedSeq) {
+      const cardRunId = threadCard.activeRunId
+        ? threadCard.activeRunId
+        : threadCard.status === "running"
+          ? "card-active-run"
+          : null;
+      if (cardRunId !== null && !runs.has(cardRunId)) {
+        const cardStartedAt = parseDate(threadCard.activeRunStartedAt) ?? null;
+        const syntheticRun: RunDraft = {
+          id: cardRunId,
+          userMessageId: cardRunId,
+          providerInstanceId: meta.providerInstanceId,
+          modelSelection: meta.modelSelection,
+          status: "running",
+          requestedAt: cardStartedAt ?? effectiveUpdatedAt,
+          startedAt: cardStartedAt,
+          completedAt: null,
+        };
+        runs.set(cardRunId, syntheticRun);
+        activeRun = syntheticRun;
+        activeRunId = cardRunId;
+      }
+    }
+  }
 
   // Engine items can carry a provider request id while request.opened assigns a host id.
   // The host's itemId and runId bind the persisted item to the answerable request, including
@@ -1079,27 +1154,47 @@ export function projectGoat2Thread(
     return chosen;
   };
 
-  const pendingQueueIds = collectPendingQueuedInputIds(
+  const rawPendingQueueIds = collectPendingQueuedInputIds(
     queueTracker,
     inputs,
     coveredUserInputIds,
   ).filter((id) => !runs.has(id));
+  const pendingQueueIds = fenced ? [] : rawPendingQueueIds;
   const pendingQueueSet = new Set(pendingQueueIds);
+  const droppedQueueSet = fenced ? new Set(rawPendingQueueIds) : null;
 
   type SeqEntry =
     | { readonly kind: "completed"; readonly seq: number; readonly runId: string; readonly item: TurnItem }
     | { readonly kind: "input"; readonly seq: number; readonly input: Goat2InputDraft }
-    | { readonly kind: "child"; readonly seq: number; readonly draft: ChildSubagentDraft };
+    | { readonly kind: "child"; readonly seq: number; readonly draft: ChildSubagentDraft }
+    | { readonly kind: "interrupt_result"; readonly seq: number; readonly runId: string; readonly at: DateTime.Utc };
   const timeline: Array<SeqEntry> = [
     ...[...completedByKey.values()].map((e) => ({ kind: "completed" as const, ...e })),
     ...[...inputs.values()]
-      .filter((i) => !i.cancelled && !i.held && !coveredUserInputIds.has(i.inputId))
+      .filter(
+        (i) =>
+          !i.cancelled &&
+          !i.held &&
+          !coveredUserInputIds.has(i.inputId) &&
+          !(droppedQueueSet?.has(i.inputId) ?? false),
+      )
       .map((input) => ({ kind: "input" as const, seq: input.seq, input })),
     ...[...childDrafts.values()].map((draft) => ({ kind: "child" as const, seq: draft.seq, draft })),
+    ...interruptedRuns
+      .map((entry) => ({ kind: "interrupt_result" as const, ...entry })),
   ].sort((a, b) => a.seq - b.seq);
 
   for (const entry of timeline) {
-    if (entry.kind === "completed") {
+    if (entry.kind === "interrupt_result") {
+      const itemId = allocId(`interrupt-result:${entry.runId}`, entry.runId);
+      maxOrdinal += 1;
+      const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)({
+        ...makeBaseItem(itemId, threadId, entry.runId, maxOrdinal, "interrupted", entry.at, entry.at, entry.at, null),
+        type: "run_interrupt_result",
+        message: "Run interrupted",
+      });
+      if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: true });
+    } else if (entry.kind === "completed") {
       if (isKnownTurnItem(entry.item) && entry.item.type === "user_message") {
         const matchedInput = inputs.get(entry.item.messageId);
         if (matchedInput?.isChildWake === true) continue;
@@ -1110,7 +1205,7 @@ export function projectGoat2Thread(
       const projected = projectTurnItem(scopeRemoteTurnItem(targetId === source.id ? source : { ...source, id: targetId }, threadId));
       if (projected === null) continue;
       const out = state.toolOutput[entry.item.id];
-      const outMatches = out !== undefined && (out.finishedRunId === entry.runId || (out.finishedRunId === undefined && entry.runId === latestRunId));
+      const outMatches = out !== undefined && (out.finishedRunId === entry.runId || (out.finishedRunId === undefined && entry.runId === (activeRunId ?? fallbackLatestRunId)));
       let item = outMatches ? overlayOutput(projected, out) : projected;
       if ((item.type === "approval_request" || item.type === "user_input_request") && (item.status === "waiting" || item.status === "running")) {
         const req = requests.get(item.requestId);
@@ -1126,7 +1221,7 @@ export function projectGoat2Thread(
         threadId,
         ordinal: maxOrdinal,
         draft: entry.draft,
-        card: childCardsById.get(entry.draft.childThreadId),
+        card: findChildCardForParent(entry.draft.childThreadId),
         fallbackProviderInstanceId: meta.providerInstanceId,
         ...(options?.resolveProviderDriver !== undefined ? { resolveProviderDriver: options.resolveProviderDriver } : {}),
       });
@@ -1148,7 +1243,7 @@ export function projectGoat2Thread(
           ordinal: maxOrdinal,
           at: input.at,
           childThreadId: childId,
-          card: childId !== undefined ? childCardsById.get(childId) : undefined,
+          card: childId !== undefined ? findChildCardForParent(childId) : undefined,
           titleFallback: wakeHeader?.title || draft?.task,
           reportedStatus: input.childWakeStatus ?? wakeHeader?.status,
         });
@@ -1180,44 +1275,46 @@ export function projectGoat2Thread(
 
   const handledStreaming = new Set<string>();
   const handledOutputs = new Set<string>();
-  for (const [rawId, rItem] of Object.entries(state.running)) {
-    const targetId = allocId(rawId, rItem.runId ?? activeRunId);
-    const liveText = state.streaming[rawId];
-    const matched = requestForItem(rItem, rItem.runId ?? activeRunId);
-    let enriched: TurnItem = matched && isKnownTurnItem(rItem) && rItem.type === "user_input_request" ? { ...rItem, id: targetId, requestId: matched.opened.requestId } : targetId === rItem.id ? rItem : { ...rItem, id: targetId };
-    if (liveText !== undefined && isKnownTurnItem(enriched)) {
-      if (enriched.type === "assistant_message" || enriched.type === "reasoning") { enriched = { ...enriched, text: liveText, streaming: true }; handledStreaming.add(rawId); }
-      else if (enriched.type === "proposed_plan") { enriched = { ...enriched, markdown: liveText, streaming: true }; handledStreaming.add(rawId); }
+  if (!fenced) {
+    for (const [rawId, rItem] of Object.entries(state.running)) {
+      const targetId = allocId(rawId, rItem.runId ?? activeRunId);
+      const liveText = state.streaming[rawId];
+      const matched = requestForItem(rItem, rItem.runId ?? activeRunId);
+      let enriched: TurnItem = matched && isKnownTurnItem(rItem) && rItem.type === "user_input_request" ? { ...rItem, id: targetId, requestId: matched.opened.requestId } : targetId === rItem.id ? rItem : { ...rItem, id: targetId };
+      if (liveText !== undefined && isKnownTurnItem(enriched)) {
+        if (enriched.type === "assistant_message" || enriched.type === "reasoning") { enriched = { ...enriched, text: liveText, streaming: true }; handledStreaming.add(rawId); }
+        else if (enriched.type === "proposed_plan") { enriched = { ...enriched, markdown: liveText, streaming: true }; handledStreaming.add(rawId); }
+      }
+      const projected = projectTurnItem(scopeRemoteTurnItem(enriched, threadId));
+      if (projected === null) continue;
+      const out = state.toolOutput[rawId];
+      const item = out !== undefined && out.finishedRunId === undefined ? overlayOutput(projected, out) : projected;
+      if (out !== undefined && out.finishedRunId === undefined) handledOutputs.add(rawId);
+      if (item.ordinal > maxOrdinal) maxOrdinal = item.ordinal;
+      projectedItems.push({ item, synthetic: false });
     }
-    const projected = projectTurnItem(scopeRemoteTurnItem(enriched, threadId));
-    if (projected === null) continue;
-    const out = state.toolOutput[rawId];
-    const item = out !== undefined && out.finishedRunId === undefined ? overlayOutput(projected, out) : projected;
-    if (out !== undefined && out.finishedRunId === undefined) handledOutputs.add(rawId);
-    if (item.ordinal > maxOrdinal) maxOrdinal = item.ordinal;
-    projectedItems.push({ item, synthetic: false });
-  }
 
-  for (const [rawId, text] of Object.entries(state.streaming)) {
-    if (handledStreaming.has(rawId)) continue;
-    const kind = state.streamKinds[rawId] ?? "assistant_text";
-    const itemId = allocId(rawId, activeRunId);
-    maxOrdinal += 1;
-    const base = makeBaseItem(itemId, threadId, activeRunId, maxOrdinal, "running", activeRun?.startedAt ?? effectiveUpdatedAt, null, effectiveUpdatedAt);
-    const raw = kind === "reasoning_text" || kind === "reasoning_summary_text" ? { ...base, type: "reasoning", text, streaming: true }
-      : kind === "plan_text" ? { ...base, type: "proposed_plan", planId: itemId, markdown: text, streaming: true }
-      : { ...base, type: "assistant_message", messageId: itemId, text, streaming: true };
-    const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)(raw);
-    if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: false });
-  }
+    for (const [rawId, text] of Object.entries(state.streaming)) {
+      if (handledStreaming.has(rawId)) continue;
+      const kind = state.streamKinds[rawId] ?? "assistant_text";
+      const itemId = allocId(rawId, activeRunId);
+      maxOrdinal += 1;
+      const base = makeBaseItem(itemId, threadId, activeRunId, maxOrdinal, "running", activeRun?.startedAt ?? effectiveUpdatedAt, null, effectiveUpdatedAt);
+      const raw = kind === "reasoning_text" || kind === "reasoning_summary_text" ? { ...base, type: "reasoning", text, streaming: true }
+        : kind === "plan_text" ? { ...base, type: "proposed_plan", planId: itemId, markdown: text, streaming: true }
+        : { ...base, type: "assistant_message", messageId: itemId, text, streaming: true };
+      const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)(raw);
+      if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: false });
+    }
 
-  for (const [rawId, out] of Object.entries(state.toolOutput)) {
-    if (out.finishedRunId !== undefined || handledOutputs.has(rawId)) continue;
-    const itemId = allocId(rawId, activeRunId);
-    maxOrdinal += 1;
-    const base = makeBaseItem(itemId, threadId, activeRunId, maxOrdinal, "running", activeRun?.startedAt ?? effectiveUpdatedAt, null, effectiveUpdatedAt);
-    const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)(out.kind === "file_change_output" ? { ...base, type: "file_change", fileName: "file", diffStr: out.text } : { ...base, type: "command_execution", input: "", output: out.text });
-    if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: false });
+    for (const [rawId, out] of Object.entries(state.toolOutput)) {
+      if (out.finishedRunId !== undefined || handledOutputs.has(rawId)) continue;
+      const itemId = allocId(rawId, activeRunId);
+      maxOrdinal += 1;
+      const base = makeBaseItem(itemId, threadId, activeRunId, maxOrdinal, "running", activeRun?.startedAt ?? effectiveUpdatedAt, null, effectiveUpdatedAt);
+      const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)(out.kind === "file_change_output" ? { ...base, type: "file_change", fileName: "file", diffStr: out.text } : { ...base, type: "command_execution", input: "", output: out.text });
+      if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: false });
+    }
   }
 
   const runtimeRequests: Array<Record<string, unknown>> = [];
@@ -1226,7 +1323,8 @@ export function projectGoat2Thread(
   for (const req of requests.values()) {
     const kind = mapReqKind(req.opened.kind, req.opened.item);
     if (kind === null) continue;
-    if (req.status === "pending" && activeRun !== undefined && activeRun.status === "running") activeRun.status = "waiting";
+    if (fenced && req.status === "pending") continue;
+    if (!fenced && req.status === "pending" && activeRun !== undefined && activeRun.status === "running") activeRun.status = "waiting";
     runtimeRequests.push(compact({
       id: nonBlank(req.opened.requestId, "request"), nodeId: nonBlank(req.opened.itemId ?? req.opened.requestId, "request"),
       providerTurnId: null, nativeRequestRef: null, kind, status: req.status,
@@ -1256,10 +1354,26 @@ export function projectGoat2Thread(
           maxOrdinal += 1;
           const base = makeBaseItem(cardId, threadId, optNull(req.opened.runId), maxOrdinal, "waiting", req.createdAt, null, req.createdAt, optNull(req.opened.summary));
           const isDecision = req.opened.kind === "decision";
+          const isResend = req.opened.kind === "resend";
+          const resendQuestion =
+            req.opened.context && req.opened.context.trim().length > 0 && req.opened.context.trim() !== req.opened.summary.trim()
+              ? `${req.opened.summary}\n\n${req.opened.context}`
+              : req.opened.summary;
           const raw = expected === "user_input_request"
             ? {
                 ...base, type: "user_input_request", requestId: nonBlank(req.opened.requestId, cardId),
-                questions: isDecision
+                questions: isResend
+                  ? [{
+                      id: GOAT2_RESEND_QUESTION_ID,
+                      header: "Held message",
+                      question: nonBlank(resendQuestion, "The host could not tell whether this message reached the agent."),
+                      options: [
+                        { label: "Resend", description: "Send the held message again", value: "resend" },
+                        { label: "Drop", description: "Discard the held message", value: "dropped" },
+                      ],
+                      allowCustomAnswer: false,
+                    }]
+                  : isDecision
                   ? [{
                       id: GOAT2_DECISION_QUESTION_ID,
                       header: nonBlank(req.opened.summary, "Decision"),
@@ -1299,7 +1413,7 @@ export function projectGoat2Thread(
   const { checkpointScopes, checkpoints, runCheckpointIds } = projectCheckpoints({ threadId, cwd: meta.cwd, items: turnItems, runOrdinals });
   const { activeProviderThreadId, providerSessions, providerThreads } = projectProviderSessionsAndThreads({
     threadId, cwd: meta.cwd, providerInstanceId: meta.providerInstanceId, model: meta.modelSelection.model,
-    engineRef: meta.engineRef ?? null, activeRunId, runCount: runs.size + pendingQueueIds.length, decodedUsage,
+    engineRef: meta.engineRef ?? options?.threadCard?.engineRef ?? null, activeRunId, runCount: runs.size + pendingQueueIds.length, decodedUsage, goal: meta.goal ?? null,
     usageUpdatedAt: parseDate(state.usage?.updatedAt), createdAt: effectiveCreatedAt, updatedAt: effectiveUpdatedAt, options,
   });
   const launchedBy = projectLaunchLineage(meta.launchedBy);
@@ -1320,14 +1434,27 @@ export function projectGoat2Thread(
     threadId,
     fallbackProviderInstanceId: meta.providerInstanceId,
     activeRunId,
-    latestRunId,
+    latestRunId: fallbackLatestRunId,
     effectiveUpdatedAt,
     childDrafts,
     childCardsById,
     nativeAgents: state.nativeAgents,
     completedSubagentItems,
-    runningItems: state.running,
+    runningItems: fenced ? {} : state.running,
     ...(options?.resolveProviderDriver !== undefined ? { resolveProviderDriver: options.resolveProviderDriver } : {}),
+  });
+  const executionEntities = projectExecutionEntities({
+    threadId,
+    runs: [...runs.values()],
+    activeRunId,
+    activeProviderThreadId,
+    turnItems,
+    streaming: fenced ? {} : state.streaming,
+    toolOutput: fenced ? {} : state.toolOutput,
+    nativeAgents: state.nativeAgents,
+    subagents,
+    fenced,
+    effectiveUpdatedAt,
   });
 
   const projection = Schema.decodeUnknownSync(OrchestrationV2ThreadProjection)({
@@ -1345,12 +1472,15 @@ export function projectGoat2Thread(
       lastVisitedAt: null, deletedAt: null,
     }),
     runs: [
-      ...[...runs.values()].map((r, i) => ({
-        id: nonBlank(r.id, `run-${i + 1}`), threadId, ordinal: i + 1, providerInstanceId: r.providerInstanceId,
-        modelSelection: r.modelSelection, providerThreadId: activeProviderThreadId, userMessageId: nonBlank(r.userMessageId, r.id),
-        rootNodeId: null, activeAttemptId: null, status: r.status, requestedAt: r.requestedAt,
-        startedAt: r.startedAt, completedAt: r.completedAt, checkpointId: runCheckpointIds.get(r.id) ?? null, contextHandoffId: null,
-      })),
+      ...[...runs.values()].map((r, i) => {
+        const refs = executionEntities.runRefsById.get(r.id);
+        return {
+          id: nonBlank(r.id, `run-${i + 1}`), threadId, ordinal: i + 1, providerInstanceId: r.providerInstanceId,
+          modelSelection: r.modelSelection, providerThreadId: activeProviderThreadId, userMessageId: nonBlank(r.userMessageId, r.id),
+          rootNodeId: refs?.rootNodeId ?? null, activeAttemptId: refs?.activeAttemptId ?? null, status: r.status, requestedAt: r.requestedAt,
+          startedAt: r.startedAt, completedAt: r.completedAt, checkpointId: runCheckpointIds.get(r.id) ?? null, contextHandoffId: null,
+        };
+      }),
       ...pendingQueueIds.flatMap((inputId, queueIdx) => {
         const inp = inputs.get(inputId);
         if (inp === undefined) return [];
@@ -1367,7 +1497,10 @@ export function projectGoat2Thread(
           activeAttemptId: null,
           status: "queued" as const,
           queuePosition: queueIdx + 1,
-          ...(activeRunId === null ? { queueHeld: true } : {}),
+          // An admitted start (input.accepted startsRun, still in startingInputIds) waits for its run.started, also
+          // after an interrupted run ends or when restored from a checkpoint, but the host admits a start only with no
+          // Stop hold (log.rs InputAccepted.starts_run), so it is never shown as a held queue.
+          ...(activeRunId === null && !queueTracker.startingInputIds.has(inputId) ? { queueHeld: true } : {}),
           requestedAt: inp.at,
           startedAt: null,
           completedAt: null,
@@ -1376,7 +1509,12 @@ export function projectGoat2Thread(
         }];
       }),
     ],
-    attempts: [], nodes: [], subagents, providerSessions, providerThreads, providerTurns: [],
+    attempts: [...executionEntities.attempts],
+    nodes: [...executionEntities.nodes],
+    subagents,
+    providerSessions,
+    providerThreads,
+    providerTurns: [...executionEntities.providerTurns],
     runtimeRequests, messages, plans: [], turnItems,
     checkpointScopes, checkpoints, contextHandoffs: [], contextTransfers: [],
     visibleTurnItems: projectedItems.map((e, position) => ({ position, visibility: e.synthetic ? "synthetic" : "local", sourceThreadId: threadId, sourceItemId: e.item.id, item: e.item })),

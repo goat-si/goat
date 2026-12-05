@@ -104,6 +104,18 @@ pub fn phone_mesh_hello_for(services: &PhoneServices) -> MeshHello {
     }
 }
 
+/// [phone_mesh_hello_for] plus push/1 when this host serves it (lane goat2_perf_host_push: `set_push`,
+/// `set_cards_open` and `subscribe_cards.options`).
+pub fn phone_hello_for(services: &PhoneServices, push: bool) -> MeshHello {
+    let mut hello = phone_mesh_hello_for(services);
+    if push {
+        hello
+            .capabilities
+            .push(goat2_contracts::PUSH_CAPABILITY.to_owned());
+    }
+    hello
+}
+
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
@@ -407,7 +419,9 @@ async fn upgrade(
     };
     ws.max_message_size(limits::WS_MAX_CLIENT_MESSAGE_BYTES)
         .max_frame_size(limits::WS_MAX_CLIENT_MESSAGE_BYTES)
-        .on_upgrade(move |socket| phone_connection(socket, app, client, environment_id, label))
+        .on_upgrade(move |socket| {
+            Box::pin(phone_connection(socket, app, client, environment_id, label))
+        })
 }
 
 async fn phone_connection(
@@ -442,7 +456,7 @@ async fn phone_connection(
         _guard: guard,
     };
     let hello = HostFrame::PhoneHello {
-        hello: phone_mesh_hello_for(&app.services),
+        hello: phone_hello_for(&app.services, app.options.push),
         environment_id,
         label,
         phone_id: client.id.clone(),
@@ -465,11 +479,11 @@ async fn phone_connection(
         let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
         return;
     }
-    connection(
+    Box::pin(connection(
         socket,
         phone_app(app.host, app.options, app.inbox_wires),
         Some(session),
-    )
+    ))
     .await;
 }
 
@@ -794,7 +808,8 @@ pub enum PhoneFramePolicy {
 pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
     match frame {
         // Protocol housekeeping allowed for any authenticated Pen session.
-        ClientFrame::Pong { .. } | ClientFrame::Unsubscribe { .. } => {
+        // The connection's own push policy (lane goat2_perf_host_push): no data, only pacing.
+        ClientFrame::Pong { .. } | ClientFrame::Unsubscribe { .. } | ClientFrame::SetPush { .. } => {
             PhoneFramePolicy::SessionControl
         }
 
@@ -803,24 +818,23 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ReadPage { .. }
         | ClientFrame::ResyncItem { .. }
         | ClientFrame::SubscribeCards { .. }
+        | ClientFrame::SetCardsOpen { .. }
         | ClientFrame::SubscribeProjects { .. }
         | ClientFrame::SubscribeInbox { .. }
         | ClientFrame::SubscribeAttention { .. }
-        | ClientFrame::SubscribeProviders { .. }
-        | ClientFrame::RefreshProviders { .. }
         | ClientFrame::SubscribeHostStatus { .. }
         | ClientFrame::SubscribeFleet { .. }
         | ClientFrame::SubscribeFleetSummary { .. }
         | ClientFrame::OpenMachine { .. }
         | ClientFrame::GetMachineNewThreadOptions { .. }
         | ClientFrame::SetMachineInterest { .. }
-        | ClientFrame::SubscribeSettings { .. }
         | ClientFrame::ComputerUsePermissions { .. }
         | ClientFrame::ListComputerUseApps { .. }
         | ClientFrame::ListDesktopApps { .. }
         | ClientFrame::GetTurnItem { .. }
         | ClientFrame::VcsDiff { .. }
         | ClientFrame::VcsPatch { .. }
+        | ClientFrame::VcsDiffFileContents { .. }
         | ClientFrame::ListRefs { .. }
         | ClientFrame::GitStatus { .. }
         | ClientFrame::ForgeProviders { .. }
@@ -947,7 +961,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::TerminalResize { .. } => PhoneFramePolicy::Scope("terminal:operate"),
 
         // source-control:write
-        ClientFrame::GitRunAction { .. } => PhoneFramePolicy::Scope("source-control:write"),
+        ClientFrame::GitRunAction { .. } | ClientFrame::GitPull { .. } | ClientFrame::GitInit { .. } | ClientFrame::PublishRepository { .. } => PhoneFramePolicy::Scope("source-control:write"),
 
         // memory:read / memory:write
         ClientFrame::SubscribeMemory { .. }
@@ -967,6 +981,18 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         ClientFrame::RescanGlobalSkills { .. }
         | ClientFrame::ImportFromDev { .. }
         | ClientFrame::DismissDevImportOffer { .. } => PhoneFramePolicy::Scope("settings:write"),
+
+        // Conditionally allowed on paired phones: local reads stay allowed (`orchestration:read`),
+        // while remote-machine reads (`machine: Some(_)`) stay desktop-only so a phone never pivots via a hub.
+        ClientFrame::SubscribeProviders { machine, .. }
+        | ClientFrame::RefreshProviders { machine, .. }
+        | ClientFrame::SubscribeSettings { machine, .. } => {
+            if machine.is_none() {
+                PhoneFramePolicy::Scope("orchestration:read")
+            } else {
+                PhoneFramePolicy::LocalUiOnly
+            }
+        }
 
         // LocalUiOnly: explicit product & security boundaries preserved from existing policy.
         // - Desktop screen relay
@@ -991,6 +1017,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::CreateSecret { .. }
         | ClientFrame::RotateSecret { .. }
         | ClientFrame::RevokeSecret { .. }
+        // - Slack channel settings (write-only Slack tokens, link codes): local UI only
+        | ClientFrame::SlackChannel { .. }
         // - Provider install, auth, and instance management
         | ClientFrame::ProviderInstallStart { .. }
         | ClientFrame::ProviderInstallCancel { .. }
@@ -1045,7 +1073,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::LinkThreadPullRequest { .. }
         | ClientFrame::UnlinkThreadPullRequest { .. }
         // Desktop live preview frame streams stay local UI only.
-        | ClientFrame::SubscribePreviewFrames { .. } => PhoneFramePolicy::LocalUiOnly,
+        | ClientFrame::SubscribePreviewFrames { .. }
+        | ClientFrame::LocateThread { .. } => PhoneFramePolicy::LocalUiOnly,
     }
 }
 
@@ -1164,7 +1193,39 @@ mod tests {
     }
 
     #[test]
+    fn phone_hello_lists_push_only_when_the_host_serves_it() {
+        let services = PhoneServices::default();
+        for push in [false, true] {
+            let caps = phone_hello_for(&services, push).capabilities;
+            assert_eq!(
+                caps.iter().any(|c| c == goat2_contracts::PUSH_CAPABILITY),
+                push,
+                "{caps:?}"
+            );
+            let base = phone_mesh_hello_for(&services).capabilities;
+            assert_eq!(
+                caps.len(),
+                base.len() + usize::from(push),
+                "nothing else changes"
+            );
+        }
+    }
+
+    #[test]
     fn phone_frame_policy_enforces_required_scopes_for_narrowed_pairings() {
+        let pull: ClientFrame = serde_json::from_value(json!({
+            "type": "git_pull", "reqId": "pull", "clientRequestId": "pull",
+            "cwd": "/repo", "cwdOnlyIntent": "project"
+        }))
+        .unwrap();
+        assert!(!phone_frame_allowed_for_scopes(
+            &pull,
+            &["orchestration:read", "filesystem:read"]
+        ));
+        assert!(phone_frame_allowed_for_scopes(
+            &pull,
+            &["source-control:write"]
+        ));
         let browse: ClientFrame = serde_json::from_value(json!({
             "type": "browse_directory",
             "reqId": "r1",
@@ -1239,6 +1300,8 @@ mod tests {
     fn phone_frame_policy_allows_mobile_and_denies_local_admin_frames() {
         let allowed_samples = [
             json!({"type": "subscribe_cards", "subId": "c1"}),
+            json!({"type": "set_push", "coalesceMs": 300}),
+            json!({"type": "set_cards_open", "subId": "c1", "open": [{"threadId": "th-1"}]}),
             json!({"type": "subscribe_thread", "subId": "t1", "threadId": "th-1"}),
             json!({"type": "unsubscribe", "subId": "c1"}),
             json!({"type": "pong", "at": "2026-12-01T00:00:00Z"}),

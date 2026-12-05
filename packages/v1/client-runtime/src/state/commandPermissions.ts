@@ -24,12 +24,16 @@ function makeCommandPermissions<R, E>(
   const requiredScopes = (input?: unknown) => clientRpcRequiredScopes(method, input);
   const hiddenThroughHub = (input?: unknown) =>
     hubProxyHidesClientCall(method, input, requiredScopes(input));
-  const localOnlyOnGoat2Phone = isGoat2PhoneLocalOnlyRpcMethod(method);
+  const localOnlyOnGoat2Phone = (input?: unknown) => isGoat2PhoneLocalOnlyRpcMethod(method, input);
   const atomsByEnvironment = Atom.family((environmentId: EnvironmentId | null) =>
     Atom.family((scopeKey: string) =>
       Atom.make((get) => {
         if (environmentId === null) return false;
-        if (localOnlyOnGoat2Phone && typeof sessions.preparedConnectionValueAtom === "function") {
+        const [scopeList = "", hidden = "", localOnly = ""] = scopeKey.split("|");
+        if (
+          localOnly === "local" &&
+          typeof sessions.preparedConnectionValueAtom === "function"
+        ) {
           const prepared = get(sessions.preparedConnectionValueAtom(environmentId));
           if (
             Option.isSome(prepared) &&
@@ -38,7 +42,6 @@ function makeCommandPermissions<R, E>(
             return false;
           }
         }
-        const [scopeList = "", hidden] = scopeKey.split("|");
         const scopes = scopeList.split(",").filter(Boolean) as AuthEnvironmentScope[];
         if (scopes.length === 0 && hidden !== "hidden") return true;
         const result = get(sessions.sessionStateAtom(environmentId));
@@ -56,7 +59,7 @@ function makeCommandPermissions<R, E>(
   );
   const permissionAtom = (environmentId: EnvironmentId | null, input?: unknown) =>
     atomsByEnvironment(environmentId)(
-      `${requiredScopes(input).join(",")}|${hiddenThroughHub(input) ? "hidden" : ""}`,
+      `${requiredScopes(input).join(",")}|${hiddenThroughHub(input) ? "hidden" : ""}|${localOnlyOnGoat2Phone(input) ? "local" : ""}`,
     );
   const authorize = (
     registry: AtomRegistry.AtomRegistry,
@@ -66,7 +69,10 @@ function makeCommandPermissions<R, E>(
     Effect.suspend(() => {
       const scopes = requiredScopes(input);
       const hidden = hiddenThroughHub(input);
-      if (localOnlyOnGoat2Phone && typeof sessions.preparedConnectionValueAtom === "function") {
+      if (
+        localOnlyOnGoat2Phone(input) &&
+        typeof sessions.preparedConnectionValueAtom === "function"
+      ) {
         const prepared = registry.get(sessions.preparedConnectionValueAtom(environmentId));
         if (
           Option.isSome(prepared) &&

@@ -50,6 +50,7 @@ fn created(title: &str) -> ThreadCreated {
             cwd: "/tmp".into(),
         },
         follow_up_mode: FollowUpMode::Steer,
+        bot_work_kind: None,
     }
 }
 
@@ -96,13 +97,9 @@ async fn interaction_mode_provider_launch_change_refreshes_legacy_cards() {
         StallRecorder::open(dir.path()).unwrap(),
     )
     .unwrap();
-    let request = serde_json::json!({"type":"start_thread","reqId":"r","clientRequestId":"legacy","kind":"user","modelSelection":{"instanceId":"codex","model":"m"}});
-    let id = host
-        .command(serde_json::from_value(request).unwrap())
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    // Directly create an old-format card: new StartThread commands now store Default.
+    let id = ThreadId::new("legacy");
+    host.create(&id, created("legacy")).unwrap();
     let mut updates = host.watch_cards();
     let instance = host.inner.providers.instance("codex").unwrap();
     let patch = ProviderConfigPatch(std::collections::BTreeMap::from([(
