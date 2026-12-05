@@ -782,8 +782,6 @@ export declare const V1ThreadTimeline: ComponentType<{
   starting?: boolean;
   /** The host stopped writing this thread (card.fenced): no live run, no Working row. */
   stopped?: boolean;
-  /** Provider work the turn left running holds it open (v1 backgroundWorkHoldsCompletion): the Working row stays. */
-  backgroundWork?: boolean;
   isCompacting?: boolean;
   awaitingRequestId?: string | null;
   onUnsnooze?: (() => void) | undefined;
@@ -1028,7 +1026,7 @@ export declare function deriveStopAgentsTargetsForChildren(
 ): ReadonlyArray<import("@goat2/contracts-rs").StopAgentTarget>;
 
 /** Whether provider work an idle turn left running holds the turn open (GOAT 1 backgroundWorkHoldsCompletion over the
- * background-work banner's tasks): the timeline keeps its working row. */
+ * background-work banner's tasks). The turn stays parked at idle: the banner shows the work, the timeline no live row. */
 export declare function pendingBackgroundWorkHoldsTurn(input: {
   readonly parentThreadId: string;
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;

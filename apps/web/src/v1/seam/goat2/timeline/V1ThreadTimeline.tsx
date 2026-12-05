@@ -126,8 +126,6 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionPro
   readonly starting?: boolean;
   /** The host stopped writing this thread (card.fenced, lane C C5-3): no run is live, whatever the log says. */
   readonly stopped?: boolean;
-  /** Provider work the turn left running holds it open (v1 backgroundWorkHoldsCompletion): the working row stays. */
-  readonly backgroundWork?: boolean;
   readonly isCompacting?: boolean;
   readonly awaitingRequestId?: string | null;
   readonly runs?: ReadonlyArray<HandoffTimelineRun>;
@@ -183,7 +181,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     threadId, lines, streaming, streamKinds, running, childCards: childCardsProp, onOpenThread,
     parentThreadLink, forkedFromLink, variant = "thread", footer, history, cwd, awaitingUser = null,
     awaitingRequestId = null, isCompacting = false, runs: runsProp, onUnsnooze, onUnsettle, pending,
-    starting = false, stopped = false, backgroundWork = false, onRetryWorkspacePreparation,
+    starting = false, stopped = false, onRetryWorkspacePreparation,
     onSkipSetup, onCancelSetup, setupWorkspace, onRunShellCommand, onOpenTurnDiff: onOpenTurnDiffProp,
     onShowTurnDiff, onForkFromRun: onForkFromRunProp, enableTurnFork, enableCheckpointRollback,
     isGitRepo: isGitRepoProp, onSetComposerDraft, conversationSubagents, onOpenAgentsPanel, rowsFilter,
@@ -452,7 +450,9 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   }, [projectedLines.visibleTurnItems]);
 
   const cardRun = stopped ? null : cardActiveRun(card, lines);
-  const isWorking = !stopped && (projected.activeRunId !== null || starting || cardRun !== null || backgroundWork);
+  // Background work an ended turn left running parks it at idle: banner only, no Working/Thinking row (GOAT 1
+  // shellRuntime parkAtIdle, models.ts:252-266; ChatView.tsx:1458-1464 isWorking from that phase @ 916b5ccc1b2).
+  const isWorking = !stopped && (projected.activeRunId !== null || starting || cardRun !== null);
   const completedRunCount = projectedLines.runs.filter((run) => run.finishedAt !== null).length;
   // Checkpoint rollback store & host turn discovery (local git repos only).
   const rollbackEpoch = useCheckpointRollbackStore((state) => state.diffEpochByThread[threadId] ?? 0);

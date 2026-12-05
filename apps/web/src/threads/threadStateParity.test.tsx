@@ -356,12 +356,12 @@ describe("Fix 1: BotChat background-work turn hold, banner stack, and remote sto
       makeLine(3, "2026-12-01T10:00:00Z", { type: "run.finished", runId: "run-parent-0", outcome: "completed" }),
     ]);
 
-    // Idle bot with running child must hold turn open in V1ThreadTimeline (backgroundWork -> Working row)
-    // and show V1ThreadComposerBannerStack with background work banner.
+    // Idle bot with a running child: the background-work banner shows it and the timeline has no live row
+    // (GOAT 1 parks the turn at idle, models.ts:252-266 @ 916b5ccc1b2; owner report 2026-12-05).
     const banner = host.querySelector('[data-composer-banner-drawer="true"] [data-composer-banner-surface="attached"]');
     expect(banner).not.toBeNull();
     expect(banner?.textContent).toContain("Verify deploy logs");
-    expect(host.querySelector('[data-goat2-timeline-root]')?.textContent ?? "").toMatch(/Working/);
+    expect(host.querySelector('[data-goat2-timeline-root]')?.textContent ?? "").not.toMatch(/Working|Thinking/);
 
     // Now make the remote bot itself running and click Stop: must forward bot.card.machine on stop_thread!
     const runningBotCard: ThreadCard = {
