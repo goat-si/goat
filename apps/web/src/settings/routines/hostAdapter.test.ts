@@ -492,6 +492,113 @@ describe("createHostRoutinesStore", () => {
   });
 });
 
+describe("createHostRoutinesStore bot ownership (boundThreadId)", () => {
+  it("keeps each routine's bound thread so a bot can find its own routines", async () => {
+    const value: CommandValue = {
+      scheduledTasks: [
+        makeTaskView({ scheduledTaskId: "bot-routine", boundThreadId: "t-reviewer", freshSession: false }),
+        makeTaskView({ scheduledTaskId: "unbound", boundThreadId: null, freshSession: false }),
+        makeTaskView({ scheduledTaskId: "blank", boundThreadId: "  ", freshSession: false }),
+      ],
+    };
+    const { client } = makeClient(async () => ({ ok: true, value }));
+    const res = await createHostRoutinesStore(client).listRoutines();
+    if (!res.ok) throw new Error("expected routines");
+    expect(res.routines.map((r) => [r.id, r.boundThreadId])).toEqual([
+      ["bot-routine", "t-reviewer"],
+      ["unbound", null],
+      ["blank", null],
+    ]);
+  });
+
+  it("sends boundThreadId on create_scheduled_task for a bot's routine and omits it for no bot", async () => {
+    const created = makeTaskView({ scheduledTaskId: "task-bot", boundThreadId: "t-reviewer", freshSession: false });
+    const { client, command } = makeClient(async () => ({ ok: true, value: { scheduledTask: created } }));
+    const store = createHostRoutinesStore(client);
+    const res = await store.createRoutine({
+      title: "Morning brief",
+      prompt: "Summarize overnight PRs",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 3_600_000 },
+      notificationPolicy: "important_updates",
+      boundThreadId: "t-reviewer",
+    });
+    expect(command).toHaveBeenLastCalledWith({
+      type: "create_scheduled_task",
+      title: "Morning brief",
+      prompt: "Summarize overnight PRs",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 3_600_000 },
+      notificationPolicy: "important_updates",
+      boundThreadId: "t-reviewer",
+    });
+    expect(res).toMatchObject({ ok: true, routine: { id: "task-bot", boundThreadId: "t-reviewer" } });
+
+    await store.createRoutine({
+      title: "Nightly",
+      prompt: "Run nightly",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 3_600_000 },
+      notificationPolicy: "all_runs",
+      boundThreadId: null,
+    });
+    const sent = command.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(sent.type).toBe("create_scheduled_task");
+    expect("boundThreadId" in sent).toBe(false);
+    // The WS host refuses freshSession=true; a bot routine runs in the bot's own chat instead.
+    expect("freshSession" in sent).toBe(false);
+  });
+
+  it("reassigns a routine with update_scheduled_task: a bot thread binds it, null unbinds it", async () => {
+    const { client, command } = makeClient(async (body) => ({
+      ok: true,
+      value: {
+        scheduledTask: makeTaskView({
+          scheduledTaskId: "task-1",
+          freshSession: false,
+          boundThreadId: (body as { boundThreadId?: string | null }).boundThreadId ?? null,
+          notificationPolicy: "all_runs",
+        }),
+      },
+    }));
+    const store = createHostRoutinesStore(client);
+    const bound = await store.updateRoutine("task-1", { boundThreadId: "t-main" });
+    expect(command).toHaveBeenLastCalledWith({
+      type: "update_scheduled_task",
+      scheduledTaskId: "task-1",
+      boundThreadId: "t-main",
+    });
+    expect(bound).toMatchObject({ ok: true, routine: { id: "task-1", boundThreadId: "t-main" } });
+
+    const unbound = await store.updateRoutine("task-1", { boundThreadId: null, notificationPolicy: "all_runs" });
+    expect(command).toHaveBeenLastCalledWith({
+      type: "update_scheduled_task",
+      scheduledTaskId: "task-1",
+      boundThreadId: null,
+      notificationPolicy: "all_runs",
+    });
+    expect(unbound).toMatchObject({ ok: true, routine: { id: "task-1", boundThreadId: null } });
+  });
+
+  it("says why when the host refuses a reassignment", async () => {
+    const { client } = makeClient(async () => ({
+      ok: false,
+      error: {
+        code: "invalid_request",
+        reason: "invalid_request",
+        retryable: false,
+        message: "boundThreadId belongs to a different project than the scheduled task",
+      },
+    }));
+    const res = await createHostRoutinesStore(client).updateRoutine("task-1", { boundThreadId: "t-main" });
+    expect(res).toEqual({
+      ok: false,
+      message: "boundThreadId belongs to a different project than the scheduled task",
+      code: "invalid_request",
+    });
+  });
+});
+
 describe("probeRoutinesHostAvailability", () => {
   it("returns available against realistic HostFrame::HostStatus when list_scheduled_tasks succeeds", async () => {
     const { client, command, watchHostStatus } = makeClient(async () => ({

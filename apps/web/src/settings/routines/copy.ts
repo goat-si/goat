@@ -73,6 +73,12 @@ export interface RoutinesCopy {
   readonly webhookHeaderPlaceholder: string;
   readonly webhookHint: string;
   readonly notificationPolicyFieldLabel: string;
+  readonly botFieldLabel: string;
+  readonly botFieldHint: string;
+  readonly botNone: string;
+  readonly botOtherThread: string;
+  readonly botSelectLabel: (title: string) => string;
+  readonly genericBotUpdateError: string;
   readonly saveRoutineButton: string;
   readonly savingRoutineButton: string;
   readonly titleRequiredError: string;
@@ -197,6 +203,12 @@ export function getRoutinesCopy(locale: WebLocale): RoutinesCopy {
     webhookHeaderPlaceholder: t("settings.routines.webhookHeaderPlaceholder", undefined, locale),
     webhookHint: t("settings.routines.webhookHint", undefined, locale),
     notificationPolicyFieldLabel: t("settings.routines.notificationPolicyFieldLabel", undefined, locale),
+    botFieldLabel: t("settings.routines.botFieldLabel", undefined, locale),
+    botFieldHint: t("settings.routines.botFieldHint", undefined, locale),
+    botNone: t("settings.routines.botNone", undefined, locale),
+    botOtherThread: t("settings.routines.botOtherThread", undefined, locale),
+    botSelectLabel: (title: string) => t("settings.routines.botSelectLabel", { title }, locale),
+    genericBotUpdateError: t("settings.routines.genericBotUpdateError", undefined, locale),
     saveRoutineButton: t("settings.routines.saveRoutineButton", undefined, locale),
     savingRoutineButton: t("settings.routines.savingRoutineButton", undefined, locale),
     titleRequiredError: t("settings.routines.titleRequiredError", undefined, locale),

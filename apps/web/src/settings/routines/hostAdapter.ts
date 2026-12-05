@@ -15,6 +15,7 @@ import {
   type RoutinesListResult,
   type RoutinesMutationResult,
   type RoutinesStorePort,
+  type UpdateRoutineInput,
 } from "./types.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -166,6 +167,7 @@ function parseRoutineEntry(raw: unknown): RoutineEntry | null {
     createdByThreadId,
     createdByThreadTitle,
     createdAt: asString(raw.createdAt) ?? new Date(0).toISOString(),
+    boundThreadId: asString(raw.boundThreadId)?.trim() ?? null,
   };
 }
 
@@ -300,6 +302,7 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
       if (!client || client.getSnapshot().connection !== "open") {
         return { ok: false, message: webT("settings.routines.error.notConnected"), code: "unavailable" };
       }
+      const boundThreadId = asString(input.boundThreadId)?.trim() ?? null;
       const result = await sendRoutineCommand(client, {
         type: "create_scheduled_task",
         title: input.title,
@@ -307,6 +310,8 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
         enabled: input.enabled,
         schedule: toWireSchedule(input.schedule),
         notificationPolicy: input.notificationPolicy,
+        // A bot's routine posts every run into the bot's own chat (freshSession stays off: the WS host refuses it).
+        ...(boundThreadId ? { boundThreadId } : {}),
       });
       if (!result.ok) {
         return {
@@ -321,6 +326,34 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
         return { ok: false, message: webT("settings.routines.error.unexpectedPayload"), code: "error" };
       }
       return { ok: true, routine: parsed };
+    },
+
+    async updateRoutine(
+      id: string,
+      input: UpdateRoutineInput,
+    ): Promise<RoutinesMutationResult<RoutineEntry>> {
+      if (!client || client.getSnapshot().connection !== "open") {
+        return { ok: false, message: webT("settings.routines.error.notConnected"), code: "unavailable" };
+      }
+      const boundThreadId =
+        input.boundThreadId === undefined ? undefined : (asString(input.boundThreadId)?.trim() ?? null);
+      const result = await sendRoutineCommand(client, {
+        type: "update_scheduled_task",
+        scheduledTaskId: id,
+        // Present-nullable on the wire: a thread id binds, null unbinds, absent keeps the stored binding.
+        ...(boundThreadId !== undefined ? { boundThreadId } : {}),
+        ...(input.notificationPolicy ? { notificationPolicy: input.notificationPolicy } : {}),
+      });
+      if (!result.ok) {
+        return {
+          ok: false,
+          message: result.error?.message ?? webT("settings.routines.error.updateFailed"),
+          code: mutationErrorCode(result),
+        };
+      }
+      const valueRecord = asCommandPayload(result.value);
+      const parsed = valueRecord ? parseRoutineEntry(valueRecord.scheduledTask) : null;
+      return parsed ? { ok: true, routine: parsed } : { ok: true };
     },
 
     async setRoutineEnabled(

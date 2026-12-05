@@ -56,6 +56,8 @@ export interface UiState {
   returnTo?: BotReturnTarget | null;
   /** Suggested cards (bot inspector) the person hid with Hide, by suggestion id. */
   hiddenBotSuggestions?: string[];
+  /** The bot whose New routine opened Routines: its new-routine form opens bound to that bot's chat. Routines only. */
+  routineDraftBotId?: string | null;
 }
 
 /** Where the return banner leads: the bot chat the person was in. */
@@ -89,7 +91,9 @@ export class UiStore {
     const leavingThread = (p.threadId !== undefined && p.threadId !== this.state.threadId) || (p.mode !== undefined && p.mode !== this.state.mode);
     // Going anywhere but Settings or Routines ends the return trip, so a later visit to Settings never offers a stale way back.
     const leavingReturnFlow = p.mode !== undefined && !RETURN_MODES.has(p.mode) && p.returnTo === undefined && this.state.returnTo != null;
-    this.state = { ...this.state, ...(leavingThread && p.nativeAgent === undefined ? { nativeAgent: null } : {}), ...(leavingReturnFlow ? { returnTo: null } : {}), ...p };
+    // A bot's new-routine draft belongs to the visit that opened Routines; any other destination drops it.
+    const leavingRoutineDraft = p.mode !== undefined && p.mode !== "routines" && p.routineDraftBotId === undefined && this.state.routineDraftBotId != null;
+    this.state = { ...this.state, ...(leavingThread && p.nativeAgent === undefined ? { nativeAgent: null } : {}), ...(leavingReturnFlow ? { returnTo: null } : {}), ...(leavingRoutineDraft ? { routineDraftBotId: null } : {}), ...p };
     if (this.key) { try { localStorage.setItem(this.key, JSON.stringify(this.state)); } catch { /* ignore */ } }
     for (const l of this.listeners) l();
   };

@@ -134,6 +134,91 @@ describe("Home: Suggested, Tasks, Computers, Customize", () => {
   });
 });
 
+describe("Home: Routines belong to this bot", () => {
+  // The bug report: every bot's Home listed the host's coordinator and coding-thread crons as its own routines.
+  const codingCrons = [
+    taskView("inbox", "레인 받은편지함", "t-coordinator"),
+    taskView("nightly", "mac-studio: Nightly update", null),
+    taskView("sweep", "GOAT2 unblock sweep", "t-coding-thread"),
+  ];
+
+  it("lists none of the host's other routines and suggests Create a routine for this bot", async () => {
+    const { container } = await mountBotHome({}, (client) => withRoutines(client, codingCrons));
+    const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
+    await waitFor(() => q(panel, "[data-routines-empty]"), "the empty Routines card");
+    expect(qa(panel, "[data-routine-row]")).toHaveLength(0);
+    expect(q(panel, "[data-bot-routines]")?.textContent).not.toContain("Nightly update");
+    await waitFor(() => q(panel, '[data-suggestion="create-routine"]'), "the Create a routine suggestion");
+  });
+
+  it("shows this bot's own routine and no other", async () => {
+    const { container } = await mountBotHome({}, (client) => withRoutines(client, [...codingCrons, taskView("mine", "Review digest", "t-reviewer")]));
+    const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
+    await waitFor(() => qa(panel, "[data-routine-row]").length > 0, "the bot's routine");
+    expect(qa(panel, "[data-routine-row]").map((row) => row.dataset.routineRow)).toEqual(["mine"]);
+    expect(q(panel, '[data-suggestion="create-routine"]')).toBeNull();
+  });
+
+  it("New routine opens the Routines form bound to this bot and saving sends its chat as boundThreadId", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { container, store } = await mountBotHome({}, (client) => withRoutines(client, codingCrons, sent));
+    const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
+    await waitFor(() => q(panel, "[data-routines-empty]"), "the empty Routines card");
+    await click(q(panel, "button[data-routines-new]"), "New routine");
+    expect(store.get()).toMatchObject({ mode: "routines", returnTo: { botId: "reviewer" }, routineDraftBotId: "reviewer" });
+    await waitFor(() => q(document.body, '[data-return-banner="reviewer"]'), "the banner back to Reviewer");
+    const botSelect = await waitFor(() => document.body.querySelector<HTMLSelectElement>("select[data-routine-bot-select]"), "the bot field of the new routine form");
+    expect(botSelect.value).toBe("t-reviewer");
+    expect(botSelect.selectedOptions[0]?.textContent).toBe("Reviewer");
+
+    const title = document.body.querySelector<HTMLInputElement>('input[name="routineTitle"]')!;
+    const prompt = document.body.querySelector<HTMLTextAreaElement>('textarea[name="routinePrompt"]')!;
+    await act(async () => { setValue(title, "Review digest"); setValue(prompt, "Summarize open reviews"); });
+    await click(botSelect.form!.querySelector('button[type="submit"]'), "Save routine");
+    await waitFor(() => sent.find((f) => f.type === "create_scheduled_task"), "create_scheduled_task");
+    expect(sent.find((f) => f.type === "create_scheduled_task")).toMatchObject({
+      type: "create_scheduled_task",
+      title: "Review digest",
+      prompt: "Summarize open reviews",
+      boundThreadId: "t-reviewer",
+    });
+    // The draft is used once: the form does not reopen on the next visit to Routines.
+    await waitFor(() => store.get().routineDraftBotId == null, "the draft to clear");
+  });
+});
+
+function setValue(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(el, value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function taskView(id: string, title: string, boundThreadId: string | null) {
+  return {
+    routineMode: null, scheduledTaskId: id, title, prompt: title, enabled: true, projectId: "default", boundThreadId, freshSession: false,
+    schedule: { type: "interval", everyMs: 3_600_000 }, notificationPolicy: "all_runs", nextRunAt: null, lastRunStatus: "never", lastRun: null,
+    recentRuns: [], recentRunsIncomplete: false, lastRunError: null, runCount: 0, lastRunAt: null, webhookUrl: null,
+    webhookUrlUnavailableReason: null, webhookSignature: null, webhookSignatureSecretRef: null,
+  };
+}
+
+/** A host serving these scheduled tasks (and creating new ones), recording every scheduled-task frame in `sent`. */
+function withRoutines(client: HostClient, tasks: ReturnType<typeof taskView>[], sent: Array<Record<string, unknown>> = []) {
+  const list = [...tasks];
+  const real = client.command.bind(client);
+  vi.spyOn(client, "command").mockImplementation(((frame: Parameters<HostClient["command"]>[0], ...rest: unknown[]) => {
+    const body = frame as unknown as Record<string, unknown>;
+    if (body.type === "list_scheduled_tasks") return Promise.resolve({ type: "command_result", reqId: "routines", ok: true, value: { scheduledTasks: list } });
+    if (body.type === "create_scheduled_task") {
+      sent.push(body);
+      const created = taskView("created", String(body.title), typeof body.boundThreadId === "string" ? body.boundThreadId : null);
+      list.unshift(created);
+      return Promise.resolve({ type: "command_result", reqId: "create", ok: true, value: { scheduledTask: created } });
+    }
+    return (real as (...args: unknown[]) => ReturnType<HostClient["command"]>)(frame, ...rest);
+  }) as HostClient["command"]);
+}
+
 /** A host with Slack served but not set up and an empty routines list (the demo host serves neither). */
 function withSlackNotSetUpAndNoRoutines(client: HostClient) {
   slackStatusStore(client, async () => ({ kind: "ready", config: null, linkedUsers: [] }));

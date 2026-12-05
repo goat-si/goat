@@ -12,7 +12,7 @@ export const SUGGESTED_LIMIT = 2;
 
 export interface SuggestionInputs {
   readonly slack: SlackHubState;
-  /** The host's routines, or null while unknown (loading, offline, unsupported). */
+  /** This bot's routines (bound to its chat), or null while unknown (loading, offline, unsupported). */
   readonly routineCount: number | null;
   readonly hidden: readonly string[];
 }
