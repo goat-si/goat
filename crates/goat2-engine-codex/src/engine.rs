@@ -848,6 +848,10 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
                 TurnOutcome::Failed { reason } => TurnOutcome::Failed {
                     reason: diagnostic(reason),
                 },
+                TurnOutcome::ProviderFailed { mut failure } => {
+                    failure.message = diagnostic(failure.message);
+                    TurnOutcome::ProviderFailed { failure }
+                }
                 other => other,
             },
         },
@@ -3628,6 +3632,27 @@ impl Actor {
                             }
                             TurnOutcome::Failed {
                                 reason: CREDENTIALS_REJECTED_REASON.into(),
+                            }
+                        }
+                        Some(TurnStatusWire::Failed)
+                            if n.turn.error.as_ref().is_some_and(|e| {
+                                matches!(
+                                    crate::retry::error_code(e.codex_error_info.as_ref())
+                                        .as_deref(),
+                                    Some("usageLimitExceeded" | "rateLimitExceeded")
+                                )
+                            }) =>
+                        {
+                            let error = n.turn.error.as_ref().expect("matched error");
+                            TurnOutcome::ProviderFailed {
+                                failure: goat2_contracts::ProviderFailure {
+                                    class: goat2_contracts::ProviderFailureClass::UsageLimit,
+                                    message: error.message.clone(),
+                                    code: crate::retry::error_code(error.codex_error_info.as_ref()),
+                                    retryable: None,
+                                    reset_at: self.usage.exhausted_reset().map(Some),
+                                    log: None,
+                                },
                             }
                         }
                         Some(TurnStatusWire::Failed) => TurnOutcome::Failed {

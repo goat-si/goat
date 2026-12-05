@@ -1667,6 +1667,7 @@ mod retry_tests {
                 EngineEvent::TurnFinished { outcome, .. } => Some(match outcome {
                     TurnOutcome::Done => "done",
                     TurnOutcome::Failed { .. } => "failed",
+                    TurnOutcome::ProviderFailed { .. } => "failed",
                     TurnOutcome::Interrupted => "interrupted",
                 }),
                 _ => None,

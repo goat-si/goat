@@ -329,7 +329,7 @@ async fn run(
                             "{label} text generation was cancelled."
                         )));
                     }
-                    TurnOutcome::Failed { .. } => {
+                    TurnOutcome::Failed { .. } | TurnOutcome::ProviderFailed { .. } => {
                         outcome_error = Some(EngineError::Transport(format!(
                             "{label} text generation failed."
                         )));

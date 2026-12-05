@@ -3249,6 +3249,50 @@ async fn an_instance_session_redacts_its_home_from_every_event() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+#[tokio::test]
+async fn failed_usage_limit_turn_retains_classification_and_reset() {
+    let t = load("codex-0.167.0/basic.json");
+    let mut entries: Vec<Entry> = t.entries[..12].to_vec();
+    entries.push(emit(json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {
+        "limitId": "codex", "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 1795960000}
+    }}})));
+    let Entry::EmitInbound {
+        frame: mut done, ..
+    } = t.entries[22].clone()
+    else {
+        panic!("entry 22 is turn/completed")
+    };
+    done["params"]["turn"]["status"] = json!("failed");
+    done["params"]["turn"]["error"] =
+        json!({"message": "usage limit reached", "codexErrorInfo": "usageLimitExceeded"});
+    entries.push(emit(done));
+    let t = synthetic("failed-usage-limit", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let events = until(&mut h, is_finished).await;
+    let Some(EngineEvent::TurnFinished {
+        outcome: TurnOutcome::ProviderFailed { failure },
+        ..
+    }) = events.last()
+    else {
+        panic!("{events:#?}")
+    };
+    assert_eq!(failure.class, ProviderFailureClass::UsageLimit);
+    assert_eq!(failure.code.as_deref(), Some("usageLimitExceeded"));
+    assert_eq!(
+        failure.reset_at.as_ref().and_then(|v| v.as_deref()),
+        Some("2026-11-29T13:46:40.000Z")
+    );
+    finish(h).await;
+}
+
 /// API-key review r2 P1: Codex text that quotes a key never leaves in a failed-turn reason, even
 /// without an unauthorized code (codexErrorInfo absent or null).
 #[tokio::test]

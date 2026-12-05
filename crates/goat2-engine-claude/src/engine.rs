@@ -3265,7 +3265,9 @@ impl Inner {
         if let Some(mut turn) = state.turn.take() {
             let tools_status = match &outcome {
                 TurnOutcome::Interrupted => TurnItemStatus::Interrupted,
-                TurnOutcome::Done | TurnOutcome::Failed { .. } => TurnItemStatus::Failed,
+                TurnOutcome::Done
+                | TurnOutcome::Failed { .. }
+                | TurnOutcome::ProviderFailed { .. } => TurnItemStatus::Failed,
             };
             self.end_open_tools(state, &mut turn, tools_status);
             state.turn = Some(turn);
@@ -3279,6 +3281,7 @@ impl Inner {
             TurnOutcome::Done => "Claude finished the turn".to_string(),
             TurnOutcome::Interrupted => "the turn was interrupted".to_string(),
             TurnOutcome::Failed { reason } => reason.clone(),
+            TurnOutcome::ProviderFailed { failure } => failure.message.clone(),
         };
         // A steer with no evidence of being read is Cancelled (the contract's "left unread"); v1
         // finalize would call it completed with a completed turn, which would lose it.

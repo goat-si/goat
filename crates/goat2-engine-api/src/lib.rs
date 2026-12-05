@@ -638,7 +638,12 @@ pub enum SteerStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnOutcome {
     Done,
-    Failed { reason: String },
+    Failed {
+        reason: String,
+    },
+    ProviderFailed {
+        failure: goat2_contracts::ProviderFailure,
+    },
     Interrupted,
 }
 

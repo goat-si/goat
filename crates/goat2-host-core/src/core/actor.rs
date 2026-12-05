@@ -8218,6 +8218,9 @@ impl Actor {
                     let (outcome, reason) = match outcome {
                         TurnOutcome::Done => (RunOutcome::Completed, None),
                         TurnOutcome::Failed { reason } => (RunOutcome::Failed, Some(reason)),
+                        TurnOutcome::ProviderFailed { failure } => {
+                            (RunOutcome::Failed, Some(failure.message))
+                        }
                         TurnOutcome::Interrupted => (RunOutcome::Interrupted, None),
                     };
                     self.finish_run(outcome, reason).await;

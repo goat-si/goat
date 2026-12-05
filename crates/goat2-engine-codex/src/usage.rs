@@ -293,6 +293,34 @@ pub struct AccountUsage {
 }
 
 impl AccountUsage {
+    /// A reset is known only when every exhausted account window has one.
+    pub(crate) fn exhausted_reset(&self) -> Option<String> {
+        let snapshot = self.merged.as_ref()?;
+        // A spent individual cap can have a separate deadline; do not infer the account
+        // window's deadline for a failure that might have come from that cap.
+        if snapshot
+            .individual_limit
+            .as_ref()
+            .and_then(Option::as_ref)
+            .is_some_and(|limit| {
+                !limit.remaining_percent.is_finite() || limit.remaining_percent <= 0.0
+            })
+        {
+            return None;
+        }
+        let mut exhausted = [&snapshot.primary, &snapshot.secondary]
+            .into_iter()
+            .filter_map(|w| w.as_ref().and_then(Option::as_ref))
+            .filter(|w| w.used_percent.is_finite() && w.used_percent >= 100.0)
+            .peekable();
+        exhausted.peek()?;
+        exhausted
+            .map(|w| w.resets_at.filter(|s| *s > 0))
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .max()
+            .and_then(|s| iso_from_epoch_seconds(Some(s)))
+    }
     /// The generation to hand back with a read's answer.
     pub fn generation(&self) -> u64 {
         self.generation
@@ -351,6 +379,43 @@ impl AccountUsage {
             status: None,
             status_detail: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod terminal_reset_tests {
+    use super::*;
+
+    #[test]
+    fn exhausted_windows_require_all_resets_and_choose_the_latest() {
+        let mut usage = AccountUsage::default();
+        usage.on_update(
+            serde_json::from_value(serde_json::json!({
+                "limitId": "codex",
+                "primary": {"usedPercent": 100, "resetsAt": 1795960000},
+                "secondary": {"usedPercent": 100, "resetsAt": 1795963600}
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            usage.exhausted_reset().as_deref(),
+            Some("2026-11-29T14:46:40.000Z")
+        );
+        usage.on_update(
+            serde_json::from_value(serde_json::json!({
+                "secondary": {"usedPercent": 100}
+            }))
+            .unwrap(),
+        );
+        assert_eq!(usage.exhausted_reset(), None);
+        usage.on_update(
+            serde_json::from_value(serde_json::json!({
+                "secondary": null,
+                "individualLimit": {"remainingPercent": 0, "resetsAt": 1795963600}
+            }))
+            .unwrap(),
+        );
+        assert_eq!(usage.exhausted_reset(), None);
     }
 }
 
