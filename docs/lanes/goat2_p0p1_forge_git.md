@@ -14,3 +14,11 @@ The landing desk owns integration. Each changed slice requires red/green proof, 
 Baseline verification at `91612e634` ran `cargo test --locked -p goat2-host-forge --lib git_actions::`. All 102 selected tests passed, including pull, push and upstream count tests.
 
 The client adapter baseline passed all 14 tests in `gitMethods.test.ts` and `gitPullCapability.test.ts` via `pnpm --filter @goat/client-runtime test src/goat2/gitMethods.test.ts src/goat2/gitPullCapability.test.ts`. The PR baseline passed all 5 tests in `src/goat2/prMethods.reads.test.ts` using the same runner. Both helper suites passed (4 each), using the package test command's Node imports for `test/pr-reads.test.ts` and `test/v1/pr-reads.test.ts`.
+
+## S1 verification
+
+Eight simultaneous passive readers in one worktree launched **64 Git children, 8 porcelain** on the original code and **15 Git children, 1 porcelain** with S1. Both counts include the eight worktree discovery calls. At `bf36904f5`, the four concurrency tests passed 50 times on cc-07 under four CPU load processes with `RUST_TEST_THREADS=4`, one test binary at a time. Every run measured 15/1. The harness reaped the load processes. The full forge crate passed 282 unit tests, and forge Clippy passed with warnings denied. Web seam checks passed 4 tests, client-runtime Pen seams passed 2, and repository ratchets passed.
+
+Independent Terra review at `bf36904f5` found no P0/P1 blockers. The global two-read limit covers the raw scan. Discovery and optional branch totals can issue additional Git commands. The short TTL limits reuse, and idle snapshot storage is reclaimed on later worktree access. The reviewer identified both as P2 follow-ups. GOAT 1 queues refresh requests at `apps/server/src/vcs/VcsStatusBroadcaster.ts:520`.
+
+S2 and S3 were verified as existing behavior. Local thread/turn commit listing in S4 remains open.
