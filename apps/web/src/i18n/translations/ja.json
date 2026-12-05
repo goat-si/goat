@@ -4479,5 +4479,13 @@
   "search.workspaceFilesHint": "ワークスペース内のファイルを検索",
   "search.matchOne": "{count} 件",
   "search.matchOther": "{count} 件",
-  "search.contentsFailed": "ワークスペースの内容を検索できませんでした。"
+  "search.contentsFailed": "ワークスペースの内容を検索できませんでした。",
+  "changes.findPlaceholder": "変更されたファイルを検索...",
+  "changes.statusFilter": "変更状態で検索",
+  "changes.modified": "変更",
+  "changes.hideGenerated": "生成されたファイルを非表示",
+  "changes.matchCountOne": "{shown} / {total} ファイル",
+  "changes.matchCountOther": "{shown} / {total} ファイル",
+  "changes.noMatchingFiles": "この差分に一致するファイルはありません",
+  "changes.matchingFiles": "一致する変更ファイル"
 }

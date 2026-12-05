@@ -4479,5 +4479,13 @@
   "search.workspaceFilesHint": "Search files in workspace",
   "search.matchOne": "{count} match",
   "search.matchOther": "{count} matches",
-  "search.contentsFailed": "Workspace contents could not be searched."
+  "search.contentsFailed": "Workspace contents could not be searched.",
+  "changes.findPlaceholder": "Find changed files...",
+  "changes.statusFilter": "Find by change status",
+  "changes.modified": "Modified",
+  "changes.hideGenerated": "Hide generated",
+  "changes.matchCountOne": "{shown} / {total} file",
+  "changes.matchCountOther": "{shown} / {total} files",
+  "changes.noMatchingFiles": "No matching files in this diff",
+  "changes.matchingFiles": "Matching changed files"
 }

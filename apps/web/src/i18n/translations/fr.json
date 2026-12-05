@@ -4479,5 +4479,13 @@
   "search.workspaceFilesHint": "Rechercher dans les fichiers de l’espace de travail",
   "search.matchOne": "{count} résultat",
   "search.matchOther": "{count} résultats",
-  "search.contentsFailed": "Impossible de rechercher dans l’espace de travail."
+  "search.contentsFailed": "Impossible de rechercher dans l’espace de travail.",
+  "changes.findPlaceholder": "Rechercher les fichiers modifiés...",
+  "changes.statusFilter": "Rechercher par état de modification",
+  "changes.modified": "Modifié",
+  "changes.hideGenerated": "Masquer les fichiers générés",
+  "changes.matchCountOne": "{shown} / {total} fichier",
+  "changes.matchCountOther": "{shown} / {total} fichiers",
+  "changes.noMatchingFiles": "Aucun fichier correspondant dans ce diff",
+  "changes.matchingFiles": "Fichiers modifiés correspondants"
 }

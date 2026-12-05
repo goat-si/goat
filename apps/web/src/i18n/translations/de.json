@@ -4479,5 +4479,13 @@
   "search.workspaceFilesHint": "Dateien im Arbeitsbereich durchsuchen",
   "search.matchOne": "{count} Treffer",
   "search.matchOther": "{count} Treffer",
-  "search.contentsFailed": "Der Arbeitsbereich konnte nicht durchsucht werden."
+  "search.contentsFailed": "Der Arbeitsbereich konnte nicht durchsucht werden.",
+  "changes.findPlaceholder": "Geänderte Dateien suchen...",
+  "changes.statusFilter": "Nach Änderungsstatus suchen",
+  "changes.modified": "Geändert",
+  "changes.hideGenerated": "Generierte Dateien ausblenden",
+  "changes.matchCountOne": "{shown} / {total} Datei",
+  "changes.matchCountOther": "{shown} / {total} Dateien",
+  "changes.noMatchingFiles": "Keine passenden Dateien in diesem Diff",
+  "changes.matchingFiles": "Passende geänderte Dateien"
 }

@@ -524,16 +524,6 @@
     "Preview annotations to send",
     "Remove preview annotation {}"
   ],
-  "apps/web/src/v1/seam/goat2/changes/V1ChangesSurface.tsx": [
-    "Find changed files...",
-    "Find by change status",
-    "Hide generated",
-    "{} / {} files",
-    "Clear",
-    "No matching files in this diff",
-    "Reset",
-    "Matching changed files"
-  ],
   "apps/web/src/v1/seam/goat2/composer/ComposerAttachmentStrip.tsx": [
     "Preview {}",
     "View snapshot accessibility context",

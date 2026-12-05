@@ -4479,5 +4479,13 @@
   "search.workspaceFilesHint": "搜索工作区中的文件",
   "search.matchOne": "{count} 条结果",
   "search.matchOther": "{count} 条结果",
-  "search.contentsFailed": "无法搜索工作区内容。"
+  "search.contentsFailed": "无法搜索工作区内容。",
+  "changes.findPlaceholder": "查找已更改的文件...",
+  "changes.statusFilter": "按更改状态查找",
+  "changes.modified": "已修改",
+  "changes.hideGenerated": "隐藏生成的文件",
+  "changes.matchCountOne": "{shown} / {total} 个文件",
+  "changes.matchCountOther": "{shown} / {total} 个文件",
+  "changes.noMatchingFiles": "此差异中没有匹配的文件",
+  "changes.matchingFiles": "匹配的已更改文件"
 }

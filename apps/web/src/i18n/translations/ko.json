@@ -4479,5 +4479,13 @@
   "search.workspaceFilesHint": "작업 공간에서 파일 검색",
   "search.matchOne": "결과 {count}개",
   "search.matchOther": "결과 {count}개",
-  "search.contentsFailed": "작업 공간 내용을 검색하지 못했어요."
+  "search.contentsFailed": "작업 공간 내용을 검색하지 못했어요.",
+  "changes.findPlaceholder": "변경된 파일 찾기...",
+  "changes.statusFilter": "변경 상태로 찾기",
+  "changes.modified": "수정됨",
+  "changes.hideGenerated": "생성된 파일 숨기기",
+  "changes.matchCountOne": "파일 {shown} / {total}개",
+  "changes.matchCountOther": "파일 {shown} / {total}개",
+  "changes.noMatchingFiles": "이 변경 내역에 일치하는 파일이 없어요",
+  "changes.matchingFiles": "일치하는 변경된 파일"
 }

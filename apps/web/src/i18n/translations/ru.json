@@ -4479,5 +4479,13 @@
   "search.workspaceFilesHint": "Поиск в файлах рабочей области",
   "search.matchOne": "{count} совпадение",
   "search.matchOther": "{count} совпадений",
-  "search.contentsFailed": "Не удалось выполнить поиск в рабочей области."
+  "search.contentsFailed": "Не удалось выполнить поиск в рабочей области.",
+  "changes.findPlaceholder": "Найти изменённые файлы...",
+  "changes.statusFilter": "Поиск по статусу изменений",
+  "changes.modified": "Изменено",
+  "changes.hideGenerated": "Скрыть созданные файлы",
+  "changes.matchCountOne": "{shown} / {total} файл",
+  "changes.matchCountOther": "{shown} / {total} файлов",
+  "changes.noMatchingFiles": "В этом diff нет подходящих файлов",
+  "changes.matchingFiles": "Подходящие изменённые файлы"
 }
