@@ -298,7 +298,7 @@ describe("a running thread never looks finished (P0)", () => {
     client.close();
   });
 
-  it("bot chat: the card running ahead of the log shows the working row and Stop, and Stop sends stop_thread", async () => {
+  it("bot chat: the card running ahead of the log shows the live status footer and Stop, and Stop sends stop_thread", async () => {
     const card = makeCard("t-bot", {
       kind: "bot",
       botId: "main",
@@ -326,7 +326,8 @@ describe("a running thread never looks finished (P0)", () => {
     const { transport, client } = openThread([card], FINISHED_FIRST_TURN, "t-bot", <BotChat bot={bot} onOpenTask={vi.fn()} />);
 
     expect(host.textContent).toContain("Build it");
-    expect(workingRow()).not.toBeNull();
+    // Bot chat shows its running turn as the Grok-style live status footer (aa84793a675), not the timeline's "Working for" row.
+    expect(host.querySelector('[data-bot-live-status="thinking"]')).not.toBeNull();
     expect(stopButton()).not.toBeNull();
     await act(async () => {
       stopButton()!.click();
