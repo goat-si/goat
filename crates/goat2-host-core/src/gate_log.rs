@@ -594,6 +594,7 @@ pub(crate) mod fixture {
             stopped_by: None,
             reason: None,
             token_usage: None,
+            model_unavailable: None,
         })
     }
 
@@ -1196,6 +1197,7 @@ mod tests {
             stopped_by: None,
             reason: None,
             token_usage: None,
+            model_unavailable: None,
         })
     }
 

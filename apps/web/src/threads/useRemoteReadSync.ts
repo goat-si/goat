@@ -16,22 +16,24 @@ let toldHostWithoutRemoteReads = false;
  * REMOTE_READ_RETRY_MS so a failed one is tried again even when that machine's link resumes without new cards.
  */
 export function useRemoteReadSync(
-  cards: Readonly<Record<string, ThreadCard>>,
   positions: Readonly<Record<string, ReadPosition>> | undefined,
 ): void {
   const client = useClient();
-  const inputs = useRef({ cards, positions: positions ?? {} });
-  inputs.current = { cards, positions: positions ?? {} };
   // The current pass: a send that finishes runs it (not the pass of an effect run that has ended), nothing once unmounted.
   const current = useRef<() => void>(() => {});
   // ratchet-allow react-effect-hooks -- Syncs read marks to an external system (the machine that owns the thread) when its cards arrive.
   useEffect(() => {
+    if (!positions || Object.keys(positions).length === 0) return;
+    let lastCards: Readonly<Record<string, ThreadCard>> | undefined;
+    let lastSupport: boolean | null | undefined;
     const pass = () => {
-      const { cards: now, positions: read } = inputs.current;
-      const pending = pendingRemoteReads(now, read, remoteReads, Date.now());
+      const cards = client.getSnapshot().state.cards;
+      const pending = pendingRemoteReads(cards, positions, remoteReads, Date.now());
       // Only a host that said it forwards remote read marks gets one: an older host would ignore `machine` and mark a
       // local thread with the same id. Until its status arrives nothing is sent; an older host keeps the reads here.
       const support = client.remoteMarkRead();
+      lastCards = cards;
+      lastSupport = support;
       if (support !== true) {
         if (support === false && pending.length > 0 && !toldHostWithoutRemoteReads) {
           toldHostWithoutRemoteReads = true;
@@ -44,11 +46,15 @@ export function useRemoteReadSync(
         void sendRemoteRead(client, remoteReads, read.key, read.card, read.seq, remoteReadToast).then(() => current.current());
     };
     current.current = pass;
+    const stop = client.subscribe(() => {
+      if (client.getSnapshot().state.cards !== lastCards || client.remoteMarkRead() !== lastSupport) pass();
+    });
     pass();
     const timer = setInterval(pass, REMOTE_READ_RETRY_MS);
     return () => {
+      stop();
       clearInterval(timer);
       if (current.current === pass) current.current = () => {};
     };
-  }, [cards, positions, client]);
+  }, [positions, client]);
 }

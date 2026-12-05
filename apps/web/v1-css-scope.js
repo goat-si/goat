@@ -20,6 +20,13 @@ const PAGE = /^(html|body)(?![\w-])/;
 export function scopeV1Selector(prefix, selector, _prefixed, _file, rule) {
   for (let p = rule?.parent; p; p = p.parent) if (p.type === "rule") return selector;
   const s = selector.trim();
+  // Keep dormant app-owned highlights out of Chromium's universal matching.
+  // The marker is on the same v1 boundary, preserving the old zero specificity.
+  const highlight = s.match(/::highlight\(goat-(thread-find(?:-active)?|assistant-citation(?:-comment)?)\)/);
+  if (highlight) {
+    const kind = highlight[1].startsWith("thread-find") ? "find" : "citation";
+    return `:where(${prefix}[data-goat-${kind}-highlight-active]) ${s}`;
+  }
   const root = s.match(ROOT);
   if (root) return prefix + s.slice(root[1].length);
   const page = s.match(PAGE);
