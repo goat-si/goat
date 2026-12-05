@@ -9,6 +9,7 @@ export interface EnvironmentThreadState {
   readonly data: Option.Option<OrchestrationV2ThreadProjection>;
   readonly status: EnvironmentThreadStatus;
   readonly error: Option.Option<string>;
+  readonly errorCode?: string | undefined;
   /**
    * Errors here are thread/history-local and must not be promoted into the environment
    * disconnect path.
