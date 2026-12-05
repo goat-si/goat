@@ -1,4 +1,5 @@
 {
+  "workspace.conversation": "Conversation",
   "split.resize": "Redimensionner le volet du fil",
   "split.paneWidth": "Largeur du volet",
   "split.narrow": "Étroit",

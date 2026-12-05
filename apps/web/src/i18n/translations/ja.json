@@ -1,4 +1,5 @@
 {
+  "workspace.conversation": "会話",
   "split.resize": "スレッドペインの幅を変更",
   "split.paneWidth": "ペインの幅",
   "split.narrow": "狭い",

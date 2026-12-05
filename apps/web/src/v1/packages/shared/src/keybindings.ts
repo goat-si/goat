@@ -166,7 +166,7 @@ type WhenToken =
   | { type: "rparen" };
 
 // GOAT 2 adaptation (P6-K): GOAT 1's default set less the rules GOAT 2 has no handler for (Notes, the theme
-// editor, the F6 workspace cycle, the thread panel toggle, queued-message edit, send-and-new, next GOAT bot ask,
+// editor, the thread panel toggle, queued-message edit, send-and-new, next GOAT bot ask,
 // branch picker, copy PR number, thread undo). Each dropped rule and its GOAT 1
 // line is listed in docs/lanes/goat2_p6_keyboard.md; a person can still bind those commands in keybindings.json.
 export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
@@ -175,6 +175,10 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+[", command: "navigation.back", when: "!terminalFocus" },
   { key: "mod+]", command: "navigation.forward", when: "!terminalFocus" },
   { key: "mod+j", command: "terminal.toggle" },
+  { key: "f6", command: "workspace.focusNext" },
+  { key: "shift+f6", command: "workspace.focusPrevious" },
+  { key: "mod+f6", command: "workspace.focusNext" },
+  { key: "mod+shift+f6", command: "workspace.focusPrevious" },
   { key: "mod+alt+b", command: "rightPanel.toggle" },
   { key: "mod+/", command: "sideChat.toggle", when: "!terminalFocus" },
   { key: "mod+t", command: "rightPanel.new", when: "rightPanelOpen && !terminalFocus" },

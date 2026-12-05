@@ -15,6 +15,8 @@ export type DailyShortcutAction =
   | { readonly type: "jump_slot"; readonly index: number }
   | { readonly type: "toggle_diff" }
   | { readonly type: "toggle_right_panel" }
+  | { readonly type: "maximize_right_panel" }
+  | { readonly type: "workspace_focus"; readonly direction: 1 | -1 }
   | { readonly type: "toggle_browser" }
   | { readonly type: "reopen_closed_view" }
   | { readonly type: "close_active" }
@@ -146,6 +148,13 @@ export function resolveDailyShortcut(
           return { type: "toggle_diff" };
         case "rightPanel.toggle":
           return { type: "toggle_right_panel" };
+        case "rightPanel.toggleMaximized":
+          if (ctx.hasOverlay) return null;
+          return { type: "maximize_right_panel" };
+        case "workspace.focusNext":
+        case "workspace.focusPrevious":
+          if (ctx.hasOverlay) return null;
+          return { type: "workspace_focus", direction: command === "workspace.focusNext" ? 1 : -1 };
         case "rightPanel.close":
           if (ctx.hasOverlay || ctx.inTerminal) return null;
           return { type: "close_active" };

@@ -1,3 +1,5 @@
+import { useWebT } from "../i18n/index.ts";
+import { workspaceAreaProps } from "@v1/surfaces";
 // Thread-mode frame (lane F). Was the generated part ThreadFrame (board 1NEM-1 path 0); the thread boards are now drawn
 // from GOAT v1 code and are a visual check only (docs/DECISIONS.md 2026-11-29), so the frame is GOAT 2 code until v1's
 // AppSidebarLayout is lifted. Change from the generated copy: the fixed title bar control (left 91px, top 6px, after the
@@ -35,6 +37,7 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
   sidebarOverlay?: boolean | undefined;
   /** Dismisses the narrow-window overlay drawer on backdrop click. */
   onDismissOverlay?: (() => void) | undefined }) {
+  const t = useWebT();
   const inlineOpen = sidebarWidth > 0 && !sidebarOverlay;
   const mainLeft = inlineOpen ? `calc(44px + var(--goat2-sidebar-width, ${sidebarWidth}px))` : '44px';
   const sidebarColWidth = sidebarOverlay || inlineOpen ? `var(--goat2-sidebar-width, ${sidebarWidth}px)` : '0px';
@@ -46,7 +49,7 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
           {rail}
         </div>
         <div data-workspace-row="" ref={rowRef} style={{ bottom: '0px', boxSizing: 'border-box', display: 'flex', left: mainLeft, position: 'absolute', right: '0px', top: '0px' }}>
-          <div data-chat-column="" data-chat-column-maximized-away={chatAway ? 'true' : 'false'} inert={chatAway} style={{ boxSizing: 'border-box', flex: chatAway ? 'none' : '1 1 0%', minWidth: 0, overflow: 'clip', position: 'relative', width: chatAway ? 0 : undefined }}>
+          <div {...workspaceAreaProps("conversation", 1, t("workspace.conversation"))} data-chat-column="" data-chat-column-maximized-away={chatAway ? 'true' : 'false'} inert={chatAway} style={{ boxSizing: 'border-box', flex: chatAway ? 'none' : '1 1 0%', minWidth: 0, overflow: 'clip', position: 'relative', width: chatAway ? 0 : undefined }}>
             <div style={{ backgroundColor: 'var(--goat2-canvas, #FFFFFF)', bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: '0px', position: 'absolute', right: '0px', top: '40px' }}>
               {main}
             </div>
@@ -88,7 +91,7 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
         {sidebarOverlay ? (
           <div data-sidebar-scrim="" aria-hidden="true" onClick={onDismissOverlay} style={{ backgroundColor: 'var(--goat2-backdrop, #F2F2F3)', bottom: '0px', left: '44px', opacity: 0.65, position: 'absolute', right: '0px', top: '39px', zIndex: 35 }} />
         ) : null}
-        <div data-sidebar-col="" data-sidebar-overlay={sidebarOverlay ? 'true' : undefined} style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', height: '900px', left: '44px', position: 'absolute', top: '0px', width: sidebarColWidth, ...(sidebarOverlay ? { backgroundColor: 'var(--goat2-bg, #FFFFFF)', boxShadow: 'var(--goat2-shadow-dialog)', maxWidth: 'calc(100% - 44px)', zIndex: 40 } : {}) }}>
+        <div {...workspaceAreaProps("sidebar", 0, t("nav.threads"))} data-workspace-unavailable={!(inlineOpen || sidebarOverlay) ? "true" : undefined} data-sidebar-col="" data-sidebar-overlay={sidebarOverlay ? 'true' : undefined} style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', height: '900px', left: '44px', position: 'absolute', top: '0px', width: sidebarColWidth, ...(sidebarOverlay ? { backgroundColor: 'var(--goat2-bg, #FFFFFF)', boxShadow: 'var(--goat2-shadow-dialog)', maxWidth: 'calc(100% - 44px)', zIndex: 40 } : {}) }}>
           {(inlineOpen || sidebarOverlay) ? (
             <div data-workspace-bg="" style={{ backgroundColor: 'var(--goat2-sidebar, #F7F7F7)', borderBottomLeftRadius: '14px', borderTopLeftRadius: '14px', bottom: '0px', boxSizing: 'border-box', left: '0px', position: 'absolute', right: '0px', top: '39px' }} />
           ) : null}

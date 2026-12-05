@@ -1,3 +1,4 @@
+import { startWorkspaceFocus } from "@v1/surfaces";
 import { effectiveThreadCwd } from "./host/threadCwd.ts";
 import { openPaletteProject } from "./v1/seam/goat2/palette/openPaletteProject.ts";
 // GOAT 2 web UI. Layout and every visual value come from the Paper boards through generated parts
@@ -292,6 +293,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const shortcutStateRef = useRef(shortcutState());
   shortcutStateRef.current = shortcutState();
   useEffect(() => {
+    const stopFocus = startWorkspaceFocus();
     const deps = () => ({
       state: shortcutStateRef.current,
       client,
@@ -315,6 +317,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       dispatchForwardedCommand(command, deps());
     });
     return () => {
+      stopFocus();
       window.removeEventListener("keydown", onKey);
       unsubscribeForwarded?.();
     };

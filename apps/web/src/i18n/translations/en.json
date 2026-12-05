@@ -1,4 +1,5 @@
 {
+  "workspace.conversation": "Conversation",
   "split.resize": "Resize thread pane",
   "split.paneWidth": "Pane width",
   "split.narrow": "Narrow",

@@ -1,4 +1,5 @@
 {
+  "workspace.conversation": "Conversación",
   "split.resize": "Cambiar el tamaño del panel del hilo",
   "split.paneWidth": "Ancho del panel",
   "split.narrow": "Estrecho",

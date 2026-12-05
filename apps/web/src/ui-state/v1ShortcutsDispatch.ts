@@ -6,6 +6,8 @@ import { effectiveThreadCwd, isWorktreeCardNotReady } from "../host/threadCwd.ts
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
 import {
   closeThreadRightPanelTab,
+  moveWorkspaceFocus,
+  toggleThreadRightPanelMaximized,
   confirmDialog,
   copyThreadReferenceMarkdown,
   getThreadConfirmations,
@@ -243,6 +245,16 @@ export function dispatchDailyShortcut(
       if (cur.ui.mode === "threads") (deps.toggleRightPanel ?? toggleThreadRightPanel)(cur.ui.threadId);
       else if (deps.toggleBotRightPanel) deps.toggleBotRightPanel();
       else deps.setUi((s) => ({ panelOpen: !s.panelOpen }));
+      return true;
+
+    case "maximize_right_panel":
+      if (cur.ui.mode !== "threads" || !toggleThreadRightPanelMaximized(cur.ui.threadId)) return false;
+      event.preventDefault();
+      return true;
+
+    case "workspace_focus":
+      if (!moveWorkspaceFocus(action.direction, event === FORWARDED_EVENT ? "panel" : undefined)) return false;
+      event.preventDefault();
       return true;
 
     case "toggle_diff":
@@ -506,6 +518,9 @@ const FORWARDED_COMMANDS: ReadonlySet<string> = new Set([
   "sidebar.toggleActivity",
   "rightPanel.toggle",
   "rightPanel.close",
+  "rightPanel.toggleMaximized",
+  "workspace.focusNext",
+  "workspace.focusPrevious",
   "view.reopenClosed",
 ]);
 

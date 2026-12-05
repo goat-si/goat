@@ -435,3 +435,6 @@ export const deriveStopAgentsTargetsForChildren: typeof Api.deriveStopAgentsTarg
 export const pendingBackgroundWorkHoldsTurn: typeof Api.pendingBackgroundWorkHoldsTurn = pendingBackgroundWorkHoldsTurnFn;
 export const stopParentBackgroundWork: typeof Api.stopParentBackgroundWork = stopParentBackgroundWorkFn;
 export const cardActiveRun: typeof Api.cardActiveRun = cardActiveRunFn;
+
+export { startWorkspaceFocus, moveWorkspaceFocus, workspaceAreaProps } from "../../lib/workspaceFocus";
+export { toggleThreadRightPanelMaximized } from "./rightPanel/V1ThreadRightPanel";
