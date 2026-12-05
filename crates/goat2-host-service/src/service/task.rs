@@ -39,7 +39,9 @@ impl Runner for ProcessRunner {
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
-            let child = command.spawn().map_err(|e| format!("{program}: {e}"))?;
+            // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+            let child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+                .map_err(|e| format!("{program}: {e}"))?;
             let output = tokio::time::timeout(timeout, child.wait_with_output())
                 .await
                 .map_err(|_| format!("{program} timed out"))?

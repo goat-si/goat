@@ -930,8 +930,8 @@ pub fn start_detached_server_update(
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
     }
-    let child = cmd
-        .spawn()
+    // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+    let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
         .map_err(|e| format!("could not start the server update: {e}"))?;
     // Reap it if this host is still alive when it ends; never wait on it here.
     std::thread::spawn(move || {

@@ -265,8 +265,8 @@ impl SshTransport for ProcessSshTransport {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
-        let child = cmd
-            .spawn()
+        // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+        let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
             .map_err(|e| SshTransportError::Io(format!("failed to spawn ssh: {e}")))?;
 
         let output = timeout(timeout_duration, child.wait_with_output())
@@ -306,8 +306,8 @@ impl SshTransport for ProcessSshTransport {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
-        let child = cmd
-            .spawn()
+        // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+        let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
             .map_err(|e| SshTransportError::Io(format!("failed to spawn scp: {e}")))?;
 
         let output = timeout(timeout_duration, child.wait_with_output())

@@ -165,7 +165,9 @@ impl ManagerRunner for ProcessRunner {
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
-            let child = cmd.spawn().map_err(|e| RunError::Spawn(e.to_string()))?;
+            // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+            let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+                .map_err(|e| RunError::Spawn(e.to_string()))?;
             let output = tokio::time::timeout(timeout, child.wait_with_output())
                 .await
                 .map_err(|_| RunError::Timeout)?

@@ -227,6 +227,17 @@ pub fn private_staging_dir(path: &Path) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// std `output()` for a command whose stdio the caller left unset: its defaults (stdin null, stdout
+/// and stderr piped), spawned under the host's spawn lock (goat2_engine_api::spawn_guard), waited
+/// outside it.
+#[cfg(unix)]
+fn locked_output(cmd: &mut std::process::Command) -> std::io::Result<std::process::Output> {
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())?.wait_with_output()
+}
+
 /// The first ACL entry on `dir` that lets someone other than this user change its entries.
 #[cfg(target_os = "macos")]
 fn foreign_write_acl(dir: &Path) -> std::io::Result<Option<String>> {
@@ -242,14 +253,9 @@ fn foreign_write_acl(dir: &Path) -> std::io::Result<Option<String>> {
         "writesecurity",
         "chown",
     ];
-    let me = std::process::Command::new("/usr/bin/id")
-        .arg("-un")
-        .output()?;
+    let me = locked_output(std::process::Command::new("/usr/bin/id").arg("-un"))?;
     let me = format!("user:{}", String::from_utf8_lossy(&me.stdout).trim());
-    let out = std::process::Command::new("/bin/ls")
-        .arg("-led")
-        .arg(dir)
-        .output()?;
+    let out = locked_output(std::process::Command::new("/bin/ls").arg("-led").arg(dir))?;
     if !out.status.success() {
         return Err(std::io::Error::other("ls -led on the data dir failed"));
     }
@@ -462,10 +468,13 @@ pub fn process_gone(pid: u32) -> Option<bool> {
             return Some(std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH));
         }
         // Exited but not yet reaped by its parent (a zombie, state Z): it has exited.
-        let stat = std::process::Command::new("ps")
-            .args(["-o", "stat=", "-p", &pid.to_string()])
-            .output()
-            .ok()?;
+        let stat = locked_output(std::process::Command::new("ps").args([
+            "-o",
+            "stat=",
+            "-p",
+            &pid.to_string(),
+        ]))
+        .ok()?;
         Some(
             String::from_utf8_lossy(&stat.stdout)
                 .trim()
