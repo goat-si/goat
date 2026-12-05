@@ -68,6 +68,11 @@ pub const DRAFT_RECORD_KEEP_MS: u64 = 7 * PENDING_ATTACHMENT_MAX_AGE_MS;
 const RECORD_FILE: &str = "uploads.json";
 const BLOB_DIR: &str = "blobs";
 const PART_SUFFIX: &str = ".part";
+/// Upload bodies stream into `<data dir>/upload-parts/`, outside every thread folder (review R1
+/// P1-2): the bytes are written and synced with no lock held, and only publishing moves them into
+/// the thread folder, under the thread store's write gate. A thread deleted or restored while a
+/// body streams is never written to.
+const PARTS_DIR: &str = "upload-parts";
 
 fn draft_id() -> ThreadId {
     ThreadId::from(DRAFT)
@@ -349,6 +354,8 @@ pub struct SweepReport {
 pub struct AttachmentUploads {
     threads_dir: PathBuf,
     drafts_dir: PathBuf,
+    /// Where upload bodies stream ([PARTS_DIR]).
+    parts_dir: PathBuf,
     assets: Arc<AssetService>,
     clock: Clock,
     /// One lock per thread for its record (never held while bytes stream).
@@ -555,9 +562,13 @@ impl AttachmentUploads {
         let drafts_dir = threads_dir
             .parent()
             .map_or_else(|| PathBuf::from(DRAFTS_DIR), |d| d.join(DRAFTS_DIR));
+        let parts_dir = threads_dir
+            .parent()
+            .map_or_else(|| PathBuf::from(PARTS_DIR), |d| d.join(PARTS_DIR));
         Self {
             threads_dir,
             drafts_dir,
+            parts_dir,
             assets,
             clock,
             locks: Mutex::new(HashMap::new()),
@@ -1003,40 +1014,40 @@ impl AttachmentUploads {
             .clone()
             .try_acquire_owned()
             .map_err(|_| UploadError::Busy)?;
-        let thread_dir = self.thread_dir(&thread_id).ok_or(UploadError::NotFound)?;
-        // The part file is made under the thread's write gate; its bytes then stream without any
-        // lock, and publishing them into the thread (blobs, index, record) is gated again.
+        if self.thread_dir(&thread_id).is_none() {
+            return Err(UploadError::NotFound);
+        }
+        // Nothing at all is written into a data folder whose thread store refuses writes.
+        if self.assets.write_refusal().is_some() {
+            return Err(UploadError::Storage);
+        }
+        // The body streams into a part file outside every thread folder, with no lock held;
+        // publishing moves it into the thread under the thread store's write gate.
         let (path, file) = {
-            let this = self.clone();
-            let thread_id = thread_id.clone();
+            let parts_dir = self.parts_dir.clone();
             let attachment_id = attachment_id.clone();
-            tokio::task::spawn_blocking(move || {
-                let make = || -> std::io::Result<(PathBuf, std::fs::File)> {
-                    let dir = Self::uploads_dir(&thread_dir)?;
-                    let path = dir.join(format!(
-                        "{attachment_id}.{:016x}{PART_SUFFIX}",
-                        rand::random::<u64>()
-                    ));
-                    let file = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&path)?;
-                    Ok((path, file))
-                };
-                if is_draft(&thread_id) {
-                    make().map_err(|_| UploadError::Storage)
-                } else {
-                    this.assets
-                        .gated(&thread_id, make)
-                        .map_err(|refusal| match refusal {
-                            GateRefusal::Missing => UploadError::NotFound,
-                            GateRefusal::Refused => UploadError::Storage,
-                        })?
-                        .map_err(|_| UploadError::Storage)
+            tokio::task::spawn_blocking(move || -> std::io::Result<(PathBuf, std::fs::File)> {
+                match std::fs::create_dir(&parts_dir) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e),
                 }
+                if !std::fs::symlink_metadata(&parts_dir)?.is_dir() {
+                    return Err(std::io::Error::other("upload-parts is not a folder"));
+                }
+                let path = parts_dir.join(format!(
+                    "{attachment_id}.{:016x}{PART_SUFFIX}",
+                    rand::random::<u64>()
+                ));
+                let file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)?;
+                Ok((path, file))
             })
             .await
-            .map_err(|_| UploadError::Storage)??
+            .map_err(|_| UploadError::Storage)?
+            .map_err(|_| UploadError::Storage)?
         };
         self.active_parts
             .lock()
@@ -1963,7 +1974,42 @@ impl AttachmentUploads {
         let swept = self.sweep_thread(&draft_id());
         report.uploads += swept.uploads;
         report.parts += swept.parts;
+        report.parts += self.sweep_parts();
         report
+    }
+
+    /// Part files in [PARTS_DIR] no upload is streaming into, older than
+    /// [PARTIAL_UPLOAD_MAX_AGE_MS] (a body cut off by a crash). Not a thread folder: no gate.
+    fn sweep_parts(&self) -> usize {
+        let now = self.now();
+        let active = self.active_parts.lock().expect("active parts").clone();
+        let Ok(entries) = std::fs::read_dir(&self.parts_dir) else {
+            return 0;
+        };
+        let mut removed = 0;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as u64);
+            if meta.is_file()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.ends_with(PART_SUFFIX))
+                && !active.contains(&path)
+                && now.saturating_sub(modified) >= PARTIAL_UPLOAD_MAX_AGE_MS
+                && std::fs::remove_file(&path).is_ok()
+            {
+                removed += 1;
+            }
+        }
+        removed
     }
 
     fn sweep_thread(&self, thread_id: &ThreadId) -> SweepReport {
@@ -2403,11 +2449,34 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10));
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        service
-            .discard(&thread, &caller, &url.attachment_id)
-            .unwrap();
+        // The publish holds the thread's write gate (goat2_win_store_write_gate), so a discard
+        // arriving now waits for it instead of racing it, then removes what was published. Every
+        // wait is bounded: a lock cycle fails the test instead of hanging it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let (service, thread, caller, id) = (
+                service.clone(),
+                thread.clone(),
+                caller.clone(),
+                url.attachment_id.clone(),
+            );
+            std::thread::spawn(move || {
+                let _ = tx.send(service.discard(&thread, &caller, &id));
+            });
+        }
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "the discard waits while the publish holds the write gate"
+        );
         hold.release();
-        assert!(matches!(worker.await.unwrap(), Err(UploadError::NotFound)));
+        let published = tokio::time::timeout(Duration::from_secs(30), worker)
+            .await
+            .expect("the publish finished")
+            .unwrap();
+        assert!(published.is_ok(), "{published:?}");
+        rx.recv_timeout(Duration::from_secs(30))
+            .expect("the discard ran once the publish released the gate")
+            .unwrap();
         assert!(
             !service
                 .thread_dir(&thread)

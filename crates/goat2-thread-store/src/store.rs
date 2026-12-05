@@ -601,6 +601,10 @@ pub struct Store {
     opts: StoreOptions,
     /// The data folder's volume problem found by `open`: the store is read-only for its lifetime.
     read_only: Option<VolumeProblem>,
+    /// What the store left as it found it after `open` returned: a first touch (or a write that
+    /// checked a thread first) that found a repair it may not make (review R1). [StartupReport]
+    /// holds what `open` itself left; [Store::untouched] answers both.
+    later_untouched: Mutex<Vec<Problem>>,
     slots: RwLock<HashMap<ThreadId, Arc<Mutex<Slot>>>>,
     shared: Mutex<Shared>,
     crashed: std::sync::atomic::AtomicBool,
@@ -624,7 +628,8 @@ pub struct Store {
     writers: Mutex<crate::writers::Writers>,
     /// Declared last so it drops last: the lock is released only after every log file and the
     /// index connection above have closed.
-    _lock: StoreLock,
+    /// None only for a read-only store whose data folder has no lock file (it creates none).
+    _lock: Option<StoreLock>,
 }
 
 /// The held `store.lock`. Dropping it unlocks explicitly before the file closes: a child spawned
@@ -1017,6 +1022,19 @@ fn tail_error(id: &ThreadId, err: TailError) -> StoreError {
     }
 }
 
+/// The volume problem of `dir` with the injected faults applied (an "unsupported volume" fault
+/// classifies every folder as exFAT).
+fn volume_problem_with(faults: &Faults, dir: &Path) -> Option<VolumeProblem> {
+    if faults.fake_unsupported_volume {
+        let kind = "an exFAT volume".to_string();
+        return Some(VolumeProblem {
+            message: volume_problem_message(&kind),
+            kind,
+        });
+    }
+    data_dir_volume_problem(dir)
+}
+
 /// A log tail verified through the write gate: the handle it was read on, the identity read there
 /// (None when it could not be read, or on a read-only store) and the tail.
 struct CheckedTail {
@@ -1272,19 +1290,36 @@ impl Store {
         let root = root.as_ref().to_path_buf();
         let mut timings = StartupTimings::default();
         let t = Instant::now();
-        fs::create_dir_all(root.join(THREADS_DIR))?;
-        let lock_file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(root.join(LOCK_FILE))?;
+        // Coordinator decision 1 (goat2_win_store_write_gate), checked before anything else: on a
+        // volume whose file ids cannot be trusted the store opens read-only and writes nothing at
+        // all in the data folder (no threads/, no lock file, no index change), and refuses every
+        // thread write with the move hint.
+        let read_only = volume_problem_with(&opts.faults, &root);
+        let lock_path = root.join(LOCK_FILE);
+        let lock_file = if read_only.is_none() {
+            fs::create_dir_all(root.join(THREADS_DIR))?;
+            Some(
+                fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .open(&lock_path)?,
+            )
+        } else {
+            // An existing lock file is locked through a read-only handle; none is created.
+            match fs::File::open(&lock_path) {
+                Ok(file) => Some(file),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.into()),
+            }
+        };
         // A lock that goes away within LOCK_WAIT is not a second holder. A child spawned by any
         // thread shares the open lock file from fork until exec (O_CLOEXEC closes it only at exec):
         // StoreLock's explicit unlock on drop covers that for a store this process dropped, and the
         // wait covers a previous process that is still exiting. A real second store is still
         // refused, LOCK_WAIT later.
         let deadline = Instant::now() + LOCK_WAIT;
-        loop {
+        while let Some(lock_file) = &lock_file {
             match lock_file.try_lock() {
                 Ok(()) => break,
                 Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
@@ -1294,21 +1329,28 @@ impl Store {
                 Err(fs::TryLockError::Error(e)) => return Err(e.into()),
             }
         }
-        let lock_file = StoreLock(lock_file);
+        let lock_file = lock_file.map(StoreLock);
         timings.lock_ms = ms(t);
 
         let t = Instant::now();
-        let (index, rebuild) = Index::open(&root.join(INDEX_FILE), opts.fsync)?;
+        let (index, rebuild) = if read_only.is_some() {
+            Index::open_read_only(&root.join(INDEX_FILE))?
+        } else {
+            Index::open(&root.join(INDEX_FILE), opts.fsync)?
+        };
         timings.index_open_ms = ms(t);
 
         let epoch = Epoch::new(new_uuid());
-        index.set_meta("epoch", epoch.as_str())?;
+        if read_only.is_none() {
+            index.set_meta("epoch", epoch.as_str())?;
+        }
         let initial_faults = opts.faults;
         let max_open_logs = opts.max_open_logs;
-        let mut store = Store {
+        let store = Store {
             root,
             opts,
-            read_only: None,
+            read_only,
+            later_untouched: Mutex::new(Vec::new()),
             _lock: lock_file,
             slots: RwLock::new(HashMap::new()),
             shared: Mutex::new(Shared {
@@ -1334,11 +1376,6 @@ impl Store {
             sync_group: SyncGroup::default(),
             writers: Mutex::new(crate::writers::Writers::new(max_open_logs)),
         };
-        // Coordinator decision 1 (goat2_win_store_write_gate): on a volume whose file ids cannot be
-        // trusted the store opens read-only. Nothing in a thread folder is repaired, settled,
-        // cached or removed; every thread write is refused with the move hint. The card index
-        // (cards.sqlite, not thread data) still opens so the host can list threads.
-        store.read_only = store.volume_problem(&store.threads_dir());
         let mut report = StartupReport::empty();
         report.read_only = store.read_only.as_ref().map(|p| p.message.clone());
 
@@ -1377,10 +1414,15 @@ impl Store {
                         let t = Instant::now();
                         {
                             let mut shared = lock(&store.shared);
-                            let path = store.root.join(INDEX_FILE);
-                            shared.index.recreate(&path)?;
-                            let epoch = shared.epoch.clone();
-                            shared.index.set_meta("epoch", epoch.as_str())?;
+                            if store.read_only.is_some() {
+                                // Read-only: the file stays as it is; the rows go to memory.
+                                shared.index = Index::in_memory()?;
+                            } else {
+                                let path = store.root.join(INDEX_FILE);
+                                shared.index.recreate(&path)?;
+                                let epoch = shared.epoch.clone();
+                                shared.index.set_meta("epoch", epoch.as_str())?;
+                            }
                         }
                         {
                             let mut shared = lock(&store.shared);
@@ -1577,14 +1619,18 @@ impl Store {
 
     /// The volume problem of `dir` (honours the injected unsupported volume).
     fn volume_problem(&self, dir: &Path) -> Option<VolumeProblem> {
-        if self.faults().fake_unsupported_volume {
-            let kind = "an exFAT volume".to_string();
-            return Some(VolumeProblem {
-                message: volume_problem_message(&kind),
-                kind,
-            });
+        volume_problem_with(&self.faults(), dir)
+    }
+
+    /// The entries of `threads/`. A read-only store never creates it, so a missing one is empty.
+    fn thread_entries(&self) -> Result<Vec<fs::DirEntry>> {
+        match fs::read_dir(self.threads_dir()) {
+            Ok(entries) => Ok(entries.collect::<std::io::Result<_>>()?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && self.read_only.is_some() => {
+                Ok(Vec::new())
+            }
+            Err(e) => Err(e.into()),
         }
-        data_dir_volume_problem(dir)
     }
 
     /// Why an identity could not be read under `dir`: the volume problem, or a failed lookup.
@@ -1670,8 +1716,14 @@ impl Store {
     ) -> Result<CheckedTail> {
         let writable = self.read_only.is_none();
         let file = log::open_for_verify(path, writable).map_err(|e| tail_error(id, e))?;
+        // Fail closed (review R1 P1-3): on a writable store a handle whose identity cannot be read
+        // drives nothing (no repair, fold, cache or row). Only a read-only store, which writes
+        // nothing, reads a log without its identity.
         let identity = if writable {
-            self.handle_identity(&file, path)
+            match self.handle_identity(&file, path) {
+                Some(identity) => Some(identity),
+                None => return Err(self.identity_refusal(id, path.parent().unwrap_or(path))),
+            }
         } else {
             None
         };
@@ -1866,7 +1918,19 @@ impl Store {
                 };
                 if row.creating {
                     // Abandon only a create that provably never committed its one log write.
-                    let committed = log_meta.is_some() && self.create_committed(&log_path)?;
+                    // The handle that decides is identity-checked first (review R1 P1-4): when
+                    // its identity cannot be read the folder and the row stay, reported.
+                    let committed = match log_meta {
+                        None => false,
+                        Some(_) => match self.create_committed(&id, &log_path) {
+                            Ok(committed) => committed,
+                            Err(e) if is_refusal(&e) => {
+                                report.leave(&id, refusal_detail(&e));
+                                return Ok(());
+                            }
+                            Err(e) => return Err(e),
+                        },
+                    };
                     if !committed {
                         if self.read_only.is_some() {
                             report
@@ -1951,8 +2015,7 @@ impl Store {
     /// recorded its row, finish indexing it (or roll back an incomplete/corrupt folder so the
     /// delete receipt remains retryable).
     fn reconcile_restore_intents(&self, report: &mut StartupReport) -> Result<()> {
-        let mut entries: Vec<_> =
-            fs::read_dir(self.threads_dir())?.collect::<std::io::Result<_>>()?;
+        let mut entries = self.thread_entries()?;
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
             let name = entry.file_name();
@@ -2101,9 +2164,15 @@ impl Store {
 
     /// True when the log holds a newline-terminated first event line: `create_thread` writes the
     /// header and `thread.created` in one write, so anything less never committed.
-    fn create_committed(&self, path: &Path) -> Result<bool> {
+    ///
+    /// On a writable store the handle's identity is read before its contents are (the write gate's
+    /// H): an unreadable identity is the write gate's refusal, and nothing is decided from it.
+    fn create_committed(&self, id: &ThreadId, path: &Path) -> Result<bool> {
         use std::io::Read;
         let mut file = self.open_log_read(path)?;
+        if self.read_only.is_none() && self.handle_identity(&file, path).is_none() {
+            return Err(self.identity_refusal(id, path.parent().unwrap_or(path)));
+        }
         let mut buf = [0u8; 64 * 1024];
         let mut newlines = 0;
         loop {
@@ -2205,8 +2274,12 @@ impl Store {
             detail,
         };
         let file = self.open_log_read(&path)?;
+        // Fail closed (review R1 P1-3): see [Self::verify_tail_checked].
         let identity = if writable {
-            self.handle_identity(&file, &path)
+            match self.handle_identity(&file, &path) {
+                Some(identity) => Some(identity),
+                None => return Err(self.identity_refusal(id, dir)),
+            }
         } else {
             None
         };
@@ -2368,8 +2441,7 @@ impl Store {
     fn rebuild_from_folders(&self, report: &mut StartupReport) -> Result<bool> {
         let mut complete = true;
         let mut built: Vec<ThreadId> = Vec::new();
-        let mut entries: Vec<_> =
-            fs::read_dir(self.threads_dir())?.collect::<std::io::Result<_>>()?;
+        let mut entries = self.thread_entries()?;
         entries.sort_by_key(|e| e.file_name());
         // Leftover trash means a delete renamed a folder; make those renames durable before the
         // contents go, so a power loss cannot bring back an emptied folder.
@@ -2378,7 +2450,7 @@ impl Store {
                 .to_str()
                 .is_some_and(|n| n.starts_with(".trash-"))
         });
-        if has_trash && self.opts.fsync {
+        if has_trash && self.opts.fsync && self.read_only.is_none() {
             if self.faults().fail_delete_dir_sync {
                 return Err(StoreError::Io(injected("threads directory sync")));
             }
@@ -2709,15 +2781,18 @@ impl Store {
         // A new handle on the path: it must be the file this run checked.
         let path = slot.log_path();
         let file = self.open_log_read(&path)?;
-        if self.read_only.is_none()
-            && let (Some(before), Some(now)) =
-                (slot.log_file_id, self.handle_identity(&file, &path))
-            && before != now
-        {
-            return Err(StoreError::CorruptLog {
-                thread: slot.id.to_string(),
-                detail: REPLACED_OUTSIDE.into(),
-            });
+        if self.read_only.is_none() {
+            // Fail closed (review R1 P1-3): the handle must be the file this run checked.
+            match (slot.log_file_id, self.handle_identity(&file, &path)) {
+                (Some(before), Some(now)) if before == now => {}
+                (Some(_), Some(_)) => {
+                    return Err(StoreError::CorruptLog {
+                        thread: slot.id.to_string(),
+                        detail: REPLACED_OUTSIDE.into(),
+                    });
+                }
+                _ => return Err(self.identity_refusal(&slot.id, &slot.dir)),
+            }
         }
         let mut after = slot.card.applied_seq;
         let mut lines: Vec<(Parsed, bool)> = Vec::new();
@@ -2802,7 +2877,9 @@ impl Store {
         if matches!(slot.health, Health::Unverified) {
             let mut scratch = StartupReport::empty();
             let before = slot.card.applied_seq;
-            match self.verify_and_refold(slot, &mut scratch) {
+            let checked = self.verify_and_refold(slot, &mut scratch);
+            lock(&self.later_untouched).append(&mut scratch.untouched);
+            match checked {
                 Ok(()) => {
                     if slot.card.applied_seq != before {
                         match self.persist(slot) {
@@ -4461,7 +4538,10 @@ impl Store {
                 first_error = Some(e);
             }
         }
-        lock(&self.shared).index.maybe_maintain();
+        // A read-only store's index is never maintained (it is read as it is, or lives in memory).
+        if self.read_only.is_none() {
+            lock(&self.shared).index.maybe_maintain();
+        }
         match first_error {
             Some(e) => Err(e),
             None => Ok(()),
@@ -4471,7 +4551,9 @@ impl Store {
     /// Flush and release the store.
     pub fn close(self) -> Result<()> {
         let flushed = self.flush();
-        let _ = lock(&self.shared).index.maintain();
+        if self.read_only.is_none() {
+            let _ = lock(&self.shared).index.maintain();
+        }
         flushed
     }
 
@@ -5195,6 +5277,13 @@ impl Store {
         }
         self.volume_problem(&self.threads_dir())
             .map(|problem| format!("{LOG_IDENTITY_UNAVAILABLE}: {}", problem.message))
+    }
+
+    /// What the store left as it found it since `open` returned: repairs a first touch found but
+    /// was not allowed to make (a read-only store, or a refused identity). `open`'s own list is in
+    /// [StartupReport::untouched].
+    pub fn untouched(&self) -> Vec<Problem> {
+        lock(&self.later_untouched).clone()
     }
 
     /// Read a blob by its `BlobRef.path`.

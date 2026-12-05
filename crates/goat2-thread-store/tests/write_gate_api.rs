@@ -145,7 +145,9 @@ fn a_read_only_open_reports_what_it_left_untouched() {
         store
             .append(&tid("torn"), vec![input("j1", "one")])
             .unwrap();
-        testing::crash(store);
+        // A clean close: the index is current, so the read-only open reads it as it is and the
+        // torn thread is first checked at its first touch.
+        drop(store);
     }
     append_raw(dir.path(), "torn", br#"{"seq":3,"at":"#);
     let (store, report) = open_faults(
@@ -170,9 +172,18 @@ fn a_read_only_open_reports_what_it_left_untouched() {
         "{:?}",
         report.untouched
     );
-    // The torn thread is checked at first touch: its tail is read up to the last full line.
+    // The torn thread is checked at first touch: its tail is read up to the last full line, and
+    // the repair it may not make is reported (review R1: a first touch's note is not dropped).
     let card = store.card(&tid("torn")).unwrap().unwrap();
     assert_eq!(card.applied_seq, 2);
+    assert!(
+        store
+            .untouched()
+            .iter()
+            .any(|p| p.thread_id == "torn" && p.detail.contains("incomplete bytes")),
+        "{:?}",
+        store.untouched()
+    );
     drop(store);
     // Without the index the rebuild meets the torn tail first and reports it.
     std::fs::remove_file(dir.path().join("cards.sqlite")).unwrap();

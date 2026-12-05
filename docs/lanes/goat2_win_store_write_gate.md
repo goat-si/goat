@@ -247,12 +247,16 @@ possible (one identity read immediately before the rename, no other work in betw
 
 ## Coordinator decisions (step 2 GO)
 
-1. **Store::open on an unsupported volume opens read-only.** No repairs (tail, interrupted compaction,
-   leftover partials or trash), no settlement appends, no card.json writes. Every thread write is
-   refused with the move hint (`LOG_IDENTITY_UNAVAILABLE: ...`), the host starts, and host.diagnostics
-   shows `dataDirVolume` once. A pending settlement or a torn tail is left untouched and reported in
-   `StartupReport` (`readOnly`, `untouched`). The global card index (`cards.sqlite`, data-dir root, not
-   thread data) is still opened and written so the host can list threads.
+1. **Store::open on an unsupported volume opens read-only, and read-only means no write at all**
+   (coordinator resolution of review R1 P1-1). The volume is checked before anything else. The store
+   creates nothing (no `threads/`, no lock file; an existing lock file is locked through a read-only
+   handle), never deletes, recreates or writes `cards.sqlite` (no epoch, no rows, no maintenance), and
+   SQLite touches nothing next to it: an existing, complete index of this schema with no pending WAL is
+   opened `mode=ro&immutable=1`; a missing, stale, incomplete or WAL-pending one is rebuilt into an
+   in-memory index, reported as `IndexOutcome::Rebuilt { reason: "read-only, rows built in memory: ..." }`.
+   No repairs, no settlement, no card.json, no trash sweep, no delete; every thread write is refused
+   with the move hint; the host starts and host.diagnostics shows `dataDirVolume` once. What it left is
+   in `StartupReport.untouched` (open) and `Store::untouched()` (first touches after open).
 2. **Outside writers go through `Store::with_thread_write_gate(id, |dir| ...)`**, which holds the
    thread's slot lock with V + LH passed for the whole write and refuses with the same typed error.
    host-assets (`put_thread_blob`, `assets.json`), uploads, host-checkpoint and the terminal marker use
@@ -301,6 +305,23 @@ outside the store go through `Store::with_thread_write_gate` (exposed on the hos
 "red" means I ran the test file against the 682014fef59 sources and saw it fail, each on its own assertion
 (all 11 tests in thread-store tests/write_gate.rs failed there). "n/a" means the test needs an API or
 fault hook added on this branch.
+
+Review round 1 fixes (red at 6f9fe5b2b5c, green at the new head; thread-store tests/write_gate.rs and
+write_gate_api.rs, host-assets tests/write_gate.rs):
+
+| Review item | Fix | Test |
+|---|---|---|
+| P1-1 read-only open wrote the index | see decision 1 above | a_read_only_open_writes_nothing_in_the_data_folder (index present, index missing, empty folder; whole-folder bytes + mtime snapshot, index rows) |
+| P1-2 upload body outside the gate | bodies stream into `<data>/upload-parts/` (not a thread folder), no lock held; publish moves them in under the gate; `put` refuses up front when the store refuses writes; stale parts swept there | a_thread_deleted_while_an_upload_streams_is_never_written_to |
+| P1-3 unreadable identity accepted in the read/repair chain | on a writable store the tail check, the segments baseline and `fold_after` refuse when the handle's identity cannot be read (no fold, cache or row); only the read-only store reads without one | a_rebuild_writes_no_row_for_a_log_whose_identity_cannot_be_read |
+| P1-4 create_committed ungated | the deciding handle's identity is read first; unreadable: folder and creation intent kept, reported | an_unfinished_create_is_kept_when_its_logs_identity_cannot_be_read |
+| P1-5 publish/discard test hang | discard now waits for the gated publish (no race); the test asserts that ordering with bounded waits (300 ms "still blocked", 30 s joins). No production path waits on another thread while holding the gate (append_decided's callback runs under the host write lock, not the slot lock; append_recovery_decided's callback only builds events) | uploads.rs discarded_during_publish_removes_published_bytes |
+| TUI marker removal | `remove_tui_marker` goes through the gate (refused: the marker stays) | the_tui_marker_is_created_only_through_the_thread_write_gate (extended) |
+| first-touch report dropped | notes from first touches go to `Store::untouched()` | a_read_only_open_reports_what_it_left_untouched (clean cached torn thread) |
+
+host-assets `files/tests.rs` `a_read_refuses_an_ancestor_swapped_for_a_link` is now `#[cfg(unix)]`
+(it uses the unix-only `anchored` module and symlinks), so this crate's unit tests build and run on
+Windows.
 
 Rebase note: `goat2_checkpoint_deleted_thread` (cc-12, origin `6e32293c969`, not yet in goat2) changes
 Proof (Windows, this PC, DESKTOP-7ITA50E): `cargo test -p goat2-thread-store` (all), `-p goat2-host-store`,

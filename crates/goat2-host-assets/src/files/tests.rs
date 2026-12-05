@@ -603,6 +603,9 @@ mod search_tests {
         assert!(budget.take(&"x"), "a small item still fits under it");
     }
 
+    // `anchored` and symlinks are unix-only (files/mod.rs); the test is too, so this crate's unit
+    // tests build on Windows.
+    #[cfg(unix)]
     #[test]
     fn a_read_refuses_an_ancestor_swapped_for_a_link() {
         use super::super::anchored;

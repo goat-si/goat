@@ -205,3 +205,70 @@ fn gated_writes_do_not_reenter_the_store() {
         .expect("a gated write deadlocked (re-entered the store for its thread)");
     assert_eq!(outcome, (true, true, true, Some(true), Some(true), 0));
 }
+
+/// Review R1 P1-2: an upload body streams outside the thread folder, so a thread deleted while a
+/// body streams is never written to (at 682014fef59 the part file sat in the thread's uploads
+/// folder: the delete could not move the folder on Windows, or the stream kept writing into the
+/// trash). Every wait is bounded.
+#[test]
+fn a_thread_deleted_while_an_upload_streams_is_never_written_to() {
+    use axum::body::Bytes;
+    let fx = fixture();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let url = fx.uploads.create(Some(&fx.t), "key", request()).unwrap();
+    let token = url.relative_url.rsplit('/').next().unwrap().to_owned();
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+    let body = axum::body::Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async {
+        rx.recv().await.map(|item| (item, rx))
+    }));
+    let worker = runtime.spawn(fx.uploads.clone().put(token, Some(3), body));
+    runtime
+        .block_on(tx.send(Ok(Bytes::from_static(b"a"))))
+        .unwrap();
+    // The part file exists (outside threads/) once the first chunk is in.
+    let parts = fx.threads.parent().unwrap().join("upload-parts");
+    let start = std::time::Instant::now();
+    while !std::fs::read_dir(&parts)
+        .map(|entries| entries.count() > 0)
+        .unwrap_or(false)
+    {
+        assert!(start.elapsed() < Duration::from_secs(10), "no part file");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let folder = fx.threads.join("t");
+    assert!(
+        names(&folder).iter().all(|n| n != "uploads")
+            || names(&folder.join("uploads"))
+                .iter()
+                .all(|n| !n.ends_with(".part")),
+        "the body streams into the thread folder"
+    );
+    fx.store
+        .delete(&fx.t)
+        .expect("the thread deletes mid-upload");
+    runtime
+        .block_on(tx.send(Ok(Bytes::from_static(b"bc"))))
+        .unwrap();
+    drop(tx);
+    let published = runtime
+        .block_on(async { tokio::time::timeout(Duration::from_secs(30), worker).await })
+        .expect("the upload finished")
+        .unwrap();
+    assert!(published.is_err(), "{published:?}");
+    assert!(
+        !folder.exists(),
+        "the deleted thread folder was written again"
+    );
+    let leftovers: Vec<String> = std::fs::read_dir(&fx.threads)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        leftovers.iter().all(|n| n == "u"),
+        "left in threads/: {leftovers:?}"
+    );
+}

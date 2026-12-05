@@ -857,6 +857,12 @@ impl AssetService {
         Ok(())
     }
 
+    /// Why no thread write can succeed in this data folder now (the thread store's
+    /// [crate::store::ThreadStore::write_refusal]): checked before anything is staged.
+    pub(crate) fn write_refusal(&self) -> Option<String> {
+        self.store.write_refusal()
+    }
+
     /// Run a write into `thread_id`'s folder under the store's write gate
     /// ([crate::store::ThreadStore::with_thread_write_gate]): the thread's lock is held and the
     /// hot log passed the append's identity check for the whole of `write`. Writes nested in an

@@ -516,3 +516,195 @@ fn a_compaction_swap_records_the_new_files_identity() {
     let after = testing::log_identity(&store, &t).expect("identity after the swap");
     assert_ne!(before, after);
 }
+
+/// Every file under `dir` (relative path -> bytes and modification time), folders included.
+fn snapshot(dir: &Path) -> std::collections::BTreeMap<String, (Vec<u8>, std::time::SystemTime)> {
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        out: &mut std::collections::BTreeMap<String, (Vec<u8>, std::time::SystemTime)>,
+    ) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let meta = entry.metadata().unwrap();
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            if meta.is_dir() {
+                out.insert(format!("{rel}/"), (Vec::new(), meta.modified().unwrap()));
+                walk(root, &path, out);
+            } else {
+                out.insert(
+                    rel,
+                    (std::fs::read(&path).unwrap(), meta.modified().unwrap()),
+                );
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+fn index_rows(dir: &Path) -> Vec<String> {
+    let conn = rusqlite::Connection::open_with_flags(
+        dir.join("cards.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let mut stmt = conn.prepare("SELECT id FROM cards ORDER BY id").unwrap();
+    stmt.query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// Review R1 P1-1 (decision 1 as the coordinator resolved it): a read-only open writes nothing at
+/// all in the data folder: not the index (bytes, time, rows), not its epoch, not a lock file, not
+/// threads/, not a thread. Covered with the index present, missing (rows built in memory) and
+/// with no threads/ folder at all. At 682014fef59 the open created threads/ and the lock, set the
+/// index epoch and recreated a missing index.
+#[test]
+fn a_read_only_open_writes_nothing_in_the_data_folder() {
+    for case in ["index", "no index", "empty folder"] {
+        let dir = tempfile::tempdir().unwrap();
+        if case != "empty folder" {
+            let (store, _) = open(dir.path());
+            store
+                .create_thread(Some(tid("active")), created("active", "/w"))
+                .unwrap();
+            store
+                .append(
+                    &tid("active"),
+                    vec![input("i1", "go"), started("r1", &["i1"])],
+                )
+                .unwrap();
+            store
+                .create_thread(Some(tid("torn")), created("torn", "/w"))
+                .unwrap();
+            store
+                .append(&tid("torn"), vec![input("j1", "one")])
+                .unwrap();
+            store.flush().unwrap();
+            drop(store);
+            append_raw(dir.path(), "torn", br#"{"seq":3,"at":"#);
+        }
+        if case == "no index" {
+            for name in ["cards.sqlite", "cards.sqlite-wal", "cards.sqlite-shm"] {
+                let _ = std::fs::remove_file(dir.path().join(name));
+            }
+        }
+        // The rows are read (by SQLite, which may touch -wal/-shm) before the snapshot and again
+        // only after the comparison.
+        let rows = (case == "index").then(|| index_rows(dir.path()));
+        // Times move on a write even when bytes do not.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let before = snapshot(dir.path());
+        let (store, _) = Store::open(
+            dir.path(),
+            StoreOptions {
+                faults: Faults {
+                    fake_unsupported_volume: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .expect("a read-only store opens");
+        if case != "empty folder" {
+            assert!(store.card(&tid("active")).unwrap().is_some(), "{case}");
+            let _ = store.read(&tid("torn"), None);
+            assert!(store.append(&tid("torn"), vec![renamed("x")]).is_err());
+        }
+        let _ = store.flush();
+        store.close().unwrap();
+        let after = snapshot(dir.path());
+        let changed: Vec<&String> = before
+            .keys()
+            .chain(after.keys())
+            .filter(|k| before.get(*k) != after.get(*k))
+            .collect();
+        assert!(
+            changed.is_empty(),
+            "{case}: the data folder changed: {changed:?}"
+        );
+        if let Some(rows) = rows {
+            assert_eq!(index_rows(dir.path()), rows, "{case}");
+        }
+    }
+}
+
+/// Review R1 P1-3: on a writable store a log whose identity cannot be read drives no index row (a
+/// rebuild leaves the folder unindexed instead). At 682014fef59 the rebuild wrote its row.
+#[test]
+fn a_rebuild_writes_no_row_for_a_log_whose_identity_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let (store, _) = open(dir.path());
+        store
+            .create_thread(Some(tid("t")), created("t", "/w"))
+            .unwrap();
+        store.append(&tid("t"), vec![input("i1", "one")]).unwrap();
+    }
+    std::fs::remove_file(dir.path().join("cards.sqlite")).unwrap();
+    let card_before = std::fs::read(thread_dir(dir.path(), "t").join("card.json")).unwrap();
+    let (store, report) = Store::open(
+        dir.path(),
+        StoreOptions {
+            faults: Faults {
+                fail_file_id: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .expect("the store opens");
+    assert_eq!(report.unindexed.len(), 1, "{:?}", report.unindexed);
+    drop(store);
+    assert!(index_rows(dir.path()).is_empty(), "a row was written");
+    assert_eq!(
+        std::fs::read(thread_dir(dir.path(), "t").join("card.json")).unwrap(),
+        card_before
+    );
+    // Readable again: the next start indexes it.
+    let (store, _) = open(dir.path());
+    assert!(store.card(&tid("t")).unwrap().is_some());
+}
+
+/// Review R1 P1-4: whether an unfinished create committed is decided only from a handle whose
+/// identity was read; without one the folder and the creation intent stay. At 682014fef59 the
+/// create was abandoned (folder and row removed) from an unchecked read.
+#[test]
+fn an_unfinished_create_is_kept_when_its_logs_identity_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let (store, _) = open(dir.path());
+        let _ = testing::create_thread_stopping_after(&store, tid("t"), created("t", "/w"), 3);
+        testing::crash(store);
+    }
+    assert!(log_path(dir.path(), "t").exists());
+    let (store, report) = Store::open(
+        dir.path(),
+        StoreOptions {
+            faults: Faults {
+                fail_file_id: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .expect("the store opens");
+    assert!(
+        report.abandoned_creates.is_empty(),
+        "{:?}",
+        report.abandoned_creates
+    );
+    drop(store);
+    assert!(log_path(dir.path(), "t").exists(), "the folder was removed");
+    assert_eq!(index_rows(dir.path()), vec!["t".to_string()]);
+    let (_store, report) = open(dir.path());
+    assert_eq!(report.abandoned_creates, vec!["t".to_string()]);
+}

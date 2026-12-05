@@ -784,6 +784,28 @@ impl TerminalService {
             .join(".terminal-tui")
     }
 
+    /// Remove the TUI fence marker under the thread store's write gate (review R1: a read-only
+    /// store removes nothing). A marker already gone is fine; a refusal leaves it (the fence holds).
+    fn remove_tui_marker(&self, thread_id: &str) -> std::io::Result<()> {
+        let marker = self.tui_marker(thread_id);
+        let mut removed = Err(std::io::Error::other(
+            "refused by the thread store's write gate",
+        ));
+        let mut remove = || {
+            removed = match std::fs::remove_file(&marker) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            }
+        };
+        match self.thread_gate.get() {
+            Some(gate) => {
+                gate(thread_id, &mut remove);
+            }
+            None => remove(),
+        }
+        removed
+    }
+
     /// Serialized by the thread actor with engine admission. The marker survives a host restart
     /// and keeps admission fenced if hc's daemon is down while its holder still runs the CLI.
     pub async fn tui_holds(&self, thread_id: &str) -> Result<bool, TerminalError> {
@@ -809,8 +831,7 @@ impl TerminalService {
         }) {
             return Ok(true);
         }
-        tokio::fs::remove_file(&marker)
-            .await
+        self.remove_tui_marker(thread_id)
             .map_err(|_| TerminalError::Tui("release"))?;
         Ok(false)
     }
@@ -1836,8 +1857,7 @@ impl TerminalService {
                                         reaped += 1;
                                         reaped_addresses.insert(terminal.address.clone());
                                         if terminal.is_tui && !is_live_thread(&terminal.thread_id) {
-                                            let marker = self.tui_marker(&terminal.thread_id);
-                                            let _ = tokio::fs::remove_file(&marker).await;
+                                            let _ = self.remove_tui_marker(&terminal.thread_id);
                                         }
                                     }
                                     Err(TerminalError::Core(HcError::Rpc { kind, .. }))
@@ -2335,6 +2355,13 @@ mod thread_write_gate_tests {
         allow.store(true, std::sync::atomic::Ordering::SeqCst);
         terminals.create_tui_marker("t").unwrap();
         assert!(folder.join(".terminal-tui").is_file());
+        // Removal goes through the gate too: refused, the marker stays (review R1).
+        allow.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(terminals.remove_tui_marker("t").is_err());
+        assert!(folder.join(".terminal-tui").is_file());
+        allow.store(true, std::sync::atomic::Ordering::SeqCst);
+        terminals.remove_tui_marker("t").unwrap();
+        assert!(!folder.join(".terminal-tui").exists());
         // A removed thread folder is never made again.
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(terminals.create_tui_marker("t").is_err());
