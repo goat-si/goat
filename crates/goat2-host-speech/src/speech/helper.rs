@@ -69,7 +69,11 @@ impl HelperSpeechBackend {
             .clone()
     }
 
-    async fn start(&self, config: &SpeechSessionConfig) -> Result<Session, SpeechBackendError> {
+    async fn start(
+        &self,
+        config: &SpeechSessionConfig,
+        allow_streaming: bool,
+    ) -> Result<Session, SpeechBackendError> {
         if config.sample_rate_hz != 16_000 {
             return Err(failed("Speech engine requires 16 kHz audio."));
         }
@@ -97,7 +101,7 @@ impl HelperSpeechBackend {
             Err(_) if preference == "auto" => self.load(&path, "cpu").await?,
             Err(error) => return Err(error),
         };
-        session.streaming = model.supports_streaming && supports_streaming;
+        session.streaming = allow_streaming && model.supports_streaming && supports_streaming;
         if session.streaming {
             let mut request = json!({"kind":"begin"});
             if let Some(language) = language(config) {
@@ -215,6 +219,31 @@ impl SpeechBackend for HelperSpeechBackend {
     fn requires_installed_model(&self) -> bool {
         true
     }
+
+    fn supports_direct_oneshot(&self) -> bool {
+        true
+    }
+
+    async fn transcribe_oneshot(
+        &self,
+        config: &SpeechSessionConfig,
+        pcm16: &[u8],
+    ) -> Result<String, SpeechBackendError> {
+        if pcm16.len() > MAX_AUDIO {
+            return Err(failed("Speech audio exceeds five minutes."));
+        }
+        let mut session = self.start(config, false).await?;
+        let mut request = json!({"kind":"transcribe", "sampleRateHz":16000, "pcm16":base64::engine::general_purpose::STANDARD.encode(pcm16)});
+        if let Some(language) = language(config) {
+            request["language"] = json!(language);
+        }
+        let reply = session.request(request, Duration::from_secs(120)).await?;
+        reply
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| failed("Invalid speech engine response."))
+    }
     async fn transcribe_chunk(
         &self,
         id: &str,
@@ -225,7 +254,7 @@ impl SpeechBackend for HelperSpeechBackend {
         let slot = self.slot(id);
         let mut guard = slot.lock().await;
         if guard.is_none() {
-            *guard = Some(self.start(config).await?);
+            *guard = Some(self.start(config, true).await?);
         }
         let session = guard.as_mut().expect("session initialized");
         if !session.streaming {
@@ -267,7 +296,7 @@ impl SpeechBackend for HelperSpeechBackend {
             .unwrap_or_else(|| Arc::new(AsyncMutex::new(None)));
         let mut guard = slot.lock().await;
         if guard.is_none() {
-            *guard = Some(self.start(config).await?);
+            *guard = Some(self.start(config, true).await?);
         }
         let session = guard.as_mut().expect("session initialized");
         let request = if session.streaming {

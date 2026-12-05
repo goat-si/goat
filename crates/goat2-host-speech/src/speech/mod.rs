@@ -132,6 +132,19 @@ pub trait SpeechBackend: Send + Sync {
     fn requires_installed_model(&self) -> bool {
         false
     }
+    fn supports_direct_oneshot(&self) -> bool {
+        false
+    }
+
+    async fn transcribe_oneshot(
+        &self,
+        _config: &SpeechSessionConfig,
+        _pcm16: &[u8],
+    ) -> Result<String, SpeechBackendError> {
+        Err(SpeechBackendError::Failed(
+            "One-shot transcription is unavailable.".into(),
+        ))
+    }
     async fn transcribe_chunk(
         &self,
         session_id: &str,
@@ -213,6 +226,7 @@ pub struct SpeechService {
     fallback: AccelerationStateMachine,
     settings: RwLock<SpeechSettings>,
     download_state: Mutex<management::DownloadState>,
+    model_source: RwLock<Arc<dyn ModelByteSource>>,
     backend: RwLock<Option<Arc<dyn SpeechBackend>>>,
     http_transcribe_semaphore: Arc<Semaphore>,
     shutdown_tx: watch::Sender<bool>,
@@ -283,6 +297,7 @@ impl SpeechService {
             models,
             settings: RwLock::new(settings),
             download_state: Mutex::new(management::DownloadState::default()),
+            model_source: RwLock::new(Arc::new(management::HttpsSource)),
             fallback,
             backend: RwLock::new(backend),
             http_transcribe_semaphore: Arc::new(Semaphore::new(

@@ -354,9 +354,14 @@ async fn model_action_http(
         };
         let service = &state.service;
         let result = match action.as_str() {
-            "download" => {
-                service.start_download(&request.model_id, Arc::new(super::management::HttpsSource))
-            }
+            "download" => service.start_download(
+                &request.model_id,
+                service
+                    .model_source
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone(),
+            ),
             "cancel" => service.cancel_download(&request.model_id),
             "select" => {
                 if !service.model_installed(&model) {
@@ -891,6 +896,33 @@ async fn transcribe_http_inner(
     let mut shutdown_rx = service.subscribe_shutdown();
     let total_bytes = pcm16.len() as u64;
 
+    if backend.supports_direct_oneshot() {
+        let result = tokio::select! {
+            () = wait_true(&mut shutdown_rx) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "speech_unavailable", "Speech service is shutting down."),
+            result = tokio::time::timeout(Duration::from_secs(120), backend.transcribe_oneshot(&cfg, pcm16)) => result,
+        };
+        return match result {
+            Ok(Ok(text)) => Json(HttpTranscribeSuccessBody {
+                ok: true,
+                text,
+                accelerator: service.fallback().active_backend().label().to_owned(),
+                fallback_active: service.fallback().snapshot().fallback_active,
+                total_bytes,
+            })
+            .into_response(),
+            Ok(Err(error)) => json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "transcription_failed",
+                error.to_string(),
+            ),
+            Err(_) => json_error(
+                StatusCode::GATEWAY_TIMEOUT,
+                "transcription_failed",
+                "Speech transcription timed out.",
+            ),
+        };
+    }
+
     for chunk in pcm16.chunks(SPEECH_PCM_BACKPRESSURE_MAX_BYTES) {
         match http_transcribe_chunk_with_fallback(
             service,
@@ -1082,7 +1114,6 @@ async fn upgrade(
             "speech transcription backend is not available",
         );
     };
-
     if backend.requires_installed_model()
         && !service
             .model(&service.settings().model_id)
@@ -1972,6 +2003,19 @@ pub async fn transcribe_pcm16_oneshot(
             "speech transcription backend is not available".to_owned(),
         ));
     };
+    if backend.supports_direct_oneshot() {
+        let mut shutdown = service.subscribe_shutdown();
+        let mut extra = extra_cancel;
+        return tokio::select! {
+            () = wait_true(&mut shutdown) => Err(OneshotTranscribeError::Cancelled),
+            () = wait_opt_true(&mut extra) => Err(OneshotTranscribeError::Cancelled),
+            result = tokio::time::timeout(Duration::from_secs(120), backend.transcribe_oneshot(config, pcm16)) => match result {
+                Ok(Ok(text)) => Ok(text),
+                Ok(Err(error)) => Err(OneshotTranscribeError::Failed(error.to_string())),
+                Err(_) => Err(OneshotTranscribeError::Failed("Speech transcription timed out.".into())),
+            }
+        };
+    }
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
     let mut shutdown_rx = service.subscribe_shutdown();
     let mut extra_rx = extra_cancel;

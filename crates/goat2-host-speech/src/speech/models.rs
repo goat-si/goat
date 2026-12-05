@@ -281,15 +281,18 @@ impl ModelDownloadManager {
         reject_if_symlink(&final_path).await?;
         reject_if_symlink(&part_path).await?;
 
-        if tokio::fs::try_exists(&final_path).await?
-            && let Ok(actual) =
+        if tokio::fs::try_exists(&final_path).await? {
+            progress(entry.size_bytes, true);
+            if let Ok(actual) =
                 verify_file_sha256(&final_path, entry.size_bytes, &entry.sha256).await
-        {
-            return Ok(DownloadOutcome::AlreadyInstalled {
-                path: final_path,
-                sha256: actual,
-                size_bytes: entry.size_bytes,
-            });
+            {
+                return Ok(DownloadOutcome::AlreadyInstalled {
+                    path: final_path,
+                    sha256: actual,
+                    size_bytes: entry.size_bytes,
+                });
+            }
+            progress(0, false);
         }
 
         // Determine resume offset from any existing `.part` file.

@@ -2431,3 +2431,368 @@ async fn speech_http_transcribe_oversized_body_returns_clean_413_without_tcp_rst
     assert_eq!(service.active_session_count(), 0);
     server.abort();
 }
+
+#[tokio::test]
+async fn helper_round_trip_retries_cpu_and_cancels() {
+    use super::helper::HelperSpeechBackend;
+    let tmp = tempfile::tempdir().unwrap();
+    let service = SpeechService::new(tmp.path().to_owned(), "token".into());
+    let model = service.model(&service.settings().model_id).unwrap();
+    std::fs::create_dir_all(service.models().models_dir()).unwrap();
+    std::fs::File::create(service.models().models_dir().join(&model.filename))
+        .unwrap()
+        .set_len(model.size)
+        .unwrap();
+    let pid_file = tmp.path().join("pid");
+    let trace_file = tmp.path().join("trace");
+    let script = tmp.path().join("helper.py");
+    let pid_json = serde_json::to_string(pid_file.to_str().unwrap()).unwrap();
+    let trace_json = serde_json::to_string(trace_file.to_str().unwrap()).unwrap();
+    std::fs::write(
+        &script,
+        format!(
+            r#"import json, sys, os
+pid_file = {pid_json}
+trace_file = {trace_json}
+for line in sys.stdin:
+    req = json.loads(line)
+    with open(trace_file, 'a') as f: f.write(json.dumps(req) + '\n')
+    kind = req['kind']
+    out = {{'id': req['id'], 'ok': True}}
+    if kind == 'load':
+        if req['acceleration'] == 'auto': out['ok'] = False
+        else:
+            with open(pid_file, 'w') as f: f.write(str(os.getpid()))
+            out['supportsStreaming'] = True
+    elif kind == 'feed': out['preview'] = {{'committed':'Americans', 'tentative':'s, ask'}}
+    elif kind == 'finish': out['text'] = 'final text'
+    print(json.dumps(out), flush=True)
+"#
+        ),
+    )
+    .unwrap();
+    let backend = HelperSpeechBackend::new(&service, "python3".into(), script, false);
+    let config = SpeechSessionConfig {
+        sample_rate_hz: 16_000,
+        locale: Some("en-US".into()),
+    };
+    let preview = backend
+        .transcribe_chunk("first", &config, &[1, 0], &ActiveAccelerator::Cpu)
+        .await
+        .unwrap();
+    assert_eq!(preview.as_deref(), Some("Americanss, ask"));
+    let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().parse().unwrap();
+    backend.cancel_session("first").await;
+    #[cfg(target_os = "linux")]
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while std::path::Path::new(&format!("/proc/{pid}")).exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("helper process exits after cancel");
+    #[cfg(not(target_os = "linux"))]
+    let _ = pid;
+    backend
+        .transcribe_chunk("second", &config, &[1, 0], &ActiveAccelerator::Cpu)
+        .await
+        .unwrap();
+    assert_eq!(
+        backend
+            .finish_session("second", &config, 2, &ActiveAccelerator::Cpu)
+            .await
+            .unwrap(),
+        "final text"
+    );
+    let trace = std::fs::read_to_string(trace_file).unwrap();
+    let requests: Vec<serde_json::Value> = trace
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(requests[0]["acceleration"], "auto");
+    assert_eq!(requests[1]["acceleration"], "cpu");
+    assert_eq!(requests[2]["language"], "en");
+}
+
+#[tokio::test]
+async fn non_streaming_helper_buffers_and_transcribes_once() {
+    use super::helper::HelperSpeechBackend;
+    let tmp = tempfile::tempdir().unwrap();
+    let service = SpeechService::new(tmp.path().to_owned(), "token".into());
+    let model = service.model(&service.settings().model_id).unwrap();
+    std::fs::create_dir_all(service.models().models_dir()).unwrap();
+    std::fs::File::create(service.models().models_dir().join(&model.filename))
+        .unwrap()
+        .set_len(model.size)
+        .unwrap();
+    let trace = tmp.path().join("trace");
+    let script = tmp.path().join("helper.py");
+    std::fs::write(
+        &script,
+        format!(
+            r#"import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    with open({}, 'a') as f: f.write(json.dumps(req) + '\n')
+    out = {{'id':req['id'], 'ok':True}}
+    if req['kind'] == 'load': out['supportsStreaming'] = False
+    if req['kind'] == 'transcribe': out['text'] = 'one shot'
+    print(json.dumps(out), flush=True)
+"#,
+            serde_json::to_string(trace.to_str().unwrap()).unwrap()
+        ),
+    )
+    .unwrap();
+    let backend = HelperSpeechBackend::new(&service, "python3".into(), script, false);
+    let config = SpeechSessionConfig {
+        sample_rate_hz: 16_000,
+        locale: Some("en-GB".into()),
+    };
+    assert_eq!(
+        backend
+            .transcribe_chunk("s", &config, &[1, 0], &ActiveAccelerator::Cpu)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        backend
+            .transcribe_chunk("s", &config, &[2, 0], &ActiveAccelerator::Cpu)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        backend
+            .finish_session("s", &config, 4, &ActiveAccelerator::Cpu)
+            .await
+            .unwrap(),
+        "one shot"
+    );
+    let lines = std::fs::read_to_string(trace).unwrap();
+    let requests: Vec<serde_json::Value> = lines
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1]["kind"], "transcribe");
+    assert_eq!(requests[1]["pcm16"], "AQACAA==");
+    assert_eq!(requests[1]["language"], "en");
+    assert_eq!(
+        backend
+            .transcribe_oneshot(&config, &[1, 0, 2, 0])
+            .await
+            .unwrap(),
+        "one shot"
+    );
+    let lines = std::fs::read_to_string(tmp.path().join("trace")).unwrap();
+    let requests: Vec<serde_json::Value> = lines
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[3]["kind"], "transcribe");
+}
+
+struct PausedModelSource {
+    writer: tokio::sync::Mutex<Option<tokio::io::DuplexStream>>,
+}
+#[async_trait]
+impl ModelByteSource for PausedModelSource {
+    async fn open(
+        &self,
+        _url: &str,
+        _range_start: u64,
+    ) -> Result<ModelByteStream, ModelDownloadError> {
+        let (reader, mut writer) = tokio::io::duplex(1024);
+        writer.write_all(&[1, 2, 3, 4]).await.unwrap();
+        *self.writer.lock().await = Some(writer);
+        Ok(ModelByteStream {
+            start_offset: 0,
+            reader: Box::pin(reader),
+        })
+    }
+}
+
+#[tokio::test]
+async fn model_management_http_selection_removal_and_download_progress() {
+    let tmp = tempfile::tempdir().unwrap();
+    let service = SpeechService::new(tmp.path().to_owned(), "token".into());
+    let model = service.model(&service.settings().model_id).unwrap();
+    let (port, server) = spawn_speech_server(service.clone()).await;
+    let client = reqwest::Client::new();
+    let base = format!("http://127.0.0.1:{port}/api/speech");
+    assert_eq!(
+        client
+            .get(format!("{base}/catalog"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    let catalog: serde_json::Value = client
+        .get(format!("{base}/catalog"))
+        .bearer_auth("token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(catalog["selectedModelId"], model.id);
+    assert_eq!(catalog["models"][0]["installed"], false);
+    let select = format!("{base}/models/select");
+    let body = json!({"modelId": model.id});
+    let response = client
+        .post(&select)
+        .bearer_auth("token")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::CONFLICT);
+    assert_eq!(
+        response.json::<serde_json::Value>().await.unwrap()["code"],
+        "not_installed"
+    );
+    std::fs::create_dir_all(service.models().models_dir()).unwrap();
+    std::fs::File::create(service.models().models_dir().join(&model.filename))
+        .unwrap()
+        .set_len(model.size)
+        .unwrap();
+    assert_eq!(
+        client
+            .post(&select)
+            .bearer_auth("token")
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    let guard = service.try_register_session("busy".into()).unwrap();
+    let remove = format!("{base}/models/remove");
+    assert_eq!(
+        client
+            .post(&remove)
+            .bearer_auth("token")
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::CONFLICT
+    );
+    drop(guard);
+    assert_eq!(
+        client
+            .post(&remove)
+            .bearer_auth("token")
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    let source = Arc::new(PausedModelSource {
+        writer: tokio::sync::Mutex::new(None),
+    });
+    *service.model_source.write().unwrap() = source;
+    assert_eq!(
+        client
+            .post(format!("{base}/models/download"))
+            .bearer_auth("token")
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::ACCEPTED
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if service
+                .download_snapshot()
+                .is_some_and(|s| s.downloaded_bytes == 4)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("download makes progress");
+    let status: serde_json::Value = client
+        .get(format!("{base}/status"))
+        .bearer_auth("token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["download"]["downloadedBytes"], 4);
+    assert_eq!(status["download"]["totalBytes"], model.size);
+    assert_eq!(
+        client
+            .post(format!("{base}/models/download"))
+            .bearer_auth("token")
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::CONFLICT
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/models/cancel"))
+            .bearer_auth("token")
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while service.download_snapshot().is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("download cancels");
+    let failing_source = Arc::new(MockModelSource {
+        payload: vec![1, 2, 3],
+        interrupt_first_at: None,
+        ignore_range: true,
+        calls: Mutex::new(Vec::new()),
+    });
+    service.start_download(&model.id, failing_source).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while service
+            .download_snapshot()
+            .is_none_or(|s| s.state != "failed")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("download failure is reported");
+    let unknown = json!({"modelId":"unknown/model"});
+    assert_eq!(
+        client
+            .post(select)
+            .bearer_auth("token")
+            .json(&unknown)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
+    server.abort();
+}
