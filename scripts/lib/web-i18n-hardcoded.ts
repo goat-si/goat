@@ -170,6 +170,8 @@ export interface KeepEntry {
  * inputs, keyboard key names and design-scene fixtures that never ship as a product surface.
  */
 export const HARDCODED_UI_KEEP: readonly KeepEntry[] = [
+  { file: "apps/web/src/v1/seam/components/RightPanelTab.tsx", text: "iOS", reason: "iOS is an operating system product name." },
+  { file: "apps/web/src/v1/seam/components/RightPanelTab.tsx", text: "Android", reason: "Android is an operating system product name." },
   { file: "apps/web/src/v1/seam/components/search/ProjectContentSearchDialog.tsx", text: "Aa", reason: "Example letters illustrate case-sensitive search." },
   { file: "apps/web/src/v1/seam/components/search/ProjectContentSearchDialog.tsx", text: "ab", reason: "Example letters illustrate whole-word search." },
 ];

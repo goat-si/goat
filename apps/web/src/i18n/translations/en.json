@@ -4650,5 +4650,11 @@
   "browser.pickerFailed": "Unable to start element picker",
   "browser.elementAttachedNoThumbnail": "Element attached (preview thumbnail unavailable)",
   "browser.annotationAttached": "Annotation attached to composer",
-  "browser.desktopTab": "This tab is open in the GOAT desktop app."
+  "browser.desktopTab": "This tab is open in the GOAT desktop app.",
+  "rightPanel.deviceTabName": "Device tab name",
+  "rightPanel.muteTitle": "Mute {title}",
+  "rightPanel.unmuteTitle": "Unmute {title}",
+  "rightPanel.closeTitle": "Close {title}",
+  "rightPanel.newAnswer": "New answer",
+  "rightPanel.deviceHost": "Device host"
 }

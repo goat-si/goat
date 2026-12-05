@@ -209,18 +209,6 @@
     "Loading terminals…",
     "Waiting for the host…"
   ],
-  "apps/web/src/v1/seam/components/RightPanelTab.tsx": [
-    "Device tab name",
-    "Unmute {}",
-    "Mute {}",
-    "Unmute tab",
-    "Mute tab",
-    "Close {}",
-    "New answer",
-    "Device host",
-    "iOS",
-    "Android"
-  ],
   "apps/web/src/v1/seam/components/RightPanelTabs.tsx": [
     "Open a surface",
     "Open a surface",

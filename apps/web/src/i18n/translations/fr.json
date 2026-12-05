@@ -4650,5 +4650,11 @@
   "browser.pickerFailed": "Impossible de démarrer le sélecteur d’élément",
   "browser.elementAttachedNoThumbnail": "Élément joint (miniature indisponible)",
   "browser.annotationAttached": "Annotation jointe à la saisie",
-  "browser.desktopTab": "Cet onglet est ouvert dans l’application de bureau GOAT."
+  "browser.desktopTab": "Cet onglet est ouvert dans l’application de bureau GOAT.",
+  "rightPanel.deviceTabName": "Nom de l’onglet appareil",
+  "rightPanel.muteTitle": "Couper le son de {title}",
+  "rightPanel.unmuteTitle": "Rétablir le son de {title}",
+  "rightPanel.closeTitle": "Fermer {title}",
+  "rightPanel.newAnswer": "Nouvelle réponse",
+  "rightPanel.deviceHost": "Hôte de l’appareil"
 }

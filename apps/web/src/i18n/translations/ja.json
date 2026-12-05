@@ -4650,5 +4650,11 @@
   "browser.pickerFailed": "要素選択を開始できません",
   "browser.elementAttachedNoThumbnail": "要素を添付しました（プレビュー画像なし）",
   "browser.annotationAttached": "注釈を入力欄に添付しました",
-  "browser.desktopTab": "このタブは GOAT デスクトップアプリで開いています。"
+  "browser.desktopTab": "このタブは GOAT デスクトップアプリで開いています。",
+  "rightPanel.deviceTabName": "デバイスタブ名",
+  "rightPanel.muteTitle": "{title} をミュート",
+  "rightPanel.unmuteTitle": "{title} のミュートを解除",
+  "rightPanel.closeTitle": "{title} を閉じる",
+  "rightPanel.newAnswer": "新しい回答",
+  "rightPanel.deviceHost": "デバイスホスト"
 }

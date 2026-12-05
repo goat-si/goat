@@ -4650,5 +4650,11 @@
   "browser.pickerFailed": "No se pudo iniciar el selector de elementos",
   "browser.elementAttachedNoThumbnail": "Elemento adjuntado (miniatura no disponible)",
   "browser.annotationAttached": "Anotación adjuntada al editor",
-  "browser.desktopTab": "Esta pestaña está abierta en la aplicación de escritorio GOAT."
+  "browser.desktopTab": "Esta pestaña está abierta en la aplicación de escritorio GOAT.",
+  "rightPanel.deviceTabName": "Nombre de pestaña del dispositivo",
+  "rightPanel.muteTitle": "Silenciar {title}",
+  "rightPanel.unmuteTitle": "Activar sonido de {title}",
+  "rightPanel.closeTitle": "Cerrar {title}",
+  "rightPanel.newAnswer": "Nueva respuesta",
+  "rightPanel.deviceHost": "Host del dispositivo"
 }

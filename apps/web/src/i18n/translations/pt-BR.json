@@ -4650,5 +4650,11 @@
   "browser.pickerFailed": "Não foi possível iniciar o seletor de elementos",
   "browser.elementAttachedNoThumbnail": "Elemento anexado (miniatura indisponível)",
   "browser.annotationAttached": "Anotação anexada ao campo de mensagem",
-  "browser.desktopTab": "Esta aba está aberta no aplicativo GOAT para desktop."
+  "browser.desktopTab": "Esta aba está aberta no aplicativo GOAT para desktop.",
+  "rightPanel.deviceTabName": "Nome da aba do dispositivo",
+  "rightPanel.muteTitle": "Silenciar {title}",
+  "rightPanel.unmuteTitle": "Ativar som de {title}",
+  "rightPanel.closeTitle": "Fechar {title}",
+  "rightPanel.newAnswer": "Nova resposta",
+  "rightPanel.deviceHost": "Host do dispositivo"
 }

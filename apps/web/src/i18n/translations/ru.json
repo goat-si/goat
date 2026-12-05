@@ -4650,5 +4650,11 @@
   "browser.pickerFailed": "Не удалось запустить выбор элемента",
   "browser.elementAttachedNoThumbnail": "Элемент прикреплён (миниатюра недоступна)",
   "browser.annotationAttached": "Аннотация прикреплена к полю ввода",
-  "browser.desktopTab": "Эта вкладка открыта в приложении GOAT для компьютера."
+  "browser.desktopTab": "Эта вкладка открыта в приложении GOAT для компьютера.",
+  "rightPanel.deviceTabName": "Имя вкладки устройства",
+  "rightPanel.muteTitle": "Отключить звук {title}",
+  "rightPanel.unmuteTitle": "Включить звук {title}",
+  "rightPanel.closeTitle": "Закрыть {title}",
+  "rightPanel.newAnswer": "Новый ответ",
+  "rightPanel.deviceHost": "Хост устройства"
 }

@@ -4650,5 +4650,11 @@
   "browser.pickerFailed": "无法启动元素选择器",
   "browser.elementAttachedNoThumbnail": "元素已附加（预览缩略图不可用）",
   "browser.annotationAttached": "批注已附加到输入框",
-  "browser.desktopTab": "此标签页已在 GOAT 桌面应用中打开。"
+  "browser.desktopTab": "此标签页已在 GOAT 桌面应用中打开。",
+  "rightPanel.deviceTabName": "设备标签名称",
+  "rightPanel.muteTitle": "将 {title} 静音",
+  "rightPanel.unmuteTitle": "取消 {title} 静音",
+  "rightPanel.closeTitle": "关闭 {title}",
+  "rightPanel.newAnswer": "新回复",
+  "rightPanel.deviceHost": "设备主机"
 }

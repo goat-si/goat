@@ -4650,5 +4650,11 @@
   "browser.pickerFailed": "요소 선택기를 시작하지 못했어요",
   "browser.elementAttachedNoThumbnail": "요소를 첨부했어요 (미리보기 이미지를 사용할 수 없음)",
   "browser.annotationAttached": "주석을 입력창에 첨부했어요",
-  "browser.desktopTab": "이 탭은 GOAT 데스크톱 앱에서 열려 있어요."
+  "browser.desktopTab": "이 탭은 GOAT 데스크톱 앱에서 열려 있어요.",
+  "rightPanel.deviceTabName": "기기 탭 이름",
+  "rightPanel.muteTitle": "{title} 음소거",
+  "rightPanel.unmuteTitle": "{title} 음소거 해제",
+  "rightPanel.closeTitle": "{title} 닫기",
+  "rightPanel.newAnswer": "새 답변",
+  "rightPanel.deviceHost": "기기 호스트"
 }

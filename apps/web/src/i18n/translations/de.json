@@ -4650,5 +4650,11 @@
   "browser.pickerFailed": "Elementauswahl konnte nicht gestartet werden",
   "browser.elementAttachedNoThumbnail": "Element angehängt (Vorschaubild nicht verfügbar)",
   "browser.annotationAttached": "Anmerkung an Eingabe angehängt",
-  "browser.desktopTab": "Dieser Tab ist in der GOAT-Desktop-App geöffnet."
+  "browser.desktopTab": "Dieser Tab ist in der GOAT-Desktop-App geöffnet.",
+  "rightPanel.deviceTabName": "Name des Gerätetabs",
+  "rightPanel.muteTitle": "{title} stummschalten",
+  "rightPanel.unmuteTitle": "Stummschaltung von {title} aufheben",
+  "rightPanel.closeTitle": "{title} schließen",
+  "rightPanel.newAnswer": "Neue Antwort",
+  "rightPanel.deviceHost": "Gerätehost"
 }
