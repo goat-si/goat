@@ -144,6 +144,7 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
      gets a finished result.
   10. After the push the squash SHA is reported (the desk tells each lane; a self-landing lane uses origin.report or
      thread.report_result) and the lane ends.
+  11. Desk rules for pipelined trains, candidate conflicts, moving tips, flakes, sharding and ratchets: `docs/operations/landing-speed.md`.
 - **Speed rules (owner 2026-11-30 "squash, it is too slow"):**
   1. **Squash only.** Every merge goes through `bash <(git show origin/goat2:scripts/lane-merge.sh) goat2_<lane> "<what>"`
      (always the current script from goat2). No `git merge --no-ff` into goat2 any more; the manual block below is

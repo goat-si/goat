@@ -124,3 +124,14 @@ export function parseImportedThemeFiles(
   }
   return { themes, failures };
 }
+
+/**
+ * The mode a window must switch to so a newly selected theme shows: a theme with no variant for the current mode
+ * takes the window to its own mode, as GOAT 1's picker does for single-appearance themes. Null keeps the mode.
+ */
+export function modeToShowTheme(
+  theme: ImportedThemePalette,
+  current: ThemeAppearance,
+): ThemeAppearance | null {
+  return theme.variants?.[current] || theme.appearance === current ? null : theme.appearance;
+}

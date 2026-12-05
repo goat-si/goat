@@ -623,6 +623,8 @@
   "2799d07a911c9711": "Decision inbox",
   "cd5452cc9e13c818": "Project grouping",
   "adc89efee1b73a95": "Thread behavior",
+  "5d4a5fb9d6fd8672": "Plan mode isn't available for this engine on {Machine}. Switch to Build, then send again.",
+  "39588341bc2d7a99": "Build and Plan are available in thread settings when the selected engine supports Plan mode.",
   "55534387a88d7a44": "Follow-ups",
   "b9b1dccabd2ed00d": "Archived threads",
   "0ad20b140afe67ce": "About GOAT 2",

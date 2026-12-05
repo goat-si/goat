@@ -1,6 +1,8 @@
-// Bot Home Overview > Routines: the host's scheduled routines (the store the Routines page uses), five rows then
-// Show more, each with a schedule switch that sends update_scheduled_task and its last run as glyph plus text.
-// Loading, offline, unsupported and error each say so (UX-STATE-01); New routine opens the Routines page.
+// Bot Home Overview > Routines: this bot's routines, the host's scheduled tasks bound to the bot's own chat
+// (boundThreadId === sessionThreadId, as GOAT 1 botRoutines.ts and mobile scope them), five rows then Show more, each
+// with a schedule switch that sends update_scheduled_task and its last run as glyph plus text. Other bots' routines and
+// coding-thread crons never show here. Loading, offline, unsupported and error each say so (UX-STATE-01); New routine
+// opens the Routines page with a new routine for this bot.
 import { useEffect, useId, useRef, useState } from "react";
 import { useHostSelector, useOptionalHostClient, useOptionalHostNow } from "../host/HostProvider.tsx";
 import { useWebLocale } from "../i18n/index.ts";
@@ -148,15 +150,22 @@ function ScheduleSwitch({ on, busy, disabled, label, onToggle }: { readonly on: 
 
 export interface BotOverviewRoutinesProps {
   readonly store: RoutinesStorePort;
+  /** The bot's own chat (its sessionThreadId): only routines bound to it show. Null while the bot has no chat. */
+  readonly botThreadId: string | null;
   readonly connection: OverviewConnection;
   readonly now: () => Date;
-  /** Opens the Routines page, where routines are created and managed. */
+  /** Opens the Routines page with a new routine for this bot. */
   readonly onOpenRoutines: () => void;
-  /** Told how many routines the host has after each successful read (the inspector's Suggested reads it). */
+  /** Told how many routines this bot has after each successful read (the inspector's Suggested reads it). */
   readonly onRoutineCount?: ((count: number) => void) | undefined;
 }
 
-export function BotOverviewRoutines({ store, connection, now, onOpenRoutines, onRoutineCount }: BotOverviewRoutinesProps) {
+/** The routines a bot owns: those whose runs post into its own chat. */
+export function botOwnedRoutines(routines: readonly RoutineEntry[], botThreadId: string | null): readonly RoutineEntry[] {
+  return botThreadId === null ? [] : routines.filter((routine) => routine.boundThreadId === botThreadId);
+}
+
+export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpenRoutines, onRoutineCount }: BotOverviewRoutinesProps) {
   const copy = useBotHomeCopy();
   const locale = useWebLocale();
   const titleId = useId();
@@ -176,12 +185,19 @@ export function BotOverviewRoutines({ store, connection, now, onOpenRoutines, on
     setToggleErrors(new Map());
     setShowAll(false);
   }
+  // Another bot: its own list starts collapsed, with no error left from this bot's rows.
+  const [boundBot, setBoundBot] = useState(botThreadId);
+  if (boundBot !== botThreadId) {
+    setBoundBot(botThreadId);
+    setToggleErrors(new Map());
+    setShowAll(false);
+  }
   const storeRef = useRef(store);
   storeRef.current = store;
   const countRef = useRef(onRoutineCount);
   countRef.current = onRoutineCount;
 
-  // ratchet-allow react-effect-hooks -- asks the host for its routines when the link opens, on Retry, every BOT_ROUTINES_REFRESH_MS while the window is visible and when it shows again (no host push exists); offline sends nothing
+  // ratchet-allow react-effect-hooks -- asks the host for its routines when the link opens, on Retry, on a bot switch, every BOT_ROUTINES_REFRESH_MS while the window is visible and when it shows again (no host push exists); offline sends nothing
   useEffect(() => {
     if (!open) return;
     let active = true;
@@ -193,7 +209,7 @@ export function BotOverviewRoutines({ store, connection, now, onOpenRoutines, on
           if (!active) return;
           if (result.ok) {
             setLoad({ kind: "ready", routines: result.routines });
-            countRef.current?.(result.routines.length);
+            countRef.current?.(botOwnedRoutines(result.routines, botThreadId).length);
           } else if (result.kind === "unavailable") setLoad({ kind: "unavailable" });
           // A failed background refresh keeps the rows it already showed; the first load says what went wrong.
           else if (quiet) return;
@@ -218,7 +234,7 @@ export function BotOverviewRoutines({ store, connection, now, onOpenRoutines, on
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [store, open, reloadNonce]);
+  }, [store, open, reloadNonce, botThreadId]);
 
   const toggle = (routine: RoutineEntry) => {
     const enabled = !routine.enabled;
@@ -253,7 +269,7 @@ export function BotOverviewRoutines({ store, connection, now, onOpenRoutines, on
       .catch((error: unknown) => settle(error instanceof Error ? error.message : String(error), null));
   };
 
-  const routines = load.kind === "ready" ? load.routines : [];
+  const routines = load.kind === "ready" ? botOwnedRoutines(load.routines, botThreadId) : [];
   const visible = showAll ? routines : routines.slice(0, BOT_ROUTINES_ROW_LIMIT);
   const hiddenCount = routines.length - BOT_ROUTINES_ROW_LIMIT;
   const nowDate = now();
@@ -363,7 +379,7 @@ export function BotOverviewRoutines({ store, connection, now, onOpenRoutines, on
 }
 
 /** The Overview's Routines card on the live host: one host store per client, reloaded when the link reopens. */
-export function HostBotOverviewRoutines({ onOpenRoutines, onRoutineCount }: { readonly onOpenRoutines: () => void; readonly onRoutineCount?: ((count: number) => void) | undefined }) {
+export function HostBotOverviewRoutines({ botThreadId, onOpenRoutines, onRoutineCount }: { readonly botThreadId: string | null; readonly onOpenRoutines: () => void; readonly onRoutineCount?: ((count: number) => void) | undefined }) {
   const client = useOptionalHostClient();
   const now = useOptionalHostNow();
   const [bound, setBound] = useState(() => ({ client, store: createHostRoutinesStore(client), generation: 0 }));
@@ -373,5 +389,5 @@ export function HostBotOverviewRoutines({ onOpenRoutines, onRoutineCount }: { re
     Object.is,
   );
   // Keyed by client: another client remounts the card, so no row, switch or late answer of the old one survives.
-  return <BotOverviewRoutines key={bound.generation} store={bound.store} connection={connection} now={now} onOpenRoutines={onOpenRoutines} onRoutineCount={onRoutineCount} />;
+  return <BotOverviewRoutines key={bound.generation} store={bound.store} botThreadId={botThreadId} connection={connection} now={now} onOpenRoutines={onOpenRoutines} onRoutineCount={onRoutineCount} />;
 }
