@@ -453,6 +453,7 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "thread.interrupt",
             "thread.stop",
             "thread.organize",
+            "thread.resend",
             "thread.fork",
             "thread.merge_back",
             "thread.send_attachments",

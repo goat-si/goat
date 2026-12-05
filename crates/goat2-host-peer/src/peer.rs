@@ -36,6 +36,11 @@ pub const MESH_CAP_REMOTE_CANCEL: &str = "remote_dispatch.cancel/1";
 /// decode `PeerRpcBody` with `deny_unknown_fields`, so the op is sent only to a peer that
 /// advertises this.
 pub const MESH_CAP_REMOTE_ORGANIZE: &str = "remote_dispatch.organize/1";
+/// Peer serves `PeerRpcBody::ResendThread`: an agent answers the "The engine could not start.
+/// Retry or drop?" of a thread there (its launch, or any thread for a full peer) under the
+/// caller's runtime mode. Older peers decode `PeerRpcBody` with `deny_unknown_fields`, so the
+/// op is sent only to a peer that advertises this.
+pub const MESH_CAP_REMOTE_RESEND: &str = "remote_dispatch.resend/1";
 /// Peer serves `PeerRpcBody::DecisionList`, `DecisionRead` and `DecisionAnswer`: an agent lists,
 /// reads and answers the decisions and questions of the threads it launched there, with the
 /// authority a local parent has over its workers' items.
@@ -117,7 +122,7 @@ pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_wo
 /// (docs/lanes/goat2_mcp_reply_delivery.md S1). Older peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so it is asked only of a peer that advertises this.
 pub const MESH_CAP_REMOTE_WAIT_REPLY: &str = "remote_dispatch.wait_reply/1";
-pub const MESH_CAPABILITIES: [&str; 40] = [
+pub const MESH_CAPABILITIES: [&str; 41] = [
     "cards",
     "host_status",
     "usage",
@@ -130,6 +135,7 @@ pub const MESH_CAPABILITIES: [&str; 40] = [
     MESH_CAP_REMOTE_STOP,
     MESH_CAP_REMOTE_CANCEL,
     MESH_CAP_REMOTE_ORGANIZE,
+    MESH_CAP_REMOTE_RESEND,
     MESH_CAP_REMOTE_DECISIONS,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_START_INTERACTION,

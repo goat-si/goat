@@ -867,6 +867,15 @@ pub trait McpHost: Send + Sync + 'static {
         args: &ThreadInterruptArgs,
     ) -> Result<(), SurfaceError>;
     async fn thread_interrupt(&self, caller: &Caller, args: ThreadInterruptArgs) -> SurfaceResult;
+    /// Refuses a `thread.resend` the caller may not make before its key is reserved, with the
+    /// same error the execution would give.
+    async fn authorize_thread_resend(
+        &self,
+        caller: &Caller,
+        args: &ThreadResendArgs,
+    ) -> Result<(), SurfaceError>;
+    /// `thread.resend`: answer a thread's pending "The engine could not start. Retry or drop?".
+    async fn thread_resend(&self, caller: &Caller, args: ThreadResendArgs) -> SurfaceResult;
     async fn report_result(&self, caller: &Caller, args: ReportResultArgs) -> SurfaceResult;
     async fn user_send(&self, caller: &Caller, args: UserSendArgs) -> SurfaceResult;
     async fn request_ask(&self, caller: &Caller, args: RequestAskArgs) -> SurfaceResult;

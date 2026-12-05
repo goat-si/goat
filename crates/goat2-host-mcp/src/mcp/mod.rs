@@ -442,9 +442,8 @@ pub(crate) fn check_outside_client_policy(
 
     // 5. Explicitly allowed outside-client tools: enforce read-only cap and scope requirements.
     let required_scope = match path {
-        "thread.send" | "thread.launch" | "thread.interrupt" | "thread.organize" => {
-            SCOPE_ORCHESTRATION_OPERATE
-        }
+        "thread.send" | "thread.launch" | "thread.interrupt" | "thread.organize"
+        | "thread.resend" => SCOPE_ORCHESTRATION_OPERATE,
         "thread.list"
         | "thread.read"
         | "thread.status"
@@ -685,6 +684,7 @@ pub(crate) fn circuit_key_for_call(
             | "thread.interrupt"
             | "thread.stop"
             | "thread.organize"
+            | "thread.resend"
             | "task.create"
             | "task.read"
             | "task.cancel"
@@ -1175,6 +1175,10 @@ async fn dispatch(
                 decode!(args, e, goat2_contracts::ThreadOrganizeInput),
             )
             .await
+        }
+        "thread.resend" => {
+            host.thread_resend(caller, decode!(args, e, api::ThreadResendArgs))
+                .await
         }
         "thread.send" => {
             host.thread_send(caller, decode!(args, e, api::ThreadSendArgs))
@@ -1744,6 +1748,9 @@ impl Service {
                 serde_json::from_value::<goat2_contracts::ThreadOrganizeInput>(args.clone())
                     .map(|_| ())
             }
+            "thread.resend" => {
+                serde_json::from_value::<api::ThreadResendArgs>(args.clone()).map(|_| ())
+            }
             "thread.send" => {
                 serde_json::from_value::<api::ThreadSendArgs>(args.clone()).map(|_| ())
             }
@@ -2111,7 +2118,10 @@ impl Service {
                 return invalid(e, "clientRequestId is required".into());
             }
         }
-        if (path == "thread.organize" || path == "project.create" || path == "project.update")
+        if (path == "thread.organize"
+            || path == "thread.resend"
+            || path == "project.create"
+            || path == "project.update")
             && args
                 .get("clientRequestId")
                 .and_then(Value::as_str)
@@ -2935,6 +2945,12 @@ impl Service {
         if path == "thread.organize" {
             let decoded = serde_json::from_value(args.clone()).expect("decoded");
             if let Err(error) = self.host.authorize_thread_organize(&caller, &decoded).await {
+                return error.into();
+            }
+        }
+        if path == "thread.resend" {
+            let decoded = serde_json::from_value(args.clone()).expect("decoded");
+            if let Err(error) = self.host.authorize_thread_resend(&caller, &decoded).await {
                 return error.into();
             }
         }
@@ -4268,6 +4284,7 @@ mod core_signature_tests {
             "thread.interrupt",
             "thread.stop",
             "thread.organize",
+            "thread.resend",
             "pull_request.link",
             "html.render",
             "bot.notes_change",

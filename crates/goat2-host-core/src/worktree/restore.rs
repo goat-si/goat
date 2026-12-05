@@ -2131,14 +2131,86 @@ pub async fn restore_thread_workspace(
         ));
     }
     match mode {
-        WorkspaceRestoreMode::Restore => restore_in_place(host, thread_id).await,
+        WorkspaceRestoreMode::Restore => restore_in_place(host, thread_id, false).await,
         WorkspaceRestoreMode::Fresh => start_fresh(host, thread_id).await,
+    }
+}
+
+/// The thread's own start found its worktree folder missing: restore it in place before the
+/// engine starts there (GOAT 1 `prepareTurnWorkspace.ts:27-86` -> `restoreThreadWorkspace.ts:176-215`
+/// @ 916b5ccc1b2, called from `ProviderTurnStartService.ts:532-583` before every local turn start).
+/// The same restore a person's Restore runs (snapshot, else the thread's branch, else its pushed
+/// copy, else the project base), at the recorded path, only inside the managed worktrees folder.
+/// The thread's actor calls it with the start waiting, so the person-only busy checks (queued
+/// inputs, an open resend) do not apply and the actor stops its own session; it also refuses a
+/// symlinked path and a folder that holds other files.
+pub(crate) async fn restore_missing_for_start(
+    host: &crate::core::Host,
+    thread_id: &ThreadId,
+) -> Result<ThreadWorkspaceRestoreResult, RestoreError> {
+    if host.is_shutting_down() {
+        return Err(RestoreError::passing(
+            RestoreErrorKind::Unavailable,
+            "host is shutting down",
+        ));
+    }
+    if is_fenced(host, thread_id) {
+        return Err(RestoreError::passing(
+            RestoreErrorKind::RestartRequired,
+            "the thread log failed to write; restart the host before restoring its workspace",
+        ));
+    }
+    restore_in_place(host, thread_id, true).await
+}
+
+/// What a restore brought back and what it could not, in GOAT 1's words for the thread notice
+/// (`describeThreadWorkspaceRestore`, packages/contracts/src/worktreeRetention.ts:109-152 @
+/// 916b5ccc1b2): the summary, the setup sentence, then what is not back.
+pub(crate) fn restore_notice(result: &ThreadWorkspaceRestoreResult) -> String {
+    let branch = result.branch.0.as_str();
+    let setup = if result.setup_script == WorkspaceSetupScript::Started {
+        " The setup script is running."
+    } else {
+        ""
+    };
+    let (summary, lost): (String, Option<&str>) = match &result.restored_from {
+        WorkspaceRestoredFrom::Present => ("The worktree was already in place.".to_owned(), None),
+        WorkspaceRestoredFrom::Snapshot => (
+            format!(
+                "Restored the worktree on {branch} from the snapshot saved when it was cleaned up."
+            ),
+            Some(
+                "Ignored files such as .env and node_modules were not saved, so they are not back.",
+            ),
+        ),
+        WorkspaceRestoredFrom::RemoteBranch => (
+            format!("Recreated the worktree from {branch} as it was last pushed."),
+            Some(
+                "Commits that were never pushed and changes that were never committed are not in it.",
+            ),
+        ),
+        WorkspaceRestoredFrom::Base => (
+            format!(
+                "Branch {branch} no longer existed, so GOAT started it again from the project's base."
+            ),
+            Some("Its earlier commits and changes are not in this worktree."),
+        ),
+        // Branch (and a fresh start, which this path never makes).
+        _ => (
+            format!("Recreated the worktree from branch {branch}."),
+            Some("Changes that were never committed are not in it."),
+        ),
+    };
+    match lost {
+        Some(lost) => format!("{summary}{setup} {lost}"),
+        None => format!("{summary}{setup}"),
     }
 }
 
 async fn restore_in_place(
     host: &crate::core::Host,
     thread_id: &ThreadId,
+    for_start: bool,
 ) -> Result<ThreadWorkspaceRestoreResult, RestoreError> {
     // Before the thread is checked: a stop, delete or settle from here on refuses a tracked setup.
     let since = host.inner.project_scripts.script_epochs(thread_id);
@@ -2149,17 +2221,40 @@ async fn restore_in_place(
             "The thread's project folder is no longer available.",
         ));
     }
-    if card_is_busy(host, &loaded.card) {
+    if !for_start && card_is_busy(host, &loaded.card) {
         return Err(RestoreError::passing(
             RestoreErrorKind::Busy,
             "The thread is running or has pending work. Try again when it is idle.",
         ));
     }
+    if for_start {
+        if is_symlink(Path::new(&loaded.raw_worktree_path)) {
+            return Err(RestoreError::passing(
+                RestoreErrorKind::NotAWorktreeThread,
+                format!(
+                    "{} is a symbolic link; GOAT does not recreate a worktree through one.",
+                    loaded.raw_worktree_path
+                ),
+            ));
+        }
+        if inspect_folder_contents(&loaded.worktree_path) == FolderContents::Files {
+            return Err(RestoreError::passing(
+                RestoreErrorKind::NotAWorktreeThread,
+                format!(
+                    "A folder with other files is at {}; GOAT does not recreate a worktree over it.",
+                    loaded.worktree_path.display()
+                ),
+            ));
+        }
+    }
     let roots = managed_roots(host);
     if !is_recreatable_worktree_path(&loaded.raw_worktree_path, &roots) {
         return Err(RestoreError::passing(
             RestoreErrorKind::NotAWorktreeThread,
-            "GOAT only restores worktrees in its worktrees folder.",
+            format!(
+                "GOAT only restores worktrees in its worktrees folder, and {} is not in it.",
+                loaded.raw_worktree_path
+            ),
         ));
     }
     let Some(lease) = super::lease::try_lease(&loaded.worktree_path) else {
@@ -2182,7 +2277,7 @@ async fn restore_in_place(
             "thread not found",
         ));
     };
-    if card_is_busy(host, &current)
+    if (!for_start && card_is_busy(host, &current))
         || current
             .workspace
             .as_ref()
@@ -2216,7 +2311,10 @@ async fn restore_in_place(
 
     // Stop any warm idle engine session before mutating/recreating the worktree folder so the
     // next turn spawns fresh in the restored directory rather than a deleted inode.
-    stop_idle_session(host, thread_id).await?;
+    // The thread's own start stops its session itself (the actor waits for this restore).
+    if !for_start {
+        stop_idle_session(host, thread_id).await?;
+    }
 
     // Set aside leftover directories (node_modules / .next) if present without .git.
     let mut aside_path: Option<PathBuf> = None;
@@ -2262,6 +2360,16 @@ async fn restore_in_place(
     };
 
     drop(lease);
+    // GOAT made this checkout again: record it as GOAT's (H2 ownership, worktree/managed_record.rs),
+    // replacing a record of the removed folder whose identity no longer matches.
+    if let Err(error) = super::managed_record::insert(
+        &data_dir,
+        &loaded.worktree_path,
+        &loaded.project_root,
+        thread_id.as_str(),
+    ) {
+        tracing::warn!(thread = %thread_id, %error, "could not record the restored worktree's ownership");
+    }
     if let Some(script) = async_setup {
         let stop_on_settle = loaded
             .project_scripts

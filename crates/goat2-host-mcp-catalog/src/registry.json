@@ -681,7 +681,7 @@
     "idempotency": "key",
     "keyRequired": true,
     "reconcile": "thread.read",
-    "guide": "Omit threadId to use this thread. snooze requires snoozedUntil. Existing thread lifecycle rules still apply.\n\nWith host, threadId names a thread on that machine (the id it returned). Any thread there whose runtime mode is not above yours can be organized (runtime_mode_escalation_denied otherwise); a worker member of the mesh reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated and is not touched. Archiving a failed thread stops its Retry or drop? notices; only a person drops a pending resend.\n\nSettling this thread during its active turn returns settlesWhenTurnEnds:true and takes effect when the turn completes successfully. A failure, interruption, or queued message leaves it active.\n\nIf the outcome was lost, read the thread with goat_thread_read: pinned, snoozedAt, settled, archived and unread show which action landed. To re-arm an end-of-turn settle, call settle with a new clientRequestId: it settles that run once however often it is armed.",
+    "guide": "Omit threadId to use this thread. On this machine a thread may organize itself, its children and the threads it launched. snooze requires snoozedUntil. Existing thread lifecycle rules still apply.\n\nWith host, threadId names a thread on that machine (the id it returned). Any thread there whose runtime mode is not above yours can be organized (runtime_mode_escalation_denied otherwise); a worker member of the mesh reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated and is not touched. Archiving a thread drops its open Retry or drop (goat_thread_resend answers one without archiving).\n\nSettling this thread during its active turn returns settlesWhenTurnEnds:true and takes effect when the turn completes successfully. A failure, interruption, or queued message leaves it active.\n\nIf the outcome was lost, read the thread with goat_thread_read: pinned, snoozedAt, settled, archived and unread show which action landed. To re-arm an end-of-turn settle, call settle with a new clientRequestId: it settles that run once however often it is armed.",
     "annotations": {
       "title": "Organize a thread",
       "idempotentHint": false,
@@ -1238,6 +1238,86 @@
     "parameters": {
       "threadId": "The thread whose turn to interrupt.",
       "host": "The machine the thread runs on (as given to goat_thread_launch); omit for this machine."
+    }
+  },
+  {
+    "path": "thread.resend",
+    "hostRoutable": true,
+    "name": "goat_thread_resend",
+    "summary": "Answer a thread's Retry or drop",
+    "description": "Answer a thread's \"The engine could not start. Retry or drop?\" on this machine or, with host, on the machine that owns it: resend sends its held messages again (nothing reached the engine), drop discards them. Retry with the same clientRequestId.",
+    "effect": "destructive",
+    "capability": "threads.launch",
+    "requires": "either",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        },
+        "choice": {
+          "type": "string",
+          "enum": [
+            "resend",
+            "drop"
+          ]
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "threadId",
+        "choice",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Resend a thread's messages after its engine could not start",
+        "args": {
+          "threadId": "<threadId>",
+          "choice": "resend",
+          "clientRequestId": "resend-1"
+        }
+      },
+      {
+        "title": "Drop the held messages of a thread on another machine",
+        "args": {
+          "threadId": "<threadId>",
+          "host": "lidge",
+          "choice": "drop",
+          "clientRequestId": "drop-1"
+        }
+      }
+    ],
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "guide": "Only the hold a failed engine start opens is answered here: nothing reached the engine, so resend is safe. A \"Not sure a message reached the agent\" question stays with the person (human_required); a thread with no such hold answers no_pending_resend. Resend starts the thread's held messages again: when the thread's worktree folder was removed, GOAT first restores it at its recorded path from its branch (or its pushed copy, or the project's base, and says so in the thread); if it cannot, the engine still cannot start and a new Retry or drop says why.\n\nAny other thread on this machine whose runtime mode is not above yours can be answered (runtime_mode_escalation_denied otherwise). With host, threadId names a thread on that machine: the thread you launched there, or for a full member of the mesh any thread there, never above your runtime mode; a worker member reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated and nothing is sent.\n\nIf the outcome was lost, read the thread with goat_thread_read (with host for a remote thread): an open Retry or drop is still pending. Archiving a thread with goat_thread_organize also drops its open Retry or drop.",
+    "annotations": {
+      "title": "Answer a thread's Retry or drop",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "parameters": {
+      "threadId": "The thread whose Retry or drop to answer (the id on its machine).",
+      "host": "The machine that owns the thread (device id, Pen node id or unique name, as for goat_thread_send); omit for this machine.",
+      "choice": "resend: send the held messages again; drop: discard them.",
+      "clientRequestId": "Required key for idempotent retries."
     }
   },
   {

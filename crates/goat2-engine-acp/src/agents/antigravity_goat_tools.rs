@@ -352,6 +352,7 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_thread_replication_set",
     "goat_thread_report_result",
     "goat_thread_reschedule",
+    "goat_thread_resend",
     "goat_thread_retry",
     "goat_thread_search",
     "goat_thread_send",

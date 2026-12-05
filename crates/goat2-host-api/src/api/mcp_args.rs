@@ -477,6 +477,39 @@ pub struct ThreadStopArgs {
     pub host: Option<String>,
 }
 
+/// What `thread.resend` answers a thread's "The engine could not start. Retry or drop?" with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ResendChoice {
+    /// Send the held messages again (nothing reached the engine).
+    Resend,
+    /// Discard the held messages.
+    Drop,
+}
+
+impl ResendChoice {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Resend => "resend",
+            Self::Drop => "drop",
+        }
+    }
+}
+
+/// `thread.resend`: answer a thread's pending engine-start Retry or drop, on this machine or,
+/// with `host`, on the machine that owns the thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadResendArgs {
+    pub thread_id: ThreadId,
+    /// The machine that owns the thread (a peer's node id or name); omit (or name this machine)
+    /// for a local thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    pub choice: ResendChoice,
+    pub client_request_id: String,
+}
+
 /// `thread.report_result` (worker threads; becomes the parent's `child.reported`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

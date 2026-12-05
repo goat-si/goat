@@ -1923,6 +1923,20 @@ mod removal_tests {
         tid: &goat2_contracts::ThreadId,
         scripts: serde_json::Value,
     ) -> crate::core::Host {
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        let fake = std::sync::Arc::new(FakeEngine::new(FakeScript::default()));
+        worktree_thread_host_with_engine(f, wt, branch, tid, scripts, fake).await
+    }
+
+    /// As `worktree_thread_host_with_scripts`, on the given fake engine.
+    async fn worktree_thread_host_with_engine(
+        f: &Fixture,
+        wt: &Path,
+        branch: &str,
+        tid: &goat2_contracts::ThreadId,
+        scripts: serde_json::Value,
+        fake: Arc<crate::engine::fake::FakeEngine>,
+    ) -> crate::core::Host {
         use goat2_contracts::{
             EngineConfig, FollowUpMode, ProjectId, ProjectText, ThreadCreated, ThreadKind,
             ThreadWorkspace,
@@ -1930,7 +1944,6 @@ mod removal_tests {
         use serde_json::json;
 
         use crate::core::{Host, HostOptions};
-        use crate::engine::fake::{FakeEngine, FakeScript};
         use crate::projects::{ProjectCreate, Projects, ProjectsOptions};
         use crate::stall::StallRecorder;
         use crate::store::{LaneAStore, ThreadStore};
@@ -1996,7 +2009,7 @@ mod removal_tests {
         let host = Host::open(
             opts,
             Arc::new(store),
-            Arc::new(FakeEngine::new(FakeScript::default())),
+            fake,
             StallRecorder::open(&f.data).unwrap(),
         )
         .unwrap();
@@ -2431,6 +2444,461 @@ mod removal_tests {
         .unwrap();
         host.start(&[]).await.unwrap();
         host
+    }
+
+    // ---- A thread's start restores its missing worktree (goat2_resend_missing_worktree_mcp S1) ----
+
+    async fn eventually_true(what: &str, f: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !f() {
+            assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn send_to(host: &crate::core::Host, tid: &goat2_contracts::ThreadId, key: &str) {
+        use crate::api::WsHost;
+        host.command(goat2_contracts::ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: format!("r-{key}"),
+            client_request_id: key.into(),
+            thread_id: tid.clone(),
+            text: "continue".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            model_override: None,
+        })
+        .await
+        .unwrap();
+    }
+
+    fn notices(host: &crate::core::Host, tid: &goat2_contracts::ThreadId) -> Vec<String> {
+        host.inner
+            .store
+            .read_after(tid, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|line| match line.event {
+                goat2_contracts::LogEvent::UserNotified(n) => Some(n.text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    const SPAWN_FAILED: &str = "spawn codex: the working folder cannot be used on this machine: No such file or directory (os error 2)";
+
+    fn failing_fake() -> Arc<crate::engine::fake::FakeEngine> {
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        Arc::new(FakeEngine::new(FakeScript {
+            fail_start: Some(SPAWN_FAILED.into()),
+            ..FakeScript::default()
+        }))
+    }
+
+    fn open_hold(
+        host: &crate::core::Host,
+        tid: &goat2_contracts::ThreadId,
+    ) -> Option<goat2_contracts::RequestOpened> {
+        host.inner
+            .store
+            .fold(tid)
+            .unwrap()
+            .open_requests
+            .into_iter()
+            .find(|r| r.kind == goat2_contracts::RequestKind::Resend)
+    }
+
+    /// The person's Resend on the open Retry or drop.
+    async fn resend(host: &crate::core::Host, tid: &goat2_contracts::ThreadId, key: &str) {
+        use crate::api::WsHost;
+        let hold = open_hold(host, tid).expect("an open Retry or drop");
+        host.command(goat2_contracts::ClientFrame::ResolveRequest {
+            machine: None,
+            req_id: format!("r-{key}"),
+            client_request_id: key.into(),
+            thread_id: tid.clone(),
+            request_id: hold.request_id,
+            outcome: goat2_contracts::RequestOutcome::Resend,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    }
+
+    fn runs_started(host: &crate::core::Host, tid: &goat2_contracts::ThreadId) -> usize {
+        host.inner
+            .store
+            .read_after(tid, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|line| matches!(line.event, goat2_contracts::LogEvent::RunStarted(_)))
+            .count()
+    }
+
+    fn started_in(
+        fake: &crate::engine::fake::FakeEngine,
+        tid: &goat2_contracts::ThreadId,
+        wt: &Path,
+    ) -> bool {
+        fake.start_cwds()
+            .iter()
+            .any(|(t, cwd, _)| t == tid && Path::new(cwd) == wt)
+    }
+
+    /// A lane sweep removed the worktree (git worktree remove) while a message waited behind Retry
+    /// or drop: the person's Resend recreates it at its recorded path from the thread's branch, says so in the
+    /// thread in GOAT 1's words, and the engine starts there (GOAT 1 prepareTurnWorkspace.ts:27-86).
+    #[tokio::test]
+    async fn a_resend_restores_a_removed_worktree_from_its_branch_and_runs_there() {
+        use crate::engine::fake::FakeScript;
+        use goat2_contracts::ThreadId;
+
+        let f = fixture().await;
+        let branch = "r/start-branch";
+        let wt = worktree(&f, branch).await;
+        std::fs::write(wt.join("kept.txt"), "committed\n").unwrap();
+        sh(&wt, &["add", "kept.txt"]);
+        sh(&wt, &["commit", "-q", "-m", "work"]);
+        let tid = ThreadId::from("thr_start_branch");
+        let fake = failing_fake();
+        let host = worktree_thread_host_with_engine(
+            &f,
+            &wt,
+            branch,
+            &tid,
+            serde_json::Value::Null,
+            fake.clone(),
+        )
+        .await;
+        // The message is queued and its engine cannot start: Retry or drop.
+        send_to(&host, &tid, "queued").await;
+        eventually_true("Retry or drop opens", || open_hold(&host, &tid).is_some()).await;
+        assert_eq!(open_hold(&host, &tid).unwrap().context, None);
+        // The lane ends and its sweep removes the worktree; the branch stays.
+        sh(
+            &f.root,
+            &["worktree", "remove", "--force", wt.to_str().unwrap()],
+        );
+        assert!(!wt.exists());
+        fake.set_script(FakeScript::default());
+
+        resend(&host, &tid, "resend-after-sweep").await;
+        eventually_true("the engine starts in the restored worktree", || {
+            started_in(&fake, &tid, &wt)
+        })
+        .await;
+        assert_eq!(sh(&wt, &["branch", "--show-current"]), branch);
+        assert_eq!(
+            std::fs::read_to_string(wt.join("kept.txt")).unwrap(),
+            "committed\n"
+        );
+        // The restored checkout is GOAT's again (H2 ownership record).
+        #[cfg(unix)]
+        assert!(
+            crate::worktree::managed_record::load(&f.data)
+                .unwrap()
+                .iter()
+                .any(|r| crate::worktree::managed_record::owns(r, &wt)),
+            "the restored worktree is recorded as GOAT's"
+        );
+        assert_eq!(
+            notices(&host, &tid),
+            vec![format!(
+                "Recreated the worktree from branch {branch}. Changes that were never committed are not in it."
+            )]
+        );
+        assert!(open_hold(&host, &tid).is_none(), "no second Retry or drop");
+        host.shutdown().await;
+    }
+
+    /// The branch is gone too (deleted after the sweep) and there is no remote: the worktree is
+    /// started again from the project's base at the recorded path, under the same branch name, and
+    /// the thread says so (GOAT 1 RecreateWorktree.ts base fallback, worktreeRetention.ts:138-141).
+    #[tokio::test]
+    async fn a_resend_restores_from_the_base_when_the_branch_is_gone_and_says_so() {
+        use crate::engine::fake::FakeScript;
+        use goat2_contracts::ThreadId;
+
+        let f = fixture().await;
+        let branch = "r/start-base";
+        let wt = worktree(&f, branch).await;
+        let tid = ThreadId::from("thr_start_base");
+        let fake = failing_fake();
+        let host = worktree_thread_host_with_engine(
+            &f,
+            &wt,
+            branch,
+            &tid,
+            serde_json::Value::Null,
+            fake.clone(),
+        )
+        .await;
+        send_to(&host, &tid, "queued").await;
+        eventually_true("Retry or drop opens", || open_hold(&host, &tid).is_some()).await;
+        sh(
+            &f.root,
+            &["worktree", "remove", "--force", wt.to_str().unwrap()],
+        );
+        sh(&f.root, &["branch", "-D", branch]);
+        fake.set_script(FakeScript::default());
+
+        resend(&host, &tid, "resend-branch-gone").await;
+        eventually_true(
+            "the engine starts in the worktree started from the base",
+            || started_in(&fake, &tid, &wt),
+        )
+        .await;
+        assert_eq!(sh(&wt, &["branch", "--show-current"]), branch);
+        assert_eq!(
+            notices(&host, &tid),
+            vec![format!(
+                "Branch {branch} no longer existed, so GOAT started it again from the project's base. Its earlier commits and changes are not in this worktree."
+            )]
+        );
+        host.shutdown().await;
+    }
+
+    /// A worktree outside the managed worktrees folder is never recreated: the start goes ahead,
+    /// the engine cannot start there, and the person's Retry or drop says why. It is not retried
+    /// in a loop.
+    #[tokio::test]
+    async fn an_unmanaged_missing_worktree_keeps_retry_or_drop_and_says_why() {
+        use goat2_contracts::ThreadId;
+
+        let f = fixture().await;
+        let outside = f.root.parent().unwrap().join("elsewhere").join("wt");
+        sh(
+            &f.root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "r/outside",
+                outside.to_str().unwrap(),
+            ],
+        );
+        let tid = ThreadId::from("thr_start_unmanaged");
+        let fake = failing_fake();
+        let host = worktree_thread_host_with_engine(
+            &f,
+            &outside,
+            "r/outside",
+            &tid,
+            serde_json::Value::Null,
+            fake.clone(),
+        )
+        .await;
+        send_to(&host, &tid, "queued").await;
+        eventually_true("Retry or drop opens", || open_hold(&host, &tid).is_some()).await;
+        sh(
+            &f.root,
+            &["worktree", "remove", "--force", outside.to_str().unwrap()],
+        );
+        // An engine that could start now: the failed restore must still never start it.
+        fake.set_script(crate::engine::fake::FakeScript::default());
+        let starts = fake.start_cwds().len();
+
+        // Resend: the restore refuses (not in the managed folder), the start fails without
+        // starting the engine (GOAT 1 prepareTurnWorkspace.ts:78-83), and the new Retry or drop
+        // says why.
+        resend(&host, &tid, "resend-unmanaged").await;
+        eventually_true("a second Retry or drop opens", || {
+            runs_started(&host, &tid) == 2 && open_hold(&host, &tid).is_some()
+        })
+        .await;
+        let hold = open_hold(&host, &tid).unwrap();
+        assert_eq!(hold.summary, "The engine could not start. Retry or drop?");
+        let context = hold.context.unwrap_or_default();
+        assert!(
+            context.starts_with("GOAT could not restore the missing worktree: GOAT only restores worktrees in its worktrees folder")
+                && context.contains(&outside.display().to_string()),
+            "{context}"
+        );
+        let reason = host
+            .inner
+            .store
+            .read_after(&tid, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|line| match line.event {
+                goat2_contracts::LogEvent::RunFinished(done) => done.reason,
+                _ => None,
+            })
+            .next_back()
+            .unwrap();
+        assert!(
+            reason.starts_with(
+                "the engine was not started; the missing worktree could not be restored: GOAT only restores worktrees"
+            ),
+            "{reason}"
+        );
+        assert!(
+            !outside.exists(),
+            "nothing was created outside the managed folder"
+        );
+        assert_eq!(
+            fake.start_cwds().len(),
+            starts,
+            "the engine was never started"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(runs_started(&host, &tid), 2, "not retried in a loop");
+        host.shutdown().await;
+    }
+
+    /// Review r1 P1: a warm engine session from before the worktree was removed never takes the
+    /// next turn when the restore fails: the session stops, the new start cannot run in the missing
+    /// folder, and the person gets Retry or drop with the reason.
+    #[tokio::test]
+    async fn a_failed_restore_never_runs_the_next_turn_in_the_old_session() {
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use goat2_contracts::ThreadId;
+
+        let f = fixture().await;
+        let outside = f.root.parent().unwrap().join("elsewhere").join("warm");
+        sh(
+            &f.root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "r/warm",
+                outside.to_str().unwrap(),
+            ],
+        );
+        let tid = ThreadId::from("thr_warm_session");
+        let fake = Arc::new(FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        }));
+        let host = worktree_thread_host_with_engine(
+            &f,
+            &outside,
+            "r/warm",
+            &tid,
+            serde_json::Value::Null,
+            fake.clone(),
+        )
+        .await;
+        send_to(&host, &tid, "first").await;
+        eventually_true("the first turn runs", || {
+            host.inner.store.fold(&tid).unwrap().active_run_id.is_some()
+        })
+        .await;
+        // A follow-up waits behind the running turn; then the folder goes.
+        send_to(&host, &tid, "second").await;
+        sh(
+            &f.root,
+            &["worktree", "remove", "--force", outside.to_str().unwrap()],
+        );
+        // An engine that could start a new session: it must not be started either.
+        let starts = fake.start_cwds().len();
+        assert!(fake.finish_turn(&tid, "done"));
+
+        eventually_true("Retry or drop opens for the follow-up", || {
+            open_hold(&host, &tid).is_some()
+        })
+        .await;
+        let context = open_hold(&host, &tid).unwrap().context.unwrap_or_default();
+        assert!(
+            context.starts_with("GOAT could not restore the missing worktree:"),
+            "{context}"
+        );
+        assert_eq!(runs_started(&host, &tid), 2);
+        assert!(
+            host.inner.store.fold(&tid).unwrap().active_run_id.is_none(),
+            "the follow-up never ran in the old session"
+        );
+        assert_eq!(
+            fake.start_cwds().len(),
+            starts,
+            "no new engine session either"
+        );
+        host.shutdown().await;
+    }
+
+    /// The restore a start asks for refuses, before touching anything: a path outside the managed
+    /// worktrees folder, a symlinked final component, a folder that holds other files, and a
+    /// project with neither the branch nor any commit to start it from.
+    #[tokio::test]
+    async fn the_start_restore_refuses_unmanaged_symlinked_occupied_and_baseless_worktrees() {
+        use crate::worktree::restore::restore_missing_for_start;
+        use goat2_contracts::ThreadId;
+
+        // Not managed.
+        let f = fixture().await;
+        let outside = f.root.parent().unwrap().join("elsewhere").join("wt");
+        let tid = ThreadId::from("thr_refuse_unmanaged");
+        let host = worktree_thread_host(&f, &outside, "r/x", &tid).await;
+        let err = restore_missing_for_start(&host, &tid).await.unwrap_err();
+        assert!(
+            err.message
+                .contains("only restores worktrees in its worktrees folder"),
+            "{err:?}"
+        );
+        assert!(!outside.exists());
+        host.shutdown().await;
+
+        // A symlinked final component inside the managed folder.
+        #[cfg(unix)]
+        {
+            let f = fixture().await;
+            let parent = f.data.join("worktrees").join("project");
+            std::fs::create_dir_all(&parent).unwrap();
+            let target = f.root.parent().unwrap().join("link-target");
+            let link = parent.join("linked");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let tid = ThreadId::from("thr_refuse_symlink");
+            let host = worktree_thread_host(&f, &link, "r/x", &tid).await;
+            let err = restore_missing_for_start(&host, &tid).await.unwrap_err();
+            assert!(err.message.contains("symbolic link"), "{err:?}");
+            assert!(!target.exists(), "nothing was created through the link");
+            host.shutdown().await;
+        }
+
+        // A folder with other files at the recorded path.
+        let f = fixture().await;
+        let occupied = f.data.join("worktrees").join("project").join("occupied");
+        std::fs::create_dir_all(&occupied).unwrap();
+        std::fs::write(occupied.join("notes.txt"), "mine\n").unwrap();
+        let tid = ThreadId::from("thr_refuse_occupied");
+        let host = worktree_thread_host(&f, &occupied, "r/x", &tid).await;
+        let err = restore_missing_for_start(&host, &tid).await.unwrap_err();
+        assert!(err.message.contains("A folder with other files"), "{err:?}");
+        assert_eq!(
+            std::fs::read_to_string(occupied.join("notes.txt")).unwrap(),
+            "mine\n"
+        );
+        assert!(!occupied.join(".git").exists());
+        host.shutdown().await;
+
+        // Neither the branch nor a base: the project has no commit at all.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("empty");
+        std::fs::create_dir_all(&root).unwrap();
+        sh(&root, &["init", "-q", "-b", "main"]);
+        let f = Fixture {
+            data: dir.path().join("data"),
+            root,
+            git: Git::default(),
+            _dir: dir,
+        };
+        let wt = f.data.join("worktrees").join("empty").join("gone");
+        let tid = ThreadId::from("thr_refuse_baseless");
+        let host = worktree_thread_host(&f, &wt, "r/gone", &tid).await;
+        let err = restore_missing_for_start(&host, &tid).await.unwrap_err();
+        assert!(
+            err.message.contains("no commit to start it from"),
+            "{err:?}"
+        );
+        assert!(!wt.join(".git").exists());
+        host.shutdown().await;
     }
 }
 
