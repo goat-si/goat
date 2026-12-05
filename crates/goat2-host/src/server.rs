@@ -361,11 +361,17 @@ fn own_pgid() -> i32 {
 pub(crate) fn process_identity(pid: i32) -> Option<String> {
     // One fixed locale and time zone: `lstart` follows LANG and TZ, and the app compares this text
     // from an environment that may differ (an app opened from Finder has no locale).
-    let out = std::process::Command::new("ps")
-        .args(["-o", "lstart=", "-o", "comm=", "-p", &pid.to_string()])
+    let mut ps = std::process::Command::new("ps");
+    ps.args(["-o", "lstart=", "-o", "comm=", "-p", &pid.to_string()])
         .env("LC_ALL", "C")
         .env("TZ", "UTC")
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    // std output()'s stdio, spawned under the host's spawn lock (goat2_engine_api::spawn_guard);
+    // the wait runs outside it.
+    let out = goat2_engine_api::spawn_guard::spawn_locked(|| ps.spawn())
+        .and_then(std::process::Child::wait_with_output)
         .ok()?;
     let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     (!line.is_empty()).then_some(line)

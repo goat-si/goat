@@ -311,8 +311,8 @@ impl ProcessSpawner for RealProcessSpawner {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = cmd
-            .spawn()
+        // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
             .map_err(|err| format!("failed to spawn {}: {err}", config.binary.display()))?;
         let stderr_buf = Arc::new(std::sync::Mutex::new(VecDeque::with_capacity(
             MAX_STDERR_TAIL_BYTES,
