@@ -378,7 +378,7 @@ unpublish_cand() {
   if git push -q --force-with-lease="$PUB_REF:$PUBLISHED" origin ":$PUB_REF" 2>/dev/null; then
     echo "candidate withdrawn: $PUB_REF"; PUBLISHED=""
   elif [ "${1:-}" = final ]; then
-    echo "WARNING: could not withdraw $PUB_REF (still ${PUBLISHED:0:11}?): delete it by hand (git push origin :$PUB_REF) so Desk B stops waiting on it"
+    echo "WARNING: could not withdraw $PUB_REF: if 'git ls-remote origin $PUB_REF' still shows $PUBLISHED, delete it with that lease (git push --force-with-lease=$PUB_REF:$PUBLISHED origin :$PUB_REF); if it shows another sha, another round owns it now, leave it"
     PUBLISHED=""
   else
     echo "note: could not withdraw $PUB_REF now; retrying when the script exits"   # PUBLISHED kept for the EXIT retry
