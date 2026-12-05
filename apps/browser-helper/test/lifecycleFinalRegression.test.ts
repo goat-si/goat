@@ -186,4 +186,46 @@ describe("browser lifecycle final regressions", () => {
     expect(internal.retiredThreads.size).toBeLessThanOrEqual(2);
     await manager.shutdown();
   });
+
+  it("closes empty contexts and retires ledger entries when newPage throws after ensureContext", async () => {
+    let contextCloses = 0;
+    const manager = new TabManager({
+      sweepIntervalMs: 0,
+      discoveryOptions: { executablePath: "/fake/chromium", existsSync: () => true, playwrightExecutablePath: () => undefined },
+      browserLauncher: async () => ({
+        isConnected: () => true,
+        onDisconnected: () => undefined,
+        close: async () => undefined,
+        newContext: async () => ({
+          newPage: async () => { throw new Error("newPage boom"); },
+          close: async () => { contextCloses += 1; },
+        }),
+      }),
+    });
+    const ledger = new ThreadReceiptLedger({ maxTrackedThreads: 2, maxTotalEntries: 16 });
+    (manager as unknown as { receiptLedger: ThreadReceiptLedger }).receiptLedger = ledger;
+    for (let i = 0; i < 6; i += 1) {
+      const res = await manager.handleTabRequest({ id: `fail-open-${i}`, threadKey: `fail-t-${i}`, request: { op: "open", url: "https://example.test/" } });
+      expect(res.outcome.kind).not.toBe("ok");
+    }
+    const internals = manager as unknown as { contexts: Map<string, unknown> };
+    const ledgerInternals = ledger as unknown as { threads: Map<string, unknown>; retiredThreads: Set<string> };
+    expect(contextCloses).toBe(6);
+    expect(internals.contexts.size).toBe(0);
+    expect(ledgerInternals.threads.size).toBeLessThanOrEqual(2);
+    expect(ledgerInternals.retiredThreads.size).toBeLessThanOrEqual(2);
+    await manager.shutdown();
+  });
+
+  it("enforces maxTrackedThreads when simultaneous in-flight retired threads settle", () => {
+    const ledger = new ThreadReceiptLedger({ maxTrackedThreads: 2, maxTotalEntries: 16 });
+    for (let i = 0; i < 6; i += 1) {
+      ledger.markInFlight(`sim-${i}`, `req-${i}`, `fp-${i}`);
+    }
+    for (let i = 0; i < 6; i += 1) {
+      ledger.clearInFlight(`sim-${i}`, `req-${i}`);
+    }
+    const internal = ledger as unknown as { threads: Map<string, unknown> };
+    expect(internal.threads.size).toBeLessThanOrEqual(2);
+  });
 });

@@ -84,7 +84,12 @@ export class ThreadReceiptLedger {
   }
 
   clearInFlight(threadKey: string, requestId: string): void {
-    this.threads.get(threadKey)?.inFlight.delete(requestId);
+    const state = this.threads.get(threadKey);
+    if (!state) return;
+    state.inFlight.delete(requestId);
+    if (state.retired && state.inFlight.size === 0) {
+      this.evictExcessRetired(threadKey);
+    }
   }
 
   record(threadKey: string, requestId: string, fingerprint: string, outcome: ScreenTabOutcome): void {

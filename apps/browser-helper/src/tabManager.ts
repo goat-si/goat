@@ -646,6 +646,7 @@ export class TabManager {
         this.releaseOpenSlot(threadKey);
       }
     };
+    let tabCreated = false;
     let tab: ManagedTab;
     try {
       let ensured: Awaited<ReturnType<TabManager["ensureBrowser"]>>;
@@ -705,9 +706,13 @@ export class TabManager {
       };
       this.wirePageEvents(tab);
       this.tabs.set(tabId, tab);
+      tabCreated = true;
       releaseSlot();
     } finally {
       releaseSlot();
+      if (!tabCreated) {
+        await this.closeEmptyContext(threadKey);
+      }
     }
     try {
       const remaining = Math.max(100, deadline - this.monotonicNow());
@@ -813,12 +818,17 @@ export class TabManager {
       await dialog.dismiss().catch(() => undefined);
     }
     await tab.page.close().catch(() => undefined);
-    if (this.countTabsForThread(tab.threadKey) === 0 && (this.pendingOpensByThread.get(tab.threadKey) ?? 0) === 0) {
-      const ctx = this.contexts.get(tab.threadKey);
+    await this.closeEmptyContext(tab.threadKey);
+  }
+  private async closeEmptyContext(threadKey: string): Promise<void> {
+    if (this.countTabsForThread(threadKey) === 0 && (this.pendingOpensByThread.get(threadKey) ?? 0) === 0) {
+      const ctx = this.contexts.get(threadKey);
       if (ctx) {
-        this.contexts.delete(tab.threadKey);
+        this.contexts.delete(threadKey);
         await ctx.close().catch(() => undefined);
-        if (!this.contexts.has(tab.threadKey) && !this.pendingContexts.has(tab.threadKey)) this.receiptLedger.retireContext(tab.threadKey);
+      }
+      if (!this.contexts.has(threadKey) && !this.pendingContexts.has(threadKey)) {
+        this.receiptLedger.retireContext(threadKey);
       }
     }
   }
