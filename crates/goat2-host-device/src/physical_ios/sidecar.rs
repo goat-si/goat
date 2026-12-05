@@ -34,9 +34,7 @@ pub const EMBEDDED_BRIDGE_SCRIPT: &str = include_str!("bridge_script.py");
 pub const MIN_PYTHON_MINOR: u32 = 10;
 pub const SIDECAR_READY_MAX_BYTES: usize = 4096;
 pub const SIDECAR_READY_TIMEOUT: Duration = Duration::from_secs(15);
-
 type SidecarResult<T> = Result<T, PhysicalIosError>;
-
 fn unavailable(message: &str) -> PhysicalIosError {
     PhysicalIosError::SidecarUnavailable(message.into())
 }
@@ -48,7 +46,6 @@ fn random_secret() -> String {
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
-
 pub struct UsbmuxdStatus {
     pub available: bool,
     pub transport_hint: &'static str,
@@ -82,7 +79,6 @@ pub fn detect_usbmuxd() -> UsbmuxdStatus {
         .into(),
     }
 }
-
 pub struct SidecarTokenFile {
     pub run_dir: PathBuf,
     pub path: PathBuf,
@@ -145,7 +141,6 @@ impl Drop for SidecarTokenFile {
         let _ = fs::remove_dir(&self.run_dir);
     }
 }
-
 pub fn parse_ready_line(line: &str, expected_nonce: &str) -> Result<u16, PhysicalIosError> {
     let err = || unavailable("Invalid sidecar ready message");
     if line.len() > SIDECAR_READY_MAX_BYTES {
@@ -169,7 +164,6 @@ pub fn parse_ready_line(line: &str, expected_nonce: &str) -> Result<u16, Physica
     }
     port.ok_or_else(err)
 }
-
 #[derive(Clone, Debug)]
 pub struct SidecarConfig {
     pub data_dir: PathBuf,
@@ -219,20 +213,20 @@ pub struct SidecarBackend {
     pre_spawn_barrier: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
 fn venv_python(dir: &Path) -> PathBuf {
-    if cfg!(windows) {
-        dir.join("Scripts/python.exe")
+    dir.join(if cfg!(windows) {
+        "Scripts/python.exe"
     } else {
-        dir.join("bin/python")
-    }
+        "bin/python"
+    })
 }
 
 /// Dependency-only manifest; bridge script updates do not invalidate the venv.
-fn deps_manifest(install_mjpeg_fallback: bool) -> serde_json::Value {
-    serde_json::json!({
+fn deps_manifest(install_mjpeg_fallback: bool) -> Value {
+    json!({
         "pymobiledevice3": PYMOBILEDEVICE3_PIN,
         "pmd-pytcp": PMD_PYTCP_PIN,
         "pillow": PILLOW_PIN,
-        "av": if install_mjpeg_fallback { Some(PYAV_PIN) } else { None },
+        "av": install_mjpeg_fallback.then_some(PYAV_PIN),
     })
 }
 
@@ -241,7 +235,7 @@ pub fn is_sidecar_venv_installed(data_dir: &Path, install_mjpeg_fallback: bool) 
     venv_python(&venv).is_file()
         && fs::read(venv.join("manifest.json"))
             .ok()
-            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .as_ref()
             == Some(&deps_manifest(install_mjpeg_fallback))
 }
@@ -329,16 +323,14 @@ impl SidecarBackend {
                         Ok(Some(status))
                     }
                     Some(Ok(None)) => Ok(None),
-                    Some(Err(_)) => Err(gate.starting.remove(&id)),
+                    Some(Err(_)) => Err(()),
                     None => return Err(unavailable("Sidecar stopped during startup")),
                 }
             };
             match poll {
                 Ok(Some(status)) => return Ok(status),
-                Err(child) => {
-                    if let Some(mut c) = child {
-                        kill_and_reap(&mut c).await;
-                    }
+                Err(()) => {
+                    self.abort_starting(id).await;
                     return Err(unavailable("Sidecar installer failed"));
                 }
                 Ok(None) => tokio::select! {
@@ -659,9 +651,22 @@ impl SidecarBackend {
         }
     }
     async fn abort_starting(&self, id: u64) {
-        let child = self.gate().starting.remove(&id);
-        if let Some(mut child) = child {
-            kill_and_reap(&mut child).await;
+        if let Some(child) = self.gate().starting.get_mut(&id) {
+            let _ = child.start_kill();
+        }
+        for _ in 0..100 {
+            let done = {
+                let mut gate = self.gate();
+                match gate.starting.get_mut(&id).map(Child::try_wait) {
+                    Some(Ok(Some(_))) => gate.starting.remove(&id).is_some(),
+                    None => true,
+                    _ => false,
+                }
+            };
+            if done {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
     async fn request(
@@ -796,14 +801,16 @@ impl SidecarBackend {
 
 #[async_trait]
 impl PhysicalIosBackend for SidecarBackend {
-    async fn list_devices(&self) -> Result<Vec<PhysicalDeviceInfo>, PhysicalIosError> {
-        let wire: DevicesWire = self.json(reqwest::Method::GET, "/devices", None).await?;
-        Ok(wire.devices)
+    async fn list_devices(&self) -> SidecarResult<Vec<PhysicalDeviceInfo>> {
+        Ok(self
+            .json::<DevicesWire>(Method::GET, "/devices", None)
+            .await?
+            .devices)
     }
     async fn foreground_state(&self, udid: &str) -> SidecarResult<ForegroundState> {
         self.get_device_json(udid, "foreground").await
     }
-    async fn screenshot_png(&self, udid: &str) -> Result<Vec<u8>, PhysicalIosError> {
+    async fn screenshot_png(&self, udid: &str) -> SidecarResult<Vec<u8>> {
         Ok(self
             .request(Method::GET, &Self::device_path(udid, "screenshot")?, None)
             .await?
@@ -812,25 +819,21 @@ impl PhysicalIosBackend for SidecarBackend {
             .map_err(|_| PhysicalIosError::UpstreamError("Invalid sidecar response".into()))?
             .to_vec())
     }
-    async fn observe(
-        &self,
-        udid: &str,
-        options: ObserveOptions,
-    ) -> Result<ObserveResult, PhysicalIosError> {
+    async fn observe(&self, udid: &str, options: ObserveOptions) -> SidecarResult<ObserveResult> {
         self.post_options(udid, "observe", options).await
     }
     async fn wait_stable(
         &self,
         udid: &str,
         options: WaitStableOptions,
-    ) -> Result<WaitStableResult, PhysicalIosError> {
+    ) -> SidecarResult<WaitStableResult> {
         self.post_options(udid, "wait-stable", options).await
     }
     async fn wait_auth(
         &self,
         udid: &str,
         options: WaitAuthOptions,
-    ) -> Result<WaitAuthResult, PhysicalIosError> {
+    ) -> SidecarResult<WaitAuthResult> {
         self.post_options(udid, "wait-auth", options).await
     }
     async fn pair_wifi(
@@ -859,13 +862,10 @@ impl PhysicalIosBackend for SidecarBackend {
         }
         Ok(wire)
     }
-    async fn list_apps(&self, udid: &str) -> Result<Vec<InstalledAppInfo>, PhysicalIosError> {
+    async fn list_apps(&self, udid: &str) -> SidecarResult<Vec<InstalledAppInfo>> {
         Ok(self.get_device_json::<AppsWire>(udid, "apps").await?.apps)
     }
-    async fn springboard_icons(
-        &self,
-        udid: &str,
-    ) -> Result<SpringBoardIconState, PhysicalIosError> {
+    async fn springboard_icons(&self, udid: &str) -> SidecarResult<SpringBoardIconState> {
         self.get_device_json(udid, "icons").await
     }
     async fn send_input(
@@ -873,7 +873,7 @@ impl PhysicalIosBackend for SidecarBackend {
         udid: &str,
         command: PhysicalInputCommand,
         control_epoch: u64,
-    ) -> Result<(), PhysicalIosError> {
+    ) -> SidecarResult<()> {
         let command = serde_json::to_value(command)
             .map_err(|_| PhysicalIosError::InvalidInput("Invalid input".into()))?;
         self.post_device(
@@ -888,7 +888,7 @@ impl PhysicalIosBackend for SidecarBackend {
         udid: &str,
         bundle_id: &str,
         control_epoch: u64,
-    ) -> Result<(), PhysicalIosError> {
+    ) -> SidecarResult<()> {
         let bundle_id = validate_bundle_id(bundle_id)?;
         self.post_device(
             udid,
@@ -928,13 +928,13 @@ impl PhysicalIosBackend for SidecarBackend {
         }
         Ok(())
     }
-    async fn ax_elements(&self, udid: &str) -> Result<serde_json::Value, PhysicalIosError> {
+    async fn ax_elements(&self, udid: &str) -> SidecarResult<Value> {
         self.get_device_json(udid, "ax").await
     }
-    async fn release_hid(&self, udid: &str) -> Result<(), PhysicalIosError> {
+    async fn release_hid(&self, udid: &str) -> SidecarResult<()> {
         self.post_device(udid, "release-hid", None).await
     }
-    async fn stop_media_stream(&self, udid: &str, stop_all: bool) -> Result<(), PhysicalIosError> {
+    async fn stop_media_stream(&self, udid: &str, stop_all: bool) -> SidecarResult<()> {
         self.post_device(
             udid,
             "stop-media-stream",
@@ -942,7 +942,7 @@ impl PhysicalIosBackend for SidecarBackend {
         )
         .await
     }
-    async fn close_tunnel(&self, udid: &str) -> Result<(), PhysicalIosError> {
+    async fn close_tunnel(&self, udid: &str) -> SidecarResult<()> {
         self.post_device(udid, "close-tunnel", None).await
     }
     fn seal_shutdown(&self) {
@@ -953,10 +953,10 @@ impl PhysicalIosBackend for SidecarBackend {
             let _ = child.start_kill();
         }
     }
-    async fn stop_sidecar(&self) -> Result<(), PhysicalIosError> {
-        self.bump_stop_epoch();
+    async fn stop_sidecar(&self) -> SidecarResult<()> {
         let (starting, running) = {
             let mut gate = self.gate();
+            self.bump_stop_epoch();
             (
                 gate.starting.drain().map(|(_, c)| c).collect::<Vec<_>>(),
                 gate.running.take(),
@@ -987,10 +987,10 @@ impl PhysicalIosBackend for SidecarBackend {
         }
         Ok(())
     }
-    async fn stream_ws_endpoint(&self, udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError> {
+    async fn stream_ws_endpoint(&self, udid: &str) -> SidecarResult<SidecarWsEndpoint> {
         self.ws(udid, "stream.hevc").await
     }
-    async fn input_ws_endpoint(&self, udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError> {
+    async fn input_ws_endpoint(&self, udid: &str) -> SidecarResult<SidecarWsEndpoint> {
         self.ws(udid, "input").await
     }
 }
