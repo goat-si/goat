@@ -2237,6 +2237,9 @@ async fn a_bots_task_create_goes_through_its_work_ledger_only_with_the_switch() 
             "the lane stays held"
         );
     });
+    // Past the stall window, a worker that accepted its task keeps its lane.
+    watchdog::tick(&host, watchdog::now_ms() + 20 * MIN);
+    work_ledger::with(&host, |l| assert!(l.entry_for_thread(&a).is_some()));
     // A keyed retry finds the same child and reserves nothing.
     let again = ok_value(host.task_create(&caller, args("Lane A", "key-a")).await);
     assert_eq!(again["taskId"], first["taskId"]);
@@ -2367,4 +2370,193 @@ fn a_retry_gets_its_first_decision_and_a_promoted_piece_is_claimed_once() {
     assert_eq!(l.running(&bot("b")), 1);
     assert!(l.abandon_request(&bot("b"), "r5", T0 + HOUR).is_none());
     assert_eq!(l.running(&bot("b")), 0, "r5's lane freed");
+}
+
+// --- Review round 1 (P1s) -------------------------------------------------------------------
+
+/// R1 P1-1: a start whose outcome is unknown (the call went away after its worker was made,
+/// while its first input was under way) keeps its lane; the supervisor frees it only once the
+/// stall window shows the worker never got its task.
+#[tokio::test]
+async fn an_unknown_start_outcome_keeps_its_lane_until_the_worker_proves_it_never_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    let now = watchdog::now_ms();
+    let (b, bot_thread, idle) = worker(&host, "Cancelled start");
+    work_ledger::with(&host, |l| l.set_max_lanes(&b, 1));
+    let mut hold =
+        work_ledger::admit_child_start(&host, &bot_thread, "Cancelled start", "do it", Some("k1"))
+            .unwrap()
+            .expect("a lane");
+    hold.bind(&idle.id);
+    drop(hold);
+    work_ledger::with(&host, |l| {
+        assert_eq!(l.running(&b), 1, "unknown outcome: the lane stays held");
+        assert_eq!(
+            l.entry_for_thread(&idle.id).map(|e| e.state),
+            Some(WorkState::Running)
+        );
+    });
+    let Err(queued) =
+        work_ledger::admit_child_start(&host, &bot_thread, "Next", "do next", Some("k2"))
+    else {
+        panic!("the only lane is held");
+    };
+    assert_eq!(ok_value(*queued)["admission"], "QUEUED");
+
+    watchdog::tick(&host, now + MIN);
+    assert_eq!(
+        work_ledger::with(&host, |l| l.running(&b)),
+        1,
+        "inside the stall window"
+    );
+    // Past it, still no input accepted and no run: its task never went.
+    let alerts = watchdog::tick(&host, now + 16 * MIN);
+    assert!(
+        !alerts.iter().any(
+            |a| matches!(a, WatchdogAlert::Stalled { thread_id: Some(t), .. } if t == &idle.id)
+        ),
+        "{alerts:?}"
+    );
+    work_ledger::with(&host, |l| {
+        assert!(l.entry_for_thread(&idle.id).is_none(), "lane freed");
+        assert!(l.outbox.iter().any(
+            |o| matches!(&o.notice, Notice::Promoted { promotion } if promotion.work_key == "next")
+        ));
+    });
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    host.shutdown().await;
+}
+
+/// R1 P1-2: a keyed retry that finds its child made but without its task sends the task only
+/// once the child holds a lane of the bot's ledger.
+#[tokio::test]
+async fn a_keyed_replay_of_a_child_without_its_task_takes_a_lane_first() {
+    use crate::api::McpHost;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let main = host.bots_snapshot()[0].clone();
+    let b = main.bot_id.clone();
+    let bot_thread = main.session_thread_id.clone();
+    let caller = bot_caller(&host, &bot_thread);
+    let cwd = dir.path().display().to_string();
+    let args = |title: &str, key: &str| -> crate::api::TaskCreateArgs {
+        serde_json::from_value(serde_json::json!({
+            "task": format!("do {title}"), "title": title, "cwd": cwd, "clientRequestId": key
+        }))
+        .unwrap()
+    };
+    let inputs = |host: &Host, t: &ThreadId| host.store().fold(t).map(|f| f.counters.inputs);
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    work_ledger::with(&host, |l| l.set_max_lanes(&b, 1));
+    let busy = ok_value(host.task_create(&caller, args("Busy", "key-busy")).await);
+    let busy = ThreadId::new(busy["taskId"].as_str().expect("started"));
+
+    // An earlier call made its child, then went away before the task was sent (no lane held).
+    let replay = ThreadId::new(format!(
+        "thr_{}",
+        crate::util::stable_id(&[bot_thread.as_str(), "thread.start", "key-r"])
+    ));
+    crate::core::commands::create_thread(
+        &host,
+        Some(replay.clone()),
+        crate::core::commands::NewThread {
+            project_id: None,
+            kind: ThreadKind::Worker,
+            title: "Replay".into(),
+            bot_id: None,
+            parent: Some(ParentRef {
+                thread_id: bot_thread.clone(),
+                by_item_id: ItemId::new("item-replay"),
+            }),
+            launched_by: None,
+            bot_work_kind: None,
+            side_chat_of: None,
+            engine: engine(),
+        },
+    )
+    .unwrap();
+    let out = ok_value(host.task_create(&caller, args("Replay", "key-r")).await);
+    assert_eq!(out["admission"], "QUEUED", "{out}");
+    assert_eq!(
+        inputs(&host, &replay),
+        Some(0),
+        "no task sent past the lane limit"
+    );
+
+    // A lane frees: the same call again sends the task, and the child holds the lane.
+    work_ledger::with(&host, |l| {
+        l.ended(&busy, true, watchdog::now_ms());
+    });
+    let out = ok_value(host.task_create(&caller, args("Replay", "key-r")).await);
+    assert_eq!(out["deduplicated"], true, "{out}");
+    assert_eq!(inputs(&host, &replay), Some(1));
+    work_ledger::with(&host, |l| {
+        assert_eq!(
+            l.entry_for_thread(&replay).map(|e| e.state),
+            Some(WorkState::Running)
+        );
+        assert_eq!(l.running(&b), 1);
+    });
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    host.shutdown().await;
+}
+
+/// R1 P1-3: a person stop of an earlier run, caught up after the worker started its next run,
+/// blocks the work (and the bot is told) but does not free the lane the running worker holds.
+#[tokio::test]
+async fn an_earlier_person_stop_does_not_free_the_lane_of_a_worker_that_runs_again() {
+    use goat2_contracts::RunOutcome;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let now = watchdog::now_ms();
+    watchdog::reconcile(&host, now);
+    let (b, _, card) = worker(&host, "Rerun after stop");
+    work_ledger::with(&host, |l| l.set_max_lanes(&b, 1));
+    watchdog::observe(&host, &running_since_now(&card, "run-1"), now);
+    let other = WorkRequest {
+        bot_id: b.clone(),
+        work_key: "Other".into(),
+        target_machine: None,
+        task: "do other".into(),
+        origin: WorkOrigin::Bot,
+        resume: false,
+        request_id: None,
+    };
+    assert_eq!(
+        work_ledger::admit(&host, other, now).unwrap(),
+        Admission::Queued { position: 1 }
+    );
+    tick_ms().await;
+    // Unseen: the person stops run 1, then the worker starts run 2.
+    whole_run(
+        &host,
+        &card.id,
+        "run-1",
+        finished("run-1", RunOutcome::Interrupted, true),
+    );
+    tick_ms().await;
+    started_line(&host, &card.id, "run-2");
+    assert!(
+        watchdog::observe(&host, &running_since_now(&card, "run-2"), now + 1),
+        "STOPPED_AGAIN notice queued"
+    );
+    work_ledger::with(&host, |l| {
+        assert!(l.stopped_until(&b, "rerun after stop", now + 1).is_some());
+        assert_eq!(l.running(&b), 1, "one lane, still the worker's");
+        assert_eq!(l.queued(&b).len(), 1, "nothing promoted");
+        let e = l.entry_for_thread(&card.id).expect("tracked");
+        assert_eq!(e.run.as_ref().map(|r| r.run_id.as_str()), Some("run-2"));
+        assert!(l.outbox.iter().any(
+            |o| matches!(&o.notice, Notice::StoppedAgain { thread_id, .. } if thread_id == &card.id)
+        ));
+    });
+    host.shutdown().await;
 }

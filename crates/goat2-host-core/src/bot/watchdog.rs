@@ -561,15 +561,17 @@ fn observe_checked(host: &Host, card: &ThreadCard, now_ms: i64) -> (bool, bool) 
         (Some((_, since, WorkState::Running | WorkState::Ended)), None) => Some(*since),
         _ => None,
     };
-    if let Some(since) = since
-        && !catch_up(host, card, since, now_ms)
-    {
-        work_ledger::with(host, |l| l.catch_up_retry = true);
-        // Not decided from the card alone: the entry stays as it is (its run, its state) and
-        // the retry (reconcile) replays the log from the same point.
-        return (false, false);
+    let mut queued = false;
+    if let Some(since) = since {
+        let Some(caught_up) = catch_up(host, card, since, now_ms) else {
+            work_ledger::with(host, |l| l.catch_up_retry = true);
+            // Not decided from the card alone: the entry stays as it is (its run, its state)
+            // and the retry (reconcile) replays the log from the same point.
+            return (false, false);
+        };
+        queued = caught_up;
     }
-    (observe_seen(host, card, now_ms), true)
+    (observe_seen(host, card, now_ms) || queued, true)
 }
 
 /// [observe] without the catch-up (the caller did it).
@@ -826,24 +828,25 @@ pub(crate) static FAIL_LOG_READS: std::sync::LazyLock<
 > = std::sync::LazyLock::new(Default::default);
 
 /// Runs of a worker the supervisor did not see end (the cards stream lagged, was reset, or
-/// coalesced a whole run into one card): every person stop among them still blocks the work,
-/// and every other run among them is checked for its own report (silent death), its window
+/// coalesced a whole run into one card): every person stop among them still blocks the work
+/// (it ends the worker's live entry only when no later run of the worker followed it), and
+/// every other run among them is checked for its own report (silent death), its window
 /// closed by the start of the run after it, or of the run the card shows now. A newer run,
 /// reported or running, never hides an older one. A tracked worker that is idle now ends its
 /// live entry with its latest run; any other unreported run gets its own ended entry
 /// ([WorkLedger::record_ended]). The run the card still shows as active is judged when it ends.
 /// Run ends already handled are skipped ([WorkLedger::ended_runs]). Only runs that ended at or
-/// after `since_ms - CATCH_UP_SLACK_MS` count. Returns false when the log could not be read (the
-/// caller keeps its cursor and tries again).
-fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> bool {
+/// after `since_ms - CATCH_UP_SLACK_MS` count. Returns whether a notice was queued, or None when
+/// the log could not be read (the caller keeps its cursor and tries again).
+fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> Option<bool> {
     let Some((bot, parent)) = worker_bot(host, card) else {
-        return true;
+        return Some(false);
     };
     let ends = match run_ends_since(host, &card.id, since_ms - CATCH_UP_SLACK_MS) {
         Ok(ends) => ends,
         Err(err) => {
             tracing::warn!(thread = %card.id, %err, "worker log unreadable; catch-up retried");
-            return false;
+            return None;
         }
     };
     let active = card.active_run_id.as_ref().map(ToString::to_string);
@@ -866,7 +869,7 @@ fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> bool 
             .collect()
     });
     if fresh.is_empty() {
-        return true;
+        return Some(false);
     }
     // Each run that ended without the person stopping it: did its own result reach the bot?
     let judged: Vec<(work_ledger::RunWatch, bool, u64)> = fresh
@@ -884,6 +887,7 @@ fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> bool 
         })
         .collect();
     let idle = card.active_run_id.is_none();
+    let mut queued = false;
     work_ledger::with(host, |l| {
         for (e, _) in &fresh {
             l.remember_run_end(&card.id, &e.run_id);
@@ -891,9 +895,25 @@ fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> bool 
             if let Some(start) = e.started_at_ms {
                 l.bound_older_runs(&card.id, start);
             }
-            if e.by_person {
+            // The worker went on after the person's stop (a later run ended, or one runs now):
+            // the stop blocks the work and the bot is told, but the lane stays the worker's;
+            // its later run decides it.
+            let went_on = Some(&e.run_id) != latest_id.as_ref()
+                || active.as_ref().is_some_and(|a| a != &e.run_id);
+            if e.by_person && went_on {
+                let until_ms = l.block(&bot, &card.title, e.at_ms);
+                let notice = Notice::StoppedAgain {
+                    bot_id: bot.clone(),
+                    work_key: work_ledger::normalize_work_key(&card.title),
+                    thread_id: card.id.clone(),
+                    until_ms,
+                };
+                let id = format!("bot-work:stopped-again:{}:{}", card.id, e.run_id);
+                queued |= enqueue(l, id, notice);
+            } else if e.by_person {
                 for p in l.stop_by_person(&bot, &card.title, Some(&card.id), e.at_ms) {
                     enqueue_promotion(l, p, now_ms);
+                    queued = true;
                 }
             }
         }
@@ -906,6 +926,7 @@ fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> bool 
                 l.set_report_checked(&card.id, scanned);
                 if let Some(p) = l.ended(&card.id, reported, now_ms) {
                     enqueue_promotion(l, p, now_ms);
+                    queued = true;
                 }
             } else if !reported {
                 l.record_ended(&bot, &card.title, &card.id, watch, now_ms, scanned);
@@ -913,7 +934,7 @@ fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> bool 
         }
     });
     persist(host, true);
-    true
+    Some(queued)
 }
 
 /// Bring the ledger in line with every card (host start, a lagged or reset cards stream, or a
@@ -991,6 +1012,7 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
         let (reported, scanned) = report_seen(host, &parent, &card, run.as_ref(), checked);
         work_ledger::with(host, |l| l.settle_ended(seq, reported, scanned));
     }
+    release_unstarted(host, now_ms);
     let alerts = work_ledger::with(host, |l| {
         let alerts = scan(l, now_ms);
         for alert in &alerts {
@@ -1008,6 +1030,49 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
     let dirty = host.inner.bot.work.lock().expect("work ledger").dirty;
     persist(host, dirty || !alerts.is_empty());
     alerts
+}
+
+/// A worker the ledger admitted and bound before its first input ([work_ledger::LaneHold]) whose
+/// start was cancelled with the outcome unknown keeps its lane; once the stall window has passed
+/// and it has still accepted no input and shows no run, its task never went: the lane is freed.
+fn release_unstarted(host: &Host, now_ms: i64) {
+    let candidates: Vec<ThreadId> = work_ledger::with(host, |l| {
+        let stall_ms = l.config.stall_ms;
+        l.entries
+            .iter()
+            .filter(|e| {
+                e.state == WorkState::Running
+                    && e.run.is_none()
+                    && e.request_id.is_some()
+                    && now_ms - e.started_at_ms.unwrap_or(e.requested_at_ms) >= stall_ms
+            })
+            .filter_map(|e| e.thread_id.clone())
+            .collect()
+    });
+    let mut freed = false;
+    for thread in candidates {
+        let never_ran = host
+            .store()
+            .card(&thread)
+            .is_some_and(|c| c.active_run_id.is_none())
+            && host
+                .store()
+                .fold(&thread)
+                .is_some_and(|f| f.counters.inputs == 0);
+        if !never_ran {
+            continue;
+        }
+        tracing::info!(%thread, "bot worker never got its task; its lane is freed");
+        work_ledger::with(host, |l| {
+            if let Some(p) = l.ended(&thread, true, now_ms) {
+                enqueue_promotion(l, p, now_ms);
+            }
+        });
+        freed = true;
+    }
+    if freed {
+        persist(host, true);
+    }
 }
 
 /// Deliver the queued notices that are due at `now_ms`. A notice whose bot is gone or archived

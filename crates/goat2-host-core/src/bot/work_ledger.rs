@@ -993,15 +993,7 @@ impl WorkLedger {
         now_ms: i64,
     ) -> Vec<Promotion> {
         let key = normalize_work_key(work_key);
-        let until_ms = now_ms + self.config.stop_cooldown_ms;
-        self.stops
-            .retain(|s| !(&s.bot_id == bot && s.work_key == key));
-        self.stops.push(StopRecord {
-            bot_id: bot.clone(),
-            work_key: key.clone(),
-            stopped_at_ms: now_ms,
-            until_ms,
-        });
+        self.block(bot, &key, now_ms);
         let before = self.running(bot);
         self.entries.retain(|e| match thread {
             Some(t) => e.thread_id.as_ref() != Some(t) || e.state == WorkState::Ended,
@@ -1020,6 +1012,23 @@ impl WorkLedger {
         self.stops
             .retain(|s| !(&s.bot_id == bot && s.work_key == key));
         self.stops.len() != before
+    }
+
+    /// The person stopped work at `now_ms`: its key is blocked for `config.stop_cooldown_ms`
+    /// (STOPPED_AGAIN), and nothing else changes: a worker that went on with a later run keeps
+    /// its lane ([super::watchdog]). Returns until when.
+    pub fn block(&mut self, bot: &BotId, work_key: &str, now_ms: i64) -> i64 {
+        let key = normalize_work_key(work_key);
+        let until_ms = now_ms + self.config.stop_cooldown_ms;
+        self.stops
+            .retain(|s| !(&s.bot_id == bot && s.work_key == key));
+        self.stops.push(StopRecord {
+            bot_id: bot.clone(),
+            work_key: key,
+            stopped_at_ms: now_ms,
+            until_ms,
+        });
+        until_ms
     }
 
     /// Drop stop records that ran out.
@@ -1192,16 +1201,19 @@ fn admission_on_in_test(_host: &Host) -> bool {
 }
 
 /// A lane of the bot's ledger held by one local child start ([admit_child_start]). Dropped
-/// before [LaneHold::started] (a refusal, an error, a cancelled call), it frees the lane: the
-/// piece leaves the ledger, bound to its worker or not (a worker that runs after all is tracked
-/// again from its running card, [WorkLedger::observe_worker]). Once started the lane is the
-/// worker's: the supervisor frees it when the worker's run ends ([super::watchdog]).
+/// before its worker exists (a refusal or an error before [LaneHold::bind]: nothing was made),
+/// it frees the lane. Once bound the lane is the worker's: freed only by
+/// [LaneHold::failed] (the worker certainly never got its task) or by the supervisor, when the
+/// worker's run ends, or when it never accepted any input within the stall window
+/// ([super::watchdog::tick]). A call cancelled while its first input is under way leaves the
+/// outcome unknown: the input may still start the worker, so the lane stays held (GOAT 1
+/// `ChannelChildWork.ts` markUnknown).
 pub(crate) struct LaneHold {
     host: Host,
     bot: BotId,
     request_id: String,
     child: Option<ThreadId>,
-    started: bool,
+    settled: bool,
 }
 
 impl LaneHold {
@@ -1215,15 +1227,17 @@ impl LaneHold {
 
     /// The worker accepted its task: the lane is its own.
     pub(crate) fn started(mut self) {
-        self.started = true;
+        self.settled = true;
     }
-}
 
-impl Drop for LaneHold {
-    fn drop(&mut self) {
-        if self.started {
-            return;
-        }
+    /// The start failed for certain (the worker, if made, never got its task): the lane goes
+    /// to the next queued piece.
+    pub(crate) fn failed(mut self) {
+        self.settled = true;
+        self.release();
+    }
+
+    fn release(&self) {
         let now = super::watchdog::now_ms();
         let (bot, request_id) = (&self.bot, self.request_id.as_str());
         let child = self.child.as_ref();
@@ -1236,6 +1250,19 @@ impl Drop for LaneHold {
                 super::watchdog::enqueue_promotion(l, p, now);
             }
         });
+    }
+}
+
+impl Drop for LaneHold {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        if let Some(child) = &self.child {
+            tracing::debug!(%child, "bot worker start outcome unknown; its lane stays held");
+            return;
+        }
+        self.release();
     }
 }
 
@@ -1293,7 +1320,7 @@ pub(crate) fn admit_child_start(
                 bot: bot.bot_id,
                 request_id,
                 child: None,
-                started: false,
+                settled: false,
             }));
         }
         Admission::Queued { position } => SurfaceResult::ok(serde_json::json!({
@@ -1341,4 +1368,25 @@ pub(crate) fn admit_child_start(
         ),
     };
     Err(Box::new(answer))
+}
+
+/// A keyed retry that finds its child made but never sent its task (a crash or a cancelled call
+/// between the steps, or a lane the supervisor released since): the child takes a lane before
+/// its task goes, unless it holds one already. Same answers as [admit_child_start], keyed by the
+/// child's title.
+pub(crate) fn admit_replayed_child(
+    host: &Host,
+    caller_thread: &ThreadId,
+    child: &goat2_contracts::ThreadCard,
+    task: &str,
+    client_request_id: Option<&str>,
+) -> Result<Option<LaneHold>, Box<crate::api::SurfaceResult>> {
+    if !admission_on(host) || with(host, |l| l.has_live(&child.id)) {
+        return Ok(None);
+    }
+    let hold = admit_child_start(host, caller_thread, &child.title, task, client_request_id)?;
+    Ok(hold.map(|mut hold| {
+        hold.bind(&child.id);
+        hold
+    }))
 }
