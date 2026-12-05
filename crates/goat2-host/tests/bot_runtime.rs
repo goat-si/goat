@@ -12,6 +12,7 @@ use goat2_contracts::{
     UserNotified,
 };
 use goat2_host::api::{Caller, McpHost, SurfaceResult, UserSendArgs, WsHost};
+use goat2_host::bot::fast_tier::{FAST_TIER_HINT, with_hint};
 use goat2_host::bot::guards::{GuardOptions, SESSION_WORKING};
 use goat2_host::bot::notes;
 use goat2_host::core::{Host, HostOptions};
@@ -747,8 +748,8 @@ async fn the_first_turn_of_a_bot_session_carries_the_brief() {
     eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
     assert_eq!(
         t.fake.turn_texts(&id)[1],
-        "and now?",
-        "the live session takes later messages as they are"
+        with_hint("and now?"),
+        "the live session takes later messages without a brief (a quick one with the fast-tier hint)"
     );
     assert_eq!(starts(&t, &id).len(), 1);
 }
@@ -780,7 +781,7 @@ async fn notes_are_in_the_brief_and_a_changed_note_waits_for_the_idle_boundary()
     // Same notes: the live session takes the next message as is.
     say(&t, &id, "n-2", "thanks").await;
     eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
-    assert_eq!(t.fake.turn_texts(&id)[1], "thanks");
+    assert_eq!(t.fake.turn_texts(&id)[1], with_hint("thanks"));
     assert_eq!(starts(&t, &id).len(), 1);
     reply(&t, &id, "Any time.").await;
     t.fake.finish_turn(&id, "Any time.");
@@ -789,7 +790,7 @@ async fn notes_are_in_the_brief_and_a_changed_note_waits_for_the_idle_boundary()
     notes::append(&path, "Jun prefers short answers", "2026-11-28", None, None).unwrap();
     say(&t, &id, "n-3", "hello again").await;
     eventually("third turn", || t.fake.turn_texts(&id).len() == 3).await;
-    assert_eq!(t.fake.turn_texts(&id)[2], "hello again");
+    assert_eq!(t.fake.turn_texts(&id)[2], with_hint("hello again"));
     assert_eq!(
         starts(&t, &id).len(),
         1,
@@ -1074,18 +1075,22 @@ async fn a_message_during_a_bot_turn_is_steered_in_when_the_engine_can() {
         let sent = send_to_user(&t, &me, kind, text).await;
         assert!(sent.is_ok(), "{text}: {sent:?}");
     }
-    for kind in [NotifyKind::Ack, NotifyKind::Result] {
-        let third = send_to_user(&t, &me, kind, "again").await;
-        assert!(
-            matches!(third, SurfaceResult::Error { ref error } if error.reason == "already_sent")
-        );
+    let third = send_to_user(&t, &me, NotifyKind::Ack, "again").await;
+    assert!(matches!(third, SurfaceResult::Error { ref error } if error.reason == "already_sent"));
+    // Every message has its result: two more bubbles go to the newest one (three in all), then
+    // the run has said all it may.
+    for text in ["Noon in Seoul.", "(UTC+9)"] {
+        let more = send_to_user(&t, &me, NotifyKind::Result, text).await;
+        assert!(more.is_ok(), "{text}: {more:?}");
     }
+    let over = send_to_user(&t, &me, NotifyKind::Result, "again").await;
+    assert!(matches!(over, SurfaceResult::Error { ref error } if error.reason == "already_sent"));
     t.fake.finish_turn(&id, "It is noon.");
     eventually("idle", || !running(&t, &id)).await;
     tokio::time::sleep(Duration::from_millis(1_000)).await;
     assert_eq!(
         notified(&t, &id).len(),
-        4,
+        6,
         "no host line for answered messages"
     );
 }
@@ -1377,7 +1382,7 @@ async fn a_session_record_that_cannot_be_written_never_rotates_the_live_session(
     settled(&t, &id).await;
     say(&t, &id, "rw-2", "again").await;
     eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
-    assert_eq!(t.fake.turn_texts(&id)[1], "again");
+    assert_eq!(t.fake.turn_texts(&id)[1], with_hint("again"));
     assert_eq!(starts(&t, &id).len(), 1, "the live session keeps its brief");
 }
 
@@ -4775,4 +4780,228 @@ async fn bot_provider_switch_rejects_disabled_provider_and_foreign_model_without
     assert_eq!(find_bot(&host, &main.bot_id), before_bot);
     assert_eq!(host.store().card(&tid).unwrap().engine, before_card.engine);
     host.shutdown().await;
+}
+
+// ---------------------------------------------------------------- fast reply (PRD bot 4.1)
+
+/// A reply is one bubble or, for a short line plus a separate draft, two or three; a fourth is
+/// refused, an ack after the first result is refused, and the final answer is not sent again.
+#[tokio::test]
+async fn a_reply_is_one_to_three_result_bubbles_and_a_fourth_is_refused() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "bb-1", "write a draft email to Kim about Friday").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    for text in [
+        "Here is a draft you can paste:",
+        "Hi Kim, can we move Friday's sync to 3pm? Thanks!",
+        "Want it shorter?",
+    ] {
+        let sent = send_to_user(&t, &me, NotifyKind::Result, text).await;
+        assert!(sent.is_ok(), "{text}: {sent:?}");
+    }
+    let fourth = send_to_user(&t, &me, NotifyKind::Result, "one more").await;
+    let SurfaceResult::Error { error } = fourth else {
+        panic!("a fourth bubble went out: {fourth:?}")
+    };
+    assert_eq!(error.reason, "already_sent");
+    assert!(error.message.contains("at most 3"), "{}", error.message);
+    let ack = send_to_user(&t, &me, NotifyKind::Ack, "on it").await;
+    assert!(matches!(ack, SurfaceResult::Error { ref error } if error.reason == "already_sent"));
+    t.fake.finish_turn(&id, "Want it shorter?");
+    eventually("idle", || !running(&t, &id)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let sent: Vec<_> = notified(&t, &id)
+        .into_iter()
+        .map(|n| (n.kind, n.text))
+        .collect();
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert!(sent.iter().all(|(kind, _)| *kind == NotifyKind::Result));
+    assert_eq!(
+        sent[1].1,
+        "Hi Kim, can we move Friday's sync to 3pm? Thanks!"
+    );
+}
+
+/// A result settles the run's first message: a message steered in after it is never given that
+/// stale first message as its ack when a tool call follows (the run's first message belonged to
+/// the answered request).
+#[tokio::test]
+async fn a_result_settles_the_first_message_so_a_later_tool_call_never_acks_with_it() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "fm-1", "check the build").await;
+    eventually("running", || running(&t, &id)).await;
+    let turn_id = t.fake.active_turn(&id).unwrap();
+    let first = assistant_item(&id, &ItemId::new("fm-c"), &turn_id, "Let me look.");
+    t.fake.emit(
+        &id,
+        EngineEvent::ItemCompleted {
+            turn_id,
+            item: Box::new(first),
+            locator: None,
+        },
+    );
+    let me = caller(&t, &id).await;
+    assert!(
+        send_to_user(&t, &me, NotifyKind::Result, "The build passes.")
+            .await
+            .is_ok()
+    );
+    say_default(&t, &id, "fm-2", "and the lint?").await;
+    eventually("steered", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Steer { thread_id, .. } if thread_id == &id))
+    })
+    .await;
+    t.fake.emit(&id, command_item(&t, &id, "cargo clippy"));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let sent = notified(&t, &id);
+    assert_eq!(sent.len(), 1, "no stale first message as an ack: {sent:?}");
+    // The second message still owes its own receipt, so the session's ack goes out.
+    let ack = send_to_user(&t, &me, NotifyKind::Ack, "Running the lint.").await;
+    assert!(ack.is_ok(), "{ack:?}");
+}
+
+/// PRD bot 4.1 #3: on a bot, the person's message queued behind a running turn starts the next
+/// run ahead of a worker's report that was queued before it; the report runs after.
+#[tokio::test]
+async fn a_persons_message_runs_before_a_queued_worker_report_on_a_bot() {
+    let t = setup_steering_opts(false, quiet).await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "mb-1", "fix the tests in this repo").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Fix the failing tests in /tmp/repo").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    let reported = t
+        .host
+        .report_result(
+            &wme,
+            goat2_host::api::ReportResultArgs {
+                outcome: goat2_host::api::ReportOutcome::Succeeded,
+                summary: "3 tests fixed, all green".into(),
+                branch: None,
+                commits: None,
+                pull_requests: None,
+                tests: None,
+                run_id: None,
+            },
+        )
+        .await;
+    assert!(reported.is_ok());
+    t.fake.finish_turn(&worker, "Fixed.");
+    let queued = |t: &T| {
+        t.host
+            .store()
+            .fold(&id)
+            .map(|f| f.queued_inputs)
+            .unwrap_or_default()
+    };
+    eventually("the report waits in the bot's queue", || {
+        queued(&t)
+            .iter()
+            .any(|q| matches!(q.source, goat2_contracts::InputSource::Child { .. }))
+    })
+    .await;
+    say(&t, &id, "mb-2", "how is it going?").await;
+    eventually("the person's message waits too", || {
+        queued(&t).iter().any(|q| q.text == "how is it going?")
+    })
+    .await;
+    t.fake.finish_turn(&id, "A worker is on it.");
+    eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
+    let second = &t.fake.turn_texts(&id)[1];
+    assert!(second.ends_with("how is it going?"), "{second}");
+    assert!(!second.contains("3 tests fixed"), "{second}");
+    eventually("running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "Still fixing.");
+    eventually("third turn", || t.fake.turn_texts(&id).len() == 3).await;
+    assert!(t.fake.turn_texts(&id)[2].contains("3 tests fixed, all green"));
+}
+
+/// PRD bot 4.1 #4: a quick message after a turn without tools carries the fast-tier hint; a work
+/// request, the first (briefed) turn and a message after a tool-using turn do not; the bot's
+/// model never changes.
+#[tokio::test]
+async fn a_quick_message_carries_the_fast_tier_hint_and_the_model_stays() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    let model = t.host.store().card(&id).unwrap().engine.model_selection;
+    let turn = |t: &T, n: usize| t.fake.turn_texts(&id)[n].clone();
+    say(&t, &id, "ft-1", "hello").await;
+    eventually("first turn", || t.fake.turn_texts(&id).len() == 1).await;
+    assert!(
+        !turn(&t, 0).contains(FAST_TIER_HINT),
+        "the brief stays as built"
+    );
+    t.fake.finish_turn(&id, "Hi.");
+    settled(&t, &id).await;
+    say(&t, &id, "ft-2", "고마워").await;
+    eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
+    assert_eq!(turn(&t, 1), with_hint("고마워"));
+    t.fake.finish_turn(&id, "천만에.");
+    settled(&t, &id).await;
+    say(&t, &id, "ft-3", "fix the tests in this repo").await;
+    eventually("third turn", || t.fake.turn_texts(&id).len() == 3).await;
+    assert_eq!(turn(&t, 2), "fix the tests in this repo");
+    t.fake.emit(&id, command_item(&t, &id, "cargo test"));
+    t.fake.finish_turn(&id, "Done.");
+    settled(&t, &id).await;
+    say(&t, &id, "ft-4", "thanks").await;
+    eventually("fourth turn", || t.fake.turn_texts(&id).len() == 4).await;
+    assert_eq!(turn(&t, 3), "thanks", "the turn before used tools");
+    // The log keeps the person's words; the model is the one the person chose.
+    let lines = t.host.store().read_after(&id, 0).unwrap();
+    assert!(lines.iter().any(|l| matches!(
+        &l.event,
+        LogEvent::InputAccepted(i) if i.text == "고마워"
+    )));
+    assert_eq!(
+        t.host.store().card(&id).unwrap().engine.model_selection,
+        model
+    );
+}
+
+/// The reading signal: a bot run's run.started, which names the person's message, is in the log
+/// (with the card's activeRunStartedAt) before the bot has said anything, and a message steered
+/// in mid-turn gets input.delivered as a steer.
+#[tokio::test]
+async fn a_bot_run_marks_the_persons_message_read_when_it_starts() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "rd-1", "hello").await;
+    eventually("running", || running(&t, &id)).await;
+    let lines = t.host.store().read_after(&id, 0).unwrap();
+    let input = lines
+        .iter()
+        .find_map(|l| match &l.event {
+            LogEvent::InputAccepted(i) if i.text == "hello" => Some(i.input_id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(lines.iter().any(|l| matches!(
+        &l.event,
+        LogEvent::RunStarted(s) if s.input_ids.contains(&input)
+    )));
+    assert!(notified(&t, &id).is_empty(), "read before any reply");
+    let card = t.host.store().card(&id).unwrap();
+    assert!(card.active_run_id.is_some());
+    assert!(card.active_run_started_at.is_some());
+    say_default(&t, &id, "rd-2", "and you?").await;
+    eventually("the steer is delivered", || {
+        t.host.store().read_after(&id, 0).unwrap().iter().any(|l| {
+            matches!(
+                &l.event,
+                LogEvent::InputDelivered(d)
+                    if d.delivered_as == goat2_contracts::DeliveredAs::Steer
+                        && d.outcome == goat2_contracts::DeliveryOutcome::Accepted
+            )
+        })
+    })
+    .await;
 }

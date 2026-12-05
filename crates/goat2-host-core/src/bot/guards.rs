@@ -42,6 +42,10 @@ use crate::core::Host;
 /// v1 CHANNEL_COPY.sessionWorking.
 pub const SESSION_WORKING: &str = "Working on it — I'll reply here.";
 const STEPS_TOLD: usize = 3;
+/// The most result messages (bubbles) one message of the person gets in a run: one short reply,
+/// or a short lead-in plus a separate draft, report or code to copy (GOAT 2, owner 2026-12-05).
+/// A run with no person's message (a worker's wake) sends at most as many.
+pub const MAX_RESULT_BUBBLES: usize = 3;
 
 /// Guard timers; [Default] is v1's values, tests shrink them.
 #[derive(Debug, Clone)]
@@ -96,6 +100,8 @@ struct Pending {
 struct RunState {
     inputs: Vec<InputId>,
     answered: Vec<InputId>,
+    /// Result messages each answered message got ([MAX_RESULT_BUBBLES]).
+    bubbles: HashMap<InputId, usize>,
     results: usize,
     acks: usize,
     /// The session's last ack line (sessionFinalText).
@@ -284,6 +290,8 @@ pub enum Step {
     FileSearch,
     FileChange,
     Helper,
+    /// Work handed to a worker (task.create / thread.start).
+    Delegated,
 }
 
 impl Step {
@@ -296,20 +304,35 @@ impl Step {
             Self::FileSearch => "searched the files",
             Self::FileChange => "started on a file change",
             Self::Helper => "asked a helper to pitch in",
+            Self::Delegated => "handed the longer part to a worker",
         }
     }
+}
+
+/// Whether a tool call hands work to a worker: `goat_call` naming `task.create` or
+/// `thread.start` (the only part of its input the log keeps), or the listed tool itself under any
+/// server prefix.
+fn delegates(tool_name: Option<&str>, input: &serde_json::Value) -> bool {
+    let path = input.get("path").and_then(serde_json::Value::as_str);
+    matches!(path, Some("task.create" | "thread.start"))
+        || tool_name.is_some_and(|n| n.ends_with("task_create") || n.ends_with("thread_start"))
 }
 
 /// v1 workStep: a finished item that is work toward the answer, as its kind.
 pub fn work_step(body: &TurnItemBody) -> Option<Step> {
     Some(match body {
         TurnItemBody::CommandExecution { .. } => Step::Checks,
-        TurnItemBody::DynamicTool { tool_name, .. } => {
+        TurnItemBody::DynamicTool {
+            tool_name, input, ..
+        } => {
             if tool_name
                 .as_deref()
                 .is_some_and(|n| n.ends_with("send_to_user"))
             {
                 return None;
+            }
+            if delegates(tool_name.as_deref(), input) {
+                return Some(Step::Delegated);
             }
             Step::Lookups
         }
@@ -340,8 +363,14 @@ pub fn progress_line(progress: &Progress) -> Option<String> {
         }
         Progress::Working(steps) => {
             let words: Vec<&str> = steps.iter().map(|s| s.words()).collect();
+            // Work a worker has is not the session stalling: say who reports back.
+            let then = if steps.contains(&Step::Delegated) {
+                "I'll reply here when it reports back."
+            } else {
+                "I'll reply here when it's done."
+            };
             Some(format!(
-                "Still on it. So far I've {}. I'll reply here when it's done.",
+                "Still on it. So far I've {}. {then}",
                 spoken_list(&words)
             ))
         }
@@ -622,6 +651,7 @@ fn forget_inputs(guards: &mut Guards, run: &RunId, inputs: &[InputId]) {
     if let Some(state) = guards.runs.get_mut(run) {
         state.inputs.retain(|i| !inputs.contains(i));
         state.answered.retain(|i| !inputs.contains(i));
+        state.bubbles.retain(|i, _| !inputs.contains(i));
         if state.inputs.is_empty() && state.acks == 0 && state.results == 0 {
             guards.runs.remove(run);
         }
@@ -630,15 +660,17 @@ fn forget_inputs(guards: &mut Guards, run: &RunId, inputs: &[InputId]) {
 
 /// Whether `goat_send_to_user` may send `kind` for a bot run now (under the fence). A bot run
 /// can carry several messages (steered in), so the Part 1 "once per run per kind" becomes once
-/// per message: an ack while a message of the run has no receipt, a result while one has no
-/// result. A run with no person's message (a worker's wake) sends each kind once.
+/// per message: an ack while a message of the run has no receipt. A result answers a message
+/// that has none yet; once every message has one, a further result is another bubble of the
+/// newest answered message, up to [MAX_RESULT_BUBBLES] each. A run with no person's message (a
+/// worker's wake) sends one ack and up to [MAX_RESULT_BUBBLES] results.
 pub(crate) fn may_send(host: &Host, run: &RunId, kind: NotifyKind) -> bool {
     let guards = host.inner.bot.guards.lock().expect("guards");
     let state = guards.runs.get(run).cloned().unwrap_or_default();
     if state.inputs.is_empty() {
         return match kind {
             NotifyKind::Ack => state.acks == 0,
-            NotifyKind::Result => state.results == 0,
+            NotifyKind::Result => state.results < MAX_RESULT_BUBBLES,
             // A kind this host does not know is never sent (never grants a line).
             NotifyKind::Unknown(_) => false,
         };
@@ -648,7 +680,12 @@ pub(crate) fn may_send(host: &Host, run: &RunId, kind: NotifyKind) -> bool {
             .inputs
             .iter()
             .any(|i| guards.pending.get(i).is_some_and(|p| p.receipt.is_none())),
-        NotifyKind::Result => state.inputs.iter().any(|i| !state.answered.contains(i)),
+        NotifyKind::Result => {
+            state.inputs.iter().any(|i| !state.answered.contains(i))
+                || state.answered.last().is_some_and(|newest| {
+                    state.bubbles.get(newest).copied().unwrap_or(1) < MAX_RESULT_BUBBLES
+                })
+        }
         NotifyKind::Unknown(_) => false,
     }
 }
@@ -672,6 +709,10 @@ pub(crate) fn sent(host: &Host, run: &RunId, kind: NotifyKind, text: &str) {
         }
         NotifyKind::Result => {
             state.results += 1;
+            // The session answered: its first message is no longer a receipt either, so a tool
+            // call after this result never seals an earlier message as a late ack.
+            state.first_settled = true;
+            state.first_message = None;
             let next = state
                 .inputs
                 .iter()
@@ -679,6 +720,10 @@ pub(crate) fn sent(host: &Host, run: &RunId, kind: NotifyKind, text: &str) {
                 .cloned();
             if let Some(id) = &next {
                 state.answered.push(id.clone());
+                state.bubbles.insert(id.clone(), 1);
+            } else if let Some(newest) = state.answered.last() {
+                // Another bubble of the newest answered message.
+                *state.bubbles.entry(newest.clone()).or_insert(1) += 1;
             }
             next
         }
@@ -869,5 +914,60 @@ mod tests {
         assert!(line.starts_with("Still on it"), "{line}");
         assert!(line.contains("searched the web"), "{line}");
         assert!(line.ends_with('.'), "{line}");
+    }
+
+    /// A session that handed the work to a worker (goat_call task.create, or the listed
+    /// thread.start tool) is told as delegated, not as lookups, and the line says the worker
+    /// reports back. The task text, the tool names and the path never reach the person.
+    #[test]
+    fn the_20s_line_says_a_worker_has_the_work_once_it_is_delegated() {
+        let tool = |name: &str, input: serde_json::Value| TurnItemBody::DynamicTool {
+            tool_name: Some(name.into()),
+            input,
+            output: None,
+            output_omitted: None,
+            tool_summary: None,
+            output_meta: None,
+        };
+        let delegated = [
+            tool(
+                "mcp__goat__goat_call",
+                serde_json::json!({"path": "task.create"}),
+            ),
+            tool(
+                "goat.goat_call",
+                serde_json::json!({"path": "thread.start"}),
+            ),
+            tool("mcp__goat__goat_task_create", serde_json::Value::Null),
+            tool("goat.goat_thread_start", serde_json::Value::Null),
+        ];
+        for body in &delegated {
+            assert_eq!(work_step(body), Some(Step::Delegated), "{body:?}");
+        }
+        // A plain lookup and the reply tool stay what they were.
+        assert_eq!(
+            work_step(&tool(
+                "mcp__goat__goat_call",
+                serde_json::json!({"path": "thread.list"})
+            )),
+            Some(Step::Lookups)
+        );
+        assert_eq!(
+            work_step(&tool(
+                "mcp__goat__goat_send_to_user",
+                serde_json::Value::Null
+            )),
+            None
+        );
+        let line = progress_line(&Progress::Working(vec![Step::WebSearch, Step::Delegated]))
+            .expect("a working line");
+        assert_eq!(
+            line,
+            "Still on it. So far I've searched the web and handed the longer part to a worker. I'll reply here when it reports back."
+        );
+        for raw in ["task.create", "thread.start", "goat_", "mcp__", "path"] {
+            assert!(!line.contains(raw), "{raw:?} leaked into {line:?}");
+        }
+        assert!(!line.to_lowercase().contains("stuck"), "{line}");
     }
 }
