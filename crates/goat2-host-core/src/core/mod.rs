@@ -864,7 +864,7 @@ struct DiskOverflow {
     aliases: Vec<PathBuf>,
     since: std::time::SystemTime,
     sequence: Option<u64>,
-    _hold: sched::AdmissionHold,
+    _hold: Option<sched::AdmissionHold>,
 }
 
 pub struct Inner {
@@ -5297,7 +5297,7 @@ impl Host {
             && self.inner.opts.pressure_sampler.is_none()
     }
 
-    /// True while a confirmed critical volume outside the bounded table holds new-run admission closed.
+    /// True while a confirmed critical volume outside the bounded table is tracked.
     pub fn disk_overflow_active(&self) -> bool {
         self.inner
             .disk_overflow
@@ -5613,7 +5613,12 @@ impl Host {
                 aliases: Vec::new(),
                 since: now,
                 sequence: None,
-                _hold: self.inner.sched.hold_new_runs(),
+                _hold: self
+                    .inner
+                    .opts
+                    .pressure_settings
+                    .hard_admission_enabled
+                    .then(|| self.inner.sched.hold_new_runs()),
             });
             self.inner.disk_refresh.notify_one();
         }
@@ -5844,6 +5849,7 @@ impl Host {
             .lock()
             .expect("disk overflow")
             .as_ref()
+            && self.inner.opts.pressure_settings.hard_admission_enabled
         {
             if snapshot.level != crate::pressure::Level::Critical {
                 snapshot.since = overflow.since;
@@ -5910,7 +5916,9 @@ impl Host {
 
     /// Whether measured hard pressure or disk overflow holds new runs.
     pub fn new_run_pressure_held(&self) -> bool {
-        self.inner.sched.hard_pressure_held() || self.disk_overflow_active()
+        self.inner.sched.hard_pressure_held()
+            || (self.inner.opts.pressure_settings.hard_admission_enabled
+                && self.disk_overflow_active())
     }
 
     /// Wakes on every pressure reading.
@@ -8015,6 +8023,122 @@ mod disk_integration_tests {
     use goat2_fleet::probe::DiskVolumeKey;
 
     #[test]
+    fn saturated_disk_tracking_respects_disabled_hard_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let store: Arc<dyn crate::store::ThreadStore> =
+            Arc::new(crate::store::LaneAStore::open(path).unwrap().0);
+        let mut opts = HostOptions::new_with_pressure_rollout(
+            path.to_owned(),
+            1,
+            "ui-token".into(),
+            path.display().to_string(),
+            false,
+        );
+        opts.disk_reader = Some(Arc::new(|_| Some((1 << 30, 1024 << 30))));
+        let host = host_with_options(opts, store, path);
+        let now = std::time::SystemTime::now();
+        let interval = Duration::from_secs(60);
+        for n in 0..16 {
+            host.apply_disk_read_at(
+                &path.join(format!("v{n}")),
+                Some((DiskVolumeKey::Device(n), 1 << 30, 1024 << 30)),
+                interval,
+                now,
+                Some(n + 1),
+            );
+        }
+        let extra = path.join("extra");
+        host.apply_disk_read_at(&extra, None, interval, now, Some(17));
+        assert!(!host.new_run_pressure_held());
+        host.inner
+            .disk_sequence_floor
+            .store(18, std::sync::atomic::Ordering::Relaxed);
+        host.apply_disk_read_at(
+            &extra,
+            Some((DiskVolumeKey::Device(99), 1 << 30, 1024 << 30)),
+            interval,
+            now,
+            Some(18),
+        );
+        assert!(!host.new_run_pressure_held());
+        host.apply_disk_read_at(
+            &extra,
+            Some((DiskVolumeKey::Device(99), 1 << 30, 1024 << 30)),
+            interval,
+            now,
+            Some(19),
+        );
+        assert!(!host.pressure().hard_hold);
+        assert!(!host.new_run_pressure_held());
+        assert!(host.admits_new_run());
+    }
+
+    #[test]
+    fn saturated_disk_tracking_holds_and_recovers_when_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let host = host(path);
+        let now = std::time::SystemTime::now();
+        let interval = Duration::from_secs(30);
+        let total = 1024_u64 << 30;
+        for n in 0..16 {
+            host.apply_disk_read_at(
+                &path.join(format!("v{n}")),
+                Some((DiskVolumeKey::Device(n), 40 << 30, total)),
+                interval,
+                now,
+                Some(n + 1),
+            );
+        }
+        let extra = path.join("extra");
+        host.apply_disk_read_at(&extra, None, interval, now, Some(17));
+        assert!(!host.new_run_pressure_held());
+        host.inner
+            .disk_sequence_floor
+            .store(18, std::sync::atomic::Ordering::Relaxed);
+        host.apply_disk_read_at(
+            &extra,
+            Some((DiskVolumeKey::Device(99), 1 << 30, total)),
+            interval,
+            now,
+            Some(18),
+        );
+        assert!(!host.new_run_pressure_held());
+        host.apply_disk_read_at(
+            &extra,
+            Some((DiskVolumeKey::Device(99), 1 << 30, total)),
+            interval,
+            now,
+            Some(19),
+        );
+        assert!(host.pressure().hard_hold);
+        assert!(host.new_run_pressure_held());
+        let mut first = host.inner.sched.acquire(sched::Priority::Human);
+        let mut second = host.inner.sched.acquire(sched::Priority::Human);
+        assert!(matches!(
+            first.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        assert!(matches!(
+            second.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        for (seq, seconds) in [(20, 30), (21, 60), (22, 90), (23, 120)] {
+            host.apply_disk_read_at(
+                &extra,
+                Some((DiskVolumeKey::Device(99), 500 << 30, total)),
+                interval,
+                now + Duration::from_secs(seconds),
+                Some(seq),
+            );
+        }
+        assert!(!host.new_run_pressure_held());
+        assert!(!host.pressure().hard_hold);
+        assert!(first.try_recv().is_ok());
+    }
+
+    #[test]
     fn default_policy_does_not_hard_hold_first_critical_sample() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
@@ -8684,6 +8808,7 @@ mod disk_integration_tests {
             "ui-token".into(),
             home.display().to_string(),
         );
+        opts.pressure_settings.hard_admission_enabled = true;
         let reader_home = home.clone();
         opts.disk_reader = Some(Arc::new(move |path| {
             Some((
@@ -8737,6 +8862,7 @@ mod disk_integration_tests {
             "ui-token".into(),
             home.display().to_string(),
         );
+        opts.pressure_settings.hard_admission_enabled = true;
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let release = Mutex::new(release_rx);
         let reader_home = home.clone();
