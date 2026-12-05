@@ -670,6 +670,8 @@ mod search_tests {
     }
 }
 
+// Its callers are unix-only tests (symlinks).
+#[cfg_attr(not(unix), allow(dead_code))]
 fn names(entries: &[WorkspaceEntry]) -> Vec<(String, WorkspaceEntryKind, bool)> {
     entries
         .iter()
