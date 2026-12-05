@@ -1938,8 +1938,19 @@ async fn registry_post_settle_wake(agent: &str) {
     use goat2_engine_acp::registry::RegistryAgentFlavor;
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
-    let binary = dir.path().join("agy");
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_goat2-acp-mock-agent"), &binary).unwrap();
+    // The agy CLI by its name (`agy.exe` on Windows, which the flavor recognises too).
+    #[cfg(unix)]
+    let binary = {
+        let binary = dir.path().join("agy");
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_goat2-acp-mock-agent"), &binary).unwrap();
+        binary
+    };
+    #[cfg(windows)]
+    let binary = {
+        let binary = dir.path().join("agy.exe");
+        std::fs::copy(env!("CARGO_BIN_EXE_goat2-acp-mock-agent"), &binary).unwrap();
+        binary
+    };
     let mut steps = vec![
         json!({"update":{"sessionUpdate":"tool_call","toolCallId":"ready","title":"ready","kind":"execute","status":"completed"}}),
         json!({"respond":{"stopReason":"end_turn"}}),
