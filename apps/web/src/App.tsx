@@ -31,7 +31,7 @@ import { clock, duration } from "./lib/format.ts";
 import { botChatRows } from "./bot-home/botChatRows.ts";
 import { BotChatTranscriptLayer, BotReplyChip, useBotChatPolish } from "./bot-home/BotChatPolish.tsx";
 import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "./bot-home/BotEmptyState.tsx";
-import { BotLiveStatusFooter, hasActiveBotTool, hasStreamedBotAssistantText } from "./bot-home/BotLiveStatusFooter.tsx";
+import { BotLiveStatusFooter, botDeliveredResultAt, hasActiveBotTool, hasStreamedBotAssistantText } from "./bot-home/BotLiveStatusFooter.tsx";
 import { hasVisibleBotChatActivity } from "./bot-home/botChatText.ts";
 import { addComposerFolders, notifyFileAttachmentsUnavailable, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "./bot-home/Face.tsx";
@@ -86,8 +86,11 @@ import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecov
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { DevImportOfferBanner } from "./onboarding/DevImportOfferBanner.tsx";
 import { FirstRunIdentityGate } from "./onboarding/FirstRunIdentityGate.tsx";
+import { CodeJoinGate } from "./onboarding/CodeJoinGate.tsx";
+import { CodeJoinDock } from "./onboarding/CodeJoinDock.tsx";
 import { useRemoteReadSync } from "./threads/useRemoteReadSync.ts";
 import { useBotModelDock } from "./bot-home/BotModelDock.tsx";
+import { BotStallDock } from "./bot-home/BotStallDock.tsx";
 
 const SettingsRouteContent = lazy(() => import("./settings/SettingsRouteContent.tsx").then((m) => ({ default: m.SettingsRouteContent })));
 
@@ -947,6 +950,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace /></LazyRouteBoundary>}
       {!scene ? <DevImportOfferBanner /> : null}
       {!scene ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}
+      {!scene ? <CodeJoinGate /> : null}
+      {!scene ? <CodeJoinDock /> : null}
       {returnBot && (ui.mode === "settings" || ui.mode === "routines")
         ? <BotReturnBanner bot={returnBot} onReturn={() => setUi({ mode: "bots", botId: returnBot.botId, panelThreadId: null, returnTo: null })} onDismiss={() => setUi({ returnTo: null })} />
         : null}
@@ -1245,6 +1250,9 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     [outbox, thread.starting, handoff.steering, running, fenced, snap.connection, client, welcomeBlocked, welcome.kind, bot.threadId, bot.botId],
   );
   const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
+  // The live run already sent its result: the footer stops saying Thinking under the answer (botDeliveredResultAt).
+  const viewLines = view?.lines;
+  const deliveredResultAt = useMemo(() => botDeliveredResultAt(viewLines), [viewLines]);
   const providerUsage = useProviderUsage(modelSelection);
   const contextUsage = view?.usage?.usage ?? bot.card?.contextUsage ?? null;
   const statusBanners = useMemo(
@@ -1446,8 +1454,9 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
               fenced={fenced}
               awaitingUser={dock.active !== null || thread.openRequests.length > 0}
               running={running || startingTurn}
-              hasActiveTool={hasActiveBotTool(fenced ? BOT_NO_RUNNING : view.running)}
+              hasActiveTool={hasActiveBotTool(fenced ? BOT_NO_RUNNING : view.running, startingTurn ? null : deliveredResultAt)}
               hasStreamedAssistantText={hasStreamedBotAssistantText(fenced ? BOT_NO_STREAMING : view.streaming, view.streamKinds)}
+              resultDelivered={!startingTurn && deliveredResultAt !== null}
               backgroundActiveCount={agents.counts.running}
               onOpenWork={onOpenWork}
             />
@@ -1619,6 +1628,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
       composer={<div style={{ alignItems: "center", backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", minWidth: 0, width: "100%" }}>
         <StatusBanners items={statusBanners} maxWidth={700} paddingInline={24} workspace={bot.card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={bot.card.id} threadId={bot.card.id} worktreePath={bot.card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${bot.card.status}`} /> : null} />
         {modelDock.element}
+        <BotStallDock botId={bot.botId} lines={view?.lines} onOpenTask={onOpenTask} />
         {confirmModel && welcome.kind === "preference" && welcome.selected ? <div role="alert" style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 24px" }}>
           <span>{webTForLocale("welcome.bot.confirmModel", { model: `${welcome.selected.instanceId} · ${welcome.selected.model}` }, locale)}</span>
           <ProviderButton onClick={() => { const selected = welcome.selected; if (!selected) return; void welcome.choose(selected).then((ok) => { if (ok) { setConfirmModel(null); if (confirmModel.sendAfter && latestDraftSignature.current() === confirmModel.draftSignature) void send({ ...(confirmModel.alternateModifier ? { alternateModifier: true } : {}), confirmedPreference: true }); } }); }}>{webTForLocale("welcome.bot.useModel", undefined, locale)}</ProviderButton>

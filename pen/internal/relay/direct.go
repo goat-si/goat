@@ -73,8 +73,9 @@ func (b *tokenBucket) refill(now time.Time, burst, rate float64) {
 // each WebSocket one session, so a client dials it exactly as it dials a relay where the node is online. Sessions go to
 // Accept like an uplink's. The Noise layer authenticates: the listener admits sockets, never members.
 type DirectServer struct {
-	NodeID string
-	Accept chan<- Conn
+	NodeID   string
+	NoisePub string
+	Accept   chan<- Conn
 	// Ctx ends every socket and handoff when it is done (the daemon's run).
 	Ctx context.Context
 	// Logf, when set, logs refused sockets.
@@ -262,9 +263,18 @@ func (s *DirectServer) Server() *http.Server {
 
 type rawConnKey struct{}
 
-// ServeHTTP answers /healthz and upgrades /v1/client/<NodeID>; anything else is 404.
+// ServeHTTP answers node discovery and health requests and upgrades this node's client path.
 func (s *DirectServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
+	case "/v1/node":
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"node": s.NodeID, "noisePub": s.NoisePub})
+		return
 	case "/healthz":
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"ok": true, "direct": true})

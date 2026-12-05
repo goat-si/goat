@@ -283,18 +283,27 @@ export function setCachedWidgetHeight(id: string, height: number): void {
 export function useWidgetWebViewSlot(
   id: string,
   options: {
+    readonly enabled?: boolean | undefined;
     readonly visible: boolean;
     readonly streaming: boolean;
     readonly sizeVisible?: number | undefined;
     readonly pool?: WidgetWebViewLruPool | undefined;
   },
 ): boolean {
+  const enabled = options.enabled ?? true;
   const pool = options.pool ?? mobileWidgetWebViewLru;
-  const subscribe = React.useCallback((listener: () => void) => pool.subscribe(listener), [pool]);
-  const getSnapshot = React.useCallback(() => pool.isActive(id), [pool, id]);
+  const subscribe = React.useCallback(
+    (listener: () => void) => (enabled ? pool.subscribe(listener) : () => undefined),
+    [pool, enabled],
+  );
+  const getSnapshot = React.useCallback(
+    () => (enabled ? pool.isActive(id) : false),
+    [pool, id, enabled],
+  );
   const active = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
   React.useEffect(() => {
+    if (!enabled) return;
     if (pool === mobileWidgetWebViewLru) {
       ensureAppStateSubscription();
     }
@@ -303,13 +312,14 @@ export function useWidgetWebViewSlot(
       streaming: options.streaming,
       sizeVisible: options.sizeVisible,
     });
-  }, [pool, id, options.visible, options.streaming, options.sizeVisible]);
+  }, [pool, id, enabled, options.visible, options.streaming, options.sizeVisible]);
 
   React.useEffect(() => {
+    if (!enabled) return;
     return () => {
       pool.unregisterSlot(id);
     };
-  }, [pool, id]);
+  }, [pool, id, enabled]);
 
   return active;
 }

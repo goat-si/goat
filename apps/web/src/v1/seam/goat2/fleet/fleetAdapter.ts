@@ -33,6 +33,7 @@ export interface Goat2FleetView {
   readonly samples: ReadonlyMap<string, HostSample>;
   /** The host's own record, by machine id (state, version, path). */
   readonly records: ReadonlyMap<string, Goat2FleetMachine>;
+  readonly identityBlockedIds: ReadonlySet<string>;
   /** The host turned the feed off after this snapshot: every machine is last known (the connection is still open). */
   readonly refused: boolean;
   /** Each machine's reading as a host status entry (for heat and Analysis sparklines), by machine id. */
@@ -286,6 +287,7 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
       currentMachineId,
       samples,
       records,
+      identityBlockedIds: new Set((input.alerts ?? []).filter((a) => a.kind === "identity").map((a) => a.machine.nodeId)),
       refused,
       entries,
       observedAt: input === lastInput && lastView !== null ? lastView.observedAt : seenAt,

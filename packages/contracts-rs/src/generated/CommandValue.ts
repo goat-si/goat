@@ -8,6 +8,9 @@ import type { BotProfile } from "./BotProfile.ts";
 import type { BotWorkRow } from "./BotWorkRow.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
 import type { CheckpointRevertResult } from "./CheckpointRevertResult.ts";
+import type { CodeJoinAnswer } from "./CodeJoinAnswer.ts";
+import type { CodeJoinResult } from "./CodeJoinResult.ts";
+import type { CodeJoinStarted } from "./CodeJoinStarted.ts";
 import type { ComputerUseApps } from "./ComputerUseApps.ts";
 import type { ComputerUseControlState } from "./ComputerUseControlState.ts";
 import type { ComputerUsePermissions } from "./ComputerUsePermissions.ts";
@@ -88,6 +91,7 @@ import type { StopHeldTurnOutcome } from "./StopHeldTurnOutcome.ts";
 import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
 import type { StorageMeasurement } from "./StorageMeasurement.ts";
 import type { SubagentActivity } from "./SubagentActivity.ts";
+import type { TailnetPeerList } from "./TailnetPeerList.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
 import type { ThreadDeleteReceipt } from "./ThreadDeleteReceipt.ts";
 import type { ThreadId } from "./ThreadId.ts";
@@ -418,6 +422,22 @@ slackChannel?: SlackChannelResult,
  * Result of `ssh_host_prepare`.
  */
 sshHostPrepare?: SshHostPrepareResult,
+/**
+ * Result of `code_join_start`.
+ */
+codeJoinStarted?: CodeJoinStarted,
+/**
+ * Result of `code_join_finish`.
+ */
+codeJoinResult?: CodeJoinResult,
+/**
+ * Result of `code_join_answer`.
+ */
+codeJoinAnswer?: CodeJoinAnswer,
+/**
+ * Result of `tailnet_peers_list`.
+ */
+tailnetPeers?: TailnetPeerList,
 /**
  * Result of `ssh_hosts_list`.
  */

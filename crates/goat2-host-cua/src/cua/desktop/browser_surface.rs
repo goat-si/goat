@@ -89,6 +89,30 @@ pub fn is_browser(b: &BoundWindow) -> bool {
         ]
         .contains(&name.as_str())
 }
+/// Driver browser tools excluded from the desktop app surface (aligned with the 66-tool surface,
+/// including `browser_key`). Web page interaction must go through `screen.tab()` over CDP.
+pub const EXCLUDED_BROWSER_TOOLS: &[&str] = &[
+    "browser_click",
+    "browser_dialog",
+    "browser_download",
+    "browser_fill_secret",
+    "browser_key",
+    "browser_motion_policy",
+    "browser_navigate",
+    "browser_pointer",
+    "browser_prepare",
+    "browser_select",
+    "browser_set_input_files",
+    "browser_type",
+    "get_browser_state",
+    "page",
+];
+
+/// Returns `true` when `tool` is an excluded driver browser tool (such as `browser_key`).
+pub fn is_excluded_browser_tool(tool: &str) -> bool {
+    EXCLUDED_BROWSER_TOOLS.contains(&tool)
+}
+
 pub fn guarded(method: &str) -> bool {
     matches!(
         method,
@@ -246,7 +270,9 @@ pub fn record(bound: &mut BoundWindow, args: &Value, value: Option<&Value>) {
         id.into(),
         read(
             state,
-            args.get("query").is_none() && args.get("since").is_none(),
+            args.get("query").is_none()
+                && args.get("since").is_none()
+                && args.get("diff_from_snapshot_id").is_none(),
         ),
     ));
     if bound.browser_surface.len() > 4 {

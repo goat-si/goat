@@ -25,8 +25,17 @@ import * as Predicate from "effect/Predicate";
 import { AsyncResult } from "effect/reactivity";
 import Constants from "expo-constants";
 import { useNavigation } from "@react-navigation/native";
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
-import { Platform, View } from "react-native";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 
@@ -37,7 +46,7 @@ import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { uuidv4 } from "../../lib/uuid";
 import { useAssetUrlState } from "../../state/assets";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { useThreadShell } from "../../state/entities";
+import { useQuietThreadShell } from "../../state/entities";
 import { mcpAppEnvironment } from "../../state/mcpApps";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
@@ -49,6 +58,13 @@ import {
   LEGACY_MCP_APP_RECEIVE_GLOBAL,
 } from "@goat/contracts/legacyT3Names";
 import { MCP_APP_INLINE_MAX_HEIGHT, mcpAppInlineHeight } from "./mcpAppSizing";
+import {
+  getCachedWidgetHeight,
+  mobileWidgetWebViewLru,
+  setCachedWidgetHeight,
+  ThreadWidgetVisibilityContext,
+  useWidgetWebViewSlot,
+} from "./widgetWebViewLru";
 
 const ROW_BOTTOM_MARGIN = 8;
 
@@ -120,29 +136,55 @@ export function ThreadMcpApp(props: {
   readonly onExitFullscreen?: () => void;
   readonly height?: number;
 }) {
-  const [height, setHeight] = useState(MCP_APP_INLINE_MAX_HEIGHT);
+  const fullscreen = props.displayMode === "fullscreen";
+  // Equal app content must retain its reference to preserve the live document host.
+  // A different app needs a new document even when its asset URL is unchanged,
+  // so the WebView key moves on with the document key, not only the URL.
+  const [app, setApp] = useState(props.app);
+  const slotId = `mcp-app:${props.itemId}:${app.attachmentId}`;
+  const [height, setHeight] = useState(() =>
+    fullscreen
+      ? MCP_APP_INLINE_MAX_HEIGHT
+      : (getCachedWidgetHeight(`mcp-app:${props.itemId}:${props.app.attachmentId}`) ??
+        MCP_APP_INLINE_MAX_HEIGHT),
+  );
   const [documentKey, setDocumentKeyState] = useState(0);
   // The view keeps its first URL: a re-minted one would reload the app.
   const [uri, setUri] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [navigatedAway, setNavigatedAway] = useState(false);
-  // Equal app content must retain its reference to preserve the live document host.
-  // A different app needs a new document even when its asset URL is unchanged,
-  // so the WebView key moves on with the document key, not only the URL.
-  const [app, setApp] = useState(props.app);
   if (!mcpAppReferencesEqual(app, props.app)) {
+    const nextSlotId = `mcp-app:${props.itemId}:${props.app.attachmentId}`;
     setApp(props.app);
-    setHeight(MCP_APP_INLINE_MAX_HEIGHT);
+    setHeight(
+      fullscreen
+        ? MCP_APP_INLINE_MAX_HEIGHT
+        : (getCachedWidgetHeight(nextSlotId) ?? MCP_APP_INLINE_MAX_HEIGHT),
+    );
     setUri(null);
     setLoaded(false);
     setNavigatedAway(false);
     setDocumentKeyState((value) => value + 1);
   }
-  const fullscreen = props.displayMode === "fullscreen";
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const [closed, setClosed] = useState(false);
   const [presentedFullscreen, setPresentedFullscreen] = useState(false);
+  const feedVisibility = useContext(ThreadWidgetVisibilityContext);
+  const lruEnabled = !fullscreen && !presentedFullscreen && !closed && !navigatedAway;
+  const slotActive = useWidgetWebViewSlot(slotId, {
+    enabled: lruEnabled,
+    visible: lruEnabled && (feedVisibility?.visible ?? true),
+    streaming: false,
+    sizeVisible: lruEnabled ? feedVisibility?.sizeVisible : undefined,
+  });
+  const lruActive = fullscreen || slotActive;
+  // oxlint-disable-next-line goat/react-effect-budget -- persists measured inline height in the module LRU height cache
+  useEffect(() => {
+    if (!fullscreen && (loaded || height !== MCP_APP_INLINE_MAX_HEIGHT)) {
+      setCachedWidgetHeight(slotId, height);
+    }
+  }, [fullscreen, loaded, slotId, height]);
 
   const { themeId, themeAppearance, themeVariables, systemColorsActive } =
     useAppearancePreferences();
@@ -220,7 +262,7 @@ export function ThreadMcpApp(props: {
     reportFailure: false,
   });
   // Read current context per message without rebuilding the host and losing its session.
-  const conversation = useThreadShell(
+  const conversation = useQuietThreadShell(
     scopeThreadRef(props.environmentId, props.conversationThreadId),
   );
   const awaitingUser =
@@ -242,21 +284,58 @@ export function ThreadMcpApp(props: {
   // The attached WebView owns its host; state lets the tool-call effect pair
   // a host only with an atom from a render after that host existed.
   const [host, setHost] = useState<McpAppHost | null>(null);
-  useEffect(() => {
-    const previous = latest.current;
+  // oxlint-disable-next-line goat/react-effect-budget -- keeps ref synced with committed render inputs for host callbacks
+  useLayoutEffect(() => {
     latest.current = live;
-    // Building the context is not free, so resend only when one of its inputs changed.
+  }, [
+    awaitingUser,
+    theme,
+    props,
+    asset,
+    callTool,
+    toolInfoCommand,
+    readResource,
+    updateModelContext,
+    insets,
+    toolDefinition,
+    navigation,
+  ]);
+  const lastHostContextRef = useRef<{
+    readonly host: McpAppHost | null;
+    readonly theme: typeof theme;
+    readonly insets: typeof insets;
+    readonly toolDefinition: typeof toolDefinition;
+    readonly width: number;
+    readonly height: number | undefined;
+    readonly displayMode: "inline" | "fullscreen" | undefined;
+  } | null>(null);
+  useEffect(() => {
+    const previous = lastHostContextRef.current;
+    const next = {
+      host,
+      theme,
+      insets,
+      toolDefinition,
+      width: props.width,
+      height: props.height,
+      displayMode: props.displayMode,
+    };
+    lastHostContextRef.current = next;
+    // Building the context is not free, so resend only when one of its inputs changed on the same host.
     if (
-      previous.theme !== live.theme ||
-      previous.insets !== live.insets ||
-      previous.toolDefinition !== live.toolDefinition ||
-      previous.props.width !== live.props.width ||
-      previous.props.height !== live.props.height ||
-      previous.props.displayMode !== live.props.displayMode
+      previous !== null &&
+      previous.host === host &&
+      host !== null &&
+      (previous.theme !== next.theme ||
+        previous.insets !== next.insets ||
+        previous.toolDefinition !== next.toolDefinition ||
+        previous.width !== next.width ||
+        previous.height !== next.height ||
+        previous.displayMode !== next.displayMode)
     ) {
-      host?.updateHostContext();
+      host.updateHostContext();
     }
-  });
+  }, [host, theme, insets, toolDefinition, props.width, props.height, props.displayMode]);
   // The host sends the call once the app initializes, so a stored item that
   // lands late still reaches it. A completed call can arrive under a new
   // revision, which is a new atom, so the host follows the current one.
@@ -484,7 +563,10 @@ export function ThreadMcpApp(props: {
       setHost(documentHost);
       currentHost.current = documentHost;
       return () => {
-        if (currentHost.current === documentHost) currentHost.current = null;
+        if (currentHost.current === documentHost) {
+          currentHost.current = null;
+          setLoaded(false);
+        }
         // An unmount cannot wait: the request goes out before the view does.
         void documentHost.teardown();
         setHost((current) => (current === documentHost ? null : current));
@@ -543,6 +625,20 @@ export function ThreadMcpApp(props: {
             The {app.server} app left its page and was stopped
           </Text>
         </View>
+      ) : !lruActive ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Restore ${app.server} app`}
+          className="flex-1 items-center justify-center rounded-xl border border-border bg-card px-4"
+          onPress={() => mobileWidgetWebViewLru.touchSlot(slotId)}
+        >
+          <Text className="font-goat-medium text-sm text-foreground" numberOfLines={1}>
+            {app.server}
+          </Text>
+          <Text className="text-xs text-foreground-muted">
+            Tap or scroll to restore app
+          </Text>
+        </Pressable>
       ) : uri !== null && !crashed ? (
         <WebView<object>
           key={`${documentKey}:${generation}:${uri}`}
@@ -588,7 +684,7 @@ export function ThreadMcpApp(props: {
           <Text className="text-sm text-foreground-muted">Unable to load the {app.server} app</Text>
         </View>
       ) : null}
-      {uri !== null && !loaded && !crashed && !navigatedAway ? (
+      {lruActive && uri !== null && !loaded && !crashed && !navigatedAway ? (
         <View pointerEvents="none" className="absolute inset-0 items-center justify-center">
           <AppActivityIndicator />
         </View>

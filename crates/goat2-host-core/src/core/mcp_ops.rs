@@ -1241,8 +1241,207 @@ impl Host {
         match target {
             None => Ok((caller.thread_id.clone(), true)),
             Some(id) if *id == caller.thread_id => Ok((id.clone(), true)),
-            Some(id) => self.own_child(caller, id).map(|card| (card.id, false)),
+            // Its children and the threads it launched here (thread.launch), as for
+            // thread.interrupt: a coordinator archives the lanes it launched.
+            Some(id) => self
+                .own_child_or_launch(caller, id)
+                .map(|card| (card.id, false)),
         }
+    }
+
+    /// The thread a local `thread.resend` answers and the runtime mode it runs under: for an
+    /// outside MCP client its token's ceiling; for a thread, any other thread on this machine
+    /// whose runtime mode is not above the caller's (the local `thread.send` rule,
+    /// docs/lanes/MCP-T3.md section 1).
+    fn resend_target(
+        &self,
+        caller: &Caller,
+        target: &ThreadId,
+    ) -> Result<(ThreadCard, goat2_contracts::RuntimeMode), Box<SurfaceResult>> {
+        let card = self.readable_local_thread(target)?;
+        let ceiling = if let Some(client) = outside_client_for_caller(caller) {
+            client.runtime_mode_ceiling().ok_or_else(|| {
+                Box::new(SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "capability_denied",
+                    "This tool changes the environment, and this MCP client was approved for read-only access.",
+                    false,
+                ))
+            })?
+        } else {
+            if card.id == caller.thread_id {
+                return Err(Box::new(err(
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "a thread cannot answer its own Retry or drop",
+                )));
+            }
+            self.inner
+                .store
+                .card(&caller.thread_id)
+                .map(|c| c.engine.runtime_mode)
+                .ok_or_else(|| {
+                    Box::new(err(
+                        ErrorCode::NotFound,
+                        "thread_not_found",
+                        "caller thread not found",
+                    ))
+                })?
+        };
+        if crate::bot::routing::exceeds(&ceiling, &card.engine.runtime_mode) {
+            return Err(Box::new(SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "runtime_mode_escalation_denied",
+                format!(
+                    "Thread {} runs in {} mode, above the caller's {} mode; nothing was changed.",
+                    card.id,
+                    card.engine.runtime_mode.as_str(),
+                    ceiling.as_str()
+                ),
+                false,
+            )));
+        }
+        Ok((card, ceiling))
+    }
+
+    /// Answers thread `id`'s pending "The engine could not start. Retry or drop?" with `choice`
+    /// as `answered_by`, never when the thread runs above `ceiling` (checked in its actor). Only
+    /// that hold: nothing reached the engine, so a resend is safe. A "Not sure a message reached
+    /// the agent" hold stays with the person (a resend could do the work twice). Local and peer
+    /// `thread.resend` both end here.
+    pub(crate) async fn apply_thread_resend(
+        &self,
+        id: &ThreadId,
+        choice: crate::api::ResendChoice,
+        ceiling: goat2_contracts::RuntimeMode,
+        answered_by: String,
+    ) -> SurfaceResult {
+        use goat2_contracts::{RequestKind, RequestOutcome};
+        let Some(fold) = self.inner.store.fold(id) else {
+            return err(ErrorCode::NotFound, "thread_not_found", "thread not found");
+        };
+        let resends: Vec<_> = fold
+            .open_requests
+            .iter()
+            .filter(|r| r.kind == RequestKind::Resend)
+            .collect();
+        let Some(hold) = resends
+            .iter()
+            .find(|r| r.summary == super::actor::START_FAILED_SUMMARY)
+        else {
+            if !resends.is_empty() {
+                return err(
+                    ErrorCode::PermissionDenied,
+                    "human_required",
+                    format!(
+                        "Thread {id} asks whether to resend a message that may already have reached its agent; only the person resends or drops that."
+                    ),
+                );
+            }
+            return err(
+                ErrorCode::FailedPrecondition,
+                "no_pending_resend",
+                format!(
+                    "Thread {id} has no pending \"The engine could not start. Retry or drop?\"; nothing was changed."
+                ),
+            );
+        };
+        let request_id = hold.request_id.clone();
+        let run_id = hold.run_id.clone();
+        let resolution = super::actor::Resolution {
+            request_id: request_id.clone(),
+            outcome: match choice {
+                crate::api::ResendChoice::Resend => RequestOutcome::Resend,
+                crate::api::ResendChoice::Drop => RequestOutcome::Dropped,
+            },
+            option_id: None,
+            text: Some(clamp_chars(
+                &format!("{} by {answered_by}", choice.as_str()),
+                goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS,
+            )),
+            answers: None,
+            answered_by: Some(answered_by),
+        };
+        match ask(self, id, |tx| {
+            Msg::ResolveWithCeiling(resolution, ceiling, tx)
+        })
+        .await
+        {
+            Ok(()) => SurfaceResult::ok(json!({
+                "threadId": id,
+                "choice": choice.as_str(),
+                "requestId": request_id,
+                "runId": run_id,
+            })),
+            Err(r) => {
+                let e = crate::api::command_error(r.code, r.message);
+                SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
+            }
+        }
+    }
+
+    /// An archived thread asks nobody to resend any more: every open Retry or drop of thread `id`
+    /// is dropped (its held messages are discarded), recorded as dropped by `by`, each only
+    /// while the thread's runtime mode is within `ceiling` (checked in its actor, as the archive
+    /// was): a raise between the archive and the drop leaves the hold for the person.
+    pub(crate) async fn drop_resends_on_archive(
+        &self,
+        id: &ThreadId,
+        by: &str,
+        ceiling: goat2_contracts::RuntimeMode,
+    ) {
+        use goat2_contracts::{RequestKind, RequestOutcome};
+        // The side chats the archive took along are archived too.
+        let mut threads = vec![id.clone()];
+        threads.extend(
+            self.inner
+                .store
+                .cards()
+                .into_iter()
+                .filter(|side| side.side_chat_of.as_ref() == Some(id) && side.archived_at.is_some())
+                .map(|side| side.id),
+        );
+        for thread in threads {
+            let Some(fold) = self.inner.store.fold(&thread) else {
+                continue;
+            };
+            for hold in fold
+                .open_requests
+                .into_iter()
+                .filter(|r| r.kind == RequestKind::Resend)
+            {
+                let resolution = super::actor::Resolution {
+                    request_id: hold.request_id,
+                    outcome: RequestOutcome::Dropped,
+                    option_id: None,
+                    text: Some(clamp_chars(
+                        &format!("dropped: the thread was archived by {by}"),
+                        goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS,
+                    )),
+                    answers: None,
+                    answered_by: Some(by.to_owned()),
+                };
+                if let Err(refusal) = ask(self, &thread, |tx| {
+                    Msg::ResolveWithCeiling(resolution, ceiling.clone(), tx)
+                })
+                .await
+                {
+                    tracing::warn!(thread = %thread, reason = %refusal.message, "an archived thread's Retry or drop stayed open");
+                }
+            }
+        }
+    }
+
+    /// Who a thread's MCP call acts as, in the words the thread's log keeps.
+    pub(crate) fn caller_label(&self, caller: &Caller) -> String {
+        if outside_client_for_caller(caller).is_some() {
+            return "an MCP client".to_owned();
+        }
+        self.inner
+            .store
+            .card(&caller.thread_id)
+            .map(|c| format!("thread \"{}\" ({})", c.title, c.id))
+            .unwrap_or_else(|| format!("thread {}", caller.thread_id))
     }
 
     /// Atomically applies an outside client's `pin` / `unpin` / `archive` / `unarchive` action
@@ -7348,6 +7547,65 @@ impl McpHost for Host {
         )
     }
 
+    async fn authorize_thread_resend(
+        &self,
+        caller: &Caller,
+        args: &crate::api::ThreadResendArgs,
+    ) -> Result<(), crate::api::SurfaceError> {
+        // A thread on another machine is authorized there (its launch binding, or a full peer).
+        match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => {}
+            Err(SurfaceResult::Error { error }) => return Err(error),
+            Err(_) => {
+                return Err(SurfaceError::new(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "invalid host",
+                    false,
+                ));
+            }
+        }
+        self.resend_target(caller, &args.thread_id)
+            .map(|_| ())
+            .map_err(refusal)
+    }
+
+    /// `thread.resend` (GOAT 2; GOAT 1 had no agent answer to a failed start, its resend was
+    /// automatic and bounded: SelectRecoveryResends.ts:24-90 @ 916b5ccc1b2). Answers the target's
+    /// "The engine could not start. Retry or drop?" on this machine, or with `host` on the
+    /// machine that owns it.
+    async fn thread_resend(
+        &self,
+        caller: &Caller,
+        args: crate::api::ThreadResendArgs,
+    ) -> SurfaceResult {
+        match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+            Ok(Some(peer_host)) => {
+                return crate::mcp::remote_dispatch::thread_resend_remote(
+                    self, caller, &peer_host, args,
+                )
+                .await;
+            }
+            Ok(None) => {}
+            Err(e) => return e,
+        }
+        if let Err(error) = self.resend_target(caller, &args.thread_id) {
+            return *error;
+        }
+        // The caller's run must still be live while the answer is applied.
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        let (card, ceiling) = match self.resend_target(caller, &args.thread_id) {
+            Ok(target) => target,
+            Err(error) => return *error,
+        };
+        self.apply_thread_resend(&card.id, args.choice, ceiling, self.caller_label(caller))
+            .await
+    }
+
     async fn authorize_thread_organize(
         &self,
         caller: &Caller,
@@ -7413,7 +7671,7 @@ impl McpHost for Host {
             if let Err(error) = self.organize_target(caller, &args) {
                 return *error;
             }
-        } else if !own && let Err(error) = self.own_child(caller, &id) {
+        } else if !own && let Err(error) = self.own_child_or_launch(caller, &id) {
             return *error;
         }
         // The caller's own actor takes this fence to end its run: waiting on that actor while
@@ -7469,6 +7727,7 @@ impl McpHost for Host {
                 );
             }
             other => {
+                let archiving = matches!(other, In::Archive { .. });
                 if let Some(ref client) = outside_client {
                     let Some(ceiling) = client.runtime_mode_ceiling() else {
                         return SurfaceResult::err(
@@ -7478,7 +7737,12 @@ impl McpHost for Host {
                             false,
                         );
                     };
-                    return self.apply_outside_client_organize(&id, other, &ceiling);
+                    let result = self.apply_outside_client_organize(&id, other, &ceiling);
+                    if archiving && matches!(result, SurfaceResult::Ok { .. }) {
+                        self.drop_resends_on_archive(&id, &self.caller_label(caller), ceiling)
+                            .await;
+                    }
+                    return result;
                 }
                 let key = format!("mcp:{}:organize:{}", caller.thread_id, new_id("call"));
                 let frame = match other {
@@ -7507,10 +7771,25 @@ impl McpHost for Host {
                     _ => unreachable!("handled above"),
                 };
                 return match super::commands::handle(self, frame).await {
-                    Ok(_) => match self.inner.store.card(&id) {
-                        Some(card) => sequence(&card),
-                        None => err(ErrorCode::NotFound, "thread_not_found", "thread not found"),
-                    },
+                    Ok(_) => {
+                        // The caller's own runtime mode bounds what it may discard.
+                        if archiving
+                            && let Some(ceiling) = self
+                                .inner
+                                .store
+                                .card(&caller.thread_id)
+                                .map(|c| c.engine.runtime_mode)
+                        {
+                            self.drop_resends_on_archive(&id, &self.caller_label(caller), ceiling)
+                                .await;
+                        }
+                        match self.inner.store.card(&id) {
+                            Some(card) => sequence(&card),
+                            None => {
+                                err(ErrorCode::NotFound, "thread_not_found", "thread not found")
+                            }
+                        }
+                    }
                     Err(e) => SurfaceResult::err(e.code, e.reason, e.message, e.retryable),
                 };
             }

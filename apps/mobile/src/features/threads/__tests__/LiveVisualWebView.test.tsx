@@ -214,6 +214,7 @@ import {
   MAX_ACTIVE_MOBILE_WEBVIEWS_MEMORY_WARNING,
   MAX_ACTIVE_MOBILE_WEBVIEWS_NORMAL,
   mobileWidgetWebViewLru,
+  useWidgetWebViewSlot,
 } from "../widgetWebViewLru";
 
 function extractSecretFromShell(html: string): string {
@@ -890,6 +891,48 @@ describe("LiveVisualWebView component lifecycle", () => {
     ) as HTMLButtonElement | null;
     expect(restoreBtn).not.toBeNull();
     expect(restoreBtn?.parentElement?.style.height).toBe("310px");
+  });
+
+  it("does not register or clobber a shared slot id when useWidgetWebViewSlot has enabled=false", async () => {
+    const pool = createWidgetWebViewLruPool();
+    function SlotProbe(props: {
+      readonly id: string;
+      readonly enabled: boolean;
+      readonly testId: string;
+    }) {
+      const active = useWidgetWebViewSlot(props.id, {
+        enabled: props.enabled,
+        visible: true,
+        streaming: false,
+        pool,
+      });
+      return <span data-testid={props.testId}>{active ? "active" : "inactive"}</span>;
+    }
+
+    await act(async () =>
+      root.render(
+        <>
+          <SlotProbe id="shared-slot" enabled={true} testId="inline" />
+          <SlotProbe id="shared-slot" enabled={false} testId="fullscreen" />
+        </>,
+      ),
+    );
+    expect(pool.isActive("shared-slot")).toBe(true);
+    expect(container.querySelector('[data-testid="inline"]')?.textContent).toBe("active");
+    expect(container.querySelector('[data-testid="fullscreen"]')?.textContent).toBe("inactive");
+
+    // Unmounting the disabled fullscreen caller must NOT unregister the active inline slot.
+    await act(async () =>
+      root.render(<SlotProbe id="shared-slot" enabled={true} testId="inline" />),
+    );
+    expect(pool.isActive("shared-slot")).toBe(true);
+
+    // Disabling the inline caller releases its slot immediately.
+    await act(async () =>
+      root.render(<SlotProbe id="shared-slot" enabled={false} testId="inline" />),
+    );
+    expect(pool.isActive("shared-slot")).toBe(false);
+    expect(pool.getActiveCount()).toBe(0);
   });
 });
 

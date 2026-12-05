@@ -6,7 +6,7 @@ import { findThreadCard, threadKey, threadKeyParts } from "./threadIdentity.ts";
 import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "./threadCwd.ts";
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import type { StorageCleanupReport, StorageCleanupSettingsPatch } from "./wire.ts";
-import type { MachineIdentity, ProjectCloneSnapshot, SourceControlCloneProtocol, SshConnectResult, SshForgetResult, SshHostList } from "@goat2/contracts-rs";
+import type { MachineIdentity, ProjectCloneSnapshot, SourceControlCloneProtocol, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer } from "@goat2/contracts-rs";
 import { hostStatusBotModelPolicy, remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
@@ -3279,6 +3279,10 @@ export class HostClient {
   watchSshConnectCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "sshConnect"); }
   /** host_status.machineIdentity: this host answers identity_read / identity_set (owner and machine name). */
   watchMachineIdentityCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "machineIdentity"); }
+  /** host_status.tailnetPeers: this host answers tailnet_peers_list (this tailnet's machines not in this fleet yet). */
+  watchTailnetPeersCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "tailnetPeers"); }
+  /** host_status.codeJoin: this host answers code_join_start / code_join_finish / code_join_answer (Pen v1.10). */
+  watchCodeJoinCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "codeJoin"); }
   getRemoteThreadContextSupported(): boolean | null { return this.remoteThreadContextSupported; }
   /** S5c-C1b host_status.botModelPolicy: send modelOverride / approvedFallbacks only while this is true. */
   watchBotModelPolicyCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "botModelPolicy"); }
@@ -3964,6 +3968,42 @@ export class HostClient {
   async sshForget(alias: string): Promise<{ readonly ok: true; readonly value: SshForgetResult } | { readonly ok: false; readonly message: string }> {
     const result = await this.command({ type: "ssh_forget", alias } as CommandBody);
     const value = (result.value as { sshForget?: SshForgetResult } | undefined)?.sshForget;
+    if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not answer." };
+    return { ok: true, value };
+  }
+
+  /** This tailnet's online machines that are not in this fleet yet, GOAT ones first (tailnet_peers_list; never replayed
+   * by the host, which reads Tailscale and asks each device again). */
+  async tailnetPeersList(): Promise<{ readonly ok: true; readonly value: TailnetPeerList } | { readonly ok: false; readonly message: string }> {
+    const result = await this.command({ type: "tailnet_peers_list" } as CommandBody, newId(), { readOnly: true });
+    const value = (result.value as { tailnetPeers?: TailnetPeerList } | undefined)?.tailnetPeers;
+    if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not list tailnet machines." };
+    return { ok: true, value };
+  }
+
+  /** Join the fleet of the GOAT machine at a tailnet address with a six-digit code (code_join_start): the code both
+   * screens show. The join waits on the host until codeJoinFinish. */
+  async codeJoinStart(input: { readonly address: string; readonly name?: string }): Promise<{ readonly ok: true; readonly value: CodeJoinStarted } | { readonly ok: false; readonly message: string }> {
+    // The host reads the other machine's key, dials it and runs the handshake before it answers.
+    const result = await this.command({ type: "code_join_start", ...input } as CommandBody, newId(), { timeoutMs: 60_000 });
+    const value = (result.value as { codeJoinStarted?: CodeJoinStarted } | undefined)?.codeJoinStarted;
+    if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not answer." };
+    return { ok: true, value };
+  }
+
+  /** End a started code join (code_join_finish): confirm when the codes match (then wait, up to 10 minutes, for the
+   * other machine's person), or not when they differ. */
+  async codeJoinFinish(joinId: string, confirm: boolean): Promise<{ readonly ok: true; readonly value: CodeJoinResult } | { readonly ok: false; readonly message: string }> {
+    const result = await this.command({ type: "code_join_finish", joinId, confirm } as CommandBody, newId(), { timeoutMs: 12 * 60_000, retainWhileConnected: true });
+    const value = (result.value as { codeJoinResult?: CodeJoinResult } | undefined)?.codeJoinResult;
+    if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not answer." };
+    return { ok: true, value };
+  }
+
+  /** Accept or decline a machine waiting in host_status.codeJoins (code_join_answer). */
+  async codeJoinAnswer(id: string, accept: boolean): Promise<{ readonly ok: true; readonly value: CodeJoinAnswer } | { readonly ok: false; readonly message: string }> {
+    const result = await this.command({ type: "code_join_answer", id, accept } as CommandBody);
+    const value = (result.value as { codeJoinAnswer?: CodeJoinAnswer } | undefined)?.codeJoinAnswer;
     if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not answer." };
     return { ok: true, value };
   }

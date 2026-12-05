@@ -13,7 +13,7 @@ import type { BotWorkRow, ProjectCloneSnapshot, WorktreeInventory, PullRequestSu
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, REPLAY_MAX_BYTES, isKnownTurnItem, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, MachineNewThreadOptions, MachineIdentity, MachineRef, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, SshHostEntry, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, MachineNewThreadOptions, MachineIdentity, MachineRef, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, SshHostEntry, TailnetPeerList, CodeJoinRequest, CodeJoinOutcome, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
@@ -494,12 +494,29 @@ export class FakeHost implements Transport {
    * botStallAlerts (unless advertise is false: rows from a host that does not say it keeps the ledger), then the bot's
    * rows on the cards subscription (bot_work_changed). */
   private botWatchdog = false;
+  private botWorkRows = new Map<string, BotWorkRow[]>();
+  /** work_stall_wait commands the host took (tests read them). */
+  readonly stallWaits: Array<{ threadId: string; runId: string; lastActivityAt: string }> = [];
   serveBotWork(botId: string, rows: ReadonlyArray<BotWorkRow>, advertise = true) {
+    this.botWorkRows.set(botId, [...rows]);
     if (advertise && !this.botWatchdog) {
       this.botWatchdog = true;
       for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
     }
     for (const sub of this.cardSubs) this.emit({ type: "bot_work_changed", subId: sub, botId, rows: [...rows] });
+  }
+  /** S2: the watchdog's notice on the bot's own thread about a worker quiet since lastActivityAt (user.notified notice,
+   * source watchdog, stall), as goat2-host writes it. */
+  notifyStall(botId: string, workerThreadId: string, lastActivityAt: string) {
+    const bot = this.world.bots.find((b) => b.botId === botId);
+    const t = bot ? this.world.threads[bot.sessionThreadId] : undefined;
+    const w = this.world.threads[workerThreadId];
+    if (!t || !w) throw new Error("no such bot or worker");
+    const runId = w.card.activeRunId ?? "r-stalled";
+    this.append(t, { type: "user.notified", runId: null, kind: "notice", source: "watchdog",
+      text: '"' + w.card.title + '" has made no progress for 20 minutes. It may be stuck: stop it, or keep waiting.',
+      stall: { threadId: workerThreadId, runId, lastActivityAt } });
+    this.touch(t, {});
   }
   servePhones() {
     this.phonesServed = true;
@@ -551,6 +568,9 @@ export class FakeHost implements Transport {
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
       ...(this.machineIdentity !== null ? { machineIdentity: true } : {}),
       ...(this.sshScene !== null ? { sshConnect: true } : {}),
+      ...(this.tailnetPeers !== null ? { tailnetPeers: true } : {}),
+      ...(this.codeJoinScene !== null ? { codeJoin: true } : {}),
+      ...(this.codeJoinScene !== null && this.codeJoinScene.waiting.length > 0 ? { codeJoins: this.codeJoinScene.waiting.map((r) => ({ ...r })) } : {}),
       ...(this.botWatchdog ? { botWorkLedger: true, botStallAlerts: true } : {}),
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
@@ -675,6 +695,32 @@ export class FakeHost implements Transport {
   }
   setTailscale(tailscale: MachineIdentity["tailscale"]) {
     if (this.machineIdentity !== null) this.machineIdentity = { ...this.machineIdentity, tailscale };
+  }
+
+  /** This tailnet's machines not in this fleet yet, as goat2-host answers tailnet_peers_list (host_status.tailnetPeers).
+   * Off until serveTailnetPeers(); the host reads Tailscale again on every call, so a later serveTailnetPeers() is
+   * what the next list says. */
+  private tailnetPeers: TailnetPeerList | null = null;
+  serveTailnetPeers(list: TailnetPeerList) {
+    const first = this.tailnetPeers === null;
+    this.tailnetPeers = { tailscale: list.tailscale, peers: list.peers.map((peer) => ({ ...peer })) };
+    if (first) for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+
+  /** Joining with a six-digit code as goat2-host answers it (host_status.codeJoin, Pen v1.10): code_join_start answers
+   * `code`, code_join_finish with confirm ends with `outcome` (joined makes machineIdentity.machines 2), without
+   * confirm with cancelled; `waiting` is what host_status.codeJoins lists, and code_join_answer takes a request out.
+   * Every code join command lands in codeJoinCalls. Off until serveCodeJoin(). */
+  private codeJoinScene: { code: string; nodeId: string; outcome: CodeJoinOutcome; waiting: CodeJoinRequest[] } | null = null;
+  readonly codeJoinCalls: Array<Record<string, unknown>> = [];
+  serveCodeJoin(scene: { code: string; nodeId: string; outcome: CodeJoinOutcome; waiting?: CodeJoinRequest[] }) {
+    this.codeJoinScene = { ...scene, waiting: (scene.waiting ?? []).map((r) => ({ ...r })) };
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  setCodeJoinWaiting(waiting: CodeJoinRequest[]) {
+    if (this.codeJoinScene === null) return;
+    this.codeJoinScene = { ...this.codeJoinScene, waiting: waiting.map((r) => ({ ...r })) };
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
 
   /** Add a machine over SSH as goat2-host answers it (host_status.sshConnect): the hosts it lists, a host key to review
@@ -1670,6 +1716,33 @@ export class FakeHost implements Transport {
         return this.sshConnect(frame);
       case "ssh_forget":
         return this.fail("not_available", "Add a machine over SSH needs a real host.");
+      // A code join needs a real Pen node; only the serveCodeJoin() scene answers.
+      case "code_join_start":
+        this.codeJoinCalls.push({ ...frame });
+        if (this.codeJoinScene === null) return this.fail("not_available", "Joining with a code needs a real host.");
+        return this.ok({ codeJoinStarted: { joinId: "JJJJJJJJJJJJJJJJ", code: this.codeJoinScene.code, nodeId: this.codeJoinScene.nodeId } });
+      case "code_join_finish": {
+        this.codeJoinCalls.push({ ...frame });
+        if (this.codeJoinScene === null) return this.fail("not_available", "Joining with a code needs a real host.");
+        if (!frame.confirm) return this.ok({ codeJoinResult: { outcome: "cancelled" } });
+        const outcome = this.codeJoinScene.outcome;
+        if (outcome === "joined" && this.machineIdentity !== null) this.machineIdentity = { ...this.machineIdentity, machines: 2 };
+        return this.ok({ codeJoinResult: outcome === "joined" ? { outcome, machines: 2 } : outcome === "failed" ? { outcome, message: "the other machine closed the session" } : { outcome } });
+      }
+      case "code_join_answer": {
+        this.codeJoinCalls.push({ ...frame });
+        if (this.codeJoinScene === null) return this.fail("not_available", "Joining with a code needs a real host.");
+        const listed = this.codeJoinScene.waiting.some((r) => r.id === frame.id);
+        this.codeJoinScene = { ...this.codeJoinScene, waiting: this.codeJoinScene.waiting.filter((r) => r.id !== frame.id) };
+        queueMicrotask(() => { for (const subId of this.hostStatusSubs) this.emitHostStatus(subId); });
+        return this.ok({ codeJoinAnswer: { id: frame.id, state: listed ? (frame.accept ? "accepted" : "declined") : "absent" } });
+      }
+      // Tailscale's peer list and the GOAT probes need a real host; only the serveTailnetPeers() scene answers.
+      case "tailnet_peers_list":
+        if (this.tailnetPeers !== null) {
+          return this.ok({ tailnetPeers: { tailscale: this.tailnetPeers.tailscale, peers: this.tailnetPeers.peers.map((peer) => ({ ...peer })) } });
+        }
+        return this.fail("not_available", "Tailnet machines need a real host.");
       // The owner and machine name live in a real Pen node; only the serveMachineIdentity() scene answers them.
       case "identity_read":
         if (this.machineIdentity !== null) return this.ok({ identity: { ...this.machineIdentity } });
@@ -2057,7 +2130,20 @@ export class FakeHost implements Transport {
           ? this.ok()
           : this.fail("not_available", "This machine is not available in the demo.");
       case "set_machine_enabled":
-        return this.fail("not_available", "This machine setting is not available in the demo.");
+      case "retry_machine": {
+        const snapshot = this.fleetOverride;
+        const index = snapshot?.machines.findIndex((m) => m.status.machine.nodeId === frame.machine.nodeId) ?? -1;
+        const machine = index > 0 ? snapshot?.machines[index] : undefined;
+        const status = machine?.status;
+        const blocked = snapshot?.alerts?.some((a) => a.kind === "identity" && a.machine.nodeId === frame.machine.nodeId);
+        if (!snapshot || !machine || !status || blocked || (frame.type === "set_machine_enabled" ? status.enabled === undefined : status.link === undefined || status.enabled === false)) {
+          return this.fail("not_available", "This machine setting is not available in the demo.");
+        }
+        const link = status.link === undefined ? undefined : { phase: frame.type === "set_machine_enabled" && !frame.enabled ? "idle" : "reconnecting" };
+        const nextStatus = { ...status, ...(frame.type === "set_machine_enabled" ? { enabled: frame.enabled } : {}), ...(link === undefined ? {} : { link }) };
+        this.showFleetSnapshot({ ...snapshot, machines: snapshot.machines.map((m, i) => i === index ? { ...m, status: nextStatus } : m) });
+        return this.ok();
+      }
       case "terminal_open_tui":
         return this.openTui(frame);
       case "terminal_list":
@@ -2141,6 +2227,18 @@ export class FakeHost implements Transport {
         const stillOpen = this.openRequestIds(t).size > 0;
         this.touch(t, { status: stillOpen ? "needs_you" : this.activeRun(t) ? "running" : "idle", needsYou: stillOpen ? t.card.needsYou : null });
         return this.ok({ threadId: t.card.id, requestId: frame.requestId });
+      }
+      case "work_stall_wait": {
+        for (const [botId, rows] of this.botWorkRows) {
+          const i = rows.findIndex((r) => r.threadId === frame.threadId && r.state === "no_progress" && Date.parse(r.since) === Date.parse(frame.lastActivityAt));
+          if (i < 0) continue;
+          const next = rows.map((r, j) => (j === i ? { ...r, state: "working", since: this.opts.now() } : r));
+          this.botWorkRows.set(botId, next);
+          this.stallWaits.push({ threadId: frame.threadId, runId: frame.runId, lastActivityAt: frame.lastActivityAt });
+          for (const sub of this.cardSubs) this.emit({ type: "bot_work_changed", subId: sub, botId, rows: next });
+          return this.ok({});
+        }
+        return this.unavailable("stall_not_found", "not_found", "This work is not stalled any more.");
       }
       case "stop_thread": {
         const t = this.world.threads[frame.threadId];

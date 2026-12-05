@@ -2234,6 +2234,7 @@ dependencies = [
  "futures-util",
  "goat2-contracts",
  "goat2-engine-api",
+ "goat2-host-kit",
  "schemars 0.8.22",
  "serde",
  "serde_json",
