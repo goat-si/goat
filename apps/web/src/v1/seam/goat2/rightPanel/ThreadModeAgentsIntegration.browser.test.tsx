@@ -221,6 +221,9 @@ it('opens native detail without a child and reads progress and result separately
     nativeRow.click()
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toContain('Reading files'))
     expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toContain('Review complete')
-    expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toMatch(/can't take messages yet|has finished/)
+    // GOAT 1 shows a provider-native subagent's ProviderSubagentBar where the composer goes ("Runs on its own" and its
+    // status; ChatView.tsx:1821-1823, ProviderSubagentBar.tsx:66-68 @ 916b5ccc1b2), not a disabled composer.
+    expect(document.querySelector('[aria-label="Agent detail"] [data-agent-provider-bar]')?.textContent).toContain('Runs on its own')
+    expect(document.querySelector('[aria-label="Agent detail"] [data-goat2-composer]')).toBeNull()
   } finally { root.unmount(); useRightPanelStore.getState().removeThread(ref); client.close(); host.remove() }
 })
