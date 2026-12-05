@@ -286,7 +286,7 @@ impl DeviceService {
         if !self.is_enabled() {
             return Err(DeviceError::host_unavailable(
                 host,
-                "Device support is off. Enable it in the Device panel before installing or starting device tools.",
+                "Device support is off. Enable it in Settings → Devices → Device support or the Device panel before installing or starting device tools.",
             ));
         }
         let result = self

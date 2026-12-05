@@ -16,10 +16,11 @@ use crate::device::{
 };
 use crate::screen::app_port::AppImage;
 
-/// Refusal copy matching GOAT 1 `toolAvailability.ts` (`AGENT_DEVICE_ACCESS_OFF`).
-pub const AGENT_DEVICE_ACCESS_OFF: &str = "Agent device access is off for this thread. Only a person can turn it on, in Settings → Integrations → Devices → Agent device access (a project can override it). Ask the user to turn it on, and stop device work until they do.";
+/// Refusal copy from GOAT 1 `toolAvailability.ts:25` (`AGENT_DEVICE_ACCESS_OFF`) @ 916b5ccc1b2, naming GOAT 2's
+/// Settings → Devices page instead of v1's Settings → Integrations → Devices.
+pub const AGENT_DEVICE_ACCESS_OFF: &str = "Agent device access is off for this thread. Only a person can turn it on, in Settings → Devices → Agent device access (a project can override it). Ask the user to turn it on, and stop device work until they do.";
 
-const DEVICE_SUPPORT_OFF: &str = "Device support is off. Ask the user to enable it in the Device panel before installing or starting device tools.";
+const DEVICE_SUPPORT_OFF: &str = "Device support is off. Ask the user to enable it in Settings → Devices → Device support or the Device panel before installing or starting device tools.";
 
 // `DEVICE_PATHS` and `handles` live in goat2-host-ports (the router and core both route by them).
 pub use goat2_host_ports::mcp::device_dispatch::*;
