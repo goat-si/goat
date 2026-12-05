@@ -6388,6 +6388,22 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             if let Err(msg) = goat2_contracts::validate_composer_context_records(&context_records) {
                 return Err(command_error(Reason::InvalidRequest, msg).into());
             }
+            if let Some(bot) = crate::bot::registry::bot_of_thread(host, &thread_id)
+                && bot.role == goat2_contracts::BotRole::Main
+            {
+                let prefs = host.inner.appearance.read_preferences().map_err(|_| {
+                    command_error(Reason::NotAvailable, "Could not read client preferences.")
+                })?;
+                if prefs.onboarding_completed_at.is_some()
+                    && crate::bot::registry::default_model_chosen_by_host(host, &bot)
+                {
+                    return Err(command_error(
+                        Reason::NotAllowed,
+                        "Choose a model for GOAT before sending your message.",
+                    )
+                    .into());
+                }
+            }
             if crate::bot::registry::bot_of_thread(host, &thread_id)
                 .is_some_and(|b| b.archived_at.is_some())
             {
@@ -10942,6 +10958,138 @@ impl Host {
 mod dedupe_tests {
 
     use super::*;
+
+    #[tokio::test]
+    async fn onboarding_skipped_main_send_is_refused_before_attachments() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let main = host
+            .bots_snapshot()
+            .into_iter()
+            .find(|b| b.role == goat2_contracts::BotRole::Main)
+            .unwrap();
+        host.inner
+            .appearance
+            .update_preferences(
+                serde_json::from_value(
+                    serde_json::json!({"onboardingCompletedAt":"2026-12-05T00:00:00Z"}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let frame = serde_json::from_value(serde_json::json!({"type":"send_input","reqId":"r","clientRequestId":"onboarding-send","threadId":main.session_thread_id,"text":"hello","mode":"followup","attachments":[{"type":"file","id":"missing","name":"missing.txt","mimeType":"text/plain","sizeBytes":1}]})).unwrap();
+        let error = host.command(frame).await.unwrap_err();
+        assert_eq!(error.reason, "not_allowed");
+        assert!(
+            host.inner
+                .store
+                .read_after(&main.session_thread_id, 0)
+                .unwrap()
+                .iter()
+                .all(|l| !matches!(l.event, LogEvent::InputAccepted(_)))
+        );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn onboarding_main_send_compatibility_and_unreadable_preferences() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+
+        for case in [
+            "legacy",
+            "same",
+            "alternate",
+            "unreadable",
+            "other",
+            "history",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            if case == "unreadable" {
+                std::fs::create_dir_all(dir.path().join("settings")).unwrap();
+                std::fs::write(dir.path().join("settings/client.json"), b"not json").unwrap();
+            }
+            let (store, _) = LaneAStore::open(dir.path()).unwrap();
+            let host = Host::open(
+                HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+                Arc::new(store),
+                Arc::new(FakeEngine::new(FakeScript::default())),
+                StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap();
+            host.start(&[]).await.unwrap();
+            let main = host
+                .bots_snapshot()
+                .into_iter()
+                .find(|b| b.role == goat2_contracts::BotRole::Main)
+                .unwrap();
+            if case == "history" {
+                let first = serde_json::from_value(serde_json::json!({"type":"send_input","reqId":"first","clientRequestId":"first","threadId":main.session_thread_id,"text":"hello","mode":"followup"})).unwrap();
+                host.command(first).await.unwrap();
+            }
+            if case != "legacy" && case != "unreadable" {
+                host.inner
+                    .appearance
+                    .update_preferences(
+                        serde_json::from_value(
+                            serde_json::json!({"onboardingCompletedAt":"2026-12-05T00:00:00Z"}),
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap();
+            }
+            if case == "same" || case == "alternate" {
+                let mut selection = main.default_model_selection.clone();
+                if case == "alternate" {
+                    selection.model = "another-model".into();
+                }
+                let update = serde_json::from_value(serde_json::json!({
+                    "type":"update_bot", "reqId":"update", "clientRequestId":"update",
+                    "botId":main.bot_id, "defaultModelSelection":selection
+                }))
+                .unwrap();
+                host.command(update).await.unwrap();
+            }
+            let thread = if case == "other" {
+                let start = serde_json::from_value(serde_json::json!({"type":"start_thread","reqId":"start","clientRequestId":"start","kind":"user","cwd":"/tmp","modelSelection":{"instanceId":"codex","model":"test-model"}})).unwrap();
+                host.command(start).await.unwrap().thread_id.unwrap()
+            } else {
+                main.session_thread_id
+            };
+            let frame = serde_json::from_value(serde_json::json!({"type":"send_input","reqId":"r","clientRequestId":"send","threadId":thread,"text":"hello","mode":"followup"})).unwrap();
+            let result = host.command(frame).await;
+            if case == "unreadable" || case == "history" {
+                assert_eq!(
+                    result.unwrap_err().reason,
+                    if case == "history" {
+                        "not_allowed"
+                    } else {
+                        "not_available"
+                    }
+                );
+            } else {
+                assert!(result.is_ok(), "{case}: {result:?}");
+            }
+            host.shutdown().await;
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn workspace_record_scan_has_one_overall_deadline() {
