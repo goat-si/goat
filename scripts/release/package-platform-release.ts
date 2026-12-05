@@ -351,10 +351,12 @@ async function stageCuaDriverPieces(
   destDir: string,
   options: { readonly platform: CrossPlatform; readonly arch: CrossArch; readonly cuaDriverDir: string; readonly labelPrefix: string },
 ): Promise<void> {
+  const entries = rt.serverCuaDriverEntries(options.platform);
+  if (entries.length === 0) return; // not a CUA_DRIVER_BUNDLE_PLATFORMS target (server-archive-layout.ts)
   const srcRoot = resolve(options.cuaDriverDir);
   if (!(await pathExists(srcRoot))) throw new Error(`Missing --cua-driver-dir: ${srcRoot}`);
   const binaries = new Set(rt.serverCuaDriverBinaries(options.platform));
-  for (const rel of rt.serverCuaDriverEntries(options.platform)) {
+  for (const rel of entries) {
     const src = join(srcRoot, rel);
     await assertRegularFile(src, `${options.labelPrefix} ${rel}`);
     const dest = join(destDir, rel);

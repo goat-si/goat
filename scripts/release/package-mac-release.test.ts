@@ -636,11 +636,10 @@ describe("packagePlatformRelease", () => {
             const pen = await lstat(join(root, "resources", "bin", GOAT2_PEN_BINARY));
             assert.ok(pen.isFile() && (pen.mode & 0o111) !== 0, "resources/bin/goat2-pen is an executable file beside goat2-host");
             assert.ok((await lstat(join(root, "resources", "bin", "libonnxruntime.so"))).isFile());
-            assert.ok((await lstat(join(root, "resources", "bin", "cua-driver"))).isFile());
-            assert.ok((await lstat(join(root, "resources", "bin", "cua-cursor-theme"))).isFile());
-            assert.ok((await lstat(join(root, "resources", "bin", "wayland-helper", "install.sh"))).isFile());
-            assert.ok((await lstat(join(root, "resources", "bin", "wayland-helper", "winrects@cua", "metadata.json"))).isFile());
-            assert.ok((await lstat(join(root, "resources", "bin", "wayland-helper", "winrects@cua", "extension.js"))).isFile());
+            // No CUA driver on Linux until a glibc 2.28 build exists (CUA_DRIVER_BUNDLE_PLATFORMS, server-archive-layout.ts).
+            for (const rel of ["cua-driver", "cua-cursor-theme", "wayland-helper"]) {
+              await assert.rejects(() => lstat(join(root, "resources", "bin", rel)), { code: "ENOENT" }, `Linux resources/bin holds ${rel}`);
+            }
             assert.ok((await lstat(join(root, "resources", "browser-helper", "dist", "main.js"))).isFile());
             try {
               await lstat(join(root, "resources", "default_app.asar"));

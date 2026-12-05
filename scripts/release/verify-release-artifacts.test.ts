@@ -340,13 +340,9 @@ function createMockPlatformRunner(params: {
           join(appRoot, `${linuxExe}.desktop`),
           `[Desktop Entry]\nType=Application\n${params.desktopExecLine ?? `Exec=${wrapperName} %U`}\n`,
         );
-        for (const b of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, "hc", "libonnxruntime.so", "cua-driver", "cua-cursor-theme"]) {
+        for (const b of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, "hc", "libonnxruntime.so"]) {
           await writeFile(join(appRoot, "resources", "bin", b), elfBytes, { mode: 0o755 });
         }
-        await mkdir(join(appRoot, "resources", "bin", "wayland-helper", "winrects@cua"), { recursive: true });
-        await writeFile(join(appRoot, "resources", "bin", "wayland-helper", "install.sh"), "#!/usr/bin/env sh\n", { mode: 0o755 });
-        await writeFile(join(appRoot, "resources", "bin", "wayland-helper", "winrects@cua", "metadata.json"), '{"uuid":"winrects@cua"}\n');
-        await writeFile(join(appRoot, "resources", "bin", "wayland-helper", "winrects@cua", "extension.js"), "// ext\n");
         await mkdir(join(appRoot, "resources", "herdr-core"), { recursive: true });
         await writeFile(join(appRoot, "resources", "herdr-core", "LICENSE"), "Apache-2.0\n");
         await writeFile(join(appRoot, "resources", "herdr-core", "THIRD-PARTY-NOTICES"), "notices\n");
