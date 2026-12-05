@@ -70,7 +70,7 @@ import {
   TimelineWorkspaceContext,
   type TimelineConversationLinkContextValue,
 } from "./threadContext.ts";
-import { projectGoat2Lines, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
+import { createDecodeCache, projectGoat2Lines, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
 import { createForkHistoryProjection, qualifyForkDiffSummaries, resolveForkRun, useHistoryAddresses, useInheritedHistory } from "./forkHistoryProjection.ts";
 import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
@@ -355,9 +355,9 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     [client, cwd, onRunShellCommand, threadId],
   );
 
-  // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
-  // 60fps, no task over 50 ms).
-  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards), [threadId, lines, childCards]);
+  // Lines project once per new line, decoding only the items it changed (DecodeCache); a streamed delta decodes only the streaming items.
+  const [decodeCache] = useState(createDecodeCache);
+  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards, decodeCache), [threadId, lines, childCards, decodeCache]);
   const screenCellImages = cachedScreenCellImagesByToolItem(lines);
   const toolRowDecorations = cachedToolRowDecorations(lines, running);
   let latestEscStopAttachmentId: string | null = null;
