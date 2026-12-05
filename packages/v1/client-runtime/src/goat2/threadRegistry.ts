@@ -62,6 +62,23 @@ function cardOwnKey(card: ThreadCard): string {
   return card.machine ? encodeRemoteMachineThreadId(card.machine.nodeId, card.id) : card.id;
 }
 
+function startHoldEqual(a: ThreadCard["startHold"], b: ThreadCard["startHold"]): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.runId === b.runId && a.reason === b.reason && a.nativeTurnId === b.nativeTurnId;
+}
+
+function runStopEqual(a: ThreadCard["runStop"], b: ThreadCard["runStop"]): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.runId === b.runId &&
+    a.requestedAt === b.requestedAt &&
+    a.unresponsiveAt === b.unresponsiveAt &&
+    a.background === b.background
+  );
+}
+
 function isRemoteDelegatedChild(card: ThreadCard): boolean {
   if (card.parent !== null) return false;
   const launcher = card.launchedBy;
@@ -148,6 +165,8 @@ function ownCardViewEqual(a: ThreadCard | undefined, b: ThreadCard | undefined):
     a.followUpMode === b.followUpMode &&
     a.fenced?.at === b.fenced?.at &&
     a.fenced?.reason === b.fenced?.reason &&
+    startHoldEqual(a.startHold, b.startHold) &&
+    runStopEqual(a.runStop, b.runStop) &&
     JSON.stringify(Reflect.get(a, "goal")) === JSON.stringify(Reflect.get(b, "goal"))
   );
 }

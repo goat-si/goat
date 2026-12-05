@@ -6,7 +6,9 @@ import { useState, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { useHostContext } from "../host/HostProvider.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
+import { SettingsScopeSentence, useSettingsMachineScope } from "../settings/settingsScope.tsx";
 import type { ServerProviderEntry } from "./wire.ts";
+import { RemoteProvidersScope } from "./RemoteProvidersScope.tsx";
 import { useAction, useProviderCall, useProviderEntries, useProvidersRefused } from "./context.tsx";
 import { isAddableCatalogItem, performCatalogItem, useAcpRegistrySearch, useCatalogAction } from "./catalogActions.ts";
 import { ProviderDetail } from "./ProviderDetail.tsx";
@@ -14,6 +16,7 @@ import { Catalog } from "./Catalog.tsx";
 import { FirstRun } from "./FirstRun.tsx";
 import { addedProviders, ago, catalog, iconOf, matches, providerState, rowLine, title } from "./view.ts";
 import { DotMark, ErrorLine, FAINT, INK, LINE, Logo, MUTED, Plus, text } from "./ui.tsx";
+import { useWebT } from "../i18n/index.ts";
 
 type SetUi = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void;
 
@@ -22,6 +25,54 @@ export function ProvidersMode({ ui, setUi, top, rail, nav, sidebar }: { ui: UiSt
 }
 
 export function ProvidersContent({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
+  const tr = useWebT();
+  const scopeCtx = useSettingsMachineScope();
+  const scopeVisible = scopeCtx?.visible === true;
+  // Target resolution is driven strictly by `scopeCtx.scope`, never by UI picker `visible`.
+  const activeScope = scopeCtx?.scope ?? null;
+
+  const scopeHeader = scopeVisible ? (
+    <div
+      data-providers-scope-bar=""
+      style={{
+        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
+        borderBottom: `1px solid ${LINE}`,
+        flexShrink: 0,
+        paddingBlock: 10,
+        paddingInline: 16,
+      }}
+    >
+      <SettingsScopeSentence compact />
+    </div>
+  ) : null;
+
+  let body: ReactNode;
+  if (activeScope?.kind === "loading") {
+    body = <Centered>{tr("providers.loading")}</Centered>;
+  } else if (activeScope?.kind === "unavailable") {
+    body = <Centered>{activeScope.message}</Centered>;
+  } else if (activeScope?.kind === "environment" && !activeScope.isLocal && !activeScope.online) {
+    body = <Centered>{tr("providers.reconnectMachine", { machine: activeScope.label })}</Centered>;
+  } else if (activeScope?.kind === "environment" && !activeScope.isLocal && activeScope.remoteMachine) {
+    body = (
+      <RemoteProvidersScope key={activeScope.remoteMachine.nodeId} machine={activeScope.remoteMachine}>
+        <ProvidersWorkspace ui={ui} setUi={setUi} />
+      </RemoteProvidersScope>
+    );
+  } else {
+    body = <ProvidersWorkspace key="local" ui={ui} setUi={setUi} />;
+  }
+
+  return (
+    <div data-settings-page="providers" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, minHeight: 0 }}>
+      {scopeHeader}
+      <div style={{ display: "flex", flex: "1 1 0%", minWidth: 0, minHeight: 0 }}>{body}</div>
+    </div>
+  );
+}
+
+function ProvidersWorkspace({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
+  const tr = useWebT();
   const entries = useProviderEntries();
   const now = useHostContext().now().getTime();
   const keptOff = ui.providersKeptOff ?? [];
@@ -30,8 +81,10 @@ export function ProvidersContent({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
   const view = ui.settingsSearch?.view === "add" ? "add" : "detail";
   const wanted = ui.settingsSearch?.instanceId;
   const selected = added.find((e) => e.instanceId === wanted) ?? added[0] ?? null;
-  const select = (instanceId: string) => setUi({ settingsSearch: { instanceId } });
-  const openCatalog = () => setUi({ settingsSearch: { view: "add" } });
+  const withScopeSearch = (s: UiState, next: Record<string, string>): Record<string, string> =>
+    s.settingsSearch?.scopeMachine ? { scopeMachine: s.settingsSearch.scopeMachine, ...next } : next;
+  const select = (instanceId: string) => setUi((s) => ({ settingsSearch: withScopeSearch(s, { instanceId }) }));
+  const openCatalog = () => setUi((s) => ({ settingsSearch: withScopeSearch(s, { view: "add" }) }));
   // Switched off here: stays listed. Switched on or added again: no longer hidden.
   const setKeptOff = (instanceId: string, kept: boolean) => setUi((s) => {
     const list = (s.providersKeptOff ?? []).filter((id) => id !== instanceId);
@@ -50,13 +103,13 @@ export function ProvidersContent({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
   const onAddCustom = (name: string) => setUi((s) => {
     const prev = Number(s.settingsSearch?.customNonce ?? 0);
     const next = Number.isFinite(prev) ? prev + 1 : 1;
-    return { settingsSearch: { view: "add", customName: name, customNonce: String(next) } };
+    return { settingsSearch: withScopeSearch(s, { view: "add", customName: name, customNonce: String(next) }) };
   });
 
   const refused = useProvidersRefused();
   let main: ReactNode;
-  if (!entries && refused) main = <Centered>Providers are not available on this host: {refused}</Centered>;
-  else if (!entries) main = <Centered>Loading providers…</Centered>;
+  if (!entries && refused) main = <Centered>{tr("providers.unavailableOnHost", { reason: refused })}</Centered>;
+  else if (!entries) main = <Centered>{tr("providers.loading")}</Centered>;
   else if (view === "add") main = <Catalog key={ui.settingsSearch?.customNonce ?? ui.settingsSearch?.customName ?? ""} entries={entries} keptOff={keptOff} hidden={hidden} onAdded={onAdded} initialCustomName={ui.settingsSearch?.customName} />;
   else if (!selected) main = <FirstRun entries={entries} keptOff={keptOff} hidden={hidden} onAdded={onAdded} onBrowse={openCatalog} />;
   else main = <ProviderDetail key={selected.instanceId} entry={selected} now={now} onKeptOff={setKeptOff} onRemoved={hide} onDeleted={forget} onSelect={select} />;
@@ -77,10 +130,10 @@ export function ProvidersContent({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
       onAddCustom={onAddCustom}
     />
   );
-  return <div data-settings-page="providers" style={{ display: "flex", flex: "1 1 0%", minWidth: 0, minHeight: 0 }}>
+  return <>
     {list}
     <div data-providers-main="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, minHeight: 0, overflow: "auto" }}>{main}</div>
-  </div>;
+  </>;
 }
 
 function Centered({ children }: { children: ReactNode }) {
@@ -116,6 +169,7 @@ function ProvidersSidebar({
   onAdded: (instanceId: string) => void;
   onAddCustom: (name: string) => void;
 }) {
+  const tr = useWebT();
   const call = useProviderCall();
   const act = useAction();
   const [query, setQuery] = useState("");
@@ -126,7 +180,7 @@ function ProvidersSidebar({
   const shown = entries.filter((e) => matches(e, query));
   const addable = entriesLoaded && trimmedQuery.length > 0
     ? catalog(allEntries, keptOff, registry, "all", trimmedQuery, hidden)
-      .filter((item) => item.badge !== "Added" && isAddableCatalogItem(item))
+      .filter((item) => !item.added && isAddableCatalogItem(item))
     : [];
   const normalizedQuery = trimmedQuery.toLowerCase();
   const hasExactMatch = trimmedQuery.length > 0 && (
@@ -134,23 +188,23 @@ function ProvidersSidebar({
     || addable.some((item) => item.name.toLowerCase() === normalizedQuery)
   );
   return (
-    <nav aria-label="Providers" data-providers-sidebar="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", borderRight: "1px solid var(--goat2-border, #ECECEC)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 2, paddingBottom: 8, paddingInline: 8, paddingTop: 10, width: 280, minHeight: 0 }}>
+    <nav aria-label={tr("providers.sidebar.title")} data-providers-sidebar="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", borderRight: "1px solid var(--goat2-border, #ECECEC)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 2, paddingBottom: 8, paddingInline: 8, paddingTop: 10, width: 280, minHeight: 0 }}>
       <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", paddingBottom: 8, paddingInline: 8, paddingTop: 4 }}>
-        <div style={text(13, INK, 600)}>Providers</div>
-        <button type="button" aria-label="Check all providers again" title={act.error ?? "Check all providers again"} disabled={act.busy !== null}
+        <div style={text(13, INK, 600)}>{tr("providers.sidebar.title")}</div>
+        <button type="button" aria-label={tr("providers.sidebar.checkAll")} title={act.error ?? tr("providers.sidebar.checkAll")} disabled={act.busy !== null}
           onClick={() => void act.run("refresh", () => call("server.refreshProviders", {}))}
           style={{ all: "unset", alignItems: "center", display: "flex", gap: 6, cursor: "pointer" }}>
-          <span style={text(11, act.error ? "var(--goat2-danger, #D83A3A)" : FAINT)}>{act.busy ? "Checking\u2026" : act.error ? "Check failed" : checkedAt ? `Checked ${ago(checkedAt, now)}` : ""}</span>
+          <span style={text(11, act.error ? "var(--goat2-danger, #D83A3A)" : FAINT)}>{act.busy ? tr("providers.action.checking") : act.error ? tr("providers.sidebar.checkFailed") : checkedAt ? tr("providers.sidebar.checkedAgo", { ago: ago(checkedAt, now) }) : ""}</span>
           <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke={FAINT} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>
       </div>
       <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #EDEDED)", borderRadius: 8, display: "flex", flexShrink: 0, gap: 8, height: 32, marginBottom: 8, paddingInline: 10 }}>
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2" strokeLinecap="round" /></svg>
-        <input aria-label="Search providers" placeholder="Search providers" value={query} onChange={(e) => setQuery(e.target.value)} style={{ all: "unset", flex: 1, minWidth: 0, ...text(13) }} />
+        <input aria-label={tr("providers.sidebar.search")} placeholder={tr("providers.sidebar.search")} value={query} onChange={(e) => setQuery(e.target.value)} style={{ all: "unset", flex: 1, minWidth: 0, ...text(13) }} />
         {query.length > 0 ? (
           <button
             type="button"
-            aria-label="Clear search"
+            aria-label={tr("providers.sidebar.clearSearch")}
             onClick={() => setQuery("")}
             style={{ all: "unset", alignItems: "center", borderRadius: 99, cursor: "pointer", display: "flex", flexShrink: 0, height: 18, justifyContent: "center", width: 18 }}
           >
@@ -182,7 +236,7 @@ function ProvidersSidebar({
           <div style={shown.length > 0 ? { borderTop: `1px solid ${LINE}`, marginTop: 6, paddingTop: 6, flexShrink: 0 } : { flexShrink: 0 }}>
             <button type="button" data-add-provider-row="" onClick={onAdd} aria-current={catalogOpen ? "page" : undefined}
               style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: 8, display: "flex", gap: 8, paddingBlock: 9, paddingInline: 10, width: "100%", cursor: "pointer", ...(catalogOpen ? { backgroundColor: "var(--goat2-row-selected, #E9E9E9)" } : {}) }}>
-              <Plus /><span style={text(13, INK, 500)}>Add a provider</span>
+              <Plus /><span style={text(13, INK, 500)}>{tr("providers.addProvider")}</span>
             </button>
           </div>
         ) : (
@@ -199,11 +253,11 @@ function ProvidersSidebar({
                 }}
               >
                 <div style={{ ...text(11, FAINT, 600), letterSpacing: "0.02em", paddingBottom: 4, paddingInline: 10, textTransform: "uppercase" }}>
-                  Available to add
+                  {tr("providers.sidebar.availableToAdd")}
                 </div>
                 {addable.map((item) => {
                   const itemBusy = catalogBusy === item.key;
-                  const pillLabel = itemBusy ? (item.action.kind === "install" ? "Installing\u2026" : "Adding\u2026") : "+ Add";
+                  const pillLabel = itemBusy ? (item.action.kind === "install" ? tr("providers.action.installing") : tr("providers.action.adding")) : tr("providers.sidebar.addPill");
                   return (
                     <button
                       key={item.key}
@@ -265,7 +319,7 @@ function ProvidersSidebar({
               }}
             >
               {shown.length === 0 && addable.length === 0 ? (
-                <div style={{ ...text(12, FAINT), padding: "6px 10px 4px" }}>No matching providers.</div>
+                <div style={{ ...text(12, FAINT), padding: "6px 10px 4px" }}>{tr("providers.sidebar.noMatch")}</div>
               ) : null}
               <button
                 type="button"
@@ -289,13 +343,13 @@ function ProvidersSidebar({
               >
                 <Plus />
                 {hasExactMatch ? (
-                  <span style={text(13, INK, 500)}>Add custom provider</span>
+                  <span style={text(13, INK, 500)}>{tr("providers.sidebar.addCustomProvider")}</span>
                 ) : (
                   <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
                     <span style={{ ...text(13, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      Add {`\u201c${trimmedQuery}\u201d`}
+                      {tr("providers.sidebar.addQuery", { query: trimmedQuery })}
                     </span>
-                    <span style={text(11, FAINT)}>Custom provider</span>
+                    <span style={text(11, FAINT)}>{tr("providers.sidebar.customProvider")}</span>
                   </span>
                 )}
               </button>

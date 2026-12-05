@@ -104,6 +104,18 @@ pub fn phone_mesh_hello_for(services: &PhoneServices) -> MeshHello {
     }
 }
 
+/// [phone_mesh_hello_for] plus push/1 when this host serves it (lane goat2_perf_host_push: `set_push`,
+/// `set_cards_open` and `subscribe_cards.options`).
+pub fn phone_hello_for(services: &PhoneServices, push: bool) -> MeshHello {
+    let mut hello = phone_mesh_hello_for(services);
+    if push {
+        hello
+            .capabilities
+            .push(goat2_contracts::PUSH_CAPABILITY.to_owned());
+    }
+    hello
+}
+
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
@@ -444,7 +456,7 @@ async fn phone_connection(
         _guard: guard,
     };
     let hello = HostFrame::PhoneHello {
-        hello: phone_mesh_hello_for(&app.services),
+        hello: phone_hello_for(&app.services, app.options.push),
         environment_id,
         label,
         phone_id: client.id.clone(),
@@ -796,7 +808,8 @@ pub enum PhoneFramePolicy {
 pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
     match frame {
         // Protocol housekeeping allowed for any authenticated Pen session.
-        ClientFrame::Pong { .. } | ClientFrame::Unsubscribe { .. } => {
+        // The connection's own push policy (lane goat2_perf_host_push): no data, only pacing.
+        ClientFrame::Pong { .. } | ClientFrame::Unsubscribe { .. } | ClientFrame::SetPush { .. } => {
             PhoneFramePolicy::SessionControl
         }
 
@@ -805,6 +818,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ReadPage { .. }
         | ClientFrame::ResyncItem { .. }
         | ClientFrame::SubscribeCards { .. }
+        | ClientFrame::SetCardsOpen { .. }
         | ClientFrame::SubscribeProjects { .. }
         | ClientFrame::SubscribeInbox { .. }
         | ClientFrame::SubscribeAttention { .. }
@@ -837,6 +851,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         ClientFrame::SendInput { .. }
         | ClientFrame::StartThread { .. }
         | ClientFrame::StopThread { .. }
+        | ClientFrame::StopHeldTurn { .. }
         | ClientFrame::ResolveRequest { .. }
         | ClientFrame::StopAgents { .. }
         | ClientFrame::ResumeQueue { .. }
@@ -947,6 +962,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
 
         // source-control:write
         ClientFrame::GitRunAction { .. }
+        | ClientFrame::GitPull { .. }
         | ClientFrame::GitInit { .. }
         | ClientFrame::PublishRepository { .. }
         | ClientFrame::GitCreateBranch { .. }
@@ -1052,6 +1068,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::DeleteBot { .. }
         // - SSH host bootstrap, fleet updates, project clones, OpenCodex sync, manual PR links
         | ClientFrame::SshHostPrepare { .. }
+        // Add a machine over SSH reads ~/.ssh, pins host keys and mints a Pen invite: this computer only.
+        | ClientFrame::SshHostsList { .. }
+        | ClientFrame::SshConnect { .. }
+        | ClientFrame::SshForget { .. }
         | ClientFrame::FleetUpdateCheck { .. }
         | ClientFrame::FleetUpdateApply { .. }
         | ClientFrame::SubscribeProjectClones { .. }
@@ -1181,7 +1201,39 @@ mod tests {
     }
 
     #[test]
+    fn phone_hello_lists_push_only_when_the_host_serves_it() {
+        let services = PhoneServices::default();
+        for push in [false, true] {
+            let caps = phone_hello_for(&services, push).capabilities;
+            assert_eq!(
+                caps.iter().any(|c| c == goat2_contracts::PUSH_CAPABILITY),
+                push,
+                "{caps:?}"
+            );
+            let base = phone_mesh_hello_for(&services).capabilities;
+            assert_eq!(
+                caps.len(),
+                base.len() + usize::from(push),
+                "nothing else changes"
+            );
+        }
+    }
+
+    #[test]
     fn phone_frame_policy_enforces_required_scopes_for_narrowed_pairings() {
+        let pull: ClientFrame = serde_json::from_value(json!({
+            "type": "git_pull", "reqId": "pull", "clientRequestId": "pull",
+            "cwd": "/repo", "cwdOnlyIntent": "project"
+        }))
+        .unwrap();
+        assert!(!phone_frame_allowed_for_scopes(
+            &pull,
+            &["orchestration:read", "filesystem:read"]
+        ));
+        assert!(phone_frame_allowed_for_scopes(
+            &pull,
+            &["source-control:write"]
+        ));
         let browse: ClientFrame = serde_json::from_value(json!({
             "type": "browse_directory",
             "reqId": "r1",
@@ -1208,12 +1260,24 @@ mod tests {
             &rebind,
             &["source-control:write"]
         ));
+        let stop_held: ClientFrame = serde_json::from_value(json!({
+            "type": "stop_held_turn",
+            "reqId": "r3",
+            "clientRequestId": "c3",
+            "threadId": "t-1",
+            "nativeTurnId": "turn-1"
+        }))
+        .unwrap();
 
         let read_only = ["orchestration:read"];
         assert!(phone_frame_allowed_for_scopes(&cards, &read_only));
         assert!(phone_frame_allowed_for_scopes(&pong, &read_only));
         assert!(!phone_frame_allowed_for_scopes(&browse, &read_only));
         assert!(!phone_frame_allowed_for_scopes(&rescan, &read_only));
+        assert!(!phone_frame_allowed_for_scopes(&stop_held, &read_only));
+
+        let with_operate = ["orchestration:read", "orchestration:operate"];
+        assert!(phone_frame_allowed_for_scopes(&stop_held, &with_operate));
 
         let with_fs = ["orchestration:read", "filesystem:read"];
         assert!(phone_frame_allowed_for_scopes(&browse, &with_fs));
@@ -1265,6 +1329,8 @@ mod tests {
     fn phone_frame_policy_allows_mobile_and_denies_local_admin_frames() {
         let allowed_samples = [
             json!({"type": "subscribe_cards", "subId": "c1"}),
+            json!({"type": "set_push", "coalesceMs": 300}),
+            json!({"type": "set_cards_open", "subId": "c1", "open": [{"threadId": "th-1"}]}),
             json!({"type": "subscribe_thread", "subId": "t1", "threadId": "th-1"}),
             json!({"type": "unsubscribe", "subId": "c1"}),
             json!({"type": "pong", "at": "2026-12-01T00:00:00Z"}),

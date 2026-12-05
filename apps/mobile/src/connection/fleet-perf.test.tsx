@@ -96,7 +96,7 @@ interface FleetPerfOptions {
   readonly running: number;
   readonly seconds: number;
   readonly memoryEverySec?: number;
-  readonly caughtUp?: "sync" | "change";
+  readonly caughtUp?: "sync" | "change" | "push";
 }
 
 const gc: (() => void) | undefined = (() => {
@@ -415,11 +415,13 @@ describe("PERF fleet: phone with many linked machines", () => {
   // Counts only (no timings), so the budget holds on any machine. Before PERF fleet at 25 machines: machines-list
   // commits 8.8/s and the whole-fleet feed at 28.6 kB/s with either host; with a caught_up per change (push/1) also
   // Home commits 7.0/s (each caught_up ended the 250 ms batch) and baseline writes 14/s. Timings: "measures" below.
-  it.each(["sync", "change"] as const)(
+  it.each(["sync", "change", "push"] as const)(
     "25 machines, 200 threads, 12 running, caught_up per %s: bounded commits, writes and bytes",
     async (caughtUp) => {
       const result = await measureFleet({ machines: 25, threadsPerMachine: 8, running: 12, seconds: 60, caughtUp });
-      expect(result.framesInPerSec.card).toBe(12);
+      // push/1: one cards_changed per 300 ms window with changes, else one card_changed per change.
+      if (caughtUp === "push") expect(result.framesInPerSec.card).toBeLessThanOrEqual(1000 / 300);
+      else expect(result.framesInPerSec.card).toBe(12);
       expect(result.subscribeTypes).not.toContain("subscribe_fleet");
       expect(result.kBInPerSecByKind.fleet ?? 0).toBe(0);
       expect(result.machinesCommitsPerSec).toBeLessThanOrEqual(0.1);
@@ -443,7 +445,10 @@ describe("PERF fleet: phone with many linked machines", () => {
           threadsPerMachine: 8,
           running: Math.round((12 * machines) / 25),
           seconds,
-          caughtUp: process.env.GOAT2_FLEET_PERF_CAUGHT_UP === "change" ? "change" : "sync",
+          caughtUp:
+            process.env.GOAT2_FLEET_PERF_CAUGHT_UP === "change" || process.env.GOAT2_FLEET_PERF_CAUGHT_UP === "push"
+              ? process.env.GOAT2_FLEET_PERF_CAUGHT_UP
+              : "sync",
           ...(process.env.GOAT2_FLEET_PERF_MEMORY === undefined ? {} : { memoryEverySec: 60 }),
         }),
       );

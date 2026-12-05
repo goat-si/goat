@@ -7,6 +7,7 @@
 import type { ReactNode } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT, useLocale } from "gt-react";
+import { useWebT } from "../../../i18n/index.ts";
 import type { StorageCleanupReport } from "@goat2/contracts-rs";
 import { FoldedSettingsSection } from "../../components/settings/FoldedSettingsSection";
 import { SettingsGroup } from "../../components/settings/SettingsGroup";
@@ -137,6 +138,7 @@ export function StorageSettingsScreen({
   previewPanel,
 }: StorageSettingsScreenProps) {
   const gt = useGT();
+  const t = useWebT();
   const locale = useLocale();
   const setting = useTranslatedSearchableSetting();
   const nowMinute = useNowMinute();
@@ -144,8 +146,17 @@ export function StorageSettingsScreen({
   const diskPressure = useAtomValue(diskPressureAtom(GOAT2_ENVIRONMENT_ID));
   const hasLiveDiskUsage = diskPressure._tag === "Success" && diskPressure.value !== null;
 
-  const { status, hasRules, cleanupFeed, runUnavailable, runPending, runCleanup } =
-    useHostStorageSettings();
+  const {
+    status,
+    unavailableReason,
+    isRemoteScope,
+    targetLabel,
+    hasRules,
+    cleanupFeed,
+    runUnavailable,
+    runPending,
+    runCleanup,
+  } = useHostStorageSettings();
 
   if (status === "loading") {
     return (
@@ -156,7 +167,7 @@ export function StorageSettingsScreen({
             data-storage-loading=""
             className="px-3 text-sm text-muted-foreground sm:px-4"
           >
-            {gt("Loading storage settings…")}
+            {t("settings.storage.loading")}
           </p>
         </SettingsPageContainer>
       </FallbackToastProviders>
@@ -172,7 +183,7 @@ export function StorageSettingsScreen({
             data-storage-unavailable=""
             className="px-3 text-sm text-muted-foreground sm:px-4"
           >
-            {gt("Storage settings are not available on this host.")}
+            {unavailableReason ?? t("settings.storage.unavailable")}
           </p>
         </SettingsPageContainer>
       </FallbackToastProviders>
@@ -190,7 +201,7 @@ export function StorageSettingsScreen({
     : "";
 
   const deleteNowDescription = !cleanupFeed.ready
-    ? gt("Cleanup runner and history are not available on this host yet.")
+    ? t("settings.storage.cleanupRunnerUnavailable")
     : !hasRules
       ? gt("Turn on a cleanup rule to use this.")
       : report !== null
@@ -237,7 +248,7 @@ export function StorageSettingsScreen({
       description={gt(
         "Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the GOAT home folder.",
       )}
-      status={gt("Worktree location is not available on this host yet.")}
+      status={t("settings.storage.worktreeLocationUnavailable")}
       data-worktrees-directory-unavailable=""
     />
   );
@@ -246,18 +257,28 @@ export function StorageSettingsScreen({
     <FallbackToastProviders>
       <SettingsPageContainer>
         {/* GOAT 1 DiskUsageSettings.tsx:55 — Disk usage (live P5-U2 DiskUsageSection when host_status.disk is reported; calm unavailable state otherwise) */}
-        {hasLiveDiskUsage ? (
+        {isRemoteScope ? (
+          <SettingsSection id="storage-disk-usage" title={gt("Disk usage")}>
+            <SettingsRow
+              title={gt("Free space")}
+              description={t("settings.storage.diskUsageRemote", {
+                environment: targetLabel,
+              })}
+              data-disk-usage-remote-only=""
+            />
+          </SettingsSection>
+        ) : hasLiveDiskUsage ? (
           diskUsageSection !== undefined ? diskUsageSection : <V1DiskUsageSection />
         ) : (
           <SettingsSection id="storage-disk-usage" title={gt("Disk usage")}>
             <SettingsRow
               title={gt("Free space")}
-              description={gt("Free disk space reporting is not available on this host yet.")}
+              description={t("settings.storage.freeSpaceUnavailable")}
               data-disk-usage-unavailable=""
             />
             <SettingsRow
               title={gt("GOAT folders")}
-              description={gt("Folder usage scanning and item cleanup are not available on this host yet.")}
+              description={t("settings.storage.foldersUnavailable")}
               data-disk-usage-folders-unavailable=""
             />
           </SettingsSection>
@@ -269,7 +290,7 @@ export function StorageSettingsScreen({
         ) : (
           <>
             <V1WorktreeSettingsSection leadingRow={worktreeLocationRow} />
-            <V1WorktreeTableSection />
+            {!isRemoteScope ? <V1WorktreeTableSection /> : null}
           </>
         )}
 
@@ -280,7 +301,7 @@ export function StorageSettingsScreen({
             description={gt(
               "Delete saved browser captures after this many days. Older capture links will no longer open.",
             )}
-            status={gt("Browser artifact cleanup is not available on this host yet.")}
+            status={t("settings.storage.artifactsUnavailable")}
             data-artifacts-unavailable=""
           />
           <SettingsRow
@@ -288,56 +309,66 @@ export function StorageSettingsScreen({
             description={gt(
               "Delete inactive rotated log files after this many days. Current logs are kept.",
             )}
-            status={gt("Rotated log cleanup is not available on this host yet.")}
+            status={t("settings.storage.logsUnavailable")}
             data-logs-unavailable=""
           />
         </SettingsSection>
 
         {/* GOAT 1 StorageSettings.tsx:424,799 — Cleanup */}
-        <SettingsSection id="storage-cleanup" title={gt("Cleanup")} variant="plain">
-          {previewPanel !== undefined ? previewPanel : <Goat2WorktreeCleanupPreviewPanel />}
-          <SettingsGroup>
+        {isRemoteScope ? (
+          <SettingsSection id="storage-cleanup" title={gt("Cleanup")}>
             <SettingsRow
-              {...setting("storage-delete-now")}
-              status={
-                runUnavailable
-                  ? gt("Manual cleanup is not available on this host yet.")
-                  : undefined
-              }
-              description={
-                <span data-cleanup-unavailable={!cleanupFeed.ready ? "" : undefined}>
-                  {deleteNowDescription}
-                </span>
-              }
-              control={
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={!cleanupFeed.ready || !hasRules || runPending || runUnavailable}
-                  onClick={() => void handleDeleteNow()}
-                >
-                  {runPending ? gt("Deleting…") : gt("Delete now")}
-                </Button>
-              }
+              title={t("settings.storage.manualCleanupTitle")}
+              description={t("settings.storage.manualCleanupRemote", { environment: targetLabel })}
+              data-cleanup-remote-only=""
             />
-          </SettingsGroup>
-          {report !== null && (
-            <FoldedSettingsSection
-              id="storage-cleanup-last-run"
-              title={gt("Last run")}
-              headerPlacement="inside"
-              summary={countsSummary}
-            >
-              <CleanupResults report={report} environmentLabel={GOAT2_ENVIRONMENT_LABEL} />
-            </FoldedSettingsSection>
-          )}
-        </SettingsSection>
+          </SettingsSection>
+        ) : (
+          <SettingsSection id="storage-cleanup" title={gt("Cleanup")} variant="plain">
+            {previewPanel !== undefined ? previewPanel : <Goat2WorktreeCleanupPreviewPanel />}
+            <SettingsGroup>
+              <SettingsRow
+                {...setting("storage-delete-now")}
+                status={
+                  runUnavailable
+                    ? t("settings.storage.manualCleanupUnavailable")
+                    : undefined
+                }
+                description={
+                  <span data-cleanup-unavailable={!cleanupFeed.ready ? "" : undefined}>
+                    {deleteNowDescription}
+                  </span>
+                }
+                control={
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={!cleanupFeed.ready || !hasRules || runPending || runUnavailable}
+                    onClick={() => void handleDeleteNow()}
+                  >
+                    {runPending ? gt("Deleting…") : gt("Delete now")}
+                  </Button>
+                }
+              />
+            </SettingsGroup>
+            {report !== null && (
+              <FoldedSettingsSection
+                id="storage-cleanup-last-run"
+                title={gt("Last run")}
+                headerPlacement="inside"
+                summary={countsSummary}
+              >
+                <CleanupResults report={report} environmentLabel={GOAT2_ENVIRONMENT_LABEL} />
+              </FoldedSettingsSection>
+            )}
+          </SettingsSection>
+        )}
 
         {/* GOAT 1 DatabaseStorageNotice.tsx:37-44 & StorageSettings.tsx:800-807 — Database */}
         <SettingsSection id="storage-database" title={gt("Database")}>
           <SettingsRow
             title={gt("Reclaim freed database space")}
-            description={gt("Database storage reporting is not available on this host yet.")}
+            description={t("settings.storage.databaseUnavailable")}
             data-database-storage-unavailable=""
           />
         </SettingsSection>

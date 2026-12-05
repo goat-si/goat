@@ -1,0 +1,13 @@
+{
+  "type": "set_cards_open",
+  "subId": "cards",
+  "open": [
+    {
+      "threadId": "launcher"
+    },
+    {
+      "threadId": "child",
+      "nodeId": "machine-a"
+    }
+  ]
+}

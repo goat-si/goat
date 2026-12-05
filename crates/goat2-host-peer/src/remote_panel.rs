@@ -25,6 +25,7 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "list_refs",
     "git_status",
     "git_run_action",
+    "git_pull",
     "git_create_branch",
     "git_checkout_branch",
     "change_thread_workspace",
@@ -86,6 +87,7 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::TerminalResize { thread_id, .. }
         | ClientFrame::ListRefs { thread_id, .. }
         | ClientFrame::GitStatus { thread_id, .. }
+        | ClientFrame::GitPull { thread_id, .. }
         | ClientFrame::GitRunAction { thread_id, .. }
         | ClientFrame::GitCreateBranch { thread_id, .. }
         | ClientFrame::GitCheckoutBranch { thread_id, .. }
@@ -106,7 +108,8 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::VcsDiffFileContents { thread_id, .. }
         | ClientFrame::ThreadPullRequest { thread_id, .. }
         | ClientFrame::LinkThreadPullRequest { thread_id, .. }
-        | ClientFrame::UnlinkThreadPullRequest { thread_id, .. } => Some(thread_id),
+        | ClientFrame::UnlinkThreadPullRequest { thread_id, .. }
+        | ClientFrame::SubscribePreviewFrames { thread_id, .. } => Some(thread_id),
         ClientFrame::ChangeThreadWorkspace { thread_id, .. } => Some(thread_id),
         _ => None,
     }
@@ -136,6 +139,7 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::VcsDiffFileContents { machine, .. }
         | ClientFrame::ListRefs { machine, .. }
         | ClientFrame::GitStatus { machine, .. }
+        | ClientFrame::GitPull { machine, .. }
         | ClientFrame::GitRunAction { machine, .. }
         | ClientFrame::GitCreateBranch { machine, .. }
         | ClientFrame::GitCheckoutBranch { machine, .. }
@@ -150,7 +154,8 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::LinkThreadPullRequest { machine, .. }
         | ClientFrame::UnlinkThreadPullRequest { machine, .. }
         | ClientFrame::SubscribePullRequest { machine, .. }
-        | ClientFrame::RescanGlobalSkills { machine, .. } => machine.as_ref(),
+        | ClientFrame::RescanGlobalSkills { machine, .. }
+        | ClientFrame::SubscribePreviewFrames { machine, .. } => machine.as_ref(),
         _ => None,
     }
 }

@@ -90,6 +90,10 @@ pub fn build_peer_host_status_with_telemetry(
         work: local_fleet.and_then(|f| f.work),
         threads,
         providers,
+        provider_routes: status
+            .as_ref()
+            .map(|s| s.provider_routes.clone())
+            .unwrap_or_default(),
         relay_telemetry: relay_telemetry.map(Box::new),
         drain_state,
         auto_update: host.auto_update_state(),

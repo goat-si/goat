@@ -13,7 +13,7 @@ import { ComposerBanner } from "../../../components/chat/ComposerBanner";
 import { Button } from "../../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import type { HostClient } from "../../../../host/client.ts";
-import { useWebLocale } from "../../../../i18n/index.ts";
+import { useWebT } from "../../../../i18n/index.ts";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 
 export type QueuedCommand = Parameters<HostClient["command"]>[0];
@@ -107,8 +107,7 @@ export function ComposerQueuedMessages({
     setDragState(next);
   };
 
-  const locale = useWebLocale();
-  const ko = locale === "ko";
+  const webT = useWebT();
   if (queued.length === 0) return null;
 
   const scope = machine ? { machine } : {};
@@ -135,7 +134,7 @@ export function ComposerQueuedMessages({
     <ComposerBanner.Attachment>
       <ComposerBanner.Root
         role="region"
-        aria-label={`${queued.length} queued message${queued.length === 1 ? "" : "s"}`}
+        aria-label={webT(queued.length === 1 ? "composer.queued.regionAriaOne" : "composer.queued.regionAriaOther", { count: queued.length })}
         aria-live="polite"
         data-chat-composer-collapsed-controls="true"
         data-composer-queued-messages="true"
@@ -143,7 +142,7 @@ export function ComposerQueuedMessages({
       >
         <ComposerBanner.Row
           render={<button type="button" />}
-          aria-label={expanded ? "Collapse queued messages" : "Expand queued messages"}
+          aria-label={expanded ? webT("composer.queued.collapseAria") : webT("composer.queued.expandAria")}
           aria-expanded={expanded}
           aria-controls={queueListId}
           onPointerDown={(event) => event.preventDefault()}
@@ -162,7 +161,7 @@ export function ComposerQueuedMessages({
           <ComposerBanner.Icon>
             <ListOrderedIcon />
           </ComposerBanner.Icon>
-          <ComposerBanner.Content className="text-muted-foreground">Queued</ComposerBanner.Content>
+          <ComposerBanner.Content className="text-muted-foreground">{webT("composer.queued.title")}</ComposerBanner.Content>
           <ComposerBanner.Actions>
             <ComposerBanner.Count>{queued.length}</ComposerBanner.Count>
             <ComposerBanner.ToggleIcon expanded={expanded} />
@@ -262,7 +261,7 @@ export function ComposerQueuedMessages({
                       <Button
                         size="icon-xs"
                         variant="ghost-muted"
-                        aria-label="Reorder queued message (arrow keys)"
+                        aria-label={webT("composer.queued.reorderAria")}
                         className="cursor-grab active:cursor-grabbing disabled:cursor-default"
                         onPointerDown={() => {
                           dragArmedInputIdRef.current = q.inputId;
@@ -286,7 +285,7 @@ export function ComposerQueuedMessages({
                       </Button>
                     </ComposerBanner.Icon>
                     <ComposerBanner.Content className="text-foreground/80">
-                      {isEditing ? <span className="sr-only">Editing queued message: </span> : null}
+                      {isEditing ? <span className="sr-only">{webT("composer.queued.editingPrefix")} </span> : null}
                       <Tooltip>
                         <TooltipTrigger render={<span className="min-w-0 flex-1 truncate" />}>
                           {preview}
@@ -301,10 +300,10 @@ export function ComposerQueuedMessages({
                         <Button
                           size="xs"
                           variant="ghost"
-                          aria-label="Cancel editing queued message"
+                          aria-label={webT("composer.queued.cancelEditAria")}
                           onClick={onCancelEdit}
                         >
-                          Cancel
+                          {webT("composer.queued.cancelEdit")}
                         </Button>
                       ) : (
                         <>
@@ -314,14 +313,14 @@ export function ComposerQueuedMessages({
                                 <Button
                                   size="icon-xs"
                                   variant="ghost-muted"
-                                  aria-label="Edit queued message"
+                                  aria-label={webT("composer.queued.editAria")}
                                   onClick={() => edit(q)}
                                 />
                               }
                             >
                               <PencilIcon />
                             </TooltipTrigger>
-                            <TooltipPopup>{remoteLockedReason ?? "Edit in the composer"}</TooltipPopup>
+                            <TooltipPopup>{remoteLockedReason ?? webT("composer.queued.editTooltip")}</TooltipPopup>
                           </Tooltip>
                           {running || canResumeHere ? (
                             <Tooltip>
@@ -331,8 +330,8 @@ export function ComposerQueuedMessages({
                                   variant="ghost-muted"
                                   aria-label={
                                     running
-                                      ? "Steer now"
-                                      : "Send now (the queue resumes from the first message)"
+                                      ? webT("composer.queued.steerNowAria")
+                                      : webT("composer.queued.sendNowAria")
                                   }
                                   onClick={() => {
                                     if (!running) {
@@ -358,12 +357,12 @@ export function ComposerQueuedMessages({
                                   }}
                                 >
                                   <CornerUpRightIcon />
-                                  {running ? "Steer" : "Send now"}
+                                  {running ? webT("composer.queued.steer") : webT("composer.queued.sendNow")}
                                 </Button>
                               </TooltipTrigger>
                               <TooltipPopup>
                                 {remoteLockedReason ??
-                                  (running ? "Send as a steer instead" : "Start a turn with this message")}
+                                  (running ? webT("composer.queued.steerTooltip") : webT("composer.queued.startTurnTooltip"))}
                               </TooltipPopup>
                             </Tooltip>
                           ) : null}
@@ -371,7 +370,7 @@ export function ComposerQueuedMessages({
                             <TooltipTrigger
                               render={
                                 <ComposerBanner.Dismiss
-                                  aria-label="Delete queued message"
+                                  aria-label={webT("composer.queued.deleteAria")}
                                   onClick={() => {
                                     void run({
                                       type: "cancel_queued",
@@ -383,7 +382,7 @@ export function ComposerQueuedMessages({
                                 />
                               }
                             />
-                            <TooltipPopup>{remoteLockedReason ?? "Remove from queue"}</TooltipPopup>
+                            <TooltipPopup>{remoteLockedReason ?? webT("composer.queued.removeTooltip")}</TooltipPopup>
                           </Tooltip>
                         </>
                       )}
@@ -391,16 +390,14 @@ export function ComposerQueuedMessages({
                   </ComposerBanner.Row>
                   {waiting ? (
                     <ComposerBanner.Body className="pb-1 text-muted-foreground">
-                      {ko ? "하위 작업 결과 처리 후 실행" : "Runs after child task results"}
+                      {webT("composer.queued.waitingForChild")}
                     </ComposerBanner.Body>
                   ) : null}
                   {showRefused ? (
                     <ComposerBanner.Body role="status" className="pb-1 text-muted-foreground">
                       {refused.message
                         ? refused.message
-                        : ko
-                          ? "스티어가 거부되었습니다. 현재 턴이 중지 중일 수 있으며 메시지는 대기열에 남아 있습니다."
-                          : "Steering was refused. The active run may be stopping; this message stays queued."}{" "}
+                        : webT("composer.queued.steerRefused")}{" "}
                       <button
                         type="button"
                         className="cursor-pointer underline hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -410,7 +407,7 @@ export function ComposerQueuedMessages({
                           });
                         }}
                       >
-                        {ko ? "다음 턴으로 보내기" : "Send on next turn"}
+                        {webT("composer.queued.sendNextTurn")}
                       </button>
                     </ComposerBanner.Body>
                   ) : null}

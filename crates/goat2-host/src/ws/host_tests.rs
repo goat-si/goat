@@ -342,6 +342,7 @@ fn created() -> ThreadCreated {
             cwd: "/tmp".into(),
         },
         follow_up_mode: FollowUpMode::Steer,
+        bot_work_kind: None,
     }
 }
 
@@ -1567,6 +1568,69 @@ async fn live_host_status_advertises_secrets_capability() {
     host.shutdown().await;
 }
 
+/// push/1 (lane goat2_perf_host_push): host_status.push is true only on a host that serves it, and only there does
+/// set_push take effect. None: the default options, on unless GOAT2_PUSH opts out.
+#[tokio::test]
+async fn ws_host_status_push_follows_the_switch() {
+    for switch in [Some(false), Some(true), None] {
+        let push = switch.unwrap_or_else(|| {
+            crate::ws::push_from_env(std::env::var("GOAT2_PUSH").ok().as_deref())
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ThreadStore> =
+            Arc::new(crate::store::LaneAStore::open(dir.path()).unwrap().0);
+        let opts = crate::core::HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "secret".into(),
+            dir.path().display().to_string(),
+        );
+        let host = Arc::new(
+            crate::core::Host::open_with_factories(
+                opts,
+                store,
+                std::collections::BTreeMap::new(),
+                crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap(),
+        );
+        let listener = super::test_listener();
+        let addr = listener.local_addr().unwrap();
+        let mut options = crate::ws::WsOptions::default();
+        if let Some(push) = switch {
+            options.push = push;
+        }
+        let router = crate::ws::router_with(host.clone(), options);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let mut ws = connect(&format!("ws://{addr}/ws")).await;
+        assert_eq!(read(&mut ws).await["type"], "computer_use_state");
+        write(&mut ws, json!({"type": "set_push", "coalesceMs": 300})).await;
+        write(
+            &mut ws,
+            json!({"type": "subscribe_host_status", "subId": "s"}),
+        )
+        .await;
+        let mut frame = read(&mut ws).await;
+        if !push {
+            assert_eq!(
+                (frame["type"].as_str(), frame["code"].as_str()),
+                (Some("error"), Some("not_available")),
+                "{frame}"
+            );
+            frame = read(&mut ws).await;
+        }
+        assert_eq!(frame["type"], "host_status", "{frame}");
+        assert_eq!(
+            frame.get("push").cloned(),
+            push.then_some(json!(true)),
+            "{frame}"
+        );
+        drop(ws);
+        server.abort();
+        host.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn ws_subscribe_preview_frames_streams_masks_and_unsubscribes() {
     let dir = tempfile::tempdir().unwrap();
@@ -1973,10 +2037,7 @@ mod phone {
     use async_trait::async_trait;
     use futures_util::StreamExt as _;
     use goat2_contracts::attachment_upload::{AttachmentImageMimeType, AttachmentUploadRequest};
-    use goat2_contracts::{
-        EngineConfig, FollowUpMode, ModelSelection, RuntimeMode, ThreadCreated, ThreadId,
-        ThreadKind,
-    };
+    use goat2_contracts::{EngineConfig, ModelSelection, ThreadCreated, ThreadId};
     use serde_json::json;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -2105,6 +2166,16 @@ mod phone {
         assert_eq!(
             first["type"], "phone_hello",
             "first frame must be phone_hello"
+        );
+        // push/1 is advertised under the default options unless GOAT2_PUSH opts out
+        let push = crate::ws::push_from_env(std::env::var("GOAT2_PUSH").ok().as_deref());
+        assert_eq!(
+            first["hello"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(goat2_contracts::PUSH_CAPABILITY)),
+            push,
+            "{first}"
         );
 
         let initial_cua = read_json(&mut ws).await;
@@ -2328,30 +2399,17 @@ mod phone {
             .create(
                 &thread_id,
                 ThreadCreated {
-                    kind: ThreadKind::User,
                     title: "Phone test".into(),
-                    project_id: None,
-                    bot_id: None,
-                    parent: None,
-                    side_chat_of: None,
-                    forked_from: None,
-                    launched_by: None,
-                    engine_ref: None,
-                    client_request_id: None,
-                    request_hash: None,
                     engine: EngineConfig {
-                        interaction_mode: None,
-                        provider_instance_id: "codex".into(),
                         model_selection: ModelSelection {
                             instance_id: "codex".into(),
                             model: "gpt-5".into(),
                             options: None,
                         },
-                        runtime_mode: RuntimeMode::FullAccess,
                         cwd: data.display().to_string(),
+                        ..super::created().engine
                     },
-                    follow_up_mode: FollowUpMode::Steer,
-                    workspace: None,
+                    ..super::created()
                 },
             )
             .unwrap();

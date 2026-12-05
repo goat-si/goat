@@ -213,7 +213,7 @@ func readyFile() *os.File {
 // daemon is owned by init from the start and a kill of this command's process tree does not reach it.
 // The ready pipe passes through to the daemon.
 func startDetached(st *state.Store) error {
-	return startDetachedWithZeroRelay(st, false)
+	return startDetachedWithZeroRelay(st, true) // goat2-pen up's default
 }
 
 func startDetachedWithZeroRelay(st *state.Store, zeroRelayAnon bool) error {

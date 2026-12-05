@@ -116,7 +116,7 @@ describe("WorkerPanel", () => {
     // Zero non-semantic role="button" elements.
     expect(host.querySelectorAll('div[role="button"], svg[role="button"]')).toHaveLength(0);
     const backBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Back to Overview"]');
-    const openBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Go to thread"]');
+    const openBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Open in Threads");
     const closeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Close thread"]');
     expect(backBtn?.type).toBe("button");
     expect(openBtn?.type).toBe("button");

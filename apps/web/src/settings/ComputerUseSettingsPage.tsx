@@ -1,7 +1,7 @@
 // Dedicated Settings > Computer use page:
 // Wires HostSettings computer-use & cursor options, ComputerUsePermissions helper readiness,
 // macOS permission setup guidance, and per-thread Allowed Apps management.
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { ThreadId } from "@goat2/contracts-rs";
 import type { ComputerUsePermissions } from "../host/computerUsePermissions.ts";
 import {
@@ -18,10 +18,14 @@ import {
   type HostSettingsWithCursor,
 } from "../host/computerUseViewModel.ts";
 import { useClient } from "../host/HostProvider.tsx";
+import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { Chevron, FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { updateAgentCursorSettings } from "../v1/seam/goat2/browser/agentCursorSettings.ts";
 import { ComputerUseAllowedAppsCard } from "./ComputerUseAllowedAppsCard.tsx";
 import { ComputerUseCursorSettingsCard } from "./ComputerUseCursorSettingsCard.tsx";
+import { ComputerUseRemoteNoticeCard } from "./ComputerUseRemoteNoticeCard.tsx";
+import { useScopedHostSettingsFeed } from "./scopedHostSettings.ts";
+import { SettingsScopeSentence } from "./settingsScope.tsx";
 import {
   startComputerUsePermissionPolling,
   type PermissionCheckRequest,
@@ -39,7 +43,6 @@ import { SETTINGS_COMPUTER_USE_PATH } from "./SettingsMode.tsx";
 export { SETTINGS_COMPUTER_USE_PATH };
 
 type PermissionPane = GuidePane;
-type SettingsFeedStatus = "loading" | "live" | "unavailable";
 
 const CARD_STYLE: CSSProperties = {
   backgroundColor: "var(--goat2-surface, #FFFFFF)",
@@ -63,22 +66,30 @@ const SECONDARY_BUTTON: CSSProperties = {
 const PERMISSION_ROWS: ReadonlyArray<{
   readonly pane: PermissionPane;
   readonly field: "accessibility" | "screenRecording";
-  readonly title: string;
-  readonly description: string;
+  readonly titleKey: WebTranslationKey;
+  readonly descriptionKey: WebTranslationKey;
 }> = [
   {
     pane: "accessibility",
     field: "accessibility",
-    title: "Accessibility",
-    description: "Click, type, and read controls in other apps.",
+    titleKey: "settings.permissions.row.accessibility.title",
+    descriptionKey: "settings.permissions.row.accessibility.description",
   },
   {
     pane: "screen-recording",
     field: "screenRecording",
-    title: "Screen & System Audio Recording",
-    description: "See windows to decide what to do next.",
+    titleKey: "settings.permissions.row.screenRecording.title",
+    descriptionKey: "settings.permissions.row.screenRecording.description",
   },
 ];
+
+/** Puts a code chip where a catalog template has {name}, so word order stays the translator's. */
+function withNode(template: string, name: string, node: ReactNode): ReactNode {
+  const marker = "{" + name + "}";
+  const at = template.indexOf(marker);
+  if (at < 0) return template;
+  return <>{template.slice(0, at)}{node}{template.slice(at + marker.length)}</>;
+}
 
 function toneColor(tone: ComputerUseHealthTone): string {
   switch (tone) {
@@ -125,19 +136,12 @@ function StatusPill({ label, tone }: { readonly label: string; readonly tone: Co
 }
 
 function grantDisplay(value: ComputerUsePermissions["accessibility"] | undefined): {
-  readonly label: string;
+  readonly labelKey: WebTranslationKey;
   readonly tone: ComputerUseHealthTone;
 } {
-  if (value === "granted") return { label: "Allowed", tone: "ready" };
-  if (value === "missing") return { label: "Not allowed", tone: "warn" };
-  return { label: "Not checked yet", tone: "muted" };
-}
-
-function initialSettingsStatus(client: ReturnType<typeof useClient>): SettingsFeedStatus {
-  const snap = client.getSnapshot();
-  if (snap.connection === "closed") return "unavailable";
-  if (snap.connection === "connecting" && snap.everConnected) return "unavailable";
-  return "loading";
+  if (value === "granted") return { labelKey: "settings.computerUse.grant.allowed", tone: "ready" };
+  if (value === "missing") return { labelKey: "settings.computerUse.grant.notAllowed", tone: "warn" };
+  return { labelKey: "settings.permissions.grant.unknown", tone: "muted" };
 }
 
 export interface ComputerUseSettingsMainProps {
@@ -149,9 +153,8 @@ export function ComputerUseSettingsMain({
   onOpenPermissions,
   onOpenThread,
 }: ComputerUseSettingsMainProps = {}) {
+  const t = useWebT();
   const client = useClient();
-  const [hostSettings, setHostSettings] = useState<HostSettingsWithCursor | null>(null);
-  const [settingsStatus, setSettingsStatus] = useState<SettingsFeedStatus>(() => initialSettingsStatus(client));
   const [pendingEnabled, setPendingEnabled] = useState<boolean | null>(null);
   const [toggleSaving, setToggleSaving] = useState(false);
   const [toggleError, setToggleError] = useState<string | null>(null);
@@ -178,74 +181,46 @@ export function ComputerUseSettingsMain({
   const copiedTimerRef = useRef<number | null>(null);
   const triggerCheckRef = useRef<((opts: PermissionCheckRequest) => void) | null>(null);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to external HostClient settings, connection, and permissions capability feeds.
-  useEffect(() => {
-    saveSeqRef.current += 1;
-    setHostSettings(null);
-    setPendingEnabled(null);
-    setToggleSaving(false);
-    setToggleError(null);
-    setSettingsStatus(initialSettingsStatus(client));
-
-    let active = true;
-    let refused = false;
-    let latest: HostSettingsWithCursor | null = null;
-    let inWatchInit = true;
-
-    const syncStatus = () => {
-      if (!active) return;
-      const snap = client.getSnapshot();
-      if (snap.connection !== "open") {
-        refused = false;
-        latest = null;
-        if (snap.connection === "closed") {
-          setSettingsStatus("unavailable");
-        } else {
-          setSettingsStatus(snap.everConnected ? "unavailable" : "loading");
-        }
-        return;
-      }
-      if (refused) {
-        setSettingsStatus("unavailable");
-        return;
-      }
-      setSettingsStatus(latest !== null ? "live" : "loading");
-    };
-
-    const stopSettings = client.watchSettings((next) => {
-      if (!active) return;
-      if (next !== null) {
-        if (inWatchInit && client.getSnapshot().connection !== "open") {
-          latest = null;
-        } else {
-          refused = false;
-          latest = next;
-          setHostSettings(next);
-          const resolvedCursor = resolveComputerUseCursorSettings(next);
-          updateAgentCursorSettings({
-            showAgentCursor: resolvedCursor.showAgentCursor,
-            nameLabel: resolvedCursor.cursorNameLabel,
-            windowBorder: resolvedCursor.cursorWindowBorder,
-            reduceMotion: "system",
-          });
-          setToggleError(null);
-        }
-      } else if (!inWatchInit) {
-        refused = true;
-        latest = null;
-        setHostSettings(null);
-      }
-      syncStatus();
-    });
-    inWatchInit = false;
-
-    const stopConn = client.subscribe(syncStatus);
-    const stopCapability = client.watchPermissionsCapability(setPermissionsCapability);
-    syncStatus();
-
-    return () => {
-      active = false;
+  const {
+    liveSettings,
+    setLiveSettings,
+    status: settingsStatus,
+    unavailableReason,
+    isRemoteScope,
+    targetLabel,
+    scopeGeneration,
+    savePatch,
+  } = useScopedHostSettingsFeed({
+    onReset: () => {
       saveSeqRef.current += 1;
+      setPendingEnabled(null);
+      setToggleSaving(false);
+      setToggleError(null);
+    },
+    onLiveFrame: (next) => {
+      if (!isRemoteScopeRef.current) {
+        const resolvedCursor = resolveComputerUseCursorSettings(next);
+        updateAgentCursorSettings({
+          showAgentCursor: resolvedCursor.showAgentCursor,
+          nameLabel: resolvedCursor.cursorNameLabel,
+          windowBorder: resolvedCursor.cursorWindowBorder,
+          reduceMotion: "system",
+        });
+      }
+      setToggleError(null);
+    },
+  });
+  const isRemoteScopeRef = useRef(isRemoteScope);
+  isRemoteScopeRef.current = isRemoteScope;
+  const scopeGenRef = useRef(scopeGeneration);
+  scopeGenRef.current = scopeGeneration;
+  const hostSettings: HostSettingsWithCursor | null = liveSettings;
+  const setHostSettings = (next: HostSettingsWithCursor) => setLiveSettings(next);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to external HostClient permissions capability feed.
+  useEffect(() => {
+    const stopCapability = client.watchPermissionsCapability(setPermissionsCapability);
+    return () => {
       pollEpochRef.current += 1;
       activeGuideRef.current = null;
       if (copiedTimerRef.current !== null) {
@@ -253,14 +228,12 @@ export function ComputerUseSettingsMain({
         copiedTimerRef.current = null;
       }
       stopCapability();
-      stopConn();
-      stopSettings();
     };
   }, [client]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Polls host computer-use permissions only while mounted, visible, and focused or watching an active guide.
   useEffect(() => {
-    if (!permissionsCapability) {
+    if (!permissionsCapability || isRemoteScope) {
       triggerCheckRef.current = null;
       permissionsRef.current = null;
       activeGuideRef.current = null;
@@ -285,7 +258,7 @@ export function ComputerUseSettingsMain({
       onError: () => {
         permissionsRef.current = null;
         setPermissions(null);
-        setPermissionsError("Could not check computer-use permissions. Try again.");
+        setPermissionsError(webT("settings.computerUse.checkFailed"));
       },
     });
     triggerCheckRef.current = poller.trigger;
@@ -293,7 +266,7 @@ export function ComputerUseSettingsMain({
       triggerCheckRef.current = null;
       poller.stop();
     };
-  }, [client, permissionsCapability]);
+  }, [client, permissionsCapability, isRemoteScope]);
 
   const desktopBridge = typeof window !== "undefined" ? window.goat2Desktop : undefined;
   const isLocalMacDesktop = desktopBridge?.platform === "darwin";
@@ -323,33 +296,51 @@ export function ComputerUseSettingsMain({
 
   const handleToggle = (next: boolean) => {
     if (!canToggle || toggleSaving) return;
+    const startGen = scopeGenRef.current;
     const seq = saveSeqRef.current + 1;
     saveSeqRef.current = seq;
     setToggleError(null);
     setPendingEnabled(next);
     setToggleSaving(true);
-    void client
-      .updateSettings({ computerUseEnabled: next })
+    void savePatch({ computerUseEnabled: next })
       .then((result) => {
-        if (mountedClientRef.current !== client || saveSeqRef.current !== seq) return;
+        if (
+          mountedClientRef.current !== client ||
+          scopeGenRef.current !== startGen ||
+          saveSeqRef.current !== seq
+        ) {
+          return;
+        }
         if (result.ok) {
-          setHostSettings((prev) => (prev ? { ...prev, computerUseEnabled: next } : prev));
+          setLiveSettings((prev) => (prev ? { ...prev, computerUseEnabled: next } : prev));
           setPendingEnabled(null);
-          if (permissionsCapabilityRef.current === true) {
+          if (!isRemoteScopeRef.current && permissionsCapabilityRef.current === true) {
             triggerCheckRef.current?.({ showBusy: false, force: true });
           }
         } else {
           setPendingEnabled(null);
-          setToggleError(result.error?.message || "Could not save computer-use setting.");
+          setToggleError(result.error || webT("settings.computerUse.saveFailed"));
         }
       })
       .catch((err: unknown) => {
-        if (mountedClientRef.current !== client || saveSeqRef.current !== seq) return;
+        if (
+          mountedClientRef.current !== client ||
+          scopeGenRef.current !== startGen ||
+          saveSeqRef.current !== seq
+        ) {
+          return;
+        }
         setPendingEnabled(null);
-        setToggleError(err instanceof Error ? err.message : "Could not save computer-use setting.");
+        setToggleError(err instanceof Error ? err.message : webT("settings.computerUse.saveFailed"));
       })
       .finally(() => {
-        if (mountedClientRef.current !== client || saveSeqRef.current !== seq) return;
+        if (
+          mountedClientRef.current !== client ||
+          scopeGenRef.current !== startGen ||
+          saveSeqRef.current !== seq
+        ) {
+          return;
+        }
         setToggleSaving(false);
       });
   };
@@ -360,7 +351,7 @@ export function ComputerUseSettingsMain({
     if (!reveal || !isSafeRevealPath(targetPath)) return;
     setRevealError(null);
     void reveal(targetPath).catch((err: unknown) => {
-      setRevealError(err instanceof Error ? err.message : "Could not reveal helper in Finder.");
+      setRevealError(err instanceof Error ? err.message : webT("settings.computerUse.revealFailed"));
     });
   };
 
@@ -380,7 +371,7 @@ export function ComputerUseSettingsMain({
         }, 2000);
       })
       .catch((err: unknown) => {
-        setRevealError(err instanceof Error ? err.message : "Could not copy path to clipboard.");
+        setRevealError(err instanceof Error ? err.message : webT("settings.computerUse.copyFailed"));
       });
   };
 
@@ -405,11 +396,11 @@ export function ComputerUseSettingsMain({
             );
           }
         } else {
-          setActionError("Could not open the System Settings guide. Try again.");
+          setActionError(webT("settings.computerUse.guideFailed"));
         }
       })
       .catch(() => {
-        if (pollEpochRef.current === epoch) setActionError("Could not open the System Settings guide. Try again.");
+        if (pollEpochRef.current === epoch) setActionError(webT("settings.computerUse.guideFailed"));
       });
   };
 
@@ -431,11 +422,11 @@ export function ComputerUseSettingsMain({
             );
           }
         } else {
-          setActionError("Could not open System Settings. Try again.");
+          setActionError(webT("settings.permissions.openSettingsFailed"));
         }
       })
       .catch(() => {
-        if (pollEpochRef.current === epoch) setActionError("Could not open System Settings. Try again.");
+        if (pollEpochRef.current === epoch) setActionError(webT("settings.permissions.openSettingsFailed"));
       });
   };
 
@@ -475,46 +466,47 @@ export function ComputerUseSettingsMain({
       >
         <header style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16 }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            <h1 style={{ ...text(20, INK, 600), margin: 0 }}>Computer use</h1>
+            <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{t("settings.computerUse.title")}</h1>
             <p style={{ ...text(13, MUTED), margin: 0 }}>
-              Manage helper status, macOS permissions, and apps agents are allowed to control on this host.
+              {t("settings.computerUse.description")}
             </p>
           </div>
-          {permissionsAvailable() && onOpenPermissions ? (
+          {!isRemoteScope && permissionsAvailable() && onOpenPermissions ? (
             <button
               type="button"
               data-open-permissions=""
               onClick={onOpenPermissions}
               style={{ ...SECONDARY_BUTTON, flexShrink: 0 }}
             >
-              All macOS permissions
+              {t("settings.computerUse.allPermissions")}
             </button>
           ) : null}
         </header>
+        <SettingsScopeSentence compact />
 
         {/* Enable Computer Use master toggle card */}
-        <section aria-label="Enable Computer Use" data-cua-toggle-card="" style={CARD_STYLE}>
+        <section aria-label={t("settings.computerUse.enable")} data-cua-toggle-card="" style={CARD_STYLE}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
             <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
               <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-                <span style={text(14, INK, 600)}>Enable Computer Use</span>
-                {!effectiveEnabled ? <StatusPill label="Disabled" tone="muted" /> : null}
+                <span style={text(14, INK, 600)}>{t("settings.computerUse.enable")}</span>
+                {!effectiveEnabled ? <StatusPill label={t("settings.computerUse.status.disabled")} tone="muted" /> : null}
                 {toggleSaving ? (
-                  <StatusPill label="Saving…" tone="muted" />
+                  <StatusPill label={t("settings.computerUse.status.saving")} tone="muted" />
                 ) : settingsStatus === "loading" ? (
-                  <StatusPill label="Loading…" tone="muted" />
+                  <StatusPill label={t("settings.computerUse.status.loading")} tone="muted" />
                 ) : settingsStatus === "unavailable" ? (
-                  <StatusPill label="Host offline" tone="muted" />
+                  <StatusPill label={t("settings.computerUse.status.hostOffline")} tone="muted" />
                 ) : null}
               </div>
               <p style={{ ...text(12, MUTED), margin: 0 }}>
                 {effectiveEnabled
-                  ? "Let agents observe windows and interact with desktop apps you approve on this host."
-                  : "Computer use is turned off on this host. Agent requests to inspect or control desktop apps fail closed without touching apps."}
+                  ? t("settings.computerUse.enabledDescription")
+                  : t("settings.computerUse.disabledDescription")}
               </p>
             </div>
             <Toggle
-              label="Enable Computer Use"
+              label={t("settings.computerUse.enable")}
               on={effectiveEnabled}
               disabled={!canToggle || toggleSaving}
               onChange={handleToggle}
@@ -523,8 +515,8 @@ export function ComputerUseSettingsMain({
           {!canToggle ? (
             <p style={{ ...text(12, FAINT), margin: 0 }}>
               {settingsStatus === "loading"
-                ? "Waiting for host settings before changing this switch."
-                : "Connect to the GOAT host to change this setting."}
+                ? t("settings.computerUse.waitingForSettings")
+                : unavailableReason ?? t("settings.computerUse.connectToChange")}
             </p>
           ) : null}
           {toggleError ? (
@@ -538,15 +530,23 @@ export function ComputerUseSettingsMain({
         <ComputerUseCursorSettingsCard
           hostSettings={hostSettings}
           settingsStatus={settingsStatus}
+          unavailableReason={unavailableReason}
+          isRemoteScope={isRemoteScope}
+          scopeGeneration={scopeGeneration}
+          savePatch={savePatch}
           onSettingsUpdated={setHostSettings}
         />
 
+        {isRemoteScope ? (
+          <ComputerUseRemoteNoticeCard targetLabel={targetLabel} />
+        ) : (
+          <>
         {/* Helper App Status Card */}
-        <section aria-label="Helper app status" data-cua-helper-card="" style={CARD_STYLE}>
+        <section aria-label={t("settings.computerUse.helper.aria")} data-cua-helper-card="" style={CARD_STYLE}>
           <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
             <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
               <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-                <h2 style={{ ...text(15, INK, 600), margin: 0 }}>Helper app</h2>
+                <h2 style={{ ...text(15, INK, 600), margin: 0 }}>{t("settings.computerUse.helper.title")}</h2>
                 <span
                   data-cua-helper-source={helper.source}
                   style={{
@@ -577,7 +577,7 @@ export function ComputerUseSettingsMain({
                       whiteSpace: "nowrap",
                     }}
                   >
-                    Zero re-grant
+                    {t("settings.computerUse.helper.zeroRegrant")}
                   </span>
                 ) : null}
                 <StatusPill label={helper.healthLabel} tone={helper.healthTone} />
@@ -585,9 +585,9 @@ export function ComputerUseSettingsMain({
               <p style={{ ...text(12, MUTED), margin: 0 }}>
                 {helper.name
                   ? helper.isSharedHelper
-                    ? `Active helper: ${helper.name}. Reusing signed helper grants without re-granting.`
-                    : `Active helper: ${helper.name}`
-                  : "Waiting for host helper diagnostics."}
+                    ? t("settings.computerUse.helper.activeShared", { name: helper.name })
+                    : t("settings.computerUse.helper.active", { name: helper.name })
+                  : t("settings.computerUse.helper.waiting")}
               </p>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0, flexWrap: "wrap" }}>
@@ -598,7 +598,7 @@ export function ComputerUseSettingsMain({
                   onClick={() => triggerCheckRef.current?.({ showBusy: true, force: true })}
                   style={{ ...SECONDARY_BUTTON, opacity: checkingNow ? 0.6 : 1 }}
                 >
-                  {checkingNow ? "Checking…" : "Check again"}
+                  {checkingNow ? t("settings.computerUse.helper.checking") : t("settings.computerUse.helper.checkAgain")}
                 </button>
               ) : null}
               {canCopyPath ? (
@@ -608,13 +608,13 @@ export function ComputerUseSettingsMain({
                   onClick={handleCopyPath}
                   style={SECONDARY_BUTTON}
                 >
-                  {copiedPath ? "Copied" : "Copy path"}
+                  {copiedPath ? t("settings.computerUse.helper.copied") : t("settings.computerUse.helper.copyPath")}
                 </button>
               ) : null}
               <button
                 type="button"
                 data-helper-reveal=""
-                aria-label="Show helper in Finder"
+                aria-label={t("settings.computerUse.helper.showInFinderAria")}
                 disabled={!canRevealInFinder}
                 onClick={handleRevealHelper}
                 style={{
@@ -623,7 +623,7 @@ export function ComputerUseSettingsMain({
                   cursor: canRevealInFinder ? "pointer" : "default",
                 }}
               >
-                Show in Finder
+                {t("settings.computerUse.helper.showInFinder")}
               </button>
             </div>
           </div>
@@ -638,14 +638,14 @@ export function ComputerUseSettingsMain({
               paddingTop: 10,
             }}
           >
-            <span style={text(12, FAINT)}>Bundle ID</span>
+            <span style={text(12, FAINT)}>{t("settings.computerUse.helper.bundleId")}</span>
             <span style={{ ...text(12, INK), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere" }}>
-              {helper.bundleId ?? "Not reported yet"}
+              {helper.bundleId ?? t("settings.computerUse.helper.notReported")}
             </span>
 
             {helper.helperPath ? (
               <>
-                <span style={text(12, FAINT)}>Helper path</span>
+                <span style={text(12, FAINT)}>{t("settings.computerUse.helper.helperPath")}</span>
                 <span
                   data-cua-helper-path=""
                   style={{ ...text(12, MUTED), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere" }}
@@ -657,7 +657,7 @@ export function ComputerUseSettingsMain({
 
             {revealPathDiffersFromHelper ? (
               <>
-                <span style={text(12, FAINT)}>{helper.helperPath ? "Finder path" : "App path"}</span>
+                <span style={text(12, FAINT)}>{helper.helperPath ? t("settings.computerUse.helper.finderPath") : t("settings.computerUse.helper.appPath")}</span>
                 <span
                   data-cua-finder-path=""
                   style={{ ...text(12, MUTED), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere" }}
@@ -667,10 +667,11 @@ export function ComputerUseSettingsMain({
               </>
             ) : null}
 
-            <span style={text(12, FAINT)}>Status</span>
+            <span style={text(12, FAINT)}>{t("settings.computerUse.helper.status")}</span>
             <span style={text(12, MUTED)}>
-              {helper.statusSummary}
-              {checkedAtLabel ? ` · Last checked ${checkedAtLabel}` : ""}
+              {checkedAtLabel
+                ? t("settings.computerUse.helper.statusLastChecked", { status: helper.statusSummary, time: checkedAtLabel })
+                : helper.statusSummary}
             </span>
           </div>
 
@@ -697,7 +698,7 @@ export function ComputerUseSettingsMain({
                   600,
                 )}
               >
-                Helper diagnostic
+                {t("settings.computerUse.helper.diagnostic")}
               </span>
               <span style={text(12, INK)}>{helper.diagnosticReason}</span>
             </div>
@@ -706,10 +707,10 @@ export function ComputerUseSettingsMain({
           {!canRevealInFinder ? (
             <p style={{ ...text(11, FAINT), margin: 0 }}>
               {!isLocalMacDesktop || !isMac
-                ? "Show in Finder is available in the GOAT 2 desktop app on macOS."
+                ? t("settings.computerUse.helper.finderNotMac")
                 : typeof desktopBridge?.revealInFinder !== "function"
-                  ? "Show in Finder is available in the GOAT 2 desktop app."
-                  : "Show in Finder activates once the host reports a valid helper or app path."}
+                  ? t("settings.computerUse.helper.finderNoBridge")
+                  : t("settings.computerUse.helper.finderNoPath")}
             </p>
           ) : null}
           {revealError ? (
@@ -721,16 +722,16 @@ export function ComputerUseSettingsMain({
 
         {/* macOS Permissions Checklist OR Non-macOS Graceful State */}
         {isMac ? (
-          <section aria-label="macOS permissions" data-cua-permissions-card="" style={CARD_STYLE}>
+          <section aria-label={t("settings.computerUse.mac.title")} data-cua-permissions-card="" style={CARD_STYLE}>
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <h2 style={{ ...text(15, INK, 600), margin: 0 }}>macOS permissions</h2>
+              <h2 style={{ ...text(15, INK, 600), margin: 0 }}>{t("settings.computerUse.mac.title")}</h2>
               {helper.helperUnreachable ? (
                 <p style={{ ...text(12, MUTED), margin: 0 }}>
-                  Could not verify macOS permission grants because the helper did not answer.
+                  {t("settings.computerUse.mac.unverified")}
                 </p>
               ) : (
                 <p style={{ ...text(12, MUTED), margin: 0 }}>
-                  Allow both permissions for {granteeLabel} in System Settings → Privacy &amp; Security.
+                  {t("settings.computerUse.mac.allowBoth", { app: granteeLabel })}
                 </p>
               )}
             </div>
@@ -753,11 +754,10 @@ export function ComputerUseSettingsMain({
               >
                 <div style={{ display: "flex", flexDirection: "column", gap: 3, flex: "1 1 220px", minWidth: 0 }}>
                   <span style={text(12, "var(--goat2-status-warn, #C27A0E)", 600)}>
-                    Helper did not answer
+                    {t("settings.computerUse.mac.unreachableTitle")}
                   </span>
                   <span style={text(12, INK)}>
-                    The computer use helper did not respond. Existing Accessibility and Screen Recording permissions do
-                    not need to be re-granted; retry the check below.
+                    {t("settings.computerUse.mac.unreachableBody")}
                   </span>
                 </div>
                 {permissionsCapability === true ? (
@@ -768,7 +768,7 @@ export function ComputerUseSettingsMain({
                     onClick={() => triggerCheckRef.current?.({ showBusy: true, force: true })}
                     style={{ ...SECONDARY_BUTTON, opacity: checkingNow ? 0.6 : 1, flexShrink: 0 }}
                   >
-                    {checkingNow ? "Checking…" : "Check again"}
+                    {checkingNow ? t("settings.computerUse.helper.checking") : t("settings.computerUse.helper.checkAgain")}
                   </button>
                 ) : null}
               </div>
@@ -789,12 +789,10 @@ export function ComputerUseSettingsMain({
                 }}
               >
                 <span style={text(12, "var(--goat2-status-warn, #C27A0E)", 600)}>
-                  Restart required to apply permissions
+                  {t("settings.computerUse.mac.restartTitle")}
                 </span>
                 <span style={text(12, INK)}>
-                  Direct app mode is active without a separate helper. After turning on Screen &amp; System Audio
-                  Recording for {granteeLabel}, quit and reopen {granteeLabel} so macOS applies the grant, then
-                  click Check again.
+                  {t("settings.computerUse.mac.restartBody", { app: granteeLabel })}
                 </span>
               </div>
             ) : null}
@@ -830,6 +828,7 @@ export function ComputerUseSettingsMain({
                   {PERMISSION_ROWS.map((row) => {
                     const rawGrant = permissions?.[row.field];
                     const badge = grantDisplay(rawGrant);
+                    const rowTitle = t(row.titleKey);
                     const waiting = openedGuidePane === row.pane && rawGrant !== "granted";
                     return (
                       <div
@@ -845,15 +844,15 @@ export function ComputerUseSettingsMain({
                         <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
                           <div style={{ flex: "1 1 220px", minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
                             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                              <span style={text(13, INK, 500)}>{row.title}</span>
-                              <StatusPill label={badge.label} tone={badge.tone} />
+                              <span style={text(13, INK, 500)}>{rowTitle}</span>
+                              <StatusPill label={t(badge.labelKey)} tone={badge.tone} />
                             </div>
-                            <span style={text(12, MUTED)}>{row.description}</span>
+                            <span style={text(12, MUTED)}>{t(row.descriptionKey)}</span>
                           </div>
                           <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
                             <button
                               type="button"
-                              aria-label={`Open guide for ${row.title}`}
+                              aria-label={t("settings.permissions.openGuideAria", { permission: rowTitle })}
                               disabled={!canOpenGuide}
                               onClick={() => handleOpenGuide(row.pane)}
                               style={{
@@ -862,11 +861,11 @@ export function ComputerUseSettingsMain({
                                 cursor: canOpenGuide ? "pointer" : "default",
                               }}
                             >
-                              Open guide
+                              {t("settings.permissions.openGuide")}
                             </button>
                             <button
                               type="button"
-                              aria-label={`Open System Settings for ${row.title}`}
+                              aria-label={t("settings.permissions.openSettingsAria", { permission: rowTitle })}
                               disabled={!canOpenSettings}
                               onClick={() => handleOpenSystemSettings(row.pane)}
                               style={{
@@ -875,7 +874,7 @@ export function ComputerUseSettingsMain({
                                 cursor: canOpenSettings ? "pointer" : "default",
                               }}
                             >
-                              Open System Settings
+                              {t("settings.permissions.openSettings")}
                             </button>
                           </div>
                         </div>
@@ -891,7 +890,7 @@ export function ComputerUseSettingsMain({
 
                 {!canOpenGuide && !canOpenSettings ? (
                   <p style={{ ...text(11, FAINT), margin: 0 }}>
-                    Open GOAT 2 desktop on this Mac to launch the drag-to-System-Settings guide directly.
+                    {t("settings.computerUse.mac.desktopHint")}
                   </p>
                 ) : null}
 
@@ -912,7 +911,7 @@ export function ComputerUseSettingsMain({
                     }}
                   >
                     <Chevron open={troubleshootingOpen} />
-                    <span>Still not allowed?</span>
+                    <span>{t("settings.computerUse.mac.stillNotAllowed")}</span>
                   </button>
                   {troubleshootingOpen ? (
                     <div
@@ -938,14 +937,20 @@ export function ComputerUseSettingsMain({
                       <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
                         {helper.showInFinderPath ? (
                           <p style={{ ...text(12, MUTED), margin: 0 }}>
-                            GOAT 2 is checking the copy at{" "}
-                            <code style={{ overflowWrap: "anywhere" }}>{helper.showInFinderPath}</code>.
+                            {withNode(
+                              t("settings.computerUse.mac.checkingCopyAt"),
+                              "path",
+                              <code style={{ overflowWrap: "anywhere" }}>{helper.showInFinderPath}</code>,
+                            )}
                           </p>
                         ) : null}
                         {helper.bundleId ? (
                           <p style={{ ...text(12, MUTED), margin: 0 }}>
-                            {helper.showInFinderPath ? "Its bundle ID is" : "GOAT 2 is checking the app with bundle ID"}{" "}
-                            <code>{helper.bundleId}</code>.
+                            {withNode(
+                              t(helper.showInFinderPath ? "settings.computerUse.mac.itsBundleId" : "settings.computerUse.mac.checkingBundleId"),
+                              "bundleId",
+                              <code>{helper.bundleId}</code>,
+                            )}
                           </p>
                         ) : null}
                       </div>
@@ -956,7 +961,7 @@ export function ComputerUseSettingsMain({
                             onClick={handleRevealHelper}
                             style={SECONDARY_BUTTON}
                           >
-                            Show {granteeLabel} in Finder
+                            {t("settings.computerUse.mac.showAppInFinder", { app: granteeLabel })}
                           </button>
                         </div>
                       ) : null}
@@ -967,7 +972,7 @@ export function ComputerUseSettingsMain({
             ) : null}
           </section>
         ) : (
-          <section aria-label="Platform permissions" data-cua-non-mac="" style={CARD_STYLE}>
+          <section aria-label={t("settings.computerUse.platformAria")} data-cua-non-mac="" style={CARD_STYLE}>
             <h2 style={{ ...text(15, INK, 600), margin: 0 }}>
               {nonMacPlatformGuidance(platform).title}
             </h2>
@@ -979,6 +984,8 @@ export function ComputerUseSettingsMain({
 
         {/* Allowed Apps & Revoke */}
         <ComputerUseAllowedAppsCard {...(onOpenThread ? { onOpenThread } : {})} />
+          </>
+        )}
       </div>
     </div>
   );

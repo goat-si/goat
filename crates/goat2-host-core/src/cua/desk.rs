@@ -52,6 +52,104 @@ pub struct HostDesk {
     /// Optional synchronous signal registered by `CuaAppEngine` so revocations and thread mode
     /// changes immediately fence and wake `LiveFramesHub`.
     live_frames_signal: OnceLock<std::sync::Arc<super::live_frames::LiveStateSignal>>,
+    /// What the desk read of each thread's log (gate_log.rs): a call reads only the lines written
+    /// since the previous one, bound to the thread's incarnation (P1-03.7 (c)).
+    views: std::sync::Arc<crate::gate_log::LogViews<DeskEvents>>,
+}
+
+/// What the desk keeps of a thread's log (everything `request_state_in`, `always_allowed_in`,
+/// `always_allowed_apps_in`, `person_started_in`, `active_run_allowed_app` and the revoke's next
+/// attempt match on, nothing else): a person's `input.accepted` (`from` is `User`; text,
+/// attachments, context records and client request id dropped), every `run.started`
+/// (`engineRef` dropped), and the `request.opened` (the person-facing text and payloads dropped)
+/// / `request.resolved` (only id and outcome) of the desk's own requests (`is_desk_request`:
+/// every desk id starts with `cua_`).
+#[derive(Default)]
+pub struct DeskEvents;
+
+impl crate::gate_log::Selector for DeskEvents {
+    fn keep(&mut self, event: &LogEvent) -> Option<LogEvent> {
+        match event {
+            LogEvent::InputAccepted(input) if input.from == InputSource::User => {
+                Some(LogEvent::InputAccepted(crate::gate_log::slim_input(input)))
+            }
+            LogEvent::RunStarted(started) => {
+                let mut started = started.clone();
+                started.engine_ref = None;
+                Some(LogEvent::RunStarted(started))
+            }
+            LogEvent::RequestOpened(opened) if is_desk_request(&opened.request_id) => Some(
+                LogEvent::RequestOpened(crate::gate_log::slim_opened(opened)),
+            ),
+            LogEvent::RequestResolved(resolved) if is_desk_request(&resolved.request_id) => Some(
+                LogEvent::RequestResolved(crate::gate_log::slim_resolved(resolved)),
+            ),
+            _ => None,
+        }
+    }
+
+    /// The desk reads a finished run only through an app's Always allow and its revokes
+    /// (`always_allowed_in`, `always_allowed_apps_in`, the revoke's next attempt). Per app key
+    /// two things stay: its last Always allow (request and resolution) when no revoke took effect
+    /// after it (a revoked allow and the revoke itself decide nothing more: both readers end on
+    /// "not allowed" for that key either way), and its newest revoke request, whose attempt
+    /// number the next revoke follows. Every other request of a finished run decides only for
+    /// that run.
+    fn witnesses(&self, thread: &ThreadId, events: &[LogEvent], retirable: &[bool]) -> Vec<bool> {
+        let mut asked: std::collections::HashMap<&RequestId, (usize, String)> = Default::default();
+        let mut revokes: std::collections::HashMap<&RequestId, String> = Default::default();
+        let mut last_allow: std::collections::HashMap<String, (usize, usize)> = Default::default();
+        let mut last_revoke: std::collections::HashMap<String, usize> = Default::default();
+        let mut newest_revoke: std::collections::HashMap<String, (u32, usize)> = Default::default();
+        for (i, event) in events.iter().enumerate() {
+            match event {
+                LogEvent::RequestOpened(o)
+                    if o.origin == Some(RequestOrigin::Engine)
+                        && o.kind == RequestKind::Approval =>
+                {
+                    if o.code_cell_approval.is_none()
+                        && let Some(app) = approval_app(o, thread)
+                    {
+                        asked.insert(&o.request_id, (i, app));
+                    } else if let Some(app) = revoked_app(o, thread) {
+                        let key = app_key(&app);
+                        let n = attempt_number(&o.request_id, &revoke_request_base(thread, &app))
+                            .unwrap_or(0);
+                        if newest_revoke.get(&key).is_none_or(|(m, _)| n >= *m) {
+                            newest_revoke.insert(key, (n, i));
+                        }
+                        revokes.insert(&o.request_id, app);
+                    }
+                }
+                LogEvent::RequestResolved(r) => {
+                    if let Some((at, app)) = asked.remove(&r.request_id)
+                        && r.outcome == RequestOutcome::AcceptForSession
+                    {
+                        last_allow.insert(app_key(&app), (at, i));
+                    } else if let Some(app) = revokes.remove(&r.request_id)
+                        && r.outcome == RequestOutcome::Withdrawn
+                    {
+                        last_revoke.insert(app_key(&app), i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut keep: Vec<bool> = retirable.iter().map(|retirable| !*retirable).collect();
+        for (key, (opened, resolved)) in &last_allow {
+            if last_revoke
+                .get(key)
+                .is_none_or(|revoked| revoked < resolved)
+            {
+                keep[*opened] = true;
+                keep[*resolved] = true;
+            }
+        }
+        for (_, opened) in newest_revoke.values() {
+            keep[*opened] = true;
+        }
+        keep
+    }
 }
 
 /// Why a revoke or a list could not be answered.
@@ -126,14 +224,11 @@ impl HostDesk {
         if host.store().card(thread).is_none() {
             return Err(DeskError::NotFound);
         }
-        let lines = host
-            .store()
-            .read_after(thread, 0)
-            .map_err(|e| DeskError::Store(e.to_string()))?;
-        Ok(always_allowed_apps_in(
-            lines.iter().map(|l| &l.event),
-            thread,
-        ))
+        self.views
+            .with_events(host.store().as_ref(), thread, |events| {
+                always_allowed_apps_in(events.iter().copied(), thread)
+            })
+            .map_err(|e| DeskError::Store(e.to_string()))
     }
 
     /// A person revokes `app`'s Always allow in `thread` (C5-47 revoke_computer_use_app; UI
@@ -176,31 +271,45 @@ impl HostDesk {
         let host = self.host().ok_or(DeskError::Unavailable)?;
         let card = host.store().card(thread).ok_or(DeskError::NotFound)?;
         let cursor = crate::store::card_cursor(&card);
-        let lines = host
-            .store()
-            .read_after(thread, 0)
-            .map_err(|e| DeskError::Store(e.to_string()))?;
-        let events = || lines.iter().map(|l| &l.event);
         let key = app_key(app);
-        let named = always_allowed_apps_in(events(), thread)
-            .into_iter()
-            .find(|a| app_key(a) == key)
-            .or_else(|| {
-                let active_run = host.runtime_of(thread).and_then(|rt| rt.active_run)?;
-                active_run_allowed_app(events(), thread, &active_run, app)
-            });
+        // The app to revoke and its next revoke attempt, or the list when there is nothing to
+        // revoke, from one read of the log.
+        let (named, next_attempt, listed) = self
+            .views
+            .with_events(host.store().as_ref(), thread, |events| {
+                let named = always_allowed_apps_in(events.iter().copied(), thread)
+                    .into_iter()
+                    .find(|a| app_key(a) == key)
+                    .or_else(|| {
+                        let active_run = host.runtime_of(thread).and_then(|rt| rt.active_run)?;
+                        active_run_allowed_app(events.iter().copied(), thread, &active_run, app)
+                    });
+                match named {
+                    None => (
+                        None,
+                        0,
+                        always_allowed_apps_in(events.iter().copied(), thread),
+                    ),
+                    Some(named) => {
+                        let base = revoke_request_base(thread, &named);
+                        let next = events
+                            .iter()
+                            .filter_map(|e| match e {
+                                LogEvent::RequestOpened(o) => attempt_number(&o.request_id, &base),
+                                _ => None,
+                            })
+                            .max()
+                            .map_or(0, |n| n.saturating_add(1));
+                        (Some(named), next, Vec::new())
+                    }
+                }
+            })
+            .map_err(|e| DeskError::Store(e.to_string()))?;
         let Some(named) = named else {
             self.queue_revocation(thread, app);
-            return Ok(always_allowed_apps_in(events(), thread));
+            return Ok(listed);
         };
         let base = revoke_request_base(thread, &named);
-        let next_attempt = events()
-            .filter_map(|e| match e {
-                LogEvent::RequestOpened(o) => attempt_number(&o.request_id, &base),
-                _ => None,
-            })
-            .max()
-            .map_or(0, |n| n.saturating_add(1));
         let id = attempt_id(&base, next_attempt);
         let opened = RequestOpened {
             response_mode: None,
@@ -815,15 +924,18 @@ impl HostDesk {
         let thread = thread.clone();
         let base = base.clone();
         let revoke_base = revoke_base.cloned();
+        let views = self.views.clone();
         tokio::task::spawn_blocking(move || {
-            let store = host.store();
-            let lines = store.read_after(&thread, 0).map_err(|_| ())?;
-            Ok(request_state_in(
-                lines.iter().map(|l| &l.event),
-                &base,
-                revoke_base.as_ref(),
-                accept_decides,
-            ))
+            views
+                .with_events(host.store().as_ref(), &thread, |events| {
+                    request_state_in(
+                        events.iter().copied(),
+                        &base,
+                        revoke_base.as_ref(),
+                        accept_decides,
+                    )
+                })
+                .map_err(|_| ())
         })
         .await
         .map_err(|_| ())?
@@ -1065,11 +1177,13 @@ impl ApprovalDesk for HostDesk {
         };
         let thread = thread.clone();
         let app = app.to_owned();
+        let views = self.views.clone();
         tokio::task::spawn_blocking(move || {
-            let Ok(lines) = host.store().read_after(&thread, 0) else {
-                return false;
-            };
-            always_allowed_in(lines.iter().map(|l| &l.event), &thread, &app)
+            views
+                .with_events(host.store().as_ref(), &thread, |events| {
+                    always_allowed_in(events.iter().copied(), &thread, &app)
+                })
+                .unwrap_or(false)
         })
         .await
         .unwrap_or(false)
@@ -1081,14 +1195,16 @@ impl ApprovalDesk for HostDesk {
         };
         let thread = thread.clone();
         let run = run.clone();
+        let views = self.views.clone();
         tokio::task::spawn_blocking(move || {
             let Some(card) = host.store().card(&thread) else {
                 return false;
             };
-            let Ok(lines) = host.store().read_after(&thread, 0) else {
-                return false;
-            };
-            person_started_in(&card, lines.iter().map(|l| &l.event), &run)
+            views
+                .with_events(host.store().as_ref(), &thread, |events| {
+                    person_started_in(&card, events.iter().copied(), &run)
+                })
+                .unwrap_or(false)
         })
         .await
         .unwrap_or(false)
@@ -1245,6 +1361,430 @@ impl ApprovalDesk for HostDesk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn person_input(id: &str) -> LogEvent {
+        LogEvent::InputAccepted(
+            serde_json::from_value(serde_json::json!({
+                "inputId": id, "from": InputSource::User, "mode": "followup", "text": "x", "clientRequestId": id,
+            }))
+            .unwrap(),
+        )
+    }
+
+    fn run_started(run: &str, input: &str) -> LogEvent {
+        LogEvent::RunStarted(goat2_contracts::RunStarted {
+            run_id: RunId::new(run),
+            input_ids: vec![goat2_contracts::InputId::new(input)],
+            generation: 1,
+            engine_ref: None,
+        })
+    }
+
+    fn run_finished(run: &str) -> LogEvent {
+        LogEvent::RunFinished(goat2_contracts::RunFinished {
+            run_id: RunId::new(run),
+            outcome: goat2_contracts::RunOutcome::Completed,
+            stopped_by: None,
+            reason: None,
+            token_usage: None,
+        })
+    }
+
+    /// One finished person run that asked for `app` and got `outcome`.
+    fn app_run(t: &ThreadId, n: usize, app: &str, outcome: RequestOutcome) -> Vec<LogEvent> {
+        let (run, input) = (format!("run_{n}"), format!("in_{n}"));
+        let ask = request_id(t, &RunId::new(run.as_str()), app);
+        vec![
+            person_input(&input),
+            run_started(&run, &input),
+            opened_app(ask.clone(), Some(run.as_str()), RequestOrigin::Engine, app),
+            resolved(ask, outcome),
+            run_finished(&run),
+        ]
+    }
+
+    const APPS: [&str; 4] = [
+        "com.apple.Keynote",
+        "com.apple.Pages",
+        "com.apple.Numbers",
+        "com.apple.Notes",
+    ];
+
+    /// P1-03.7 (c) review P2: thousands of finished runs asking for apps (with Always allow and
+    /// revokes among them) keep a bounded desk view (it used to keep every run start and request).
+    #[tokio::test]
+    async fn a_long_thread_keeps_the_desk_view_bounded() {
+        use crate::store::ThreadStore;
+        use crate::test_store::created;
+        let dir = tempfile::tempdir().unwrap();
+        let (_host, counting, desk) = counted_desk(dir.path());
+        let t = ThreadId::new("thr_desk_bounded");
+        counting.create(&t, created()).unwrap();
+        for chunk in 0..12 {
+            let mut events = Vec::new();
+            for n in chunk * 250..(chunk + 1) * 250 {
+                let outcome = if n % 50 == 0 {
+                    RequestOutcome::AcceptForSession
+                } else {
+                    RequestOutcome::Accept
+                };
+                events.extend(app_run(&t, n, APPS[n % APPS.len()], outcome));
+            }
+            counting.append(&t, events).unwrap();
+            let app = APPS[chunk % APPS.len()];
+            if desk.always_allowed(&t, app).await {
+                desk.revoke(&t, app).unwrap();
+            }
+        }
+        let (held, room) = desk.views.retained(&t);
+        assert!(
+            held <= 2 * crate::gate_log::COMPACT_AT && room <= 4 * crate::gate_log::COMPACT_AT,
+            "the desk view holds {held} entries in room for {room} after 3,000 runs"
+        );
+    }
+
+    /// Review P2: Always allow for thousands of distinct apps (some revoked) is more state than a
+    /// desk view may keep; the view stays within [crate::gate_log::MAX_HELD] between calls and
+    /// every answer is the whole log's.
+    #[tokio::test]
+    async fn a_desk_view_with_thousands_of_apps_stays_bounded_and_answers_as_the_whole_log() {
+        use crate::store::ThreadStore;
+        use crate::test_store::created;
+        let dir = tempfile::tempdir().unwrap();
+        let (_host, counting, desk) = counted_desk(dir.path());
+        let t = ThreadId::new("thr_desk_apps");
+        counting.create(&t, created()).unwrap();
+        let app = |n: usize| format!("com.example.app{n}");
+        for chunk in 0..12 {
+            let mut events = Vec::new();
+            for n in chunk * 250..(chunk + 1) * 250 {
+                events.extend(app_run(&t, n, &app(n), RequestOutcome::AcceptForSession));
+            }
+            counting.append(&t, events).unwrap();
+            desk.revoke(&t, &app(chunk * 250)).unwrap();
+            let (held, room) = desk.views.retained(&t);
+            assert!(
+                held <= crate::gate_log::MAX_HELD && room <= 2 * crate::gate_log::MAX_HELD,
+                "after {} runs the desk view holds {held} entries in room for {room}",
+                (chunk + 1) * 250
+            );
+        }
+        let whole = counting.read_after(&t, 0).unwrap();
+        let events = || whole.iter().map(|l| &l.event);
+        let listed = desk.always_allowed_apps(&t).unwrap();
+        assert_eq!(listed, always_allowed_apps_in(events(), &t));
+        assert_eq!(listed.len(), 256, "the list keeps C5-47's bound");
+        for n in [0, 1, 250, 251, 2_999] {
+            assert_eq!(
+                desk.always_allowed(&t, &app(n)).await,
+                always_allowed_in(events(), &t, &app(n)),
+                "{}",
+                app(n)
+            );
+        }
+        assert!(!desk.always_allowed(&t, &app(250)).await, "revoked");
+        assert!(desk.always_allowed(&t, &app(251)).await);
+        let (held, _) = desk.views.retained(&t);
+        assert!(held <= crate::gate_log::MAX_HELD);
+    }
+
+    /// The compacted desk view answers as the whole log: the apps list, each app's Always allow,
+    /// the live run's answers and the next revoke's attempt number.
+    #[tokio::test]
+    async fn a_compacted_desk_view_decides_as_the_whole_log() {
+        use crate::store::ThreadStore;
+        use crate::test_store::created;
+        let dir = tempfile::tempdir().unwrap();
+        let (_host, counting, desk) = counted_desk(dir.path());
+        let t = ThreadId::new("thr_desk_same");
+        counting.create(&t, created()).unwrap();
+        let mut n = 0usize;
+        let mut runs = |count: usize, outcome: &dyn Fn(usize) -> (usize, RequestOutcome)| {
+            let mut events = Vec::new();
+            for _ in 0..count {
+                let (app, result) = outcome(n);
+                events.extend(app_run(&t, n, APPS[app], result));
+                n += 1;
+            }
+            events
+        };
+        // Keynote: allowed, revoked, allowed again; Pages: allowed; Numbers: allowed then revoked.
+        counting
+            .append(&t, runs(1, &|_| (0, RequestOutcome::AcceptForSession)))
+            .unwrap();
+        counting
+            .append(&t, runs(1, &|_| (1, RequestOutcome::AcceptForSession)))
+            .unwrap();
+        counting
+            .append(&t, runs(1, &|_| (2, RequestOutcome::AcceptForSession)))
+            .unwrap();
+        desk.revoke(&t, APPS[0]).unwrap();
+        desk.revoke(&t, APPS[2]).unwrap();
+        for _ in 0..4 {
+            let events = runs(300, &|n| {
+                (
+                    n % APPS.len(),
+                    if n % 2 == 0 {
+                        RequestOutcome::Accept
+                    } else {
+                        RequestOutcome::Decline
+                    },
+                )
+            });
+            counting.append(&t, events).unwrap();
+            let _ = desk.always_allowed(&t, APPS[3]).await;
+        }
+        counting
+            .append(&t, runs(1, &|_| (0, RequestOutcome::AcceptForSession)))
+            .unwrap();
+        let live = RunId::new("run_live");
+        let denied = request_id(&t, &live, APPS[3]);
+        counting
+            .append(
+                &t,
+                vec![
+                    person_input("in_live"),
+                    run_started("run_live", "in_live"),
+                    opened_app(
+                        denied.clone(),
+                        Some("run_live"),
+                        RequestOrigin::Engine,
+                        APPS[3],
+                    ),
+                    resolved(denied, RequestOutcome::Decline),
+                ],
+            )
+            .unwrap();
+
+        let whole = counting.read_after(&t, 0).unwrap();
+        let events = || whole.iter().map(|l| &l.event);
+        assert_eq!(
+            desk.always_allowed_apps(&t).unwrap(),
+            always_allowed_apps_in(events(), &t)
+        );
+        assert_eq!(
+            always_allowed_apps_in(events(), &t),
+            vec![APPS[0].to_owned(), APPS[1].to_owned()]
+        );
+        for app in APPS {
+            assert_eq!(
+                desk.always_allowed(&t, app).await,
+                always_allowed_in(events(), &t, app),
+                "{app}"
+            );
+            let expected = match request_state_in(
+                events(),
+                &request_id(&t, &live, app),
+                Some(&revoke_request_base(&t, app)),
+                true,
+            ) {
+                RequestState::Decided(answer) => Some(answer),
+                _ => None,
+            };
+            assert_eq!(desk.answer(&t, &live, app).await, expected, "{app}");
+        }
+        assert_eq!(desk.answer(&t, &live, APPS[3]).await, Some(AppAnswer::Deny));
+        let (held, _) = desk.views.retained(&t);
+        assert!(
+            held < whole.len() / 4,
+            "the desk view holds {held} of {} lines",
+            whole.len()
+        );
+
+        // The next revoke follows the newest revoke attempt the whole log holds.
+        let base = revoke_request_base(&t, APPS[0]);
+        let next = events()
+            .filter_map(|e| match e {
+                LogEvent::RequestOpened(o) => attempt_number(&o.request_id, &base),
+                _ => None,
+            })
+            .max()
+            .map_or(0, |n| n + 1);
+        desk.revoke(&t, APPS[0]).unwrap();
+        let after = counting.read_after(&t, 0).unwrap();
+        let written = after.iter().rev().find_map(|l| match &l.event {
+            LogEvent::RequestOpened(o) if is_attempt_of(&o.request_id, &base) => {
+                Some(o.request_id.clone())
+            }
+            _ => None,
+        });
+        assert_eq!(written, Some(attempt_id(&base, next)));
+    }
+
+    /// A host with lane A's counting store and the desk attached.
+    fn counted_desk(
+        dir: &std::path::Path,
+    ) -> (Host, std::sync::Arc<crate::test_store::Counting>, HostDesk) {
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        let counting = std::sync::Arc::new(crate::test_store::Counting::open(dir));
+        let host = Host::open(
+            HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
+            counting.clone(),
+            std::sync::Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir).unwrap(),
+        )
+        .unwrap();
+        let desk = HostDesk::default();
+        desk.attach(&host);
+        (host, counting, desk)
+    }
+
+    fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), &target).unwrap();
+            }
+        }
+    }
+
+    /// P1-03.7 (c): a computer-use call (desk.answer runs on every app call in full-access mode)
+    /// reads the lines written since the previous call, never the whole log again.
+    #[tokio::test]
+    async fn a_repeated_desk_answer_reads_only_the_new_lines() {
+        use crate::store::ThreadStore;
+        use crate::test_store::{created, filler};
+        let dir = tempfile::tempdir().unwrap();
+        let (_host, counting, desk) = counted_desk(dir.path());
+        let t = ThreadId::new("thr_desk_lines");
+        let run = RunId::new("run_desk_lines");
+        let app = "com.apple.TextEdit";
+        counting.create(&t, created()).unwrap();
+        for chunk in filler(2_000).chunks(200) {
+            counting.append(&t, chunk.to_vec()).unwrap();
+        }
+        let ask = request_id(&t, &run, app);
+        counting
+            .append(
+                &t,
+                vec![
+                    opened_app(ask.clone(), Some(run.as_str()), RequestOrigin::Engine, app),
+                    resolved(ask, RequestOutcome::Accept),
+                ],
+            )
+            .unwrap();
+        assert_eq!(desk.answer(&t, &run, app).await, Some(AppAnswer::AllowOnce));
+        for round in 0..3 {
+            counting.append(&t, filler(2)).unwrap();
+            counting.take_read();
+            assert_eq!(desk.answer(&t, &run, app).await, Some(AppAnswer::AllowOnce));
+            assert!(!desk.always_allowed(&t, app).await);
+            let read = counting.take_read();
+            assert!(
+                read <= 16,
+                "call {round} after the first read {read} log lines of a 2,000-line thread"
+            );
+        }
+    }
+
+    /// Coordinator condition for the desk view: the thread deleted and restored from a snapshot
+    /// without the person's Always allow between the read and the decision; the decision must come
+    /// from the restored log.
+    #[tokio::test]
+    async fn a_restore_between_the_desk_read_and_its_decision_is_read_again() {
+        use crate::store::{LaneAStore, ThreadStore};
+        use crate::test_store::{created, filler};
+        let dir = tempfile::tempdir().unwrap();
+        let (_host, counting, desk) = counted_desk(dir.path());
+        let t = ThreadId::new("thr_desk_restore");
+        let run = RunId::new("run_desk_restore");
+        let app = "com.apple.Keynote";
+        counting.create(&t, created()).unwrap();
+        counting.append(&t, filler(20)).unwrap();
+        let ask = request_id(&t, &run, app);
+        counting
+            .append(
+                &t,
+                vec![opened_app(
+                    ask.clone(),
+                    Some(run.as_str()),
+                    RequestOrigin::Engine,
+                    app,
+                )],
+            )
+            .unwrap();
+        let threads = dir.path().join("threads");
+        let staged = threads.join(".restore-staging-desk");
+        copy_tree(&threads.join(t.as_str()), &staged);
+        counting
+            .append(&t, vec![resolved(ask, RequestOutcome::AcceptForSession)])
+            .unwrap();
+        assert!(desk.always_allowed(&t, app).await);
+        assert_eq!(
+            desk.answer(&t, &run, app).await,
+            Some(AppAnswer::AlwaysAllow)
+        );
+
+        let (id, staged_dir) = (t.clone(), staged.clone());
+        *counting.after_read.lock().unwrap() = Some(Box::new(move |inner: &LaneAStore| {
+            inner.delete(&id).unwrap();
+            inner.restore_from_staged_dir(&id, &staged_dir).unwrap();
+        }));
+        assert!(
+            !desk.always_allowed(&t, app).await,
+            "an Always allow read before a restore is never used"
+        );
+        assert!(
+            counting.after_read.lock().unwrap().is_none(),
+            "the restore ran"
+        );
+        assert_eq!(desk.answer(&t, &run, app).await, None);
+    }
+
+    /// The desk view widens access only from what it read, and a revoke or a deny written after
+    /// its last read counts at once.
+    #[tokio::test]
+    async fn a_revoke_and_a_deny_after_the_desk_view_is_warm_count() {
+        use crate::store::ThreadStore;
+        use crate::test_store::{created, filler};
+        let dir = tempfile::tempdir().unwrap();
+        let (_host, counting, desk) = counted_desk(dir.path());
+        let t = ThreadId::new("thr_desk_revoke");
+        let run = RunId::new("run_desk_revoke");
+        let app = "com.apple.Numbers";
+        counting.create(&t, created()).unwrap();
+        counting.append(&t, filler(20)).unwrap();
+        let ask = request_id(&t, &run, app);
+        counting
+            .append(
+                &t,
+                vec![
+                    opened_app(ask.clone(), Some(run.as_str()), RequestOrigin::Engine, app),
+                    resolved(ask, RequestOutcome::AcceptForSession),
+                ],
+            )
+            .unwrap();
+        assert!(desk.always_allowed(&t, app).await);
+        assert_eq!(desk.always_allowed_apps(&t).unwrap(), vec![app.to_owned()]);
+        assert_eq!(desk.revoke(&t, app).unwrap(), Vec::<String>::new());
+        assert!(!desk.always_allowed(&t, app).await);
+        assert_eq!(desk.answer(&t, &run, app).await, None);
+
+        let later = RunId::new("run_desk_revoke_2");
+        assert_eq!(desk.answer(&t, &later, app).await, None);
+        let ask = request_id(&t, &later, app);
+        counting
+            .append(
+                &t,
+                vec![
+                    opened_app(
+                        ask.clone(),
+                        Some(later.as_str()),
+                        RequestOrigin::Engine,
+                        app,
+                    ),
+                    resolved(ask, RequestOutcome::Decline),
+                ],
+            )
+            .unwrap();
+        assert_eq!(desk.answer(&t, &later, app).await, Some(AppAnswer::Deny));
+    }
 
     #[tokio::test]
     async fn attach_with_unopenable_audit_fails_closed() {
@@ -2322,6 +2862,7 @@ mod tests {
                 cwd: "/tmp".into(),
             },
             follow_up_mode: FollowUpMode::Steer,
+            bot_work_kind: None,
         };
         store.create(&t, created).unwrap();
         let card = store.card(&t).unwrap();
@@ -3095,6 +3636,7 @@ mod tests {
         let desk = Arc::new(HostDesk::default());
         let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
         opts.cua_desk = Some(desk.clone());
+        opts.plan_mode_enabled = true;
         let codex = FakeEngine::new(FakeScript {
             auto_finish: false,
             ..FakeScript::default()

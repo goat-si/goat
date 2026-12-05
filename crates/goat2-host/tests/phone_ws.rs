@@ -333,18 +333,20 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
     assert_eq!(first["phoneId"], PHONE_ID);
     assert_eq!(first["hello"]["protocolVersion"], PHONE_PROTOCOL);
     assert_eq!(first["hello"]["minProtocolVersion"], PHONE_MIN_PROTOCOL);
-    assert_eq!(
-        first["hello"]["capabilities"],
-        json!([
-            "secret_requests",
-            "computer_use_stop",
-            "host_memory",
-            "usage_ledger",
-            "effective_cwd/1",
-            "http_tunnel",
-            "attachments"
-        ])
-    );
+    // push/1 is served by default (GOAT2_PUSH opts out; lane goat2_perf_host_push)
+    let mut caps = json!([
+        "secret_requests",
+        "computer_use_stop",
+        "host_memory",
+        "usage_ledger",
+        "effective_cwd/1",
+        "http_tunnel",
+        "attachments"
+    ]);
+    if goat2_host::ws::push_from_env(std::env::var("GOAT2_PUSH").ok().as_deref()) {
+        caps.as_array_mut().unwrap().push(json!("push/1"));
+    }
+    assert_eq!(first["hello"]["capabilities"], caps);
     assert_eq!(first["hello"]["hostVersion"], goat2_host::server::version());
 
     // Round-trip through HostFrame serde and verify canonical JSON wire rules.
@@ -1795,8 +1797,12 @@ async fn narrowed_pairing_scopes_are_advertised_in_phone_hello_and_enforced_by_h
     let (cards_res, _) = until(&mut ws, |f| f["subId"] == "sub-ro").await;
     assert_ne!(cards_res["type"], "error", "{cards_res}");
 
-    // Denied: missing filesystem:read, orchestration:operate, settings:write
+    // Denied: missing filesystem:read, orchestration:operate, settings:write and source-control:write.
     for (req_id, frame) in [
+        (
+            "req-ro-pull",
+            json!({"type": "git_pull", "reqId": "req-ro-pull", "clientRequestId": "cid-ro-pull", "cwd": "/repo", "cwdOnlyIntent": "project"}),
+        ),
         (
             "req-ro-browse",
             json!({

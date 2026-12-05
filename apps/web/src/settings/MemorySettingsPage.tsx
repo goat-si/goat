@@ -3,36 +3,18 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { setV1Location, V1Boundary } from "@v1/surfaces";
 import { useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import {
-  memoryCancelDream,
-  memoryCompact,
-  memoryDreamNow,
-  memoryForget,
-  memoryListFiles,
-  memoryListHistoryRuns,
-  memoryReadFile,
-  memoryRebuildIndex,
-  memoryRemoveFile,
-  memoryRevertRun,
-  memorySearch,
-  memorySemanticAction,
-  memorySyncNow,
-  memoryWriteFile,
-  readMemoryStatusDetail,
-  updateBotMemoryIsolation,
-  updateMemorySettings,
-  type MemoryEffectivePromptPreview,
-  type MemoryEpisodicRetention,
-  type MemoryFileDocument,
-  type MemoryFileEntry,
-  type MemoryHistoryRun,
-  type MemoryRevertResult,
-  type MemoryScope,
-  type MemorySearchResult,
-  type MemorySemanticActionKind,
-  type MemoryStatusFeed,
+  memoryCancelDream, memoryCompact, memoryDreamNow, memoryForget, memoryListFiles,
+  memoryListHistoryRuns, memoryReadFile, memoryRebuildIndex, memoryRemoveFile,
+  memoryRevertRun, memorySearch, memorySemanticAction, memorySyncNow, memoryWriteFile,
+  readMemoryStatusDetail, updateBotMemoryIsolation, updateMemorySettings,
+  type MemoryEffectivePromptPreview, type MemoryEpisodicRetention, type MemoryFileDocument,
+  type MemoryFileEntry, type MemoryHistoryRun, type MemoryRevertResult, type MemoryScope,
+  type MemorySearchResult, type MemorySemanticActionKind, type MemoryStatusFeed,
 } from "../host/memory.ts";
 import { useWebT } from "../i18n/index.ts";
 import { SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
+import { useSettingsMachineScope } from "./settingsScope.tsx";
+import { fanOutRemoteMemorySettings, isRemoteOrUnavailableMemoryScope, MemoryRemoteScopeView } from "./memory/MemoryScopedView.tsx";
 import { MemoryConfigureTab } from "./memory/MemoryConfigureTab.tsx";
 import type { MemoryEditConflict } from "./memory/MemoryEditor.tsx";
 import { MemoryEffectivePromptDrawer } from "./memory/MemoryEffectivePromptDrawer.tsx";
@@ -65,10 +47,14 @@ export interface MemorySettingsMainProps {
   readonly initialTab?: MemorySettingsTab | undefined;
 }
 
-export function MemorySettingsMain({
-  onOpenThread,
-  initialTab = "overview",
-}: MemorySettingsMainProps = {}) {
+export function MemorySettingsMain(props: MemorySettingsMainProps = {}) {
+  const scopeCtx = useSettingsMachineScope();
+  if (isRemoteOrUnavailableMemoryScope(scopeCtx)) return <MemoryRemoteScopeView />;
+  return <LocalMemorySettingsMain {...props} />;
+}
+
+function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview" }: MemorySettingsMainProps) {
+  const scopeCtx = useSettingsMachineScope();
   const webT = useWebT();
   const hostCtx = useHostContext();
   const { client } = hostCtx;
@@ -354,6 +340,7 @@ export function MemorySettingsMain({
     void updateMemorySettings(client, { memoryEnabled: next }, memoryTransport).then((outcome) => {
       setHeaderSaving(false);
       if (!outcome.ok) setHeaderError(outcome.message);
+      void fanOutRemoteMemorySettings(client, scopeCtx, outcome.ok, outcome.ok ? null : outcome.message, { memoryEnabled: next });
     });
   };
 
@@ -369,6 +356,7 @@ export function MemorySettingsMain({
     setSyncActionError(null);
     void updateMemorySettings(client, patch, memoryTransport).then((outcome) => {
       setSavingSettings(false);
+      void fanOutRemoteMemorySettings(client, scopeCtx, outcome.ok, outcome.ok ? null : outcome.message, patch);
       if (!outcome.ok) {
         setSyncActionError(outcome.message);
         return;
@@ -635,6 +623,7 @@ export function MemorySettingsMain({
     void updateMemorySettings(client, { memorySyncEnabled: next }, memoryTransport).then((outcome) => {
       setSyncToggleSaving(false);
       if (!outcome.ok) setSyncActionError(outcome.message);
+      void fanOutRemoteMemorySettings(client, scopeCtx, outcome.ok, outcome.ok ? null : outcome.message, { memorySyncEnabled: next });
     });
   };
 

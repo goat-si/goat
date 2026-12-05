@@ -1,3 +1,4 @@
+import { registerGitPullCapability, setGitPullCapability, clearGitPullCapability } from "./gitPullCapability.ts";
 import { clearRemotePanelCapability, setRemotePanelCapability } from "./remotePanelCapability.ts";
 import {
   AuthDiagnosticsReadScope,
@@ -56,6 +57,7 @@ import {
 } from "../connection/model.ts";
 import { registerGoat2BotMethods } from "./botMethods.ts";
 import { registerGoat2GitMethods } from "./gitMethods.ts";
+import { beginGitTextGeneration, clearGitTextGeneration, setGitTextGeneration } from "./gitTextGeneration.ts";
 import { registerGoat2HandoffMethods } from "./handoffMethods.ts";
 import { registerGoat2MediaMethods } from "./mediaMethods.ts";
 import { registerGoat2MemoryMethods } from "./memoryMethods.ts";
@@ -766,13 +768,32 @@ export const makeGoat2RpcSession = (
         Effect.catch((error) => Effect.logWarning("GOAT 2 fleet subscription failed", error)),
         Effect.forkIn(sessionScope),
       );
+      // One host_status subscription per identified session feeds the remote panel capability
+      // (remotePanels), Pull (gitPull) and automatic commit/branch/PR text (gitTextGeneration). Probe sessions
+      // (recordIdentity false) subscribe to neither.
+      const gitTextOwner = {};
+      if (target.environmentId) {
+        const environmentId = target.environmentId;
+        beginGitTextGeneration(environmentId, gitTextOwner);
+        yield* Effect.addFinalizer(() => Effect.sync(() => clearGitTextGeneration(environmentId, gitTextOwner)));
+      }
       yield* getHello.pipe(
-        Effect.flatMap((hello) => wire.subscribe({ type: "subscribe_host_status" }).pipe(
-          Stream.runForEach((frame) => Effect.sync(() => {
-            if (frame.type === "host_status") setRemotePanelCapability(hello.environmentId, wire, frame.remotePanels === true);
-          })),
-          Effect.ensuring(Effect.sync(() => clearRemotePanelCapability(hello.environmentId, wire))),
-        )),
+        Effect.flatMap((hello) => Effect.scoped(Effect.gen(function* () {
+          const owner = {};
+          yield* Effect.sync(() => registerGitPullCapability(hello.environmentId, owner));
+          yield* Effect.addFinalizer(() => Effect.sync(() => clearGitPullCapability(hello.environmentId, owner)));
+          yield* Effect.sync(() => beginGitTextGeneration(hello.environmentId, gitTextOwner));
+          yield* Effect.addFinalizer(() => Effect.sync(() => clearGitTextGeneration(hello.environmentId, gitTextOwner)));
+          yield* Effect.addFinalizer(() => Effect.sync(() => clearRemotePanelCapability(hello.environmentId, wire)));
+          yield* wire.subscribe({ type: "subscribe_host_status" }).pipe(
+            Stream.runForEach((frame) => Effect.sync(() => {
+              if (frame.type !== "host_status") return;
+              setRemotePanelCapability(hello.environmentId, wire, frame.remotePanels === true);
+              setGitPullCapability(hello.environmentId, owner, frame.gitPull === true);
+              setGitTextGeneration(hello.environmentId, gitTextOwner, frame.gitTextGeneration === true);
+            })),
+          );
+        }))),
         Effect.catch(() => Effect.void),
         Effect.forkIn(sessionScope),
       );

@@ -108,8 +108,8 @@
     "effect": "read",
     "path": "host.diagnostics",
     "name": "goat_host_diagnostics",
-    "summary": "Read local host diagnostics: pressure, stalls, strays, storage usage, and redacted host.jsonl tail.",
-    "description": "Read a bounded diagnostics snapshot for this host: pressure, disk, admission, 5-minute stalls, stray processes, data-dir storage usage, and recent redacted host.jsonl log entries.",
+    "summary": "Read local host diagnostics: pressure, stalls, strays, storage usage, MCP servers, and redacted host.jsonl tail.",
+    "description": "Read a bounded diagnostics snapshot for this host: pressure, disk, admission, 5-minute stalls, stray processes, data-dir storage usage, recent redacted host.jsonl log entries, and per-MCP-server telemetry (mcpServers: live sessions, processes, RSS, calls per thread, last call; no command lines).",
     "guide": "Call with no arguments to inspect cached diagnostics plus recent host.jsonl entries. Pass rescanStrays:true or rescanStorage:true to trigger a fresh bounded background scan, or filter logs with includeLogs, logLimit, minLogLevel, and logCategory.",
     "inputSchema": {
       "type": "object",

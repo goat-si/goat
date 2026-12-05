@@ -1,10 +1,11 @@
 import { HostCapabilityFeed } from "./computerUsePermissions.ts";
+import { RemoteSettingsFeedRegistry, remoteSettingsOutdatedError, type RemoteSettingsFeedState } from "./remoteSettingsFeeds.ts";
 import { HostStatusFeed, type HostStatus } from "./hostStatus.ts";
 import { findThreadCard, threadKey, threadKeyParts } from "./threadIdentity.ts";
 import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "./threadCwd.ts";
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import type { StorageCleanupReport, StorageCleanupSettingsPatch } from "./wire.ts";
-import type { ProjectCloneSnapshot, SourceControlCloneProtocol } from "@goat2/contracts-rs";
+import type { ProjectCloneSnapshot, SourceControlCloneProtocol, SshConnectResult, SshForgetResult, SshHostList } from "@goat2/contracts-rs";
 import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
@@ -61,6 +62,7 @@ import {
 } from "./fleetUpdateRpc.ts";
 
 export type {
+  RemoteSettingsFeedState,
   ComposerSkillCatalogAnswer,
   ComputerUseTargetsAnswer,
   FleetAppOrServerUpdateItem,
@@ -195,7 +197,7 @@ interface CardWatcher {
 
 /** Trailing debounce window for synchronous localStorage cache writes (avoids main-thread stalls on reconnect bursts). */
 export const LOCAL_STORAGE_CACHE_DEBOUNCE_MS = 2_000;
-/** Maximum cards persisted to localStorage cache (keeps waiting, pinned, bot, and most recently updated cards). */
+/** Maximum cards persisted to localStorage cache (keeps waiting, running, pinned, bot, and most recently updated cards). */
 export const CACHE_CARDS_MAX = 200;
 /** Maximum thread transcripts persisted to localStorage cache (never serializes up-to-200 InboxBridge watches). */
 export const CACHE_THREADS_MAX = 8;
@@ -316,6 +318,8 @@ type PullRequestWatch = {
 };
 export type PreviewFrameSubscribeInput = {
   readonly threadId: ThreadId;
+  /** The thread's machine when the caller knows it (a remote card); otherwise resolved from the thread. */
+  readonly machine?: MachineRef | null;
   readonly bundleId?: string;
   readonly target?: string;
   readonly maxWidth?: number;
@@ -323,6 +327,8 @@ export type PreviewFrameSubscribeInput = {
 };
 type PreviewFrameWatch = PreviewFrameSubscribeInput & {
   subId: string | null;
+  /** Set for a thread on another machine: subscribed there only while this host relays (remotePreview). */
+  readonly remoteMachine: MachineRef | null;
   readonly cb: (event: import("@goat2/contracts-rs").PreviewFrameEvent) => void;
   readonly onDisconnect?: () => void;
 };
@@ -415,8 +421,16 @@ export class HostClient {
     "link_thread_pull_request",
     "unlink_thread_pull_request",
   ]);
+  private static readonly REMOTE_SETTINGS_COMMAND_TYPES = new Set<string>([
+    "update_settings",
+    "refresh_providers",
+    "set_provider_instance",
+    "delete_provider_instance",
+  ]);
   private remotePanels = false;
   private remotePanelsSupported: boolean | null = null;
+  private remoteSettings = false;
+  private remoteSettingsSupported: boolean | null = null;
   private remoteThreadContextSupported: boolean | null = null;
   /** The host forwards mark_read for another machine's thread (host_status remoteMarkRead); null until a status. */
   private remoteMarkReadSupported: boolean | null = null;
@@ -434,6 +448,8 @@ export class HostClient {
   private remoteSkillsSupported: boolean | null = null;
   /** The host marks checkpoint-reverted turns itself (host_status checkpointRevertMarkers, backlog P1.md:318). */
   private checkpointRevertMarkersSupported: boolean | null = null;
+  /** The host relays a remote thread's live preview frames from its machine (host_status remotePreview). */
+  private remotePreviewSupported: boolean | null = null;
   private readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
@@ -450,6 +466,13 @@ export class HostClient {
   private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
   /** Live memory status feed (MS-H subscribe_memory -> memory_status). */
   private readonly memoryFeed = new MemoryStatusFeedController((frame) => this.send(frame), () => `memory-${++this.subCounter}`);
+  /** Per-machine remote settings & providers feeds (P1 machine-scoped settings). */
+  private readonly remoteSettingsFeeds = new RemoteSettingsFeedRegistry({
+    isOpen: () => this.snapshot.connection === "open",
+    capability: () => this.remoteSettingsSupported,
+    send: (frame) => this.send(frame),
+    nextSubId: (prefix) => `${prefix}-${++this.subCounter}`,
+  });
   /** Per-machine `open_machine` status & error tracking, keyed by `machine.nodeId`. */
   private machineOpenStates = new Map<string, MachineOpenState>();
   private machineOpenGen = new Map<string, number>();
@@ -498,6 +521,10 @@ export class HostClient {
   private static readonly DEFAULT_COMMAND_TIMEOUT_MS = 15000;
   commandTimeoutMs = HostClient.DEFAULT_COMMAND_TIMEOUT_MS;
   vcsTimeoutMs = 30000;
+  /** A thread on another machine: how long its git_status may take before the panel shows an error with Retry. Above the
+   * host's own bound on a peer request (DEFAULT_PEER_RPC_TIMEOUT, 30 s, goat2-host-core remote_dispatch.rs:68), so
+   * the host's own answer (an offline machine) normally arrives first; this one covers a host that never answers. */
+  remoteGitStatusTimeoutMs = 40000;
   private pendingReadOnly = new Set<string>();
   /** The current subscribe_cards was sent without a cursor (a cold start from the cache): the host answers "from the
    * start" with every current card and no cards_reset. Its cards replace the cached ones whatever their cardSeq (after
@@ -541,7 +568,7 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remotePreview?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
       const prevRemotePanelsSupported = this.remotePanelsSupported;
       this.remotePanelsSupported =
@@ -554,6 +581,17 @@ export class HostClient {
       if (this.remotePanelsSupported !== prevRemotePanelsSupported && this.snapshot.connection === "open") {
         this.syncDeferredRemotePanelWatches();
       }
+      const prevRemoteSettingsSupported = this.remoteSettingsSupported;
+      this.remoteSettingsSupported =
+        event === "status"
+          ? typed?.remoteSettings === true
+          : event === "error"
+            ? false
+            : null;
+      this.remoteSettings = this.remoteSettingsSupported === true;
+      if (this.remoteSettingsSupported !== prevRemoteSettingsSupported && this.snapshot.connection === "open") {
+        this.remoteSettingsFeeds.onCapabilityChanged();
+      }
       this.remoteMarkReadSupported =
         event === "status" ? typed?.remoteMarkRead === true : null;
       this.remoteThreadCommandsSupported =
@@ -564,6 +602,11 @@ export class HostClient {
       this.remoteAssetsSupported = event === "status" ? typed?.remoteAssets === true : null;
       this.remoteSkillsSupported = event === "status" ? typed?.remoteSkills === true : null;
       this.checkpointRevertMarkersSupported = event === "status" ? typed?.checkpointRevertMarkers === true : null;
+      this.remotePreviewSupported = event === "status" ? typed?.remotePreview === true : null;
+      // A remote card's preview that waited for this host's status starts once the host relays it.
+      if (this.remotePreviewSupported === true && this.snapshot.connection === "open") {
+        for (const watch of this.previewFrameWatches) if (watch.subId === null && watch.remoteMachine) this.subscribePreviewFrameWatch(watch);
+      }
       this.remoteThreadContextSupported =
         event === "status"
           ? typed?.remoteThreadContext === true
@@ -823,6 +866,7 @@ export class HostClient {
       this.phonesFeed.onOpen();
       this.memoryFeed.onOpen();
       this.hostStatusFeed.onOpen();
+      this.remoteSettingsFeeds.onOpen();
       this.machineInterest.onOpen();
       if (this.settingsWatchers.size > 0) this.subscribeSettings();
       if (this.cleanupWatchers.size > 0) this.subscribeStorageCleanup();
@@ -842,6 +886,7 @@ export class HostClient {
       this.phonesFeed.onClosed();
       this.memoryFeed.onClosed();
       this.hostStatusFeed.onClosed();
+      this.remoteSettingsFeeds.onClosed();
       this.machineInterest.onClosed();
       this.resetMachineOpenStates();
       // The providers subscription ends with the connection: its list stays as history, a refusal does not carry over.
@@ -1104,6 +1149,7 @@ export class HostClient {
       watch.receive(frame);
       return;
     }
+    if (this.remoteSettingsFeeds.handleFrame(frame)) return;
     // A host without the providers module refuses the subscription (error {subId, code: not_available}): tell the
     // provider screens so they say so instead of loading forever.
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.providersSubId) {
@@ -1278,6 +1324,9 @@ export class HostClient {
       this.previewFrameSubs.delete(frame.subId);
       if (watch) {
         if (watch.subId === frame.subId) watch.subId = null;
+        // A preview whose stream failed (for a remote thread: its link to that machine) keeps no
+        // picture from before it (fail closed), until a fresh frame.
+        watch.onDisconnect?.();
         watch.cb({ type: "unavailable", reason: "unsupported" });
       }
       return;
@@ -1418,20 +1467,24 @@ export class HostClient {
       this.cardsShared = true;
     } else {
       const priority: ThreadCard[] = [];
+      const running: ThreadCard[] = [];
       const rest: ThreadCard[] = [];
       for (const c of cardList) {
         if (c.kind === "bot" || Boolean(c.pinnedAt) || c.status === "needs_you" || (c.openAsks ?? 0) > 0 || (c.openResends ?? 0) > 0) {
           priority.push(c);
+        } else if (c.status === "running") {
+          // Running work next (docs/lanes/goat2_fleet_scale_100.md W5): at 100 machines the first paint after a
+          // restart shows the threads in flight, not only the newest idle ones; waiting ones still come first.
+          running.push(c);
         } else {
           rest.push(c);
         }
       }
       const byRecent = (a: ThreadCard, b: ThreadCard) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id);
       priority.sort(byRecent);
+      running.sort(byRecent);
       rest.sort(byRecent);
-      const selected = priority.length >= CACHE_CARDS_MAX
-        ? priority.slice(0, CACHE_CARDS_MAX)
-        : [...priority, ...rest.slice(0, CACHE_CARDS_MAX - priority.length)];
+      const selected = [...priority, ...running, ...rest].slice(0, CACHE_CARDS_MAX);
       cards = Object.fromEntries(selected.map((c) => [threadKey(c.id, c.machine), c]));
     }
     const lines: Record<string, LogLine[]> = {};
@@ -1599,6 +1652,14 @@ export class HostClient {
     return this.remotePanelsOutdatedError(machine);
   }
 
+  private remoteSettingsCapabilityBlock(body: CommandBody): CommandError | null {
+    if (this.remoteSettings) return null;
+    const machine = (body as { machine?: MachineRef }).machine;
+    if (!machine) return null;
+    if (!HostClient.REMOTE_SETTINGS_COMMAND_TYPES.has(body.type)) return null;
+    return remoteSettingsOutdatedError(machine);
+  }
+
   /**
    * A thread-scoped command the host does not forward, for a thread on another machine (REMOTE_THREAD_OPS in
    * @goat2/contracts-rs): refused with its reason before it reaches this host, which does not have the thread and would
@@ -1673,6 +1734,10 @@ export class HostClient {
     const capabilityBlock = this.remotePanelCapabilityBlock(body);
     if (capabilityBlock) {
       return Promise.resolve({ type: "command_result", reqId, ok: false, error: capabilityBlock });
+    }
+    const remoteSettingsBlock = this.remoteSettingsCapabilityBlock(body);
+    if (remoteSettingsBlock) {
+      return Promise.resolve({ type: "command_result", reqId, ok: false, error: remoteSettingsBlock });
     }
     const remoteBlock = this.remoteThreadOpBlock(body);
     if (remoteBlock) {
@@ -2028,7 +2093,7 @@ export class HostClient {
 
   /** The host status flags REMOTE_THREAD_OPS reads ("since"). */
   private remoteHostCapabilities() {
-    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported };
+    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported };
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath).
@@ -2357,6 +2422,24 @@ export class HostClient {
     }
   }
 
+  /** Per-machine providers feed on a remote machine (capability-gated by `host_status.remoteSettings`). */
+  onMachineProvidersRefused(machine: MachineRef, cb: (message: string) => void): () => void {
+    return this.remoteSettingsFeeds.onProvidersRefused(machine, cb);
+  }
+
+  watchMachineProviders(machine: MachineRef, cb: (providers: ServerProviderEntry[]) => void): () => void {
+    return this.remoteSettingsFeeds.watchProviders(machine, cb);
+  }
+
+  watchMachineProviderState(machine: MachineRef, cb: (state: ProviderFeedState) => void): () => void {
+    return this.remoteSettingsFeeds.watchProviderState(machine, cb);
+  }
+
+  /** Per-machine settings feed on a remote machine (capability-gated by `host_status.remoteSettings`). */
+  watchMachineSettings(machine: MachineRef, cb: (state: RemoteSettingsFeedState) => void): () => void {
+    return this.remoteSettingsFeeds.watchSettings(machine, cb);
+  }
+
   /** The host's provider list (providers frame): the latest list now, if any, and every change; resubscribes on reconnect. */
   /** Called when the host refuses the providers subscription (a build without the providers module). */
   onProvidersRefused(cb: (message: string) => void): () => void {
@@ -2545,8 +2628,8 @@ export class HostClient {
     return this.command({ type: "respond_worktree_cleanup_preview", previewId: input.previewId, response: input.response });
   }
   /** v1 WorktreeCleanupPreviewPanel's Turn off: update_settings with a storageCleanup patch (C5-37). */
-  updateStorageCleanupSettings(storageCleanup: StorageCleanupSettingsPatch): Promise<CommandResult> {
-    return this.command({ type: "update_settings", storageCleanup });
+  updateStorageCleanupSettings(storageCleanup: StorageCleanupSettingsPatch, machine?: MachineRef): Promise<CommandResult> {
+    return this.command({ type: "update_settings", storageCleanup, ...(machine ? { machine } : {}) });
   }
   /** Update one or more host settings fields via `update_settings` (e.g. `computerUseEnabled`). */
   updateSettings(patch: Omit<CommandBody<"update_settings">, "type">, clientRequestId?: string): Promise<CommandResult> {
@@ -2841,8 +2924,14 @@ export class HostClient {
   watchRemotePanelsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remotePanels"); }
   /** Returns whether the current host status advertised `remotePanels: true`. */
   hasRemotePanelsCapability(): boolean { return this.remotePanels; }
+  /** True when the host advertises machine-scoped remote settings & providers (`host_status.remoteSettings`). */
+  watchRemoteSettingsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remoteSettings"); }
+  /** Returns whether the current host status advertised `remoteSettings: true`. */
+  hasRemoteSettingsCapability(): boolean { return this.remoteSettings; }
   /** True when the host resolves remote `@thread` composer context records via cross-host peer reads. */
   watchRemoteThreadContextCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remoteThreadContext"); }
+  /** host_status.sshConnect: this host answers ssh_hosts_list / ssh_connect / ssh_forget (Add a machine). */
+  watchSshConnectCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "sshConnect"); }
   getRemoteThreadContextSupported(): boolean | null { return this.remoteThreadContextSupported; }
   /** Live `subscribe_pull_request` / `pull_request_changed` subscription (P3-G / S12). */
   subscribePullRequest(
@@ -2907,11 +2996,12 @@ export class HostClient {
     cb: (event: import("@goat2/contracts-rs").PreviewFrameEvent) => void,
     onDisconnect?: () => void,
   ): () => void {
-    // A thread on another machine: the host has no stream route for its preview frames (REMOTE_THREAD_OPS
-    // subscribe_preview_frames), and this host would answer for its own desktop. No subscription, no frames.
-    if (remoteThreadOp("subscribe_preview_frames")?.remote !== "owner" && this.resolveThreadTarget(input.threadId).machine) return () => {};
+    // A thread on another machine: its machine captures and gates the frames and this host relays them
+    // (REMOTE_THREAD_OPS subscribe_preview_frames since remotePreview). Never this host's own desktop for it.
+    const target = this.resolveThreadTarget(input.threadId, input.machine ?? undefined);
     const watch: PreviewFrameWatch = {
-      threadId: input.threadId,
+      threadId: target.threadId,
+      remoteMachine: target.machine ?? null,
       ...(input.bundleId !== undefined ? { bundleId: input.bundleId } : {}),
       ...(input.target !== undefined ? { target: input.target } : {}),
       ...(input.maxWidth !== undefined ? { maxWidth: input.maxWidth } : {}),
@@ -2932,6 +3022,7 @@ export class HostClient {
     };
   }
   private subscribePreviewFrameWatch(watch: PreviewFrameWatch) {
+    if (watch.remoteMachine && remoteThreadOp("subscribe_preview_frames", this.remoteHostCapabilities())?.remote !== "owner") return;
     const subId = `pf-${++this.subCounter}`;
     watch.subId = subId;
     this.previewFrameSubs.set(subId, watch);
@@ -2939,6 +3030,7 @@ export class HostClient {
       type: "subscribe_preview_frames",
       subId,
       threadId: watch.threadId,
+      ...(watch.remoteMachine ? { machine: watch.remoteMachine } : {}),
       ...(watch.bundleId !== undefined ? { bundleId: watch.bundleId } : {}),
       ...(watch.target !== undefined ? { target: watch.target } : {}),
       ...(watch.maxWidth !== undefined ? { maxWidth: watch.maxWidth } : {}),
@@ -3378,6 +3470,35 @@ export class HostClient {
     return { ok: true, value: parsed };
   }
 
+  /** The SSH hosts a person can pick in Add a machine (ssh_hosts_list; never replayed by the host). */
+  async sshHostsList(): Promise<{ readonly ok: true; readonly value: SshHostList } | { readonly ok: false; readonly message: string }> {
+    const result = await this.command({ type: "ssh_hosts_list" } as CommandBody, newId(), { readOnly: true });
+    const value = (result.value as { sshHosts?: SshHostList } | undefined)?.sshHosts;
+    if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not list SSH hosts." };
+    return { ok: true, value };
+  }
+
+  /** Connect a machine over SSH (ssh_connect): checks, installs GOAT and joins it; can take minutes. */
+  async sshConnect(input: {
+    readonly target: string;
+    readonly user?: string;
+    readonly port?: number;
+    readonly trustToken?: string;
+  }): Promise<{ readonly ok: true; readonly value: SshConnectResult } | { readonly ok: false; readonly message: string }> {
+    const result = await this.command({ type: "ssh_connect", ...input } as CommandBody, newId(), { timeoutMs: 6 * 60_000, retainWhileConnected: true });
+    const value = (result.value as { sshConnect?: SshConnectResult } | undefined)?.sshConnect;
+    if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not answer." };
+    return { ok: true, value };
+  }
+
+  /** Forget GOAT's alias and pinned key for an SSH host (ssh_forget). */
+  async sshForget(alias: string): Promise<{ readonly ok: true; readonly value: SshForgetResult } | { readonly ok: false; readonly message: string }> {
+    const result = await this.command({ type: "ssh_forget", alias } as CommandBody);
+    const value = (result.value as { sshForget?: SshForgetResult } | undefined)?.sshForget;
+    if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not answer." };
+    return { ok: true, value };
+  }
+
   /** Install and verify the GOAT server on an SSH host (`ssh_host_prepare`). */
   async sshHostPrepare(
     input: SshHostPrepareInput,
@@ -3425,14 +3546,35 @@ export class HostClient {
 
   /** Inspect git branch, ahead/behind, working tree, and optional PR status (P3-G / S12).
    * Retains the pending waiter while connected (like fork_thread, c443bf9c673) so a slow cold-start
-   * git status on a large repository is never discarded or duplicated while the host is still working. */
+   * git status on a large repository is never discarded or duplicated while the host is still working.
+   * A thread on another machine is read there through this host, which bounds the peer request: its read is bounded
+   * here too (remoteGitStatusTimeoutMs), and no answer in time is a final error naming the machine, so the panel shows
+   * it with Retry instead of loading forever. */
   gitStatus(
     input: Omit<CommandBody<"git_status">, "type">,
     clientRequestId = newId(),
     options?: Pick<CommandOptions, "timeoutMs" | "retainWhileConnected">,
   ): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
-    return this.command({ type: "git_status", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, {
+    const scope = this.panelThreadFields(threadId, machine);
+    if (scope.machine) {
+      const remote = scope.machine;
+      const timeoutMs = options?.timeoutMs ?? this.remoteGitStatusTimeoutMs;
+      return this.command({ type: "git_status", ...rest, ...scope }, clientRequestId, {
+        readOnly: true,
+        retainWhileConnected: options?.retainWhileConnected ?? false,
+        timeoutMs,
+      }).then((result) => result.ok || result.error?.reason !== "no_answer" ? result : {
+        ...result,
+        error: {
+          code: "unavailable",
+          reason: "remote_unreachable",
+          message: `${remote.name.trim() || remote.nodeId} did not answer in ${Math.ceil(timeoutMs / 1000)} s.`,
+          retryable: false,
+        },
+      });
+    }
+    return this.command({ type: "git_status", ...rest, ...scope }, clientRequestId, {
       readOnly: true,
       retainWhileConnected: options?.retainWhileConnected ?? true,
       ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
@@ -3446,6 +3588,11 @@ export class HostClient {
   ): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.trackedMutation({ type: "git_run_action", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  gitPull(input: Omit<CommandBody<"git_pull">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "git_pull", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
   }
 
   /** Read the pull request linked to a thread (P3-G / S12). */

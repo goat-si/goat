@@ -151,6 +151,8 @@ async fn make_host(probe: ProviderProbeResult) -> (Host, FakeEngine, tempfile::T
     let opts = HostOptions {
         memory_sample: Duration::from_secs(3600),
         grant_wait: Duration::ZERO,
+        // Plan's read-only enforcement is tested here behind the host switch (off by default, owner 2026-12-05).
+        plan_mode_enabled: true,
         ..HostOptions::new(
             path.clone(),
             1,
@@ -1860,7 +1862,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     use super::settings;
 
     let descriptors = settings::all_setting_descriptors();
-    assert_eq!(descriptors.len(), 27);
+    assert_eq!(descriptors.len(), 30);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -1926,7 +1928,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         assert_eq!(serialized["agentWritable"], desc.agent_writable);
         assert_eq!(serialized["description"], desc.description);
     }
-    assert_eq!(agent_count, 12);
+    assert_eq!(agent_count, 15);
     assert_eq!(person_count, 15);
 }
 
@@ -1958,6 +1960,12 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     let mut patch = Map::new();
     patch.insert("computerUseEnabled".to_owned(), json!(false));
     patch.insert("newWorktreesStartFromOrigin".to_owned(), json!(false));
+    patch.insert("sourceControlWritingStyle".to_owned(), json!("custom"));
+    patch.insert(
+        "sourceControlCustomInstructions".to_owned(),
+        json!("  brief  "),
+    );
+    patch.insert("followChangeRequestTemplates".to_owned(), json!(false));
     patch.insert(
         "textGenerationModelSelection".to_owned(),
         json!({ "instanceId": "codex", "model": "gpt-6-luna" }),
@@ -2026,6 +2034,9 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             memory_semantic_enabled,
             new_worktrees_start_from_origin,
             text_generation_model_selection,
+            source_control_writing_style,
+            source_control_custom_instructions,
+            follow_change_request_templates,
             thread_title_instructions,
             disabled_global_skills,
             agent_tool_listing,
@@ -2069,6 +2080,12 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(memory_dream_require_l1_approval, Some(false));
             assert_eq!(memory_semantic_enabled, Some(false));
             assert_eq!(new_worktrees_start_from_origin, Some(false));
+            assert_eq!(
+                source_control_writing_style,
+                Some(goat2_contracts::SourceControlWritingStyle::Custom)
+            );
+            assert_eq!(source_control_custom_instructions.as_deref(), Some("brief"));
+            assert_eq!(follow_change_request_templates, Some(false));
             assert_eq!(
                 text_generation_model_selection,
                 Some(ModelSelection {
@@ -2573,6 +2590,7 @@ async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and
                 client_request_id: Some("rem-1".into()),
                 caller_thread_title: None,
                 launched_by: None,
+                bot_work_kind: None,
             },
         },
     )
@@ -2701,6 +2719,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 client_request_id: Some("idem-key-1".into()),
                 caller_thread_title: None,
                 launched_by: None,
+                bot_work_kind: None,
             },
         },
     )
@@ -2757,6 +2776,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 client_request_id: Some("idem-key-1".into()),
                 caller_thread_title: None,
                 launched_by: None,
+                bot_work_kind: None,
             },
         },
     )
@@ -2835,6 +2855,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                     client_request_id: key,
                     caller_thread_title: None,
                     launched_by: None,
+                    bot_work_kind: None,
                 },
             },
         )
@@ -2877,6 +2898,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 report_delivery: None,
                 client_request_id: Some("outbound-cordoned-1".into()),
                 generate_title: None,
+                bot_work_kind: None,
             },
         )
         .await;

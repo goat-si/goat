@@ -35,6 +35,8 @@ import { plannedProps } from "../planned/Planned.tsx";
 import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
 import { appendSnapShotContextToMessage } from "../desktop/snapShot.ts";
 import { readShowBotConversationsInThreads, useShowBotConversationsInThreads } from "../settings/bot/botThreadsVisibility.ts";
+import { BotCodingFold } from "./BotCodingFold.tsx";
+import { hiddenAsBotConversation } from "./botCodingFold.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -81,8 +83,6 @@ import { parseStandaloneComposerSlashCommand } from "../v1/seam/composer-logic.t
 import { interactionModeAvailable } from "./planMode.ts";
 import { forkOperation } from "@v1/surfaces";
 import { selectionForMachine, waitForRemoteThread } from "./newThreadRemote.ts";
-
-const PLAN_MODE_UI_ENABLED: boolean = true;
 
 function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, onOpenThread, onOpenAgent }: {
   threadId: string; client: HostClient; selectedAgentKey: string | undefined;
@@ -232,9 +232,12 @@ function unreadOf(card: ThreadCard, activeThreadId: string | null, marks: Parame
 type ListReadState = Pick<UiState, "readPositions" | "firstSeenAnswers" | "hostReadState" | "threadId">;
 const marksOf = (ui: ListReadState) => ({ positions: ui.readPositions ?? {}, firstSeen: ui.firstSeenAnswers ?? {}, hostReadState: ui.hostReadState ?? false });
 /** One card as the list shows it, or null when the list leaves it out. Bot conversations stay out unless this device's
- * "Show bot conversations in Threads" (Settings > Bots, settings/bot/botThreadsVisibility.ts) is on. */
-function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>, manualUnread: ReadonlySet<string>, showBotConversations = false): ThreadCard | null {
-  if ((c.kind === "bot" && !showBotConversations) || c.archivedAt) return null;
+ * "Show bot conversations in Threads" (Settings > Bots, settings/bot/botThreadsVisibility.ts) is on: a bot's own thread,
+ * the threads under it that are not coding work, and its coding work while it runs (the "Bots · N running" line at the
+ * top shows that, BotCodingFold.tsx; botCodingFold.ts walks the lineage). */
+function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>, manualUnread: ReadonlySet<string>, showBotConversations: boolean, cards: Readonly<Record<string, ThreadCard>>): ThreadCard | null {
+  if (c.archivedAt) return null;
+  if (!showBotConversations && (c.kind === "bot" || hiddenAsBotConversation(c, cards))) return null;
   const unread = unreadOf(c, ui.threadId, marks, manualUnread);
   return unread === (c.unread ?? false) ? c : withUnread(c, unread);
 }
@@ -242,7 +245,7 @@ export function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: Lis
   const out: Record<string, ThreadCard> = {};
   const marks = marksOf(ui);
   for (const c of Object.values(cards)) {
-    const shown = listCardOf(c, ui, marks, manualUnread, showBotConversations);
+    const shown = listCardOf(c, ui, marks, manualUnread, showBotConversations, cards);
     if (shown !== null) out[threadKey(c.id, c.machine)] = shown;
   }
   return out;
@@ -526,7 +529,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         const shown: Record<string, ThreadCard> = {};
         for (const id of changes.all ? Object.keys(cards) : changes.ids) {
           const card = cards[id];
-          const listed = card === undefined ? null : listCardOf(card, ui, marks, manual, readShowBotConversationsInThreads());
+          const listed = card === undefined ? null : listCardOf(card, ui, marks, manual, readShowBotConversationsInThreads(), cards);
           if (listed !== null) shown[id] = listed;
         }
         prepareThreadShells(shown, cards);
@@ -664,10 +667,12 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         {(!snap.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"} />}
         {sidebarError && <div role="alert" data-sidebar-error="" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", padding: "0 12px 6px" }}>{sidebarError}</div>}
       </>}
-      search={<V1Boundary data-thread-sidebar-header="" style={{ padding: 8 }}>
+      search={<><V1Boundary data-thread-sidebar-header="" style={{ padding: 8 }}>
         {/* v1's top row (SidebarThreadHeader): search, the project filter (when there are projects) and new thread. */}
         <ThreadSidebarHeader projects={hostProjects.projects} projectsUnavailable={hostProjects.unavailable} onNewThread={() => { setUi({ threadId: null }); if (sidebarOverlay) onDismissOverlay?.(); }} onOpenThread={open} />
-      </V1Boundary>}
+      </V1Boundary>
+      {/* D5: every bot's running coding work as one collapsed line above the list (BotCodingFold.tsx). */}
+      <BotCodingFold activeThreadId={ui.threadId} onOpenThread={open} /></>}
       list={<V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflowX: "hidden", overflowY: "auto" }}>
         {/* Decisions are listed only in the rail Inbox (owner 2026-11-29), so v1's decision row is not drawn here. */}
         <ThreadSidebarCards ui={ui} manualUnread={manualUnread} showBotConversations={showBotConversations} activeThreadId={ui.threadId} providers={providers} projects={hostProjects.projects}
@@ -1072,6 +1077,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     if (sideChatOf && cardId !== null && sideChat.takeComposerFocus(cardId)) inputRef.current?.focus();
   }, [sideChatOf, cardId]);
   const [error, setError] = useState<string | null>(null);
+  const [stoppingHeldTurn, setStoppingHeldTurn] = useState(false);
   const [stoppingBackgroundWork, setStoppingBackgroundWork] = useState(false);
   const [checkoutBranchState, setCheckoutBranchState] = useState<{ readonly cwd: string; readonly branch: string | null } | null>(null);
   const [restoringBranch, setRestoringBranch] = useState(false);
@@ -1253,7 +1259,6 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     if (interactionPending && (interactionPending.threadId !== card?.id || interactionPending.mode === effectiveCardMode)) setInteractionPending(null);
   }, [interactionPending, card?.id, effectiveCardMode]);
   const planModeEnabled = interactionModeAvailable({
-    enabled: PLAN_MODE_UI_ENABLED,
     bot: card?.kind === "bot",
     remote: Boolean(card ? card.machine : newTarget.machine),
     supported: providerEntries?.find((p) => p.instanceId === displayedSelection.instanceId)?.planMode?.supported === true,
@@ -1738,6 +1743,28 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     fenced,
     onStop: () => (card ? run({ type: "stop_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) }) : Promise.resolve({ ok: false })),
   });
+  const heldNativeTurnId =
+    card && !card.machine && card.startHold?.reason === "unowned_turn"
+      ? (card.startHold.nativeTurnId ?? null)
+      : null;
+  const handleStopHeldTurn = async (nativeTurnId: string) => {
+    if (!card || card.machine || stoppingHeldTurn) return;
+    setStoppingHeldTurn(true);
+    try {
+      const r = await run({ type: "stop_held_turn", threadId: card.id, nativeTurnId });
+      if (!mounted.current) return;
+      if (!r.ok) {
+        setError(r.error?.message || "Could not stop the Codex turn.");
+        return;
+      }
+      const outcome = r.value?.stopHeldTurnOutcome;
+      if (outcome === "none") {
+        setError("That Codex turn no longer holds this thread.");
+      }
+    } finally {
+      if (mounted.current) setStoppingHeldTurn(false);
+    }
+  };
   const handleStopBackgroundWork = async () => {
     if (!card || stoppingBackgroundWork || running || fenced) return;
     setStoppingBackgroundWork(true);
@@ -1774,10 +1801,41 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         if (mounted.current) setRestoringBranch(false);
       });
   };
-  const activeRunStop = stopState.runStop;
+  const hostRunStop =
+    !fenced &&
+    card?.runStop &&
+    ((running && activeRunId !== null && card.runStop.runId === activeRunId) ||
+      (card.runStop.background && card.runStop.unresponsiveAt !== undefined))
+      ? {
+          state: card.runStop.unresponsiveAt !== undefined ? ("unresponsive" as const) : ("stopping" as const),
+          runId: card.runStop.runId,
+          requestedAt: card.runStop.requestedAt,
+          background: card.runStop.background,
+          cloud: false,
+          forceStopSupported: false,
+        }
+      : null;
+  const activeRunStop =
+    hostRunStop !== null
+      ? stopState.runStop?.state === "unresponsive" &&
+        stopState.runStop.runId === hostRunStop.runId &&
+        hostRunStop.state !== "unresponsive"
+        ? { ...hostRunStop, state: "unresponsive" as const }
+        : hostRunStop
+      : stopState.runStop;
+  const effectiveStopButton = {
+    isStopping:
+      activeRunStop?.state === "unresponsive"
+        ? false
+        : stopState.isStopping || hostRunStop?.state === "stopping",
+    requestStop:
+      hostRunStop?.state === "unresponsive" && card
+        ? () => void run({ type: "stop_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) })
+        : stopState.requestStop,
+  };
   // While a turn runs, Stop stays; a draft (or a queued edit) also gets its own send/save button.
   const sendButton = runningPrimary && card
-    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(composer.hasContent || editing || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && send}<P.ComposerStop button={composerStopButtonProps(stopState)} /></div>
+    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(composer.hasContent || editing || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && send}<P.ComposerStop button={composerStopButtonProps(effectiveStopButton)} /></div>
     : toMain ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{send}</div> : send;
   return (
     <div data-thread-main="" style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
@@ -1791,7 +1849,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         // v1 CSS is scoped to [data-v1] descendants, so the boundary itself is laid out inline.
         <V1Boundary data-timeline={card.id} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0 }}>
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-          <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: threadKey(card.parent.threadId, card.machine), title: parentCard?.title ?? "Parent thread" } : null} forkedFromLink={!card.parent && card.forkedFrom ? { threadId: threadKey(card.forkedFrom.threadId, card.machine), title: forkedFromCard?.title ?? "Parent thread" } : null} enableFind threadId={threadKey(card.id, card.machine)} lines={settled.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
+          <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: threadKey(card.parent.threadId, card.machine), title: parentCard?.title ?? "Parent thread" } : null} forkedFromLink={!card.parent && card.forkedFrom ? { threadId: threadKey(card.forkedFrom.threadId, card.machine), title: forkedFromCard?.title ?? "Parent thread" } : null} enableFind threadId={threadKey(card.id, card.machine)} threadMachineProviders={card.machine ? threadMachineProviders.entries : null} lines={settled.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
             enableTurnFork={!card.sideChatOf && card.kind !== "bot" && !fenced}
             enableCheckpointRollback={!card.sideChatOf && card.kind !== "bot" && !fenced && Boolean(effectiveThreadCwd(card))}
             onSetComposerDraft={(text) => {
@@ -1870,6 +1928,12 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
                 providerDriver={engineProvider?.driver ?? card.engineRef?.driver ?? null}
                 activeRunId={activeRunId}
                 providers={providerEntries}
+                {...(heldNativeTurnId !== null
+                  ? {
+                      stoppingHeldTurn,
+                      onStopHeldTurn: () => void handleStopHeldTurn(heldNativeTurnId),
+                    }
+                  : {})}
                 stoppingBackgroundWork={stoppingBackgroundWork}
                 currentCheckoutBranch={currentCheckoutBranch}
                 restoringBranch={restoringBranch}

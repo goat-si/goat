@@ -139,7 +139,12 @@ async fn dispatch_via_host_binary_exe(host_bin: &Path, verb: &str, abs_dir: &Pat
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
 
-    let output = match tokio::time::timeout(HOST_SERVICE_DISPATCH_TIMEOUT, cmd.output()).await {
+    let output = match tokio::time::timeout(
+        HOST_SERVICE_DISPATCH_TIMEOUT,
+        goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+    )
+    .await
+    {
         Ok(Ok(out)) => out,
         Ok(Err(err)) => {
             return CliOutcome::error(

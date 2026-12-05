@@ -50,7 +50,21 @@ export interface UiState {
   providersKeptOff?: string[];
   /** Providers removed from the list here (switched off; the wire has no delete) until added again. */
   providersHidden?: string[];
+  /** A bot just made with New bot: the sidebar offers to pin it (one click, reversible) instead of pinning it silently. */
+  pinSuggestion?: string | null;
+  /** The bot chat a Connect Hub, Suggested or Settings link left from: Settings and Routines show a banner back to it. */
+  returnTo?: BotReturnTarget | null;
+  /** Suggested cards (bot inspector) the person hid with Hide, by suggestion id. */
+  hiddenBotSuggestions?: string[];
 }
+
+/** Where the return banner leads: the bot chat the person was in. */
+export interface BotReturnTarget {
+  readonly botId: string;
+}
+
+/** Modes that keep a return target: the connection and settings flows opened from a bot chat. */
+const RETURN_MODES: ReadonlySet<UiState["mode"]> = new Set(["settings", "routines"]);
 
 export const DEFAULT_UI: UiState = {
   mode: "bots", botId: "main", sidebarOpen: true, panelOpen: true, panelThreadId: null, threadId: null,
@@ -73,7 +87,9 @@ export class UiStore {
   set = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => {
     const p = typeof patch === "function" ? patch(this.state) : patch;
     const leavingThread = (p.threadId !== undefined && p.threadId !== this.state.threadId) || (p.mode !== undefined && p.mode !== this.state.mode);
-    this.state = { ...this.state, ...(leavingThread && p.nativeAgent === undefined ? { nativeAgent: null } : {}), ...p };
+    // Going anywhere but Settings or Routines ends the return trip, so a later visit to Settings never offers a stale way back.
+    const leavingReturnFlow = p.mode !== undefined && !RETURN_MODES.has(p.mode) && p.returnTo === undefined && this.state.returnTo != null;
+    this.state = { ...this.state, ...(leavingThread && p.nativeAgent === undefined ? { nativeAgent: null } : {}), ...(leavingReturnFlow ? { returnTo: null } : {}), ...p };
     if (this.key) { try { localStorage.setItem(this.key, JSON.stringify(this.state)); } catch { /* ignore */ } }
     for (const l of this.listeners) l();
   };

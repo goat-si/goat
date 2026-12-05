@@ -187,6 +187,61 @@ describe("100-machine host/renderer perf defenses", () => {
     client.close();
   });
 
+  // Fleet of 100 (docs/lanes/goat2_fleet_scale_100.md W5): with 400 cards, the 60 running ones (old by updatedAt) are
+  // kept in the startup cache with waiting ones, so the first paint after a restart already shows the work in flight.
+  it("keeps running cards in the 200-card startup cache even when 300 newer idle cards exist", () => {
+    const transport = new ScriptedTransport();
+    let saved: Parameters<CacheStorage["save"]>[0] | null = null;
+    const client = new HostClient(transport, {
+      outbox: memoryStorage(),
+      cache: { load: () => null, save: (s) => { saved = s; } },
+      demo: null,
+    });
+    transport.open();
+    const sub = transport.sent.find((f) => f.type === "subscribe_cards") as Extract<ClientFrame, { type: "subscribe_cards" }>;
+    for (let i = 1; i <= 400; i++) {
+      transport.emit({
+        type: "card_changed",
+        subId: sub.subId,
+        card: card("t-" + i, i, {
+          updatedAt: new Date(1_700_000_000_000 + i * 1000).toISOString(),
+          ...(i <= 60 ? { status: "running" } : {}),
+        }),
+      });
+    }
+    transport.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e", cardSeq: 400 } });
+    expect(saved).not.toBeNull();
+    for (let i = 1; i <= 60; i++) expect(saved!.cards["t-" + i], "running t-" + i).toBeDefined();
+    client.close();
+  });
+
+  // Light check P2: waiting cards keep their place ahead of running ones when both overflow the cache.
+  it("keeps all waiting cards ahead of 250 newer running cards in the startup cache", () => {
+    const transport = new ScriptedTransport();
+    let saved: Parameters<CacheStorage["save"]>[0] | null = null;
+    const client = new HostClient(transport, {
+      outbox: memoryStorage(),
+      cache: { load: () => null, save: (s) => { saved = s; } },
+      demo: null,
+    });
+    transport.open();
+    const sub = transport.sent.find((f) => f.type === "subscribe_cards") as Extract<ClientFrame, { type: "subscribe_cards" }>;
+    for (let i = 1; i <= 300; i++) {
+      transport.emit({
+        type: "card_changed",
+        subId: sub.subId,
+        card: card("t-" + i, i, {
+          updatedAt: new Date(1_700_000_000_000 + i * 1000).toISOString(),
+          ...(i <= 50 ? { status: "needs_you", openAsks: 1 } : { status: "running" }),
+        }),
+      });
+    }
+    transport.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e", cardSeq: 300 } });
+    for (let i = 1; i <= 50; i++) expect(saved!.cards["t-" + i], "waiting t-" + i).toBeDefined();
+    expect(Object.keys(saved!.cards)).toHaveLength(200);
+    client.close();
+  });
+
   it("debounces localStorageCache writes across bursty caught_up saves", () => {
     vi.useFakeTimers();
     const setItem = vi.spyOn(Storage.prototype, "setItem");

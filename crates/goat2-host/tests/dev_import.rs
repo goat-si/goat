@@ -678,7 +678,7 @@ async fn partial_existing_files_are_never_overwritten_while_missing_ones_import(
         })
     );
 
-    let report = running.host.import_from_dev().unwrap();
+    let report = running.host.import_from_dev().await.unwrap();
     assert_eq!(report.settings, DevImportSectionStatus::SkippedExisting);
     assert_eq!(
         report.provider_instances,
@@ -762,7 +762,7 @@ async fn dismiss_persists_once_only_prompt_while_settings_import_remains_availab
             offer_prompt: false,
         })
     );
-    let report = restarted.host.import_from_dev().unwrap();
+    let report = restarted.host.import_from_dev().await.unwrap();
     assert_eq!(report.settings, DevImportSectionStatus::Imported);
     assert_eq!(report.projects_imported, 2);
     restarted.stop().await;
@@ -788,14 +788,14 @@ async fn dev_channel_host_and_missing_source_never_offer_import() {
     // 1. A Dev host (`.goat2-dev`) never imports from Dev.
     let dev_host = start_ws_host(&dev_dir, Some(&dev_dir)).await;
     assert_eq!(dev_host.host.dev_import_status(), None);
-    assert!(dev_host.host.import_from_dev().is_err());
+    assert!(dev_host.host.import_from_dev().await.is_err());
     dev_host.stop().await;
 
     // 2. Nightly host when Dev dir does not exist never offers import.
     let absent = root.path().join("no-such-dev");
     let nightly_host = start_ws_host(&nightly_dir, Some(&absent)).await;
     assert_eq!(nightly_host.host.dev_import_status(), None);
-    assert!(nightly_host.host.import_from_dev().is_err());
+    assert!(nightly_host.host.import_from_dev().await.is_err());
     nightly_host.stop().await;
 }
 
@@ -822,7 +822,7 @@ async fn symlink_in_dev_source_is_rejected_fail_closed() {
     let running = start_ws_host(&nightly_dir, Some(&dev_dir)).await;
     // Symlink does not count as a regular importable file, and attempting import fails closed.
     assert_eq!(running.host.dev_import_status(), None);
-    let err = running.host.import_from_dev().unwrap_err();
+    let err = running.host.import_from_dev().await.unwrap_err();
     assert!(
         err.to_string().contains("link") || err.to_string().contains("not a regular file"),
         "unexpected error: {err}"
@@ -887,7 +887,7 @@ async fn corrupt_later_source_file_writes_nothing_before_failing() {
     .unwrap();
 
     let running = start_ws_host(&nightly_dir, Some(&dev_dir)).await;
-    assert!(running.host.import_from_dev().is_err());
+    assert!(running.host.import_from_dev().await.is_err());
     assert!(
         !nightly_dir.join("settings.json").exists(),
         "upfront validation must prevent partial writes on source parse failure"
@@ -922,7 +922,7 @@ async fn empty_seeded_approvals_file_still_offers_and_imports_without_overwritin
         "empty startup-seeded approved-setup-scripts.json must not suppress first-run offer"
     );
 
-    let first = running.host.import_from_dev().unwrap();
+    let first = running.host.import_from_dev().await.unwrap();
     assert_eq!(
         first.approved_setup_scripts,
         goat2_contracts::DevImportSectionStatus::Imported
@@ -930,7 +930,7 @@ async fn empty_seeded_approvals_file_still_offers_and_imports_without_overwritin
     assert_eq!(first.approved_setup_scripts_imported, 1);
 
     let after_first = std::fs::read(nightly_dir.join(APPROVED_SETUP_SCRIPTS_FILE)).unwrap();
-    let second = running.host.import_from_dev().unwrap();
+    let second = running.host.import_from_dev().await.unwrap();
     assert_eq!(
         second.approved_setup_scripts,
         goat2_contracts::DevImportSectionStatus::SkippedExisting
@@ -956,7 +956,7 @@ async fn revoking_last_approved_setup_script_is_not_restored_by_repeat_import() 
     populate_dev_source(&dev_dir, &repo_a, &repo_b, &root.path().join("missing"));
 
     let running = start_ws_host(&nightly_dir, Some(&dev_dir)).await;
-    let first = running.host.import_from_dev().unwrap();
+    let first = running.host.import_from_dev().await.unwrap();
     assert_eq!(
         first.approved_setup_scripts,
         goat2_contracts::DevImportSectionStatus::Imported
@@ -974,7 +974,7 @@ async fn revoking_last_approved_setup_script_is_not_restored_by_repeat_import() 
     assert_eq!(after_revoke.entry_count(), 0);
 
     // Repeating import must NOT restore the revoked approval.
-    let second = running.host.import_from_dev().unwrap();
+    let second = running.host.import_from_dev().await.unwrap();
     assert_eq!(
         second.approved_setup_scripts,
         goat2_contracts::DevImportSectionStatus::SkippedExisting
@@ -1165,7 +1165,7 @@ async fn credential_bearing_mcp_configs_and_launch_args_are_omitted_and_empty_de
     .unwrap();
 
     let running = start_ws_host(&nightly_dir, Some(&dev_dir)).await;
-    running.host.import_from_dev().unwrap();
+    running.host.import_from_dev().await.unwrap();
     assert_eq!(
         std::fs::read(dev_dir.join("settings.json")).unwrap(),
         dev_settings_before,
@@ -1374,7 +1374,7 @@ async fn restarted_nightly_preserves_dev_fork_snapshot_ref_in_shared_repo() {
     //    a SECOND Dev source dir to prove the original Dev source is preserved in state, then
     //    restart Nightly without dev_data_dir and run startup orphan fork cleanup.
     let first = start_ws_host(&nightly_dir, Some(&dev_dir)).await;
-    let report = first.host.import_from_dev().unwrap();
+    let report = first.host.import_from_dev().await.unwrap();
     assert_eq!(report.projects_imported, 1);
     first.stop().await;
 
@@ -1386,7 +1386,7 @@ async fn restarted_nightly_preserves_dev_fork_snapshot_ref_in_shared_repo() {
     )
     .unwrap();
     let repeat_from_other = start_ws_host(&nightly_dir, Some(&other_dev_dir)).await;
-    let repeat_report = repeat_from_other.host.import_from_dev().unwrap();
+    let repeat_report = repeat_from_other.host.import_from_dev().await.unwrap();
     assert_eq!(
         repeat_report.projects,
         goat2_contracts::DevImportSectionStatus::SkippedExisting
@@ -1416,7 +1416,7 @@ async fn restarted_nightly_preserves_dev_fork_snapshot_ref_in_shared_repo() {
         Err(goat2_host::dev_import::DevImportError::Internal(_))
     ));
     assert!(matches!(
-        with_dev.host.import_from_dev(),
+        with_dev.host.import_from_dev().await,
         Err(goat2_host::dev_import::DevImportError::Internal(_))
     ));
     assert_eq!(
@@ -1427,4 +1427,107 @@ async fn restarted_nightly_preserves_dev_fork_snapshot_ref_in_shared_repo() {
     goat2_host::worktree::wiring::cleanup_orphan_forks(&with_dev.host).await;
     assert_eq!(git(&["rev-parse", "--verify", &dev_snapshot_ref]), head_oid);
     with_dev.stop().await;
+}
+
+/// P0-01.8 (coordinator P2): an import that turns memory off revokes the frozen session memory
+/// durably first (MemoryService::revoke_frozen_memory); when that cannot be recorded the import
+/// is refused before it writes anything, and memory stays on.
+#[tokio::test]
+async fn an_import_that_turns_memory_off_is_refused_when_its_revocation_cannot_be_recorded() {
+    let root = tempfile::tempdir().unwrap();
+    let dev_dir = root.path().join(".goat2-dev");
+    let nightly_dir = root.path().join(".goat2");
+    std::fs::create_dir_all(&dev_dir).unwrap();
+    std::fs::create_dir_all(&nightly_dir).unwrap();
+    std::fs::write(
+        dev_dir.join("settings.json"),
+        serde_json::to_vec(&HostSettingsFile {
+            version: HOST_SETTINGS_FILE_VERSION,
+            settings: HostSettings {
+                memory_enabled: false,
+                ..Default::default()
+            },
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let running = start_ws_host(&nightly_dir, Some(&dev_dir)).await;
+    assert!(running.host.memory().is_enabled());
+    // The revocation record cannot be replaced: a non-empty directory sits where it goes.
+    let record = nightly_dir.join("memory_policy_stamps.json");
+    let _ = std::fs::remove_file(&record);
+    std::fs::create_dir_all(&record).unwrap();
+    std::fs::write(record.join("x"), "x").unwrap();
+    assert!(matches!(
+        running.host.import_from_dev().await,
+        Err(goat2_host::dev_import::DevImportError::Internal(_))
+    ));
+    assert!(running.host.memory().is_enabled(), "memory stays on");
+    assert!(
+        !nightly_dir.join("settings.json").exists(),
+        "nothing imported"
+    );
+    running.stop().await;
+}
+
+/// P0-01.8 (light check P1): the Dev import runs on a live host, so an import that turns memory
+/// off holds the memory send fence like the settings change: while a provider write that
+/// carries memory is admitted it waits, and when the write outlasts the bound it is refused with
+/// nothing imported and memory still on.
+#[tokio::test]
+async fn an_import_that_turns_memory_off_waits_for_admitted_memory_writes_or_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let dev_dir = root.path().join(".goat2-dev");
+    let nightly_dir = root.path().join(".goat2");
+    std::fs::create_dir_all(&dev_dir).unwrap();
+    std::fs::create_dir_all(&nightly_dir).unwrap();
+    std::fs::write(
+        dev_dir.join("settings.json"),
+        serde_json::to_vec(&HostSettingsFile {
+            version: HOST_SETTINGS_FILE_VERSION,
+            settings: HostSettings {
+                memory_enabled: false,
+                ..Default::default()
+            },
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let running = start_ws_host(&nightly_dir, Some(&dev_dir)).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(&running.url)
+        .await
+        .unwrap();
+    // A provider write that carries memory is admitted and does not finish.
+    let admitted = running.host.memory().send_fence_read().await;
+    ws.send(Message::Text(
+        json!({"type": "import_from_dev", "reqId": "fenced-1", "clientRequestId": "cid-fenced-1"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let Some(Ok(Message::Text(text))) = ws.next().await else {
+                continue;
+            };
+            let v: Value = serde_json::from_str(&text).unwrap();
+            if v.get("type").and_then(Value::as_str) == Some("command_result") {
+                return v;
+            }
+        }
+    })
+    .await
+    .expect("the import answered");
+    assert_eq!(
+        reply["ok"], false,
+        "imported under an admitted memory write: {reply}"
+    );
+    assert!(running.host.memory().is_enabled(), "memory stays on");
+    assert!(
+        !nightly_dir.join("settings.json").exists(),
+        "nothing imported"
+    );
+    drop(admitted);
+    running.stop().await;
 }

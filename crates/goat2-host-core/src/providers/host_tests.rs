@@ -2411,6 +2411,182 @@ mod late_refresh_result_tests {
     }
 }
 
+/// P1 backlog 2026-12-03 (provider route health): a worker's model proxy did not come back after a reboot while
+/// its provider still looked ready. Host status now says which instance's model route is down, and says it again
+/// when the route comes back without a provider refresh.
+mod route_health_tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use goat2_contracts::{ProviderCapabilities, ProviderProbeResult, ProviderRouteState};
+
+    use super::*;
+    use crate::api::WsHost;
+    use crate::core::{Host, HostOptions};
+    use crate::engine::{EngineHandle, ProbeOutcome, ProbeUsageUpdate, SessionSpec};
+
+    struct RouteFactory {
+        route: Mutex<Option<String>>,
+    }
+
+    #[async_trait]
+    impl EngineFactory for RouteFactory {
+        async fn start(&self, _spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+            Err(EngineError::Unavailable("test".into()))
+        }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            crate::engine::codex::codex_capabilities()
+        }
+
+        async fn probe_instance_full(
+            &self,
+            _target: &ProviderTarget,
+            _options: &ProbeOptions,
+        ) -> Result<ProbeOutcome, EngineError> {
+            let probe: ProviderProbeResult = serde_json::from_value(serde_json::json!({
+                "installed": true,
+                "version": "1.0.0",
+                "status": "ready",
+                "auth": { "status": "authenticated" },
+                "models": [],
+                "checkedAt": "2026-12-04T00:00:00Z"
+            }))
+            .unwrap();
+            Ok(ProbeOutcome {
+                probe,
+                usage: ProbeUsageUpdate::Unchanged,
+            })
+        }
+
+        fn model_route(&self, _target: &ProviderTarget) -> Option<String> {
+            self.route.lock().unwrap().clone()
+        }
+    }
+
+    fn codex_route(host: &Host) -> Option<goat2_contracts::ProviderRouteHealth> {
+        WsHost::host_status(host)?
+            .provider_routes
+            .into_iter()
+            .find(|r| r.provider_instance_id.as_str() == "codex")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn host_status_shows_a_model_route_that_is_down_and_when_it_is_back() {
+        // A port that took no connection a moment ago: the "proxy" is down.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let factory = Arc::new(RouteFactory {
+            route: Mutex::new(Some(format!("http://user:secret@127.0.0.1:{port}/v1"))),
+        });
+        let host = Host::open(opts, Arc::new(store), factory, stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let mut woke = WsHost::watch_host_status(&host).expect("host status watch");
+        host.providers_ready(Duration::from_secs(10))
+            .await
+            .expect("first provider list");
+        // The probe and its route check finish before the list is published for that instance;
+        // allow the background probe a bounded time all the same.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let down = loop {
+            if let Some(r) =
+                codex_route(&host).filter(|r| r.state != ProviderRouteState::Undetermined)
+            {
+                break r;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no checked route for codex: {:?}",
+                codex_route(&host)
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(down.state, ProviderRouteState::Unreachable);
+        assert_eq!(
+            down.reason.as_deref(),
+            Some(format!("the model endpoint at 127.0.0.1:{port} refused the connection").as_str())
+        );
+        assert!(
+            !format!("{down:?}").contains("secret"),
+            "credentials never shown"
+        );
+
+        // The proxy comes back: the next check (the host's minute timer) reports it, and host
+        // status subscribers wake for the change.
+        woke.borrow_and_update();
+        let _proxy = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .unwrap();
+        host.inner.providers.check_routes().await;
+        let up = codex_route(&host).expect("route still listed");
+        assert_eq!(up.state, ProviderRouteState::Ok);
+        assert_eq!(up.reason, None);
+        tokio::time::timeout(Duration::from_secs(5), woke.changed())
+            .await
+            .expect("host status subscribers wake for the route change")
+            .unwrap();
+    }
+
+    /// Review P1: a rebooted worker that nobody opens (no UI, no provider.list) still reports its
+    /// routes: the route monitor's tick starts the initial provider probes when nothing has.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_headless_host_learns_its_routes_from_the_route_monitor() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let factory = Arc::new(RouteFactory {
+            route: Mutex::new(Some(format!("http://127.0.0.1:{port}/v1"))),
+        });
+        let host = Host::open(opts, Arc::new(store), factory, stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        assert!(
+            host.current_providers().is_none(),
+            "nothing subscribed, so no probe ran yet"
+        );
+        assert!(codex_route(&host).is_none());
+        host.route_monitor_tick().await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let route = loop {
+            if let Some(r) =
+                codex_route(&host).filter(|r| r.state != ProviderRouteState::Undetermined)
+            {
+                break r;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the tick never brought the route: {:?}",
+                codex_route(&host)
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(route.state, ProviderRouteState::Unreachable);
+    }
+}
+
 /// Plan capability waits on a real host's probes (moved with the rest of the facade tests).
 #[cfg(test)]
 mod plan_support_host_tests {

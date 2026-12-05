@@ -14,8 +14,15 @@ import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import React, { act } from "react";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { GoatBotChipFace } from "./GoatBotFace";
+import { BotId } from "@goat/contracts";
+import { defaultHotShellKvStore } from "../../persistence/hot-shell-store";
+import { GOAT_BOT_NEW_ROUTINE_DRAFT } from "./goatBotDraftRequests";
+import {
+  forgetMobileBotSuggestedHiddenRead,
+  MOBILE_BOT_SUGGESTED_HIDDEN_KEY,
+} from "./mobileBotSuggestedHidden";
 
 it("distinguishes task and routine loading, empty, offline, and retry states", async () => {
   reset();
@@ -628,4 +635,107 @@ it("draws the bot's face in the chip Android shows above the chat: its initial, 
   } finally {
     nativePlatform.OS = "ios";
   }
+});
+
+it("subscribes to routines and reads the Library and notes only while the open sheet shows them", async () => {
+  reset();
+  state.libraryCapable = true;
+  await render();
+  // The chat is on screen with its header chip; the sheet is closed.
+  expect(state.routinesAsked).not.toHaveBeenCalled();
+  expect(state.libraryAsked).not.toHaveBeenCalled();
+  expect(state.notesAsked).not.toHaveBeenCalled();
+  await press("Work");
+  expect(state.routinesAsked).toHaveBeenCalledWith({ environmentId: "env", input: {} });
+  // Home is open, the Library tab is not.
+  expect(state.libraryAsked).not.toHaveBeenCalled();
+  expect(state.notesAsked).not.toHaveBeenCalled();
+  await press("Library");
+  expect(state.libraryAsked).toHaveBeenCalledWith({ environmentId: "env", input: {} });
+  expect(state.notesAsked).toHaveBeenCalledWith({ environmentId: "env", input: {} });
+  expect(container.textContent).toContain("Files");
+  expect(container.textContent).toContain("Memory");
+  await press("Close");
+  state.routinesAsked.mockClear();
+  state.libraryAsked.mockClear();
+  state.notesAsked.mockClear();
+  await render();
+  expect(state.routinesAsked).not.toHaveBeenCalled();
+  expect(state.libraryAsked).not.toHaveBeenCalled();
+  expect(state.notesAsked).not.toHaveBeenCalled();
+});
+
+it("suggests at most two real next steps, remembers Hide, and leaves the sheet to act", async () => {
+  reset();
+  defaultHotShellKvStore.deleteKeySync(MOBILE_BOT_SUGGESTED_HIDDEN_KEY);
+  forgetMobileBotSuggestedHiddenRead();
+  state.computers = [{ id: "env", label: "Studio", state: "connected", via: null, home: true }];
+  Object.assign(state.routines, { isPending: false, isSuccess: true, data: { tasks: [] } });
+  const settings = vi.fn();
+  const draft = vi.fn(() => true);
+  const editBot = vi.fn();
+  await renderWork(
+    <WorkWithChip
+      visible
+      onOpenTask={state.openTask}
+      onOpenThread={state.openThread}
+      onOpenSettings={settings}
+      onDraft={draft}
+      onEditBot={editBot}
+      member={{
+        botId: BotId.make("scout"),
+        environmentId: EnvironmentId.make("env"),
+        threadId: ThreadId.make("bot"),
+        name: "Scout",
+        defaultModelSelection: null,
+      }}
+    />,
+  );
+  expect(container.textContent).not.toContain("Suggested");
+  await press("Work");
+  // Three steps apply; only the two most useful show.
+  expect(container.textContent).toContain("Suggested");
+  expect(container.textContent).toContain("Add another computer");
+  expect(container.textContent).toContain("Set up a routine");
+  expect(container.textContent).not.toContain("Customize Scout");
+  const hide = (title: string) =>
+    container.querySelector<HTMLButtonElement>(`button[aria-label="Hide suggestion: ${title}"]`);
+  await act(async () => hide("Add another computer")?.click());
+  expect(container.textContent).not.toContain("Add another computer");
+  expect(container.textContent).toContain("Customize Scout");
+  // Hidden on this device: still hidden when read back from storage, as after a restart.
+  expect(defaultHotShellKvStore.getStringSync(MOBILE_BOT_SUGGESTED_HIDDEN_KEY)).toContain(
+    "pair-computer",
+  );
+  await press("Close");
+  forgetMobileBotSuggestedHiddenRead();
+  await press("Work");
+  expect(container.textContent).not.toContain("Add another computer");
+  // Start in chat drafts the request in the message box and closes the sheet; nothing is sent.
+  await press("Start in chat");
+  expect(draft).toHaveBeenCalledWith(GOAT_BOT_NEW_ROUTINE_DRAFT);
+  expect(container.textContent).not.toContain("Suggested");
+  // Pairing and Manage computers leave the sheet for Settings over the chat.
+  await press("Work");
+  await press("Manage computers");
+  expect(settings).toHaveBeenLastCalledWith("SettingsEnvironments");
+  expect(container.textContent).not.toContain("Suggested");
+  await press("Work");
+  await press("Pair a computer");
+  expect(settings).toHaveBeenLastCalledWith("SettingsEnvironmentNew");
+  await press("Work");
+  await press("Edit bot");
+  expect(editBot).toHaveBeenCalled();
+});
+
+it("slides the sheet in, and shows it without motion when Reduce Motion is on", async () => {
+  reset();
+  await render();
+  await press("Work");
+  expect(container.querySelector("[data-animation]")?.getAttribute("data-animation")).toBe("slide");
+  await press("Close");
+  state.reduceMotion = true;
+  await render();
+  await press("Work");
+  expect(container.querySelector("[data-animation]")?.getAttribute("data-animation")).toBe("none");
 });

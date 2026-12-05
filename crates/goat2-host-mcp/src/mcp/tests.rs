@@ -1086,6 +1086,8 @@ impl McpHost for Fake {
             "ssh.host_list" => "ssh.host_list",
             "ssh.host_status" => "ssh.host_status",
             "ssh.host_prepare" => "ssh.host_prepare",
+            "ssh.host_add" => "ssh.host_add",
+            "ssh.host_forget" => "ssh.host_forget",
             "docs.search" => "docs.search",
             "docs.read" => "docs.read",
             "environment.read" => "environment.read",
@@ -1911,6 +1913,12 @@ fn registry_examples_decode() {
                 "ssh.host_prepare" => {
                     serde_json::from_value::<extra_dispatch::SshHostPrepareArgs>(a).map(|_| ())
                 }
+                "ssh.host_add" => {
+                    serde_json::from_value::<extra_dispatch::SshHostAddArgs>(a).map(|_| ())
+                }
+                "ssh.host_forget" => {
+                    serde_json::from_value::<extra_dispatch::SshHostForgetArgs>(a).map(|_| ())
+                }
                 "appearance.theme_read" => {
                     serde_json::from_value::<api::AppearanceThemeReadArgs>(a).map(|_| ())
                 }
@@ -2207,20 +2215,25 @@ fn registry_schema_fields_match_structs() {
                 args.insert("role".into(), json!("review"));
                 args.insert("continueFrom".into(), json!("thr_prev"));
                 args.insert("isolation".into(), json!("worktree"));
+                args.insert("botWorkKind".into(), json!("coding"));
                 args.insert(
                     "machine".into(),
                     json!({"nodeId": "peer-a", "name": "Peer A"}),
                 );
                 fields::<api::ThreadStartMcpInput>(&full);
             }
+            // Absent-only fields (interactionMode; botWorkKind, S1b): add them so the round trip
+            // lists them.
             "thread.launch" => {
                 let mut full = e.clone();
                 full["examples"][0]["args"]["interactionMode"] = json!("plan");
+                full["examples"][0]["args"]["botWorkKind"] = json!("coding");
                 fields::<api::ThreadLaunchArgs>(&full);
             }
             "task.create" => {
                 let mut full = e.clone();
                 full["examples"][0]["args"]["interactionMode"] = json!("plan");
+                full["examples"][0]["args"]["botWorkKind"] = json!("general");
                 fields::<api::TaskCreateArgs>(&full);
             }
             "thread.status" => fields::<api::ThreadStatusArgs>(e),
@@ -2423,9 +2436,15 @@ fn registry_schema_fields_match_structs() {
             "queue.cancel" => fields::<extra_dispatch::QueueCancelArgs>(e),
             "queue.reorder" => fields::<extra_dispatch::QueueReorderArgs>(e),
             "queue.resume" => fields::<extra_dispatch::QueueResumeArgs>(e),
-            "ssh.thread_launch" => fields::<extra_dispatch::SshThreadLaunchArgs>(e),
+            "ssh.thread_launch" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["botWorkKind"] = json!("coding");
+                fields::<extra_dispatch::SshThreadLaunchArgs>(&full);
+            }
             "ssh.host_list" => fields::<extra_dispatch::SshHostListArgs>(e),
             "ssh.host_status" => fields::<extra_dispatch::SshHostStatusArgs>(e),
+            "ssh.host_add" => fields::<extra_dispatch::SshHostAddArgs>(e),
+            "ssh.host_forget" => fields::<extra_dispatch::SshHostForgetArgs>(e),
             "ssh.host_prepare" => {
                 let mut full = e.clone();
                 full["examples"][0]["args"] = json!({
@@ -2703,6 +2722,8 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "ssh.host_list"
                 | "ssh.host_status"
                 | "ssh.host_prepare"
+                | "ssh.host_add"
+                | "ssh.host_forget"
                 | "docs.search"
                 | "docs.read"
                 | "environment.read"
@@ -5381,4 +5402,60 @@ fn memory_search_scope_v1_and_v2_decode() {
         serde_json::from_value::<api::MemorySearchArgs>(json!({"query":"x", "mode":"substring"}))
             .is_err()
     );
+}
+
+/// S1b: `botWorkKind` on thread.start, thread.launch, task.create and ssh.thread_launch takes
+/// coding or general only; null or another value is `invalid_params` before the host sees it.
+#[tokio::test]
+async fn bot_work_kind_is_closed_and_absent_only_at_dispatch() {
+    let (url, host) = serve().await;
+    let cases = [
+        ("thread.start", json!({"task": "t"})),
+        ("thread.launch", json!({"title": "t"})),
+        ("task.create", json!({"task": "t"})),
+        (
+            "ssh.thread_launch",
+            json!({"host": "h", "cwd": "/tmp", "title": "t"}),
+        ),
+    ];
+    for (path, base) in &cases {
+        for bad in [Value::Null, json!("chore"), json!("Coding"), json!(1)] {
+            let mut args = base.clone();
+            args["botWorkKind"] = bad.clone();
+            let before = host.routes.lock().unwrap().len();
+            let result = call(
+                &url,
+                "good",
+                "goat_call",
+                json!({"path": path, "args": args}),
+            )
+            .await;
+            assert_eq!(
+                result["error"]["reason"], "invalid_params",
+                "{path} {bad}: {result}"
+            );
+            assert_eq!(
+                host.routes.lock().unwrap().len(),
+                before,
+                "{path} {bad} reached the host"
+            );
+        }
+    }
+    for (path, base) in &cases {
+        for kind in ["coding", "general"] {
+            let mut args = base.clone();
+            args["botWorkKind"] = json!(kind);
+            let result = call(
+                &url,
+                "good",
+                "goat_call",
+                json!({"path": path, "args": args}),
+            )
+            .await;
+            assert_ne!(
+                result["error"]["reason"], "invalid_params",
+                "{path} {kind}: {result}"
+            );
+        }
+    }
 }

@@ -21,6 +21,7 @@ import type { GitCheckoutBranchResult } from "./GitCheckoutBranchResult.ts";
 import type { GitCreateBranchResult } from "./GitCreateBranchResult.ts";
 import type { GitDeleteBranchResult } from "./GitDeleteBranchResult.ts";
 import type { GitInitResult } from "./GitInitResult.ts";
+import type { GitPullResult } from "./GitPullResult.ts";
 import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { InputId } from "./InputId.ts";
@@ -66,8 +67,12 @@ import type { RunId } from "./RunId.ts";
 import type { ScheduledTaskRunResult } from "./ScheduledTaskRunResult.ts";
 import type { ScheduledTaskView } from "./ScheduledTaskView.ts";
 import type { SlackChannelResult } from "./SlackChannelResult.ts";
+import type { SshConnectResult } from "./SshConnectResult.ts";
+import type { SshForgetResult } from "./SshForgetResult.ts";
+import type { SshHostList } from "./SshHostList.ts";
 import type { SshHostPrepareResult } from "./SshHostPrepareResult.ts";
 import type { StopAgentResult } from "./StopAgentResult.ts";
+import type { StopHeldTurnOutcome } from "./StopHeldTurnOutcome.ts";
 import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
 import type { SubagentActivity } from "./SubagentActivity.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
@@ -152,6 +157,10 @@ gitStatus?: GitStatusResult,
  * Result of `git_run_action` (P3-G). Absent-only; null is invalid.
  */
 gitAction?: GitActionResult,
+/**
+ * Result of `git_pull`.
+ */
+gitPull?: GitPullResult,
 /**
  * Result of `git_create_branch`. Absent-only; null is invalid.
  */
@@ -262,6 +271,10 @@ projectOpened?: ProjectOpened,
  * never null.
  */
 stopAgents?: Array<StopAgentResult>,
+/**
+ * Result of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).
+ */
+stopHeldTurnOutcome?: StopHeldTurnOutcome,
 /**
  * Result of `memory_list_files`.
  */
@@ -378,6 +391,18 @@ slackChannel?: SlackChannelResult,
  * Result of `ssh_host_prepare`.
  */
 sshHostPrepare?: SshHostPrepareResult,
+/**
+ * Result of `ssh_hosts_list`.
+ */
+sshHosts?: SshHostList,
+/**
+ * Result of `ssh_connect`.
+ */
+sshConnect?: SshConnectResult,
+/**
+ * Result of `ssh_forget`.
+ */
+sshForget?: SshForgetResult,
 /**
  * Result of `fleet_update_check`.
  */

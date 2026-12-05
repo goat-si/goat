@@ -19,10 +19,10 @@ impl Drop for Process {
 }
 
 fn start(mut cmd: Command, what: &str) -> Result<(Process, Value), String> {
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
+    // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
     let mut child = Process(
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
+        goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
             .map_err(|e| format!("start {what}: {e}"))?,
     );
     let stdout = child.0.stdout.take().ok_or("missing stdout")?;
@@ -267,6 +267,7 @@ pub fn run(work: &Path, out: &Path) -> Result<bool, String> {
                 sub_id: "mesh-observer".into(),
                 after: None,
                 include_remote: Some(true),
+                options: None,
             })
             .map_err(|e| e.to_string())?,
         ))

@@ -608,6 +608,20 @@
       ],
       "type": "string"
     },
+    "BotWorkKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "coding",
+            "general"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "BrowserEngine": {
       "anyOf": [
         {
@@ -648,6 +662,26 @@
       "required": [
         "epoch",
         "cardSeq"
+      ],
+      "type": "object"
+    },
+    "CardKey": {
+      "additionalProperties": false,
+      "description": "One card on a cards subscription: a thread and the machine it lives on.",
+      "properties": {
+        "nodeId": {
+          "description": "The machine (`MachineRef.nodeId`) of a remote card; absent for this host's own cards\n(null is invalid).",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId"
       ],
       "type": "object"
     },
@@ -1626,6 +1660,10 @@
           "$ref": "#/$defs/GitInitResult",
           "description": "Result of `git_init`. Absent-only; null is invalid."
         },
+        "gitPull": {
+          "$ref": "#/$defs/GitPullResult",
+          "description": "Result of `git_pull`."
+        },
         "gitStatus": {
           "$ref": "#/$defs/GitStatusResult",
           "description": "Result of `git_status` (P3-G). Absent-only; null is invalid."
@@ -2082,9 +2120,21 @@
           "$ref": "#/$defs/SlackChannelResult",
           "description": "Result of `slack_channel`: the Slack connection (never its tokens) and the op's answer."
         },
+        "sshConnect": {
+          "$ref": "#/$defs/SshConnectResult",
+          "description": "Result of `ssh_connect`."
+        },
+        "sshForget": {
+          "$ref": "#/$defs/SshForgetResult",
+          "description": "Result of `ssh_forget`."
+        },
         "sshHostPrepare": {
           "$ref": "#/$defs/SshHostPrepareResult",
           "description": "Result of `ssh_host_prepare`."
+        },
+        "sshHosts": {
+          "$ref": "#/$defs/SshHostList",
+          "description": "Result of `ssh_hosts_list`."
         },
         "stopAgents": {
           "description": "`stop_agents`: one result per target, in request order. Absent for every other command;\nnever null.",
@@ -2093,6 +2143,10 @@
           },
           "maxItems": 256,
           "type": "array"
+        },
+        "stopHeldTurnOutcome": {
+          "$ref": "#/$defs/StopHeldTurnOutcome",
+          "description": "Result of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`)."
         },
         "storageCleanupReport": {
           "$ref": "#/$defs/StorageCleanupReport"
@@ -5266,6 +5320,38 @@
         }
       ]
     },
+    "GitPullResult": {
+      "additionalProperties": false,
+      "description": "GOAT v1 `VcsPullResult`, `packages/contracts/src/git.ts:358-363` at 064e2b2814d.",
+      "properties": {
+        "refName": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/GitPullStatus"
+        },
+        "upstreamRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "refName",
+        "upstreamRef"
+      ],
+      "type": "object"
+    },
+    "GitPullStatus": {
+      "description": "GOAT v1 `packages/contracts/src/git.ts:358-363` at 064e2b2814d.",
+      "enum": [
+        "pulled",
+        "skipped_up_to_date"
+      ],
+      "type": "string"
+    },
     "GitPushStep": {
       "description": "Push step outcome of `git_run_action` (v1 `git.ts:325-330`).",
       "properties": {
@@ -6047,6 +6133,10 @@
           "description": "Allow agents with settings access to publish environment themes (v1\n`enableAgentThemeWrites`, `packages/contracts/src/settings.ts:1293` @916b5ccc1b2).",
           "type": "boolean"
         },
+        "followChangeRequestTemplates": {
+          "default": true,
+          "type": "boolean"
+        },
         "goatBotAlerts": {
           "$ref": "#/$defs/GoatBotAlerts",
           "default": "needs_you",
@@ -6142,6 +6232,14 @@
           },
           "maxItems": 8,
           "type": "array"
+        },
+        "sourceControlCustomInstructions": {
+          "default": "",
+          "type": "string"
+        },
+        "sourceControlWritingStyle": {
+          "$ref": "#/$defs/SourceControlWritingStyle",
+          "default": "repo_conventions"
         },
         "storageCleanup": {
           "$ref": "#/$defs/StorageCleanupSettings",
@@ -6809,6 +6907,89 @@
           "type": "string"
         }
       ]
+    },
+    "LaunchDot": {
+      "description": "One folded launched thread in a launch group's dot row.",
+      "properties": {
+        "card": {
+          "$ref": "#/$defs/CardKey"
+        },
+        "state": {
+          "$ref": "#/$defs/LaunchDotState"
+        }
+      },
+      "required": [
+        "card",
+        "state"
+      ],
+      "type": "object"
+    },
+    "LaunchDotState": {
+      "anyOf": [
+        {
+          "enum": [
+            "attention",
+            "working",
+            "finished"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "LaunchFoldSummary": {
+      "description": "How the threads folded under one launcher stand (`launch_fold`). Counts cover every folded\nthread; `dots` the first [LAUNCH_FOLD_DOTS_MAX] in GOAT 1's order (attention, working,\nfinished; then newest `createdAt` first).",
+      "properties": {
+        "attention": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dots": {
+          "items": {
+            "$ref": "#/$defs/LaunchDot"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "finished": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unread": {
+          "description": "Folded threads with `unread` set.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "working": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "attention",
+        "working",
+        "finished",
+        "unread",
+        "dots"
+      ],
+      "type": "object"
     },
     "LaunchLineage": {
       "properties": {
@@ -11760,6 +11941,48 @@
       ],
       "type": "object"
     },
+    "ProviderRouteHealth": {
+      "description": "Whether a provider instance on this host reaches the model endpoint it routes through (P1 backlog 2026-12-03:\na worker's local model proxy did not come back after a reboot while its provider still looked ready, because the\nprovider probe checks the CLI and sign-in, never the route). Live, never persisted. `reason` says why a route is\nunreachable or unknown, one line.",
+      "properties": {
+        "checkedAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "providerInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]*\\S[^\\r\\n\\u0085\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/ProviderRouteState"
+        }
+      },
+      "required": [
+        "providerInstanceId",
+        "state",
+        "checkedAt"
+      ],
+      "type": "object"
+    },
+    "ProviderRouteState": {
+      "anyOf": [
+        {
+          "enum": [
+            "ok",
+            "unreachable",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ProviderSetup": {
       "description": "v1 `ServerProvider.setup`.",
       "properties": {
@@ -13161,6 +13384,39 @@
         }
       ]
     },
+    "RunStartHold": {
+      "description": "[ThreadCard::start_hold]: a queued start waits behind an active native turn in the engine\n(GOAT 1 `RunStartHold.ts`, `RunStartHoldReactor.ts`). In memory only: cleared when the held\nturn begins or finishes.",
+      "properties": {
+        "nativeTurnId": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/RunStartHoldReason"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        }
+      },
+      "required": [
+        "runId",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "RunStartHoldReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "unowned_turn",
+            "restart_survivor"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "RunStarted": {
       "description": "`run.started`: written to disk before anything is sent to the engine (send boundary).",
       "properties": {
@@ -13195,6 +13451,29 @@
         "runId",
         "inputIds",
         "generation"
+      ],
+      "type": "object"
+    },
+    "RunStopState": {
+      "description": "[ThreadCard::run_stop]: an interrupt/stop was requested for an active run and is waiting for\nthe engine turn to settle (GOAT 1 `Orchestrator.ts` `run_interrupt_request`). In memory only:\ncleared when the run finishes or the session exits.",
+      "properties": {
+        "background": {
+          "type": "boolean"
+        },
+        "requestedAt": {
+          "$ref": "#/$defs/IsoDateTime"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "unresponsiveAt": {
+          "$ref": "#/$defs/IsoDateTime"
+        }
+      },
+      "required": [
+        "runId",
+        "requestedAt",
+        "background"
       ],
       "type": "object"
     },
@@ -16286,6 +16565,319 @@
         }
       ]
     },
+    "SourceControlWritingStyle": {
+      "description": "Source-control writing style (v1 settings.ts:887-902).",
+      "enum": [
+        "repo_conventions",
+        "conventional_commits",
+        "custom"
+      ],
+      "type": "string"
+    },
+    "SshConnectFailure": {
+      "description": "Why an `ssh_connect` failed.",
+      "oneOf": [
+        {
+          "const": "invalid_target",
+          "description": "The address or user/port did not parse.",
+          "type": "string"
+        },
+        {
+          "const": "unreachable",
+          "description": "No answer from the host (name, network, port or sshd).",
+          "type": "string"
+        },
+        {
+          "const": "host_key_changed",
+          "description": "The host presented a different key than the one known or approved. GOAT never replaces a key; Forget the\nhost and add it again to review the new one.",
+          "type": "string"
+        },
+        {
+          "const": "host_key_unverified",
+          "description": "The host key could not be read, or the approval no longer matches what was reviewed (another key, another\nendpoint, an expired or used trust token).",
+          "type": "string"
+        },
+        {
+          "const": "auth_failed",
+          "description": "The host refused this computer's SSH key (GOAT signs in with keys or ssh-agent only).",
+          "type": "string"
+        },
+        {
+          "const": "ssh_config_conflict",
+          "description": "`~/.ssh/config` overrides what GOAT pinned, or a file GOAT would write is not a plain file.",
+          "type": "string"
+        },
+        {
+          "const": "pen_unavailable",
+          "description": "This machine's Pen is not running, so GOAT cannot invite the host into the fleet.",
+          "type": "string"
+        },
+        {
+          "const": "install_failed",
+          "description": "Installing or starting GOAT on the host failed (see `prepare`).",
+          "type": "string"
+        },
+        {
+          "const": "join_timed_out",
+          "description": "GOAT started on the host but it did not join this fleet in time.",
+          "type": "string"
+        }
+      ]
+    },
+    "SshConnectOutcome": {
+      "description": "How an `ssh_connect` ended.",
+      "oneOf": [
+        {
+          "const": "connected",
+          "description": "GOAT runs on the machine and the machine joined this fleet (`machine` names it).",
+          "type": "string"
+        },
+        {
+          "const": "needs_trust",
+          "description": "The host presented a key nobody approved yet (`hostKey`, `trustToken`): a person checks the fingerprint\nand connects again with `trustToken`.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "`failure` says why.",
+          "type": "string"
+        }
+      ]
+    },
+    "SshConnectResult": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "needs_trust"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "failure"
+                  ]
+                },
+                {
+                  "required": [
+                    "machine"
+                  ]
+                }
+              ]
+            },
+            "required": [
+              "hostKey",
+              "trustToken"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "connected"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "failure"
+                  ]
+                },
+                {
+                  "required": [
+                    "hostKey"
+                  ]
+                },
+                {
+                  "required": [
+                    "trustToken"
+                  ]
+                }
+              ]
+            },
+            "required": [
+              "machine"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "machine"
+                  ]
+                },
+                {
+                  "required": [
+                    "hostKey"
+                  ]
+                },
+                {
+                  "required": [
+                    "trustToken"
+                  ]
+                }
+              ]
+            },
+            "required": [
+              "failure"
+            ]
+          }
+        }
+      ],
+      "description": "Result of `ssh_connect`. Closed, absent-only optional members; decoding refuses a result whose members do not\nfit its outcome (needs_trust carries `hostKey` and `trustToken` and nothing else does; connected carries\n`machine`; failed carries `failure`).",
+      "properties": {
+        "alias": {
+          "default": null,
+          "type": "string"
+        },
+        "failure": {
+          "$ref": "#/$defs/SshConnectFailure",
+          "default": null
+        },
+        "fix": {
+          "default": null,
+          "type": "string"
+        },
+        "hostKey": {
+          "$ref": "#/$defs/SshHostKey",
+          "default": null
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "default": null
+        },
+        "message": {
+          "default": null,
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/SshConnectOutcome"
+        },
+        "prepare": {
+          "$ref": "#/$defs/SshHostPrepareResult",
+          "default": null
+        },
+        "step": {
+          "$ref": "#/$defs/SshConnectStep"
+        },
+        "target": {
+          "type": "string"
+        },
+        "trustToken": {
+          "default": null,
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "outcome",
+        "step"
+      ],
+      "type": "object"
+    },
+    "SshConnectStep": {
+      "description": "The step an `ssh_connect` reached (v1 preflight rows, `SshPreflightChecklist.tsx:22-38`).",
+      "enum": [
+        "address",
+        "reachability",
+        "host_key",
+        "sign_in",
+        "install",
+        "join",
+        "done"
+      ],
+      "type": "string"
+    },
+    "SshForgetResult": {
+      "additionalProperties": false,
+      "description": "Result of `ssh_forget`: whether GOAT removed its alias and pinned key for the host.",
+      "properties": {
+        "alias": {
+          "type": "string"
+        },
+        "removed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "alias",
+        "removed"
+      ],
+      "type": "object"
+    },
+    "SshHostEntry": {
+      "additionalProperties": false,
+      "description": "One host a person can pick in Add a machine.",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/SshHostSource"
+        },
+        "target": {
+          "description": "What `ssh_connect.target` takes for this host: the alias, or for a known_hosts entry its name with any\nnon-default port (`host:2222`, `[v6]:2222`), so two ports of one host stay two entries.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "source"
+      ],
+      "type": "object"
+    },
+    "SshHostKey": {
+      "additionalProperties": false,
+      "description": "A host key for the person to review: `SHA256:<base64>` and the key algorithm (v1 `hostKey.ts:104-134`).",
+      "properties": {
+        "algorithm": {
+          "type": "string"
+        },
+        "fingerprint": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "fingerprint",
+        "algorithm"
+      ],
+      "type": "object"
+    },
+    "SshHostList": {
+      "additionalProperties": false,
+      "description": "Result of `ssh_hosts_list`: sorted by target, one entry per target.",
+      "properties": {
+        "hosts": {
+          "items": {
+            "$ref": "#/$defs/SshHostEntry"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "hosts"
+      ],
+      "type": "object"
+    },
     "SshHostPrepareResult": {
       "description": "Structured result returned by `ssh_host_prepare` / `ssh.host_prepare`.",
       "properties": {
@@ -16364,6 +16956,31 @@
         "installing"
       ],
       "type": "string"
+    },
+    "SshHostSource": {
+      "description": "Where an SSH host name came from.",
+      "oneOf": [
+        {
+          "const": "ssh_config",
+          "description": "A literal `Host` name in `~/.ssh/config` or a file it includes.",
+          "type": "string"
+        },
+        {
+          "const": "pen",
+          "description": "A Pen alias (`goat2-pen-<name>`) from Pen's own ssh config, pinned by Pen.",
+          "type": "string"
+        },
+        {
+          "const": "goat",
+          "description": "An alias GOAT made for a typed address after the person approved its host key\n(`~/.ssh/goat2-hosts/<alias>.conf`).",
+          "type": "string"
+        },
+        {
+          "const": "known_hosts",
+          "description": "A host in `~/.ssh/known_hosts` that no config names.",
+          "type": "string"
+        }
+      ]
     },
     "StopAgentResult": {
       "description": "One entry of `CommandValue.stopAgents`, in the order of the request's targets.",
@@ -16457,6 +17074,15 @@
           "type": "object"
         }
       ]
+    },
+    "StopHeldTurnOutcome": {
+      "description": "Outcome of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).",
+      "enum": [
+        "stopped",
+        "stopping",
+        "none"
+      ],
+      "type": "string"
     },
     "StoppedBy": {
       "anyOf": [
@@ -17101,6 +17727,10 @@
             }
           ]
         },
+        "botWorkKind": {
+          "$ref": "#/$defs/BotWorkKind",
+          "description": "What the bot that started this thread dispatched it for ([BotWorkKind]), recorded once by\nthe host when the thread is created (`thread.created` `botWorkKind`) and never changed.\nSet only on threads a bot's thread started or launched (a registered bot's session thread,\nor a thread that itself carries a kind; a card's `botId` alone does not count): the bot's\n`botWorkKind` argument, else GOAT 1's rule (a worktree outside Scratch is `coding`,\nanything else `general`). Absent-only; null is invalid. Absent means not a bot's work, or\nunknown on a card created before S1b or relayed from an older host; a client never counts\nan absent kind as coding. Whether the thread runs is `activeRunId`, never `status`."
+        },
         "cardSeq": {
           "description": "Card index global sequence, the `subscribeCards` cursor, at most\n[crate::limits::MAX_SAFE_WIRE_INTEGER]. On a card with `machine` set (R-D), the host's seq in that\nmachine's projection: it never moves the local cursor.",
           "format": "uint64",
@@ -17314,6 +17944,10 @@
           "$ref": "#/$defs/ProviderWait",
           "description": "The active run waits on its model ([ProviderWait]). In memory only, as `fenced`: never\nwritten to card.json or the index, served on every published card while it lasts, and\nthe card is republished at the same cardSeq when it changes (clients replace it). Cleared\nwhen the model answers or the run ends (`exhausted` stays until the next run starts) and by\na host restart. Absent when none; null is invalid."
         },
+        "runStop": {
+          "$ref": "#/$defs/RunStopState",
+          "description": "An interrupt/stop was requested for an active run ([RunStopState]). In memory only, as\n`fenced` and `providerWait`: never persisted to disk, overlaid when served, and cleared when\nthe run finishes or the session exits. Absent when none; null is invalid."
+        },
         "settledAt": {
           "type": [
             "string",
@@ -17352,6 +17986,10 @@
             "string",
             "null"
           ]
+        },
+        "startHold": {
+          "$ref": "#/$defs/RunStartHold",
+          "description": "A queued start waits behind an active native turn ([RunStartHold]). In memory only, as\n`fenced` and `providerWait`: never persisted to disk, overlaid when served, and cleared when\nthe run starts or finishes. Absent when none; null is invalid."
         },
         "status": {
           "$ref": "#/$defs/ThreadStatus"
@@ -17637,6 +18275,10 @@
               "type": "null"
             }
           ]
+        },
+        "botWorkKind": {
+          "$ref": "#/$defs/BotWorkKind",
+          "description": "What the starting bot dispatched this thread for; the fold copies it to\n`ThreadCard.botWorkKind`. Absent when no bot's thread started it; null is invalid."
         },
         "clientRequestId": {
           "description": "Idempotency key retained for retry reconciliation, 1..=256 UTF-16 units; not user content.",
@@ -21789,6 +22431,14 @@
           "description": "True when this host serves forge / PR and Git commit/push actions (P3-G; PART1.md\nsplit-feature switch). Omitted when false.",
           "type": "boolean"
         },
+        "gitPull": {
+          "description": "This host supports fast-forward Git pulls.",
+          "type": "boolean"
+        },
+        "gitTextGeneration": {
+          "description": "True when the selected source-control text generator is ready.",
+          "type": "boolean"
+        },
         "keepAwakeWhileAgentsWork": {
           "description": "True when this host can keep the machine awake while agents work (C5-35; v1 environment\ncapability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and\nWindows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when\nfalse, which is also what a host before this field sends.",
           "type": "boolean"
@@ -21799,6 +22449,19 @@
         },
         "pressure": {
           "$ref": "#/$defs/HostPressure"
+        },
+        "providerRoutes": {
+          "description": "Route health of this host's provider instances: whether each reaches the model endpoint it routes\nthrough (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has\nnothing to say, which is also what a host before this field sends.",
+          "items": {
+            "$ref": "#/$defs/ProviderRouteHealth"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
+        "push": {
+          "description": "This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,\n`set_cards_open`, `subscribe_cards.options`). Omitted when false.",
+          "type": "boolean"
         },
         "remoteAssets": {
           "description": "This host serves images, files and pages of a thread on another machine\n(`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and\nthis host streams its bytes over the direct peer link. Clients send `machine` on them only\nwhen this is true. Omitted when false.",
@@ -21814,6 +22477,10 @@
         },
         "remotePanels": {
           "description": "This host routes remote-thread Files, terminal and Git/Version Control frames to the\nthread's owning machine over authenticated peer links.",
+          "type": "boolean"
+        },
+        "remotePreview": {
+          "description": "This host relays the live preview frames of a thread on another machine\n(`subscribe_preview_frames` with `machine`). Clients send `machine` on it only when\nthis is true. Omitted when false.",
           "type": "boolean"
         },
         "remoteSecretAnswers": {
@@ -21854,6 +22521,10 @@
         },
         "softDeleteReceipts": {
           "description": "True when this host's `delete_thread` keeps a 7-day recovery receipt (Recently deleted),\nfalse when it deletes permanently (`GOAT2_SOFT_DELETE_RECEIPTS=0`), so delete dialogs say\nwhich before they ask. Absent from a host before this field (it soft-deletes by default).",
+          "type": "boolean"
+        },
+        "sshConnect": {
+          "description": "True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).\nThe UI draws Add a machine only then. Omitted when false, as a host before this field sends.",
           "type": "boolean"
         },
         "subId": {
@@ -22173,6 +22844,63 @@
       "type": "object"
     },
     {
+      "description": "Several changed cards at once, each as one `card_changed` would carry it, in the order they\nwould have gone (at most [crate::CARDS_CHANGED_MAX]). Sent only on a connection that turned\ncoalescing on (`set_push`).",
+      "properties": {
+        "cards": {
+          "items": {
+            "$ref": "#/$defs/ThreadCard"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "cards_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "cards"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "How the threads folded under one launcher stand, on a `foldLaunched` cards subscription: sent\nafter the launcher's own card for every launcher with folded threads (again after each answer\nfor the client's cursor), then whenever the summary changes; `summary` absent when none is\nfolded under it any more.",
+      "properties": {
+        "launcher": {
+          "$ref": "#/$defs/CardKey"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LaunchFoldSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "launch_fold",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "launcher"
+      ],
+      "type": "object"
+    },
+    {
       "description": "A deleted thread.",
       "properties": {
         "cardSeq": {
@@ -22210,6 +22938,10 @@
       "properties": {
         "cursor": {
           "$ref": "#/$defs/CardCursor"
+        },
+        "delta": {
+          "description": "`true`: `cursor.remotes` lists only the machines whose entry moved since this subscription's\nprevious `cards_caught_up`; the client replaces those entries (by `nodeId`) in the cursor it\nholds and keeps the rest. Sent only on a connection that turned coalescing on (`set_push`),\nwhere every flush of held cards ends with one `cards_caught_up`; never on the first one of a\nsubscription, nor on the first one after a machine left it, after any `cards_reset` (this\nhost's or a machine's) or after an answer for the client's cursor (those carry the whole\ncursor). Omitted when false.",
+          "type": "boolean"
         },
         "remotesTruncated": {
           "description": "Remote machines whose cards the client gets only in part (R-D; the host caps each machine's\nprojection): sorted by `nodeId`, no repeats, at most 256, absent when empty (null is invalid).",

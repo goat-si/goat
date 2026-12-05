@@ -240,6 +240,8 @@ impl World {
                     }),
                     fenced: None,
                     provider_wait: None,
+                    start_hold: None,
+                    run_stop: None,
                     title_regeneration: None,
                     last_title_regeneration: None,
                     needs_you_at: needs_you.then(|| now.to_owned()),
@@ -256,6 +258,7 @@ impl World {
                     woke_at: None,
                     context_usage: None,
                     open_resends: None,
+                    bot_work_kind: None,
                 });
                 machine_of.push(m);
                 base_titles.push(title);

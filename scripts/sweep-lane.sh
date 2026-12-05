@@ -13,7 +13,8 @@
 # (~/.goat2*/worktrees/<project>/goat2_<lane>-<id>, ~/.goat/<channel>/worktrees/...). GOAT's own worktree.remove
 # refuses a managed worktree whose repository is not a registered project, as GOAT 1 does, which is the case on
 # headless lane hosts (MERGE_BACKLOG 3B.2), so this script takes both. A worktree is removed through its own
-# repository (~/Developer/goat on Macs, ~/Developer/goat2 on the cloud lane VMs).
+# repository (~/Developer/goat on Macs, ~/Developer/goat2 on the cloud lane VMs, or any other checkout whose origin is
+# the goat repository).
 set -euo pipefail
 # Rules come from origin/goat2, never from a stale checkout (scripts/lib/ops-fresh.sh).
 if [ -f "$(dirname "$0")/lib/ops-fresh.sh" ]; then . "$(dirname "$0")/lib/ops-fresh.sh"; ops_fresh_guard "$0" "$@"; fi
@@ -73,10 +74,20 @@ case "$protected" in *" $name "* | *" $base "*) refuse "protected folder";; esac
   || refuse "not a linked git worktree"
 common="$(git -C "$path" rev-parse --path-format=absolute --git-common-dir)"
 main_repo="$(git -C "$common/.." rev-parse --show-toplevel 2>/dev/null)" || refuse "its repository ($common) has no checkout"
-# Only lane worktrees of the GOAT checkouts: ~/Developer/goat (Macs) or ~/Developer/goat2 (cloud lane VMs). Compared as the
-# same folder (-ef), not as text: git may record the path in another case (/Users/x/developer/goat2 on APFS).
-[ "$main_repo" -ef "$HOME/Developer/goat" ] || [ "$main_repo" -ef "$HOME/Developer/goat2" ] ||
-  refuse "its repository is $main_repo, not ~/Developer/goat or ~/Developer/goat2"
+# Only lane worktrees of a GOAT checkout: ~/Developer/goat (Macs), ~/Developer/goat2 (cloud lane VMs), or a checkout
+# anywhere else whose origin is the goat repository (one Linux lane machine keeps it in ~/goat; coordinator
+# 2026-12-04). The folders are compared as the same folder (-ef), not as text: git may record the path in another
+# case (/Users/x/developer/goat2 on APFS). The origin URL is read, never printed (a URL can carry credentials); its
+# last path part without .git must be "goat" (git@github.com:goat-si/goat.git, https://.../goat, <relay>/goat.git).
+origin_is_goat() {
+  local url
+  url="$(git -C "$main_repo" config --get remote.origin.url 2>/dev/null)" || return 1
+  url="${url%/}"
+  url="${url%.git}"
+  [ "${url##*[/:]}" = goat ]
+}
+[ "$main_repo" -ef "$HOME/Developer/goat" ] || [ "$main_repo" -ef "$HOME/Developer/goat2" ] || origin_is_goat ||
+  refuse "its repository is $main_repo, not ~/Developer/goat or ~/Developer/goat2, and its origin is not the goat repository"
 [ -z "$(git -C "$path" status --porcelain)" ] || refuse "uncommitted or untracked files (git status)"
 # Pushed = HEAD (so every commit under it) is on some origin branch, read from origin now. The checkout's own
 # remote-tracking refs are not enough: the lane VMs' clones fetch +refs/heads/goat2 only, so a lane commit on its own

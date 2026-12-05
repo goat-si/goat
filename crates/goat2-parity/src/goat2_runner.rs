@@ -1091,11 +1091,12 @@ pub mod drive {
             "GOAT2_PARITY_FAKE_TRANSCRIPT",
             transcript.map_or_else(|| base.join("no-recording.ndjson"), Path::to_path_buf),
         );
-        let mut child = command
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(stderr)
-            .spawn()
+            .stderr(stderr);
+        // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
             .map_err(|e| format!("spawn {}: {e}", host_bin.display()))?;
         let mut line = String::new();
         BufReader::new(child.stdout.take().ok_or("no host stdout")?)
@@ -1284,6 +1285,7 @@ pub mod drive {
             include_remote: None,
             sub_id: "cards".into(),
             after: None,
+            options: None,
         })?;
         if !session.pump(Instant::now() + STEP_TIMEOUT, |s| s.cards_caught_up) {
             return Err("the host never sent cards_caught_up".into());
@@ -1360,6 +1362,7 @@ pub mod drive {
                     include_remote: None,
                     sub_id: "cards".into(),
                     after: None,
+                    options: None,
                 })?;
                 if !session.pump(Instant::now() + STEP_TIMEOUT, |s| s.cards_caught_up) {
                     failure = Some(format!(

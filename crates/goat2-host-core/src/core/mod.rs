@@ -10,6 +10,8 @@ pub mod card_forward;
 pub(crate) mod child_preparation;
 pub(crate) mod command_lock;
 pub(crate) use goat2_host_ports::core::command_receipts;
+#[cfg(test)]
+mod bot_work_kind_tests;
 pub mod commands;
 #[cfg(test)]
 mod context_screen_tests;
@@ -18,6 +20,8 @@ pub(crate) mod handoff;
 pub mod inbox_feed;
 pub mod instructions;
 pub mod mcp_ops;
+#[cfg(all(test, unix))]
+mod mcp_telemetry_tests;
 mod mcp_terminal;
 #[cfg(all(test, unix))]
 mod mcp_terminal_tests;
@@ -165,7 +169,10 @@ use sched::Scheduler;
 /// Tunables; [HostOptions::new] uses the Part 1 values, tests shrink the timers.
 #[derive(Clone)]
 pub struct HostOptions {
-    /// Enable explicit interaction-mode commands when provider parity is ready.
+    /// The one host switch for Plan interaction mode. Off by default (owner 2026-12-05: Plan mode is disabled and
+    /// every thread runs in default mode): Plan is refused from every client and agent (`interactionMode: plan` on
+    /// commands, MCP thread.start/thread.launch/task.create, remote launch/task), `default`/`inherit` are accepted,
+    /// a thread saved in Plan is served and run as default, and providers report Plan unsupported. Tests turn it on.
     pub plan_mode_enabled: bool,
     pub data_dir: PathBuf,
     pub clone_allowed_roots: Option<Vec<PathBuf>>,
@@ -309,7 +316,26 @@ pub struct HostOptions {
     /// Optional explicit override for the GOAT 2 (Dev) source data directory (used in tests;
     /// `None` uses `GOAT2_DEV_DATA_DIR` or `~/.goat2-dev`).
     pub dev_data_dir: Option<PathBuf>,
+    /// How long an active `run_stop` waits before escalating to `unresponsive_at` (GOAT 1
+    /// `EffectWorker.ts` / web 10 s stop grace; tests shorten it).
+    pub stop_unresponsive_after: Duration,
+    /// Test hook awaited inside `begin_run` after `set_start_hold_pending` and before
+    /// `begin_start_dispatch`, letting deterministic barrier tests stop during pre-start prep.
+    #[doc(hidden)]
+    pub before_start_dispatch_hook: Option<StartDispatchHook>,
+    /// Test hook awaited inside `begin_run` right after `begin_start_dispatch` succeeds and
+    /// before `session.start_turn` is first polled, letting deterministic barrier tests cover
+    /// a Stop racing between the dispatch arm and engine channel submission.
+    #[doc(hidden)]
+    pub after_start_dispatch_arm_hook: Option<StartDispatchHook>,
 }
+
+#[doc(hidden)]
+pub type StartDispatchHook = Arc<
+    dyn Fn(&ThreadId, &RunId) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
 
 impl std::fmt::Debug for HostOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -390,7 +416,7 @@ impl HostOptions {
             refresh_busy_within: crate::providers::PROBE_DEADLINE,
             stop_agents_wait: Duration::from_secs(10),
             provider_handoff: true,
-            plan_mode_enabled: true,
+            plan_mode_enabled: false,
             auto_settle_after: Some(Duration::from_millis(
                 (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
                     * crate::thread_actions::rules::DAY_MS) as u64,
@@ -427,6 +453,9 @@ impl HostOptions {
             memory_auto_download: false,
             auto_update_service: None,
             dev_data_dir: None,
+            stop_unresponsive_after: Duration::from_secs(10),
+            before_start_dispatch_hook: None,
+            after_start_dispatch_arm_hook: None,
         }
     }
 
@@ -471,12 +500,63 @@ pub struct Runtime {
     /// The active run waits on its model ([provider_wait]): in memory only, served on the
     /// thread's card as `providerWait`.
     pub provider_wait: Option<goat2_contracts::ProviderWait>,
+    /// A queued start waits behind an active native turn (`startHold`): in memory only, served
+    /// on the thread's card as `startHold`.
+    pub start_hold: Option<goat2_contracts::RunStartHold>,
+    /// Run currently awaiting `start_turn` / `start_continuation`, used to ignore lagging
+    /// `StartHoldChanged(Some)` events after the start settles.
+    pub start_hold_pending_run: Option<RunId>,
+    /// Live engine session while `begin_run` awaits `start_turn` / `start_continuation`, so
+    /// `stop_held_turn` and `stop_thread` reach the engine immediately without queueing behind
+    /// the actor's inline start await.
+    pub(crate) pending_start: Option<PendingStart>,
+    /// An interrupt/stop was requested for an active run (`runStop`): in memory only, served on
+    /// the thread's card as `runStop`.
+    pub run_stop: Option<goat2_contracts::RunStopState>,
     /// A start in flight on an engine that reports TurnStarted: its run is published for the
     /// agent's GOAT calls only once the engine says the turn GOAT started is running.
     pub start_gate: Option<StartGate>,
     /// Server-provided screen binding hints derived from trusted `context_records` in the active
     /// run (and merged from trusted steered inputs). Never populated from untrusted display text.
     pub screen_binding_hints: crate::screen::ScreenBindingHints,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StartDispatchPhase {
+    /// Registered before pre-start awaits (e.g. memory recall); `session.start_turn` has not
+    /// been called yet.
+    Preparing,
+    /// Actor has armed dispatch and is calling / awaiting `session.start_turn` or
+    /// `session.start_continuation`.
+    Dispatching,
+    /// Stop arrived while still `Preparing`; actor must skip `session.start_turn` completely.
+    CancelledBeforeStart,
+    /// Stop arrived while `Dispatching`.
+    StopRequested,
+}
+
+#[derive(Clone)]
+pub(crate) struct PendingStart {
+    pub(crate) run_id: RunId,
+    pub(crate) session: Arc<dyn goat2_engine_api::EngineSession>,
+    pub(crate) stopped_by_person: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) stop_notify: Arc<tokio::sync::Notify>,
+    pub(crate) phase: StartDispatchPhase,
+}
+
+impl std::fmt::Debug for PendingStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingStart")
+            .field("run_id", &self.run_id)
+            .field("phase", &self.phase)
+            .field(
+                "stopped_by_person",
+                &self
+                    .stopped_by_person
+                    .load(std::sync::atomic::Ordering::SeqCst),
+            )
+            .finish()
+    }
 }
 
 /// The binding of a starting run to the agent's GOAT calls, for engines whose
@@ -658,6 +738,9 @@ pub struct Inner {
     /// writer of `<data dir>/worktree-snapshots.json`.
     pub worktree_snapshots: crate::worktree::snapshot::SnapshotStore,
     pub store: Arc<dyn ThreadStore>,
+    /// The approval gates' per-thread view of the log (gate_log.rs): a gated call reads only the
+    /// lines written since the previous one.
+    pub gate_logs: crate::gate_log::GateLogs,
     /// Title generations at once (thread_actions/title.rs): one, apart from the run start slots
     /// so a slow title never holds up a thread's start.
     pub title_jobs: Arc<tokio::sync::Semaphore>,
@@ -692,6 +775,9 @@ pub struct Inner {
     pub remote_update_executor: Mutex<Arc<dyn crate::remote_update_dispatch::RemoteUpdateExecutor>>,
     /// Pluggable SSH transport for `ssh_host_prepare` / `ssh.host_prepare`.
     pub ssh_transport: Mutex<Arc<dyn crate::ssh::host_prepare::SshTransport>>,
+    /// Add a machine over SSH (\`ssh_hosts_list\`, \`ssh_connect\`, \`ssh_forget\`): made on first use; holds the
+    /// pending host-key reviews.
+    pub ssh_connector: OnceLock<Arc<crate::ssh::connect::SshConnector>>,
     /// Fleet-wide auto-updater coordinator (`fleet_update_check`, `fleet_update_apply`, `opencodex_sync`).
     pub fleet_updater: Mutex<Arc<crate::service::fleet_updater::FleetUpdater>>,
     /// This machine's paired phones (R-D phones slice 3b): set by the server from the data folder.
@@ -808,7 +894,7 @@ pub struct Inner {
     /// With the order each link was set in (a refreshed link counts as new).
     signin_links: Mutex<SigninLinks>,
     /// Provider instances, probes and the `providers` list (docs/part2/provider-wire.md).
-    pub providers: crate::providers::Providers,
+    pub providers: Arc<crate::providers::Providers>,
     /// Projects in `<dataDir>/projects.json` (lane P5-P), or why the file could not be opened (it is
     /// then never written; the `projects` feed answers with the reason).
     pub projects: Result<Arc<crate::projects::Projects>, String>,
@@ -816,7 +902,7 @@ pub struct Inner {
     /// Project lifecycle scripts (`runOnSettle` dedupe + `runAsCheck` observed check ledger, lane P5-P).
     pub project_scripts: Arc<crate::projects::ProjectScripts>,
     /// <dataDir>/settings.json (subscribe_settings / update_settings).
-    pub settings: crate::settings::SettingsStore,
+    pub settings: Arc<crate::settings::SettingsStore>,
     /// Live host-wide computer-use emergency stop control state broadcast to UI connections.
     pub computer_use_state: tokio::sync::watch::Sender<goat2_contracts::ComputerUseControlState>,
     /// <dataDir>/settings/{client,keybindings}.json (appearance theme, machine color, keybindings).
@@ -858,6 +944,9 @@ pub struct Inner {
     /// Host health, structured `host.jsonl` diagnostics ring, stray process monitor, and storage
     /// consent guard (CORE-P6-H1).
     pub diagnostics: Option<crate::diagnostics::HostDiagnostics>,
+    /// Per-server MCP telemetry (PERF-P0-09): sessions' servers, tool calls, and on request the
+    /// servers' processes. Read-only; shown in the diagnostics snapshot.
+    pub mcp_telemetry: Arc<crate::diagnostics::McpTelemetry>,
     engine_groups_hook: Mutex<EngineGroupsNotifier>,
     /// Actor and background tasks, aborted on shutdown so the host (and the store lock) drops.
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
@@ -888,6 +977,8 @@ impl Inner {
         let rt = runtime.get(&card.id);
         card.fenced = rt.and_then(|rt| rt.fenced.clone());
         card.provider_wait = rt.and_then(|rt| rt.provider_wait.clone());
+        card.start_hold = rt.and_then(|rt| rt.start_hold.clone());
+        card.run_stop = rt.and_then(|rt| rt.run_stop.clone());
         card
     }
 
@@ -1052,7 +1143,15 @@ impl Host {
         stall: StallRecorder,
     ) -> StoreResult<Self> {
         let (cards_tx, _) = broadcast::channel(CARDS_TX_CAPACITY);
-        let providers = crate::providers::Providers::open(&opts.data_dir, factories);
+        // Bounded folder probes (fs_gate, layer 0) report a folder that stopped answering here.
+        goat2_host_worktree::fs_gate::on_not_responding(|path| {
+            tracing::warn!(
+                path = %path.display(),
+                timeout_secs = goat2_host_worktree::fs_gate::PROBE_TIMEOUT.as_secs(),
+                "workspace folder is not responding; its requests fail fast until it answers"
+            );
+        });
+        let providers = Arc::new(crate::providers::Providers::open(&opts.data_dir, factories));
         let projects = crate::projects::Projects::open(
             crate::projects::ProjectsOptions::for_data_dir(&opts.data_dir),
         )
@@ -1068,7 +1167,7 @@ impl Host {
             opts.clone_git_bin.clone(),
         );
         let project_scripts = Arc::new(crate::projects::ProjectScripts::open(&opts.data_dir));
-        let settings = crate::settings::SettingsStore::open(&opts.data_dir);
+        let settings = Arc::new(crate::settings::SettingsStore::open(&opts.data_dir));
         let appearance = Arc::new(crate::appearance::AppearanceStore::open(&opts.data_dir));
         let initial_settings = settings.get();
         let _ = std::fs::create_dir_all(&opts.data_dir);
@@ -1171,10 +1270,14 @@ impl Host {
                 .map(|hold| Box::new(hold) as Box<dyn std::any::Any + Send>)
                 .map_err(str::to_owned)
         }));
-        let forge = crate::forge::host::ForgeHost::open(
+        let forge = crate::forge::host::ForgeHost::open_with_text_generator(
             opts.data_dir.clone(),
             opts.forge.clone(),
             Some(secret_reader.clone()),
+            Some(Arc::new(crate::git_text::EngineGitTextGenerator::new(
+                providers.clone(),
+                settings.clone(),
+            ))),
         );
         let usage_ledger_config = opts.usage_ledger_config.clone().unwrap_or_else(|| {
             let home = opts
@@ -1322,7 +1425,10 @@ impl Host {
                 remote_update_executor: Mutex::new(Arc::new(
                     crate::remote_update_dispatch::DefaultRemoteUpdateExecutor,
                 )),
-                ssh_transport: Mutex::new(Arc::new(crate::ssh::host_prepare::ProcessSshTransport)),
+                ssh_transport: Mutex::new(Arc::new(
+                    crate::ssh::host_prepare::ProcessSshTransport::default(),
+                )),
+                ssh_connector: OnceLock::new(),
                 fleet_updater: Mutex::new(default_fleet_updater),
                 phones: OnceLock::new(),
                 auto_update: OnceLock::new(),
@@ -1331,6 +1437,7 @@ impl Host {
                 machine: OnceLock::new(),
                 opts,
                 store,
+                gate_logs: Default::default(),
                 stall,
                 mcp_url: OnceLock::new(),
                 cards_tx,
@@ -1439,6 +1546,7 @@ impl Host {
                 usage_ledger,
                 scheduled_tasks,
                 diagnostics,
+                mcp_telemetry: Arc::new(crate::diagnostics::McpTelemetry::new()),
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),
                 merge_tasks: Mutex::new(Vec::new()),
@@ -1584,6 +1692,19 @@ impl Host {
             .ssh_transport
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = transport;
+    }
+
+    /// This host's Add a machine connector.
+    pub fn ssh_connector(&self) -> Arc<crate::ssh::connect::SshConnector> {
+        self.inner
+            .ssh_connector
+            .get_or_init(|| crate::ssh_connect::default_connector(&self.inner.opts.data_dir))
+            .clone()
+    }
+
+    /// Installs the Add a machine connector (tests: a scripted ssh and home). First call wins.
+    pub fn set_ssh_connector(&self, connector: Arc<crate::ssh::connect::SshConnector>) {
+        let _ = self.inner.ssh_connector.set(connector);
     }
 
     /// Configured fleet auto-updater coordinator.
@@ -1821,6 +1942,7 @@ impl Host {
         self.spawn_memory_sampler();
         crate::thread_actions::timers::start(self);
         self.spawn_pressure_monitor();
+        self.spawn_route_monitor();
         self.spawn_fleet_work();
         self.spawn_upload_sweep();
         if let Some(secrets) = self.secret_requests() {
@@ -1933,6 +2055,45 @@ impl Host {
 
     pub fn diagnostics(&self) -> Option<&crate::diagnostics::HostDiagnostics> {
         self.inner.diagnostics.as_ref()
+    }
+
+    /// Per-server MCP telemetry for the live engine sessions and one process-table read (shared by
+    /// concurrent callers for 2 s). Read-only.
+    pub async fn mcp_telemetry_snapshot(&self) -> crate::diagnostics::McpTelemetrySnapshot {
+        use crate::diagnostics::mcp_telemetry::{ProcessTable, system_exe_kind};
+        // Copy the live sessions and release their lock before the telemetry lock or the scan.
+        let live: Vec<crate::diagnostics::LiveEngine> = {
+            let sessions = self.inner.sessions.lock().expect("sessions");
+            sessions
+                .iter()
+                .map(|(id, (pgen, session))| crate::diagnostics::LiveEngine {
+                    thread_id: id.as_str().to_owned(),
+                    pgen: *pgen,
+                    pgid: session
+                        .process_group_id()
+                        .and_then(|g| u32::try_from(g).ok())
+                        .filter(|&g| g > 0),
+                })
+                .collect()
+        };
+        let telemetry = self.inner.mcp_telemetry.clone();
+        let scan = {
+            let (telemetry, live) = (telemetry.clone(), live.clone());
+            tokio::task::spawn_blocking(move || {
+                let table = telemetry.process_table();
+                let now = chrono::Utc::now().timestamp_millis();
+                telemetry.snapshot(&live, &table, &system_exe_kind, now)
+            })
+        };
+        match scan.await {
+            Ok(snapshot) => snapshot,
+            Err(_) => telemetry.snapshot(
+                &live,
+                &ProcessTable::failed("process table read failed"),
+                &system_exe_kind,
+                chrono::Utc::now().timestamp_millis(),
+            ),
+        }
     }
 
     fn spawn_stray_scan_loop(&self) {
@@ -3401,13 +3562,311 @@ impl Host {
         self.inner.with_fence(card)
     }
 
-    /// Threads fenced since this host started.
-    pub(crate) fn fenced_threads(&self) -> Vec<ThreadId> {
+    /// Threads holding in-memory card overlays (`fenced`, `providerWait`, `startHold`, `runStop`).
+    pub(crate) fn overlaid_threads(&self) -> Vec<ThreadId> {
         let rt = self.inner.runtime.lock().expect("runtime");
         rt.iter()
-            .filter(|(_, rt)| rt.fenced.is_some())
+            .filter(|(_, rt)| {
+                rt.fenced.is_some()
+                    || rt.provider_wait.is_some()
+                    || rt.start_hold.is_some()
+                    || rt.run_stop.is_some()
+            })
             .map(|(id, _)| id.clone())
             .collect()
+    }
+
+    /// Re-publish a thread's card at the same cardSeq with current in-memory overlays and record
+    /// the refresh so resumed card subscriptions receive it.
+    pub(crate) fn refresh_overlay_card(&self, id: &ThreadId) {
+        self.note_read_refreshed(id);
+        if let Some(card) = self.inner.store.card(id) {
+            let _ = self
+                .inner
+                .cards_tx
+                .send(crate::api::CardUpdate::Refreshed(Arc::new(
+                    self.with_fence(card),
+                )));
+        }
+    }
+
+    pub(crate) fn set_start_hold_pending(
+        &self,
+        id: &ThreadId,
+        process_generation: u64,
+        run_id: Option<&RunId>,
+        session: Option<Arc<dyn goat2_engine_api::EngineSession>>,
+    ) -> (Arc<std::sync::atomic::AtomicBool>, Arc<tokio::sync::Notify>) {
+        let stopped_by_person = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_notify = Arc::new(tokio::sync::Notify::new());
+        let mut changed = false;
+        self.runtime_update(id, |rt| {
+            if rt.process_generation != process_generation {
+                return;
+            }
+            rt.start_hold_pending_run = run_id.cloned();
+            rt.pending_start = match (run_id, session) {
+                (Some(run), Some(sess)) => Some(PendingStart {
+                    run_id: run.clone(),
+                    session: sess,
+                    stopped_by_person: stopped_by_person.clone(),
+                    stop_notify: stop_notify.clone(),
+                    phase: StartDispatchPhase::Preparing,
+                }),
+                _ => None,
+            };
+            if run_id.is_none() && rt.start_hold.take().is_some() {
+                changed = true;
+            }
+        });
+        if changed {
+            self.refresh_overlay_card(id);
+        }
+        (stopped_by_person, stop_notify)
+    }
+
+    /// Atomically transitions a pending start from `Preparing` to `Dispatching` right before
+    /// `session.start_turn` / `session.start_continuation`. Returns `false` if Stop already
+    /// cancelled this start before dispatch (so the actor must skip calling the engine).
+    pub(crate) fn begin_start_dispatch(&self, id: &ThreadId, run_id: &RunId) -> bool {
+        let mut allowed = false;
+        self.runtime_update(id, |rt| {
+            if rt.fenced.is_some() {
+                return;
+            }
+            if let Some(pending) = rt.pending_start.as_mut()
+                && pending.run_id == *run_id
+                && pending.phase == StartDispatchPhase::Preparing
+                && !pending
+                    .stopped_by_person
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                pending.phase = StartDispatchPhase::Dispatching;
+                allowed = true;
+            }
+        });
+        allowed
+    }
+
+    pub(crate) fn clear_start_hold_pending(&self, id: &ThreadId, run_id: Option<&RunId>) {
+        let mut changed = false;
+        self.runtime_update(id, |rt| {
+            let clear_pending = match run_id {
+                Some(run) => rt.start_hold_pending_run.as_ref() == Some(run),
+                None => true,
+            };
+            if clear_pending {
+                rt.start_hold_pending_run = None;
+                rt.pending_start = None;
+            }
+            let clear_hold = match run_id {
+                Some(run) => rt.start_hold.as_ref().is_some_and(|h| h.run_id == *run),
+                None => rt.start_hold.is_some(),
+            };
+            if clear_hold && rt.start_hold.take().is_some() {
+                changed = true;
+            }
+        });
+        if changed {
+            self.refresh_overlay_card(id);
+        }
+    }
+
+    /// If the thread's actor is currently inside `begin_run` (preparing or awaiting
+    /// `session.start_turn`), signal cancellation immediately so `start_turn` is skipped (when
+    /// still preparing) or interrupted (when already dispatching), and `Msg::Stop` never
+    /// deadlocks behind it.
+    pub(crate) async fn stop_pending_start(&self, id: &ThreadId) -> Option<RunId> {
+        let mut target: Option<(RunId, Arc<dyn goat2_engine_api::EngineSession>, bool)> = None;
+        self.runtime_update(id, |rt| {
+            if rt.fenced.is_some() {
+                return;
+            }
+            if let Some(pending) = rt.pending_start.as_mut() {
+                pending
+                    .stopped_by_person
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                rt.stopping = true;
+                let should_interrupt = match pending.phase {
+                    StartDispatchPhase::Preparing | StartDispatchPhase::CancelledBeforeStart => {
+                        pending.phase = StartDispatchPhase::CancelledBeforeStart;
+                        false
+                    }
+                    StartDispatchPhase::Dispatching | StartDispatchPhase::StopRequested => {
+                        pending.phase = StartDispatchPhase::StopRequested;
+                        true
+                    }
+                };
+                pending.stop_notify.notify_waiters();
+                target = Some((
+                    pending.run_id.clone(),
+                    pending.session.clone(),
+                    should_interrupt,
+                ));
+            }
+        });
+        let (run_id, session, should_interrupt) = target?;
+        self.set_run_stop(id, &run_id, false);
+        if should_interrupt {
+            let _ = session.interrupt("").await;
+        }
+        Some(run_id)
+    }
+
+    /// Targeted stop for an unowned native turn currently holding this thread's next start
+    /// (GOAT 1 `orchestration.stopHeldTurn`, `CodexHeldTurnStop.ts`). Talks directly to the live
+    /// engine session while `begin_run` waits, never cancels the pending GOAT run, and returns
+    /// `None` unless the active start hold is `unowned_turn` for this exact `native_turn_id`.
+    pub(crate) async fn stop_held_turn(
+        &self,
+        id: &ThreadId,
+        native_turn_id: &str,
+    ) -> Result<goat2_contracts::StopHeldTurnOutcome, actor::Refusal> {
+        if self.inner.store.card(id).is_none() {
+            return Err(actor::Refusal::new(
+                crate::api::Reason::ThreadNotFound,
+                format!("thread {id} not found"),
+            ));
+        }
+        let session = {
+            let guard = self.inner.runtime.lock().expect("runtime");
+            guard.get(id).and_then(|rt| {
+                if rt.fenced.is_some() {
+                    return None;
+                }
+                let hold = rt.start_hold.as_ref()?;
+                if hold.reason != goat2_contracts::RunStartHoldReason::UnownedTurn
+                    || hold.native_turn_id.as_deref() != Some(native_turn_id)
+                {
+                    return None;
+                }
+                let pending = rt.pending_start.as_ref()?;
+                (pending.run_id == hold.run_id).then(|| pending.session.clone())
+            })
+        };
+        let Some(session) = session else {
+            return Ok(goat2_contracts::StopHeldTurnOutcome::None);
+        };
+        session
+            .stop_held_turn(native_turn_id)
+            .await
+            .map_err(|err| actor::Refusal::new(crate::api::Reason::Internal, err.to_string()))
+    }
+
+    pub(crate) fn publish_start_hold(
+        &self,
+        id: &ThreadId,
+        process_generation: u64,
+        event_run_id: &RunId,
+        hold: Option<goat2_contracts::RunStartHold>,
+    ) {
+        let mut changed = false;
+        let mut reinterrupt_session: Option<Arc<dyn goat2_engine_api::EngineSession>> = None;
+        self.runtime_update(id, |rt| {
+            if rt.process_generation != process_generation || !rt.session_alive {
+                return;
+            }
+            match hold {
+                Some(hold) => {
+                    if rt.fenced.is_some()
+                        || rt.start_hold_pending_run.as_ref() != Some(&hold.run_id)
+                    {
+                        return;
+                    }
+                    // If the person already stopped this pending start, do not surface a stale
+                    // start hold; re-issue interrupt to ensure the engine cancels its guard.
+                    if let Some(pending) = rt.pending_start.as_ref()
+                        && pending.run_id == hold.run_id
+                        && pending
+                            .stopped_by_person
+                            .load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        reinterrupt_session = Some(pending.session.clone());
+                        if rt.start_hold.take().is_some() {
+                            changed = true;
+                        }
+                        return;
+                    }
+                    if rt.start_hold.as_ref() != Some(&hold) {
+                        rt.start_hold = Some(hold);
+                        changed = true;
+                    }
+                }
+                None => {
+                    if rt
+                        .start_hold
+                        .as_ref()
+                        .is_some_and(|h| h.run_id == *event_run_id)
+                    {
+                        rt.start_hold = None;
+                        changed = true;
+                    }
+                }
+            }
+        });
+        if let Some(session) = reinterrupt_session {
+            let task = tokio::spawn(async move {
+                let _ = session.interrupt("").await;
+            });
+            self.track(&task);
+        }
+        if changed {
+            self.refresh_overlay_card(id);
+        }
+    }
+
+    pub(crate) fn set_run_stop(&self, id: &ThreadId, run_id: &RunId, background: bool) {
+        let mut changed = false;
+        let requested_at = goat2_contracts::IsoDateTime(crate::util::now_rfc3339());
+        self.runtime_update(id, |rt| {
+            if rt.fenced.is_some() {
+                return;
+            }
+            match &rt.run_stop {
+                Some(existing) if existing.run_id == *run_id => {}
+                _ => {
+                    rt.run_stop = Some(goat2_contracts::RunStopState {
+                        run_id: run_id.clone(),
+                        requested_at: requested_at.clone(),
+                        unresponsive_at: None,
+                        background,
+                    });
+                    changed = true;
+                }
+            }
+        });
+        if changed {
+            self.refresh_overlay_card(id);
+            let host = self.clone();
+            let thread_id = id.clone();
+            let run_id = run_id.clone();
+            let delay = self.inner.opts.stop_unresponsive_after;
+            let task = tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                host.mark_run_stop_unresponsive(&thread_id, &run_id);
+            });
+            self.track(&task);
+        }
+    }
+
+    pub(crate) fn mark_run_stop_unresponsive(&self, id: &ThreadId, run_id: &RunId) {
+        let mut changed = false;
+        let now = goat2_contracts::IsoDateTime(crate::util::now_rfc3339());
+        self.runtime_update(id, |rt| {
+            if rt.fenced.is_some() {
+                return;
+            }
+            if let Some(stop) = rt.run_stop.as_mut()
+                && stop.run_id == *run_id
+                && stop.unresponsive_at.is_none()
+            {
+                stop.unresponsive_at = Some(now.clone());
+                changed = true;
+            }
+        });
+        if changed {
+            self.refresh_overlay_card(id);
+        }
     }
 
     /// Records that `thread`'s read state was served again (mark_read) without a new cardSeq.
@@ -3450,6 +3909,10 @@ impl Host {
             rt.active_run = None;
             rt.screen_turn_id = None;
             rt.stopping = false;
+            rt.start_hold = None;
+            rt.start_hold_pending_run = None;
+            rt.pending_start = None;
+            rt.run_stop = None;
             rt.run_slot = None;
             rt.report = None;
             rt.notified.clear();
@@ -4270,6 +4733,39 @@ impl Host {
         self.track(&task);
     }
 
+    /// Provider route health (P1 backlog 2026-12-03): host status subscribers wake when a route's
+    /// state changes, and every known route is checked again each minute, so a model proxy that
+    /// comes back after this host started shows as reachable without a provider refresh.
+    fn spawn_route_monitor(&self) {
+        let host = self.clone();
+        let task = tokio::spawn(async move {
+            let mut changed = host.inner.providers.watch_routes();
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            tick.tick().await;
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => host.route_monitor_tick().await,
+                    res = changed.changed() => {
+                        if res.is_err() {
+                            return;
+                        }
+                        host.notify_host_status();
+                    }
+                }
+            }
+        });
+        self.track(&task);
+    }
+
+    /// One run of the route monitor: start the initial provider probes when nothing has (a
+    /// headless worker after a reboot: no UI or provider.list ever subscribes, and the probes are
+    /// what name the routes), then check every known route again.
+    pub async fn route_monitor_tick(&self) {
+        drop(self.providers_subscribe());
+        self.inner.providers.check_routes().await;
+    }
+
     /// Feed one reading to the pressure monitor and admission.
     pub fn pressure_reading(&self, sample: &crate::pressure::Sample) {
         *self.inner.fleet_reading.lock().expect("fleet reading") = Some(sample.reading());
@@ -4368,21 +4864,40 @@ impl Host {
     }
 
     /// Person-only import from the local GOAT 2 (Dev) data directory.
-    pub fn import_from_dev(
+    ///
+    /// P0-01.8 (v1 #3973): the import can turn memory off on a live host, so it runs under the
+    /// memory send fence like the settings change: it waits (bounded) for provider writes that
+    /// carry memory to finish and holds new ones until the imported settings are applied; when
+    /// such a write does not finish in time the import is refused and nothing is imported.
+    pub async fn import_from_dev(
         &self,
     ) -> Result<goat2_contracts::DevImportReport, crate::dev_import::DevImportError> {
-        let _guard = self
-            .inner
-            .dev_import_lock
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let result = crate::dev_import::run_import(
-            self,
-            &self.inner.opts.data_dir,
-            self.inner.opts.dev_data_dir.as_deref(),
-        );
-        self.notify_host_status();
-        result
+        let Some(memory_fence) = self.inner.memory.send_fence_pause().await else {
+            return Err(crate::dev_import::DevImportError::Internal(
+                "Nothing was imported: a provider write that carries memory is still in progress. Try again."
+                    .into(),
+            ));
+        };
+        let host = self.clone();
+        // The fence moves into the blocking task: a cancelled caller cannot release it while the
+        // import still runs (a running blocking task is not cancelled with its awaiting future).
+        tokio::task::spawn_blocking(move || {
+            let _memory_fence = memory_fence;
+            let _guard = host
+                .inner
+                .dev_import_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let result = crate::dev_import::run_import(
+                &host,
+                &host.inner.opts.data_dir,
+                host.inner.opts.dev_data_dir.as_deref(),
+            );
+            host.notify_host_status();
+            result
+        })
+        .await
+        .map_err(|e| crate::dev_import::DevImportError::Internal(format!("dev import join: {e}")))?
     }
 
     /// Person-only dismissal of the one-time first-run offer to import from GOAT 2 (Dev).
@@ -4558,9 +5073,15 @@ impl Host {
 /// Read resident set size (bytes) summed by process group id in one O(1) `/bin/ps` invocation.
 #[cfg(unix)]
 fn read_os_group_rss_snapshot() -> Option<HashMap<u32, u64>> {
-    let output = std::process::Command::new("/bin/ps")
-        .args(["-A", "-o", "pgid=,rss="])
-        .output()
+    let mut ps = std::process::Command::new("/bin/ps");
+    ps.args(["-A", "-o", "pgid=,rss="])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    // std output()'s stdio, spawned under the host's spawn lock (goat2_engine_api::spawn_guard);
+    // the wait runs outside it.
+    let output = goat2_engine_api::spawn_guard::spawn_locked(|| ps.spawn())
+        .and_then(std::process::Child::wait_with_output)
         .ok()?;
     if !output.status.success() {
         return None;
@@ -4908,6 +5429,7 @@ mod shutdown_tests {
             request_hash: None,
             engine: card.engine,
             follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+            bot_work_kind: None,
         };
         let source = ThreadId::new("cleanup-source");
         store.create(&source, created.clone()).unwrap();
@@ -5182,6 +5704,7 @@ mod shutdown_tests {
                     request_hash: None,
                     engine: card.engine,
                     follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -5616,6 +6139,7 @@ mod tool_output_seal_tests {
                 request_hash: None,
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             }
         };
         let wt_workspace: goat2_contracts::ThreadWorkspace =
@@ -5915,6 +6439,7 @@ mod tool_output_seal_tests {
                     request_hash: None,
                     engine: card.engine,
                     follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -6119,6 +6644,7 @@ mod tool_output_seal_tests {
                 request_hash: None,
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             }
         };
         let t1 = ThreadId::new("thr-restore-1");

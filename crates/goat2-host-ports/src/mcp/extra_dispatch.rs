@@ -223,6 +223,13 @@ pub struct SshThreadLaunchArgs {
     pub message: Option<String>,
     #[serde(default)]
     pub client_request_id: Option<String>,
+    /// What this work is for (S1b), as on `thread.launch`: only a bot's thread may set it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "goat2_contracts::serde_util::present_nonnull"
+    )]
+    pub bot_work_kind: Option<goat2_contracts::BotWorkKindKnown>,
 }
 
 /// `ssh.host_list` arguments.
@@ -235,6 +242,27 @@ pub struct SshHostListArgs {}
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SshHostStatusArgs {
     pub host: String,
+}
+
+/// `ssh.host_add` (and `connection.add_ssh`) arguments: an SSH alias or an address. There is no
+/// `trustToken`: an agent never approves a host key, so an argument naming one is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SshHostAddArgs {
+    pub host: String,
+    #[serde(default)]
+    pub user: Option<String>,
+    #[serde(default)]
+    pub port: Option<u16>,
+    pub client_request_id: String,
+}
+
+/// `ssh.host_forget` arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SshHostForgetArgs {
+    pub alias: String,
+    pub client_request_id: String,
 }
 
 /// `ssh.host_prepare` arguments.

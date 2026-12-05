@@ -52,6 +52,9 @@ pub const MESH_CAP_UI_ASSETS: &str = "ui_assets/1";
 /// Peer answers a person's `rescan_global_skills` for one of its threads through
 /// [MESH_CAP_UI_REMOTE_PANELS] (its own global and workspace skill roots).
 pub const MESH_CAP_UI_REMOTE_SKILLS: &str = "ui_remote_panels.skills/1";
+/// Peer serves a person's `subscribe_preview_frames` for one of its threads on
+/// `/mesh/panel_stream` (latest-only, its own Pause/Private/Stop gate applied before each write).
+pub const MESH_CAP_UI_REMOTE_PREVIEW: &str = "ui_remote_panels.preview/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
 /// Capability advertised only when a live remote-update transport executor is configured.
 pub const MESH_CAP_REMOTE_UPDATE: &str = "remote_update/1";
@@ -70,12 +73,17 @@ pub const MESH_CAP_UI_REMOTE_SETTINGS: &str = "ui_remote_settings/1";
 /// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
 /// [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_ATTACHMENTS: &str = "ui_thread_control.attachments/1";
-pub const MESH_CAPABILITIES: [&str; 28] = [
+/// Peer reads `botWorkKind` on a `launch_thread` RPC and records it on the new thread's card
+/// (`ThreadCard.botWorkKind`, S1b). Older `remote_dispatch/1` peers decode `PeerRpcBody` with
+/// `deny_unknown_fields`, so the field is sent only to a peer that advertises this.
+pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_work_kind/1";
+pub const MESH_CAPABILITIES: [&str; 30] = [
     "cards",
     "host_status",
     "usage",
     MESH_CAP_REMOTE_DISPATCH,
     MESH_CAP_REMOTE_DISPATCH_LINEAGE,
+    MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND,
     MESH_CAP_REMOTE_DISPATCH_INTERACTION,
     MESH_CAP_REMOTE_SEND_MODE,
     MESH_CAP_REMOTE_STOP,
@@ -91,6 +99,7 @@ pub const MESH_CAPABILITIES: [&str; 28] = [
     MESH_CAP_UI_SECRET_ANSWERS,
     MESH_CAP_UI_ASSETS,
     MESH_CAP_UI_REMOTE_SKILLS,
+    MESH_CAP_UI_REMOTE_PREVIEW,
     MESH_CAP_MEMORY_SYNC,
     MESH_CAP_MUX,
     MESH_CAP_SEARCH_THREADS,
@@ -285,6 +294,21 @@ pub(crate) mod option_relay_telemetry_serde {
     }
 }
 
+/// [PeerHostStatus::provider_routes] from a peer: entries that do not read as
+/// [goat2_contracts::ProviderRouteHealth] (a newer or broken peer) are dropped, at most
+/// [goat2_contracts::MAX_PROVIDER_ROUTES] kept, so one bad route never hides the peer's status.
+fn lenient_provider_routes<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<goat2_contracts::ProviderRouteHealth>, D::Error> {
+    let raw =
+        <Option<Vec<serde_json::Value>> as serde::Deserialize>::deserialize(d)?.unwrap_or_default();
+    Ok(raw
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .take(goat2_contracts::MAX_PROVIDER_ROUTES)
+        .collect())
+}
+
 /// Live host status payload returned by a peer on [PEER_HOST_STATUS_PATH] right after `mesh_hello`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -312,6 +336,14 @@ pub struct PeerHostStatus {
     pub threads: PeerThreadCounts,
     #[serde(default)]
     pub providers: Vec<PeerProviderSummary>,
+    /// Route health of the peer's provider instances (host_status.providerRoutes; P1 backlog
+    /// 2026-12-03). Read leniently: an entry this host cannot read is dropped, never the status.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_provider_routes"
+    )]
+    pub provider_routes: Vec<goat2_contracts::ProviderRouteHealth>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

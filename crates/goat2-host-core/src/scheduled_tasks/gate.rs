@@ -338,19 +338,24 @@ fn standing_or_open(
     path: &str,
     active_code_cell: Option<&crate::api::ActiveCodeCellCall>,
 ) -> Result<Standing, ()> {
-    let lines = host.inner.store.read_after(thread, 0).map_err(|_| ())?;
-    let events: Vec<&LogEvent> = lines.iter().map(|l| &l.event).collect();
     let cell_scope = active_code_cell.map(crate::control::gate::CodeCellGateScope::from_active);
-    let standing = standing_in(&events, thread, run, cell_scope.as_ref());
+    let (standing, person_run) = host
+        .inner
+        .gate_logs
+        .with_events(host.inner.store.as_ref(), thread, |events| {
+            (
+                standing_in(events, thread, run, cell_scope.as_ref()),
+                person_runs(events.iter().copied()).contains(run),
+            )
+        })
+        .map_err(|_| ())?;
     let Standing::Ask(id) = standing else {
         return Ok(standing);
     };
     let code_cell_approval =
         active_code_cell.map(|ctx| Box::new(host.code_cell_approval_for_request(thread, &id, ctx)));
     // Inside a goat_run code cell, approval is strictly 1-call only (never AcceptForSession).
-    let offer_session = active_code_cell.is_none()
-        && code_cell_approval.is_none()
-        && person_runs(events.iter().copied()).contains(run);
+    let offer_session = active_code_cell.is_none() && code_cell_approval.is_none() && person_run;
     let summary = "Allow this agent to manage scheduled tasks?".to_owned();
     let choices = if offer_session {
         "Approve: this run only. Always allow: this thread from now on, in runs a person starts, until revoked. Decline: not in this run."
@@ -565,4 +570,52 @@ fn unavailable() -> SurfaceResult {
         "The scheduled task approval could not be checked; nothing ran. Try again.",
         true,
     )
+}
+
+/// P1-03.7 (c) review P2: the gate view, compacted to bounded memory, decides schedule writes
+/// for the live run as the whole log does.
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+    use crate::control::gate::{CodeCellGateScope, request_id_for_code_cell_scope};
+    use crate::gate_log::GateEvents;
+    use crate::gate_log::fixture::{self, Always, Live};
+
+    #[test]
+    fn a_compacted_gate_view_decides_schedule_writes_as_the_whole_log() {
+        let thread = fixture::thread();
+        let cell = CodeCellGateScope {
+            lineage_id: "lineage".into(),
+            step_index: 2,
+            fingerprint: "fp".into(),
+        };
+        for in_cell in [false, true] {
+            for always in Always::ALL {
+                for live in Live::ALL {
+                    let ask = |run: &RunId| {
+                        if in_cell {
+                            request_id_for_code_cell_scope(
+                                &thread,
+                                run,
+                                SCHEDULE_WRITE_SCOPE,
+                                &cell,
+                            )
+                        } else {
+                            request_id_for_schedule_write(&thread, run)
+                        }
+                    };
+                    let (chunks, run) = fixture::gate_history(&ask, always, live, 3);
+                    let (viewed, whole, _) =
+                        fixture::decide_both::<GateEvents, _>(&chunks, |events| {
+                            (
+                                standing_in(events, &thread, &run, None),
+                                standing_in(events, &thread, &run, Some(&cell)),
+                                person_runs(events.iter().copied()).contains(&run),
+                            )
+                        });
+                    assert_eq!(viewed, whole, "cell {in_cell} {always:?} {live:?}");
+                }
+            }
+        }
+    }
 }

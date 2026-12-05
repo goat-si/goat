@@ -1,13 +1,16 @@
 // Lane F, gap G6 (docs/structure/71): feeds v1's decision inbox (seam v1/seam/goat2/inbox/source.ts) from the host. Every
-// thread waiting on the person (a card with open asks or resends, or a needs_you card that is not only a usage limit;
-// archived ones too, docs/structure/71 §7) is watched,
+// local thread waiting on the person (a card with open asks or resends, or a needs_you card that is not only a usage
+// limit; archived ones too, docs/structure/71 §7) is watched,
 // oldest first up to INBOX_WATCH_LIMIT, so its open requests and their items load like an open thread's. Watches change
-// one thread at a time (a thread that starts or stops waiting is the only one watched or released). The inbox gets the
+// one thread at a time (a thread that starts or stops waiting is the only one watched or released). Every other waiting
+// thread (local past the limit, and every thread waiting on another machine, never watched from here) goes to the inbox
+// as unwatched: listed as a card row and counted (docs/lanes/goat2_fleet_scale_100.md W2). The inbox gets the
 // cards, the watched threads and whether the host is connected. Answers are given in the thread (docs/structure/70), so the
 // port only exists for v1's lifted answer commands (resolve_request with the dock's bodies).
 import { useEffect, useMemo, useRef } from "react";
 import { installGoat2InboxPort, setGoat2InboxSource } from "@v1/surfaces";
 import { deriveThreadCached, useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { threadKey } from "../host/threadIdentity.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import type { ThreadView } from "../host/store.ts";
@@ -41,30 +44,43 @@ function shallowRecordEqual<T>(a: Readonly<Record<string, T>>, b: Readonly<Recor
   return true;
 }
 
-/** Extracts only the local waiting cards and their launcher parent chain, so unrelated card churn and remote
- * `needs_you` cards from 100 background machines never invalidate InboxBridge or fire local `subscribe_thread`. */
+/** Extracts the waiting cards (local and remote, keyed by threadKey) and their launcher parent chain, so unrelated card
+ * churn never invalidates InboxBridge. Remote ones are listed, never watched (docs/lanes/goat2_fleet_scale_100.md W2). */
 function selectInboxCards(allCards: Readonly<Record<string, ThreadCard>>): Readonly<Record<string, ThreadCard>> {
   let out: Record<string, ThreadCard> | null = null;
   for (const card of Object.values(allCards)) {
-    if (!waitsOnLocalPerson(card)) continue;
-    for (let at: ThreadCard | undefined = card; at; at = at.parent ? allCards[at.parent.threadId] : undefined) {
+    if (!waitsOnPerson(card)) continue;
+    for (let at: ThreadCard | undefined = card; at; at = at.parent ? allCards[threadKey(at.parent.threadId, at.machine)] : undefined) {
       if (out === null) out = {};
-      if (out[at.id] !== undefined) break;
-      out[at.id] = at;
+      const key = threadKey(at.id, at.machine);
+      if (out[key] !== undefined) break;
+      out[key] = at;
     }
   }
   return out ?? EMPTY_CARDS;
 }
+
+const oldestFirst = (a: ThreadCard, b: ThreadCard) => a.updatedAt.localeCompare(b.updatedAt) || a.id.localeCompare(b.id);
 
 export function InboxBridge(): null {
   const client = useClient();
   const cards = useHostSelector((s) => selectInboxCards(s.state.cards), shallowRecordEqual);
   const connected = useHostSelector((s) => s.connection === "open", Object.is);
   const waitingKey = useMemo(
-    () => Object.values(cards).filter(waitsOnLocalPerson).sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.id.localeCompare(b.id)).slice(0, INBOX_WATCH_LIMIT).map((c) => c.id).join("\n"),
+    () => Object.values(cards).filter(waitsOnLocalPerson).sort(oldestFirst).slice(0, INBOX_WATCH_LIMIT).map((c) => c.id).join("\n"),
     [cards],
   );
   const waiting = useMemo(() => (waitingKey ? waitingKey.split("\n") : []), [waitingKey]);
+  // Everything else waiting on the person: local threads past the watch limit and every remote one, listed as rows.
+  const unwatchedKey = useMemo(() => {
+    const watched = new Set(waiting);
+    return Object.values(cards)
+      .filter((c) => waitsOnPerson(c) && !watched.has(threadKey(c.id, c.machine)))
+      .sort(oldestFirst)
+      .map((c) => threadKey(c.id, c.machine))
+      .join("\n");
+  }, [cards, waiting]);
+  const unwatched = useMemo(() => (unwatchedKey ? unwatchedKey.split("\n") : []), [unwatchedKey]);
   // Per-thread watches: only threads that start or stop waiting are watched or released.
   const watches = useRef(new Map<string, () => void>());
   useEffect(() => {
@@ -98,8 +114,8 @@ export function InboxBridge(): null {
       }
       threads[id] = entry;
     }
-    setGoat2InboxSource({ connected, waiting, cards, threads });
-  }, [connected, cards, views, waiting]);
+    setGoat2InboxSource({ connected, waiting, unwatched, cards, threads });
+  }, [connected, cards, views, waiting, unwatched]);
   useEffect(() => () => setGoat2InboxSource(null), []);
   useEffect(() => installGoat2InboxPort({
     resolve: async (body) => {

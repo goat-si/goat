@@ -495,7 +495,7 @@ fn check_preconditions(host: &Host, caller: &Caller) -> Result<RuntimeMode, Surf
             false,
         ));
     }
-    if crate::core::is_plan_mode_card(&card) {
+    if host.card_in_plan_mode(&card) {
         return Err(crate::core::plan_mode_read_only_error(
             "Control-plane write",
         ));
@@ -510,10 +510,17 @@ fn standing_or_open(
     policy: &GatePolicy,
     active_code_cell: Option<&crate::api::ActiveCodeCellCall>,
 ) -> Result<Standing, ()> {
-    let lines = host.inner.store.read_after(thread, 0).map_err(|_| ())?;
-    let events: Vec<&LogEvent> = lines.iter().map(|l| &l.event).collect();
     let cell_scope = active_code_cell.map(CodeCellGateScope::from_active);
-    let standing = standing_in(&events, thread, run, policy, cell_scope.as_ref());
+    let (standing, person_run) = host
+        .inner
+        .gate_logs
+        .with_events(host.inner.store.as_ref(), thread, |events| {
+            (
+                standing_in(events, thread, run, policy, cell_scope.as_ref()),
+                person_runs(events.iter().copied()).contains(run),
+            )
+        })
+        .map_err(|_| ())?;
     let Standing::Ask(id) = standing else {
         return Ok(standing);
     };
@@ -523,7 +530,7 @@ fn standing_or_open(
     let offer_session = active_code_cell.is_none()
         && code_cell_approval.is_none()
         && policy.allow_session
-        && person_runs(events.iter().copied()).contains(run);
+        && person_run;
     let choices = if offer_session {
         "Approve: this run only. Always allow: this thread from now on, in runs a person starts, until revoked. Decline: not in this run."
     } else if !policy.allow_session || code_cell_approval.is_some() {
@@ -724,4 +731,68 @@ fn unavailable() -> SurfaceResult {
         "The control-plane approval could not be checked; nothing ran. Try again.",
         true,
     )
+}
+
+/// P1-03.7 (c) review P2: the gate view, compacted to bounded memory, decides control-plane
+/// writes for the live run as the whole log does.
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+    use crate::gate_log::GateEvents;
+    use crate::gate_log::fixture::{self, Always, Live};
+
+    fn policy(scope: &str, allow_session: bool) -> GatePolicy {
+        GatePolicy {
+            scope: scope.to_owned(),
+            full_access_bypass: true,
+            allow_session,
+            summary: String::new(),
+            detail: String::new(),
+            handoff_title: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_compacted_gate_view_decides_control_writes_as_the_whole_log() {
+        let thread = fixture::thread();
+        let cell = CodeCellGateScope {
+            lineage_id: "lineage".into(),
+            step_index: 2,
+            fingerprint: "fp".into(),
+        };
+        let policies = [
+            policy(SETTINGS_WRITE_SCOPE, true),
+            policy(&format!("{SETTINGS_WRITE_SCOPE}:host:node_1"), true),
+            policy(MACHINE_FORGET_SCOPE, false),
+        ];
+        for policy in &policies {
+            for in_cell in [false, true] {
+                for always in Always::ALL {
+                    for live in Live::ALL {
+                        let ask = |run: &RunId| {
+                            if in_cell {
+                                request_id_for_code_cell_scope(&thread, run, &policy.scope, &cell)
+                            } else {
+                                request_id_for_scope(&thread, run, &policy.scope)
+                            }
+                        };
+                        let (chunks, run) = fixture::gate_history(&ask, always, live, 3);
+                        let (viewed, whole, _) =
+                            fixture::decide_both::<GateEvents, _>(&chunks, |events| {
+                                (
+                                    standing_in(events, &thread, &run, policy, None),
+                                    standing_in(events, &thread, &run, policy, Some(&cell)),
+                                    person_runs(events.iter().copied()).contains(&run),
+                                )
+                            });
+                        assert_eq!(
+                            viewed, whole,
+                            "{} cell {in_cell} {always:?} {live:?}",
+                            policy.scope
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

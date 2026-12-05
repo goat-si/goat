@@ -513,6 +513,7 @@ mod tests {
                 }),
                 side_chat_of: None,
                 engine: test_engine(),
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -586,6 +587,7 @@ mod tests {
                 }),
                 side_chat_of: None,
                 engine: test_engine(),
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -639,6 +641,7 @@ mod tests {
                 }),
                 side_chat_of: None,
                 engine: test_engine(),
+                bot_work_kind: None,
             },
         )
         .unwrap();

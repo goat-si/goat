@@ -4,6 +4,7 @@ import type { AttentionGap } from "./AttentionGap.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
 import type { CardCursor } from "./CardCursor.ts";
+import type { CardKey } from "./CardKey.ts";
 import type { ChannelAttentionEvent } from "./ChannelAttentionEvent.ts";
 import type { ClientAppearanceSettings } from "./ClientAppearanceSettings.ts";
 import type { CommandError } from "./CommandError.ts";
@@ -26,6 +27,7 @@ import type { InboxPart } from "./InboxPart.ts";
 import type { InboxUnreadable } from "./InboxUnreadable.ts";
 import type { InheritedHistory } from "./InheritedHistory.ts";
 import type { ItemId } from "./ItemId.ts";
+import type { LaunchFoldSummary } from "./LaunchFoldSummary.ts";
 import type { LogLine } from "./LogLine.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { MemoryStatusSnapshot } from "./MemoryStatusSnapshot.ts";
@@ -40,6 +42,7 @@ import type { PhoneTrustLevel } from "./PhoneTrustLevel.ts";
 import type { PreviewFrameEvent } from "./PreviewFrameEvent.ts";
 import type { Project } from "./Project.ts";
 import type { ProjectCloneSnapshot } from "./ProjectCloneSnapshot.ts";
+import type { ProviderRouteHealth } from "./ProviderRouteHealth.ts";
 import type { PullRequestDetail } from "./PullRequestDetail.ts";
 import type { RemoteCardsTruncated } from "./RemoteCardsTruncated.ts";
 import type { ResetReason } from "./ResetReason.ts";
@@ -64,7 +67,11 @@ import type { UsageLedgerSnapshot } from "./UsageLedgerSnapshot.ts";
  * would be is replaced by an `error` frame with code `payload_too_large` (a subscription) or a
  * `command_result` error (a command), never sent cut.
  */
-export type HostFrame = { "type": "project_clones", subId: string, clones: Array<ProjectCloneSnapshot>, } | { "type": "storage_cleanup_report", subId: string, report?: StorageCleanupReport, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "fleet_summary", subId: string, seq: number, machines: Array<FleetMachineSummary>, alertCount: number, } | { "type": "fleet_delta", subId: string, seq: number, updated?: Array<FleetMachineSummary>, removed?: Array<string>, alertCount?: number, } | { "type": "memory_status", subId: string, status: MemoryStatusSnapshot, } | { "type": "usage", subId: string, snapshot: UsageLedgerSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission,
+export type HostFrame = { "type": "project_clones", subId: string, clones: Array<ProjectCloneSnapshot>, } | { "type": "storage_cleanup_report", subId: string, report?: StorageCleanupReport, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "fleet_summary", subId: string, seq: number, machines: Array<FleetMachineSummary>, alertCount: number, } | { "type": "fleet_delta", subId: string, seq: number, updated?: Array<FleetMachineSummary>, removed?: Array<string>, alertCount?: number, } | { "type": "memory_status", subId: string, status: MemoryStatusSnapshot, } | { "type": "usage", subId: string, snapshot: UsageLedgerSnapshot, } | { "type": "host_status", subId: string,
+/**
+ * True when the selected source-control text generator is ready.
+ */
+gitTextGeneration?: boolean, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission,
 /**
  * Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only.
  */
@@ -116,6 +123,11 @@ remoteSettings?: boolean,
  */
 remoteSecretAnswers?: boolean,
 /**
+ * This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,
+ * `set_cards_open`, `subscribe_cards.options`). Omitted when false.
+ */
+push?: boolean,
+/**
  * This host serves images, files and pages of a thread on another machine
  * (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and
  * this host streams its bytes over the direct peer link. Clients send `machine` on them only
@@ -134,6 +146,12 @@ remoteSkills?: boolean,
  * when false, as a host before this field sends.
  */
 checkpointRevertMarkers?: boolean,
+/**
+ * This host relays the live preview frames of a thread on another machine
+ * (`subscribe_preview_frames` with `machine`). Clients send `machine` on it only when
+ * this is true. Omitted when false.
+ */
+remotePreview?: boolean,
 /**
  * True when this host can keep the machine awake while agents work (C5-35; v1 environment
  * capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
@@ -180,6 +198,10 @@ screenRelayReady?: boolean,
  */
 forge?: boolean,
 /**
+ * This host supports fast-forward Git pulls.
+ */
+gitPull?: boolean,
+/**
  * True when this host serves metadata-only managed secrets WS commands (`list_secrets`,
  * `create_secret`, `rotate_secret`, `revoke_secret`). Omitted when false.
  */
@@ -196,10 +218,21 @@ slackChannel?: boolean,
  */
 remoteThreadContext?: boolean,
 /**
+ * True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).
+ * The UI draws Add a machine only then. Omitted when false, as a host before this field sends.
+ */
+sshConnect?: boolean,
+/**
  * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
  * importable state. Absent on Dev hosts or when no Dev data dir exists.
  */
-devImport?: DevImportStatus, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string,
+devImport?: DevImportStatus,
+/**
+ * Route health of this host's provider instances: whether each reaches the model endpoint it routes
+ * through (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has
+ * nothing to say, which is also what a host before this field sends.
+ */
+providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string,
 /**
  * Present when this feed serves another Pen-linked machine; absent for the local host.
  */
@@ -229,7 +262,7 @@ machine?: MachineRef, settings: HostSettings,
  * True when the host injects external MCP servers and `agentToolListing` into engine
  * sessions (W4-3 Slice 2). Absent or `false` in Slice 1 so the UI shows an honest notice.
  */
-externalMcpInjectionEnabled?: boolean, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "card_removed",
+externalMcpInjectionEnabled?: boolean, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "cards_changed", subId: string, cards: Array<ThreadCard>, } | { "type": "launch_fold", subId: string, launcher: CardKey, summary?: LaunchFoldSummary, } | { "type": "card_removed",
 /**
  * Forwarded origin; absent for this host.
  */
@@ -242,7 +275,17 @@ cardSeq: number, } | { "type": "cards_caught_up", subId: string, cursor: CardCur
  * Remote machines whose cards the client gets only in part (R-D; the host caps each machine's
  * projection): sorted by `nodeId`, no repeats, at most 256, absent when empty (null is invalid).
  */
-remotesTruncated?: Array<RemoteCardsTruncated>, } | { "type": "mesh_hello", hello: MeshHello, machine: MachineRef, } | { "type": "phone_hello", hello: MeshHello, environmentId: string, label: string, phoneId: string,
+remotesTruncated?: Array<RemoteCardsTruncated>,
+/**
+ * `true`: `cursor.remotes` lists only the machines whose entry moved since this subscription's
+ * previous `cards_caught_up`; the client replaces those entries (by `nodeId`) in the cursor it
+ * holds and keeps the rest. Sent only on a connection that turned coalescing on (`set_push`),
+ * where every flush of held cards ends with one `cards_caught_up`; never on the first one of a
+ * subscription, nor on the first one after a machine left it, after any `cards_reset` (this
+ * host's or a machine's) or after an answer for the client's cursor (those carry the whole
+ * cursor). Omitted when false.
+ */
+delta?: boolean, } | { "type": "mesh_hello", hello: MeshHello, machine: MachineRef, } | { "type": "phone_hello", hello: MeshHello, environmentId: string, label: string, phoneId: string,
 /**
  * Pairing trust level assigned by this host. Absent on older hosts (absent-only).
  */

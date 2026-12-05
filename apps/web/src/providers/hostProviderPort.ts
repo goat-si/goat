@@ -2,9 +2,10 @@
 // with the approved provider frames (docs/part2/provider-wire.md) on a HostClient, real host or fake host alike.
 // v1 methods GOAT 2 does not serve in Part 2 are refused with a plain sentence instead of pretending to work.
 import type { HostClient, ProviderFeedState } from "../host/client.ts";
-import type { ClientFrame } from "@goat2/contracts-rs";
+import type { ClientFrame, MachineRef } from "@goat2/contracts-rs";
 import type { ProviderPortMethod, ProviderPortShape, ProviderPortStream } from "../v1/seam/goat2/surfaces.types.ts";
 import type { ProviderAuthState, ProviderCommandBody, ProviderCommandValue, ProviderInstallState, ServerProviderEntry } from "./wire.ts";
+import { webT } from "../i18n/index.ts";
 
 export type HostProviderMethod = ProviderPortMethod | "goat2.deleteProviderInstance";
 export type HostProviderCommandBody =
@@ -42,25 +43,25 @@ export const PROVIDER_LIFECYCLE_CAPABILITIES: Readonly<
     method: "server.updateProvider",
     supported: false,
     hostCommand: "update_provider",
-    reason: "Updating a provider's CLI from GOAT is not available yet; update it from your terminal or reinstall when offered.",
+    get reason() { return webT("providers.lifecycle.updateProvider"); },
   }),
   "server.uninstallAcpRegistryManagedBinary": Object.freeze({
     method: "server.uninstallAcpRegistryManagedBinary",
     supported: false,
     hostCommand: "uninstall_acp_registry_managed_binary",
-    reason: "Uninstalling a managed registry binary from GOAT is not available yet; Delete agent removes the GOAT entry only.",
+    get reason() { return webT("providers.lifecycle.uninstallBinary"); },
   }),
   "providerInstall.remove": Object.freeze({
     method: "providerInstall.remove",
     supported: false,
     hostCommand: "provider_install_remove",
-    reason: "Removing a managed provider CLI from GOAT is not available yet.",
+    get reason() { return webT("providers.lifecycle.removeCli"); },
   }),
   "providerAuth.complete": Object.freeze({
     method: "providerAuth.complete",
     supported: false,
     hostCommand: "provider_auth_complete",
-    reason: "Manual sign-in callback completion is not available in GOAT yet; finish signing in in your browser or the provider's own CLI.",
+    get reason() { return webT("providers.lifecycle.authComplete"); },
   }),
 });
 
@@ -93,10 +94,10 @@ export function getProviderLifecycleCapability(method: HostProviderMethod): Prov
 
 /** Methods without a GOAT 2 command, and why (shown to the person if a screen ever calls one). */
 export const UNSERVED: Readonly<Partial<Record<ProviderPortMethod, string>>> = Object.freeze({
-  "server.updateProvider": PROVIDER_LIFECYCLE_CAPABILITIES["server.updateProvider"].reason,
-  "server.uninstallAcpRegistryManagedBinary": PROVIDER_LIFECYCLE_CAPABILITIES["server.uninstallAcpRegistryManagedBinary"].reason,
-  "providerInstall.remove": PROVIDER_LIFECYCLE_CAPABILITIES["providerInstall.remove"].reason,
-  "providerAuth.complete": PROVIDER_LIFECYCLE_CAPABILITIES["providerAuth.complete"].reason,
+  get "server.updateProvider"() { return PROVIDER_LIFECYCLE_CAPABILITIES["server.updateProvider"].reason; },
+  get "server.uninstallAcpRegistryManagedBinary"() { return PROVIDER_LIFECYCLE_CAPABILITIES["server.uninstallAcpRegistryManagedBinary"].reason; },
+  get "providerInstall.remove"() { return PROVIDER_LIFECYCLE_CAPABILITIES["providerInstall.remove"].reason; },
+  get "providerAuth.complete"() { return PROVIDER_LIFECYCLE_CAPABILITIES["providerAuth.complete"].reason; },
 });
 
 type Obj = Record<string, unknown>;
@@ -172,7 +173,18 @@ export interface HostProviderPort extends Omit<ProviderPortShape, "call"> {
 
 export type PortProviderState = ProviderFeedState | (Omit<ProviderFeedState, "status"> & { readonly status: "disposed" });
 
-const CLOSED = "The provider connection was closed.";
+const closedMessage = () => webT("providers.port.closed");
+
+const REMOTE_ALLOWED_PROVIDER_METHODS = new Set<HostProviderMethod>([
+  "server.refreshProviders",
+  "goat2.setProviderInstance",
+  "goat2.deleteProviderInstance",
+]);
+
+function remoteProviderMethodUnsupportedMessage(machine: MachineRef): string {
+  const label = machine.name.trim() || machine.nodeId;
+  return webT("providers.port.remoteOnly", { machine: label });
+}
 
 /**
  * One providers subscription for the port's life; subscribe and watch streams fan out from it, so no call leaves a
@@ -182,8 +194,12 @@ const CLOSED = "The provider connection was closed.";
  * so the newest frame received between the request and its result is the refreshed list, or a later one if another
  * change landed in between. A result with no frame since the request breaks that order and is an error; nothing waits
  * past the result, so no later, unrelated frame can answer it. Other commands resolve from their command_result alone.
+ *
+ * When `machine` is supplied (another machine in the fleet), subscriptions and allowlisted provider commands route to
+ * that machine over `remote_settings`, while local-only interactive install/auth/registry flows refuse cleanly.
  */
-export function hostProviderPort(client: HostClient): HostProviderPort {
+export function hostProviderPort(client: HostClient, machine?: MachineRef | null): HostProviderPort {
+  const targetMachine = machine ?? null;
   let latest: ServerProviderEntry[] | null = null;
   let frames = 0;
   let disposed = false;
@@ -193,7 +209,7 @@ export function hostProviderPort(client: HostClient): HostProviderPort {
   // Declared before any client watch: the client replays its cached list synchronously to a later port.
   let refusal: string | null = null;
   const refusedListeners = new Set<(message: string) => void>();
-  const stop = client.watchProviders((list) => {
+  const onList = (list: ServerProviderEntry[]) => {
     latest = list;
     frames += 1;
     refusal = null;
@@ -201,7 +217,10 @@ export function hostProviderPort(client: HostClient): HostProviderPort {
       if (!listeners.has(listener)) continue;
       try { listener(list); } catch (error) { console.warn("[goat2] provider port subscriber failed", error); }
     }
-  });
+  };
+  const stop = targetMachine
+    ? client.watchMachineProviders(targetMachine, onList)
+    : client.watchProviders(onList);
   const listen = (listener: (list: ServerProviderEntry[]) => void) => {
     if (disposed) return () => {};
     listeners.add(listener);
@@ -214,27 +233,36 @@ export function hostProviderPort(client: HostClient): HostProviderPort {
   const send = (body: HostProviderCommandBody) => new Promise<Awaited<ReturnType<HostClient["providerCommand"]>>>((resolve, reject) => {
     const abort = (error: Error) => { inFlight.delete(abort); reject(error); };
     inFlight.add(abort);
-    client.providerCommand(body).then(
+    const scopedBody = targetMachine
+      ? ({ ...body, machine: targetMachine } as HostProviderCommandBody)
+      : body;
+    client.providerCommand(scopedBody).then(
       (r) => { if (!inFlight.delete(abort)) return; resolve(r); },
       (e: unknown) => { if (!inFlight.delete(abort)) return; reject(e instanceof Error ? e : new Error(String(e))); },
     );
   });
-  const stopRefusal = client.onProvidersRefused((message) => {
+  const onRefuse = (message: string) => {
     refusal = message;
     for (const l of [...refusedListeners]) {
       if (!refusedListeners.has(l)) continue;
       try { l(message); } catch (error) { console.warn("[goat2] provider port refusal listener failed", error); }
     }
-  });
+  };
+  const stopRefusal = targetMachine
+    ? client.onMachineProvidersRefused(targetMachine, onRefuse)
+    : client.onProvidersRefused(onRefuse);
   let lastState: PortProviderState | null = null;
   const stateListeners = new Set<(state: PortProviderState) => void>();
-  const stopState = client.watchProviderState((state) => {
+  const onState = (state: ProviderFeedState) => {
     lastState = state;
     for (const l of [...stateListeners]) {
       if (!stateListeners.has(l)) continue;
       try { l(state); } catch (error) { console.warn("[goat2] provider port state listener failed", error); }
     }
-  });
+  };
+  const stopState = targetMachine
+    ? client.watchMachineProviderState(targetMachine, onState)
+    : client.watchProviderState(onState);
   return {
     watchState: (listener) => {
       if (disposed) {
@@ -259,17 +287,20 @@ export function hostProviderPort(client: HostClient): HostProviderPort {
     },
     subscribe: (listener) => listen(listener),
     call: async (method, payload) => {
-      if (disposed) throw new Error(CLOSED);
+      if (disposed) throw new Error(closedMessage());
       if (isUnservedProviderMethod(method)) {
         throw new ProviderLifecycleUnsupportedError(PROVIDER_LIFECYCLE_CAPABILITIES[method]);
       }
+      if (targetMachine && !REMOTE_ALLOWED_PROVIDER_METHODS.has(method)) {
+        throw new Error(remoteProviderMethodUnsupportedMessage(targetMachine));
+      }
       const body = toCommand(method, payload);
-      if (!body) throw new Error(`GOAT does not serve ${method}.`);
+      if (!body) throw new Error(webT("providers.port.notServed", { method }));
       const before = frames;
       const r = await send(body);
-      if (!r.ok) throw new Error(r.error?.message ?? "The host refused this request.");
+      if (!r.ok) throw new Error(r.error?.message ?? webT("providers.port.refused"));
       if (method === "server.refreshProviders") {
-        if (frames === before || !latest) throw new Error("The host did not send its provider list for the refresh.");
+        if (frames === before || !latest) throw new Error(webT("providers.port.noRefreshList"));
         return { providers: latest };
       }
       if (method === "goat2.deleteProviderInstance") return undefined;
@@ -298,7 +329,7 @@ export function hostProviderPort(client: HostClient): HostProviderPort {
       stateListeners.clear();
       refusedListeners.clear();
       listeners.clear();
-      for (const abort of [...inFlight]) abort(new Error(CLOSED));
+      for (const abort of [...inFlight]) abort(new Error(closedMessage()));
     },
   };
 }

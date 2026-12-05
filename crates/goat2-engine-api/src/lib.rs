@@ -7,6 +7,7 @@
 //! Driver results follow `docs/structure/30_wire.md`: a steer or turn start answers
 //! `Accepted | Declined | RefusedUnowned | Unknown`, which the host records as `input.delivered`.
 
+pub mod fs_gate;
 pub mod node_inspector;
 pub mod process;
 pub mod spawn_guard;
@@ -707,6 +708,11 @@ pub enum EngineEvent {
         has_native_code_mode: bool,
         source: String,
     },
+    /// A queued run start is waiting behind an active native turn, or that wait ended (`hold: None`).
+    StartHoldChanged {
+        run_id: RunId,
+        hold: Option<goat2_contracts::RunStartHold>,
+    },
     /// The process ended. Nothing more follows.
     Exited { reason: String },
 }
@@ -954,6 +960,17 @@ pub trait EngineFactory: Send + Sync + 'static {
             probe,
             usage: ProbeUsageUpdate::Unchanged,
         })
+    }
+
+    /// The model endpoint this instance routes through when it is not the provider's own service
+    /// (a local model proxy or a gateway): the base URL the last probe of `target` read, or None
+    /// when it uses the provider's default route, has not been probed, or the driver cannot tell.
+    /// The host checks that the endpoint answers and reports it as route health (P1 backlog
+    /// 2026-12-03: a worker's model proxy did not come back after a reboot while the provider
+    /// still looked ready). Default: None.
+    fn model_route(&self, target: &ProviderTarget) -> Option<String> {
+        let _ = target;
+        None
     }
 
     /// One-shot structured text generation with a provider instance (v1 `ProviderInstance
@@ -1281,6 +1298,16 @@ pub trait EngineSession: Send + Sync {
         self.start_continuation(key, inputs, settings).await
     }
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError>;
+    /// Stop a specific unowned native turn that holds a pending start on this session, without
+    /// cancelling the pending start itself (so the held message starts once that foreign turn
+    /// ends). Default returns `None` for drivers without unowned native-turn start holds.
+    async fn stop_held_turn(
+        &self,
+        native_turn_id: &str,
+    ) -> Result<goat2_contracts::StopHeldTurnOutcome, EngineError> {
+        let _ = native_turn_id;
+        Ok(goat2_contracts::StopHeldTurnOutcome::None)
+    }
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError>;
     /// Change model or runtime mode inside the running session (Claude `set_model` /
     /// `set_permission_mode`, ACP `session/set_mode` / `set_model`). The host calls it only when

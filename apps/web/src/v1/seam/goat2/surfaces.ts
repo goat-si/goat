@@ -318,6 +318,7 @@ export const V1SettingsInput: typeof Api.V1SettingsInput = SettingsInputComp;
 export const V1SettingsButton: typeof Api.V1SettingsButton = SettingsButtonComp;
 export const GeneralSettingsScreen: typeof Api.GeneralSettingsScreen = GeneralScreen;
 export const SkillsMcpSettingsScreen: typeof Api.SkillsMcpSettingsScreen = lazy(() => import("./SkillsMcpSettingsScreen").then((m) => ({ default: m.SkillsMcpSettingsScreen })));
+export const DeviceSettingsScreen: typeof Api.DeviceSettingsScreen = lazy(() => import("./device/DeviceSettingsScreen").then((m) => ({ default: m.DeviceSettingsScreen })));
 export const StorageSettingsScreen: typeof Api.StorageSettingsScreen = StorageScreen;
 export const V1ThreadTimeline: typeof Api.V1ThreadTimeline = ThreadTimeline;
 export const V1ThreadTerminal: typeof Api.V1ThreadTerminal = ThreadTerminal;
@@ -369,6 +370,8 @@ export { installForgePort, useForgeCapability } from "./forge/forgePort.ts";
 export { V1GitActionsControl } from "./forge/V1GitActionsControl.tsx";
 import { V1ThreadPrChip } from "./forge/V1ThreadPrChip.tsx";
 export { V1ThreadPrChip };
+// Lane goat2_pr_presentation_parity S3: GOAT 1's work-row pull request chips on the bot home task rows.
+export { BotTaskPullRequestChips as V1BotTaskPullRequestChips, botTaskPullRequestsSpokenLabel } from "./botHome/BotTaskPullRequestChips.tsx";
 export const openThreadPullRequest: typeof Api.openThreadPullRequest = openPrTab;
 export const openThreadPullRequestsList: typeof Api.openThreadPullRequestsList = openPrListTab;
 

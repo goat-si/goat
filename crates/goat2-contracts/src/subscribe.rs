@@ -848,6 +848,17 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host subscribes there and relays
+        /// its frames (host status `remotePreview`), latest-only, with that machine's Pause,
+        /// Private and Stop applied before any queued picture. A host before it refuses the field.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -1325,6 +1336,30 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::ModelSelection")]
         text_generation_model_selection: Option<crate::ModelSelection>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::SourceControlWritingStyle")]
+        source_control_writing_style: Option<crate::SourceControlWritingStyle>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::settings::source_control_instructions::deserialize_present"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String")]
+        source_control_custom_instructions: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        follow_change_request_templates: Option<bool>,
         /// Sets [crate::HostSettings::thread_title_instructions] (trimmed, bounded the same way; ""
         /// clears it). Absent leaves it; null is invalid.
         #[serde(
@@ -2006,6 +2041,42 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         include_remote: Option<bool>,
+        /// Push budget opt-ins (capability [crate::PUSH_CAPABILITY]; [crate::CardsOptions]). Absent-only
+        /// (null is invalid); a host without the capability ignores it.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::CardsOptions")]
+        options: Option<crate::CardsOptions>,
+    },
+    /// This connection's push policy (capability [crate::PUSH_CAPABILITY]): `coalesceMs` 0 (off,
+    /// the default) or [crate::PUSH_COALESCE_MIN_MS]..=[crate::PUSH_COALESCE_MAX_MS]. While on, every
+    /// cards subscription of the connection holds a card frame for at most `coalesceMs` and sends
+    /// only the newest version of each card (machine, thread), several of them as one `cards_changed`;
+    /// any other frame of that subscription sends what it holds first, so frames keep their order
+    /// across types (card frames of different cards may go out in either order). A card of a thread this
+    /// connection has a `subscribe_thread` for is never held: it goes out at once, possibly before
+    /// other cards' held versions.
+    /// The fleet, fleet summary, host status and usage feeds send at most one frame per `coalesceMs`,
+    /// the latest (a fleet delta then covers every change since the previous one). No `command_result`; a bad value or a host without the capability answers `error`.
+    SetPush {
+        coalesce_ms: u32,
+    },
+    /// The launch groups and launched threads the client shows open on a `foldLaunched` cards
+    /// subscription (capability [crate::PUSH_CAPABILITY]); replaces the set (at most
+    /// [crate::CARDS_OPEN_MAX]). A launched thread whose launcher or itself is open is not folded; on
+    /// opening, the host sends the newest card of each such thread whose newest version this
+    /// subscription has not sent, or whose version the client holds it does not know (a card an answer
+    /// for the client's cursor did not send). No `command_result`; an unknown `subId` or a host without the capability answers `error`.
+    SetCardsOpen {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        sub_id: String,
+        #[schemars(length(max = 256))]
+        open: Vec<crate::CardKey>,
     },
     /// Start `subscribeThread`. No cursor means "from the latest checkpoint".
     SubscribeThread {
@@ -2454,6 +2525,34 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         include_pr: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    /// Fast-forward the current branch from its upstream.
+    #[serde(deserialize_with = "closed_git_pull")]
+    #[schemars(extend("additionalProperties" = false))]
+    GitPull {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::GitCwdOnlyIntent")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -3749,6 +3848,24 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
+    },
+    /// Stop a specific unowned native Codex turn that holds this thread's next start (GOAT 1
+    /// `orchestration.stopHeldTurn`, `CodexHeldTurnStop.ts`). Names the exact `nativeTurnId`
+    /// shown in `ThreadCard.startHold`, so an owned turn or replacement turn is never stopped;
+    /// the pending start waits for that foreign turn to end and then starts automatically.
+    #[serde(deserialize_with = "closed_stop_held_turn")]
+    #[schemars(extend("additionalProperties" = false))]
+    StopHeldTurn {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        native_turn_id: String,
     },
     /// Stop chosen agents of `threadId` (the parent): app-owned child threads and provider-native
     /// subagents, each fenced by the run the client saw (P3-A agents view). Closed like the other
@@ -5270,6 +5387,78 @@ pub enum ClientFrame {
         #[ts(optional)]
         force_upgrade: Option<bool>,
     },
+    /// The SSH hosts a person can pick in Add a machine: literal `Host` names from `~/.ssh/config` and the files it
+    /// includes (Pen's aliases among them), GOAT's own aliases and `known_hosts` entries no config names. Names
+    /// only: never a host name, user, port or identity file. Local UI socket only.
+    #[serde(deserialize_with = "closed_ssh_hosts_list")]
+    #[schemars(extend("additionalProperties" = false))]
+    SshHostsList {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    /// Connect a machine over SSH (Add a machine): check the host and its key, install GOAT there and join it to
+    /// this fleet. `target` is a ssh alias or an address (`user@host`, `host:port`, `[v6]:port`); `user` and
+    /// `port` are for an address only. A key nobody approved answers `needs_trust` with its fingerprint and a
+    /// single-use `trustToken` the host bound to the resolved endpoint and that key; the person connects again
+    /// with the same target and the token, and the host pins the key only when it re-resolves the same endpoint
+    /// and re-collects the same key. Each call takes a fresh `clientRequestId`. Local UI socket only.
+    #[serde(deserialize_with = "closed_ssh_connect")]
+    #[schemars(extend("additionalProperties" = false))]
+    SshConnect {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(
+            length(min = 1, max = 256),
+            regex(pattern = r"^[^\x00-\x1f\x7f-\x9f]+$")
+        )]
+        target: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            length(min = 1, max = 64),
+            regex(pattern = r"^[^\x00-\x1f\x7f-\x9f]+$")
+        )]
+        user: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "u16", range(min = 1, max = 65535))]
+        port: Option<u16>,
+        /// The `trustToken` of the `needs_trust` result whose key the person approved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            length(min = 16, max = 128),
+            regex(pattern = r"^[A-Za-z0-9_-]+$")
+        )]
+        trust_token: Option<String>,
+    },
+    /// Forget an SSH host GOAT added for an address: remove its alias and pinned key (`~/.ssh/goat2-hosts`). The
+    /// machine stays in the fleet until it is forgotten there. Local UI socket only.
+    #[serde(deserialize_with = "closed_ssh_forget")]
+    #[schemars(extend("additionalProperties" = false))]
+    SshForget {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(
+            length(min = 1, max = 256),
+            regex(pattern = r"^[^\x00-\x1f\x7f-\x9f]+$")
+        )]
+        alias: String,
+    },
     /// Check local and remote fleet machines for `goat2-host`, provider CLI, and OpenCodex updates.
     #[serde(deserialize_with = "closed_fleet_update_check")]
     #[schemars(extend("additionalProperties" = false))]
@@ -5455,6 +5644,9 @@ impl ClientFrame {
             | Self::StopThread {
                 client_request_id, ..
             }
+            | Self::StopHeldTurn {
+                client_request_id, ..
+            }
             | Self::StopAgents {
                 client_request_id, ..
             }
@@ -5630,6 +5822,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::GitRunAction {
+                client_request_id, ..
+            }
+            | Self::GitPull {
                 client_request_id, ..
             }
             | Self::GitCreateBranch {
@@ -5809,6 +6004,15 @@ impl ClientFrame {
             | Self::SshHostPrepare {
                 client_request_id, ..
             }
+            | Self::SshHostsList {
+                client_request_id, ..
+            }
+            | Self::SshConnect {
+                client_request_id, ..
+            }
+            | Self::SshForget {
+                client_request_id, ..
+            }
             | Self::FleetUpdateCheck {
                 client_request_id, ..
             }
@@ -5845,6 +6049,15 @@ pub struct MachineNewThreadOptions {
     pub providers: Vec<ServerProviderEntry>,
     /// Projects whose folders are inside a Git working tree.
     pub worktree_project_ids: Vec<crate::ProjectId>,
+}
+
+/// Outcome of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StopHeldTurnOutcome {
+    Stopped,
+    Stopping,
+    None,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -6063,6 +6276,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::GitActionResult")]
     pub git_action: Option<Box<crate::GitActionResult>>,
+    /// Result of `git_pull`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::GitPullResult")]
+    pub git_pull: Option<crate::GitPullResult>,
     /// Result of `git_create_branch`. Absent-only; null is invalid.
     #[serde(
         default,
@@ -6280,6 +6502,15 @@ pub struct CommandValue {
     #[ts(optional, as = "Option<Vec<crate::StopAgentResult>>")]
     #[schemars(with = "Vec<crate::StopAgentResult>", length(max = 256))]
     pub stop_agents: Option<Vec<crate::StopAgentResult>>,
+    /// Result of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "StopHeldTurnOutcome")]
+    pub stop_held_turn_outcome: Option<StopHeldTurnOutcome>,
     /// Result of `memory_list_files`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -6430,6 +6661,33 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::SshHostPrepareResult")]
     pub ssh_host_prepare: Option<Box<crate::SshHostPrepareResult>>,
+    /// Result of `ssh_hosts_list`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::SshHostList")]
+    pub ssh_hosts: Option<Box<crate::SshHostList>>,
+    /// Result of `ssh_connect`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::SshConnectResult")]
+    pub ssh_connect: Option<Box<crate::SshConnectResult>>,
+    /// Result of `ssh_forget`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::SshForgetResult")]
+    pub ssh_forget: Option<Box<crate::SshForgetResult>>,
     /// Result of `fleet_update_check`.
     #[serde(
         default,
@@ -6699,6 +6957,10 @@ pub enum HostFrame {
     /// Whole, live, non-persisted host status snapshot.
     HostStatus {
         sub_id: String,
+        /// True when the selected source-control text generator is ready.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        git_text_generation: bool,
         pressure: crate::HostPressure,
         disk: crate::HostDiskPressure,
         admission: crate::HostAdmission,
@@ -6762,6 +7024,11 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_secret_answers: bool,
+        /// This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,
+        /// `set_cards_open`, `subscribe_cards.options`). Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        push: bool,
         /// This host serves images, files and pages of a thread on another machine
         /// (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and
         /// this host streams its bytes over the direct peer link. Clients send `machine` on them only
@@ -6781,6 +7048,12 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         checkpoint_revert_markers: bool,
+        /// This host relays the live preview frames of a thread on another machine
+        /// (`subscribe_preview_frames` with `machine`). Clients send `machine` on it only when
+        /// this is true. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_preview: bool,
         /// True when this host can keep the machine awake while agents work (C5-35; v1 environment
         /// capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
         /// Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when
@@ -6826,6 +7099,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         forge: bool,
+        /// This host supports fast-forward Git pulls.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        git_pull: bool,
         /// True when this host serves metadata-only managed secrets WS commands (`list_secrets`,
         /// `create_secret`, `rotate_secret`, `revoke_secret`). Omitted when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -6842,6 +7119,11 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_thread_context: bool,
+        /// True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).
+        /// The UI draws Add a machine only then. Omitted when false, as a host before this field sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        ssh_connect: bool,
         /// Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
         /// importable state. Absent on Dev hosts or when no Dev data dir exists.
         #[serde(
@@ -6852,6 +7134,18 @@ pub enum HostFrame {
         #[ts(optional)]
         #[schemars(with = "crate::DevImportStatus")]
         dev_import: Option<crate::DevImportStatus>,
+        /// Route health of this host's provider instances: whether each reaches the model endpoint it routes
+        /// through (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has
+        /// nothing to say, which is also what a host before this field sends.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "crate::host_status::provider_routes",
+            serialize_with = "crate::host_status::serialize_provider_routes"
+        )]
+        #[ts(as = "Option<Vec<crate::ProviderRouteHealth>>", optional)]
+        #[schemars(length(min = 1, max = 64))]
+        provider_routes: Vec<crate::ProviderRouteHealth>,
     },
     /// This machine's paired phones, whole, on subscribe_phones and on every change (R-D); at most 8, sorted by id.
     /// Local UI socket only. Closed: an unknown member is refused.
@@ -7097,6 +7391,25 @@ pub enum HostFrame {
         sub_id: String,
         card: Box<ThreadCard>,
     },
+    /// Several changed cards at once, each as one `card_changed` would carry it, in the order they
+    /// would have gone (at most [crate::CARDS_CHANGED_MAX]). Sent only on a connection that turned
+    /// coalescing on (`set_push`).
+    CardsChanged {
+        sub_id: String,
+        #[schemars(length(min = 1, max = 256))]
+        cards: Vec<ThreadCard>,
+    },
+    /// How the threads folded under one launcher stand, on a `foldLaunched` cards subscription: sent
+    /// after the launcher's own card for every launcher with folded threads (again after each answer
+    /// for the client's cursor), then whenever the summary changes; `summary` absent when none is
+    /// folded under it any more.
+    LaunchFold {
+        sub_id: String,
+        launcher: crate::CardKey,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        summary: Option<crate::LaunchFoldSummary>,
+    },
     /// A deleted thread.
     CardRemoved {
         /// Forwarded origin; absent for this host.
@@ -7140,6 +7453,16 @@ pub enum HostFrame {
         #[ts(optional, as = "Option<Vec<RemoteCardsTruncated>>")]
         #[schemars(length(max = 256), extend("uniqueItems" = true))]
         remotes_truncated: Vec<RemoteCardsTruncated>,
+        /// `true`: `cursor.remotes` lists only the machines whose entry moved since this subscription's
+        /// previous `cards_caught_up`; the client replaces those entries (by `nodeId`) in the cursor it
+        /// holds and keeps the rest. Sent only on a connection that turned coalescing on (`set_push`),
+        /// where every flush of held cards ends with one `cards_caught_up`; never on the first one of a
+        /// subscription, nor on the first one after a machine left it, after any `cards_reset` (this
+        /// host's or a machine's) or after an answer for the client's cursor (those carry the whole
+        /// cursor). Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        delta: bool,
     },
     /// The first frame of every PEER stream (R-D; lane C review 2026-11-30): sent exactly once by the peer router
     /// (path /mesh/cards over the Pen 2 service stream goat2) before any other frame. Never sent on the UI socket;
@@ -8162,6 +8485,28 @@ closed_frame!(
     },
     |r: Raw| (r.req_id, r.client_request_id, r.hosts)
 );
+closed_frame!(closed_ssh_hosts_list, (String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+}, |r: Raw| (r.req_id, r.client_request_id));
+closed_frame!(
+    closed_ssh_connect,
+    (String, String, String, Option<String>, Option<u16>, Option<String>),
+    {
+        #[serde(deserialize_with = "client_frame_id")] req_id: String,
+        #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+        #[serde(deserialize_with = "crate::ssh_connect::ssh_target")] target: String,
+        #[serde(default, deserialize_with = "crate::ssh_connect::ssh_user_opt")] user: Option<String>,
+        #[serde(default, deserialize_with = "crate::ssh_connect::ssh_port_opt")] port: Option<u16>,
+        #[serde(default, deserialize_with = "crate::ssh_connect::ssh_trust_token_opt")] trust_token: Option<String>,
+    },
+    |r: Raw| (r.req_id, r.client_request_id, r.target, r.user, r.port, r.trust_token)
+);
+closed_frame!(closed_ssh_forget, (String, String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "crate::ssh_connect::ssh_target")] alias: String,
+}, |r: Raw| (r.req_id, r.client_request_id, r.alias));
 closed_frame!(
     closed_import_from_dev,
     (String, String),
@@ -8534,6 +8879,9 @@ closed_frame!(closed_restore_bot, (String, String, BotId), {
 closed_frame!(closed_delete_bot, (String, String, BotId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, bot_id: BotId
 }, |r: Raw| (r.req_id, r.client_request_id, r.bot_id));
+closed_frame!(closed_stop_held_turn, (String, String, ThreadId, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(deserialize_with = "client_frame_id")] native_turn_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.native_turn_id));
 closed_frame!(closed_stop_agents, (String, String, ThreadId, Option<crate::MachineRef>, Vec<crate::StopAgentTarget>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     #[serde(deserialize_with = "crate::stop_agents::targets")] targets: Vec<crate::StopAgentTarget>
@@ -8768,6 +9116,46 @@ fn closed_git_status<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GitStatus
         r.cwd,
         r.thread_id,
         r.include_pr,
+        r.machine,
+    ))
+}
+
+#[allow(clippy::type_complexity)]
+fn closed_git_pull<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<
+    (
+        String,
+        String,
+        crate::ProjectText,
+        Option<ThreadId>,
+        Option<crate::GitCwdOnlyIntent>,
+        Option<crate::MachineRef>,
+    ),
+    D::Error,
+> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.thread_id,
+        r.cwd_only_intent,
         r.machine,
     ))
 }

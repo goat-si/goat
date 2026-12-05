@@ -35,8 +35,8 @@ import type {
   GitStatusResult,
   PullRequestSummary,
 } from "@goat2/contracts-rs";
-import { decodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 import * as Cause from "effect/Cause";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -49,6 +49,7 @@ import {
   Goat2WireError,
   type makeGoat2Wire,
 } from "./wire.ts";
+import { decodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 
 type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
 type GitStatusListener = (status: GitStatusResult) => void;
@@ -322,7 +323,7 @@ function readGitStatus(
   includePr: boolean,
   threadId?: string,
 ): Effect.Effect<GitStatusResult, GitManagerError> {
-  return wire
+  const read = wire
     .command({ type: "git_status", cwd, includePr, ...(threadId ? { threadId } : {}) })
     .pipe(
       Effect.flatMap((value) =>
@@ -347,7 +348,30 @@ function readGitStatus(
             }),
       ),
     );
+  const remote = threadId === undefined ? null : decodeRemoteMachineThreadId(threadId);
+  if (remote === null) return read;
+  // A thread on another machine is read there through the host: its read is bounded here, so the phone shows an error
+  // with Retry instead of loading forever when that request is never answered (web: client.ts gitStatus).
+  const seconds = Math.ceil(remoteGitStatusBound.ms / 1000);
+  return read.pipe(
+    Effect.timeoutOption(Duration.millis(remoteGitStatusBound.ms)),
+    Effect.flatMap((answer) =>
+      Option.isSome(answer)
+        ? Effect.succeed(answer.value)
+        : Effect.fail(
+            new GitManagerError({
+              operation: "git_status",
+              cwd,
+              detail: `The machine running this thread did not answer in ${seconds} s.`,
+            }),
+          ),
+    ),
+  );
 }
+
+/** How long a git_status of a thread on another machine may take (above the host's 30 s bound on a peer request,
+ * DEFAULT_PEER_RPC_TIMEOUT in goat2-host-core remote_dispatch.rs:68). Tests shorten it. */
+export const remoteGitStatusBound = { ms: 40_000 };
 
 export function refreshGoat2VcsStatus(
   wire: Wire,
@@ -762,17 +786,12 @@ export function removeGoat2VcsWorktree(
     );
 }
 
-/** GOAT 1 `VcsPullResult`, packages/contracts/src/git.ts:358-363 @ 064e2b2814d. */
-type PendingGitPullResult = VcsPullResult;
-
 /** A host must explicitly opt in; missing or malformed capability fails closed. */
-export function hostSupportsGitPull(frame: unknown): boolean {
-  return (
-    typeof frame === "object" && frame !== null && "gitPull" in frame && frame.gitPull === true
-  );
+export function hostSupportsGitPull(frame: Extract<import("./frames.ts").HostFrame, { type: "host_status" }>): boolean {
+  return frame.gitPull === true;
 }
 
-function parseGitPullResult(value: unknown): PendingGitPullResult | null {
+function parseGitPullResult(value: unknown): VcsPullResult | null {
   if (typeof value !== "object" || value === null || !("gitPull" in value)) return null;
   const result = value.gitPull;
   if (
@@ -781,9 +800,9 @@ function parseGitPullResult(value: unknown): PendingGitPullResult | null {
   ) return null;
   if (
     (result.status !== "pulled" && result.status !== "skipped_up_to_date") ||
-    typeof result.refName !== "string" || result.refName.trim().length === 0 ||
+    typeof result.refName !== "string" || /^[\t\n\v\f\r ]*$/.test(result.refName) ||
     (result.upstreamRef !== null &&
-      (typeof result.upstreamRef !== "string" || result.upstreamRef.trim().length === 0))
+      (typeof result.upstreamRef !== "string" || /^[\t\n\v\f\r ]*$/.test(result.upstreamRef)))
   ) return null;
   return { status: result.status, refName: result.refName, upstreamRef: result.upstreamRef };
 }
@@ -793,16 +812,14 @@ export function pullGoat2VcsBranch(
   input: VcsPullInput & { readonly threadId?: string },
 ): Effect.Effect<VcsPullResult, GitCommandError> {
   return Effect.gen(function* () {
-    if (input.threadId && decodeRemoteMachineThreadId(input.threadId)) return yield* Effect.fail(new Error("Pull on a remote machine is not available from here yet. Use its terminal."));
     const status = yield* wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.runHead);
-    if (Option.isNone(status) || !hostSupportsGitPull(status.value)) {
+    if (Option.isNone(status) || status.value.type !== "host_status" || !hostSupportsGitPull(status.value)) {
       return yield* Effect.fail(
         new Error("Branch is behind upstream. Pull or rebase in a terminal first."),
       );
     }
-    // The wire variant lands with W2; the capability check prevents sending it to older hosts.
-    const body = { type: "git_pull", cwd: input.cwd } as unknown as Parameters<Wire["command"]>[0];
-    const value = yield* wire.command(body);
+    // A remote thread's pull leaves with its own id and machine (wire scopeRemoteThreadCommand, git_pull OWNER).
+    const value = yield* wire.command({ type: "git_pull", cwd: input.cwd, ...(input.threadId ? { threadId: input.threadId } : { cwdOnlyIntent: "project" as const }) });
     const result = parseGitPullResult(value);
     if (!result) return yield* Effect.fail(new Error("Invalid git pull response from host."));
     return result;
