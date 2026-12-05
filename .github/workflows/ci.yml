@@ -459,24 +459,10 @@ jobs:
 
   hygiene:
     name: Repo Hygiene
-    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
+    # Pure git/python hygiene checks (0 Rust/pnpm install): ubuntu-latest starts in ~2s instead of waiting for a lidge JIT slot and frees a lidge slot for heavy builds.
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      # Self-hosted only: see "Prepare the lidge slot" above jobs.
-      - name: Prepare the lidge slot
-        if: ${{ runner.environment == 'self-hosted' }}
-        working-directory: ${{ github.workspace }}
-        run: |
-          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-          mkdir -p /tmp/t
-          {
-            echo CARGO_BUILD_JOBS=8
-            echo RUST_TEST_THREADS=8
-            echo VITEST_MAX_WORKERS=6
-            echo GOMAXPROCS=8
-            echo TMPDIR=/tmp/t
-          } >> "$GITHUB_ENV"
-
       - uses: actions/checkout@v4
 
       - name: Reject *.dSYM bundles

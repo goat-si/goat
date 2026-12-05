@@ -1437,7 +1437,8 @@ mod tests {
         let visuals_preview = orchestration(|p| matches!(p, "html.preview" | "html.render"));
         assert!(visuals_preview.contains("NEVER call `html.preview` by default"));
         assert!(
-            !visuals_preview.contains("check an HTML page (or path) with `html.preview`, then publish"),
+            !visuals_preview
+                .contains("check an HTML page (or path) with `html.preview`, then publish"),
             "legacy mandatory preview rule must be removed"
         );
     }

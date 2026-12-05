@@ -45,7 +45,7 @@ afterEach(() => {
 
 describe("Part 12 Visualize — Static Security, CSP & Clean-Slate Invariants", () => {
   const auditedSources: ReadonlyArray<readonly [string, string]> = [
-    ["LiveVisualFrame.tsx", "../LiveVisualFrame.tsx"],
+    ["LiveVisualFrame.tsx", "../../../seam/components/chat/LiveVisualFrame.tsx"],
     ["HtmlRenderFrame.tsx", "../HtmlRenderFrame.tsx"],
     ["HtmlRenderDialog.tsx", "../HtmlRenderDialog.tsx"],
     ["BrowserDocumentFrame.tsx", "../../files/BrowserDocumentFrame.tsx"],
@@ -88,7 +88,7 @@ describe("Part 12 Visualize — Static Security, CSP & Clean-Slate Invariants", 
     expect(GOAT_VIZ_CSP).toContain("form-action 'none'");
     expect(GOAT_VIZ_CSP).not.toContain("https:");
 
-    const frameSrc = readWorkspaceFile("../LiveVisualFrame.tsx");
+    const frameSrc = readWorkspaceFile("../../../seam/components/chat/LiveVisualFrame.tsx");
     expect(frameSrc).toContain('sandbox="allow-scripts allow-forms"');
     expect(frameSrc).toContain('referrerPolicy="no-referrer"');
     expect(frameSrc).toContain("layout style");

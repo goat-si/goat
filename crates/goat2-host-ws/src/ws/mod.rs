@@ -9751,7 +9751,10 @@ mod tests {
         assert_eq!(frame["itemId"], "widget-1");
         assert_eq!(frame["streamKind"], "widget_html");
         assert_eq!(frame["offset"], 0);
-        assert_eq!(frame["text"], "<div class=\"card\"><span>Hello</span></div>");
+        assert_eq!(
+            frame["text"],
+            "<div class=\"card\"><span>Hello</span></div>"
+        );
 
         // 2. Exceeding 256 KiB caps the live widget buffer with the truncation marker
         // and drops subsequent deltas without desyncing offsets.
