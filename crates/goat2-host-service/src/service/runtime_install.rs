@@ -980,4 +980,4 @@ pub fn version_command(install: &RuntimeInstall, login_path: &str) -> String {
 
 #[cfg(test)]
 #[path = "runtime_install_tests.rs"]
-mod tests;
+pub(crate) mod tests;

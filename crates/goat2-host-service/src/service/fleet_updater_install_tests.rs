@@ -173,7 +173,11 @@ impl Machine {
 
     fn record(&self, dirs: &[&Path]) {
         let mut path: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
-        path.push("/usr/bin:/bin".into());
+        path.push(
+            crate::service::runtime_install::tests::fixture_tools(&self.root)
+                .display()
+                .to_string(),
+        );
         write_record(
             &self.data,
             &RuntimeLocations {
