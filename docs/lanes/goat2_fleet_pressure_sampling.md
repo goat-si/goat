@@ -47,6 +47,10 @@ can omit the field. A missing or stale reading cannot prove recovery.
   scoped Clippy and ratchets passed. On the Mac mini the two saturated-volume OFF/ON
   tests, 22 disk integration tests and 24 admission tests passed. Native Foundation
   thermal state at rest was 0 and the product returned `Some(false)`.
+- On the refreshed critical head `6b7d9377c2f`, Mac admission passed 24/24, saturated-disk
+  OFF/ON passed 2/2 and generated contracts passed 6/6. Linux passed formatting,
+  generated contracts (6), host-status contracts (10), queued-thread UI tests (10) and
+  web typecheck. These are the checks for the train 45 handoff.
 - On the **unlanded** publication head `043b2fd35`, Linux passed 929 host-core tests
   (two unrelated ignored), 90 host-kit, 24 admission and 5 Rust seam tests, plus
   formatting, scoped Clippy and ratchets. Tests check that in-bucket raw data stays
