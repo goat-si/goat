@@ -134,7 +134,10 @@ fn tab_event_metadata_is_optional_non_null_and_bounded() {
         for bad in [json!(null), json!("x".repeat(4097))] {
             let mut value = base.clone();
             value[field] = bad;
-            assert!(serde_json::from_value::<ClientFrame>(value).is_err(), "{field} must reject null and oversized values");
+            assert!(
+                serde_json::from_value::<ClientFrame>(value).is_err(),
+                "{field} must reject null and oversized values"
+            );
         }
     }
 }

@@ -5180,10 +5180,12 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         #[schemars(with = "String")]
+        #[schemars(length(max = 4096))]
         title: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         #[schemars(with = "String")]
+        #[schemars(length(max = 4096))]
         url: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -8824,18 +8826,20 @@ pub enum HostFrame {
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
+            deserialize_with = "present_owner_metadata"
         )]
         #[ts(optional)]
         #[schemars(with = "String")]
+        #[schemars(length(max = 4096))]
         title: Option<String>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
+            deserialize_with = "present_owner_metadata"
         )]
         #[ts(optional)]
         #[schemars(with = "String")]
+        #[schemars(length(max = 4096))]
         url: Option<String>,
         /// True on a closing transition; the tab is absent from later replays.
         #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
@@ -9469,6 +9473,15 @@ closed_frame!(closed_close_permission_guide, crate::screen_relay::ScreenRelayReq
 closed_frame!(closed_screen_tab_cancel, crate::screen_relay::ScreenRelayRequestId, {
     id: crate::screen_relay::ScreenRelayRequestId
 }, |r: Raw| r.id);
+fn present_owner_metadata<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    let value = String::deserialize(d)?;
+    if value.chars().count() > 4096 {
+        return Err(serde::de::Error::custom("invalid browser owner metadata"));
+    }
+    Ok(Some(value))
+}
 #[allow(clippy::type_complexity)]
 fn closed_screen_tab_event<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -9496,9 +9509,9 @@ fn closed_screen_tab_event<'de, D: serde::Deserializer<'de>>(
         kind: crate::screen_relay::ScreenTabEventKind,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         controller: Option<crate::screen_relay::ScreenTabController>,
-        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        #[serde(default, deserialize_with = "present_owner_metadata")]
         title: Option<String>,
-        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        #[serde(default, deserialize_with = "present_owner_metadata")]
         url: Option<String>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         reset: Option<crate::screen_relay::ScreenTabReset>,

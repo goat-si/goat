@@ -10668,6 +10668,7 @@
           "$ref": "#/$defs/ScreenRelayThreadKey"
         },
         "title": {
+          "maxLength": 4096,
           "type": "string"
         },
         "type": {
@@ -10675,6 +10676,7 @@
           "type": "string"
         },
         "url": {
+          "maxLength": 4096,
           "type": "string"
         }
       },

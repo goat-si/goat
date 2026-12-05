@@ -46,7 +46,10 @@ fn agent_owner_metadata_rejects_oversized_or_null_values() {
         for bad in [json!(null), json!("x".repeat(4097))] {
             let mut value = base.clone();
             value[field] = bad;
-            assert!(serde_json::from_value::<HostFrame>(value).is_err(), "{field} must be non-null and bounded");
+            assert!(
+                serde_json::from_value::<HostFrame>(value).is_err(),
+                "{field} must be non-null and bounded"
+            );
         }
     }
 }

@@ -402,7 +402,7 @@ export function createAutomationPorts(deps: {
     const raw = state && state.navStatus.kind !== "Idle" ? state.navStatus : null;
     const canReportMetadata = ownerReport && metadataSubscribers.has(tab.threadKey) && tab.controller === "agent" && !tab.closed && raw;
     const metadata = canReportMetadata && !("kind" in primarySessions.masking(tab.threadKey))
-      ? maskAndAdmitStrings(metadataSessions, tab.threadKey, [raw.url, raw.title], DEFAULT_OBSERVATION_LIMITS.maxUrlChars, DEFAULT_OBSERVATION_LIMITS.maxTextChars)
+      ? maskAndAdmitStrings(metadataSessions, tab.threadKey, [raw.url, raw.title], 4096, DEFAULT_OBSERVATION_LIMITS.maxTextChars)
       : null;
     const event: AutomationEvent = {
       kind: "state",

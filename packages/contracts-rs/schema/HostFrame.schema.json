@@ -25196,6 +25196,7 @@
         },
         "title": {
           "description": "Redacted navigation metadata, present only for an agent-owned tab.",
+          "maxLength": 4096,
           "type": "string"
         },
         "type": {
@@ -25203,6 +25204,7 @@
           "type": "string"
         },
         "url": {
+          "maxLength": 4096,
           "type": "string"
         }
       },
