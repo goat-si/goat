@@ -5492,5 +5492,18 @@
   "usage.tokens.heroThreadOne": "Token über {count} Thread",
   "usage.tokens.heroThreadOther": "Token über {count} Threads",
   "usage.tokens.heroSessionOne": "Token über {count} Sitzung",
-  "usage.tokens.heroSessionOther": "Token über {count} Sitzungen"
+  "usage.tokens.heroSessionOther": "Token über {count} Sitzungen",
+  "chart.renderingDefault": "Diagramm wird gerendert…",
+  "chart.renderingNamed": "{title} wird gerendert…",
+  "chart.streaming": "Streaming…",
+  "chart.copiedJson": "Diagramm-JSON kopiert",
+  "chart.copyJson": "Diagramm-JSON kopieren",
+  "chart.inspect": "Datenpunkte berühren oder anklicken, um Werte anzusehen",
+  "chart.legend": "Diagrammlegende",
+  "chart.bar": "Balkendiagramm",
+  "chart.line": "Liniendiagramm",
+  "chart.area": "Flächendiagramm",
+  "chart.pie": "Kreisdiagramm",
+  "chart.donut": "Ringdiagramm",
+  "chart.scatter": "Streudiagramm"
 }

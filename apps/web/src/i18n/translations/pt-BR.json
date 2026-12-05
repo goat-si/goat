@@ -5492,5 +5492,18 @@
   "usage.tokens.heroThreadOne": "tokens em {count} conversa",
   "usage.tokens.heroThreadOther": "tokens em {count} conversas",
   "usage.tokens.heroSessionOne": "tokens em {count} sessão",
-  "usage.tokens.heroSessionOther": "tokens em {count} sessões"
+  "usage.tokens.heroSessionOther": "tokens em {count} sessões",
+  "chart.renderingDefault": "Renderizando gráfico…",
+  "chart.renderingNamed": "Renderizando {title}…",
+  "chart.streaming": "Transmitindo…",
+  "chart.copiedJson": "JSON do gráfico copiado",
+  "chart.copyJson": "Copiar JSON do gráfico",
+  "chart.inspect": "Passe o mouse ou clique nos pontos para ver os valores",
+  "chart.legend": "Legenda do gráfico",
+  "chart.bar": "gráfico de barras",
+  "chart.line": "gráfico de linhas",
+  "chart.area": "gráfico de área",
+  "chart.pie": "gráfico de pizza",
+  "chart.donut": "gráfico de rosca",
+  "chart.scatter": "gráfico de dispersão"
 }

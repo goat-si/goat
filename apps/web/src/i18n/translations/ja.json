@@ -5492,5 +5492,18 @@
   "usage.tokens.heroThreadOne": "{count} スレッドのトークン",
   "usage.tokens.heroThreadOther": "{count} スレッドのトークン",
   "usage.tokens.heroSessionOne": "{count} セッションのトークン",
-  "usage.tokens.heroSessionOther": "{count} セッションのトークン"
+  "usage.tokens.heroSessionOther": "{count} セッションのトークン",
+  "chart.renderingDefault": "グラフを描画中…",
+  "chart.renderingNamed": "{title} を描画中…",
+  "chart.streaming": "ストリーミング中…",
+  "chart.copiedJson": "グラフ JSON をコピーしました",
+  "chart.copyJson": "グラフ JSON をコピー",
+  "chart.inspect": "データ点にカーソルを合わせるかクリックして値を確認",
+  "chart.legend": "グラフの凡例",
+  "chart.bar": "棒グラフ",
+  "chart.line": "折れ線グラフ",
+  "chart.area": "面グラフ",
+  "chart.pie": "円グラフ",
+  "chart.donut": "ドーナツグラフ",
+  "chart.scatter": "散布図"
 }

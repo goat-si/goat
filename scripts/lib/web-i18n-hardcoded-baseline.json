@@ -31,15 +31,5 @@
   ],
   "apps/web/src/threads/ThreadMode.tsx": [
     "Working for {}"
-  ],
-  "apps/web/src/v1/seam/components/chat/ChartJsonCard.tsx": [
-    "Rendering",
-    "chart",
-    "Streaming…",
-    "Copied chart JSON",
-    "Copy chart JSON",
-    "Hover or click data points to inspect values",
-    "Chart legend",
-    "{} chart"
   ]
 }

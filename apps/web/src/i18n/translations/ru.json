@@ -5492,5 +5492,18 @@
   "usage.tokens.heroThreadOne": "токены в {count} треде",
   "usage.tokens.heroThreadOther": "токены в {count} тредах",
   "usage.tokens.heroSessionOne": "токены в {count} сессии",
-  "usage.tokens.heroSessionOther": "токены в {count} сессиях"
+  "usage.tokens.heroSessionOther": "токены в {count} сессиях",
+  "chart.renderingDefault": "Построение диаграммы…",
+  "chart.renderingNamed": "Построение: {title}…",
+  "chart.streaming": "Потоковая передача…",
+  "chart.copiedJson": "JSON диаграммы скопирован",
+  "chart.copyJson": "Копировать JSON диаграммы",
+  "chart.inspect": "Наведите курсор или нажмите на точки, чтобы увидеть значения",
+  "chart.legend": "Легенда диаграммы",
+  "chart.bar": "столбчатая диаграмма",
+  "chart.line": "линейная диаграмма",
+  "chart.area": "диаграмма с областями",
+  "chart.pie": "круговая диаграмма",
+  "chart.donut": "кольцевая диаграмма",
+  "chart.scatter": "точечная диаграмма"
 }

@@ -5492,5 +5492,18 @@
   "usage.tokens.heroThreadOne": "tokens across {count} thread",
   "usage.tokens.heroThreadOther": "tokens across {count} threads",
   "usage.tokens.heroSessionOne": "tokens across {count} session",
-  "usage.tokens.heroSessionOther": "tokens across {count} sessions"
+  "usage.tokens.heroSessionOther": "tokens across {count} sessions",
+  "chart.renderingDefault": "Rendering chart…",
+  "chart.renderingNamed": "Rendering {title}…",
+  "chart.streaming": "Streaming…",
+  "chart.copiedJson": "Copied chart JSON",
+  "chart.copyJson": "Copy chart JSON",
+  "chart.inspect": "Hover or click data points to inspect values",
+  "chart.legend": "Chart legend",
+  "chart.bar": "bar chart",
+  "chart.line": "line chart",
+  "chart.area": "area chart",
+  "chart.pie": "pie chart",
+  "chart.donut": "donut chart",
+  "chart.scatter": "scatter chart"
 }

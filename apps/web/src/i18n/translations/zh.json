@@ -5492,5 +5492,18 @@
   "usage.tokens.heroThreadOne": "{count} 个线程的令牌",
   "usage.tokens.heroThreadOther": "{count} 个线程的令牌",
   "usage.tokens.heroSessionOne": "{count} 个会话的令牌",
-  "usage.tokens.heroSessionOther": "{count} 个会话的令牌"
+  "usage.tokens.heroSessionOther": "{count} 个会话的令牌",
+  "chart.renderingDefault": "正在呈现图表…",
+  "chart.renderingNamed": "正在呈现 {title}…",
+  "chart.streaming": "正在流式传输…",
+  "chart.copiedJson": "已复制图表 JSON",
+  "chart.copyJson": "复制图表 JSON",
+  "chart.inspect": "将鼠标悬停在数据点上或点击以查看数值",
+  "chart.legend": "图表图例",
+  "chart.bar": "条形图",
+  "chart.line": "折线图",
+  "chart.area": "面积图",
+  "chart.pie": "饼图",
+  "chart.donut": "环形图",
+  "chart.scatter": "散点图"
 }
