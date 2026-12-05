@@ -18,6 +18,22 @@ const CLIENT_FILE: &str = "client.json";
 const CLIENT_MARKER: &str = "client.initialized";
 const KEYBINDINGS_FILE: &str = "keybindings.json";
 
+#[cfg(test)]
+thread_local! {
+    /// Test fault: the next client.json write on this thread fails as an I/O error would.
+    pub(crate) static FAIL_NEXT_CLIENT_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn write_client_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_NEXT_CLIENT_WRITE.with(|f| f.replace(false)) {
+        return Err(std::io::Error::other(
+            "injected client settings write failure",
+        ));
+    }
+    atomic_write(path, bytes)
+}
+
 /// Why [AppearanceStore::replace_keybindings] wrote nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeybindingsSaveError {
@@ -51,10 +67,13 @@ impl AppearanceStore {
 
         let client_present = client_path.exists();
         let marker_path = client_path.with_file_name(CLIENT_MARKER);
+        // The marker is written only after client.json was saved once, so marker without file means the saved
+        // file was deleted; a first write that never completed leaves no marker and stays a fresh install.
         let client_exists = client_present || marker_path.exists();
-        let (client_settings, mut client_frozen) = load_client_file(&client_path);
+        let (client_settings, client_frozen) = load_client_file(&client_path);
         if client_present && let Err(error) = ensure_client_marker(&client_path) {
-            client_frozen = Some(format!("client settings marker unavailable: {error}"));
+            // The file itself is there and readable: keep serving it and mark it on the next write or start.
+            tracing::warn!(%error, "client settings marker unavailable; retried on the next write");
         }
         let (bindings, keybindings_frozen) = load_keybindings_file(&keybindings_path);
 
@@ -293,14 +312,15 @@ impl AppearanceStore {
             serde_json::to_value(envelope.settings).map_err(|e| e.to_string())?,
         );
         let bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
-        ensure_client_marker(&self.client.path)
-            .map_err(|e| format!("client settings marker unavailable: {e}"))?;
-        self.client_exists
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        atomic_write(&self.client.path, &bytes)
+        // client.json first, then the marker: an interrupted or failed first write leaves no marker, so it can
+        // never be mistaken for a deleted file (that would refuse reads on every later start).
+        write_client_file(&self.client.path, &bytes)
             .map_err(|e| format!("appearance settings not saved: {e}"))?;
         self.client_exists
             .store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Err(error) = ensure_client_marker(&self.client.path) {
+            tracing::warn!(%error, "client settings saved; marker retried on the next write or start");
+        }
         self.client.current.send_replace(next.clone());
         Ok(next)
     }
@@ -849,6 +869,37 @@ mod client_preferences_tests {
                 .unwrap()
                 .default_model_selection
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn interrupted_first_write_recovers_after_restart_but_a_deleted_saved_file_stays_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let started: ClientPreferencesPatch = serde_json::from_value(
+            serde_json::json!({"onboardingStartedAt":"2026-12-05T00:00:00Z"}),
+        )
+        .unwrap();
+        let first = AppearanceStore::open(dir.path());
+        FAIL_NEXT_CLIENT_WRITE.with(|f| f.set(true));
+        assert!(first.update_preferences(started.clone()).is_err());
+        // The same process keeps working after the failed first write.
+        assert!(first.read_preferences().is_ok());
+        drop(first);
+        // Restart: nothing was saved, so this is still a fresh install, not a deleted file.
+        let restarted = AppearanceStore::open(dir.path());
+        assert_eq!(restarted.read_preferences().unwrap(), Default::default());
+        let saved = restarted.update_preferences(started).unwrap();
+        assert_eq!(
+            saved.onboarding_started_at.as_deref(),
+            Some("2026-12-05T00:00:00Z")
+        );
+        drop(restarted);
+        // A file that was saved and then deleted is still refused, before and after a restart.
+        std::fs::remove_file(dir.path().join("settings/client.json")).unwrap();
+        assert!(
+            AppearanceStore::open(dir.path())
+                .read_preferences()
+                .is_err()
         );
     }
 

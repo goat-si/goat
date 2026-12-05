@@ -6449,12 +6449,17 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             if let Some(bot) = crate::bot::registry::bot_of_thread(host, &thread_id)
                 && bot.role == goat2_contracts::BotRole::Main
             {
-                let prefs = host.inner.appearance.read_preferences().map_err(|_| {
-                    command_error(Reason::NotAvailable, "Could not read client preferences.")
-                })?;
-                if (prefs.onboarding_started_at.is_some()
-                    || prefs.onboarding_completed_at.is_some())
-                    && crate::bot::registry::default_model_chosen_by_host(host, &bot)
+                // Unreadable preferences (newer or corrupt file, deleted saved file) never block the main bot:
+                // they cannot show a welcome in progress, and the web asks for a model before its first send.
+                let prefs = host
+                    .inner
+                    .appearance
+                    .read_preferences()
+                    .inspect_err(|error| tracing::warn!(%error, "client preferences unreadable; main-bot send guard skipped"))
+                    .ok();
+                if prefs.is_some_and(|prefs| {
+                    prefs.onboarding_started_at.is_some() || prefs.onboarding_completed_at.is_some()
+                }) && crate::bot::registry::default_model_chosen_by_host(host, &bot)
                 {
                     return Err(command_error(
                         Reason::NotAllowed,
@@ -11282,20 +11287,59 @@ mod dedupe_tests {
             };
             let frame = serde_json::from_value(serde_json::json!({"type":"send_input","reqId":"r","clientRequestId":"send","threadId":thread,"text":"hello","mode":"followup"})).unwrap();
             let result = host.command(frame).await;
-            if case == "unreadable" || case == "history" {
-                assert_eq!(
-                    result.unwrap_err().reason,
-                    if case == "history" {
-                        "not_allowed"
-                    } else {
-                        "not_available"
-                    }
-                );
+            // A corrupt client.json is never a welcome in progress: the main bot keeps working.
+            if case == "history" {
+                assert_eq!(result.unwrap_err().reason, "not_allowed");
             } else {
                 assert!(result.is_ok(), "{case}: {result:?}");
             }
             host.shutdown().await;
         }
+    }
+
+    #[tokio::test]
+    async fn onboarding_interrupted_first_settings_write_does_not_block_main_sends_after_restart() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            let (store, _) = LaneAStore::open(dir.path()).unwrap();
+            Host::open(
+                HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+                Arc::new(store),
+                Arc::new(FakeEngine::new(FakeScript::default())),
+                StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap()
+        };
+        let host = open();
+        host.start(&[]).await.unwrap();
+        crate::appearance::store::FAIL_NEXT_CLIENT_WRITE.with(|f| f.set(true));
+        let started: goat2_contracts::ClientPreferencesPatch = serde_json::from_value(
+            serde_json::json!({"onboardingStartedAt":"2026-12-05T00:00:00Z"}),
+        )
+        .unwrap();
+        assert!(host.inner.appearance.update_preferences(started).is_err());
+        host.shutdown().await;
+        // Release the thread store's lock before the restart opens it again.
+        drop(host);
+
+        let host = open();
+        host.start(&[]).await.unwrap();
+        assert!(host.inner.appearance.read_preferences().is_ok());
+        let main = host
+            .bots_snapshot()
+            .into_iter()
+            .find(|b| b.role == goat2_contracts::BotRole::Main)
+            .unwrap();
+        let frame = serde_json::from_value(serde_json::json!({"type":"send_input","reqId":"r","clientRequestId":"send","threadId":main.session_thread_id,"text":"hello","mode":"followup"})).unwrap();
+        let result = host.command(frame).await;
+        assert!(result.is_ok(), "{result:?}");
+        host.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
