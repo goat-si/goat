@@ -141,6 +141,14 @@ describe("Fleet machine connection path", () => {
     expect(cell(container, "b-node")).toBe("Connected");
   });
 
+  it.each([99, 100, 101])("warns at the reported fleet and device thresholds: %i", (bytes) => {
+    const data = { ...fleet, relay: { bytesToday: bytes, capBytes: 100, deviceWarningBytes: 100, perMachineBytes: { "d-node": bytes } } };
+    const container = mount(data);
+    expect(container.querySelector('[data-fleet-relay-warning]') !== null).toBe(bytes >= 100);
+    expect(container.querySelector('[data-fleet-device-relay-warning="d-node"]') !== null).toBe(bytes >= 100);
+    expect(cell(container, "b-node")).toBe("Connected");
+  });
+
   it("names the relay under a relayed machine in the graph, as GOAT 1 names its Pen machines (via …)", () => {
     const container = mount(fleet);
     const nodeTexts = (name: string) => {
