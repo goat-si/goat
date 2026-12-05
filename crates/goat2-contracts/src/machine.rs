@@ -1,7 +1,7 @@
 //! Part 4 machine, fleet and mesh contracts. HostJsonFile is disk-only.
 //! Records received from other machines ignore unknown fields for version compatibility;
 //! client-to-host command inputs remain closed. MeshCache preserves unknown disk fields.
-use crate::{HostAdmission, HostDiskPressure, HostPressure};
+use crate::{HostAdmission, HostDiskPressure, HostFolderNotResponding, HostPressure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use ts_rs::TS;
@@ -430,6 +430,12 @@ pub struct HostSample {
     pub heavy_slots: u32,
     pub pressure: HostPressure,
     pub admission: HostAdmission,
+    /// Folders on that machine whose disk checks do not answer (P0 2026-12-05), at most 32; absent
+    /// when none (and from hosts before it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<HostFolderNotResponding>>")]
+    #[schemars(length(max = 32))]
+    pub folders_not_responding: Vec<HostFolderNotResponding>,
 }
 impl<'de> Deserialize<'de> for HostSample {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -449,8 +455,13 @@ impl<'de> Deserialize<'de> for HostSample {
             heavy_slots: u32,
             pressure: HostPressure,
             admission: HostAdmission,
+            #[serde(default)]
+            folders_not_responding: Vec<HostFolderNotResponding>,
         }
         let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid HostSample"))?;
+        if r.folders_not_responding.len() > 32 {
+            return Err(serde::de::Error::custom("invalid HostSample"));
+        }
         Ok(Self {
             cpu_percent: r.cpu_percent,
             memory_used_bytes: r.memory_used_bytes,
@@ -461,6 +472,7 @@ impl<'de> Deserialize<'de> for HostSample {
             heavy_slots: r.heavy_slots,
             pressure: r.pressure,
             admission: r.admission,
+            folders_not_responding: r.folders_not_responding,
         })
     }
 }

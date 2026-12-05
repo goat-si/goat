@@ -92,6 +92,27 @@ pub struct HostDiskPressure {
     pub total_bytes: u64,
 }
 
+/// A folder on this host whose disk checks did not answer in time (the host's bounded folder
+/// probes, P0 2026-12-05): requests for it answer `workspace_not_responding` at once until it
+/// answers again. On macOS the usual cause is a privacy (TCC) prompt nobody answered, for example
+/// after an update moved the host binary and its Full Disk Access grant no longer applies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HostFolderNotResponding {
+    #[schemars(length(min = 1, max = 4096))]
+    pub path: String,
+    /// When its stuck check started (or the last one timed out).
+    #[schemars(regex(pattern = crate::serde_util::RFC3339_PATTERN))]
+    pub since: String,
+    /// The host runs on macOS: the likely cause is a privacy prompt waiting for approval.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub likely_macos_permission: bool,
+    /// What the person can do, written by the host for every client alike.
+    #[schemars(length(min = 1, max = 1000))]
+    pub hint: String,
+}
+
 /// waitingThreadIds lists threads whose next run is held by pressure, oldest first, capped at 1000.
 /// Waiting is the true count, so waitingThreadIds may be truncated.
 /// maxRuns is null without a fixed cap, and is set only by GOAT2_MAX_RUNS or tests.

@@ -145,6 +145,23 @@ struct Gate {
 /// Called (outside the gate's lock) each time a probe of a folder times out; the host logs it.
 static NOT_RESPONDING_HOOK: OnceLock<fn(&Path)> = OnceLock::new();
 
+/// Bumped each time a folder starts or stops answering "not responding" (a probe timed out, or a
+/// stuck probe returned), so the host can refresh what it shows people (host_status).
+fn changes() -> &'static tokio::sync::watch::Sender<u64> {
+    static CHANGES: OnceLock<tokio::sync::watch::Sender<u64>> = OnceLock::new();
+    CHANGES.get_or_init(|| tokio::sync::watch::channel(0).0)
+}
+
+fn changed() {
+    changes().send_modify(|n| *n = n.wrapping_add(1));
+}
+
+/// Wakes on every change of [not_responding_folders] (a backoff that runs out wakes nobody: poll
+/// while the list is not empty).
+pub fn watch_changes() -> tokio::sync::watch::Receiver<u64> {
+    changes().subscribe()
+}
+
 /// Install the host's "folder not responding" notice (the first install wins). The gate lives
 /// in this layer-0 crate so every host crate (checkpoint included) can bound its folder probes;
 /// logging stays with the host.
@@ -235,8 +252,14 @@ impl Gate {
     fn finished(&self, key: &Path, op: &Op) {
         let mut folders = self.lock();
         op.finished.store(true, Ordering::SeqCst);
-        if let Some(folder) = folders.map.get_mut(key) {
-            folder.running.remove(&op.id);
+        let was_stuck = folders
+            .map
+            .get_mut(key)
+            .and_then(|folder| folder.running.remove(&op.id))
+            .is_some_and(|run| run.timed_out || run.started.elapsed() >= PROBE_TIMEOUT);
+        drop(folders);
+        if was_stuck {
+            changed();
         }
     }
 
@@ -261,6 +284,7 @@ impl Gate {
         });
         folder.since = started.or(folder.since).or_else(|| Some(SystemTime::now()));
         drop(folders);
+        changed();
         if let Some(hook) = NOT_RESPONDING_HOOK.get() {
             hook(key);
         }

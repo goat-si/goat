@@ -291,6 +291,8 @@ pub struct HostStatusValue {
     pub provider_routes: Vec<goat2_contracts::ProviderRouteHealth>,
     /// The selected source-control text generator is ready.
     pub git_text_generation: bool,
+    /// Folders whose disk checks do not answer in time (fs_gate), oldest first, at most 32.
+    pub folders_not_responding: Vec<goat2_contracts::HostFolderNotResponding>,
 }
 
 /// A card index change, broadcast to every `subscribe_cards`. `Reset`: the host's card relay fell

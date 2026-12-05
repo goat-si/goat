@@ -388,6 +388,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         pressure: value.pressure,
         disk: value.disk,
         admission: value.admission,
+        folders_not_responding: value.folders_not_responding,
         phones: None,
         workspace_files_thread_scope: false,
         remote_panels: false,

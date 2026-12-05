@@ -57,6 +57,15 @@ describe("host load (P1-03.7 c, upstream #44713/#44714)", () => {
     expect(strainedMachines(null, true)).toEqual([]);
   });
 
+  it("warns for a machine whose workspace folders do not answer, with the host's hint, even without pressure", () => {
+    const stuck = { ...sample(), foldersNotResponding: [{ path: "/Volumes/GOAT2/wt", since, likelyMacosPermission: true, hint: "Allow goat2-host in Full Disk Access." }] } as HostSample;
+    const strained = strainedMachines(fleet(machine("here", sample()), machine("mini", stuck, { path: "direct" })), true);
+    expect(strained.map((m) => [m.nodeId, m.kinds])).toEqual([["mini", ["folders"]]]);
+    expect(strained[0]?.folders.map((f) => [f.path, f.hint])).toEqual([["/Volumes/GOAT2/wt", "Allow goat2-host in Full Disk Access."]]);
+    const both = { ...stuck, disk: { ...stuck.disk, level: "critical" } } as HostSample;
+    expect(strainedMachines(fleet(machine("here", both)), true)[0]?.kinds).toEqual(["disk", "folders"]);
+  });
+
   it("finds the thread's machine: this one by its missing path, another by node id", () => {
     const here = sample();
     const there = sample({ reasons: [{ signal: "memory", level: "elevated" }] });

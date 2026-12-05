@@ -3,12 +3,13 @@
 // Everything comes from the fleet feed the host already sends (subscribe_fleet: each machine's HostSample with its
 // HostPressure and disk), this machine being the entry reached with no path (crates/goat2-fleet/src/lib.rs:116).
 // Only critical pressure earns a warning: a machine that is merely busy is working as intended (upstream).
-import type { FleetSnapshot, HostSample } from "@goat2/contracts-rs";
+import type { FleetSnapshot, HostFolderNotResponding, HostSample } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider";
 
-/** What slows agents down; overload covers CPU, load and the server's own stalls (upstream groups CPU with io). */
-export type StrainKind = "memory" | "disk" | "cpu";
+/** What slows agents down; overload covers CPU, load and the server's own stalls (upstream groups CPU with io).
+ * "folders": workspace folders whose disk checks do not answer (P0 2026-12-05; on a Mac usually a privacy prompt). */
+export type StrainKind = "memory" | "disk" | "cpu" | "folders";
 export type LoadTone = "critical" | "elevated" | null;
 
 const KIND_ORDER: ReadonlyArray<StrainKind> = ["memory", "disk", "cpu"];
@@ -48,6 +49,8 @@ export type StrainedMachine = {
   readonly local: boolean;
   readonly kinds: ReadonlyArray<StrainKind>;
   readonly diskFreeBytes: number;
+  /** The machine's folders that do not answer, with the host's hint for each. */
+  readonly folders: ReadonlyArray<HostFolderNotResponding>;
 };
 
 /** A machine's current sample: online and fresh (a cached or offline reading is stale, not a current warning). */
@@ -62,7 +65,8 @@ export function strainedMachines(snapshot: FleetSnapshot | null, connected: bool
   return snapshot.machines.flatMap((machine): ReadonlyArray<StrainedMachine> => {
     const sample = liveSample(machine);
     if (sample === null) return [];
-    const kinds = criticalKinds(sample);
+    const folders = sample.foldersNotResponding ?? [];
+    const kinds: ReadonlyArray<StrainKind> = [...criticalKinds(sample), ...(folders.length > 0 ? (["folders"] as const) : [])];
     if (kinds.length === 0) return [];
     const ref = machine.status.machine;
     return [{
@@ -71,6 +75,7 @@ export function strainedMachines(snapshot: FleetSnapshot | null, connected: bool
       local: machine.status.path == null,
       kinds,
       diskFreeBytes: sample.disk.availableBytes,
+      folders,
     }];
   });
 }

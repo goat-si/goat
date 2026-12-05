@@ -297,6 +297,37 @@
       ],
       "type": "object"
     },
+    "HostFolderNotResponding": {
+      "description": "A folder on this host whose disk checks did not answer in time (the host's bounded folder\nprobes, P0 2026-12-05): requests for it answer `workspace_not_responding` at once until it\nanswers again. On macOS the usual cause is a privacy (TCC) prompt nobody answered, for example\nafter an update moved the host binary and its Full Disk Access grant no longer applies.",
+      "properties": {
+        "hint": {
+          "description": "What the person can do, written by the host for every client alike.",
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "likelyMacosPermission": {
+          "description": "The host runs on macOS: the likely cause is a privacy prompt waiting for approval.",
+          "type": "boolean"
+        },
+        "path": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "since": {
+          "description": "When its stuck check started (or the last one timed out).",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "since",
+        "hint"
+      ],
+      "type": "object"
+    },
     "HostPressure": {
       "properties": {
         "eventLoopDelayMs": {
@@ -421,6 +452,14 @@
         },
         "disk": {
           "$ref": "#/$defs/HostDiskPressure"
+        },
+        "foldersNotResponding": {
+          "description": "Folders on that machine whose disk checks do not answer (P0 2026-12-05), at most 32; absent\nwhen none (and from hosts before it).",
+          "items": {
+            "$ref": "#/$defs/HostFolderNotResponding"
+          },
+          "maxItems": 32,
+          "type": "array"
         },
         "heavySlots": {
           "format": "uint32",
