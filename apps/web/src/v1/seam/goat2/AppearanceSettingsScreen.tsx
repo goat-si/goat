@@ -653,6 +653,8 @@ export function AppearanceSettingsScreen() {
             />
 
             <ThemeSearchRow
+              resolvedTheme={resolvedTheme}
+              setAppearanceMode={setAppearanceMode}
               onSaved={(saved) =>
                 setStorageWarning(saved ? null : webT("settings.appearance.storageWarning"))
               }

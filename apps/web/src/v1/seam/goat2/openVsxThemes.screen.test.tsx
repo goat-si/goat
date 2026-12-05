@@ -245,3 +245,33 @@ describe("Settings › Appearance › Open VSX themes", () => {
     expect(channels(painted("--background"))).toEqual({ r: 0xf0, g: 0xf0, b: 0xf0 });
   });
 });
+
+
+describe("Settings › Appearance › Open VSX dark-only theme", () => {
+  it("switches a light window to Dark when the installed theme only has a dark variant", async () => {
+    installMatchMedia(false);
+    const zip = new JSZip();
+    zip.file(
+      "extension/package.json",
+      JSON.stringify({ ...MANIFEST, contributes: { themes: [{ label: "Demo Dark", uiTheme: "vs-dark", path: "./themes/demo-dark.json" }] } }),
+    );
+    zip.file(
+      "extension/themes/demo-dark.json",
+      JSON.stringify({ colors: { "editor.background": "#111111", "editor.foreground": "#eeeeee", focusBorder: "#8b5cf6" } }),
+    );
+    const bytes = await zip.generateAsync({ type: "arraybuffer" });
+    const checksum = [...sha256(new Uint8Array(bytes))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    fakeOpenVsx({ bytes, checksum });
+    const container = await renderScreen();
+    await searchDemo(container);
+    const install = await until(() => byLabel("Install Demo Theme"), "the Demo Theme result");
+    await act(async () => {
+      install.click();
+    });
+    await until(() => (customCards(container).length > 0 ? true : null), "the installed palette");
+
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(channels(painted("--background"))).toEqual({ r: 0x11, g: 0x11, b: 0x11 });
+  });
+});
+

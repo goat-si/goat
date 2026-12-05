@@ -4,8 +4,20 @@ import { useEffect, useState } from "react";
 import { useWebT } from "../../../i18n/index.ts";
 import { ThemeSearchSection } from "../../components/settings/ThemeSearchSection";
 import { SettingsRow } from "../../components/settings/settingsLayout";
+import type { ThemeAppearance } from "../../packages/shared/src/themePalettes";
+import type { ThemeMode } from "../hooks/useTheme";
+import { modeToShowTheme } from "./themeFileImport.ts";
 
-export function ThemeSearchRow({ onSaved }: { readonly onSaved: (saved: boolean) => void }) {
+export function ThemeSearchRow({
+  resolvedTheme,
+  setAppearanceMode,
+  onSaved,
+}: {
+  readonly resolvedTheme: ThemeAppearance;
+  readonly setAppearanceMode: (mode: ThemeMode) => boolean;
+  /** Whether the install and any mode switch it made were stored. */
+  readonly onSaved: (saved: boolean) => void;
+}) {
   const webT = useWebT();
   const [session, setSession] = useState<AbortController | null>(null);
   const [status, setStatus] = useState<string | null>(null);
@@ -52,7 +64,9 @@ export function ThemeSearchRow({ onSaved }: { readonly onSaved: (saved: boolean)
                   ? webT("settings.appearance.import.statusImported", { name: first.label })
                   : webT("settings.appearance.import.statusImportedMany", { count: String(themes.length) }),
               );
-              onSaved(true);
+              // The first theme is selected; one made for the other mode only takes the window there.
+              const mode = first ? modeToShowTheme(first, resolvedTheme) : null;
+              onSaved(mode ? setAppearanceMode(mode) : true);
             }}
           />
         </div>
