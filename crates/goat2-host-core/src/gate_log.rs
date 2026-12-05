@@ -589,6 +589,7 @@ pub(crate) mod fixture {
 
     pub(crate) fn finished(run: &str, outcome: RunOutcome) -> LogEvent {
         LogEvent::RunFinished(RunFinished {
+            initial_recovery: None,
             run_id: RunId::new(run.to_owned()),
             outcome,
             stopped_by: None,
@@ -1191,6 +1192,7 @@ mod tests {
 
     fn finished(run: &str, outcome: goat2_contracts::RunOutcome) -> LogEvent {
         LogEvent::RunFinished(goat2_contracts::RunFinished {
+            initial_recovery: None,
             run_id: RunId::new(run.to_owned()),
             outcome,
             stopped_by: None,

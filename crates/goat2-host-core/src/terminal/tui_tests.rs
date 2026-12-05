@@ -939,6 +939,7 @@ async fn merge_back_refused_by_tui_hold_can_retry_same_key() {
                     engine_ref: None,
                 }),
                 LogEvent::RunFinished(RunFinished {
+                    initial_recovery: None,
                     run_id: "merge-run".into(),
                     outcome: RunOutcome::Completed,
                     stopped_by: None,

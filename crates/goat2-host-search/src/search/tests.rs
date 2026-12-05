@@ -374,6 +374,7 @@ fn created(title: &str, project: Option<&str>) -> ThreadCreated {
 
 fn input(id: &str, text: &str) -> LogEvent {
     LogEvent::InputAccepted(InputAccepted {
+        limit_recovery_consumed: None,
         context_records: Vec::new(),
         created_by: None,
         sender_thread_id: None,
@@ -418,6 +419,7 @@ fn answer(thread: &ThreadId, run: &str, text: &str) -> LogEvent {
 
 fn run_finished(run: &str) -> LogEvent {
     LogEvent::RunFinished(RunFinished {
+        initial_recovery: None,
         run_id: RunId::from(run),
         outcome: RunOutcome::Completed,
         reason: None,

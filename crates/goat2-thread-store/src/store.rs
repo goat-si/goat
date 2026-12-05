@@ -870,6 +870,7 @@ mod rc2_machine_tests {
         };
         let input = |id: &str| {
             LogEvent::InputAccepted(InputAccepted {
+                limit_recovery_consumed: None,
                 created_by: None,
                 sender_thread_id: None,
                 creation_source: None,
@@ -1210,6 +1211,7 @@ impl Store {
             }));
             events.extend(withdrawn);
             events.push(LogEvent::RunFinished(RunFinished {
+                initial_recovery: None,
                 stopped_by: None,
                 run_id: run_id.clone(),
                 outcome: outcome.clone(),
@@ -3067,6 +3069,20 @@ impl Store {
         }
         match event {
             LogEvent::LimitRecoveryUpdated(e) => {
+                if let Some(change) = &e.snooze_change {
+                    let Some(recovery) = &e.recovery else {
+                        return invalid("snooze change requires a recovery intent".into());
+                    };
+                    if card.limit_recovery.is_none()
+                        || (recovery.snooze
+                            && change.snoozed_until.as_ref().is_some_and(|until| {
+                                until.as_deref()
+                                    != recovery.reset_at.as_ref().map(|reset| reset.0.as_str())
+                            }))
+                    {
+                        return invalid("invalid recovery snooze change".into());
+                    }
+                }
                 if !fold
                     .latest_recovery_run
                     .as_ref()
@@ -3200,6 +3216,32 @@ impl Store {
                 }
             }
             LogEvent::InputAccepted(e) => {
+                if let Some(consumed) = &e.limit_recovery_consumed {
+                    if e.from != InputSource::System
+                        || e.created_by != Some(goat2_contracts::Actor::System)
+                        || e.creation_source != Some(goat2_contracts::CreationSource::Server)
+                        || e.sender_thread_id.is_some()
+                        || e.mode != InputMode::Followup
+                        || consumed.recovery.is_some()
+                        || consumed.snooze_change.is_some()
+                        || consumed.request_id.is_empty()
+                        || consumed.previous_request_id.as_ref() == Some(&consumed.request_id)
+                        || fold.active_run_id.is_some()
+                        || fold.last_run_outcome != Some(RunOutcome::Failed)
+                        || !fold.latest_recovery_run.as_ref().is_some_and(|r| {
+                            r.run_id == consumed.run_id && r.generation == consumed.generation
+                        })
+                        || fold.latest_recovery_request_id.as_ref()
+                            != consumed.previous_request_id.as_ref()
+                        || !card.limit_recovery.as_ref().is_some_and(|r| {
+                            r.run_id == consumed.run_id
+                                && r.generation == consumed.generation
+                                && Some(&r.request_id) == consumed.previous_request_id.as_ref()
+                        })
+                    {
+                        return invalid("invalid limit recovery consumption".into());
+                    }
+                }
                 if e.text.len() > BLOB_THRESHOLD_BYTES {
                     return Err(StoreError::PayloadTooLarge(format!(
                         "input {} text is {} bytes; the host stores large input as an attachment",
@@ -3310,6 +3352,20 @@ impl Store {
             }
             LogEvent::RunFinished(e) if fold.active_run_id.as_ref() != Some(&e.run_id) => {
                 return invalid(format!("run {} is not the active run", e.run_id));
+            }
+            LogEvent::RunFinished(e)
+                if e.initial_recovery.as_ref().is_some_and(|r| {
+                    e.outcome != RunOutcome::Failed
+                        || r.run_id != e.run_id
+                        || !fold.latest_recovery_run.as_ref().is_some_and(|identity| {
+                            identity.run_id == r.run_id && identity.generation == r.generation
+                        })
+                        || fold.latest_recovery_request_id.is_some()
+                        || r.request_id.is_empty()
+                        || (r.reset_at.is_none() && (r.auto_resume || r.snooze))
+                }) =>
+            {
+                return invalid("invalid initial limit recovery intent".into());
             }
             LogEvent::RunAccepted(e) if fold.active_run_id.as_ref() != Some(&e.run_id) => {
                 return invalid(format!("run {} is not the active run", e.run_id));

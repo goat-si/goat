@@ -61,6 +61,7 @@ pub fn input(id: &str, text: &str) -> LogEvent {
 
 pub fn input_mode(id: &str, text: &str, mode: InputMode) -> LogEvent {
     LogEvent::InputAccepted(InputAccepted {
+        limit_recovery_consumed: None,
         created_by: None,
         sender_thread_id: None,
         creation_source: None,
@@ -169,6 +170,7 @@ pub fn resolved(id: &str, outcome: RequestOutcome) -> LogEvent {
 
 pub fn finished(run: &str, outcome: RunOutcome) -> LogEvent {
     LogEvent::RunFinished(RunFinished {
+        initial_recovery: None,
         stopped_by: None,
         run_id: RunId::new(run),
         outcome,

@@ -399,6 +399,7 @@ mod tests {
             .append(
                 &target,
                 vec![LogEvent::InputAccepted(InputAccepted {
+                    limit_recovery_consumed: None,
                     input_id: "input".into(),
                     from: InputSource::System,
                     mode: InputMode::Followup,

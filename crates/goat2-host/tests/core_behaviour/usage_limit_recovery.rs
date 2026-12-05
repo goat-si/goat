@@ -63,6 +63,7 @@ fn limited_run(path: std::path::PathBuf, reset: String, auto: bool) -> (ThreadId
                 .unwrap();
             let input = inputs[0].to_string();
             let finished = LogEvent::RunFinished(goat2_contracts::RunFinished {
+                initial_recovery: None,
                 run_id: run.clone(),
                 outcome: RunOutcome::Failed,
                 stopped_by: None,

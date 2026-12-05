@@ -12601,6 +12601,7 @@ mod dedupe_tests {
                         engine_ref: None,
                     }),
                     LogEvent::RunFinished(RunFinished {
+                        initial_recovery: None,
                         run_id: "finished".into(),
                         outcome: RunOutcome::Completed,
                         stopped_by: None,

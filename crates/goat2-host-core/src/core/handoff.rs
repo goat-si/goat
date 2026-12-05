@@ -911,6 +911,7 @@ mod tests {
 
     fn accepted(input_id: &str, text: &str) -> LogEvent {
         LogEvent::InputAccepted(InputAccepted {
+            limit_recovery_consumed: None,
             context_records: Vec::new(),
             input_id: InputId::new(input_id),
             from: InputSource::User,
@@ -1038,6 +1039,7 @@ mod tests {
                         engine_locator: None,
                     })),
                     LogEvent::RunFinished(RunFinished {
+                        initial_recovery: None,
                         run_id,
                         outcome: RunOutcome::Completed,
                         reason: None,
@@ -1190,6 +1192,7 @@ mod tests {
                         engine_locator: None,
                     })),
                     LogEvent::RunFinished(RunFinished {
+                        initial_recovery: None,
                         run_id: RunId::new("run-2"),
                         outcome: RunOutcome::Failed,
                         reason: Some("hit limit".into()),

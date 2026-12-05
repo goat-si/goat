@@ -121,12 +121,9 @@ impl Actor {
                 }
                 LimitRecoveryAction::WakeNow => {
                     if current.snooze
-                        && card
-                            .snoozed_until
-                            .as_deref()
-                            .and_then(crate::thread_actions::rules::parse_ms)
-                            == reset
-                        && reset.is_some()
+                        && current.reset_at.as_ref().is_some_and(|owned| {
+                            card.snoozed_until.as_deref() == Some(owned.0.as_str())
+                        })
                     {
                         change = Some(None);
                     }
@@ -135,22 +132,17 @@ impl Actor {
                 LimitRecoveryAction::ResumeNow => unreachable!(),
             }
             current.request_id = request_id.clone();
-            let mut events = vec![LogEvent::LimitRecoveryUpdated(LimitRecoveryUpdated {
+            vec![LogEvent::LimitRecoveryUpdated(LimitRecoveryUpdated {
                 run_id: current.run_id.clone(),
                 generation: current.generation,
                 previous_request_id: Some(previous_request_id),
                 request_id: request_id.clone(),
                 recovery: Some(current),
-            })];
-            if let Some(snoozed_until) = change {
-                events.push(LogEvent::ThreadChanged(Box::new(
-                    goat2_contracts::ThreadChanged {
-                        snoozed_until: Some(snoozed_until),
-                        ..Default::default()
-                    },
-                )));
-            }
-            events
+                snooze_change: change.map(|snoozed_until| goat2_contracts::SnoozeChange {
+                    snoozed_until: Some(snoozed_until),
+                    ..Default::default()
+                }),
+            })]
         });
         if let Some(err) = refusal {
             return Err(err);

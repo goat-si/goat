@@ -168,6 +168,18 @@ impl LogEvent {
     /// [crate::limits::GOAL_LINE_VERSION] for a goal change or checkpoint retaining a goal.
     pub fn line_version(&self) -> u32 {
         match self {
+            Self::InputAccepted(e) if e.limit_recovery_consumed.is_some() => {
+                crate::limits::ENHANCED_RECOVERY_LINE_VERSION
+            }
+            Self::RunFinished(e) if e.initial_recovery.is_some() => {
+                crate::limits::ENHANCED_RECOVERY_LINE_VERSION
+            }
+            Self::LimitRecoveryUpdated(e) if e.snooze_change.is_some() => {
+                crate::limits::ENHANCED_RECOVERY_LINE_VERSION
+            }
+            Self::Checkpoint(c) if c.fold.enhanced_recovery_seen => {
+                crate::limits::ENHANCED_RECOVERY_LINE_VERSION
+            }
             Self::LimitRecoveryUpdated(_) => crate::limits::LIMIT_RECOVERY_LINE_VERSION,
             Self::Checkpoint(c) if c.fold.latest_recovery_request_id.is_some() => {
                 crate::limits::LIMIT_RECOVERY_LINE_VERSION
@@ -204,6 +216,10 @@ impl LogEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LimitRecoveryUpdated {
+    /// Snooze fields changed atomically with this compare-and-set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub snooze_change: Option<SnoozeChange>,
     pub run_id: RunId,
     #[serde(with = "crate::serde_util::safe_u64")]
     #[ts(as = "u64")]
@@ -212,6 +228,36 @@ pub struct LimitRecoveryUpdated {
     pub previous_request_id: Option<String>,
     pub request_id: String,
     pub recovery: Option<crate::LimitRecovery>,
+}
+
+/// The card's snooze fields, changed with a recovery update in one log record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SnoozeChange {
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<String>")]
+    pub snoozed_until: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<String>")]
+    pub snoozed_at: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "nullable_rfc3339",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<String>")]
+    pub last_snooze_wake_at: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -597,6 +643,10 @@ crate::open_enum! {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InputAccepted {
+    /// Consumes a limit-recovery intent atomically with the continuation input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub limit_recovery_consumed: Option<LimitRecoveryUpdated>,
     pub input_id: InputId,
     pub from: InputSource,
     /// The mode the sender asked for. What reached the engine is in `input.delivered`.
@@ -1136,6 +1186,10 @@ crate::open_enum! {
 pub struct RunFinished {
     pub run_id: RunId,
     pub outcome: RunOutcome,
+    /// Recovery intent created atomically with a usage-limited failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub initial_recovery: Option<crate::LimitRecovery>,
     /// Origin of a stop, present only for interrupted runs; omit when not recorded.
     #[serde(
         default,
@@ -1264,6 +1318,10 @@ pub struct WorkStall {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Fold {
+    /// Once set, retained across runs and compaction to fence older readers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub enhanced_recovery_seen: bool,
     /// Latest run identity, retained after completion for recovery updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

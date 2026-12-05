@@ -207,6 +207,7 @@ mod tests {
             seq,
             "2026-11-28T00:00:00Z",
             LogEvent::RunFinished(RunFinished {
+                initial_recovery: None,
                 stopped_by: None,
                 run_id: RunId::from("run-1"),
                 outcome: RunOutcome::Completed,

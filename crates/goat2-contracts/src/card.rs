@@ -1018,7 +1018,9 @@ impl CardFile {
 
     /// Version a cached card and its fold, including the goal downgrade fence.
     pub fn version_for_card(card: &ThreadCard, fold: &Fold) -> u32 {
-        if card.limit_recovery.is_some() || fold.latest_recovery_request_id.is_some() {
+        if fold.enhanced_recovery_seen {
+            crate::limits::CARD_FILE_ENHANCED_RECOVERY_VERSION
+        } else if card.limit_recovery.is_some() || fold.latest_recovery_request_id.is_some() {
             crate::limits::CARD_FILE_LIMIT_RECOVERY_VERSION
         } else if card.goal.is_some() {
             crate::limits::CARD_FILE_GOAL_VERSION

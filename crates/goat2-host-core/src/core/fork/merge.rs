@@ -153,6 +153,7 @@ mod tests {
             1,
             "2026-11-29T00:00:00Z",
             LogEvent::RunFinished(RunFinished {
+                initial_recovery: None,
                 run_id: run.clone(),
                 outcome: RunOutcome::Failed,
                 stopped_by: None,

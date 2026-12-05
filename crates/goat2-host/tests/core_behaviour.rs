@@ -305,6 +305,7 @@ async fn merge_back_refuses_incomplete_run_and_invalid_lineage() {
                     engine_ref: None,
                 }),
                 LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    initial_recovery: None,
                     run_id: "failed".into(),
                     outcome: RunOutcome::Failed,
                     stopped_by: None,
@@ -346,6 +347,7 @@ async fn merge_back_refuses_incomplete_run_and_invalid_lineage() {
                     engine_ref: None,
                 }),
                 LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    initial_recovery: None,
                     run_id: "old".into(),
                     outcome: RunOutcome::Completed,
                     stopped_by: None,
@@ -504,6 +506,7 @@ async fn merge_back_durable_replay_and_busy_target() {
                     engine_ref: None,
                 }),
                 LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    initial_recovery: None,
                     run_id: "finished".into(),
                     outcome: RunOutcome::Completed,
                     stopped_by: None,
@@ -687,6 +690,7 @@ async fn merge_back_expired_key_accepts_different_source_and_target() {
                         engine_ref: None,
                     }),
                     LogEvent::RunFinished(goat2_contracts::RunFinished {
+                        initial_recovery: None,
                         run_id: "finished".into(),
                         outcome: RunOutcome::Completed,
                         stopped_by: None,
@@ -1830,6 +1834,7 @@ async fn restart_settles_runs_and_wakes_parents() {
                 .append(
                     &unknown_thread,
                     vec![LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                        limit_recovery_consumed: None,
                         context_records: Vec::new(),
                         created_by: None,
                         sender_thread_id: None,
@@ -2604,6 +2609,7 @@ async fn recovery_tells_apart_two_results_of_the_same_child() {
                     vec![
                         reported("run_b", "second result"),
                         LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                            limit_recovery_consumed: None,
                             context_records: Vec::new(),
                             created_by: None,
                             sender_thread_id: None,

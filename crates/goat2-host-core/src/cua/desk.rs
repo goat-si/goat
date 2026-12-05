@@ -1382,6 +1382,7 @@ mod tests {
 
     fn run_finished(run: &str) -> LogEvent {
         LogEvent::RunFinished(goat2_contracts::RunFinished {
+            initial_recovery: None,
             run_id: RunId::new(run),
             outcome: goat2_contracts::RunOutcome::Completed,
             stopped_by: None,
@@ -2868,6 +2869,7 @@ mod tests {
         let card = store.card(&t).unwrap();
         let mk_input = |id: &str, from: InputSource, kind: Option<InputKind>| {
             LogEvent::InputAccepted(InputAccepted {
+                limit_recovery_consumed: None,
                 context_records: Vec::new(),
                 input_id: InputId::new(id),
                 from,

@@ -1977,6 +1977,7 @@ fn a_scheduled_run_reply_is_read_from_the_run_alone() {
     store.create(&thread, created()).unwrap();
     let finished = |run: &str| {
         LogEvent::RunFinished(RunFinished {
+            initial_recovery: None,
             run_id: RunId::new(run),
             outcome: RunOutcome::Completed,
             stopped_by: None,

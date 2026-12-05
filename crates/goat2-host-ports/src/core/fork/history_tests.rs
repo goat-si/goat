@@ -113,6 +113,7 @@ fn portable_history_includes_delivered_text_inputs_before_answers() {
             &source,
             vec![
                 LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                    limit_recovery_consumed: None,
                     input_id: input_id.clone(),
                     from: goat2_contracts::InputSource::User,
                     mode: goat2_contracts::InputMode::Steer,
@@ -150,6 +151,7 @@ fn portable_history_includes_delivered_text_inputs_before_answers() {
                 )
                 .event,
                 LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    initial_recovery: None,
                     run_id,
                     outcome: goat2_contracts::RunOutcome::Completed,
                     stopped_by: None,

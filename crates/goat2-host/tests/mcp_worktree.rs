@@ -565,6 +565,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
                     engine_ref: None,
                 }),
                 LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    initial_recovery: None,
                     run_id: RunId::new("kept-run"),
                     outcome: goat2_contracts::RunOutcome::Completed,
                     stopped_by: None,
@@ -585,6 +586,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
                     engine_ref: None,
                 }),
                 LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    initial_recovery: None,
                     run_id: RunId::new("finished-run"),
                     outcome: goat2_contracts::RunOutcome::Completed,
                     stopped_by: None,

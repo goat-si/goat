@@ -282,6 +282,7 @@ async fn harness_with_store(
                     blob: None,
                 })),
                 LogEvent::RunFinished(RunFinished {
+                    initial_recovery: None,
                     run_id: RunId::new("run"),
                     outcome: RunOutcome::Completed,
                     stopped_by: None,
@@ -2365,6 +2366,7 @@ async fn fork_historical_native_uses_old_ref_and_turn_without_head_hold() {
                     },
                 }),
                 LogEvent::RunFinished(RunFinished {
+                    initial_recovery: None,
                     run_id: RunId::new("newer"),
                     outcome: RunOutcome::Completed,
                     stopped_by: None,
@@ -2626,6 +2628,7 @@ async fn fork_from_earlier_turn_slices_history_without_leaking_later_turns() {
                     blob: None,
                 })),
                 LogEvent::RunFinished(RunFinished {
+                    initial_recovery: None,
                     run_id: RunId::new("run-2"),
                     outcome: RunOutcome::Completed,
                     stopped_by: None,
@@ -2721,6 +2724,7 @@ async fn fork_from_earlier_turn_succeeds_while_latest_turn_failed_or_worktree_fa
                     engine_ref: None,
                 }),
                 LogEvent::RunFinished(RunFinished {
+                    initial_recovery: None,
                     run_id: RunId::new("run-failed"),
                     outcome: RunOutcome::Failed,
                     stopped_by: None,

@@ -10599,6 +10599,7 @@ mod handoff_tests {
         host.append(
             &thread,
             vec![LogEvent::RunFinished(goat2_contracts::RunFinished {
+                initial_recovery: None,
                 run_id: caller.run_id.clone(),
                 outcome: goat2_contracts::RunOutcome::Interrupted,
                 stopped_by: None,
@@ -10953,6 +10954,7 @@ mod handoff_tests {
         host.append(
             &thread,
             vec![LogEvent::RunFinished(goat2_contracts::RunFinished {
+                initial_recovery: None,
                 run_id: caller.run_id.clone(),
                 outcome: goat2_contracts::RunOutcome::Interrupted,
                 stopped_by: None,
@@ -13114,6 +13116,7 @@ mod mcp3b_contract_tests {
                     engine_ref: None,
                 }),
                 LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    initial_recovery: None,
                     run_id: run_done.clone(),
                     outcome: goat2_contracts::RunOutcome::Completed,
                     reason: None,

@@ -1298,6 +1298,7 @@ fn finished(
     by_person: bool,
 ) -> goat2_contracts::RunFinished {
     goat2_contracts::RunFinished {
+        initial_recovery: None,
         run_id: RunId::new(run),
         outcome,
         stopped_by: by_person.then_some(goat2_contracts::StoppedBy::Person),

@@ -521,6 +521,7 @@ mod tests {
                 &id,
                 vec![
                     LogEvent::InputAccepted(InputAccepted {
+                        limit_recovery_consumed: None,
                         context_records: Vec::new(),
                         input_id: InputId::new("in-1"),
                         from: InputSource::User,

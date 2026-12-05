@@ -127,6 +127,7 @@ async fn harness_with_script(script: FakeScript) -> Harness {
                     blob: None,
                 })),
                 LogEvent::RunFinished(RunFinished {
+                    initial_recovery: None,
                     run_id: RunId::new("run"),
                     outcome: RunOutcome::Completed,
                     stopped_by: None,
@@ -334,6 +335,7 @@ async fn fork_scope_replay_and_caller_key_namespace() {
                     }),
                 }),
                 LogEvent::RunFinished(RunFinished {
+                    initial_recovery: None,
                     run_id: RunId::new("run"),
                     outcome: RunOutcome::Completed,
                     stopped_by: None,
@@ -403,6 +405,7 @@ async fn merge_back_scope_and_acceptance() {
                     engine_ref: None,
                 }),
                 LogEvent::RunFinished(RunFinished {
+                    initial_recovery: None,
                     run_id: "finished".into(),
                     outcome: RunOutcome::Completed,
                     stopped_by: None,
@@ -530,6 +533,7 @@ async fn merge_back_to_child_refuses_ended_caller() {
                     engine_ref: None,
                 }),
                 LogEvent::RunFinished(RunFinished {
+                    initial_recovery: None,
                     run_id: "finished".into(),
                     outcome: RunOutcome::Completed,
                     stopped_by: None,
@@ -641,6 +645,7 @@ async fn fork_caps_runtime_mode_at_callers_mode() {
                     }),
                 }),
                 LogEvent::RunFinished(RunFinished {
+                    initial_recovery: None,
                     run_id: "run".into(),
                     outcome: RunOutcome::Completed,
                     stopped_by: None,

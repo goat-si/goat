@@ -218,6 +218,7 @@ fn finished(seq: u64, id: &str, outcome: RunOutcome) -> LogLine {
     line(
         seq,
         LogEvent::RunFinished(RunFinished {
+            initial_recovery: None,
             run_id: RunId::new(id),
             outcome,
             stopped_by: None,

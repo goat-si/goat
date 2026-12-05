@@ -9039,6 +9039,7 @@ mod tests {
             .append(
                 &ThreadId::from("t"),
                 vec![LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                    limit_recovery_consumed: None,
                     context_records: Vec::new(),
                     created_by: None,
                     sender_thread_id: None,
@@ -9209,6 +9210,7 @@ mod tests {
             .append(
                 &id,
                 vec![LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    initial_recovery: None,
                     stopped_by: None,
                     run_id: run,
                     outcome: goat2_contracts::RunOutcome::Completed,
@@ -9233,6 +9235,7 @@ mod tests {
                             engine_ref: None,
                         }),
                         LogEvent::RunFinished(goat2_contracts::RunFinished {
+                            initial_recovery: None,
                             stopped_by: None,
                             run_id: run,
                             outcome: goat2_contracts::RunOutcome::Completed,
@@ -9337,6 +9340,7 @@ mod tests {
             )));
         }
         events.push(LogEvent::RunFinished(goat2_contracts::RunFinished {
+            initial_recovery: None,
             stopped_by: None,
             run_id: run.into(),
             outcome: goat2_contracts::RunOutcome::Interrupted,

@@ -3391,9 +3391,6 @@ impl Actor {
                         return Vec::new();
                     }
                     let mut events = pre.to_vec();
-                    if let Some(guard) = recovery_guard {
-                        events.push(guard.clear_event());
-                    }
                     if let Some(change) = crate::thread_actions::on_input_accepted(
                         card,
                         automatic,
@@ -3604,6 +3601,7 @@ impl Actor {
             person_on_bot,
         );
         let accepted = InputAccepted {
+            limit_recovery_consumed: recovery_guard.as_ref().map(|guard| guard.consumption()),
             created_by: input.created_by,
             sender_thread_id: input.sender_thread_id,
             creation_source: input.creation_source,
@@ -6263,6 +6261,7 @@ impl Actor {
             }),
             start_failed_hold(&run_id),
             LogEvent::RunFinished(RunFinished {
+                initial_recovery: None,
                 stopped_by: None,
                 token_usage: None,
                 run_id: run_id.clone(),
@@ -7404,6 +7403,7 @@ impl Actor {
                 let run_id_for_report = run_id.clone();
                 let mut events = delivered(DeliveryOutcome::Declined);
                 events.push(LogEvent::RunFinished(RunFinished {
+                    initial_recovery: None,
                     stopped_by: Some(goat2_contracts::StoppedBy::Person),
                     token_usage: None,
                     run_id,
@@ -7434,6 +7434,7 @@ impl Actor {
                 let run_id_for_report = run_id.clone();
                 let mut events = delivered(DeliveryOutcome::Refused);
                 events.push(LogEvent::RunFinished(RunFinished {
+                    initial_recovery: None,
                     stopped_by: None,
                     token_usage: None,
                     run_id,
@@ -7468,6 +7469,7 @@ impl Actor {
                 let run_id_for_report = run_id.clone();
                 let mut events = delivered(DeliveryOutcome::Declined);
                 events.push(LogEvent::RunFinished(RunFinished {
+                    initial_recovery: None,
                     stopped_by: None,
                     token_usage: None,
                     run_id,
@@ -7489,6 +7491,7 @@ impl Actor {
                 let run_id_for_report = run_id.clone();
                 let mut events = delivered(DeliveryOutcome::Declined);
                 events.push(LogEvent::RunFinished(RunFinished {
+                    initial_recovery: None,
                     stopped_by: None,
                     token_usage: None,
                     run_id,
@@ -7544,6 +7547,7 @@ impl Actor {
                         vec![start_failed_hold(&run_id)]
                     };
                     events.push(LogEvent::RunFinished(RunFinished {
+                        initial_recovery: None,
                         stopped_by: None,
                         token_usage: None,
                         run_id,
@@ -9041,6 +9045,7 @@ impl Actor {
         });
         self.publish_wait(kept_wait);
         events.push(LogEvent::RunFinished(RunFinished {
+            initial_recovery: None,
             stopped_by,
             run_id: run.run_id.clone(),
             outcome: outcome.clone(),
@@ -9146,33 +9151,14 @@ impl Actor {
                     snooze,
                     request_id: request_id.clone(),
                 };
-                let mut additions = Vec::new();
-                if snooze {
-                    additions.push(LogEvent::ThreadChanged(Box::new(
-                        goat2_contracts::ThreadChanged {
-                            snoozed_until: Some(Some(
-                                reset_at.as_ref().expect("valid reset").0.clone(),
-                            )),
-                            snoozed_at: Some(Some(crate::util::now_rfc3339())),
-                            ..Default::default()
-                        },
-                    )));
-                }
-                additions.push(LogEvent::LimitRecoveryUpdated(
-                    goat2_contracts::LimitRecoveryUpdated {
-                        run_id: run_id.clone(),
-                        generation,
-                        previous_request_id: None,
-                        request_id,
-                        recovery: Some(recovery),
-                    },
-                ));
-                let position = events
-                    .iter()
-                    .position(|event| matches!(event, LogEvent::RunFinished(_)))
-                    .expect("terminal event")
-                    + 1;
-                events.splice(position..position, additions);
+                let finish = events
+                    .iter_mut()
+                    .find_map(|event| match event {
+                        LogEvent::RunFinished(finish) => Some(finish),
+                        _ => None,
+                    })
+                    .expect("terminal event");
+                finish.initial_recovery = Some(recovery);
                 events
             })
             .ok()
@@ -10379,6 +10365,11 @@ impl Actor {
                         let previous_request_id = recovery.request_id.clone();
                         recovery.snooze = false;
                         recovery.request_id = new_id("limit_manual_snooze");
+                        let change = plan.change.as_ref().map(|change| goat2_contracts::SnoozeChange {
+                            snoozed_until: change.snoozed_until.clone(),
+                            snoozed_at: change.snoozed_at.clone(),
+                            last_snooze_wake_at: change.last_snooze_wake_at.clone(),
+                        }).unwrap_or_default();
                         events.push(LogEvent::LimitRecoveryUpdated(
                             goat2_contracts::LimitRecoveryUpdated {
                                 run_id: recovery.run_id.clone(),
@@ -10386,10 +10377,11 @@ impl Actor {
                                 previous_request_id: Some(previous_request_id),
                                 request_id: recovery.request_id.clone(),
                                 recovery: Some(recovery),
+                                snooze_change: Some(change),
                             },
                         ));
                     }
-                    if let Some(change) = &plan.change {
+                    if let Some(change) = &plan.change && !matches!(events.last(), Some(LogEvent::LimitRecoveryUpdated(e)) if e.snooze_change.is_some()) {
                         events.push(LogEvent::ThreadChanged(Box::new(change.clone())));
                     }
                     outcome = Some(Ok(plan));
@@ -11795,6 +11787,7 @@ mod fork_guard_tests {
             .append(
                 &id,
                 vec![LogEvent::InputAccepted(InputAccepted {
+                    limit_recovery_consumed: None,
                     input_id: InputId::new("pending"),
                     from: InputSource::User,
                     mode: InputMode::Followup,
@@ -12014,6 +12007,7 @@ mod fork_guard_tests {
             .append(
                 &ids[2],
                 vec![LogEvent::InputAccepted(InputAccepted {
+                    limit_recovery_consumed: None,
                     input_id: InputId::new("persisted-queued"),
                     from: InputSource::User,
                     mode: InputMode::Followup,
@@ -12035,6 +12029,7 @@ mod fork_guard_tests {
             .append(
                 &ids[1],
                 vec![LogEvent::InputAccepted(InputAccepted {
+                    limit_recovery_consumed: None,
                     input_id: InputId::new("persisted-codex-plan"),
                     from: InputSource::User,
                     mode: InputMode::Followup,

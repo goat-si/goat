@@ -66,6 +66,7 @@ fn start_run(store: &Store, t: &ThreadId) {
             t,
             vec![
                 LogEvent::InputAccepted(InputAccepted {
+                    limit_recovery_consumed: None,
                     created_by: None,
                     sender_thread_id: None,
                     creation_source: None,

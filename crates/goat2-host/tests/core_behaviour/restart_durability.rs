@@ -214,6 +214,7 @@ async fn worker_without_run(t: &T, parent: &ThreadId, key: &str) -> ThreadId {
 
 fn accepted_input(id: &str) -> LogEvent {
     LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+        limit_recovery_consumed: None,
         created_by: None,
         sender_thread_id: None,
         creation_source: None,
@@ -246,6 +247,7 @@ fn run_started(run_id: &str, input_id: &str) -> LogEvent {
 
 fn run_finished(run_id: &str, outcome: RunOutcome) -> LogEvent {
     LogEvent::RunFinished(goat2_contracts::RunFinished {
+        initial_recovery: None,
         run_id: run_id.into(),
         outcome,
         stopped_by: None,

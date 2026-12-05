@@ -146,6 +146,7 @@ fn every_event_type_is_written_and_reencodes_byte_for_byte() {
                 started("limited", &[]),
                 finished("limited", RunOutcome::Failed),
                 LogEvent::LimitRecoveryUpdated(LimitRecoveryUpdated {
+                    snooze_change: None,
                     run_id: RunId::new("limited"),
                     generation: 1,
                     previous_request_id: None,

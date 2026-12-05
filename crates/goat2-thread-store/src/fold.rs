@@ -333,6 +333,9 @@ fn is_active(fold: &Fold, run: &RunId) -> bool {
 /// Apply one line. `thread.created` after seq 1 and `checkpoint` lines change nothing but
 /// `appliedSeq` / `updatedAt`: the store never restores its own state from a checkpoint.
 pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
+    if line.v >= goat2_contracts::limits::ENHANCED_RECOVERY_LINE_VERSION {
+        fold.enhanced_recovery_seen = true;
+    }
     // A fold from an older build tracked no native agents: tracking starts at the first line this
     // fold applies (C5-8; the UI shows the history as partial while this is above 1).
     if fold.native_agents_from.is_none() {
@@ -370,6 +373,17 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             {
                 card.limit_recovery = e.recovery.clone();
                 fold.latest_recovery_request_id = Some(e.request_id.clone());
+                if let Some(change) = &e.snooze_change {
+                    if let Some(value) = &change.snoozed_until {
+                        card.snoozed_until = value.clone();
+                    }
+                    if let Some(value) = &change.snoozed_at {
+                        card.snoozed_at = value.clone();
+                    }
+                    if let Some(value) = &change.last_snooze_wake_at {
+                        card.last_snooze_wake_at = value.clone();
+                    }
+                }
             }
         }
         // G16 (C5-24): the engine follows the move, the old native session never resumes (the
@@ -492,6 +506,21 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
         }
         LogEvent::InputAccepted(e) => {
+            if let Some(consumed) = &e.limit_recovery_consumed
+                && card.limit_recovery.as_ref().is_some_and(|r| {
+                    r.run_id == consumed.run_id
+                        && r.generation == consumed.generation
+                        && Some(&r.request_id) == consumed.previous_request_id.as_ref()
+                })
+                && fold.latest_recovery_run.as_ref().is_some_and(|r| {
+                    r.run_id == consumed.run_id && r.generation == consumed.generation
+                })
+                && fold.latest_recovery_request_id.as_ref() == consumed.previous_request_id.as_ref()
+                && consumed.recovery.is_none()
+            {
+                card.limit_recovery = None;
+                fold.latest_recovery_request_id = Some(consumed.request_id.clone());
+            }
             if e.from.is_human() {
                 record_activity(card, &line.at);
             }
@@ -752,6 +781,18 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
         }
         LogEvent::RunFinished(e) => {
+            if is_active(fold, &e.run_id)
+                && let Some(recovery) = &e.initial_recovery
+            {
+                card.limit_recovery = Some(recovery.clone());
+                fold.latest_recovery_request_id = Some(recovery.request_id.clone());
+                if recovery.snooze
+                    && let Some(reset) = &recovery.reset_at
+                {
+                    card.snoozed_until = Some(reset.0.clone());
+                    card.snoozed_at = Some(line.at.clone());
+                }
+            }
             // The run's native agents that never reported an end end with it (late items for
             // them still update their entry afterwards). A newer build's status is left as is.
             for agent in fold
@@ -1058,6 +1099,7 @@ mod tests {
             2,
             "2026-12-02T00:00:01Z",
             LogEvent::InputAccepted(InputAccepted {
+                limit_recovery_consumed: None,
                 input_id: InputId::new("in-1"),
                 from: InputSource::User,
                 mode: InputMode::Followup,
@@ -1093,6 +1135,7 @@ mod tests {
             3,
             "2026-12-02T00:00:02Z",
             LogEvent::InputAccepted(InputAccepted {
+                limit_recovery_consumed: None,
                 input_id: InputId::new("in-2"),
                 from: InputSource::User,
                 mode: InputMode::Followup,
@@ -1414,6 +1457,7 @@ mod restart_durability_tests {
             &mut fold,
             3,
             LogEvent::RunFinished(RunFinished {
+                initial_recovery: None,
                 run_id: run,
                 outcome: RunOutcome::Interrupted,
                 stopped_by: None,

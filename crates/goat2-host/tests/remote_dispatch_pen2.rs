@@ -4673,6 +4673,7 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
                 &shared_id,
                 vec![
                     LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                        limit_recovery_consumed: None,
                         input_id: goat2_contracts::InputId::new("in-1"),
                         client_request_id: "cr-seed-1".into(),
                         from: InputSource::User,

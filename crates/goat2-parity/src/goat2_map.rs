@@ -30,6 +30,11 @@ fn literal<T: serde::de::DeserializeOwned>(
 fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, MappingError> {
     let thread = thread.to_owned();
     let mut out = Vec::new();
+    if matches!(event, LogEvent::InputAccepted(e) if e.limit_recovery_consumed.is_some())
+        || matches!(event, LogEvent::RunFinished(e) if e.initial_recovery.is_some())
+    {
+        return Err(MappingError::Unmapped("limit recovery".into()));
+    }
     match event {
         LogEvent::InputAccepted(e) => out.push(TraceEvent::InputAccepted {
             thread,
@@ -165,6 +170,9 @@ fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, Mapp
         }
         LogEvent::GoalUpdated(_) => {
             return Err(MappingError::Unmapped("goal.updated".into()));
+        }
+        LogEvent::LimitRecoveryUpdated(_) => {
+            return Err(MappingError::Unmapped("limit_recovery.updated".into()));
         }
     }
     Ok(out)

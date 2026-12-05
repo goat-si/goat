@@ -57,14 +57,15 @@ impl RecoveryGuard {
         true
     }
 
-    pub(super) fn clear_event(&self) -> LogEvent {
-        LogEvent::LimitRecoveryUpdated(LimitRecoveryUpdated {
+    pub(super) fn consumption(&self) -> LimitRecoveryUpdated {
+        LimitRecoveryUpdated {
+            snooze_change: None,
             run_id: self.recovery.run_id.clone(),
             generation: self.recovery.generation,
             previous_request_id: Some(self.recovery.request_id.clone()),
             request_id: self.request_id.clone(),
             recovery: None,
-        })
+        }
     }
 }
 
