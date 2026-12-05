@@ -752,11 +752,18 @@ pub async fn resolve_main_checkout(
     }
     let (tx, rx) = tokio::sync::oneshot::channel();
     let probe = common.clone();
+    let top = std::path::PathBuf::from(top);
     let outstanding = PROBES.outstanding.clone();
     if std::thread::Builder::new()
         .name("goat2-checkout-probe".into())
         .spawn(move || {
-            let result = std::fs::canonicalize(&probe);
+            let common = std::fs::canonicalize(&probe).unwrap_or_else(|_| probe.clone());
+            let root = if common.file_name().is_some_and(|name| name == ".git") {
+                common.parent().map(Path::to_path_buf).unwrap_or(top)
+            } else {
+                top
+            };
+            let result = std::fs::canonicalize(&root).unwrap_or(root);
             outstanding
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -772,23 +779,12 @@ pub async fn resolve_main_checkout(
             .remove(&common);
         return Err(ResolveFailed);
     }
-    let common = tokio::time::timeout(PROBE_TIMEOUT, rx)
+    let root = tokio::time::timeout(PROBE_TIMEOUT, rx)
         .await
         .map_err(|_| ResolveFailed)?
-        .map_err(|_| ResolveFailed)?
         .map_err(|_| ResolveFailed)?;
-    let root = if common.file_name().is_some_and(|name| name == ".git") {
-        common
-            .parent()
-            .ok_or(ResolveFailed)?
-            .to_str()
-            .ok_or(ResolveFailed)?
-            .to_owned()
-    } else {
-        top
-    };
     Ok(Some(goat2_contracts::CardCheckout {
-        main_root: Some(root),
+        main_root: Some(root.to_str().ok_or(ResolveFailed)?.to_owned()),
     }))
 }
 
@@ -1081,7 +1077,55 @@ mod checkout_tests {
                 .unwrap()
                 .main_root
                 .as_deref(),
-            bare_worktree.to_str()
+            std::fs::canonicalize(&bare_worktree).unwrap().to_str()
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn checkout_placement_canonicalizes_symlinked_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let alias = tmp.path().join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let repo = alias.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "initial"]);
+        let bare = alias.join("bare.git");
+        git(
+            &alias,
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                repo.to_str().unwrap(),
+                bare.to_str().unwrap(),
+            ],
+        );
+        let linked = alias.join("linked");
+        git(
+            &bare,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "linked",
+                linked.to_str().unwrap(),
+            ],
+        );
+        for path in [&repo, &linked] {
+            assert_eq!(
+                resolve_main_checkout(&Git::default(), path)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .main_root
+                    .as_deref(),
+                std::fs::canonicalize(path).unwrap().to_str()
+            );
+        }
     }
 }
