@@ -153,12 +153,14 @@ function wirePullRequestsOf(card: Goat2SidebarCard): ReadonlyArray<Record<string
     const title = nonEmptyTrimmed(pr.title)?.trim() ?? null;
     const headBranch = nonEmptyTrimmed(pr.headBranch)?.trim() ?? null;
     const baseBranch = nonEmptyTrimmed(pr.baseBranch)?.trim() ?? null;
-    const state = PR_STATES.has(pr.state) ? pr.state : "open";
+    // A state this client does not know is shown as unknown ("status pending"), never guessed as open
+    // (lane goat2_pr_presentation_parity: render unknown honestly).
+    const state = PR_STATES.has(pr.state) ? pr.state : null;
     const updatedAt = validIsoDateTime(pr.updatedAt);
     const mergedAt = validIsoDateTime(pr.mergedAt);
     const closedAt = validIsoDateTime(pr.closedAt);
     const snapshot =
-      title !== null && headBranch !== null && baseBranch !== null
+      state !== null && title !== null && headBranch !== null && baseBranch !== null
         ? {
             state,
             title,

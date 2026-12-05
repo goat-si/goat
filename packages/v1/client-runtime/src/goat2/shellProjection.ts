@@ -181,9 +181,11 @@ function projectValidCardPullRequest(
   const baseBranch = typeof pr.baseBranch === "string" ? pr.baseBranch.trim() : "";
 
   let snapshot: ThreadPullRequestSnapshot | null = null;
-  if (title.length > 0 && headBranch.length > 0 && baseBranch.length > 0) {
-    const state: ThreadPullRequestSnapshot["state"] =
-      pr.state === "closed" ? "closed" : pr.state === "merged" ? "merged" : "open";
+  // A state this client does not know keeps the number with no snapshot ("status pending"), never guessed as open
+  // (lane goat2_pr_presentation_parity: render unknown honestly).
+  const knownState = pr.state === "open" || pr.state === "closed" || pr.state === "merged";
+  if (knownState && title.length > 0 && headBranch.length > 0 && baseBranch.length > 0) {
+    const state: ThreadPullRequestSnapshot["state"] = pr.state;
     const reviewDecision: ThreadPullRequestSnapshot["reviewDecision"] =
       pr.reviewDecision === "approved"
         ? "approved"
