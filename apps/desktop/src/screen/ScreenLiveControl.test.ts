@@ -1,7 +1,11 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
+import { HUMAN_INPUT_CHANNEL } from "../preview/GuestProtocol.ts";
+import { createGuestInput } from "../preview/Input.ts";
 import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
+import { createTabStore } from "../preview/TabLife.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
+import { makeListenedWebContents, makeTestPort } from "../test-fixtures/previewTestkit.ts";
 import { serveRequest } from "./ScreenRelay.ts";
 
 const EPOCH = "0123456789abcdef0123456789abcdef";
@@ -298,22 +302,28 @@ test("human_take_control / human_input / human_release_control: exclusive lease,
   ports.destroy();
 });
 
-test("R2-P1-1: remote CDP click echoing async controller=human + Loading navigation + Give back within 750ms does not self-revoke or jam release", async () => {
-  const states = new Map<string, DesktopPreviewTabState>();
-  const listeners = new Set<(id: string, state: DesktopPreviewTabState) => void>();
-  const notedEchoes: Array<unknown> = [];
-  const emit = (id: string, state: DesktopPreviewTabState) => {
-    states.set(id, state);
-    for (const l of listeners) l(id, state);
-  };
+test("R2-P1-1: end-to-end GuestInput + TabStore absorbs async remote CDP echoes while real local clicks during in-flight remote input immediately revoke takeover", async () => {
+  const kit = makeTestPort("darwin");
+  const store = createTabStore(kit.port);
+  const input = createGuestInput({ port: kit.port, store });
+  const guest = makeListenedWebContents(901);
+  kit.setFromId(() => guest.webContents);
+
   let runtimeTabId = "";
+  let detachInput: () => void = () => undefined;
+  let releasePendingMove: () => void = () => undefined;
+  let moveStartedResolve: () => void = () => undefined;
+  const moveStarted = new Promise<void>((resolve) => {
+    moveStartedResolve = resolve;
+  });
+
   const ports = createAutomationPorts({
     epoch: EPOCH,
     renderer: {
       open({ threadKey, tabId, url }) {
         const id = runtimeTabIdFor(threadKey, tabId)!;
         runtimeTabId = id;
-        emit(id, {
+        const initial: DesktopPreviewTabState = {
           tabId: id,
           webContentsId: 901,
           navStatus: { kind: "Success", url, title: "Docs" },
@@ -324,23 +334,21 @@ test("R2-P1-1: remote CDP click echoing async controller=human + Loading navigat
           colorScheme: "system",
           audioMuted: false,
           audible: false,
-          controller: "agent",
+          controller: "none",
           capturing: false,
-          updatedAt: "2026-12-06T00:00:00.000Z",
-        });
+          updatedAt: store.nowIso(),
+        };
+        store.set(id, initial);
+        detachInput = input.attach(id, guest.webContents as unknown as Electron.WebContents);
+        store.emitIfCurrent(id, initial);
         return true;
       },
       close: () => true,
     },
     tabs: {
-      state: (id) => states.get(id) ?? null,
-      subscribe: (listener) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-      noteRemoteInput: (_id, echo) => {
-        notedEchoes.push(echo);
-      },
+      state: (id) => store.get().get(id) ?? null,
+      subscribe: (listener) => store.subscribe(listener),
+      noteRemoteInput: (id, echo) => input.noteRemoteInput(id, echo),
       navigate: async () => undefined,
       goBack: async () => undefined,
       goForward: async () => undefined,
@@ -349,11 +357,23 @@ test("R2-P1-1: remote CDP click echoing async controller=human + Loading navigat
           if (method === "Page.getLayoutMetrics") {
             return { cssVisualViewport: { clientWidth: 1024, clientHeight: 768 } };
           }
-          // Simulate Electron guestPreload async microtask echoing controller="human" on CDP mousePressed.
+          // Simulate a slow page taking 400ms to process remote mousePressed before CDP replies,
+          // and guestPreload firing async HUMAN_INPUT_CHANNEL IPC 30ms later.
           if (method === "Input.dispatchMouseEvent" && params?.["type"] === "mousePressed") {
+            kit.clock.advance(400);
+            const x = Number(params["x"]);
+            const y = Number(params["y"]);
             queueMicrotask(() => {
-              const cur = states.get(runtimeTabId);
-              if (cur) emit(runtimeTabId, { ...cur, controller: "human" });
+              kit.clock.advance(30);
+              const handler = guest.ipcListeners.get(HUMAN_INPUT_CHANNEL);
+              handler?.({} as never, { kind: "pointer", x, y, button: 0 } as never);
+            });
+          }
+          // Pause an in-flight mouseMoved so we can inject a real local click mid-dispatch.
+          if (method === "Input.dispatchMouseEvent" && params?.["type"] === "mouseMoved") {
+            moveStartedResolve();
+            await new Promise<void>((resolve) => {
+              releasePendingMove = resolve;
             });
           }
           return {};
@@ -373,7 +393,8 @@ test("R2-P1-1: remote CDP click echoing async controller=human + Loading navigat
 
   assert.equal((await serveRequest(port, reqId(102), { op: "human_take_control", tabRef: ref }, 60_000, () => 0)).kind, "ok");
 
-  // Remote click triggers noteRemoteInput AND async microtask controller="human" echo.
+  // 1. Slow remote click (>400ms in flight + 30ms async IPC) is absorbed by Input.ts: TabStore
+  // NEVER flips controller="human", Loading nav doesn't self-revoke, and Give back restores agent.
   const clicked = await serveRequest(
     port,
     reqId(103),
@@ -386,13 +407,17 @@ test("R2-P1-1: remote CDP click echoing async controller=human + Loading navigat
     () => 0,
   );
   assert.equal(clicked.kind, "ok");
-  assert.deepEqual(notedEchoes, [{ kind: "pointer", x: 120, y: 240, button: 0 }]);
+  await Promise.resolve();
+  assert.equal(store.get().get(runtimeTabId)?.controller, "none");
 
-  // Clicking a link triggers navStatus: Loading while TabStore still holds controller="human" (inside 750ms window).
-  const cur = states.get(runtimeTabId)!;
-  emit(runtimeTabId, { ...cur, controller: "human", navStatus: { kind: "Loading", url: "https://docs.example/next", title: "Next" } });
+  const cur = store.get().get(runtimeTabId)!;
+  const loading: DesktopPreviewTabState = {
+    ...cur,
+    navStatus: { kind: "Loading", url: "https://docs.example/next", title: "Next" },
+  };
+  store.set(runtimeTabId, loading);
+  store.emitIfCurrent(runtimeTabId, loading);
 
-  // Remote takeover MUST still be alive (not self-revoked, generation unchanged) and accept follow-up input.
   const mouseUp = await serveRequest(
     port,
     reqId(104),
@@ -404,29 +429,50 @@ test("R2-P1-1: remote CDP click echoing async controller=human + Loading navigat
     60_000,
     () => 0,
   );
-  assert.equal(mouseUp.kind, "ok", "remote click + navigation echo must not self-revoke takeover");
+  assert.equal(mouseUp.kind, "ok", "remote click + navigation must not self-revoke takeover");
 
-  // Tapping "Give back" WITHIN the 750ms window (while TabStore.controller is still "human") MUST restore agent control!
+  // Tapping "Give back" immediately restores agent control.
   const released = await serveRequest(port, reqId(105), { op: "human_release_control", tabRef: ref }, 60_000, () => 0);
   assert.equal(released.kind, "ok");
   assert.equal((await serveRequest(port, reqId(106), { op: "status", tabRef: ref }, 60_000, () => 0)).kind, "ok");
 
-  // A trailing navStatus: Success still carrying controller="human" from that remote echo MUST NOT flip back to human!
-  emit(runtimeTabId, {
-    ...states.get(runtimeTabId)!,
-    controller: "human",
-    navStatus: { kind: "Success", url: "https://docs.example/next", title: "Next" },
-  });
-  assert.equal((await serveRequest(port, reqId(107), { op: "status", tabRef: ref }, 60_000, () => 0)).kind, "ok");
+  // 2. P1-1 regression: a REAL local desktop click arriving DURING an in-flight remote mouseMoved
+  // MUST immediately flip TabStore to "human", revoke remote takeover, bump generation, and refuse
+  // both further remote input AND re-taking control while the local desktop user is active!
+  assert.equal((await serveRequest(port, reqId(107), { op: "human_take_control", tabRef: ref }, 60_000, () => 0)).kind, "ok");
+  const inFlightMove = serveRequest(
+    port,
+    reqId(108),
+    {
+      op: "human_input",
+      tabRef: ref,
+      event: { type: "mouse", action: "move", x: 200, y: 200, button: "none", buttons: 0, clickCount: 0, modifiers: 0 },
+    },
+    60_000,
+    () => 0,
+  );
+  await moveStarted;
 
-  // Once the 750ms timer clears to "none", a real local desktop click STILL revokes a subsequent remote takeover.
-  emit(runtimeTabId, { ...states.get(runtimeTabId)!, controller: "none" });
-  assert.equal((await serveRequest(port, reqId(108), { op: "human_take_control", tabRef: ref }, 60_000, () => 0)).kind, "ok");
-  emit(runtimeTabId, { ...states.get(runtimeTabId)!, controller: "human" });
+  // Local desktop user clicks at (500, 300) WHILE remote mouseMoved is still in flight!
+  const humanInput = guest.ipcListeners.get(HUMAN_INPUT_CHANNEL);
+  assert.ok(humanInput);
+  humanInput({} as never, { kind: "pointer", x: 500, y: 300, button: 0 } as never);
+  assert.equal(store.get().get(runtimeTabId)?.controller, "human");
+
+  releasePendingMove();
+  await inFlightMove;
+
+  // Old ref is stale (generation bumped), and fresh generation refuses remote takeover (user_in_control).
   assert.deepEqual(
     await serveRequest(port, reqId(109), { op: "human_input", tabRef: ref, event: { type: "text", text: "blocked" } }, 60_000, () => 0),
     { kind: "refused", reason: "stale_generation" },
   );
+  const nextGenRef = { ...ref, generation: ref.generation + 1 };
+  assert.deepEqual(
+    await serveRequest(port, reqId(110), { op: "human_take_control", tabRef: nextGenRef }, 60_000, () => 0),
+    { kind: "refused", reason: "user_in_control" },
+  );
 
+  detachInput();
   ports.destroy();
 });

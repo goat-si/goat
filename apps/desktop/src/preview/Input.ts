@@ -98,6 +98,7 @@ export type RemoteInputEcho =
   | { readonly kind: "key"; readonly key: string; readonly code: string };
 
 const REMOTE_ECHO_TTL_MS = 250;
+const REMOTE_ECHO_INFLIGHT_MAX_MS = 5_000;
 const MAX_REMOTE_ECHO_ENTRIES = 16;
 
 export type GuestInput = ReturnType<typeof createGuestInput>;
@@ -115,8 +116,8 @@ export const createGuestInput = (deps: {
   const ignoreMenuShortcutsByContents = new WeakMap<Electron.WebContents, boolean>();
   // Bounded per-tab queue of recently dispatched remote live-view CDP inputs so their async
   // guestPreload HUMAN_INPUT_CHANNEL echoes are absorbed without misclassifying them as local desktop takeovers.
-  const remoteEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; readonly expiresAt: number }>>();
-  const noteRemoteInput = (tabId: string, echo: RemoteInputEcho): void => {
+  const remoteEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number }>>();
+  const noteRemoteInput = (tabId: string, echo: RemoteInputEcho): ((succeeded: boolean) => void) => {
     const now = port.now();
     let entries = remoteEchoesByTab.get(tabId);
     if (!entries) {
@@ -124,8 +125,21 @@ export const createGuestInput = (deps: {
       remoteEchoesByTab.set(tabId, entries);
     }
     while (entries.length > 0 && (entries[0]?.expiresAt ?? 0) <= now) entries.shift();
-    entries.push({ echo, expiresAt: now + REMOTE_ECHO_TTL_MS });
+    const entry = { echo, expiresAt: now + REMOTE_ECHO_INFLIGHT_MAX_MS };
+    entries.push(entry);
     if (entries.length > MAX_REMOTE_ECHO_ENTRIES) entries.shift();
+    return (succeeded: boolean) => {
+      const current = remoteEchoesByTab.get(tabId);
+      if (!current) return;
+      const idx = current.indexOf(entry);
+      if (idx === -1) return;
+      if (succeeded) {
+        entry.expiresAt = port.now() + REMOTE_ECHO_TTL_MS;
+      } else {
+        current.splice(idx, 1);
+        if (current.length === 0) remoteEchoesByTab.delete(tabId);
+      }
+    };
   };
   const consumeRemoteEcho = (tabId: string, wc: Electron.WebContents, raw: unknown): boolean => {
     const entries = remoteEchoesByTab.get(tabId);
