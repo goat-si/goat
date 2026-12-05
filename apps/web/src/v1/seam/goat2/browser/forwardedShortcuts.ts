@@ -3,7 +3,6 @@
 // actions (apps/desktop/src/preview/Input.ts); without the layout commands here, Cmd+W, Cmd+T, Cmd+Alt+B, Cmd+B or
 // Cmd+Shift+T do nothing while a page has focus. GOAT 2's fixed preview chords (find, URL, zoom) stay as they were;
 // the layout chords follow the person's keybindings, as in v1, and Cmd+Shift+T only while a closed tab can come back.
-// v1 also forwards rightPanel.toggleMaximized and workspace.focusNext/Previous, which GOAT 2 does not handle yet.
 import type { KeybindingCommand, PreviewForwardedShortcut, ResolvedKeybindingsConfig } from "@goat/contracts";
 
 import { effectiveShortcutsForCommand } from "../../../keybindings";
@@ -16,6 +15,9 @@ export const FORWARDED_LAYOUT_COMMANDS = [
   "rightPanel.toggle",
   "rightPanel.new",
   "rightPanel.close",
+  "rightPanel.toggleMaximized",
+  "workspace.focusNext",
+  "workspace.focusPrevious",
 ] as const satisfies ReadonlyArray<KeybindingCommand>;
 
 const PAGE_FOCUS_CONTEXT = {

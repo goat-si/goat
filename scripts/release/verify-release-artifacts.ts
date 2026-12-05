@@ -21,7 +21,6 @@ import {
 import { MACOS_SERVER_NODE_MAX_MINOS_VERSION, auditLinuxTreeElfFloors, auditMacTreeMachOFloors } from "./verify-abi-floor.ts";
 import { checkServerPieces } from "./verify-server-archive.ts";
 import { removeTempTree } from "./temp-cleanup.ts";
-import { checkDesktopFuses } from "./desktop-fuses.ts";
 
 export { parseXmlPlist } from "./release-types.ts";
 export { checkEntitlementsProblems, checkInfoPlistProblems } from "./verify-binary-format.ts";
@@ -531,6 +530,7 @@ export async function verifyPlatformArtifacts(
             });
             bundledPublicKeySha256 = tree.bundledPublicKeySha256;
             const exeName = options.channel === "nightly" ? "goat2-desktop-nightly" : "goat2-desktop"; // archived exe: macOS fuse policy
+            const { checkDesktopFuses } = await import("./desktop-fuses.ts");
             await checkDesktopFuses({ platform: "linux", appDir: appRoot, exeName, label: desktopName, problems, checks });
             if (tree.smokeReady) {
               const resBin = join(appRoot, "resources", "bin");
@@ -564,6 +564,7 @@ export async function verifyPlatformArtifacts(
           stagedAppDir, channel: options.channel, arch, problems, checks,
         });
         const exeName = `${options.channel === "nightly" ? "GOAT 2 (Nightly)" : "GOAT 2"}.exe`; // installed exe: fuses + integrity
+        const { checkDesktopFuses } = await import("./desktop-fuses.ts");
         await checkDesktopFuses({ platform: "windows", appDir: stagedAppDir, exeName, label: `${desktopName} installed ${exeName}`, problems, checks });
       }
     }

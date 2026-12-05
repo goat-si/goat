@@ -287,8 +287,10 @@ func TestPipeServiceWritesTheReadyLineBeforeItReadsStdin(t *testing.T) {
 	if code := RunPipe([]string{"--node", am.NodeID, "--noise", am.NoisePub, "@goat2"}, out, errOut); code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
-	if want := "pen-ready v1 " + am.NodeID + " " + am.NoisePub + "\n"; atRead != want || outAtRead != "" {
-		t.Fatalf("at the first stdin read: stderr %q stdout %q; want only the ready line %q", atRead, outAtRead, want)
+	// The path line follows the ready line in the same write: this session ran on a's relay.
+	cfg, _ := b.LoadConfig()
+	if want := "pen-ready v1 " + am.NodeID + " " + am.NoisePub + "\npen-path v1 relay " + cfg.RelayList()[0] + "\n"; atRead != want || outAtRead != "" {
+		t.Fatalf("at the first stdin read: stderr %q stdout %q; want only the ready and path lines %q", atRead, outAtRead, want)
 	}
 	if out.String() != "hello" {
 		t.Fatalf("stdout %q", out.String())

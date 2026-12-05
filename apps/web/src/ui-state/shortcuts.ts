@@ -15,6 +15,8 @@ export type DailyShortcutAction =
   | { readonly type: "jump_slot"; readonly index: number }
   | { readonly type: "toggle_diff" }
   | { readonly type: "toggle_right_panel" }
+  | { readonly type: "maximize_right_panel" }
+  | { readonly type: "workspace_focus"; readonly direction: 1 | -1 }
   | { readonly type: "toggle_browser" }
   | { readonly type: "reopen_closed_view" }
   | { readonly type: "close_active" }
@@ -29,6 +31,7 @@ export type DailyShortcutAction =
   | { readonly type: "open_settings" }
   | { readonly type: "open_usage" }
   | { readonly type: "open_composer_control"; readonly command: ComposerControlCommand }
+  | { readonly type: "cycle_composer_host" }
   | { readonly type: "steer_queued_message" };
 
 /** Composer controls a shortcut opens (GOAT 1 composerShortcuts.ts openControl @ 916b5ccc1b2). */
@@ -145,6 +148,13 @@ export function resolveDailyShortcut(
           return { type: "toggle_diff" };
         case "rightPanel.toggle":
           return { type: "toggle_right_panel" };
+        case "rightPanel.toggleMaximized":
+          if (ctx.hasOverlay) return null;
+          return { type: "maximize_right_panel" };
+        case "workspace.focusNext":
+        case "workspace.focusPrevious":
+          if (ctx.hasOverlay) return null;
+          return { type: "workspace_focus", direction: command === "workspace.focusNext" ? 1 : -1 };
         case "rightPanel.close":
           if (ctx.hasOverlay || ctx.inTerminal) return null;
           return { type: "close_active" };
@@ -184,6 +194,9 @@ export function resolveDailyShortcut(
           // A side chat's queue is not the active thread's: never steer the main thread from there.
           if (ctx.hasOverlay || ctx.inTerminal || ctx.inSideChat) return null;
           return { type: "steer_queued_message" };
+        case "composer.cycleHost":
+          if (ctx.hasOverlay || ctx.inTerminal || ctx.inSideChat) return null;
+          return { type: "cycle_composer_host" };
         default: {
           if (COMPOSER_CONTROL_COMMANDS.has(command)) {
             if (ctx.hasOverlay || ctx.inTerminal) return null;

@@ -85,8 +85,10 @@ fn provider_sort_rank(provider: &WireProvider) -> (u8, &str) {
         WireProvider::OpenCode => 4,
         WireProvider::Cursor => 5,
         WireProvider::Grok => 6,
-        WireProvider::Other => 7,
-        WireProvider::Unknown(_) => 8,
+        WireProvider::Pi => 7,
+        WireProvider::Omo => 8,
+        WireProvider::Other => 9,
+        WireProvider::Unknown(_) => 10,
     };
     (rank, provider.as_str())
 }

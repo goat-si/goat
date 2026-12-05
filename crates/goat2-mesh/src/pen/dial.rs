@@ -22,6 +22,107 @@ pub const READY_CAP: usize = 128;
 pub const READY_DEADLINE: Duration = Duration::from_secs(25);
 /// What stays of the child's stderr after the ready line, for error text (ready.ts:9).
 pub const STDERR_TAIL: usize = 4096;
+/// The path line after the ready line is read up to its LF with this cap: `pen-path v1 relay ` and a URL of at
+/// most 512 bytes (CONTRACT "Exact dial and the ready line", v1.9).
+pub const PATH_LINE_CAP: usize = 600;
+
+/// The address class of a direct path (CONTRACT "Exact dial and the ready line").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectClass {
+    /// RFC 1918, `fc00::/7`, link-local or loopback.
+    Lan,
+    /// Tailscale's `100.64.0.0/10` or `fd7a:115c:a1e0::/48`.
+    Tailscale,
+    /// Any other address, or a class a newer Pen names.
+    Other,
+}
+
+/// The path a pipe's session won, from its path line (CONTRACT "Exact dial and the ready line", Pen 1.9+). A session
+/// never changes path: a reconnect is a new pipe with its own line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PenPath {
+    Direct(DirectClass),
+    /// A relay, with its URL when the pipe could name it.
+    Relay(Option<String>),
+}
+
+/// What a stream's path line said: `None` until it is read, and for good when the pipe wrote none (Pen older than
+/// 1.9) or something else; the sender ends with the pipe's stderr.
+pub type PathWatch = tokio::sync::watch::Receiver<Option<PenPath>>;
+
+/// Parses one path line without its LF: `pen-path v1 direct <class>` or `pen-path v1 relay [<url>]`. Another
+/// version, another first word, extra words or a URL with a control character are not a path line.
+pub fn parse_path_line(line: &[u8]) -> Option<PenPath> {
+    let line = std::str::from_utf8(line).ok()?;
+    if line.len() > PATH_LINE_CAP || line.chars().any(char::is_control) {
+        return None;
+    }
+    let rest = line.strip_prefix("pen-path v1 ")?;
+    let words: Vec<&str> = rest.split(' ').collect();
+    match words.as_slice() {
+        ["direct", class] => Some(PenPath::Direct(match *class {
+            "lan" => DirectClass::Lan,
+            "tailscale" => DirectClass::Tailscale,
+            "" => return None,
+            _ => DirectClass::Other,
+        })),
+        ["relay"] => Some(PenPath::Relay(None)),
+        ["relay", url] if !url.is_empty() && url.len() <= 512 => {
+            Some(PenPath::Relay(relay_label(url)))
+        }
+        _ => None,
+    }
+}
+
+/// A relay URL as the host keeps and shows it: scheme, host, port and path, never userinfo, a query or a fragment
+/// (a relay list may hold a token there). A Pen 1.9 pipe already writes it so; this holds for any other writer.
+fn relay_label(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if scheme.is_empty()
+        || !scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        return None;
+    }
+    let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    if host.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}://{host}{path}"))
+}
+
+/// Reads the first line after the ready line, as the pipe's stderr arrives, and settles the path once.
+struct PathScan {
+    buf: Vec<u8>,
+    tx: Option<tokio::sync::watch::Sender<Option<PenPath>>>,
+}
+
+impl PathScan {
+    fn feed(&mut self, bytes: &[u8]) {
+        let Some(tx) = self.tx.as_ref() else {
+            return;
+        };
+        let room = (PATH_LINE_CAP + 1).saturating_sub(self.buf.len());
+        self.buf.extend_from_slice(&bytes[..bytes.len().min(room)]);
+        if let Some(lf) = self.buf.iter().position(|&c| c == b'\n') {
+            if let Some(path) = parse_path_line(&self.buf[..lf]) {
+                tx.send_replace(Some(path));
+            }
+            self.done();
+        } else if self.buf.len() > PATH_LINE_CAP {
+            self.done();
+        }
+    }
+
+    /// No path line can come any more: watchers see the sender end.
+    fn done(&mut self) {
+        self.tx = None;
+        self.buf = Vec::new();
+    }
+}
 
 /// The member to dial, as the snapshot watch reported it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,9 +161,15 @@ pub struct ServiceStream {
     stdout: ChildStdout,
     tail: Arc<Mutex<Vec<u8>>>,
     drain: Option<tokio::task::JoinHandle<()>>,
+    path: PathWatch,
 }
 
 impl ServiceStream {
+    /// The path this stream's session won, once its path line is read (Pen 1.9+); `None` for good with an older Pen.
+    pub fn path(&self) -> PathWatch {
+        self.path.clone()
+    }
+
     /// The pipe's stderr after the ready line: at most the last 4 KiB.
     pub fn stderr_tail(&self) -> String {
         String::from_utf8_lossy(&self.tail.lock().expect("tail")).into_owned()
@@ -216,6 +323,12 @@ pub(crate) async fn open_with_gate(
         Err(_) => return Err(kill(guard, OpenError::Deadline).await),
     };
     let child = guard.0.take().expect("spawned");
+    let (path_tx, path) = tokio::sync::watch::channel(None);
+    let mut scan = PathScan {
+        buf: Vec::new(),
+        tx: Some(path_tx),
+    };
+    scan.feed(&rest);
     let tail = Arc::new(Mutex::new(rest));
     let drain = tail.clone();
     let drain = tokio::spawn(async move {
@@ -224,6 +337,7 @@ pub(crate) async fn open_with_gate(
             if n == 0 {
                 break;
             }
+            scan.feed(&chunk[..n]);
             let mut t = drain.lock().expect("tail");
             t.extend_from_slice(&chunk[..n]);
             let over = t.len().saturating_sub(STDERR_TAIL);
@@ -236,6 +350,7 @@ pub(crate) async fn open_with_gate(
         stdout,
         tail,
         drain: Some(drain),
+        path,
     })
 }
 

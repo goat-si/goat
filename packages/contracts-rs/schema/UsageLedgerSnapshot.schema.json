@@ -193,6 +193,8 @@
             "opencode",
             "cursor",
             "grok",
+            "pi",
+            "omo",
             "other"
           ],
           "type": "string"
