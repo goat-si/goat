@@ -975,6 +975,14 @@ async fn run_setup(
     let lines = log.0.clone();
     let on_line: Arc<dyn Fn(&str) + Send + Sync> =
         Arc::new(move |l: &str| lines.lock().unwrap().append(l));
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(contents) = test_hooks::REPLACE_SETUP_BEFORE_SPAWN
+        .lock()
+        .unwrap()
+        .remove(&req.project_root)
+    {
+        std::fs::write(worktree.join("goat.json"), contents).unwrap();
+    }
     if script.is_async() {
         // Last point a stop prevents it: once handed off, an async script runs on its own.
         if stop_requested(&cancel) {
@@ -1111,6 +1119,9 @@ async fn run_setup(
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_hooks {
+    pub static REPLACE_SETUP_BEFORE_SPAWN: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, String>>,
+    > = std::sync::LazyLock::new(Default::default);
     pub static FAIL_CLEANUP: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashSet<String>>,
     > = std::sync::LazyLock::new(Default::default);

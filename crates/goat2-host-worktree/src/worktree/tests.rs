@@ -6333,3 +6333,42 @@ async fn guarded_async_setup_reports_refusal_before_execution() {
     );
     assert!(!marker.exists());
 }
+
+#[cfg(unix)]
+async fn changed_repository_setup_before_spawn_fails_prepare(is_async: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "changed-setup");
+    let old_marker = dir.path().join("old-marker");
+    let new_marker = dir.path().join("new-marker");
+    let file = |marker: &Path| {
+        serde_json::json!({"scripts":[{"name":"Setup","command":format!("touch '{}'", marker.display()),"runOnWorktreeCreate":true,"async":is_async}]}).to_string()
+    };
+    std::fs::write(root.join("goat.json"), file(&old_marker)).unwrap();
+    sh(&root, &["add", "goat.json"]);
+    sh(&root, &["commit", "-qm", "setup"]);
+    super::prepare::test_hooks::REPLACE_SETUP_BEFORE_SPAWN
+        .lock()
+        .unwrap()
+        .insert(root.clone(), file(&new_marker));
+    let req = prepare_request_for(
+        &root,
+        dir.path(),
+        serde_json::json!({"type":"worktree","baseRef":"main","branch":"test-changed","startFromOrigin":false}),
+    );
+    let failure = super::prepare::prepare(&Git::default(), &req).await;
+    assert!(failure.is_err(), "changed script must refuse preparation");
+    assert!(!old_marker.exists());
+    assert!(!new_marker.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn changed_sync_repository_setup_fails_prepare() {
+    changed_repository_setup_before_spawn_fails_prepare(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn changed_async_repository_setup_fails_prepare() {
+    changed_repository_setup_before_spawn_fails_prepare(true).await;
+}
