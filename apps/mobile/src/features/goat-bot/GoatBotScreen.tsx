@@ -36,7 +36,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
 import { useReduceMotionEnabled } from "../../lib/appState";
-import { GoatBotAttachButton } from "./GoatBotComposerAttachments";
+import { GoatBotAttachButton, goatBotAttachmentPaste } from "./GoatBotComposerAttachments";
 import { GoatBotComposer } from "./GoatBotComposer";
 import { GoatBotComposerMenu } from "./GoatBotComposerMenu";
 import { GoatBotEmptyChat } from "./GoatBotEmptyChat";
@@ -88,14 +88,21 @@ import { useMobileGoatBotModelMenu } from "./useMobileGoatBotModel";
 import { useMobileGoatBotMemberModelMenu } from "./useMobileGoatBotMemberModel";
 import {
   type GoatBotChatItem,
+  GoatBotNewBelowPill,
   GoatBotUnreadDividerRow,
   GoatBotUnreadPill,
   useGoatBotUnread,
 } from "./GoatBotUnreadMarker";
+import { useGoatBotNewBelow } from "./useGoatBotNewBelow";
 import { type MobileBotHomeFocus, useGoatBotEventTargets } from "./useGoatBotEventTargets";
 import { goatBotChatRows } from "./goatBotChatRows";
 import { goatBotComposerBottomPadding } from "./goatBotComposerInsets";
-import { GOAT_BOT_LIST_PADDING, goatBotFooterInView } from "./goatBotListEnd";
+import {
+  GOAT_BOT_AT_END_FRACTION,
+  GOAT_BOT_LIST_PADDING,
+  goatBotFooterInView,
+  goatBotListAtEnd,
+} from "./goatBotListEnd";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { MobileBotWork } from "./MobileBotWork";
 import type { MobileBotSettingsPage } from "./mobileBotSuggestions";
@@ -450,6 +457,12 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   );
   // The "New" line and its pill belong to a bot's chat, whose visits the route records.
   const unread = useGoatBotUnread(visibleRows, taskId !== undefined ? null : props.readSnapshot);
+  // Bot messages that came in below while the person read further up: the list holds still for
+  // them (it keeps to its end only within GOAT_BOT_AT_END_FRACTION) and a pill points down.
+  const newBelow = useGoatBotNewBelow(
+    visibleRows,
+    JSON.stringify([session.historyEnvironmentId, session.threadId, taskId ?? null]),
+  );
   // The chat owns its file opener, so an image shown over it also pauses reading the steps.
   const opener = useBotFileOpener(
     session.historyEnvironmentId,
@@ -470,6 +483,15 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   });
   const listRef = useRef<LegendListRef>(null);
   const reducedMotion = useReduceMotionEnabled();
+  const scrollToNewest = () => {
+    newBelow.caughtUp();
+    void listRef.current?.scrollToEnd({ animated: !reducedMotion });
+  };
+  // A message the person sends shows at the end wherever they were reading, once it is in the list.
+  const showSent = () => {
+    newBelow.caughtUp();
+    requestAnimationFrame(() => void listRef.current?.scrollToEnd({ animated: !reducedMotion }));
+  };
   const attentionIndex = useMobileAttentionScroll(listRef, unread.items, props.attentionRequest);
   const { clear: clearUnread } = unread;
   const { onAnswer: answer } = session;
@@ -613,13 +635,17 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       if (onAnswer(text.trim(), target.taskId, target.questionId)) {
         answering.stop();
         setText("");
+        showSent();
       }
       return;
     }
+    // A photo or pasted image still being read belongs to this message: wait for it.
+    if (intake > 0) return;
     if (session.onSend(text, attachments)) {
       unread.clear();
       files.sent();
       setText("");
+      showSent();
     }
   };
   const support = session.attachmentSupport;
@@ -629,7 +655,9 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const hasDraft = text.trim().length > 0 || attachments.length > 0;
   const canSubmit =
     session.canSend && !modelPolicy.holdsDraft &&
-    (answering.target === null ? hasDraft : text.trim().length > 0 && !answerBlockedByFiles);
+    (answering.target === null
+      ? hasDraft && intake === 0
+      : text.trim().length > 0 && !answerBlockedByFiles);
   const modelMenu = goatBotModelPillMenu(memberModelMenu, mainModelMenu, member !== null);
   const chatTasks = useMemo(
     () =>
@@ -822,6 +850,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             extraData={listExtraData}
             initialScrollAtEnd
             maintainScrollAtEnd
+            maintainScrollAtEndThreshold={GOAT_BOT_AT_END_FRACTION}
             alignItemsAtEnd
             keyboardShouldPersistTaps="handled"
             // A manual contentInset would zero UIKit's header inset and its scroll-edge region.
@@ -836,6 +865,13 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                 viewportHeight: layoutMeasurement.height,
                 contentHeight: contentSize.height,
               });
+              newBelow.onScroll(
+                goatBotListAtEnd({
+                  offsetY: contentOffset.y,
+                  viewportHeight: layoutMeasurement.height,
+                  contentHeight: contentSize.height,
+                }),
+              );
             }}
             onContentSizeChange={(_width, height) => measureList({ contentHeight: height })}
             onLayout={(event) => measureList({ viewportHeight: event.nativeEvent.layout.height })}
@@ -911,6 +947,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               />
             </View>
           ) : null}
+          {newBelow.count > 0 ? (
+            <View
+              pointerEvents="box-none"
+              style={{ position: "absolute", left: 0, right: 0, bottom: 0 }}
+            >
+              <GoatBotNewBelowPill count={newBelow.count} onPress={scrollToNewest} />
+            </View>
+          ) : null}
         </View>
         <GoatBotComposer
           title={title}
@@ -933,6 +977,10 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           attachments={attachments}
           environmentId={session.historyEnvironmentId}
           onRemoveAttachment={files.remove}
+          // A pasted image joins the message like a picked photo, where the chat takes files.
+          onPasteImages={
+            support ? goatBotAttachmentPaste(files.target(support.maxUploadBytes)) : undefined
+          }
           paddingStyle={composerPaddingStyle}
           plus={
             taskId === undefined ? (

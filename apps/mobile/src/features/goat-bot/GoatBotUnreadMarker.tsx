@@ -180,3 +180,26 @@ export function GoatBotUnreadPill(props: {
     </View>
   );
 }
+
+/**
+ * Floats just above the message box while bot messages that came in as the person read further up
+ * wait below; the chat holds still for them, and a tap goes down to the newest.
+ */
+export function GoatBotNewBelowPill(props: { readonly count: number; readonly onPress: () => void }) {
+  const label = useScaledTextRole("label");
+  return (
+    <View pointerEvents="box-none" className="items-center" style={{ paddingBottom: 8 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${newMessages(props.count)}, scrolls to the newest`}
+        onPress={props.onPress}
+        className="min-h-[44px] flex-row items-center gap-1.5 rounded-full border border-border bg-screen px-4"
+      >
+        <SymbolView name="arrow.down" size={12} tintColorClassName="accent-icon" />
+        <Text className="text-foreground" style={label}>
+          {newMessages(props.count)}
+        </Text>
+      </Pressable>
+    </View>
+  );
+}

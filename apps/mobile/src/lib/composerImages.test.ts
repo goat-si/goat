@@ -130,6 +130,7 @@ vi.mock("./uuid", () => ({
 
 import {
   convertPastedImagesToAttachments,
+  discardPastedImages,
   pasteComposerClipboard,
   persistComposerAttachmentFile,
 } from "./composerImages";
@@ -499,4 +500,19 @@ it("shows failed document uploads in the strip while keeping normal documents as
       (attachment) => attachment.id === "failed",
     ).map((attachment) => attachment.id),
   ).toEqual(["failed"]);
+});
+
+describe("discardPastedImages", () => {
+  beforeEach(() => files.clear());
+
+  it("deletes the app's own copies of a refused paste and leaves the person's photos", async () => {
+    const owned =
+      "file:///private/var/mobile/Containers/Data/Application/app/tmp/t3-composer-paste/refused.png";
+    const userOwned = "file:///private/var/mobile/photos/library.png";
+    files.set(owned, { base64: "aGVsbG8=", deleted: false });
+    files.set(userOwned, { base64: "aGVsbG8=", deleted: false });
+    await discardPastedImages([owned, userOwned]);
+    expect(files.get(owned)?.deleted).toBe(true);
+    expect(files.get(userOwned)?.deleted).toBe(false);
+  });
 });

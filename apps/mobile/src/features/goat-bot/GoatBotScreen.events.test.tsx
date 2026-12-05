@@ -208,6 +208,7 @@ vi.mock("./GoatBotMarkdown", () => ({ GoatBotMarkdown: () => null }));
 vi.mock("./GoatBotComposerAttachments", () => ({
   GoatBotAttachButton: () => null,
   goatBotAttachmentPick: () => async () => {},
+  goatBotAttachmentPaste: () => async () => {},
   GoatBotAttachmentStrip: () => null,
   releaseGoatBotAttachments: () => {},
 }));

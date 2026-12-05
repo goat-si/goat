@@ -674,6 +674,24 @@ export function isOwnedPastedImageUri(uri: string): boolean {
   }
 }
 
+/**
+ * Deletes the app's own copies of pasted images that will not be read, such as a paste into a box
+ * that takes none; images elsewhere (the person's photo library) are left alone.
+ */
+export async function discardPastedImages(uris: ReadonlyArray<string>): Promise<void> {
+  const owned = uris.filter(isOwnedPastedImageUri);
+  if (owned.length === 0) return;
+  const { File } = await import("expo-file-system");
+  for (const uri of owned) {
+    try {
+      const file = new File(uri);
+      if (file.exists) file.delete();
+    } catch (error) {
+      console.warn("Failed to remove an unused pasted image", uri, error);
+    }
+  }
+}
+
 export async function convertPastedImagesToAttachments(input: {
   readonly uris: ReadonlyArray<string>;
   readonly existingCount?: number;

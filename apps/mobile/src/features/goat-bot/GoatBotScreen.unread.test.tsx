@@ -3,7 +3,15 @@ import { act } from "react";
 import type { GoatBotRow } from "@goat/client-runtime/goatBot";
 import { expect, it, vi } from "vite-plus/test";
 
-import { a11y, bot, list, render, screenSession, typeInto } from "./goatBotScreenTestHarness";
+import {
+  a11y,
+  bot,
+  list,
+  render,
+  screenSession,
+  setupComposer,
+  typeInto,
+} from "./goatBotScreenTestHarness";
 import { GoatBotScreen } from "./GoatBotScreen";
 
 const motion = vi.hoisted(() => ({ reduced: false }));
@@ -199,4 +207,111 @@ it("jumps to the New line without animating the scroll under Reduce Motion", asy
   }
   motion.reduced = false;
   screenSession.rows = [];
+});
+
+// Bot messages that come in below while the person reads further up: the chat holds still and a
+// pill points down to them (the web's bot chat does the same, botChatUnread.ts).
+
+// The list reports a 600 pt viewport over 2000 pt of content; resting at its end is offset 1400.
+const VIEWPORT = 600;
+const CONTENT = 2000;
+const bubble = (id: string, text = id): GoatBotRow => ({
+  ...bot,
+  id,
+  text,
+  tone: "reply",
+  options: [],
+  createdAt: "2026-12-05T10:00:00Z",
+});
+const newest = (container: HTMLElement, count: number) =>
+  container.querySelector<HTMLButtonElement>(
+    `[aria-label="${count} new message${count === 1 ? "" : "s"}, scrolls to the newest"]`,
+  );
+
+async function openChat(rows: GoatBotRow[]) {
+  setupComposer();
+  screenSession.rows = rows;
+  screenSession.taskChips = new Map();
+  screenSession.send.mockClear();
+  list.scrollToEnd.mockClear();
+  list.scrollToIndex.mockClear();
+  const view = await render(<GoatBotScreen visible />);
+  const scrollTo = (offsetY: number) =>
+    act(async () =>
+      (list.props?.onScroll as (event: unknown) => void)({
+        nativeEvent: {
+          contentOffset: { y: offsetY },
+          contentSize: { height: CONTENT },
+          layoutMeasurement: { height: VIEWPORT },
+        },
+      }),
+    );
+  const arrive = async (next: GoatBotRow[]) => {
+    screenSession.rows = next;
+    await view.rerender(<GoatBotScreen visible />);
+  };
+  return { view, scrollTo, arrive };
+}
+
+it("holds still while the person reads further up, and points down to the 2nd and 3rd bubble", async () => {
+  const first = bubble("first");
+  const chat = await openChat([first]);
+  try {
+    // The list keeps to its end only within a tenth of its viewport, where the pill never shows.
+    expect(list.props?.maintainScrollAtEnd).toBe(true);
+    expect(list.props?.maintainScrollAtEndThreshold).toBe(0.1);
+    await chat.scrollTo(CONTENT - VIEWPORT - 800);
+    await chat.arrive([first, bubble("second", "Wor")]);
+    // The reply streams in: its text grows, it is still one new message.
+    await chat.arrive([first, bubble("second", "Working on it")]);
+    expect(newest(chat.view.container, 1)).not.toBeNull();
+    await chat.arrive([first, bubble("second", "Working on it"), bubble("third")]);
+    const pill = newest(chat.view.container, 2);
+    expect(pill).not.toBeNull();
+    // Nothing moved the list while the bubbles came in.
+    expect(list.scrollToEnd).not.toHaveBeenCalled();
+    expect(list.scrollToIndex).not.toHaveBeenCalled();
+    await act(async () => pill?.click());
+    expect(list.scrollToEnd).toHaveBeenCalledWith({ animated: true });
+    expect(newest(chat.view.container, 2)).toBeNull();
+  } finally {
+    await chat.view.unmount();
+  }
+});
+
+it("reads what arrives while the chat shows its end, and clears the pill once the person gets there", async () => {
+  const first = bubble("first");
+  const chat = await openChat([first]);
+  try {
+    // Within a tenth of the viewport of the end counts as there.
+    await chat.scrollTo(CONTENT - VIEWPORT - 50);
+    await chat.arrive([first, bubble("second"), bubble("third")]);
+    expect(chat.view.container.querySelector('[aria-label$="scrolls to the newest"]')).toBeNull();
+    await chat.scrollTo(200);
+    await chat.arrive([first, bubble("second"), bubble("third"), bubble("fourth")]);
+    expect(newest(chat.view.container, 1)).not.toBeNull();
+    await chat.scrollTo(CONTENT - VIEWPORT);
+    expect(newest(chat.view.container, 1)).toBeNull();
+  } finally {
+    await chat.view.unmount();
+  }
+});
+
+it("takes the person to the end when they send while reading further up", async () => {
+  const first = bubble("first");
+  const chat = await openChat([first]);
+  try {
+    await chat.scrollTo(200);
+    await chat.arrive([first, bubble("second")]);
+    expect(newest(chat.view.container, 1)).not.toBeNull();
+    await typeInto(chat.view.container, "Thanks");
+    await act(async () =>
+      chat.view.container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.click(),
+    );
+    expect(newest(chat.view.container, 1)).toBeNull();
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect(list.scrollToEnd).toHaveBeenCalledTimes(1);
+  } finally {
+    await chat.view.unmount();
+  }
 });

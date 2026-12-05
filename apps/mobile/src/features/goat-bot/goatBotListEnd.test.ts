@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { GOAT_BOT_LIST_PADDING, goatBotFooterInView } from "./goatBotListEnd";
+import {
+  GOAT_BOT_AT_END_FRACTION,
+  GOAT_BOT_LIST_PADDING,
+  goatBotFooterInView,
+  goatBotListAtEnd,
+} from "./goatBotListEnd";
 
 // A 600 pt viewport over 2000 pt of content whose last 40 pt (above the padding) is the progress line.
 const base = { viewportHeight: 600, contentHeight: 2000, footerHeight: 40 };
@@ -34,5 +39,18 @@ describe("goatBotFooterInView", () => {
     expect(goatBotFooterInView({ ...base, offsetY: atEnd - 600 })).toBe(false);
     expect(goatBotFooterInView({ ...base, offsetY: atEnd, footerHeight: 0 })).toBe(false);
     expect(goatBotFooterInView({ ...base, offsetY: atEnd, viewportHeight: 0 })).toBe(false);
+  });
+});
+
+describe("goatBotListAtEnd", () => {
+  it("counts the chat at its end within a tenth of the viewport, as the list keeps itself there", () => {
+    expect(goatBotListAtEnd({ ...base, offsetY: atEnd })).toBe(true);
+    expect(goatBotListAtEnd({ ...base, offsetY: atEnd - 600 * GOAT_BOT_AT_END_FRACTION })).toBe(true);
+    expect(goatBotListAtEnd({ ...base, offsetY: atEnd - 61 })).toBe(false);
+  });
+
+  it("counts a chat shorter than its viewport, or not yet measured, at its end", () => {
+    expect(goatBotListAtEnd({ offsetY: 0, viewportHeight: 600, contentHeight: 300 })).toBe(true);
+    expect(goatBotListAtEnd({ offsetY: 0, viewportHeight: 0, contentHeight: 2000 })).toBe(true);
   });
 });

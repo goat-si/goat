@@ -24,7 +24,7 @@ import {
   ComposerDictationStatus,
   ComposerDictationToolbar,
 } from "../voice-input/ComposerDictationControl";
-import { GoatBotAttachmentStrip } from "./GoatBotComposerAttachments";
+import { GoatBotAttachmentStrip, discardGoatBotPaste } from "./GoatBotComposerAttachments";
 import { GoatBotModelPill } from "./GoatBotModelPill";
 import type { GoatBotModelPillMenu } from "./goatBotModelPillMenu";
 import { useGoatBotDictation, type GoatBotVoiceTarget } from "./useGoatBotDictation";
@@ -52,12 +52,14 @@ export function GoatBotComposer(props: {
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
   readonly environmentId: EnvironmentId | null;
   readonly onRemoveAttachment: (id: string) => void;
+  /** Takes images pasted into the box as files of the message; absent where the chat takes none. */
+  readonly onPasteImages?: ((uris: ReadonlyArray<string>) => void) | undefined;
   /** Its bottom padding, which follows the keyboard. */
   readonly paddingStyle: ComponentProps<typeof Animated.View>["style"];
   /** The cards above the surface: live status, approvals, naming, model notice, question chip. */
   readonly children?: ReactNode;
 }) {
-  const { inputRef } = props;
+  const { inputRef, onPasteImages } = props;
   const composerPanel = useAppearancePreferences().themeVariables["--color-composer-panel"];
   const foreground = useAppearancePreferences().themeVariables["--color-foreground"];
   const bodyText = useComposerTextRole();
@@ -153,6 +155,15 @@ export function GoatBotComposer(props: {
                 readOnly={voice.freezesEditor}
                 onChangeText={props.onChangeText}
                 onSelectionChange={dictation.onSelectionChange}
+                // Pasted images join the message as a pick's files do, while the box takes input;
+                // the native editor has already copied them, so a refused paste deletes the copies.
+                onPasteImages={(uris) => {
+                  if (!onPasteImages || !props.editable || voice.freezesEditor) {
+                    discardGoatBotPaste(uris);
+                    return;
+                  }
+                  onPasteImages(uris);
+                }}
                 // A bot chat has no context draft: copied GOAT context pastes as its plain text.
                 onPasteContext={(paste) => {
                   if (!props.editable || voice.freezesEditor) return;
