@@ -1515,6 +1515,64 @@ async fn appearance_store_mutations_emit_ws_appearance_updated_frames() {
 }
 
 #[tokio::test]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+async fn live_storage_measurement_over_ws() {
+    let dir = tempfile::tempdir().unwrap();
+    let store: Arc<dyn ThreadStore> =
+        Arc::new(crate::store::LaneAStore::open(dir.path()).unwrap().0);
+    let opts = crate::core::HostOptions::new(
+        dir.path().to_path_buf(),
+        1,
+        "secret".into(),
+        dir.path().display().to_string(),
+    );
+    let host = Arc::new(
+        crate::core::Host::open_with_factories(
+            opts,
+            store,
+            std::collections::BTreeMap::new(),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap(),
+    );
+    std::fs::create_dir_all(dir.path().join("threads/fixture/blobs")).unwrap();
+    std::fs::write(dir.path().join("threads/fixture/blobs/item"), b"12345").unwrap();
+    let listener = super::test_listener();
+    let addr = listener.local_addr().unwrap();
+    let app = router(host.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut ws = connect(&format!("ws://{addr}/ws")).await;
+    assert_eq!(read(&mut ws).await["type"], "computer_use_state");
+    write(
+        &mut ws,
+        json!({"type":"subscribe_host_status", "subId":"storage"}),
+    )
+    .await;
+    let status = read(&mut ws).await;
+    assert_eq!(status["storageMeasure"], true, "{status}");
+    write(
+        &mut ws,
+        json!({"type":"measure_storage", "reqId":"r", "clientRequestId":"c"}),
+    )
+    .await;
+    let result = read(&mut ws).await;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["value"]["storageMeasurement"]["status"], "complete");
+    assert_eq!(
+        result["value"]["storageMeasurement"]["categories"]["assets"],
+        5
+    );
+    assert_eq!(
+        result["value"]["storageMeasurement"]["threads"]["fixture"],
+        5
+    );
+    assert!(result["value"]["storageMeasurement"]["recoverableBytes"].is_null());
+    drop(ws);
+    server.abort();
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn live_host_status_advertises_secrets_capability() {
     let dir = tempfile::tempdir().unwrap();
     let store: Arc<dyn ThreadStore> =

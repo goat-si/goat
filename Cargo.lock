@@ -2172,6 +2172,7 @@ dependencies = [
  "goat2-host-worktree",
  "goat2-mesh",
  "goat2-thread-store",
+ "libc",
  "reqwest",
  "rusqlite",
  "serde",
