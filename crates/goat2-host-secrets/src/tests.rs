@@ -2945,3 +2945,69 @@ async fn reserves_code_while_a_fill_is_in_flight_and_releases_it_after_no_delive
         Some(LoginDelivery::Complete)
     );
 }
+
+/// Opens a stored value the way a scanner or indexer does on Windows: reading, without delete
+/// sharing, so a rename over the name is refused while the handle is open.
+#[cfg(windows)]
+fn hold_without_delete_sharing(path: &Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_WRITE: u32 = 2;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(path)
+        .unwrap()
+}
+
+/// v1 `ServerSecretStore.ts` lockedRenameRetry (:19-22): a second store on the same directory
+/// replaces a value another handle briefly holds open without delete sharing.
+#[cfg(windows)]
+#[test]
+fn set_waits_for_a_handle_without_delete_sharing_to_close() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("secrets");
+    let first = FileSecretStore::open(&root).unwrap();
+    let second = FileSecretStore::open(&root).unwrap();
+    first.create("value", b"CANARY-old").unwrap();
+    let holder = hold_without_delete_sharing(&root.join("value.bin"));
+    let released = Arc::new(AtomicBool::new(false));
+    let releaser = std::thread::spawn({
+        let released = released.clone();
+        move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            released.store(true, Ordering::SeqCst);
+            drop(holder);
+        }
+    });
+    second.set("value", b"CANARY-new").unwrap();
+    assert!(released.load(Ordering::SeqCst));
+    releaser.join().unwrap();
+    assert_eq!(
+        first.get("value").unwrap().as_deref(),
+        Some(&b"CANARY-new"[..])
+    );
+    assert_eq!(first.names().unwrap(), ["value"]);
+}
+
+/// A handle that never closes still fails the write after about two seconds, with the old value
+/// in place and no temporary copy left behind.
+#[cfg(windows)]
+#[test]
+fn set_gives_up_on_a_handle_that_stays_open_and_keeps_the_old_value() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("secrets");
+    let store = FileSecretStore::open(&root).unwrap();
+    store.create("value", b"CANARY-old").unwrap();
+    let holder = hold_without_delete_sharing(&root.join("value.bin"));
+    let started = std::time::Instant::now();
+    let error = store.set("value", b"CANARY-new").unwrap_err();
+    assert!(started.elapsed() >= std::time::Duration::from_millis(1500));
+    assert!(matches!(&error, StoreError::Persist(e) if e.raw_os_error() == Some(5)));
+    drop(holder);
+    assert_eq!(
+        store.get("value").unwrap().as_deref(),
+        Some(&b"CANARY-old"[..])
+    );
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+}
