@@ -1,0 +1,17 @@
+{
+  "type": "command_result",
+  "reqId": "req-identity-read-1",
+  "ok": true,
+  "value": {
+    "identity": {
+      "ownerName": "Jun Kim",
+      "machineName": "cursor",
+      "suggestedOwnerName": "Jun Kim",
+      "sharedName": "image_hostname",
+      "account": "anonymous",
+      "tailscale": "running",
+      "machines": 3,
+      "needsConfirmation": true
+    }
+  }
+}

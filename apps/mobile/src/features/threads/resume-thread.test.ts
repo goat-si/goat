@@ -1,7 +1,13 @@
 import { EnvironmentId, MessageId, RunId, ThreadId } from "@goat/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
+const planSwitch = vi.hoisted(() => ({ on: false }));
+vi.mock("@goat/client-runtime/goat2/plan-mode-switch", () => ({
+  get GOAT2_PLAN_MODE_ENABLED() {
+    return planSwitch.on;
+  },
+}));
 
 import { resumeHeldQueue, resumeThread } from "./resume-thread";
 
@@ -111,12 +117,25 @@ describe("resumeThread", () => {
     await resumeHeldQueue({
       ...base,
       draft: { runtimeMode: "approval-required", interactionMode: "plan" },
-      provider: undefined,
+      provider: { showInteractionModeToggle: true },
     });
 
     // Plan mode is off (owner 2026-12-05): a draft saved in plan mode resumes in default, the thread's mode.
     expect(calls.map((call) => call.command)).toEqual(["setRuntimeMode", "resumeQueue"]);
     expect(calls[0]?.input).toMatchObject({ runtimeMode: "approval-required" });
+  });
+
+  it("does not change a mirrored Plan thread when the capability is absent (Plan mode on)", async () => {
+    planSwitch.on = true;
+    using _off = { [Symbol.dispose]: () => void (planSwitch.on = false) };
+    const { calls, base } = setup();
+    await resumeHeldQueue({
+      ...base,
+      thread: { ...base.thread, interactionMode: "plan" },
+      draft: { interactionMode: "default" },
+      provider: {},
+    });
+    expect(calls.map((call) => call.command)).toEqual(["resumeQueue"]);
   });
 
   it("a refused mode change resumes nothing from either Resume", async () => {

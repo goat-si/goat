@@ -20,8 +20,12 @@ import type { Epoch } from "./Epoch.ts";
 import type { FleetMachineSummary } from "./FleetMachineSummary.ts";
 import type { FleetSnapshot } from "./FleetSnapshot.ts";
 import type { Fold } from "./Fold.ts";
+import type { GitActionProgressEvent } from "./GitActionProgressEvent.ts";
+import type { GitStackedAction } from "./GitStackedAction.ts";
+import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { HostAdmission } from "./HostAdmission.ts";
 import type { HostDiskPressure } from "./HostDiskPressure.ts";
+import type { HostFolderNotResponding } from "./HostFolderNotResponding.ts";
 import type { HostPressure } from "./HostPressure.ts";
 import type { HostSettings } from "./HostSettings.ts";
 import type { InboxPart } from "./InboxPart.ts";
@@ -60,6 +64,7 @@ import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadTokenUsageSnapshot } from "./ThreadTokenUsageSnapshot.ts";
 import type { TurnItem } from "./TurnItem.ts";
 import type { UsageLedgerSnapshot } from "./UsageLedgerSnapshot.ts";
+import type { VcsStatusUpdateKind } from "./VcsStatusUpdateKind.ts";
 
 /**
  * Frames the host sends.
@@ -73,6 +78,12 @@ export type HostFrame = { "type": "project_clones", subId: string, clones: Array
  * True when the selected source-control text generator is ready.
  */
 gitTextGeneration?: boolean, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission,
+/**
+ * Folders whose disk checks do not answer in time (P0 2026-12-05), oldest first, at most 32;
+ * absent when none. Each carries the host's hint (on macOS: a privacy prompt to answer or
+ * Full Disk Access to grant).
+ */
+foldersNotResponding?: Array<HostFolderNotResponding>,
 /**
  * Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only.
  */
@@ -199,6 +210,12 @@ screenRelayReady?: boolean,
  */
 forge?: boolean,
 /**
+ * True when this host serves live VCS status/branch subscriptions (`subscribe_vcs_status`,
+ * `subscribe_vcs_branch`) and explicit isolated upstream refresh (`vcs_refresh_upstream`).
+ * Omitted when false.
+ */
+vcsLiveStatus?: boolean,
+/**
  * This host supports fast-forward Git pulls.
  */
 gitPull?: boolean,
@@ -223,6 +240,11 @@ remoteThreadContext?: boolean,
  * The UI draws Add a machine only then. Omitted when false, as a host before this field sends.
  */
 sshConnect?: boolean,
+/**
+ * True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).
+ * Omitted when false, as a host before this field sends.
+ */
+machineIdentity?: boolean,
 /**
  * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
  * importable state. Absent on Dev hosts or when no Dev data dir exists.
@@ -387,4 +409,25 @@ machine?: MachineRef, reqId: string, threadId: ThreadId, patch: DiffPatch, } | {
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, threadId: ThreadId, contents: DiffFileContents, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest, } | { "type": "screen_tab_cancel", id: ScreenRelayRequestId, } | { "type": "show_permission_guide", id: ScreenRelayRequestId, budgetMs: number, deadlineAtMs: number, permission: PermissionGuidePermission, target: PermissionGuideTarget, } | { "type": "close_permission_guide", id: ScreenRelayRequestId, } | { "type": "pull_request_changed", subId: string, detail: PullRequestDetail, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, };
+machine?: MachineRef, reqId: string, threadId: ThreadId, contents: DiffFileContents, } | { "type": "git_action_progress",
+/**
+ * Forwarded origin; absent for this host.
+ */
+machine?: MachineRef, reqId: string, cwd: string, action: GitStackedAction, event: GitActionProgressEvent, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest, } | { "type": "screen_tab_cancel", id: ScreenRelayRequestId, } | { "type": "show_permission_guide", id: ScreenRelayRequestId, budgetMs: number, deadlineAtMs: number, permission: PermissionGuidePermission, target: PermissionGuideTarget, } | { "type": "close_permission_guide", id: ScreenRelayRequestId, } | { "type": "pull_request_changed", subId: string, detail: PullRequestDetail, } | { "type": "vcs_status_changed",
+/**
+ * Forwarded origin; absent for this host.
+ */
+machine?: MachineRef, subId: string, cwd: string,
+/**
+ * Monotonic revision counter (at most [crate::limits::MAX_SAFE_WIRE_INTEGER]).
+ */
+revision: number,
+/**
+ * What triggered this frame (`snapshot`, `local`, or `remote`). Absent-only for forward
+ * compatibility.
+ */
+updateKind?: VcsStatusUpdateKind, status: GitStatusResult, } | { "type": "vcs_branch_changed",
+/**
+ * Forwarded origin; absent for this host.
+ */
+machine?: MachineRef, subId: string, cwd: string, refName: string | null, isRepo: boolean, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, };

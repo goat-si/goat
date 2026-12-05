@@ -1459,6 +1459,10 @@
       "$ref": "#/$defs/ProviderWait",
       "description": "The active run waits on its model ([ProviderWait]). In memory only, as `fenced`: never\nwritten to card.json or the index, served on every published card while it lasts, and\nthe card is republished at the same cardSeq when it changes (clients replace it). Cleared\nwhen the model answers or the run ends (`exhausted` stays until the next run starts) and by\na host restart. Absent when none; null is invalid."
     },
+    "repositoryKey": {
+      "description": "The repository the thread's workspace belongs to, as the sidebar groups projects across\nmachines: GOAT 1's repository grouping key (`origin.canonicalKey ?? canonicalKey` of the\nfolder's [crate::RepositoryIdentity], v1 `repositoryGroupingKeyOf`, environment.ts:428-430;\nprojectGrouping.ts:120-167 @ 916b5ccc1b2), a normalized remote such as\n`github.com/owner/repo`, never a remote URL or its credentials. The owning host derives it\nfrom the workspace root (else the engine cwd) and serves it in memory on every published\ncard, as `providerWait`: never written to card.json, a checkpoint, goat.jsonl or the card\nindex; the card is republished at the same cardSeq when it is first known. A client on\nanother machine matches it against its own projects' repository identities, since a\nrelayed card's `projectId` names a project on the owning machine. Absent when the folder\nhas no git remote, is not known yet, or the card comes from an older host; null is invalid.",
+      "type": "string"
+    },
     "runStop": {
       "$ref": "#/$defs/RunStopState",
       "description": "An interrupt/stop was requested for an active run ([RunStopState]). In memory only, as\n`fenced` and `providerWait`: never persisted to disk, overlaid when served, and cleared when\nthe run finishes or the session exits. Absent when none; null is invalid."

@@ -97,6 +97,7 @@ pub(crate) async fn execute_peer_panel_frame(
             Box::pin(execute_vcs_panel(host, &thread_id, frame)).await
         }
         ClientFrame::GitStatus { .. }
+        | ClientFrame::VcsRefreshUpstream { .. }
         | ClientFrame::ForgeProviders { .. }
         | ClientFrame::PullRequestList { .. }
         | ClientFrame::PullRequestGet { .. }
@@ -154,8 +155,19 @@ pub(crate) async fn mint_peer_workspace_asset(
     let canonical = ws.canonical_cwd;
     let internal = host.files_internal_dir();
     let assets = host.inner.assets.clone();
+    let thread_id = thread_id.clone();
     // The file reasons as the Files viewer gives them (a boxed error keeps the closure's Result small).
     tokio::task::spawn_blocking(move || {
+        if crate::assets::is_absolute_media_path(&relative_path) {
+            return assets
+                .mint_thread_media_file(&thread_id, &relative_path)
+                .map_err(|_| {
+                    Box::new(
+                        crate::files::file_io::FileFailure::WorkspacePathOutsideRoot
+                            .to_command_error(),
+                    )
+                });
+        }
         crate::files::file_io::resolve_asset_file(&canonical, &relative_path, internal.as_deref())
             .map_err(|failure| Box::new(failure.to_command_error()))?;
         assets
@@ -744,12 +756,14 @@ async fn execute_forge_panel(
 ) -> Result<Value, CommandError> {
     match *frame {
         mut frame @ (ClientFrame::GitStatus { .. }
+        | ClientFrame::VcsRefreshUpstream { .. }
         | ClientFrame::ForgeProviders { .. }
         | ClientFrame::PullRequestList { .. }
         | ClientFrame::PullRequestGet { .. }
         | ClientFrame::ThreadPullRequest { .. }) => {
             let cwd_opt = match &frame {
                 ClientFrame::GitStatus { cwd, .. }
+                | ClientFrame::VcsRefreshUpstream { cwd, .. }
                 | ClientFrame::PullRequestList { cwd, .. }
                 | ClientFrame::PullRequestGet { cwd, .. } => Some(cwd.as_str()),
                 ClientFrame::ForgeProviders { cwd, .. } => cwd.as_ref().map(|c| c.as_str()),
@@ -763,6 +777,7 @@ async fn execute_forge_panel(
                 let canonical = canonical_project_text(&ws.canonical_cwd)?;
                 match &mut frame {
                     ClientFrame::GitStatus { cwd, .. }
+                    | ClientFrame::VcsRefreshUpstream { cwd, .. }
                     | ClientFrame::PullRequestList { cwd, .. }
                     | ClientFrame::PullRequestGet { cwd, .. } => *cwd = canonical,
                     ClientFrame::ForgeProviders { cwd, .. } => *cwd = Some(canonical),

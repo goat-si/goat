@@ -57,6 +57,8 @@ function machinesTitle(t: WebT, strained: ReadonlyArray<StrainedMachine>): strin
       return t("rail.hostPressure.memoryMachines", { count });
     case "disk":
       return t("rail.hostPressure.diskMachines", { count });
+    case "folders":
+      return t("rail.hostPressure.foldersMachines", { count });
     default:
       return t("rail.hostPressure.cpuMachines", { count });
   }
@@ -70,6 +72,10 @@ function kindTitle(t: WebT, kind: StrainKind, name: string | null): string {
       return name === null ? t("rail.hostPressure.diskTitle") : t("rail.hostPressure.diskTitleNamed", { name });
     case "cpu":
       return name === null ? t("rail.hostPressure.cpuTitle") : t("rail.hostPressure.cpuTitleNamed", { name });
+    case "folders":
+      return name === null
+        ? t("rail.hostPressure.foldersTitle")
+        : t("rail.hostPressure.foldersTitleNamed", { name });
   }
 }
 
@@ -87,6 +93,8 @@ function kindExplanation(t: WebT, kind: StrainKind, machine: StrainedMachine | n
           );
     case "cpu":
       return t("rail.hostPressure.cpuExplanation");
+    case "folders":
+      return t("rail.hostPressure.foldersExplanation");
   }
 }
 
@@ -100,14 +108,30 @@ function KindExplanations(props: {
     <div key={kind} className={index === 0 ? undefined : "mt-3"}>
       <PopoverTitle>{kindTitle(t, kind, props.machineName)}</PopoverTitle>
       <p className="mt-1 max-w-64 text-xs text-muted-foreground">{kindExplanation(t, kind, props.machine)}</p>
+      {kind === "folders" && props.machine !== null ? <FolderList folders={props.machine.folders} /> : null}
     </div>
   ));
+}
+
+/** Each folder that does not answer with the host's own hint (on a Mac: the prompt to answer or the Full Disk Access
+ * grant, naming the host binary). The hint comes from the host as written. */
+function FolderList(props: { readonly folders: StrainedMachine["folders"] }) {
+  return (
+    <ul className="mt-2 max-w-72 space-y-2" data-folders-not-responding="">
+      {props.folders.map((folder) => (
+        <li key={folder.path} className="text-xs">
+          <p className="break-all font-mono">{folder.path}</p>
+          <p className="mt-0.5 text-muted-foreground">{folder.hint}</p>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 /** Each problem is explained once; each machine then lists its own problems. */
 function MachinesDetails(props: { readonly strained: ReadonlyArray<StrainedMachine> }) {
   const t = useWebT();
-  const kinds = (["memory", "disk", "cpu"] as const).filter((kind) =>
+  const kinds = (["memory", "disk", "cpu", "folders"] as const).filter((kind) =>
     props.strained.some((entry) => entry.kinds.includes(kind)),
   );
   return (
@@ -119,6 +143,7 @@ function MachinesDetails(props: { readonly strained: ReadonlyArray<StrainedMachi
           <p className="mt-0.5 text-xs text-muted-foreground">
             {entry.kinds.map((kind) => kindTitle(t, kind, null)).join(" · ")}
           </p>
+          {entry.folders.length > 0 ? <FolderList folders={entry.folders} /> : null}
         </section>
       ))}
     </>

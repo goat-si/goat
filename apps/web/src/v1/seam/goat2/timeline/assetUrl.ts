@@ -7,6 +7,7 @@ import type { NativeAppIconRef } from "@goat2/contracts-rs";
 import type { HostClient, WorkspaceFileScope } from "../../../../host/client.ts";
 import { hostHttpBase } from "../../../../host/hostHttpBase.ts";
 import { findThreadCard, threadKeyParts } from "../../../../host/threadIdentity.ts";
+import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 import { resolveToolOutputImageSource } from "./hostItems.ts";
 export { hostHttpBase } from "../../../../host/hostHttpBase.ts";
 
@@ -74,6 +75,26 @@ export function sanitizeMediaUrl(
 
 function hasUnsafeScheme(value: string): boolean {
   return HAS_SCHEME_RE.test(value) && !/^[a-zA-Z]:[\\/]/.test(value);
+}
+
+export function resolveSafeAbsoluteMediaPath(rawPath: string | null | undefined): string | null {
+  if (typeof rawPath !== "string") return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null;
+  const path = trimmed.split(/[?#]/, 1)[0] ?? "";
+  const invalid = (s: string) => !s || CONTROL_CHAR_RE.test(s) || ENCODED_UNSAFE_PATH_RE.test(s) ||
+    hasUnsafeScheme(s) || /^[\\/]{2}/.test(s) || s.replaceAll("\\", "/").split("/").includes("..");
+  if (invalid(path)) return null;
+  let decoded: string;
+  try { decoded = decodeURIComponent(path); } catch { return null; }
+  if (invalid(decoded)) return null;
+  const normalized = decoded.replaceAll("\\", "/");
+  const root = normalized.startsWith("/") ? "/" : normalized.match(/^[a-zA-Z]:\//)?.[0];
+  if (!root) return null;
+  const segments = normalized.slice(root.length).split("/").filter((s) => s && s !== ".");
+  if (!segments.length) return null;
+  const result = root + segments.join("/");
+  return result.length <= 512 ? result : null;
 }
 
 /**
@@ -242,16 +263,29 @@ export async function mintAssetResourceUrl(
     return mintThreadAssetUrl(client, threadId, resource.attachmentId);
   }
   if (resource._tag === "workspace-file" || resource._tag === "media-file") {
-    const cwd = ctx.cwd ?? null;
-    if (!cwd) return null;
     const cards = client.getSnapshot().state.cards;
     const contextualCard = findThreadCard(cards, ctx.threadId ?? resource.threadId);
     if (ctx.threadId && threadKeyParts(ctx.threadId) && !contextualCard) return null;
     const card = contextualCard?.id === resource.threadId ? contextualCard : findThreadCard(cards, resource.threadId);
-    return mintWorkspaceAssetUrl(client, cwd, resource.path, {
+    const cwd = ctx.cwd ?? (resource._tag === "media-file" ? effectiveThreadCwd(card) : null) ?? null;
+    if (!cwd) return null;
+    const scope = {
       threadId: card?.id ?? resource.threadId,
       ...(card?.machine ? { machine: card.machine } : {}),
-    });
+    };
+    if (resource._tag === "workspace-file" || resolveSafeWorkspaceRelativePath(resource.path, cwd)) {
+      return mintWorkspaceAssetUrl(client, cwd, resource.path, scope);
+    }
+    if (ctx.threadId && contextualCard && contextualCard.id !== resource.threadId) return null;
+    if (resource.hostOnly || !scope.threadId?.trim()) return null;
+    const absPath = resolveSafeAbsoluteMediaPath(resource.path);
+    if (!absPath) return null;
+    const result = await client.workspaceAssetUrl(cwd, absPath, scope);
+    if (!result.ok) return null;
+    const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
+    if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
+    const url = resolveMintedUrl(minted.relativeUrl, false);
+    return url ? { url, expiresAt: minted.expiresAt, sourcePath: absPath } : null;
   }
   if (resource._tag === "draft-workspace-file") {
     const cwd = resource.cwd || ctx.cwd || null;

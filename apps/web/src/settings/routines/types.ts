@@ -52,6 +52,11 @@ export interface RoutineEntry {
   readonly createdByThreadId: string | null;
   readonly createdByThreadTitle: string | null;
   readonly createdAt: string;
+  /**
+   * The thread every run posts into (ScheduledTaskView.boundThreadId), or null when each run starts a new thread.
+   * A bot owns a routine when this is its sessionThreadId (GOAT 1 botRoutines.ts: task.threadId === botThreadId).
+   */
+  readonly boundThreadId: string | null;
 }
 
 export interface CreateRoutineInput {
@@ -61,6 +66,23 @@ export interface CreateRoutineInput {
   readonly schedule: RoutineSchedule;
   readonly notificationPolicy: RoutineNotificationPolicy;
   readonly projectTitle?: string | null;
+  /** The bot chat (sessionThreadId) runs post into; null or omitted starts a new thread per run. */
+  readonly boundThreadId?: string | null;
+}
+
+/** A partial update; an omitted field keeps its stored value. */
+export interface UpdateRoutineInput {
+  /** A thread id binds the routine to that chat; null unbinds it (update_scheduled_task present_nullable). */
+  readonly boundThreadId?: string | null;
+  readonly notificationPolicy?: RoutineNotificationPolicy;
+}
+
+/** A bot a routine can belong to: its runs post into the bot's own chat. */
+export interface RoutineBotOption {
+  readonly botId: string;
+  readonly name: string;
+  /** The bot's sessionThreadId. */
+  readonly threadId: string;
 }
 
 export type RoutinesListResult =
@@ -82,9 +104,49 @@ export type RoutinesMutationResult<T = void> =
 export interface RoutinesStorePort {
   listRoutines(): Promise<RoutinesListResult>;
   createRoutine(input: CreateRoutineInput): Promise<RoutinesMutationResult<RoutineEntry>>;
+  updateRoutine(id: string, input: UpdateRoutineInput): Promise<RoutinesMutationResult<RoutineEntry>>;
   setRoutineEnabled(id: string, enabled: boolean): Promise<RoutinesMutationResult<RoutineEntry>>;
   runRoutineNow(id: string): Promise<RoutinesMutationResult<RoutineEntry>>;
   deleteRoutine(id: string): Promise<RoutinesMutationResult>;
+}
+
+/**
+ * The policies a routine may use: "important_updates" posts into a chat, so the host refuses it on a routine with no
+ * bound thread (scheduled_tasks/runner.rs create_task and update_task).
+ */
+export function allowedNotificationPolicies(boundThreadId: string | null): readonly RoutineNotificationPolicy[] {
+  return boundThreadId ? ["important_updates", "all_runs", "failed_runs_only"] : ["all_runs", "failed_runs_only"];
+}
+
+/** Active bots for the routine owner picker: the main bot first, then members by name. */
+export function routineBotOptions(
+  bots: Readonly<Record<string, { readonly botId: string; readonly name: string; readonly role: string; readonly sessionThreadId: string; readonly archivedAt?: string | undefined }>>,
+): RoutineBotOption[] {
+  return Object.values(bots)
+    .filter((bot) => !bot.archivedAt && bot.sessionThreadId.trim().length > 0)
+    .sort((a, b) => (a.role === "main") !== (b.role === "main") ? (a.role === "main" ? -1 : 1) : a.name.localeCompare(b.name))
+    .map((bot) => ({ botId: bot.botId, name: bot.name, threadId: bot.sessionThreadId }));
+}
+
+export interface RoutineBotChoice {
+  /** The bound thread id; "" stands for no bot (a new thread per run). */
+  readonly value: string;
+  readonly label: string;
+}
+
+/**
+ * The owner picker's options: every active bot, then "Another thread" when the routine is bound to a thread that is no
+ * bot's chat (an agent's own cron), then no bot.
+ */
+export function routineBotChoices(
+  bots: readonly RoutineBotOption[],
+  current: string | null,
+  labels: { readonly none: string; readonly otherThread: string },
+): RoutineBotChoice[] {
+  const choices: RoutineBotChoice[] = bots.map((bot) => ({ value: bot.threadId, label: bot.name }));
+  if (current && !bots.some((bot) => bot.threadId === current)) choices.push({ value: current, label: labels.otherThread });
+  choices.push({ value: "", label: labels.none });
+  return choices;
 }
 
 export function validateTimeOfDay(raw: string): string | null {

@@ -31,6 +31,51 @@ struct BotRecord {
     profile: BotProfile,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_deferred_switch: Option<ModelSelection>,
+    /// Who chose `profile.default_model_selection` (absent in files written before it existed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_chosen_by: Option<ModelChooser>,
+}
+
+/// Who chose a bot's default model. Only a model the host picked by itself may be replaced by
+/// another model or provider when it is unavailable (see [crate::bot::models]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "by")]
+pub(crate) enum ModelChooser {
+    /// The host picked `selection` (the main bot's first start, or a catalog reconciliation that
+    /// moved such a pick). It holds only while the profile still names exactly this selection.
+    Host { selection: ModelSelection },
+    /// A person picked it: on create, `update_bot`, or a thread model change.
+    Person,
+}
+
+/// The main bot's first-start selection when no catalog is loaded yet.
+fn boot_fallback_selection() -> ModelSelection {
+    ModelSelection {
+        instance_id: ProviderInstanceId::new("codex"),
+        model: DEFAULT_CODEX_MODEL.to_owned(),
+        options: None,
+    }
+}
+
+/// Whether the host picked `bot`'s current default model by itself (nobody selected it).
+/// Profiles written before the provenance existed count as host-picked only for the main bot
+/// still on the first-start fallback (`codex` / `DEFAULT_CODEX_MODEL`, no options). An
+/// unreadable profile counts as selected by a person.
+pub(crate) fn default_model_chosen_by_host(host: &Host, bot: &BotProfile) -> bool {
+    let _write = WRITES.lock().expect("bot writes");
+    let Ok(record) = read_bot_record(&bot_path(host, &bot.bot_id)) else {
+        return false;
+    };
+    if record.profile.default_model_selection != bot.default_model_selection {
+        return false;
+    }
+    match record.model_chosen_by {
+        Some(ModelChooser::Host { selection }) => selection == bot.default_model_selection,
+        Some(ModelChooser::Person) => false,
+        None => {
+            bot.role == BotRole::Main && bot.default_model_selection == boot_fallback_selection()
+        }
+    }
 }
 
 /// The bot folder (`<dataDir>/bots/<botId>/`: notes, session record).
@@ -208,6 +253,26 @@ pub(crate) fn sync_bot_after_deferred_switch(
     if !had_pending && !profile_changed {
         return Ok(());
     }
+    // A pending switch whose target provider is turned off or gone is dropped by the thread's
+    // actor with the thread's own selection as `active_selection`. That is no new choice: the
+    // person's selection stays the bot's default and its pending switch stays recorded, so the
+    // catalog pass finishes it once the provider is back (no silent downgrade, PRD v3 invariant
+    // 1). A person who picks another provider meanwhile replaces it ([update_bot_if]).
+    if let Some(pending) = record.pending_deferred_switch.as_ref()
+        && pending.instance_id != active_selection.instance_id
+        && !target_enabled(host, pending)
+    {
+        tracing::warn!(
+            bot = %bot_id,
+            %thread,
+            pending_instance = %pending.instance_id,
+            pending_model = %pending.model,
+            thread_instance = %active_selection.instance_id,
+            "bot default kept: its deferred provider switch waits for provider {} to be available",
+            pending.instance_id
+        );
+        return Ok(());
+    }
     record.pending_deferred_switch = None;
     record.profile.default_model_selection = active_selection;
     save_bot_record(host, &record)?;
@@ -231,6 +296,14 @@ pub(crate) fn sync_bot_after_deferred_switch(
     Ok(())
 }
 
+/// Whether a selection's provider instance is configured and turned on.
+fn target_enabled(host: &Host, selection: &ModelSelection) -> bool {
+    host.inner
+        .providers
+        .instance(selection.instance_id.as_str())
+        .is_some_and(|i| i.enabled)
+}
+
 pub(crate) fn create_bot(
     host: &Host,
     name: String,
@@ -238,6 +311,27 @@ pub(crate) fn create_bot(
     face: BotFace,
     model_selection: ModelSelection,
     role: BotRole,
+) -> Result<BotProfile, StoreError> {
+    create_bot_chosen_by(
+        host,
+        name,
+        purpose,
+        face,
+        model_selection,
+        role,
+        ModelChooser::Person,
+    )
+}
+
+/// [create_bot] recording who chose `model_selection`.
+fn create_bot_chosen_by(
+    host: &Host,
+    name: String,
+    purpose: String,
+    face: BotFace,
+    model_selection: ModelSelection,
+    role: BotRole,
+    chosen_by: ModelChooser,
 ) -> Result<BotProfile, StoreError> {
     let bot_id = if role == BotRole::Main {
         BotId::new("goat")
@@ -288,6 +382,7 @@ pub(crate) fn create_bot(
         &BotRecord {
             profile: profile.clone(),
             pending_deferred_switch: None,
+            model_chosen_by: Some(chosen_by),
         },
     )?;
     host.inner.bots.lock().expect("bots").push(profile.clone());
@@ -304,18 +399,85 @@ pub(crate) fn update_bot(
     bot_id: &BotId,
     change: impl FnOnce(&mut BotProfile),
 ) -> Result<Option<BotProfile>, StoreError> {
-    update_bot_if(host, bot_id, |b| {
-        change(b);
-        true
-    })
+    update_bot_selecting(host, bot_id, false, change)
+}
+
+/// [update_bot]; `model_selected` = a person chose the default model in this change, so it
+/// counts as theirs even when it equals the current (host-picked) one.
+pub(crate) fn update_bot_selecting(
+    host: &Host,
+    bot_id: &BotId,
+    model_selected: bool,
+    change: impl FnOnce(&mut BotProfile),
+) -> Result<Option<BotProfile>, StoreError> {
+    update_bot_record_if(
+        host,
+        bot_id,
+        |b| {
+            change(b);
+            true
+        },
+        Writer::Person { model_selected },
+    )
 }
 
 /// [update_bot] when `change` returns true on the current profile (decided under the write
-/// lock); false leaves the profile as it is (returned unchanged).
+/// lock); false leaves the profile as it is (returned unchanged). A changed default model counts
+/// as picked by a person.
 pub(crate) fn update_bot_if(
     host: &Host,
     bot_id: &BotId,
     change: impl FnOnce(&mut BotProfile) -> bool,
+) -> Result<Option<BotProfile>, StoreError> {
+    update_bot_record_if(
+        host,
+        bot_id,
+        change,
+        Writer::Person {
+            model_selected: false,
+        },
+    )
+}
+
+/// Write a catalog reconciliation: the default model becomes `next` while the profile still
+/// holds `old`. A host-picked default stays host-picked (as `next`); a person's stays theirs.
+pub(crate) fn update_bot_default_from_catalog(
+    host: &Host,
+    bot_id: &BotId,
+    old: &ModelSelection,
+    next: &ModelSelection,
+) -> Result<Option<BotProfile>, StoreError> {
+    update_bot_record_if(
+        host,
+        bot_id,
+        |b| {
+            if b.default_model_selection != *old {
+                return false;
+            }
+            b.default_model_selection = next.clone();
+            true
+        },
+        Writer::Catalog { next },
+    )
+}
+
+/// Who writes a profile change, deciding the default model's provenance.
+#[derive(Clone, Copy)]
+enum Writer<'a> {
+    /// A person (or a path acting on a person's command). A changed default model, or one the
+    /// person chose in this change (`model_selected`), becomes theirs; a changed default on
+    /// another provider than a pending deferred switch replaces that switch.
+    Person { model_selected: bool },
+    /// A catalog reconciliation moving the default to `next`: a host pick stays a host pick.
+    Catalog { next: &'a ModelSelection },
+}
+
+/// [update_bot_if] with `writer` deciding the provenance and pending switch.
+fn update_bot_record_if(
+    host: &Host,
+    bot_id: &BotId,
+    change: impl FnOnce(&mut BotProfile) -> bool,
+    writer: Writer<'_>,
 ) -> Result<Option<BotProfile>, StoreError> {
     let _write = WRITES.lock().expect("bot writes");
     let Some(mut profile) = host.bot(bot_id) else {
@@ -326,18 +488,40 @@ pub(crate) fn update_bot_if(
         return Ok(Some(profile));
     }
     profile.face = face_for(&profile.role, profile.face.clone());
-    let mut pending_deferred_switch = read_pending_deferred_switch_at(&bot_path(host, bot_id));
+    let stored = read_bot_record(&bot_path(host, bot_id)).ok();
+    let mut pending_deferred_switch = stored
+        .as_ref()
+        .and_then(|r| r.pending_deferred_switch.clone());
+    let mut model_chosen_by = stored.and_then(|r| r.model_chosen_by);
+    let changed = profile.default_model_selection != old_selection;
+    model_chosen_by = match writer {
+        Writer::Person { model_selected } if changed || model_selected => {
+            Some(ModelChooser::Person)
+        }
+        Writer::Catalog { next } if changed => match model_chosen_by {
+            Some(ModelChooser::Host { .. }) => Some(ModelChooser::Host {
+                selection: next.clone(),
+            }),
+            other => other,
+        },
+        _ => model_chosen_by,
+    };
     if let Some(pending) = pending_deferred_switch.as_ref()
-        && profile.default_model_selection != old_selection
-        && pending.instance_id == profile.default_model_selection.instance_id
+        && changed
     {
-        pending_deferred_switch = Some(profile.default_model_selection.clone());
+        if pending.instance_id == profile.default_model_selection.instance_id {
+            pending_deferred_switch = Some(profile.default_model_selection.clone());
+        } else if matches!(writer, Writer::Person { .. }) {
+            // The person picked another provider since: the old pending switch is superseded.
+            pending_deferred_switch = None;
+        }
     }
     save_bot_record(
         host,
         &BotRecord {
             profile: profile.clone(),
             pending_deferred_switch,
+            model_chosen_by,
         },
     )?;
     {
@@ -438,11 +622,7 @@ pub(crate) fn initial_main_bot_selection(host: &Host) -> ModelSelection {
     {
         return selection;
     }
-    ModelSelection {
-        instance_id: ProviderInstanceId::new("codex"),
-        model: DEFAULT_CODEX_MODEL.to_owned(),
-        options: None,
-    }
+    boot_fallback_selection()
 }
 
 /// Load `bots/*.json`, reconcile each bot's persisted provider/model and deferred-switch state
@@ -480,43 +660,40 @@ pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
                     let active = thread_selection(&card);
                     if let Some(pending) = record.pending_deferred_switch.clone() {
                         let same_provider = card.engine.provider_instance_id == pending.instance_id;
-                        let target_enabled = host
-                            .inner
-                            .providers
-                            .instance(pending.instance_id.as_str())
-                            .is_some_and(|i| i.enabled);
                         if same_provider {
                             // Either the deferred switch already landed on the thread or targets
                             // the thread's current provider: clear pending state and match thread.
+                            // A pending switch only names the thread's provider once it landed
+                            // (the switch writes provider and model together); a different model
+                            // there was written to the thread after it (the thread is written
+                            // before the profile), so the thread holds the newer choice.
                             record.pending_deferred_switch = None;
                             if record.profile.default_model_selection != active {
                                 record.profile.default_model_selection = active;
                             }
                             dirty = true;
-                        } else if target_enabled {
-                            // Cross-provider deferred switch is still pending for an enabled target
-                            // provider: keep pending state and align profile so startup
-                            // reconciliation / the thread actor applies it cleanly.
+                        } else {
+                            // Cross-provider deferred switch still pending: keep it and align the
+                            // profile to it, so startup reconciliation / the thread actor applies
+                            // it cleanly. A target provider turned off or removed before the
+                            // restart does not drop it (no silent downgrade, PRD v3 invariant 1):
+                            // the person's selection stays the default and the switch is
+                            // finished once the provider is back.
+                            if !target_enabled(host, &pending) {
+                                tracing::warn!(
+                                    bot = %record.profile.bot_id,
+                                    thread = %record.profile.session_thread_id,
+                                    pending_instance = %pending.instance_id,
+                                    pending_model = %pending.model,
+                                    thread_instance = %active.instance_id,
+                                    "bot default kept: its deferred provider switch waits for provider {} to be available",
+                                    pending.instance_id
+                                );
+                            }
                             if record.profile.default_model_selection != pending {
                                 record.profile.default_model_selection = pending;
                                 dirty = true;
                             }
-                        } else {
-                            // Target provider was disabled or removed before restart: drop the
-                            // unapplicable deferred switch and reconcile the profile to the active
-                            // thread so profile and thread never stay out of sync.
-                            tracing::warn!(
-                                bot = %record.profile.bot_id,
-                                thread = %record.profile.session_thread_id,
-                                pending_instance = %pending.instance_id,
-                                thread_instance = %active.instance_id,
-                                "dropping pending deferred bot switch for disabled or missing provider; reconciling profile to active thread"
-                            );
-                            record.pending_deferred_switch = None;
-                            if record.profile.default_model_selection != active {
-                                record.profile.default_model_selection = active;
-                            }
-                            dirty = true;
                         }
                     } else if record.profile.default_model_selection != active {
                         // No deferred switch is pending, yet the persisted profile disagrees with
@@ -557,7 +734,7 @@ pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
         tracing::warn!(why, "no main bot is created on this machine");
     } else if !has_main {
         let initial = initial_main_bot_selection(host);
-        create_bot(
+        create_bot_chosen_by(
             host,
             "GOAT".to_owned(),
             "Your main bot".to_owned(),
@@ -566,8 +743,9 @@ pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
                 color: "#0169CC".to_owned(),
                 goat: false,
             },
-            initial,
+            initial.clone(),
             BotRole::Main,
+            ModelChooser::Host { selection: initial },
         )?;
     }
     Ok(())
@@ -687,6 +865,7 @@ mod tests {
         let with_pending = BotRecord {
             profile: profile.clone(),
             pending_deferred_switch: Some(pending.clone()),
+            model_chosen_by: None,
         };
         let bytes = serde_json::to_vec_pretty(&with_pending).unwrap();
         let round_tripped: BotRecord = serde_json::from_slice(&bytes).unwrap();
@@ -886,7 +1065,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mid_turn_restart_drops_pending_deferred_switch_for_disabled_provider_and_reconciles() {
+    async fn mid_turn_restart_keeps_pending_deferred_switch_for_disabled_provider_until_it_is_back()
+    {
         let dir = tempfile::tempdir().unwrap();
         let codex1 = FakeEngine::new(FakeScript {
             auto_finish: false,
@@ -980,24 +1160,102 @@ mod tests {
         claude2.set_probe(Ok(probe_ready("claude-sonnet-4-6")));
         let host2 = open_host(
             dir.path(),
-            vec![("codex", codex2), ("claudeAgent", claude2)],
+            vec![("codex", codex2.clone()), ("claudeAgent", claude2.clone())],
         )
         .await;
-
-        let card_after = host2.store().card(&tid).unwrap();
-        let expected = thread_selection(&card_after);
-        assert_eq!(expected.instance_id.as_str(), "codex");
-
+        let chosen = ModelSelection {
+            instance_id: ProviderInstanceId::new("claudeAgent"),
+            model: "claude-sonnet-4-6".into(),
+            options: None,
+        };
+        // The thread keeps running Codex (its turns finish there, which is where the thread's
+        // actor tries the switch and drops it for the turned-off provider) ...
+        eventually("settled turn and queued work done on codex", || {
+            host2.store().card(&tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
+        })
+        .await;
+        host2
+            .command(ClientFrame::SendInput {
+                machine: None,
+                context_records: None,
+                req_id: "r".into(),
+                client_request_id: "dis-in-2".into(),
+                thread_id: tid.clone(),
+                text: "still on codex".into(),
+                mode: goat2_contracts::InputMode::Followup,
+                attachments: None,
+                workspace_strategy: None,
+            })
+            .await
+            .unwrap();
+        eventually("turn ran on codex", || {
+            codex2
+                .turn_texts(&tid)
+                .iter()
+                .any(|t| t.contains("still on codex"))
+                && host2.store().card(&tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
+        })
+        .await;
+        assert_eq!(
+            host2
+                .store()
+                .card(&tid)
+                .unwrap()
+                .engine
+                .provider_instance_id
+                .as_str(),
+            "codex"
+        );
+        // ... while the person's Claude pick stays the default and its switch stays pending.
         let bot_after = host2
             .bots_snapshot()
             .into_iter()
             .find(|b| b.role == BotRole::Main)
             .unwrap();
-        assert_eq!(bot_after.default_model_selection, expected);
-
+        assert_eq!(bot_after.default_model_selection, chosen);
         let persisted = read_bot_record(&path).unwrap();
-        assert_eq!(persisted.profile.default_model_selection, expected);
-        assert_eq!(persisted.pending_deferred_switch, None);
+        assert_eq!(persisted.profile.default_model_selection, chosen);
+        assert_eq!(persisted.pending_deferred_switch, Some(chosen.clone()));
+
+        // Turned back on: the catalog pass finishes the switch.
+        host2
+            .command(
+                serde_json::from_value::<ClientFrame>(serde_json::json!({
+                    "type": "set_provider_instance", "reqId": "r", "clientRequestId": "re-enable",
+                    "instanceId": "claudeAgent", "driver": "claudeAgent", "enabled": true
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        host2
+            .command(ClientFrame::RefreshProviders {
+                cwd: None,
+                req_id: "r".into(),
+                client_request_id: "rp-re-enable".into(),
+                instance_id: None,
+                refresh_models: None,
+                machine: None,
+            })
+            .await
+            .unwrap();
+        eventually("switch finished on claude", || {
+            thread_selection(&host2.store().card(&tid).unwrap()) == chosen
+                && read_bot_record(&path)
+                    .unwrap()
+                    .pending_deferred_switch
+                    .is_none()
+        })
+        .await;
+        assert_eq!(
+            host2
+                .bots_snapshot()
+                .into_iter()
+                .find(|b| b.role == BotRole::Main)
+                .unwrap()
+                .default_model_selection,
+            chosen
+        );
         host2.shutdown().await;
     }
 }

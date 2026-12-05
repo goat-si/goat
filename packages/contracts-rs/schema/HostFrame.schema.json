@@ -1694,6 +1694,10 @@
           ],
           "description": "Result of `rescan_global_skills` and `remove_global_skill` (W4-3)."
         },
+        "identity": {
+          "$ref": "#/$defs/MachineIdentity",
+          "description": "Result of `identity_read` and `identity_set`."
+        },
         "inputId": {
           "anyOf": [
             {
@@ -2283,6 +2287,14 @@
       "additionalProperties": true,
       "description": "v1 `CompactToolOutput.threads` entry: a thread id, a rollback flag, or both.",
       "properties": {
+        "host": {
+          "description": "GOAT 2: the machine name this row's thread was started on ([CompactToolOutput::host]).",
+          "type": "string"
+        },
+        "peerNodeId": {
+          "description": "GOAT 2: the Pen 2 node id of that machine ([CompactToolOutput::peer_node_id]).",
+          "type": "string"
+        },
         "status": {
           "$ref": "#/$defs/CompactToolStatus"
         },
@@ -2313,6 +2325,10 @@
           "$ref": "#/$defs/McpAppReference",
           "description": "v1 `MCP_APP_OUTPUT_KEY` (`goatMcpApp`, legacyT3Names.ts:182)."
         },
+        "host": {
+          "description": "GOAT 2: the machine name a remote thread.launch / task.create / thread.send result named\n(`host`), so a line whose output is omitted still says where the thread runs. A local\nlaunch names this machine here and carries no [Self::peer_node_id].",
+          "type": "string"
+        },
         "htmlRender": {
           "$ref": "#/$defs/HtmlRenderReference"
         },
@@ -2336,6 +2352,10 @@
           "type": "number"
         },
         "messageId": {
+          "type": "string"
+        },
+        "peerNodeId": {
+          "description": "GOAT 2: the Pen 2 node id of the peer that ran the call (`peerNodeId`); present only when\nthe call reached another machine.",
           "type": "string"
         },
         "scheduledTaskId": {
@@ -5135,6 +5155,145 @@
       ],
       "type": "object"
     },
+    "GitActionProgressEvent": {
+      "description": "Live progress event streamed while `git_run_action` is running\n(v1 `GitActionProgressEvent`, `packages/contracts/src/git.ts:460-490` @ 9a305e95e5b).",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "action_started",
+              "type": "string"
+            },
+            "phases": {
+              "items": {
+                "$ref": "#/$defs/GitActionProgressPhase"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "phases"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "phase_started",
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "phase": {
+              "$ref": "#/$defs/GitActionProgressPhase"
+            }
+          },
+          "required": [
+            "kind",
+            "phase",
+            "label"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "hookName": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "hook_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "hookName"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "hookName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "hook_output",
+              "type": "string"
+            },
+            "stream": {
+              "$ref": "#/$defs/GitActionProgressStream"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "hookName",
+            "stream",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "durationMs": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "exitCode": {
+              "format": "int32",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "hookName": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "hook_finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "hookName",
+            "exitCode",
+            "durationMs"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "GitActionProgressPhase": {
+      "description": "Phase of a stacked Git action (v1 `GitActionProgressPhase`, `packages/contracts/src/git.ts:27` @ 9a305e95e5b).",
+      "enum": [
+        "branch",
+        "commit",
+        "push",
+        "pr"
+      ],
+      "type": "string"
+    },
+    "GitActionProgressStream": {
+      "description": "Output stream for hook progress lines (v1 `GitActionProgressStream`, `packages/contracts/src/git.ts:28` @ 9a305e95e5b).",
+      "enum": [
+        "stdout",
+        "stderr"
+      ],
+      "type": "string"
+    },
     "GitActionResult": {
       "description": "Answer to `git_run_action` (v1 `GitRunStackedActionResult`, `git.ts:314-341` @ 916b5ccc1b2).",
       "properties": {
@@ -5160,6 +5319,35 @@
         "commit",
         "push",
         "pr"
+      ],
+      "type": "object"
+    },
+    "GitBranchChanges": {
+      "description": "Branch-vs-base diff totals in `GitStatusResult` (v1 `packages/contracts/src/git.ts:245-251`\n@ `9a305e95e5b`).",
+      "properties": {
+        "baseRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "insertions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "baseRef",
+        "insertions",
+        "deletions"
       ],
       "type": "object"
     },
@@ -5475,6 +5663,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "branchChanges": {
+          "$ref": "#/$defs/GitBranchChanges"
+        },
         "hasPrimaryRemote": {
           "type": "boolean"
         },
@@ -5508,6 +5699,9 @@
             "string",
             "null"
           ]
+        },
+        "sourceControlProvider": {
+          "$ref": "#/$defs/SourceControlProviderInfo"
         },
         "upstreamRef": {
           "type": "string"
@@ -5921,6 +6115,37 @@
       ],
       "type": "object"
     },
+    "HostFolderNotResponding": {
+      "description": "A folder on this host whose disk checks did not answer in time (the host's bounded folder\nprobes, P0 2026-12-05): requests for it answer `workspace_not_responding` at once until it\nanswers again. On macOS the usual cause is a privacy (TCC) prompt nobody answered, for example\nafter an update moved the host binary and its Full Disk Access grant no longer applies.",
+      "properties": {
+        "hint": {
+          "description": "What the person can do, written by the host for every client alike.",
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "likelyMacosPermission": {
+          "description": "The host runs on macOS: the likely cause is a privacy prompt waiting for approval.",
+          "type": "boolean"
+        },
+        "path": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "since": {
+          "description": "When its stuck check started (or the last one timed out).",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "since",
+        "hint"
+      ],
+      "type": "object"
+    },
     "HostPressure": {
       "properties": {
         "eventLoopDelayMs": {
@@ -6046,6 +6271,14 @@
         "disk": {
           "$ref": "#/$defs/HostDiskPressure"
         },
+        "foldersNotResponding": {
+          "description": "Folders on that machine whose disk checks do not answer (P0 2026-12-05), at most 32; absent\nwhen none (and from hosts before it).",
+          "items": {
+            "$ref": "#/$defs/HostFolderNotResponding"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
         "heavySlots": {
           "format": "uint32",
           "maximum": 4294967295,
@@ -6110,6 +6343,14 @@
           "default": false,
           "description": "Resume a thread that hit a provider usage limit once the limit resets (C5-32; v1\n`autoResumeLimitedThreads`, settings.ts:1266). Default false.",
           "type": "boolean"
+        },
+        "automaticGitFetchInterval": {
+          "default": 30000,
+          "description": "Interval in milliseconds for automatic background Git upstream fetch (v1\n`automaticGitFetchInterval`, `packages/contracts/src/settings.ts:1280-1284` @ `9a305e95e5b`).\nDefault 30_000 ms (30 s); 0 disables background upstream fetch; capped at 86_400_000 ms.",
+          "format": "uint32",
+          "maximum": 86400000,
+          "minimum": 0,
+          "type": "integer"
         },
         "automaticRuntimeUpdates": {
           "default": true,
@@ -6333,6 +6574,21 @@
         "title"
       ],
       "type": "object"
+    },
+    "IdentityAccountMode": {
+      "description": "How this machine reaches its other machines today. Signing in needs the GOAT cloud service, which is not\nrunning yet, so every host answers \"anonymous\" until a Pen account binding exists.",
+      "oneOf": [
+        {
+          "const": "anonymous",
+          "description": "No GOAT account: machines reach each other over Tailscale only (owner decision 2026-11-29).",
+          "type": "string"
+        },
+        {
+          "const": "account",
+          "description": "The mesh is bound to a GOAT account.",
+          "type": "string"
+        }
+      ]
     },
     "IdentityCapabilities": {
       "description": "v1 `OrchestrationV2IdentityCapabilities`.",
@@ -7359,6 +7615,83 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "MachineIdentity": {
+      "additionalProperties": false,
+      "description": "Result of \"identity_read\" and \"identity_set\".",
+      "properties": {
+        "account": {
+          "$ref": "#/$defs/IdentityAccountMode"
+        },
+        "machineName": {
+          "description": "This machine's Pen name; absent when Pen is not running here.",
+          "maxLength": 32,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "machines": {
+          "description": "Machines in this mesh, this one included (0 when Pen is not running).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needsConfirmation": {
+          "description": "True until a person confirmed the owner name and this machine's name on this machine.",
+          "type": "boolean"
+        },
+        "ownerName": {
+          "description": "The mesh owner's name from Pen's signed owner record; absent until someone sets one.",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sharedName": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SharedNameReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when \"machineName\" is likely the same on several machines: first run asks a person to confirm or change it."
+        },
+        "suggestedMachineName": {
+          "description": "A better machine name than \"machineName\" when that one is likely shared (from the computer's own label).",
+          "maxLength": 32,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "suggestedOwnerName": {
+          "description": "What to put in an empty owner-name field: the Tailscale user's display name, else the OS account's name.",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tailscale": {
+          "$ref": "#/$defs/TailscaleState"
+        }
+      },
+      "required": [
+        "account",
+        "tailscale",
+        "machines",
+        "needsConfirmation"
+      ],
       "type": "object"
     },
     "MachineNewThreadOptions": {
@@ -9673,6 +10006,32 @@
         }
       ]
     },
+    "OpenCodexHostSyncDeferral": {
+      "description": "A Child `opencodex_sync` did not sync this time.",
+      "properties": {
+        "busyThreads": {
+          "description": "Threads working there, when `reason` is `busy` and the count is known.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/OpenCodexSyncDeferral"
+        }
+      },
+      "required": [
+        "host",
+        "reason"
+      ],
+      "type": "object"
+    },
     "OpenCodexHostSyncFailure": {
       "description": "Per-host failure entry returned by `opencodex_sync`.",
       "properties": {
@@ -9681,6 +10040,17 @@
         },
         "host": {
           "type": "string"
+        },
+        "linkMismatch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpenCodexLinkMismatchReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when the Child refused a sync bound to another link (OpenCodex `ocx sync --expect-link`, exit 5):\nnothing was changed on that machine. Absent for every other failure and from hosts before P1-03.1."
         },
         "role": {
           "anyOf": [
@@ -9699,6 +10069,44 @@
       ],
       "type": "object"
     },
+    "OpenCodexHostSyncUnknown": {
+      "description": "A Child whose sync outcome is unknown.",
+      "properties": {
+        "cause": {
+          "$ref": "#/$defs/OpenCodexSyncUnknownCause"
+        },
+        "host": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "cause"
+      ],
+      "type": "object"
+    },
+    "OpenCodexLinkMismatchReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "disconnected",
+            "invalid_state",
+            "disconnect_pending",
+            "pending_operation",
+            "hub_client",
+            "link_client",
+            "other_link",
+            "other_key",
+            "client_initiated_link",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "OpenCodexRole": {
       "description": "OpenCodex topology role for a machine (Home must always update before Children).",
       "enum": [
@@ -9707,9 +10115,35 @@
       ],
       "type": "string"
     },
+    "OpenCodexSyncDeferral": {
+      "anyOf": [
+        {
+          "enum": [
+            "busy",
+            "activity_unknown",
+            "no_link",
+            "not_fenced",
+            "child_too_old",
+            "opencodex_too_old"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "OpenCodexSyncResult": {
       "description": "Result of `opencodex_sync`.",
       "properties": {
+        "deferredHosts": {
+          "default": [],
+          "description": "Children not synced this time, with nothing changed on them (P1-03.1): a sync restarts the Child's OpenCodex\nruntime and ends the turns it relays, so it runs only while that machine's GOAT host holds all its work.\nEmpty from hosts before P1-03.1.",
+          "items": {
+            "$ref": "#/$defs/OpenCodexHostSyncDeferral"
+          },
+          "type": "array"
+        },
         "failedHosts": {
           "items": {
             "$ref": "#/$defs/OpenCodexHostSyncFailure"
@@ -9733,6 +10167,14 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "unknownHosts": {
+          "default": [],
+          "description": "Children whose sync was sent but whose outcome never came back (timeout or lost stream): it may have run.\nNever retried automatically; the next `opencodex_sync` reads the machine again. Empty from hosts before\nP1-03.1.",
+          "items": {
+            "$ref": "#/$defs/OpenCodexHostSyncUnknown"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -9741,6 +10183,20 @@
         "modelsLoaded"
       ],
       "type": "object"
+    },
+    "OpenCodexSyncUnknownCause": {
+      "anyOf": [
+        {
+          "enum": [
+            "timed_out",
+            "stream_lost"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ParentRef": {
       "description": "Parent link, written on the child (`parent: {threadId, byItemId}`).\nFor forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,\nthe child budget and a bot parent's worker brief.",
@@ -16118,6 +16574,21 @@
       ],
       "type": "object"
     },
+    "SharedNameReason": {
+      "description": "Why a machine name is likely the same on several machines.",
+      "oneOf": [
+        {
+          "const": "image_hostname",
+          "description": "A hostname images give every machine made from them (Cursor Cloud's \"cursor\", \"ubuntu\", a container id).",
+          "type": "string"
+        },
+        {
+          "const": "tailnet_duplicate",
+          "description": "Another device on this tailnet has the same name.",
+          "type": "string"
+        }
+      ]
+    },
     "SkillSource": {
       "description": "Origin root that provided a discovered skill, ordered by resolution precedence:\n`workspace` > `goat` > `antigravity` > `codex` > `claude` > `agents` > `builtin`.",
       "enum": [
@@ -16571,6 +17042,26 @@
           "type": "string"
         }
       ]
+    },
+    "SourceControlProviderInfo": {
+      "description": "Source-control provider derived from the repository's primary remote URL\n(v1 `packages/contracts/src/sourceControl.ts:12-16` @ `9a305e95e5b`).",
+      "properties": {
+        "baseUrl": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "baseUrl"
+      ],
+      "type": "object"
     },
     "SourceControlWritingStyle": {
       "description": "Source-control writing style (v1 settings.ts:887-902).",
@@ -17540,6 +18031,27 @@
         }
       ]
     },
+    "TailscaleState": {
+      "description": "Tailscale on this machine, as \"tailscale status --json\" says.",
+      "oneOf": [
+        {
+          "enum": [
+            "running"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "Installed but not connected (or it gave no readable answer).",
+          "type": "string"
+        },
+        {
+          "const": "missing",
+          "description": "Not installed here.",
+          "type": "string"
+        }
+      ]
+    },
     "TerminalCursor": {
       "description": "Where a reader is in a terminal's output. `position` counts bytes of the attach named by `epoch`;\na cursor from another attach makes the host replay from the start with `reset`.",
       "properties": {
@@ -17950,6 +18462,10 @@
         "providerWait": {
           "$ref": "#/$defs/ProviderWait",
           "description": "The active run waits on its model ([ProviderWait]). In memory only, as `fenced`: never\nwritten to card.json or the index, served on every published card while it lasts, and\nthe card is republished at the same cardSeq when it changes (clients replace it). Cleared\nwhen the model answers or the run ends (`exhausted` stays until the next run starts) and by\na host restart. Absent when none; null is invalid."
+        },
+        "repositoryKey": {
+          "description": "The repository the thread's workspace belongs to, as the sidebar groups projects across\nmachines: GOAT 1's repository grouping key (`origin.canonicalKey ?? canonicalKey` of the\nfolder's [crate::RepositoryIdentity], v1 `repositoryGroupingKeyOf`, environment.ts:428-430;\nprojectGrouping.ts:120-167 @ 916b5ccc1b2), a normalized remote such as\n`github.com/owner/repo`, never a remote URL or its credentials. The owning host derives it\nfrom the workspace root (else the engine cwd) and serves it in memory on every published\ncard, as `providerWait`: never written to card.json, a checkpoint, goat.jsonl or the card\nindex; the card is republished at the same cardSeq when it is first known. A client on\nanother machine matches it against its own projects' repository identities, since a\nrelayed card's `projectId` names a project on the owning machine. Absent when the folder\nhas no git remote, is not known yet, or the card comes from an older host; null is invalid.",
+          "type": "string"
         },
         "runStop": {
           "$ref": "#/$defs/RunStopState",
@@ -19795,7 +20311,17 @@
         {
           "description": "Part 3: this thread started another thread (v1 `thread_created`).",
           "properties": {
+            "targetMachine": {
+              "$ref": "#/$defs/MachineRef",
+              "description": "GOAT 2: the machine the thread was started on when it is another machine (a remote\n`thread.launch`): its R-E device id and name, the same [crate::MachineRef] as\n`ThreadCard.machine` and `set_machine_interest`. Absent for a launch on this machine and\non lines written before it existed (v1 kept one connection per environment and needed none)."
+            },
             "targetModel": {
+              "type": "string"
+            },
+            "targetPeerNodeId": {
+              "description": "GOAT 2: that machine's Pen 2 node id (the launch result's `peerNodeId`).",
+              "maxLength": 256,
+              "minLength": 1,
               "type": "string"
             },
             "targetProviderInstanceId": {
@@ -21036,6 +21562,15 @@
         "worktreePath"
       ],
       "type": "object"
+    },
+    "VcsStatusUpdateKind": {
+      "description": "What triggered a `HostFrame::VcsStatusChanged` emission (v1 `VcsStatusStreamEvent.type`,\n`packages/contracts/src/git.ts:281-297` @ 9a305e95e5b).",
+      "enum": [
+        "snapshot",
+        "local",
+        "remote"
+      ],
+      "type": "string"
     },
     "WebSearchResult": {
       "description": "v1 `OrchestrationV2WebSearchResult`.",
@@ -22442,6 +22977,14 @@
         "disk": {
           "$ref": "#/$defs/HostDiskPressure"
         },
+        "foldersNotResponding": {
+          "description": "Folders whose disk checks do not answer in time (P0 2026-12-05), oldest first, at most 32;\nabsent when none. Each carries the host's hint (on macOS: a privacy prompt to answer or\nFull Disk Access to grant).",
+          "items": {
+            "$ref": "#/$defs/HostFolderNotResponding"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
         "forge": {
           "description": "True when this host serves forge / PR and Git commit/push actions (P3-G; PART1.md\nsplit-feature switch). Omitted when false.",
           "type": "boolean"
@@ -22456,6 +22999,10 @@
         },
         "keepAwakeWhileAgentsWork": {
           "description": "True when this host can keep the machine awake while agents work (C5-35; v1 environment\ncapability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and\nWindows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when\nfalse, which is also what a host before this field sends.",
+          "type": "boolean"
+        },
+        "machineIdentity": {
+          "description": "True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).\nOmitted when false, as a host before this field sends.",
           "type": "boolean"
         },
         "phones": {
@@ -22548,6 +23095,10 @@
         "type": {
           "const": "host_status",
           "type": "string"
+        },
+        "vcsLiveStatus": {
+          "description": "True when this host serves live VCS status/branch subscriptions (`subscribe_vcs_status`,\n`subscribe_vcs_branch`) and explicit isolated upstream refresh (`vcs_refresh_upstream`).\nOmitted when false.",
+          "type": "boolean"
         },
         "workspaceFilesThreadScope": {
           "description": "This host accepts thread and machine scope on workspace file frames.",
@@ -23564,6 +24115,39 @@
       "type": "object"
     },
     {
+      "description": "Live phase and hook progress emitted while [ClientFrame::GitRunAction] is executing.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/GitStackedAction"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "event": {
+          "$ref": "#/$defs/GitActionProgressEvent"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "git_action_progress",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "cwd",
+        "action",
+        "event"
+      ],
+      "type": "object"
+    },
+    {
       "description": "A refusal or failure tied to a subscription (`subId`) or a request (`reqId`). Codes include\n`payload_too_large` (C5-28): the frame for that subscription would have been over\n[crate::limits::HOST_FRAME_MAX_BYTES], so it was not sent; the subscription stays open.",
       "properties": {
         "code": {
@@ -23972,6 +24556,83 @@
         "type",
         "subId",
         "detail"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Live Git status snapshot emitted to `subscribe_vcs_status` subscribers on initial read,\nlocal `.git/` / worktree changes, and ref-moving upstream refreshes. `revision` is a\nmonotonic per-repo counter incremented on every real local FS / `.git/` change (including\nsame-line-count edits) and on ref-moving upstream refreshes.",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "revision": {
+          "description": "Monotonic revision counter (at most [crate::limits::MAX_SAFE_WIRE_INTEGER]).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/GitStatusResult"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "vcs_status_changed",
+          "type": "string"
+        },
+        "updateKind": {
+          "$ref": "#/$defs/VcsStatusUpdateKind",
+          "description": "What triggered this frame (`snapshot`, `local`, or `remote`). Absent-only for forward\ncompatibility."
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "cwd",
+        "revision",
+        "status"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Live current-branch snapshot emitted to `subscribe_vcs_branch` subscribers on initial read\nand whenever HEAD switches branches, detaches, or enters/leaves a Git repository.",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "isRepo": {
+          "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "refName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "vcs_branch_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "cwd",
+        "refName",
+        "isRepo"
       ],
       "type": "object"
     },

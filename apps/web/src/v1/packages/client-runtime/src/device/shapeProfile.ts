@@ -109,8 +109,8 @@ export function resolveDeviceShape(options: {
   portraitAspect: number;
 }): DeviceShapeProfile {
   const name = options.name ?? "";
-  const namedTablet = /\b(ipad|tablet)\b/i.test(name);
-  const namedPhone = /\b(iphone|phone)\b/i.test(name);
+  const namedTablet = /\b(ipad|tablet)\b/i.test(name) || /^iPad\d+,\d+$/i.test(name);
+  const namedPhone = /\b(iphone|phone)\b/i.test(name) || /^iPhone\d+,\d+$/i.test(name);
   const tablet = namedTablet || (!namedPhone && options.portraitAspect >= 0.6);
   return options.platform === "ios"
     ? tablet

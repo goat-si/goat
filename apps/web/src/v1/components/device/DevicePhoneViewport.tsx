@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import type { DeviceFrameSink } from "@goat/client-runtime/device/frame";
 import type { PhoneViewer } from "@goat/client-runtime/device/phone-viewer";
 import type { DeviceAccessorySource, DeviceModelSource } from "@goat/client-runtime/device/model";
 import type { DeviceShapeProfile } from "@goat/client-runtime/device/shape-profile";
@@ -7,6 +8,9 @@ import type { DeviceScreenSize, DeviceStreamClient } from "@goat/client-runtime/
 import { mountDeviceViewer } from "./mountDeviceViewer";
 
 const loadPhoneViewer = () => import("@goat/client-runtime/device/phone-viewer");
+export function preloadPhoneViewer(model: DeviceModelSource | null = null) {
+  void loadPhoneViewer().then(({ preloadDeviceModel }) => preloadDeviceModel(model)).catch(() => {});
+}
 
 export function DevicePhoneViewport(props: {
   readonly profile: DeviceShapeProfile;
@@ -14,6 +18,7 @@ export function DevicePhoneViewport(props: {
   readonly accessory: DeviceAccessorySource | null;
   readonly source: HTMLCanvasElement;
   readonly onFrameListener: (listener: (() => void) | null) => void;
+  readonly onDirectFrameSink?: (sink: DeviceFrameSink | null) => void;
   readonly onResetReady: (reset: (() => void) | null) => void;
   readonly onInputCancel: (cancel: (() => void) | null) => void;
   readonly client: DeviceStreamClient;
@@ -28,7 +33,7 @@ export function DevicePhoneViewport(props: {
   const profileRef = useRef(props.profile);
   const modelRef = useRef(props.model);
   const accessoryRef = useRef(props.accessory);
-  const { source, onFrameListener, client, onInputCancel, onResetReady, onUnavailable } = props;
+  const { source, onFrameListener, onDirectFrameSink, client, onInputCancel, onResetReady, onUnavailable } = props;
 
   useEffect(() => {
     foldAngleRef.current = props.foldAngle;
@@ -72,16 +77,21 @@ export function DevicePhoneViewport(props: {
       onInputCancel,
       onResetReady,
       onFrameListener,
+      onDirectFrameSink,
       onUnavailable,
       ready: ({ viewer }) => {
         viewer.setScreen(screenRef.current);
-        return { frame: viewer.frameUpdated };
+        return {
+          frame: viewer.frameUpdated,
+          directFrame: { present: viewer.presentFrame },
+        };
       },
     });
   };
 
+  const pointerRect = useRef<DOMRect | null>(null);
   const point = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect();
+    const rect = pointerRect.current ?? (pointerRect.current = event.currentTarget.getBoundingClientRect());
     return {
       x: (event.clientX - rect.left) / rect.width,
       y: (event.clientY - rect.top) / rect.height,
@@ -100,6 +110,7 @@ export function DevicePhoneViewport(props: {
           className="size-full touch-none"
           onPointerDown={(event) => {
             if (event.button !== 0) return;
+            pointerRect.current = event.currentTarget.getBoundingClientRect();
             if (!interactionRef.current?.begin(event.pointerId, point(event), event.altKey)) return;
             event.preventDefault();
             event.currentTarget.setPointerCapture(event.pointerId);
@@ -109,9 +120,10 @@ export function DevicePhoneViewport(props: {
           onPointerUp={(event) => {
             interactionRef.current?.move(event.pointerId, point(event));
             interactionRef.current?.end(event.pointerId);
+            pointerRect.current = null;
           }}
-          onPointerCancel={(event) => interactionRef.current?.end(event.pointerId)}
-          onLostPointerCapture={(event) => interactionRef.current?.end(event.pointerId)}
+          onPointerCancel={(event) => { interactionRef.current?.end(event.pointerId); pointerRect.current = null; }}
+          onLostPointerCapture={(event) => { interactionRef.current?.end(event.pointerId); pointerRect.current = null; }}
         />
       </div>
     </div>

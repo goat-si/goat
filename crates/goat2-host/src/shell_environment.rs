@@ -323,6 +323,9 @@ mod posix {
                 || Ok(()),
                 CLEANUP_TIMEOUT,
                 Child::try_wait,
+                // Outside the spawn lock (goat2_engine_api::spawn_guard): an abandoned worker stuck in exec
+                // would hold it and stall every guarded spawn. Runs once in main before the runtime; the
+                // late-spawn leak window is allowlisted in scripts/lib/spawn-guard-allowlist.ts.
                 Command::spawn,
                 |child| {
                     let _ = sender.send(Err(RunError {

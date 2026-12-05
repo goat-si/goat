@@ -2418,7 +2418,13 @@ impl Actor {
                         .is_some_and(|instance| instance.enabled)
                     && providers
                         .model_elsewhere(selection.instance_id.as_str(), &selection.model)
-                        .is_none();
+                        .is_none()
+                    // The catalog may have changed since the pass checked it: the selection must
+                    // still run as chosen (no stripped options, no other model).
+                    && matches!(
+                        crate::bot::models::deferred_selection(&self.host, &selection),
+                        Ok(Some(ref valid)) if *valid == selection
+                    );
                 let result = if still_wanted {
                     Box::pin(self.switch_provider(selection, true, None, None)).await
                 } else {
@@ -4846,6 +4852,24 @@ impl Actor {
             let _ = self.persist_deferred_bot_switch(None);
             return false;
         };
+        // No silent downgrade (PRD v3 invariant 1): the pending selection is applied only as the
+        // current catalog can run it (same model or a same-or-newer one, every option kept).
+        // Otherwise it stays pending (here, on disk and as the bot's default) and the catalog
+        // pass reports why; a later catalog change or turn end tries again.
+        let selection = match crate::bot::models::deferred_selection(&self.host, &selection) {
+            Ok(Some(valid)) => valid,
+            Ok(None) => return false,
+            Err(refusal) => {
+                tracing::warn!(
+                    thread = %self.id,
+                    target = %selection.instance_id,
+                    model = %selection.model,
+                    refusal = ?refusal,
+                    "deferred bot provider switch waits: {refusal}"
+                );
+                return false;
+            }
+        };
         if card.engine.provider_instance_id == selection.instance_id {
             self.deferred_bot_switch = None;
             if card.engine.model_selection != selection {
@@ -5322,8 +5346,10 @@ impl Actor {
                     let memory_generation =
                         host.inner.memory.policy_generation_for(&spec.thread_id);
                     let memory_ceiling_at_build = host.inner.memory.thread_ceiling(&spec.thread_id);
+                    let mut is_bot_thread = false;
                     frozen_l1 = match host.inner.store.card(&spec.thread_id) {
                         Some(card) => {
+                            is_bot_thread = card.kind == goat2_contracts::ThreadKind::Bot;
                             let memory_ceiling = host.inner.memory.thread_ceiling(&spec.thread_id);
                             let bot_profile = resolve_owning_bot(&host, &card);
                             let exclude_shared_memory = bot_profile
@@ -5377,6 +5403,7 @@ impl Actor {
                     let memory_block = frozen_l1.as_ref().map(|f| f.rendered.clone());
                     let mut instr_ctx = super::instructions::SessionInstructionsContext {
                         has_goat_tools,
+                        is_bot: is_bot_thread,
                         harness: super::instructions::harness_label(&driver),
                         model: Some(spec.engine.model_selection.model.clone()),
                         model_name: None,
@@ -12244,23 +12271,22 @@ mod switch_blocker_tests {
         .await
         .unwrap();
 
-        // Finish the turn: deferred switch is dropped and bot profile reconciles back to codex.
+        // Finish the turn: the thread stays on codex in Plan, while the person's cursor pick
+        // stays the bot's default and its switch stays pending until cursor is back (no silent
+        // downgrade, PRD v3 invariant 1: bot/registry.rs sync_bot_after_deferred_switch).
+        let cursor_pick = ModelSelection {
+            instance_id: ProviderInstanceId::new("cursor"),
+            model: "cursor-model".into(),
+            options: None,
+        };
         assert!(codex.finish_turn(&tid, "done on codex"));
         tokio::time::timeout(Duration::from_secs(5), async {
-            while host.store().card(&tid).unwrap().status != ThreadStatus::Idle
-                || host
-                    .bot(&main.bot_id)
-                    .unwrap()
-                    .default_model_selection
-                    .instance_id
-                    .as_str()
-                    != "codex"
-            {
+            while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("bot profile reconciled back to codex after dropped deferred switch");
+        .expect("turn finished on codex");
 
         let card = host.store().card(&tid).unwrap();
         assert_eq!(card.engine.provider_instance_id.as_str(), "codex");
@@ -12269,8 +12295,12 @@ mod switch_blocker_tests {
             Some(goat2_contracts::ProviderInteractionMode::Plan)
         );
         assert_eq!(
+            host.bot(&main.bot_id).unwrap().default_model_selection,
+            cursor_pick
+        );
+        assert_eq!(
             crate::bot::registry::persisted_pending_deferred_switch(&host, &card),
-            None
+            Some(cursor_pick)
         );
         host.shutdown().await;
     }
@@ -14451,13 +14481,15 @@ kind: project
         })
         .await
         .expect("timed out waiting for declined turn and resend request");
-        let expected_sc_path = data.join("builtin-skills/screen-code/SKILL.md");
-        let expected_cua_path = data.join("builtin-skills/computer-use/SKILL.md");
+        // Joined part by part, as production builds them (native separators on Windows).
+        let builtin = data.join("builtin-skills");
+        let expected_sc_path = builtin.join("screen-code").join("SKILL.md");
+        let expected_cua_path = builtin.join("computer-use").join("SKILL.md");
         assert!(expected_sc_path.is_file());
         assert!(expected_cua_path.is_file());
         let expected_sc_hint = format!(
-            "Read the screen-code skill at {} before the first cell.",
-            expected_sc_path.to_string_lossy()
+            "Guide: {} (read when needed or on error).",
+            crate::skills::compress_path_for_prompt(&expected_sc_path)
         );
         assert!(
             attempts[1][0].contains("<goat_capability_update>"),
@@ -14664,11 +14696,10 @@ kind: project
             Some(cm_path.to_string_lossy().as_ref())
         );
         assert!(prompt.contains("<code_mode>"), "{prompt}");
+        let expected_cm_path = crate::skills::compress_path_for_prompt(cm_path);
         assert!(
-            prompt.contains(&format!(
-                "Read the code-mode skill at {} before the first cell.",
-                cm_path.to_string_lossy()
-            )),
+            prompt.contains(&format!("Guide: {expected_cm_path} (when needed)."))
+                || prompt.contains("Guide: [r0]/code-mode/SKILL.md (when needed)."),
             "{prompt}"
         );
 

@@ -1,0 +1,75 @@
+# goat2_remote_actions_parity: thread actions on a thread that runs on another machine
+
+Owner report 2026-12-05 15:36 KST: on a thread owned by another machine (mac-studio) `/side` does nothing and the
+thread menu shows "Fork thread on mac-studio isn't available yet · Local threads only for now"; Archive is greyed too.
+Goal: every action that works on a local thread works on a remote one, run on the machine that owns the thread through
+the existing peer forwarding path and its authorization.
+
+Base: origin/goat2 `5d8684b9c0b`. GOAT 1 reference: `~/Developer/goat` at `916b5ccc1b2` (the lane brief names
+`~/Developer/goat_v1_ref`, which does not exist on this Mac; the same commit is in `~/Developer/goat`).
+
+## How remote thread actions work today
+
+A client talks to its own host. A thread-scoped frame that carries `machine` is forwarded by that host to the owner on
+`/mesh/rpc` as `PeerRpcBody::UiThreadControl` (`crates/goat2-host-peer/src/thread_commands.rs` classifies the frame,
+`crates/goat2-host-core/src/core/commands.rs:1611` `is_remote_control`, `crates/goat2-host-core/src/mcp/remote_dispatch.rs:4883`
+`ui_thread_control`). The owner closes the accepted fields per frame type (`crates/goat2-host-peer/src/rpc.rs:268`
+`deserialize_ui_thread_control`), requires `PeerCapability::ControlThreads` (delete/archive also `ManageThreads`, full
+peers only; `remote_dispatch.rs:4390`) and runs the frame as its own command. Clients mirror the list in
+`packages/contracts-rs/src/remoteThreadOps.ts` (`REMOTE_THREAD_OPS`): "owner" frames are forwarded once the host
+advertises the `since` flag, "unsupported" frames are refused before sending (`apps/web/src/host/client.ts:1680`
+`remoteThreadOpBlock`). GOAT 1 has no forwarding: every action is addressed to the thread's own environment
+(`apps/web/src/hooks/useThreadActionMenu.ts:152-192`, `useForkThread.ts:80-82,168-170` with `viaHubProxy`,
+`components/sideChat/SideChatSurface.tsx:92-105` `createThread({environmentId, sideChatOf: parent.id})`), so in GOAT 1
+all of these work on a remote thread.
+
+## Inventory
+
+"Fwd" = the host already forwards the frame to the owner (and under which host status flag).
+
+| # | Action | Where it is blocked or hidden (origin/goat2) | Host path | GOAT 1 | Slice |
+|---|---|---|---|---|---|
+| 1 | Side chat: `/side`, mod+/, mod+alt+S, header toggle | `apps/web/src/v1/seam/goat2/sideChat/sideChatPort.ts:154` sends `start_thread {sideChatOf}` to THIS host with no `machine` (this host has no such parent: nothing opens); `sideChatShells` (`sideChatPort.ts:109-112`) compares a remote side chat's raw `sideChatOf` with the parent's machine-scoped key | Not forwarded. `execute_remote_start` refuses `side_chat_of` (`commands.rs:4698`); `UiStartRequest` has no side_chat_of (`remote_dispatch.rs:4790`); `rpc.rs:268` allowlist has no `start_thread` | Works: `SideChatSurface.tsx:92-105` creates the side chat in the parent's environment | S2 (Rust+TS, Desk A) |
+| 2 | Fork thread / Fork in new worktree (menu, palette, `/fork`) | `sidebar/threadMenu.ts:41-55` (REMOTE_ACTIONS minus FORWARDED_ACTIONS: disabled with `remoteActionDetail`); `hooks/useForkPaletteItems.tsx:57-58,64-66,72`; `threads/ThreadMode.tsx:1588` (`/fork` goes out, `client.ts:1680` refuses: `fork_thread: no("Forking")`) | Not forwarded: `ClientFrame::ForkThread` has no `machine` field (`crates/goat2-contracts/src/subscribe.rs:3649`); `rpc.rs:790` test asserts the owner refuses it | Works: `useForkThread.ts:80-82,101` forks in the thread's environment (hub proxy; "update this server" only when that server lacks forks) | S2 |
+| 3 | Archive thread | `threadActionMenu.logic.ts:383-388` disables it while the thread is running, for local and remote alike (v1 `threadActionMenu.logic.ts:383-386`, same rule). No remote gate | Fwd: `archive_thread` under `remoteDeleteArchive` (`thread_commands.rs` DeleteArchive, `ManageThreads` full peers) | Same (disabled while running) | S1 checks it on the remote row (screen test); no code change |
+| 4 | Pin / Unpin (menu) | `sidebar/threadMenu.ts:241` `runThreadMenuPick`: `if (card.machine && isRemoteAction(picked)) return` drops the pick for every remote card even when the item is enabled (host forwards it): the click does nothing | Fwd: `pin_thread`/`unpin_thread` under `remoteThreadCommands` | Works | S1 (TS) |
+| 5 | Pin / Unpin (shortcuts mod+shift+P) | `ui-state/v1ShortcutsDispatch.ts:296`: refused only when the host lacks `remoteThreadCommands` | Fwd | Works | none (works on a current host) |
+| 6 | Mark done / Reopen (menu) | `threadMenu.ts:241` (same dropped pick as #4) | Fwd: `settle_thread`/`unsettle_thread` | Works | S1 |
+| 7 | Mark done / Reopen (row button, shortcut) | `sidebar/ThreadSidebarList.tsx:610-614` `refusedRemote` and `v1ShortcutsDispatch.ts:338`: only on a host without `remoteThreadCommands` | Fwd | Works | none |
+| 8 | Snooze / Wake / Auto-settle (menu) | `threadMenu.ts:241` (dropped pick) | Fwd: `snooze_thread`, `unsnooze_thread`, `set_auto_settle` | Works | S1 |
+| 9 | Rename (menu and inline editor) | `threadMenu.ts:241` drops the menu pick; `ThreadSidebarList.tsx:590,598` refuse a remote row unconditionally (toast "Rename thread on X isn't available yet") | Fwd: `rename_thread` | Works | S1 |
+| 10 | Regenerate title (menu) | `threadMenu.ts:241` (dropped pick) | Fwd: `regenerate_thread_title` | Works | S1 |
+| 11 | New thread on this branch (menu) | `threadMenu.ts:41` (in REMOTE_ACTIONS, never forwarded: disabled) | A new-thread draft on that machine: `start_thread {machine}` (UiStartThread) already starts threads there | Works (environment-scoped draft) | S3 (TS) |
+| 12 | Reorder pinned (drag) | `remoteThreadOps.ts` `reorder_pinned_thread: no(...)`; frame has no `machine` | Not forwarded | Works | S4 (Rust: add to `thread_commands.rs` Command kind + rpc allowlist) |
+| 13 | Merge back (fork -> origin) | `merge_back: no("Merging back")` | Not forwarded (frame has no `machine`) | Works | S4 |
+| 14 | Workspace status / restore / change / handoff / remove worktree / take over | `get_thread_workspace_status`, `restore_thread_workspace`, `change_thread_workspace`, `handoff_worktree`, `remove_worktree`, `handoff_take_over`: all `no(...)` | Not forwarded | Works | S5 (Rust) |
+| 15 | Stop a held Codex turn | `stop_held_turn: no(...)` | Not forwarded | Works | S4 |
+| 16 | App views (MCP apps), memory receipts | `mcp_app_request`, `memory_turn_receipt`: `no(...)` | Not forwarded | Works | S6 (Rust) |
+| 17 | Computer use app lists / revoke | `list_computer_use_apps`, `list_desktop_apps`, `revoke_computer_use_app`: `no(...)` | Not forwarded; CUA permissions are risky class | Works | S6 (needs its own review; CUA) |
+| 18 | Device tab | `apps/web/src/v1/seam/goat2/device/V1DeviceTab.tsx:24-28` notice "Device view for threads on other machines isn't available yet" | No remote device feed | Works (environment device) | S7 (separate design: device frames over the peer link) |
+| 19 | Device settings of another machine | `settings.deviceSettings.remoteNotice` (`i18n/translations/en.json:829`) | Settings forwarding exists (`remote_settings.rs`), device settings not in its allowlist | Works | S7 |
+| 20 | Open in editor / Reveal in Finder / drag a file, for a remote thread's files | `v1/seam/remoteOpen.ts:45-53`, `v1/seam/fileContextMenu.ts:100-110`, `v1/seam/components/chat/OpenInPicker.logic.ts:20-41`, `goat2/files/V1FilesSurface.tsx:169-174`, `goat2/forge/V1GitActionControlsParts.tsx:170` | Local desktop opens a path that only exists on the other machine | GOAT 1 opens remote-capable editors only (`remoteOpen.ts:195` REMOTE_CAPABLE_EDITOR_IDS, VS Code Remote SSH) | S8 (lift v1 remote-capable editor list) |
+| 21 | Project scripts on a remote thread | `goat2/terminal/projectScripts.tsx:31,70,129` hide them (no project read for the other machine) | Terminal is forwarded (panels); project list of the other machine is `get_machine_new_thread_options` | Works | S8 |
+| 22 | Composer: file search and skills for a remote NEW-THREAD draft | `goat2/composer/useComposerTriggerSources.ts:849-851` (`remoteSurfaceMessage("File search"/"Skills")`) | Remote thread skills are forwarded (`remoteSkills`); a draft has no thread yet | Works | S8 |
+| 23 | Composer: pull request search on another machine | `useComposerPullRequestSource.ts:295-296` `composer.pr.remoteUnavailable`: only when the owner is too old (`errorCategory === "remoteOutdated"`) | Fwd: `pull_request_list` (panels) | Works | none |
+| 24 | Version control panel for a remote new-thread draft | `goat2/forge/V1GitActionsControl.tsx:117-119` `RemoteSurfaceNotice "Version control"` | Git panels forward for a thread, not for a draft without a thread | Works | S8 |
+| 25 | Model / mode change, queue edits | `ThreadMode.tsx:1020,1496` and the model chip lock: only on a host without `remoteThreadCommands` | Fwd | Works | none |
+| 26 | Bot composer side chat | `App.tsx:1096` `sideChatAvailable: false` is the bot home composer (bots have no side chat on any machine) | n/a | Same | not a remote block |
+
+Phones: the phone policy (`crates/goat2-host-ws/src/ws/phone.rs:852-859`) already lets `orchestration:operate` phones send
+`StartThread` and `ForkThread` (and rename/pin/settle of remote threads through their host). S2 forwards fork and
+side-chat start of a remote thread under the same scope, so a phone that can already rename or send to a remote thread
+can also fork it or open a side chat on it. No new scope; the peer side still requires `ControlThreads` (workers and
+full peers; phones and voters never).
+
+## Slices
+
+- **S1 (TS-only, self-land):** remote menu picks run when the host forwards them (`runThreadMenuPick` gets the host's
+  `remoteThreadCommands`), inline rename of a remote row, screen test over the sidebar with a remote row.
+- **S2 (Rust + contracts + TS, Desk A, full review):** side chat and fork of a remote thread run on its machine.
+  New peer cap `ui_thread_control.side_chat_fork/1`, host status `remoteSideChatFork`; `start_thread {sideChatOf, machine}`
+  and `fork_thread {machine}` join the forwarded thread commands; the web opens the owner's side chat / fork by its
+  machine-scoped key.
+- **S3 (TS):** New thread on this branch for a remote thread (draft on that machine).
+- **S4-S6 (Rust):** reorder pinned, merge back, stop held turn, workspace ops, app views/memory receipts, CUA lists.
+- **S7/S8:** device view and settings; open-in-editor, project scripts and draft panels for other machines.

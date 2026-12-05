@@ -51,6 +51,80 @@ pub use goat2_host_ports::mcp::extra_dispatch::*;
 // The router half (`validate`, `dispatch`) lives in goat2-host-mcp (PART_HOT Wave 2 W2-mcp).
 // goat2-host re-exports it beside this half at `goat2_host::mcp::extra_dispatch` (PART_HOT Wave 2 W2-core).
 
+/// Box one async extra-dispatch handler on the heap so `handle_host` does not accumulate all
+/// ~30 handler state machines on the caller's stack in debug builds.
+#[inline(never)]
+fn handle_host_boxed<'a>(
+    host: &'a Host,
+    caller: &'a Caller,
+    path: &str,
+    args: Value,
+) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = SurfaceResult> + Send + 'a>>> {
+    match path {
+        "html.preview" => Some(Box::pin(handle_html_preview(host, caller, args))),
+        "pull_request.link" => Some(Box::pin(handle_pr_link(host, caller, args))),
+        "pull_request.list" => Some(Box::pin(handle_pr_list(host, caller, args))),
+        "pull_request.watch" => Some(Box::pin(handle_pr_watch(host, caller, args))),
+        "pull_request.unwatch" => Some(Box::pin(handle_pr_unwatch(host, caller, args))),
+        "pull_request.read" => Some(Box::pin(handle_pr_detail(
+            host,
+            caller,
+            args,
+            PrDetailMode::Read,
+        ))),
+        "pull_request.checks" => Some(Box::pin(handle_pr_detail(
+            host,
+            caller,
+            args,
+            PrDetailMode::Checks,
+        ))),
+        "pull_request.activity" => Some(Box::pin(handle_pr_detail(
+            host,
+            caller,
+            args,
+            PrDetailMode::Activity,
+        ))),
+        "review_findings.record" => {
+            Some(Box::pin(handle_review_findings_record(host, caller, args)))
+        }
+        "review_findings.export" => {
+            Some(Box::pin(handle_review_findings_export(host, caller, args)))
+        }
+        "computer_use.request" => Some(Box::pin(handle_computer_use_request(host, caller, args))),
+        "computer_use.update" => Some(Box::pin(handle_computer_use_update(host, caller, args))),
+        "queue.edit" => Some(Box::pin(handle_queue_edit(host, caller, args))),
+        "queue.cancel" => Some(Box::pin(handle_queue_cancel(host, caller, args))),
+        "queue.reorder" => Some(Box::pin(handle_queue_reorder(host, caller, args))),
+        "queue.resume" => Some(Box::pin(handle_queue_resume(host, caller, args))),
+        "ssh.thread_launch" => Some(Box::pin(handle_ssh_thread_launch(host, caller, args))),
+        "ssh.host_list" => Some(Box::pin(handle_ssh_host_list(host, caller, args))),
+        "ssh.host_status" => Some(Box::pin(handle_ssh_host_status(host, caller, args))),
+        "ssh.host_prepare" => Some(Box::pin(handle_ssh_host_prepare(host, caller, args))),
+        "ssh.host_add" => Some(Box::pin(super::ssh_connect::handle_host_add(
+            host, caller, args,
+        ))),
+        "ssh.host_forget" => Some(Box::pin(super::ssh_connect::handle_host_forget(
+            host, caller, args,
+        ))),
+        "docs.search" => Some(Box::pin(super::docs::handle_search(host, caller, args))),
+        "docs.read" => Some(Box::pin(super::docs::handle_read(host, caller, args))),
+        "environment.read" => Some(Box::pin(super::environment::handle_read(
+            host, caller, args,
+        ))),
+        "remote_update.status" => Some(Box::pin(handle_remote_update_status(host, caller, args))),
+        "remote_update.pre_stage" => {
+            Some(Box::pin(handle_remote_update_pre_stage(host, caller, args)))
+        }
+        "remote_update.apply_staged_restart" => Some(Box::pin(
+            handle_remote_update_apply_staged_restart(host, caller, args),
+        )),
+        "remote_update.rollback" => {
+            Some(Box::pin(handle_remote_update_rollback(host, caller, args)))
+        }
+        _ => None,
+    }
+}
+
 /// Real host-backed execution for all `pull_request.*`, `review_findings.*`,
 /// `computer_use.*`, `queue.*`, and `ssh.*` MCP paths.
 pub(crate) async fn handle_host(
@@ -60,44 +134,12 @@ pub(crate) async fn handle_host(
     args: Value,
 ) -> Option<SurfaceResult> {
     match path {
-        "html.preview" => Some(handle_html_preview(host, caller, args).await),
-        "pull_request.link" => Some(handle_pr_link(host, caller, args).await),
-        "pull_request.list" => Some(handle_pr_list(host, caller, args).await),
-        "pull_request.watch" => Some(handle_pr_watch(host, caller, args).await),
-        "pull_request.unwatch" => Some(handle_pr_unwatch(host, caller, args).await),
-        "pull_request.read" => Some(handle_pr_detail(host, caller, args, PrDetailMode::Read).await),
-        "pull_request.checks" => {
-            Some(handle_pr_detail(host, caller, args, PrDetailMode::Checks).await)
-        }
-        "pull_request.activity" => {
-            Some(handle_pr_detail(host, caller, args, PrDetailMode::Activity).await)
-        }
-        "review_findings.record" => Some(handle_review_findings_record(host, caller, args).await),
-        "review_findings.export" => Some(handle_review_findings_export(host, caller, args).await),
-        "computer_use.request" => Some(handle_computer_use_request(host, caller, args).await),
-        "computer_use.update" => Some(handle_computer_use_update(host, caller, args).await),
         "queue.list" => Some(handle_queue_list(host, caller, args)),
         "queue.read" => Some(handle_queue_read(host, caller, args)),
-        "queue.edit" => Some(handle_queue_edit(host, caller, args).await),
-        "queue.cancel" => Some(handle_queue_cancel(host, caller, args).await),
-        "queue.reorder" => Some(handle_queue_reorder(host, caller, args).await),
-        "queue.resume" => Some(handle_queue_resume(host, caller, args).await),
-        "ssh.thread_launch" => Some(handle_ssh_thread_launch(host, caller, args).await),
-        "ssh.host_list" => Some(handle_ssh_host_list(host, caller, args).await),
-        "ssh.host_status" => Some(handle_ssh_host_status(host, caller, args).await),
-        "ssh.host_prepare" => Some(handle_ssh_host_prepare(host, caller, args).await),
-        "ssh.host_add" => Some(super::ssh_connect::handle_host_add(host, caller, args).await),
-        "ssh.host_forget" => Some(super::ssh_connect::handle_host_forget(host, caller, args).await),
-        "docs.search" => Some(super::docs::handle_search(host, caller, args).await),
-        "docs.read" => Some(super::docs::handle_read(host, caller, args).await),
-        "environment.read" => Some(super::environment::handle_read(host, caller, args).await),
-        "remote_update.status" => Some(handle_remote_update_status(host, caller, args).await),
-        "remote_update.pre_stage" => Some(handle_remote_update_pre_stage(host, caller, args).await),
-        "remote_update.apply_staged_restart" => {
-            Some(handle_remote_update_apply_staged_restart(host, caller, args).await)
-        }
-        "remote_update.rollback" => Some(handle_remote_update_rollback(host, caller, args).await),
-        _ => None,
+        _ => match handle_host_boxed(host, caller, path, args) {
+            Some(fut) => Some(fut.await),
+            None => None,
+        },
     }
 }
 
@@ -837,6 +879,9 @@ fn forge_error_to_surface(err: ForgeHostError) -> SurfaceResult {
         ),
         ForgeHostError::NotFound(msg) => {
             SurfaceResult::err(ErrorCode::NotFound, "pull_request_not_found", msg, false)
+        }
+        ForgeHostError::NotAllowed(msg) => {
+            SurfaceResult::err(ErrorCode::PermissionDenied, "not_allowed", msg, false)
         }
         ForgeHostError::Unavailable(msg) => {
             SurfaceResult::err(ErrorCode::Unavailable, "forge_unavailable", msg, true)
@@ -7649,6 +7694,19 @@ mod tests {
             )
             .unwrap();
         }
+        // Windows: a symlink needs the create-symlink privilege (elevated, or Developer Mode). Without it
+        // there is no symlink to refuse, so the two symlink cases are left out below; reading a file that
+        // does not exist is a plain NotFound.
+        #[cfg(windows)]
+        let symlinks_made = std::os::windows::fs::symlink_file(&outside, docs_dir.join("leak.md"))
+            .is_ok()
+            && std::os::windows::fs::symlink_file(
+                docs_dir.join("architecture.md"),
+                docs_dir.join("internal-link.md"),
+            )
+            .is_ok();
+        #[cfg(not(windows))]
+        let symlinks_made = cfg!(unix);
 
         let cwd = workspace.display().to_string();
         let (_, caller) = start_thread(&host, &codex, "docs-thread", &cwd).await;
@@ -7762,25 +7820,34 @@ mod tests {
                 .contains("Line four details.")
         );
 
-        // Path traversal, disallowed extensions, and symlink opens are rejected without leaking paths.
+        // Path traversal (both separators, on every OS), disallowed extensions, and symlink opens are
+        // rejected without leaking paths.
         for bad in [
             "../outside.txt",
+            "..\\outside.txt",
+            "docs\\..\\..\\outside.txt",
             "/etc/passwd",
             "docs/leak.md",
             "docs/internal-link.md",
             "docs/script.sh",
             "docs/config.json",
         ] {
+            if !symlinks_made && matches!(bad, "docs/leak.md" | "docs/internal-link.md") {
+                continue;
+            }
             let res = handle_host(&host, &caller, "docs.read", json!({ "path": bad }))
                 .await
                 .unwrap();
             let SurfaceResult::Error { error } = res else {
                 panic!("expected rejection for {bad}, got {res:?}");
             };
-            assert!(matches!(
-                error.code,
-                ErrorCode::InvalidRequest | ErrorCode::PermissionDenied
-            ));
+            assert!(
+                matches!(
+                    error.code,
+                    ErrorCode::InvalidRequest | ErrorCode::PermissionDenied
+                ),
+                "unexpected error code for {bad:?}: {error:?}"
+            );
             assert!(!error.message.contains("SECRET_OUTSIDE_CONTENT"));
             assert!(
                 !error
@@ -8297,6 +8364,7 @@ mod tests {
                 task_id: dec_review_tid.clone(),
                 reason: Some("stop".to_owned()),
                 client_request_id: Some("tc-dec-1".to_owned()),
+                host: None,
             },
         )
         .await;
@@ -8323,6 +8391,7 @@ mod tests {
                 task_id: dec_review_tid.clone(),
                 reason: Some("stop".to_owned()),
                 client_request_id: Some("tc-dec-1".to_owned()),
+                host: None,
             },
         )
         .await;
@@ -8494,6 +8563,7 @@ mod tests {
                 task_id: acc_review_tid.clone(),
                 reason: Some("done".to_owned()),
                 client_request_id: Some("tc-acc-1".to_owned()),
+                host: None,
             },
         )
         .await
@@ -8555,6 +8625,7 @@ mod tests {
                 task_id: acc_review_tid,
                 reason: Some("done".to_owned()),
                 client_request_id: Some("tc-acc-1".to_owned()),
+                host: None,
             },
         )
         .await;

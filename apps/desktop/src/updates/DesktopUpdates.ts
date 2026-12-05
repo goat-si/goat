@@ -31,6 +31,7 @@ export interface DesktopUpdatesOptions {
   checkTimeoutMs?: number;
   idleInstallDelayMs?: number;
   autoDownload?: boolean;
+  log?: (line: string) => void;
 }
 export interface UpdateActionResult { accepted: boolean; completed: boolean; state: DesktopUpdateState }
 class UpdateCheckTimeout extends Error {}
@@ -139,6 +140,7 @@ export class DesktopUpdates {
   }
   setInstallPolicy(policy: DesktopUpdateInstallPolicy): DesktopUpdateState {
     if (this.state.installPolicy === policy) return this.state;
+    const previousPolicy = this.state.installPolicy;
     if (this.configured && this.state.channel !== "dev") {
       this.options.updater.autoInstallOnAppQuit = policy === "install-on-quit";
     }
@@ -156,6 +158,8 @@ export class DesktopUpdates {
     if (policy === "restart-when-idle" && this.state.status === "downloaded") {
       this.scheduleRestartWhenIdle();
     }
+    // GOAT 1 resumes the automatic update when installs are turned back on (v1 DesktopUpdates.ts:1366-1371 @ 916b5ccc1b2).
+    if (previousPolicy === "paused" && this.wantsAutomaticDownload()) void this.automaticDownload();
     return this.state;
   }
   async installOnQuit(): Promise<boolean> {
@@ -230,8 +234,8 @@ export class DesktopUpdates {
       if (this.action || (typeof detail === "string" && detail.startsWith("Cannot check for updates"))) return;
       this.set({ ...this.state, status: "error", message: `Desktop updater background operation reported an error. ${describeUpdateErrorCause(error)}`, checkedAt: this.timestamp(), downloadPercent: null });
     });
-    this.timers.push(setTimeout(() => { void this.check(); }, STARTUP_DELAY));
-    const poll = () => { if (this.disposed) return; void this.check(); this.timers.push(setTimeout(poll, POLL_INTERVAL)); };
+    this.timers.push(setTimeout(() => { void this.check("startup"); }, STARTUP_DELAY));
+    const poll = () => { if (this.disposed) return; void this.check("poll"); this.timers.push(setTimeout(poll, POLL_INTERVAL)); };
     this.timers.push(setTimeout(poll, POLL_INTERVAL));
   }
   private isNightlyToLatestSwitch(targetVersion: string): boolean {
@@ -320,15 +324,16 @@ export class DesktopUpdates {
       if (timer) clearTimeout(timer);
     }
   }
-  async check(): Promise<{ checked: boolean; state: DesktopUpdateState }> {
+  async check(reason: "startup" | "poll" | "manual/ipc" = "manual/ipc"): Promise<{ checked: boolean; state: DesktopUpdateState }> {
     try { await this.ready; } catch { return { checked: false, state: this.state }; }
     if (!this.configured || this.disposed || this.state.channel === "dev" || this.action) return { checked: false, state: this.state };
     this.action = "check";
+    this.options.log?.(`updates: checking for updates (${reason})`);
     this.set(checkStart(this.state, this.timestamp()));
     try { await this.checkFeed(); }
     catch (error) { this.set({ ...checkFailure(this.state, checkFailureMessage(describeUpdateErrorCause(error)), this.timestamp()), recoveryStatus: this.state.pendingUpdate ? "needs-network" : null }); }
     finally { this.action = null; }
-    if ((this.options.autoDownload !== false || this.state.recoveryStatus === "restoring") && this.state.status === "available") await this.automaticDownload();
+    if (this.wantsAutomaticDownload()) await this.automaticDownload();
     return { checked: true, state: this.state };
   }
   async setChannel(channel: DesktopUpdateChannel): Promise<DesktopUpdateState> {
@@ -342,11 +347,20 @@ export class DesktopUpdates {
     if (channel === "dev") { if (this.configured) this.detach(); return this.state; }
     if (!this.configured) { this.configure(); await this.ready; } else this.applyChannel(channel);
     this.action = "channel"; this.options.updater.allowDowngrade = true;
-    try { this.set(checkStart(this.state, this.timestamp())); await this.checkFeed(); }
+    try { this.options.log?.("updates: checking for updates (manual/ipc)"); this.set(checkStart(this.state, this.timestamp())); await this.checkFeed(); }
     catch (error) { this.set(checkFailure(this.state, checkFailureMessage(describeUpdateErrorCause(error)), this.timestamp())); }
     finally { this.options.updater.allowDowngrade = false; this.action = null; }
-    if (this.options.autoDownload !== false && this.state.status === "available") await this.automaticDownload();
+    if (this.wantsAutomaticDownload()) await this.automaticDownload();
     return this.state;
+  }
+  /**
+   * An offered update downloads on its own (GOAT 1 autoDownload), except while installs are paused: GOAT 1 refuses
+   * automatic downloads under a paused policy (v1 DesktopUpdates.ts:552-557 @ 916b5ccc1b2); the person can still
+   * download by hand.
+   */
+  private wantsAutomaticDownload(): boolean {
+    if (!this.configured || this.disposed || this.state.status !== "available" || this.state.installPolicy === "paused") return false;
+    return this.options.autoDownload !== false || this.state.recoveryStatus === "restoring";
   }
   private detach() {
     for (const timer of this.timers) clearTimeout(timer); this.timers = [];
@@ -408,7 +422,13 @@ export class DesktopUpdates {
       }
     }
   }
-  async automaticDownload(): Promise<void> { await downloadWithNetworkRetry<DesktopUpdateState>((state) => this.download(state), this.options.sleep); }
+  async automaticDownload(): Promise<void> { await downloadWithNetworkRetry<DesktopUpdateState>((state) => this.downloadAutomatically(state), this.options.sleep); }
+  /** Each automatic attempt, retries too, rechecks the policy as it starts (v1 DesktopUpdates.ts:552-557 @ 916b5ccc1b2). */
+  private async downloadAutomatically(retryOf?: DesktopUpdateState): Promise<UpdateActionResult> {
+    try { await this.ready; } catch { return this.result(false); }
+    if (this.state.installPolicy === "paused") return this.result(false);
+    return this.download(retryOf);
+  }
   async install(): Promise<UpdateActionResult> {
     return this.performInstall({ interactive: true, deferOrigin: "explicit" });
   }

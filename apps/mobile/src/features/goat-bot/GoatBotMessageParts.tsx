@@ -1,5 +1,4 @@
 import {
-  goatBotAvatarEmoji,
   goatBotChoiceLetter,
   goatBotReceiptLabel,
   goatBotRejectionText,
@@ -14,6 +13,7 @@ import { AccessibilityInfo, Platform, Pressable, Text, View } from "react-native
 
 import { GoatWordmark } from "../../components/GoatWordmark";
 import { GoatBotProgressFace } from "./GoatBotFace";
+import { goatBotPicture, goatBotPictureFontSize } from "./goatBotAvatarPicture";
 import { GoatBotShimmerText } from "./GoatBotShimmerText";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 
@@ -37,7 +37,7 @@ function GoatBotAvatar(props: {
   readonly emoji?: string | null | undefined;
   readonly accent?: GoatBotAccent | null | undefined;
 }) {
-  const emoji = goatBotAvatarEmoji(props.emoji);
+  const emoji = goatBotPicture(props.emoji);
   const accent = emoji !== null ? (props.accent ?? null) : null;
   return (
     <View
@@ -50,7 +50,12 @@ function GoatBotAvatar(props: {
         <Text
           allowFontScaling={false}
           className="text-goat-avatar-foreground"
-          style={{ fontSize: 11, lineHeight: 14, ...(accent ? { color: accent.foreground } : {}) }}
+          style={{
+            fontSize: Math.min(11, goatBotPictureFontSize(emoji, 20)),
+            lineHeight: 14,
+            ...(accent ? { color: accent.foreground } : {}),
+          }}
+          numberOfLines={1}
         >
           {emoji}
         </Text>
