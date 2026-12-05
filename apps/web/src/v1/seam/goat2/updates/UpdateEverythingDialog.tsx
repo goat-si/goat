@@ -9,7 +9,7 @@ import type {
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { fleetUpdateProbe } from "../../../../host/fleetUpdateProbe.ts";
 import type { FleetUpdateCheckAnswer } from "../../../../host/fleetUpdateRpc.ts";
-import { useWebT } from "../../../../i18n/index.ts";
+import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { RefreshCwIcon, XIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
 import { Checkbox } from "../../../components/ui/checkbox";
@@ -514,23 +514,10 @@ export function UpdateEverythingDialog({
     }
     const { syncedHosts, failedHosts, deferredHosts, unknownHosts, modelsLoaded } = syncState.result;
     // Children not synced this time (P1-03.1): each one says why, and an unknown outcome says the sync may have run.
+    const deferredKeys: Record<string, WebTranslationKey> = { busy: "fleetUpdates.dialog.syncDeferredBusy", activity_unknown: "fleetUpdates.dialog.syncDeferredActivityUnknown", no_link: "fleetUpdates.dialog.syncDeferredNoLink", not_fenced: "fleetUpdates.dialog.syncDeferredNotFenced", child_too_old: "fleetUpdates.dialog.syncDeferredChildTooOld", opencodex_too_old: "fleetUpdates.dialog.syncDeferredOpencodexTooOld" };
     const deferredReason = (reason: string): string => {
-      switch (reason) {
-        case "busy":
-          return t("fleetUpdates.dialog.syncDeferredBusy");
-        case "activity_unknown":
-          return t("fleetUpdates.dialog.syncDeferredActivityUnknown");
-        case "no_link":
-          return t("fleetUpdates.dialog.syncDeferredNoLink");
-        case "not_fenced":
-          return t("fleetUpdates.dialog.syncDeferredNotFenced");
-        case "child_too_old":
-          return t("fleetUpdates.dialog.syncDeferredChildTooOld");
-        case "opencodex_too_old":
-          return t("fleetUpdates.dialog.syncDeferredOpencodexTooOld");
-        default:
-          return t("fleetUpdates.dialog.syncDeferredOther", { reason });
-      }
+      const key = deferredKeys[reason];
+      return key ? t(key) : t("fleetUpdates.dialog.syncDeferredOther", { reason });
     };
     const notSynced =
       failedHosts.length + deferredHosts.length + unknownHosts.length > 0 ? (
