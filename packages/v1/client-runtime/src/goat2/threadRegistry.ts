@@ -20,6 +20,7 @@ export interface Goat2ThreadContext {
   appliedSeq: number;
   cwd: string;
   projectId: string | null;
+  providerInstanceId?: string;
   openAsks: number;
   followUpMode?: string;
   queuedInputIds: Array<string>;
@@ -360,6 +361,7 @@ export function recordGoat2ThreadCardMeta(
     readonly appliedSeq: number;
     readonly cwd: string;
     readonly projectId: string | null;
+    readonly providerInstanceId?: string;
     readonly openAsks?: number;
     readonly followUpMode?: string;
   },
@@ -368,8 +370,13 @@ export function recordGoat2ThreadCardMeta(
   if (input.appliedSeq > entry.appliedSeq) entry.appliedSeq = input.appliedSeq;
   if (input.cwd.trim().length > 0) entry.cwd = input.cwd;
   entry.projectId = input.projectId;
+  if (input.providerInstanceId !== undefined) entry.providerInstanceId = input.providerInstanceId;
   if (input.openAsks !== undefined) entry.openAsks = input.openAsks;
   if (input.followUpMode !== undefined) entry.followUpMode = input.followUpMode;
+}
+
+export function getGoat2ThreadProviderInstanceId(wire: Goat2Wire, threadId: string): string | undefined {
+  return wireRegistries.get(wire)?.threads.get(threadId)?.providerInstanceId;
 }
 
 export function getGoat2ThreadFollowUpMode(wire: Goat2Wire, threadId: string): string | undefined {

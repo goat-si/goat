@@ -623,6 +623,8 @@
   "2799d07a911c9711": "Entscheidungen",
   "cd5452cc9e13c818": "Projektgruppierung",
   "adc89efee1b73a95": "Thread-Verhalten",
+  "5d4a5fb9d6fd8672": "Der Plan-Modus ist für diese Engine auf {Machine} nicht verfügbar. Wechsle zu Build und sende dann erneut.",
+  "39588341bc2d7a99": "Build und Plan stehen in den Thread-Einstellungen zur Verfügung, wenn die ausgewählte Engine den Plan-Modus unterstützt.",
   "55534387a88d7a44": "Folgenachrichten",
   "b9b1dccabd2ed00d": "Archivierte Threads",
   "0ad20b140afe67ce": "Über GOAT 2",

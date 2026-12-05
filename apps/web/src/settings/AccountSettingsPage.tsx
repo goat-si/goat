@@ -10,6 +10,8 @@ import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { PhonesFeed } from "../host/phones.ts";
 import type { ConnectionState } from "../host/transport.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { useMachineIdentity } from "../identity/machineIdentity.ts";
+import { openIdentityEditor } from "../onboarding/FirstRunIdentityGate.tsx";
 import { INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { LaptopIcon, RefreshCwIcon, ShieldCheckIcon, SmartphoneIcon, UserRoundIcon } from "../v1/components/solar/index.tsx";
 import {
@@ -283,6 +285,9 @@ export function AccountSettingsMain({
 }: AccountSettingsPageProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
+  const { state: machineIdentity } = useMachineIdentity();
+  const ownerIdentity =
+    machineIdentity.status === "ready" && machineIdentity.identity.machineName != null ? machineIdentity.identity : null;
 
   const [fleetFeed, setFleetFeed] = useState<FleetFeed>(EMPTY_FLEET);
   const [phonesFeed, setPhonesFeed] = useState<PhonesFeed>(EMPTY_PHONES);
@@ -488,6 +493,31 @@ export function AccountSettingsMain({
           </div>
 
           <div style={STACK_12}>
+            {ownerIdentity !== null ? (
+              <div data-account-owner-row="" style={DIVIDED_ROW}>
+                <div style={{ ...STACK_2, flex: "1 1 220px" }}>
+                  <div data-account-owner-name="" style={COUNT_ROW}>
+                    <span>
+                      {ownerIdentity.ownerName
+                        ? webT("settings.account.ownerRow", { name: ownerIdentity.ownerName })
+                        : webT("settings.account.ownerUnset")}
+                    </span>
+                  </div>
+                  <div style={text(12, MUTED)}>
+                    {webT("settings.account.ownerDetail", {
+                      machine: ownerIdentity.machineName ?? "",
+                      status:
+                        ownerIdentity.account === "anonymous"
+                          ? webT("rail.account.noAccountTailscale")
+                          : webT("rail.account.accountLinked"),
+                    })}
+                  </div>
+                </div>
+                <button type="button" data-account-edit-names="" onClick={openIdentityEditor} style={SECONDARY_BUTTON}>
+                  {webT("settings.account.editNames")}
+                </button>
+              </div>
+            ) : null}
             <div style={DIVIDED_ROW}>
               <div style={{ ...STACK_2, flex: "1 1 220px" }}>
                 <div data-account-machines-count="" style={COUNT_ROW}>

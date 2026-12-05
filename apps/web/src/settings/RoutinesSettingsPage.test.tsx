@@ -19,6 +19,7 @@ import {
   type RoutinesStorePort,
 } from "./RoutinesSettingsPage.tsx";
 import { ROUTINES_GLOBAL_SETTINGS_STORAGE_KEY } from "./routines/globalSettings.ts";
+import type { RoutineBotOption, UpdateRoutineInput } from "./routines/types.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -74,6 +75,7 @@ function makeRoutine(
     createdByThreadId: null,
     createdByThreadTitle: null,
     createdAt: "2026-12-01T08:00:00.000Z",
+    boundThreadId: null,
     ...overrides,
   };
 }
@@ -88,6 +90,7 @@ function makeMemoryStore(
   readonly toggleSpy: ReturnType<typeof vi.fn>;
   readonly runNowSpy: ReturnType<typeof vi.fn>;
   readonly deleteSpy: ReturnType<typeof vi.fn>;
+  readonly updateSpy: ReturnType<typeof vi.fn>;
 } {
   let routines = [...initial];
   const listSpy = vi.fn(async (): Promise<RoutinesListResult> => ({
@@ -113,6 +116,7 @@ function makeMemoryStore(
         createdByThreadId: null,
         createdByThreadTitle: null,
         createdAt: "2026-12-01T12:00:00.000Z",
+        boundThreadId: input.boundThreadId ?? null,
       };
       routines = [created, ...routines];
       return { ok: true, routine: created };
@@ -138,20 +142,37 @@ function makeMemoryStore(
     routines = routines.filter((item) => item.id !== id);
     return { ok: true };
   });
+  const updateSpy = vi.fn(
+    async (id: string, input: UpdateRoutineInput): Promise<RoutinesMutationResult<RoutineEntry>> => {
+      const existing = routines.find((item) => item.id === id);
+      if (!existing) return { ok: false, message: "Not found" };
+      const updated: RoutineEntry = {
+        ...existing,
+        ...(input.boundThreadId !== undefined ? { boundThreadId: input.boundThreadId } : {}),
+        ...(input.notificationPolicy ? { notificationPolicy: input.notificationPolicy } : {}),
+      };
+      routines = routines.map((item) => (item.id === id ? updated : item));
+      return { ok: true, routine: updated };
+    },
+  );
 
   const store: RoutinesStorePort = {
     listRoutines: overrides?.listRoutines ?? listSpy,
     createRoutine: overrides?.createRoutine ?? createSpy,
+    updateRoutine: overrides?.updateRoutine ?? updateSpy,
     setRoutineEnabled: overrides?.setRoutineEnabled ?? toggleSpy,
     runRoutineNow: overrides?.runRoutineNow ?? runNowSpy,
     deleteRoutine: overrides?.deleteRoutine ?? deleteSpy,
   };
-  return { store, listSpy, createSpy, toggleSpy, runNowSpy, deleteSpy };
+  return { store, listSpy, createSpy, toggleSpy, runNowSpy, deleteSpy, updateSpy };
 }
 
 async function renderRoutinesPage(options?: {
   readonly store?: RoutinesStorePort;
   readonly onOpenThread?: (threadId: string) => void;
+  readonly bots?: readonly RoutineBotOption[];
+  readonly draftBotThreadId?: string | null;
+  readonly onDraftDone?: () => void;
 }): Promise<{ readonly container: HTMLDivElement; readonly root: Root }> {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -161,6 +182,9 @@ async function renderRoutinesPage(options?: {
       <RoutinesSettingsMain
         {...(options?.store ? { store: options.store } : {})}
         {...(options?.onOpenThread ? { onOpenThread: options.onOpenThread } : {})}
+        {...(options?.bots ? { bots: options.bots } : {})}
+        {...(options?.draftBotThreadId !== undefined ? { draftBotThreadId: options.draftBotThreadId } : {})}
+        {...(options?.onDraftDone ? { onDraftDone: options.onDraftDone } : {})}
       />,
     );
   });
@@ -178,6 +202,129 @@ function findButton(container: HTMLElement, label: string): HTMLButtonElement | 
 }
 
 describe("RoutinesSettingsPage", () => {
+  const BOTS: readonly RoutineBotOption[] = [
+    { botId: "main", name: "GOAT", threadId: "t-main" },
+    { botId: "reviewer", name: "Reviewer", threadId: "t-reviewer" },
+  ];
+  const botSelect = (root: ParentNode, routineId?: string) =>
+    root.querySelector<HTMLSelectElement>(
+      routineId ? `[data-routine-row="${routineId}"] select[data-routine-bot-select]` : "form select[data-routine-bot-select]",
+    );
+
+  it("labels every routine with the bot that owns it and reassigns it from the row", async () => {
+    const { store, updateSpy } = makeMemoryStore([
+      makeRoutine({ id: "r-main", title: "Main brief", boundThreadId: "t-main" }),
+      makeRoutine({ id: "r-rev", title: "Review digest", boundThreadId: "t-reviewer" }),
+      makeRoutine({ id: "r-none", title: "Nightly update", boundThreadId: null, notificationPolicy: "all_runs" }),
+      makeRoutine({ id: "r-code", title: "Unblock sweep", boundThreadId: "t-coding" }),
+    ]);
+    const { container } = await renderRoutinesPage({ store, bots: BOTS });
+    await flush();
+    const label = (id: string) => botSelect(container, id)?.selectedOptions[0]?.textContent;
+    expect(botSelect(container, "r-main")?.value).toBe("t-main");
+    expect(label("r-main")).toBe("GOAT");
+    expect(label("r-rev")).toBe("Reviewer");
+    expect(label("r-none")).toBe("No bot · new thread each run");
+    expect(label("r-code")).toBe("Another thread");
+    expect(botSelect(container, "r-main")?.getAttribute("aria-label")).toBe("Bot for Main brief");
+
+    await act(async () => {
+      setNativeValue(botSelect(container, "r-none")!, "t-reviewer");
+    });
+    await flush();
+    expect(updateSpy).toHaveBeenLastCalledWith("r-none", { boundThreadId: "t-reviewer" });
+    expect(label("r-none")).toBe("Reviewer");
+
+    // Important updates post into a chat, so unbinding switches the routine to every run in the same request.
+    await act(async () => {
+      setNativeValue(botSelect(container, "r-rev")!, "");
+    });
+    await flush();
+    expect(updateSpy).toHaveBeenLastCalledWith("r-rev", { boundThreadId: null, notificationPolicy: "all_runs" });
+    expect(label("r-rev")).toBe("No bot · new thread each run");
+  });
+
+  it("says why and keeps the owner when the host refuses a reassignment", async () => {
+    const updateRoutine = vi.fn(async (): Promise<RoutinesMutationResult<RoutineEntry>> => ({
+      ok: false,
+      message: "boundThreadId belongs to a different project than the scheduled task",
+    }));
+    const { store } = makeMemoryStore([makeRoutine({ id: "r1", title: "Digest", boundThreadId: "t-main" })], { updateRoutine });
+    const { container } = await renderRoutinesPage({ store, bots: BOTS });
+    await flush();
+    await act(async () => {
+      setNativeValue(botSelect(container, "r1")!, "t-reviewer");
+    });
+    await flush();
+    expect(botSelect(container, "r1")?.value).toBe("t-main");
+    expect(container.querySelector('[data-routine-row="r1"] [role="alert"]')?.textContent).toContain("different project");
+  });
+
+  it("new routine form picks a bot; with no bot it does not offer Important updates", async () => {
+    const { store, createSpy } = makeMemoryStore([]);
+    const { container } = await renderRoutinesPage({ store, bots: BOTS });
+    await flush();
+    await act(async () => {
+      findButton(container, "Create routine")?.click();
+    });
+    const select = botSelect(container)!;
+    const policy = container.querySelector<HTMLSelectElement>('select[name="notificationPolicy"]')!;
+    expect([...select.options].map((o) => o.textContent)).toEqual(["GOAT", "Reviewer", "No bot · new thread each run"]);
+    expect(select.value).toBe("");
+    expect([...policy.options].map((o) => o.value)).toEqual(["all_runs", "failed_runs_only"]);
+    expect(policy.value).toBe("all_runs");
+
+    await act(async () => {
+      setNativeValue(select, "t-reviewer");
+    });
+    expect([...policy.options].map((o) => o.value)).toEqual(["important_updates", "all_runs", "failed_runs_only"]);
+    await act(async () => {
+      setNativeValue(container.querySelector<HTMLInputElement>('input[name="routineTitle"]')!, "Review digest");
+      setNativeValue(container.querySelector<HTMLTextAreaElement>('textarea[name="routinePrompt"]')!, "Summarize open reviews");
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
+    });
+    await flush();
+    expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({ title: "Review digest", boundThreadId: "t-reviewer" }));
+    expect(botSelect(container, "rt-1")?.value).toBe("t-reviewer");
+  });
+
+  it("opens the new routine form bound to the bot it was opened from, and reports the draft used", async () => {
+    const onDraftDone = vi.fn();
+    const { store, createSpy } = makeMemoryStore([]);
+    const { container } = await renderRoutinesPage({ store, bots: BOTS, draftBotThreadId: "t-reviewer", onDraftDone });
+    await flush();
+    const select = botSelect(container);
+    expect(select?.value).toBe("t-reviewer");
+    expect(container.querySelector<HTMLSelectElement>('select[name="notificationPolicy"]')?.value).toBe("important_updates");
+    await act(async () => {
+      setNativeValue(container.querySelector<HTMLInputElement>('input[name="routineTitle"]')!, "Review digest");
+      setNativeValue(container.querySelector<HTMLTextAreaElement>('textarea[name="routinePrompt"]')!, "Summarize open reviews");
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
+    });
+    await flush();
+    expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({ boundThreadId: "t-reviewer", notificationPolicy: "important_updates" }));
+    expect(onDraftDone).toHaveBeenCalled();
+  });
+
+  it("opens the bound form when the draft's bot resolves after the page mounted (reload before bots load)", async () => {
+    const { store } = makeMemoryStore([]);
+    const { container, root } = await renderRoutinesPage({ store, bots: [] });
+    await flush();
+    // A person opened the form before the bots arrived: it starts with no bot.
+    await act(async () => {
+      findButton(container, "Create routine")?.click();
+    });
+    expect(container.querySelector<HTMLSelectElement>("form select[data-routine-bot-select]")?.value).toBe("");
+    await act(async () => {
+      root.render(<RoutinesSettingsMain store={store} bots={BOTS} draftBotThreadId="t-reviewer" onDraftDone={() => {}} />);
+    });
+    expect(container.querySelector<HTMLSelectElement>("form select[data-routine-bot-select]")?.value).toBe("t-reviewer");
+  });
+
   it("exports path constant, alias, schedule formatter, and HH:MM validator", () => {
     expect(SETTINGS_ROUTINES_PATH).toBe("/settings/routines");
     expect(RoutinesSettingsPage).toBe(RoutinesSettingsMain);
@@ -204,6 +351,7 @@ describe("RoutinesSettingsPage", () => {
           resolveList = resolve;
         }),
       createRoutine: vi.fn(),
+      updateRoutine: vi.fn(),
       setRoutineEnabled: vi.fn(),
       runRoutineNow: vi.fn(),
       deleteRoutine: vi.fn(),

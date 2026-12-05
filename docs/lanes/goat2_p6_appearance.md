@@ -20,7 +20,7 @@ TS-only, light check, self-landed with `scripts/lane-merge.sh`. GOAT 1 bar: `goa
 | Theme editor | deferred by the PRD (second phase) | `themeEditorStore.ts` seam only | none |
 | Background image, glass, window material | removed by the PRD | Settings shows the removal note | none |
 
-## Slice 1: GOAT 1 VS Code import, paired themes, faces follow Reduce motion
+## Slice 1: GOAT 1 VS Code import, paired themes, faces follow Reduce motion (LANDED `9080abd136`)
 
 - GOAT 1's converter is lifted verbatim (`scripts/v1-lift.d/appearance.txt`): `vscodeThemeImport.ts`, `themeCopy.ts`,
   `themeIdFromName.ts` and GOAT 1's own `vscodeThemeImport.test.ts` (40 cases, green unchanged). Its `./themePalette`
@@ -38,6 +38,19 @@ TS-only, light check, self-landed with `scripts/lane-merge.sh`. GOAT 1 bar: `goa
 - Tests: `v1/seam/goat2/vscodeThemeImport.screen.test.tsx` (red first: refused file, refused dim foreground; pairing and
   restart), `face.browser.test.tsx` "stops the moving face when Reduce motion is on in Settings" (red first),
   `e2e/appearance-modes.spec.ts`.
+
+## Slice 2: Open VSX theme search
+
+- GOAT 1's Open VSX client is lifted verbatim (`openVsxThemes.ts` with its 5-case test, `ThemeSearchSection.test.ts` 7 cases):
+  search with the license allowlist, size and timeout caps, SHA-256 checked VSIX download, ZIP limits, JSONC
+  includes, Light/Dark pairing. `ThemeSearchSection.tsx` is an adapted lift: GOAT 1 kept an extension's themes as a
+  collection in its local theme library; GOAT 2's theme records (host `client.json`) have no collection field, so
+  `seam/openVsxThemeLibrary.ts` carries the extension in the id (`custom-ovx-<hash>-`) and an update replaces exactly
+  that extension's themes. GOAT 1's guard against a concurrent edit of the collection during an install is not carried.
+- `jszip` added at GOAT 1's version; `@noble/hashes/sha2` reaches 2.x through a seam npm alias.
+- Settings > Appearance has a "Community themes" row (GOAT 1 showed the search inside its import dialog).
+- Test: `v1/seam/goat2/openVsxThemes.screen.test.tsx` (red first: no search row) fakes Open VSX at fetch with a real VSIX:
+  search, install as one Light/Dark palette, update in place after the confirmation, kept after a restart.
 
 ## Not done here
 

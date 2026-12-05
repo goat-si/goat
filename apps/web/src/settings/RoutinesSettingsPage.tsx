@@ -30,6 +30,7 @@ import {
   summarizeRoutines,
   validateTimeOfDay,
   type CreateRoutineInput,
+  type RoutineBotOption,
   type RoutineCreatorKind,
   type RoutineEntry,
   type RoutineFixedTimeSchedule,
@@ -43,6 +44,7 @@ import {
   type RoutinesStorePort,
   type RoutineStatusFilter,
   type RoutineWebhookSchedule,
+  type UpdateRoutineInput,
 } from "./routines/types.ts";
 
 export {
@@ -54,6 +56,7 @@ export {
   SETTINGS_ROUTINES_PATH,
   validateTimeOfDay,
   type CreateRoutineInput,
+  type RoutineBotOption,
   type RoutineCreationCardProps,
   type RoutinesGlobalSettingsMainProps,
   type RoutineCreatorKind,
@@ -69,6 +72,7 @@ export {
   type RoutinesStorePort,
   type RoutineStatusFilter,
   type RoutineWebhookSchedule,
+  type UpdateRoutineInput,
 };
 
 const WIDE_PAGE_COLUMN: CSSProperties = {
@@ -109,6 +113,12 @@ type LoadState =
 export interface RoutinesSettingsMainProps {
   readonly store?: RoutinesStorePort;
   readonly onOpenThread?: (threadId: string) => void;
+  /** Bots a routine can belong to (Main Bot and active members); each row says which one owns it. */
+  readonly bots?: readonly RoutineBotOption[];
+  /** Opened from a bot's New routine: the new routine form opens bound to this bot chat. */
+  readonly draftBotThreadId?: string | null;
+  /** The draft was used (saved or cancelled), so a later visit opens no form. */
+  readonly onDraftDone?: () => void;
 }
 
 function RoutinesLoadingSkeleton({ label }: { readonly label: string }) {
@@ -157,7 +167,7 @@ function RoutinesLoadingSkeleton({ label }: { readonly label: string }) {
   );
 }
 
-export function RoutinesSettingsMain({ store, onOpenThread }: RoutinesSettingsMainProps = {}) {
+export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotThreadId = null, onDraftDone }: RoutinesSettingsMainProps = {}) {
   const locale = useWebLocale();
   const copy = getRoutinesCopy(locale);
   const hostClient = useOptionalHostClient();
@@ -167,8 +177,20 @@ export function RoutinesSettingsMain({ store, onOpenThread }: RoutinesSettingsMa
   const [reloadNonce, setReloadNonce] = useState(0);
   const [statusFilter, setStatusFilter] = useState<RoutineStatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(draftBotThreadId !== null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  // The draft's bot can resolve after the page mounted (a reload restores Routines before the host's bots load): open
+  // the form then, bound to that bot (the panel is keyed by the draft, so an already open form takes the bot too).
+  const [seenDraft, setSeenDraft] = useState(draftBotThreadId);
+  if (seenDraft !== draftBotThreadId) {
+    setSeenDraft(draftBotThreadId);
+    if (draftBotThreadId !== null) setCreateOpen(true);
+  }
+
+  const closeCreate = () => {
+    setCreateOpen(false);
+    if (draftBotThreadId !== null) onDraftDone?.();
+  };
 
   const activeStore = store ?? createHostRoutinesStore(hostClient);
 
@@ -222,8 +244,34 @@ export function RoutinesSettingsMain({ store, onOpenThread }: RoutinesSettingsMa
       } else {
         setReloadNonce((n) => n + 1);
       }
-      setCreateOpen(false);
+      closeCreate();
       setStatusNotice(copy.statusCreated(input.title));
+    }
+    return result;
+  };
+
+  const handleChangeBot = async (
+    id: string,
+    input: UpdateRoutineInput,
+  ): Promise<RoutinesMutationResult<RoutineEntry>> => {
+    const result = await activeStore.updateRoutine(id, input);
+    if (result.ok) {
+      setLoadState((prev) => {
+        if (prev.kind !== "ready") return prev;
+        return {
+          ...prev,
+          routines: prev.routines.map((item) => {
+            if (item.id !== id) return item;
+            return (
+              result.routine ?? {
+                ...item,
+                ...(input.boundThreadId !== undefined ? { boundThreadId: input.boundThreadId } : {}),
+                ...(input.notificationPolicy ? { notificationPolicy: input.notificationPolicy } : {}),
+              }
+            );
+          }),
+        };
+      });
     }
     return result;
   };
@@ -320,7 +368,8 @@ export function RoutinesSettingsMain({ store, onOpenThread }: RoutinesSettingsMa
               data-routine-btn={createOpen ? "secondary" : "primary"}
               onClick={() => {
                 setStatusNotice(null);
-                setCreateOpen((prev) => !prev);
+                if (createOpen) closeCreate();
+                else setCreateOpen(true);
               }}
               style={createOpen ? SECONDARY_BUTTON : PRIMARY_BUTTON}
             >
@@ -355,10 +404,13 @@ export function RoutinesSettingsMain({ store, onOpenThread }: RoutinesSettingsMa
 
         {createOpen && canCreate ? (
           <RoutineCreatePanel
+            key={draftBotThreadId ?? ""}
             locale={locale}
             copy={copy}
+            bots={bots}
+            initialBotThreadId={draftBotThreadId}
             onSubmit={handleCreateRoutine}
-            onCancel={() => setCreateOpen(false)}
+            onCancel={closeCreate}
           />
         ) : null}
 
@@ -557,6 +609,8 @@ export function RoutinesSettingsMain({ store, onOpenThread }: RoutinesSettingsMa
                     onToggleEnabled={handleToggleEnabled}
                     onRunNow={handleRunNow}
                     onDelete={handleDelete}
+                    bots={bots}
+                    onChangeBot={handleChangeBot}
                     {...(onOpenThread ? { onOpenThread } : {})}
                   />
                 ))}

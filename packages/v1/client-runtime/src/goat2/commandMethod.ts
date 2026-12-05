@@ -46,6 +46,7 @@ import { DateTime, Effect, Schema, Stream } from "effect";
 import type { CommandBody } from "./frames.ts";
 import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
 import { isActiveChildBackgroundCard, isGoat2FolderProjectId } from "./shellProjection.ts";
+import { supportsGoat2PlanMode } from "./providersConfig.ts";
 import {
   decodeScopedTurnItemId,
   GOAT2_DECISION_QUESTION_ID,
@@ -59,6 +60,7 @@ import {
   getGoat2Subagents,
   getGoat2ThreadQueue,
   getGoat2ThreadFollowUpMode,
+  getGoat2ThreadProviderInstanceId,
   getGoat2ThreadSeq,
 } from "./threadRegistry.ts";
 import {
@@ -69,6 +71,27 @@ import {
   Goat2WireError,
   type makeGoat2Wire,
 } from "./wire.ts";
+
+const PLAN_UNAVAILABLE = "Plan mode isn't available for this engine on the connected machine.";
+
+/**
+ * A host refusal of a Plan request because of Plan itself (goat2-host: "Plan mode is not enabled" while the host's
+ * Plan switch is off, or the provider's ServerProviderEntry.planMode reason such as "the selected provider does not
+ * support Plan mode"). Any other not_allowed refusal of the same request (an archived bot, a missing grant) keeps
+ * the host's own reason.
+ */
+function isPlanRefusal(
+  input: { readonly type: string; readonly interactionMode?: string },
+  error: unknown,
+): boolean {
+  return (
+    input.interactionMode === "plan" &&
+    (input.type === "thread.interaction-mode.set" || input.type === "thread.create" || input.type === "thread.launch") &&
+    error instanceof Goat2CommandError &&
+    error.reason === "not_allowed" &&
+    /plan mode is not enabled|does not support plan mode|interaction mode is not enabled/i.test(error.message)
+  );
+}
 
 const FOLDER_PROJECT_PREFIX = "goat2-folder:";
 
@@ -705,12 +728,22 @@ function buildCommandBody(
         threadId: input.threadId,
         runtimeMode: input.runtimeMode,
       });
-    case "thread.interaction-mode.set":
+    case "thread.interaction-mode.set": {
+      // A local thread's Plan switch is checked against the provider's advertised Plan capability before any frame
+      // leaves; a thread on another machine goes to the paired host, which owns that machine's capability.
+      if (
+        input.interactionMode === "plan" &&
+        decodeRemoteMachineThreadId(input.threadId) === null &&
+        !supportsGoat2PlanMode(wire, getGoat2ThreadProviderInstanceId(wire, input.threadId))
+      ) {
+        return Effect.fail(dispatchError(input, PLAN_UNAVAILABLE));
+      }
       return Effect.succeed<CommandBody>({
         type: "change_thread",
         threadId: input.threadId,
         interactionMode: input.interactionMode,
       });
+    }
     case "thread.model-selection.set":
     case "provider.switch":
       return Effect.succeed<CommandBody>({
@@ -982,6 +1015,14 @@ function buildCommandBody(
         outcome: "cancel",
       });
     case "thread.create": {
+      if (input.interactionMode !== "default" && !supportsGoat2PlanMode(wire, input.modelSelection.instanceId)) {
+        return Effect.fail(
+          dispatchError(
+            input,
+            PLAN_UNAVAILABLE,
+          ),
+        );
+      }
       const initialAttachments = input.initialMessage?.attachments ?? [];
       return mapChatAttachments(initialAttachments, (attachmentType) =>
         dispatchError(input, `Attachment type "${attachmentType}" is not supported by this host`),
@@ -1069,7 +1110,9 @@ function mapDispatchError(input: OrchestrationV2Command, error: unknown): unknow
     ) {
       return dispatchError(
         input,
-        error.message.trim() || "This operation is not supported on this connection",
+        isPlanRefusal(input, error)
+          ? PLAN_UNAVAILABLE
+          : error.message.trim() || "This operation is not supported on this connection",
         "unsupported",
         error,
       );
@@ -1523,7 +1566,9 @@ function mapLaunchError(input: OrchestrationV2ThreadLaunchInput, error: unknown)
   return new OrchestrationV2ThreadLaunchError({
     commandId: input.commandId,
     projectId: input.projectId,
-    message: wireErrorMessage(error, "Thread launch outcome unknown", "GOAT 2 wire closed during thread launch"),
+    message: isPlanRefusal({ type: "thread.launch", interactionMode: input.interactionMode }, error)
+      ? PLAN_UNAVAILABLE
+      : wireErrorMessage(error, "Thread launch outcome unknown", "GOAT 2 wire closed during thread launch"),
     cause: error,
   });
 }
@@ -1599,6 +1644,15 @@ export function launchGoat2Thread(
         commandId: input.commandId,
         projectId: input.projectId,
         message: "Reusing an existing thread during launch is not supported by this host",
+      }),
+    );
+  }
+  if (input.interactionMode !== "default" && !supportsGoat2PlanMode(wire, input.modelSelection.instanceId)) {
+    return Effect.fail(
+      new OrchestrationV2ThreadLaunchError({
+        commandId: input.commandId,
+        projectId: input.projectId,
+        message: PLAN_UNAVAILABLE,
       }),
     );
   }
