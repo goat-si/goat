@@ -630,6 +630,25 @@ pub struct ThreadCard {
     #[ts(optional)]
     #[schemars(with = "RunStopState")]
     pub run_stop: Option<RunStopState>,
+    /// The repository the thread's workspace belongs to, as the sidebar groups projects across
+    /// machines: GOAT 1's repository grouping key (`origin.canonicalKey ?? canonicalKey` of the
+    /// folder's [crate::RepositoryIdentity], v1 `repositoryGroupingKeyOf`, environment.ts:428-430;
+    /// projectGrouping.ts:120-167 @ 916b5ccc1b2), a normalized remote such as
+    /// `github.com/owner/repo`, never a remote URL or its credentials. The owning host derives it
+    /// from the workspace root (else the engine cwd) and serves it in memory on every published
+    /// card, as `providerWait`: never written to card.json, a checkpoint, goat.jsonl or the card
+    /// index; the card is republished at the same cardSeq when it is first known. A client on
+    /// another machine matches it against its own projects' repository identities, since a
+    /// relayed card's `projectId` names a project on the owning machine. Absent when the folder
+    /// has no git remote, is not known yet, or the card comes from an older host; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub repository_key: Option<String>,
     /// A provider move whose handoff has not settled (G16): derived from `Fold.pendingHandoff`,
     /// persisted with the card so the host finds every pending handoff at start without reading
     /// folds. Absent when none; null is invalid.

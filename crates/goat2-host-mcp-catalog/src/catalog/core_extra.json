@@ -73,6 +73,7 @@
   },
   {
     "path": "task.read",
+    "hostRoutable": true,
     "name": "goat_task_read",
     "summary": "Read a delegated task's state and recent output",
     "description": "Inspect a delegated child task or launched thread's card, running state, recent log lines, and recorded result locally or on a remote Pen 2 host.",
@@ -116,7 +117,11 @@
       "properties": {
         "taskId": { "type": "string" },
         "reason": { "type": "string" },
-        "clientRequestId": { "type": "string" }
+        "clientRequestId": { "type": "string" },
+        "host": {
+          "type": "string",
+          "description": "Optional remote host target (local host when omitted)."
+        }
       },
       "required": ["taskId"],
       "additionalProperties": false
@@ -173,6 +178,10 @@
         "cursor": {
           "type": "string",
           "description": "Offset cursor returned as nextCursor from the previous page."
+        },
+        "host": {
+          "type": "string",
+          "description": "Optional remote host target (local host when omitted)."
         }
       },
       "required": ["query"],
@@ -197,6 +206,7 @@
   },
   {
     "path": "thread.unwatch",
+    "hostRoutable": true,
     "name": "goat_thread_unwatch",
     "summary": "Stop completion notifications for a thread",
     "description": "Unsubscribe this caller from completion notifications for a thread. Idempotent when the thread is not watched.",

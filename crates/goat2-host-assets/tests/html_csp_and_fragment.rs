@@ -3,8 +3,13 @@
 
 use std::path::Path;
 
+use goat2_host_testkit as _;
+
 use goat2_host_assets::assets::{HTML_CSP, response_headers};
-use goat2_host_assets::html_render::{BOOTSTRAP, Source, bootstrap_shell, prepare, render};
+use goat2_host_assets::html_render::{
+    BOOTSTRAP, CHART_RUNTIME_JS, Source, bootstrap_shell, needs_chart_runtime, prepare, render,
+    strip_external_chart_scripts,
+};
 
 const WIDGET_MAX_BYTES: usize = goat2_contracts::limits::WIDGET_STREAM_MAX_BYTES;
 
@@ -33,6 +38,7 @@ fn html_csp_blocks_external_egress_and_forbids_allow_same_origin() {
         "allow-same-origin",
         "allow-popups",
         "allow-downloads",
+        "unsafe-eval",
         "https:",
         "http:",
     ] {
@@ -278,5 +284,95 @@ fn local_image_inlining_preserves_magic_byte_and_internal_dir_and_nofollow_guard
         )
         .is_err(),
         "plain .env renamed to .html must still be refused"
+    );
+}
+
+#[test]
+fn non_chart_page_injects_zero_bytes_of_chart_runtime() {
+    let fragment = r#"<div class="card"><h3>Plain Widget</h3><p>No chart runtime here.</p></div>"#;
+    assert!(!needs_chart_runtime(fragment));
+    let page = prepare(fragment, None).expect("plain fragment should prepare");
+    assert!(
+        !page.contains("goat-viz-chart-runtime"),
+        "non-chart page must not inject goat-viz-chart-runtime"
+    );
+    assert!(
+        !page.contains(CHART_RUNTIME_JS),
+        "non-chart page must inject 0 B of CHART_RUNTIME_JS"
+    );
+
+    // Default streaming shell also stays lean without chart runtime.
+    let shell = bootstrap_shell();
+    assert!(!shell.contains("goat-viz-chart-runtime"));
+    assert!(
+        BOOTSTRAP.contains("__goatChartRuntimeLoaded") && BOOTSTRAP.contains("msg.runtimeJs"),
+        "html_bootstrap.html must support one-shot lazy runtimeJs injection"
+    );
+    assert!(
+        !BOOTSTRAP.contains("eval(") && !BOOTSTRAP.contains("new Function"),
+        "html_bootstrap.html must never use eval or new Function"
+    );
+}
+
+#[test]
+fn chart_page_strips_cdn_scripts_and_injects_offline_runtime_in_head() {
+    let html = concat!(
+        r#"<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>"#,
+        r#"<div class="card"><canvas id="rev" height="220"></canvas></div>"#,
+        r#"<script>new Chart(document.getElementById('rev'), {type:'bar', data:{labels:['Q1'], datasets:[{data:[42]}]}});</script>"#
+    );
+    assert!(needs_chart_runtime(html));
+    let stripped = strip_external_chart_scripts(html);
+    assert!(
+        !stripped.contains("cdn.jsdelivr.net/npm/chart.js"),
+        "external Chart.js CDN script tag must be stripped offline"
+    );
+    assert!(stripped.contains("new Chart(document.getElementById('rev')"));
+
+    let page = prepare(html, None).expect("chart page should prepare cleanly");
+    assert!(
+        !page.contains("cdn.jsdelivr.net/npm/chart.js"),
+        "prepared chart page must not keep blocked CDN script tags"
+    );
+    let runtime_pos = page
+        .find(r#"<script id="goat-viz-chart-runtime">"#)
+        .expect("chart page must inject offline goat-viz-chart-runtime");
+    let head_close = page
+        .find("</head>")
+        .expect("prepared page must have </head>");
+    let body_script = page
+        .find("new Chart(document.getElementById('rev')")
+        .expect("inline chart script must remain intact");
+    assert!(
+        runtime_pos < head_close && head_close < body_script,
+        "offline chart runtime must be injected in <head> before body scripts"
+    );
+    assert!(page.contains(CHART_RUNTIME_JS));
+}
+
+#[test]
+fn offline_chart_runtime_respects_size_ratchet_and_security_invariants() {
+    assert!(
+        !CHART_RUNTIME_JS.trim().is_empty(),
+        "goat_viz_chart_runtime.min.js must not be empty"
+    );
+    assert!(
+        CHART_RUNTIME_JS.len() <= 16_384,
+        "goat_viz_chart_runtime.min.js exceeded 16 KiB ratchet: {} bytes",
+        CHART_RUNTIME_JS.len()
+    );
+    assert!(
+        CHART_RUNTIME_JS.contains("GoatViz") && CHART_RUNTIME_JS.contains("Chart"),
+        "offline runtime must expose window.GoatViz and window.Chart"
+    );
+    for forbidden in ["eval(", "new Function", "MutationObserver"] {
+        assert!(
+            !CHART_RUNTIME_JS.contains(forbidden),
+            "goat_viz_chart_runtime.min.js must not contain `{forbidden}`"
+        );
+    }
+    assert!(
+        !CHART_RUNTIME_JS.to_ascii_lowercase().contains("</script"),
+        "goat_viz_chart_runtime.min.js must not contain literal </script tag breakout"
     );
 }

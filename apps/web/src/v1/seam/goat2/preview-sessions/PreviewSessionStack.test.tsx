@@ -2,13 +2,17 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
+
+const localMachine = vi.hoisted(() => ({ name: null as string | null }));
+vi.mock("../browser/localMachineName", () => ({ useLocalMachineName: () => localMachine.name }));
+
 import { PreviewSessionCards, type PreviewCard } from "./PreviewSessionStack.tsx";
 import { useEscEmergencyStop } from "../cua/ComputerUseEscStopNotice.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const container = document.createElement("div");
 const root = createRoot(container);
-afterEach(() => { act(() => root.render(null)); vi.restoreAllMocks(); });
+afterEach(() => { act(() => root.render(null)); vi.restoreAllMocks(); localMachine.name = null; });
 
 const card: PreviewCard = { id: "app", target: "Notes", thread: "Draft", status: "working", kind: "desktop" };
 const props = { cards: [card], stopped: false, onStop: vi.fn(), onTakeOver: vi.fn(), onResume: vi.fn() };
@@ -165,4 +169,17 @@ it("yields focused browser Escape to host-wide desktop emergency stop when any d
   } finally {
     container.remove();
   }
+});
+
+it("says on a browser card which engine drives the tab and on which machine; a desktop app card has no engine pill", async () => {
+  localMachine.name = "mac-studio";
+  const browserCard: PreviewCard = { id: "tab", target: "example.test", thread: "Draft", status: "working", kind: "browser" };
+  await act(async () => root.render(<PreviewSessionCards {...props} cards={[browserCard, card]} />));
+  const [browserArticle, desktopArticle] = [...container.querySelectorAll("article")];
+  expect(browserArticle?.querySelector("[data-browser-engine-pill]")?.textContent).toBe("in GOAT browser · mac-studio");
+  expect(desktopArticle?.querySelector("[data-browser-engine-pill]")).toBeNull();
+  // A stopped (pinned) browser card keeps saying where it ran.
+  await act(async () => browserArticle?.querySelector<HTMLButtonElement>('[aria-label="Pin"]')?.click());
+  await act(async () => root.render(<PreviewSessionCards {...props} cards={[]} />));
+  expect(container.querySelector("article [data-browser-engine-pill]")?.textContent).toBe("in GOAT browser · mac-studio");
 });

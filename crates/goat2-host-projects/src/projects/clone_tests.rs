@@ -41,7 +41,7 @@ fn input(value: serde_json::Value) -> ProjectCloneInput {
 async fn a_url_is_cloned_into_a_new_folder_and_nothing_is_registered() {
     let tmp = tempfile::tempdir().unwrap();
     let url = source_repo(tmp.path());
-    let dest = tmp.path().join("clones/app");
+    let dest = tmp.path().join("clones").join("app");
     let result = clone_repository(
         &input(json!({"remoteUrl": url, "destinationPath": dest.display().to_string()})),
         None,
@@ -163,7 +163,7 @@ async fn a_destination_under_home_is_expanded() {
     .unwrap();
     assert_eq!(
         result.cwd.as_str(),
-        tmp.path().join("code/app").display().to_string()
+        tmp.path().join("code").join("app").display().to_string()
     );
 }
 

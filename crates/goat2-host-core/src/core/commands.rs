@@ -5539,6 +5539,9 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                         details: None,
                     }))
                 }
+                Err(RestoreCheckpointError::ThreadGone) => {
+                    Err(command_error(Reason::ThreadNotFound, "thread not found").into())
+                }
                 Err(
                     err @ (RestoreCheckpointError::NotRepository
                     | RestoreCheckpointError::MissingCheckpoint(_)
@@ -9237,6 +9240,32 @@ impl WsHost for Host {
     ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
         self.watch(thread_id)
     }
+    fn open_thread_view(&self, thread_id: &ThreadId) -> Option<Box<dyn Send + Sync>> {
+        Some(Box::new(
+            self.inner.remote_dispatch.view_thread(self, thread_id),
+        ))
+    }
+    fn open_remote_thread_view(&self) -> Option<Box<dyn crate::api::RemoteThreadView>> {
+        Some(Box::new(self.inner.remote_dispatch.open_remote_view(self)))
+    }
+    fn thread_child_machines(
+        &self,
+        thread_id: &ThreadId,
+        devices: &[String],
+    ) -> Vec<serde_json::Value> {
+        self.inner
+            .remote_dispatch
+            .thread_child_machines(self, thread_id, devices)
+    }
+    fn mesh_bound_devices(&self) -> Vec<String> {
+        self.inner
+            .pen_links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|links| links.bound_devices(64))
+            .unwrap_or_default()
+    }
 
     fn live_streams(
         &self,
@@ -9399,6 +9428,7 @@ impl WsHost for Host {
                 && self.inner.screen_relay.is_attached(),
             provider_routes: self.inner.providers.routes(),
             git_text_generation: crate::git_text::ready(self),
+            folders_not_responding: crate::core::folders_not_responding(),
         })
     }
 
@@ -9464,15 +9494,21 @@ impl WsHost for Host {
             Err(reason) => return Some(Err(reason.clone())),
         };
         let status = crate::api::WsHost::host_status(self)?;
+        let folders_not_responding = status.folders_not_responding;
         let reading = self
             .inner
             .fleet_reading
             .lock()
             .expect("fleet reading")
             .clone();
-        let sample = reading.and_then(|reading| {
-            goat2_fleet::host_sample(&reading, status.pressure, status.disk, status.admission)
-        });
+        let sample = reading
+            .and_then(|reading| {
+                goat2_fleet::host_sample(&reading, status.pressure, status.disk, status.admission)
+            })
+            .map(|mut sample| {
+                sample.folders_not_responding = folders_not_responding;
+                sample
+            });
         let mut snapshot = goat2_fleet::this_device(
             machine.clone(),
             &goat2_host_kit::build_info::version(),
@@ -9528,13 +9564,19 @@ impl WsHost for Host {
     ) -> Option<crate::diagnostics::HostDiagnosticsSnapshot> {
         let diag = self.inner.diagnostics.as_ref()?;
         let status = crate::api::WsHost::host_status(self);
-        let (pressure, disk, admission) = match status {
-            Some(s) => (Some(s.pressure), Some(s.disk), Some(s.admission)),
-            None => (None, None, None),
+        let (pressure, disk, admission, folders_not_responding) = match status {
+            Some(s) => (
+                Some(s.pressure),
+                Some(s.disk),
+                Some(s.admission),
+                s.folders_not_responding,
+            ),
+            None => (None, None, None, Vec::new()),
         };
         let mut snapshot = diag
             .collect_snapshot(opts, pressure, disk, admission, Some(&self.inner.stall))
             .await;
+        snapshot.folders_not_responding = folders_not_responding;
         snapshot.mcp_servers = Some(self.mcp_telemetry_snapshot().await);
         Some(snapshot)
     }
