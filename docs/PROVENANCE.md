@@ -4540,3 +4540,4 @@ GOAT 1 had no equivalent: thread launch required a project (`apps/server/src/mcp
 ### Bot proposal dock
 
 - `apps/web/src/bot-home/BotProposalDock.tsx`: adapted card, resolution and expiry handling from `apps/web/src/components/goatBot/GoatBotProposalCard.tsx:9-87` and `apps/mobile/src/features/goat-bot/GoatBotProposalCard.tsx:5-75` @ `916b5ccc1b2`; fields from `packages/contracts/src/botProfile.ts:70-83` @ `916b5ccc1b2`. GOAT 2 uses the host's proposal updates to remove settled cards and places them in the composer dock.
+- Instructions disclosure and polite settlement feedback in `BotProposalDock.tsx` adapt `apps/web/src/components/goatBot/GoatBotProposalCard.tsx:35-39,61-68` @ `916b5ccc1b2`.

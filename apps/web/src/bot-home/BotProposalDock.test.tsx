@@ -6,7 +6,7 @@ import { installTimelineDomShims } from "./botChatTestHarness.tsx";
 import { BotProposalDock } from "./BotProposalDock.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
-const proposal = { proposalId: "p1", name: "Standup", face: { shape: "squircle", color: "blue", goat: false }, purpose: "Daily updates", reason: "Keep everyone informed", expiresAt: "2099-01-01T00:00:00Z", status: "pending" };
+const proposal = { proposalId: "p1", name: "Standup", face: { shape: "squircle", color: "blue", goat: false }, purpose: "Daily updates", instructions: "Send summaries to the team", reason: "Keep everyone informed", expiresAt: "2099-01-01T00:00:00Z", status: "pending" };
 installTimelineDomShims();
 const host = document.createElement("div");
 const root = createRoot(host);
@@ -51,5 +51,48 @@ it("loads from the supported host and follows card subscription events", async (
   const cardSub = transport.sent.find((f) => f.type === "subscribe_cards");
   await act(async () => { transport.emit({ type: "bot_proposal_changed", subId: cardSub!.subId, proposal: { ...proposal, status: "expired" } } as never); });
   expect(mounted.host.textContent).not.toContain("Standup");
+  mounted.unmount(); client.close();
+});
+
+
+it("lets a person inspect instructions before accepting", () => {
+  render(true);
+  const disclosure = host.querySelector("details");
+  expect(disclosure?.querySelector("summary")?.textContent).toBe("Instructions");
+  expect(disclosure?.textContent).toContain("Send summaries to the team");
+});
+
+it.each([["Accept", "Accepted"], ["Dismiss", "Dismissed"]] as const)("announces %s and keeps focus after the card disappears", async (action, outcome) => {
+  document.body.appendChild(host);
+  const resolve = render(true);
+  const button = [...host.querySelectorAll("button")].find((b) => b.textContent === action)!;
+  button.focus();
+  await act(async () => { button.click(); });
+  render(true, action === "Accept" ? "accepted" : "dismissed", resolve);
+  const announcement = host.querySelector('[aria-live="polite"]');
+  expect(announcement?.textContent).toContain(outcome);
+  expect(document.activeElement).toBe(announcement);
+  host.remove();
+});
+
+it("reloads after a local cards reset without resurrecting a settled proposal", async () => {
+  const { connectedClient, makeBotCard, mountWithHost } = await import("./botChatTestHarness.tsx");
+  const { ConnectedBotProposalDock } = await import("./BotProposalDock.tsx");
+  const { transport, client } = connectedClient(makeBotCard("bot-thread"));
+  const mounted = mountWithHost(client, <ConnectedBotProposalDock locale="en" />);
+  const status = transport.sent.find((f) => f.type === "subscribe_host_status")!;
+  await act(async () => { transport.emit({ type: "host_status", subId: status.subId, botProposals: true } as never); });
+  const first = transport.sent.find((f) => f.type === "list_bot_proposals")!;
+  await act(async () => { transport.emit({ type: "command_result", reqId: first.reqId, ok: true, value: { botProposals: [proposal] } } as never); });
+  const cards = transport.sent.find((f) => f.type === "subscribe_cards")!;
+  await act(async () => { transport.emit({ type: "bot_proposal_changed", subId: cards.subId, proposal: { ...proposal, status: "accepted" } } as never); });
+  expect(mounted.host.textContent).not.toContain("Standup");
+  await act(async () => { transport.emit({ type: "cards_reset", subId: cards.subId } as never); });
+  expect(mounted.host.textContent).not.toContain("Standup");
+  const requests = transport.sent.filter((f) => f.type === "list_bot_proposals");
+  expect(requests).toHaveLength(2);
+  await act(async () => { transport.emit({ type: "command_result", reqId: requests[1]!.reqId, ok: true, value: { botProposals: [{ ...proposal, proposalId: "p2", name: "New bot" }] } } as never); });
+  expect(mounted.host.textContent).not.toContain("Standup");
+  expect(mounted.host.textContent).toContain("New bot");
   mounted.unmount(); client.close();
 });
