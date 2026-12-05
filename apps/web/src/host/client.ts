@@ -17,7 +17,7 @@ import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffFileContents, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 import { sanitizeProviderEntries } from "../providers/sanitize.ts";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, EnvironmentThemeRecord, FleetSnapshot, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, EnvironmentThemeRecord, FleetSnapshot, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
 import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
@@ -407,9 +407,23 @@ export class HostClient {
     "git_checkout_branch",
     "git_delete_branch",
     "git_init",
+    "publish_repository",
     "forge_providers",
     "pull_request_list",
     "pull_request_get",
+    "pull_request_run_action",
+    "pull_request_update",
+    "pull_request_comment",
+    "pull_request_update_comment",
+    "pull_request_submit_review",
+    "pull_request_reply_thread",
+    "pull_request_set_thread_resolution",
+    "pull_request_set_reaction",
+    "pull_request_request_reviewers",
+    "pull_request_set_labels",
+    "pull_request_capabilities",
+    "pull_request_reviewer_candidates",
+    "pull_request_label_candidates",
     "pull_request_timeline",
     "pull_request_diff",
     "pull_request_diff_file_contents",
@@ -2217,6 +2231,17 @@ export class HostClient {
     return { ok: false, error: result.error ?? { code: "internal", reason: "internal", message: "The host answered search_threads without results.", retryable: false } };
   }
 
+  /**
+   * Which machine holds a thread id this app has no card for (`locate_thread`): the host answers from its own store and
+   * the cards it relays, else asks its linked machines (bounded, cached; only machines that let this one read their
+   * threads answer). An older host refuses the frame; callers treat any failure as "cannot look it up".
+   */
+  async locateThread(threadId: string): Promise<{ ok: true; value: ThreadLocation } | { ok: false; error: CommandError }> {
+    const result = await this.command({ type: "locate_thread", threadId });
+    if (result.ok && result.value?.threadLocation) return { ok: true, value: result.value.threadLocation };
+    return { ok: false, error: result.error ?? { code: "internal", reason: "internal", message: "The host answered locate_thread without a location.", retryable: false } };
+  }
+
   async terminalClose(terminalId: string, scope?: WorkspaceFileScope) {
     const resolved = this.resolveTerminalScope(terminalId, scope);
     const result = await this.command({ type: "terminal_close", terminalId, ...resolved });
@@ -3483,6 +3508,71 @@ export class HostClient {
     return this.command({ type: "pull_request_get", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
   }
 
+  pullRequestRunAction(input: Omit<CommandBody<"pull_request_run_action">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_run_action", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestUpdate(input: Omit<CommandBody<"pull_request_update">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_update", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestComment(input: Omit<CommandBody<"pull_request_comment">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_comment", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestUpdateComment(input: Omit<CommandBody<"pull_request_update_comment">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_update_comment", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestSubmitReview(input: Omit<CommandBody<"pull_request_submit_review">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_submit_review", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestReplyThread(input: Omit<CommandBody<"pull_request_reply_thread">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_reply_thread", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestSetThreadResolution(input: Omit<CommandBody<"pull_request_set_thread_resolution">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_set_thread_resolution", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestSetReaction(input: Omit<CommandBody<"pull_request_set_reaction">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_set_reaction", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestRequestReviewers(input: Omit<CommandBody<"pull_request_request_reviewers">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_request_reviewers", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestSetLabels(input: Omit<CommandBody<"pull_request_set_labels">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_set_labels", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestCapabilities(input: Omit<CommandBody<"pull_request_capabilities">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_capabilities", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestReviewerCandidates(input: Omit<CommandBody<"pull_request_reviewer_candidates">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_reviewer_candidates", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestLabelCandidates(input: Omit<CommandBody<"pull_request_label_candidates">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_label_candidates", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
   pullRequestTimeline(input: Omit<CommandBody<"pull_request_timeline">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "pull_request_timeline", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
@@ -3548,6 +3638,11 @@ export class HostClient {
   gitInit(input: Omit<CommandBody<"git_init">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "git_init", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  publishRepository(input: Omit<CommandBody<"publish_repository">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "publish_repository", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
   }
 
   /** Delete a local Git branch (safe delete by default, force when requested). */

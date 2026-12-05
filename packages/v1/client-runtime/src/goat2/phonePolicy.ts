@@ -43,6 +43,22 @@ export const GOAT2_PHONE_PR_READ_METHOD_SCOPES: ReadonlyMap<string, AuthEnvironm
   ["pullRequests.diff", AuthOrchestrationReadScope],
   ["pullRequests.diffFileContents", AuthOrchestrationReadScope],
   ["pullRequests.linkedThreads", AuthOrchestrationReadScope],
+  ["pullRequests.reviewerCandidates", AuthOrchestrationReadScope],
+  ["pullRequests.labelCandidates", AuthOrchestrationReadScope],
+]);
+
+// v1 packages/contracts/src/clientRpcPermissions.ts:138-148.
+export const GOAT2_PHONE_PR_WRITE_METHOD_SCOPES: ReadonlyMap<string, AuthEnvironmentScope> = new Map([
+  ["pullRequests.runAction", AuthSourceControlWriteScope],
+  ["pullRequests.update", AuthSourceControlWriteScope],
+  ["pullRequests.comment", AuthSourceControlWriteScope],
+  ["pullRequests.updateComment", AuthSourceControlWriteScope],
+  ["pullRequests.submitReview", AuthSourceControlWriteScope],
+  ["pullRequests.replyToThread", AuthSourceControlWriteScope],
+  ["pullRequests.setThreadResolution", AuthSourceControlWriteScope],
+  ["pullRequests.setReaction", AuthSourceControlWriteScope],
+  ["pullRequests.requestReviewers", AuthSourceControlWriteScope],
+  ["pullRequests.setLabels", AuthSourceControlWriteScope],
 ]);
 
 /**

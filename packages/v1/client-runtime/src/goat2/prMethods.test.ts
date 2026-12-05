@@ -715,3 +715,21 @@ describe("GOAT 2 review diff file contents", () => {
     ]);
   });
 });
+
+it("loads advertised permissions into the PR detail", async () => {
+  const permissions = { capabilities: { diff: true, comment: true, actions: ["close"], mergeMethods: [], search: false,
+    review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } },
+    viewerPermissions: { actions: ["close"], comment: true, resolve: false, verdicts: [], requestReviewers: false } };
+  const host = makeHostDouble({ command: (frame) => frame.type === "pull_request_get"
+    ? { type: "command_result", ok: true, value: { pullRequest: SAMPLE_PR_SUMMARY } }
+    : frame.type === "pull_request_capabilities" ? { type: "command_result", ok: true, value: { pullRequestCapabilities: permissions } } : undefined });
+  const detail = await run(Effect.scoped(Effect.gen(function* () {
+    const wire = yield* makeGoat2Wire(host.socket);
+    yield* wire.hello;
+    recordGoat2ProjectRoot(wire, "proj-1", "/work/app");
+    host.push({ type: "host_status", subId: "status", pullRequestMethods: ["pull_request_capabilities"] });
+    return yield* getGoat2PullRequestDetail(wire, { projectId: ProjectId.make("proj-1"), repository: "acme/app", number: 42 });
+  })));
+  expect(detail.capabilities.comment).toBe(true);
+  expect(detail.viewerPermissions.actions).toEqual(["close"]);
+});

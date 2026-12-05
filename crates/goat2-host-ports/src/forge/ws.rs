@@ -20,6 +20,7 @@ use super::host::{
 use crate::api::{Reason, WsHost, command_error};
 
 mod pr_reads;
+pub mod pr_writes;
 
 /// Map [`ForgeHostError`] to a wire [`CommandError`] (v1 `AgentSurfaceError` shape).
 pub fn map_forge_error(err: ForgeHostError) -> CommandError {
@@ -246,6 +247,7 @@ pub async fn validate_cwd_and_thread(
 }
 
 pub enum ForgeReadRequest {
+    PrWriteRead(pr_writes::PrWriteRequest),
     PrRead {
         cwd: PathBuf,
         thread_id: Option<ThreadId>,
@@ -309,6 +311,9 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             | ClientFrame::ForgeProviders { .. }
             | ClientFrame::PullRequestList { .. }
             | ClientFrame::PullRequestGet { .. }
+            | ClientFrame::PullRequestCapabilities { .. }
+            | ClientFrame::PullRequestReviewerCandidates { .. }
+            | ClientFrame::PullRequestLabelCandidates { .. }
             | ClientFrame::PullRequestTimeline { .. }
             | ClientFrame::PullRequestDiff { .. }
             | ClientFrame::PullRequestDiffFileContents { .. }
@@ -321,6 +326,10 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
     if let Some(obj) = args.as_object_mut() {
         obj.remove("reqId");
     }
+    let frame = match pr_writes::take_read(frame, args.clone()) {
+        Ok(taken) => return Ok(taken),
+        Err(frame) => frame,
+    };
     match frame {
         ClientFrame::GitStatus {
             req_id,
@@ -440,6 +449,7 @@ pub fn missing_forge_error(request: &ForgeReadRequest) -> CommandError {
         ForgeReadRequest::PullRequestList { .. }
             | ForgeReadRequest::PullRequestGet { .. }
             | ForgeReadRequest::PrRead { .. }
+            | ForgeReadRequest::PrWriteRead(..)
             | ForgeReadRequest::ThreadPullRequest { .. }
     ) {
         map_forge_error(ForgeHostError::Disabled(
@@ -466,6 +476,7 @@ pub async fn execute_read_scoped(
     visible_thread: Option<&ThreadId>,
 ) -> Result<CommandValue, CommandError> {
     match request {
+        ForgeReadRequest::PrWriteRead(request) => pr_writes::execute(host, forge, request).await,
         ForgeReadRequest::PrRead {
             cwd,
             thread_id,

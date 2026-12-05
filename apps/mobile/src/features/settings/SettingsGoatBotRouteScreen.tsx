@@ -303,6 +303,7 @@ function GoatBotProfileSection({
       {isolatable.length > 0 ? (
         <BotMemoryIsolationSection
           bots={isolatable}
+          read={profiles.successResult}
           connected={connected}
           mayEdit={mayEdit}
           canEdit={manage.canEdit}
@@ -368,16 +369,21 @@ function botLabel(bot: BotProfile) {
 /**
  * One switch per bot that answers: on, the bot reads neither USER.md nor the shared MEMORY.md and
  * keeps to its own memory. Offline or without permission the switches keep the last value read and
- * stay off, saying why; a failed save puts the switch back and says what went wrong.
+ * stay off, saying why; a failed save puts the switch back and says what went wrong. A saved value
+ * shows until the bot list next answers, and from then on the list decides, so a change another
+ * device made meanwhile is not hidden.
  */
 function BotMemoryIsolationSection({
   bots,
+  read,
   connected,
   mayEdit,
   canEdit,
   onChange,
 }: {
   readonly bots: ReadonlyArray<BotProfile>;
+  /** The bot list's latest settled answer; null while one is on its way. */
+  readonly read: object | null;
   readonly connected: boolean;
   readonly mayEdit: boolean;
   readonly canEdit: boolean;
@@ -386,11 +392,15 @@ function BotMemoryIsolationSection({
   const [saving, setSaving] = useState<{ readonly botId: string; readonly value: boolean } | null>(
     null,
   );
-  // Saved values the bot list has not reported yet; dropped once it agrees.
-  const [saved, setSaved] = useState<ReadonlyMap<string, boolean>>(new Map());
+  // Saved values with the answer they were saved over; dropped once the list agrees or answers again.
+  const [saved, setSaved] = useState<
+    ReadonlyMap<string, { readonly value: boolean; readonly over: object | null }>
+  >(new Map());
   const [error, setError] = useState<string | null>(null);
-  const stale = [...saved].filter(([botId, value]) =>
-    bots.some((bot) => bot.botId === botId && (bot.excludeSharedMemory === true) === value),
+  const stale = [...saved].filter(
+    ([botId, { value, over }]) =>
+      (read !== null && read !== over) ||
+      bots.some((bot) => bot.botId === botId && (bot.excludeSharedMemory === true) === value),
   );
   if (stale.length > 0)
     setSaved((current) => {
@@ -401,12 +411,14 @@ function BotMemoryIsolationSection({
   const valueOf = (bot: BotProfile) =>
     saving?.botId === bot.botId
       ? saving.value
-      : (saved.get(bot.botId) ?? bot.excludeSharedMemory === true);
+      : (saved.get(bot.botId)?.value ?? bot.excludeSharedMemory === true);
   const change = async (bot: BotProfile, value: boolean) => {
+    // The answer shown when the person flipped it; a later one carries the bot's word on the save.
+    const over = read;
     setSaving({ botId: bot.botId, value });
     setError(null);
     const failure = await onChange(bot, value);
-    if (failure === null) setSaved((current) => new Map(current).set(bot.botId, value));
+    if (failure === null) setSaved((current) => new Map(current).set(bot.botId, { value, over }));
     else setError(failure);
     setSaving(null);
   };

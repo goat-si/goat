@@ -115,8 +115,48 @@ type ThreadGitControlsProps = ThreadGitMenuProps & {
   readonly showDirectFileControl?: boolean;
   readonly onOpenTerminal: (terminalId?: string | null) => void;
   readonly onOpenNewTerminal: () => void;
+  /** Asks to close these terminals (the caller confirms); absent where terminals cannot close. */
+  readonly onCloseTerminals?: (terminalIds: ReadonlyArray<string>) => void;
   readonly onRunProjectScript: (script: ProjectScript) => Promise<void>;
 };
+
+function terminalSessionSubtitle(session: TerminalMenuSession) {
+  return [
+    getTerminalStatusLabel({
+      status: session.status,
+      hasRunningSubprocess: session.hasRunningSubprocess,
+    }),
+    basename(session.cwd),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** The "Close terminal" submenu: one entry per terminal, then all of them when there are several. */
+function terminalCloseEntries(props: ThreadGitControlsProps) {
+  const onCloseTerminals = props.onCloseTerminals;
+  if (!onCloseTerminals || !props.canOperateTerminal || props.terminalSessions.length === 0)
+    return null;
+  const ids = props.terminalSessions.map((session) => session.terminalId);
+  return [
+    ...props.terminalSessions.map((session) => ({
+      key: session.terminalId,
+      label: session.displayLabel,
+      subtitle: terminalSessionSubtitle(session),
+      onPress: () => onCloseTerminals([session.terminalId]),
+    })),
+    ...(ids.length > 1
+      ? [
+          {
+            key: "close-all",
+            label: "Close all terminals",
+            subtitle: `Stops ${ids.length} shells`,
+            onPress: () => onCloseTerminals(ids),
+          },
+        ]
+      : []),
+  ];
+}
 
 function useThreadGitControlModel(props: ThreadGitMenuProps) {
   const navigation = useNavigation();
@@ -282,6 +322,7 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
 
 function useThreadGitHeaderActionItems(props: ThreadGitControlsProps): ThreadGitHeaderActionItems {
   const model = useThreadGitControlModel(props);
+  const closeEntries = terminalCloseEntries(props);
 
   return {
     terminal: {
@@ -313,15 +354,7 @@ function useThreadGitHeaderActionItems(props: ThreadGitControlsProps): ThreadGit
               ]
             : []),
           ...props.terminalSessions.map((session) => ({
-            description: [
-              getTerminalStatusLabel({
-                status: session.status,
-                hasRunningSubprocess: session.hasRunningSubprocess,
-              }),
-              basename(session.cwd),
-            ]
-              .filter(Boolean)
-              .join(" · "),
+            description: terminalSessionSubtitle(session),
             icon: { name: "terminal", type: "sfSymbol" as const },
             label: session.displayLabel,
             onPress: () => props.onOpenTerminal(session.terminalId),
@@ -335,6 +368,22 @@ function useThreadGitHeaderActionItems(props: ThreadGitControlsProps): ThreadGit
             onPress: props.onOpenNewTerminal,
             type: "action",
           },
+          ...(closeEntries
+            ? [
+                {
+                  icon: { name: "xmark", type: "sfSymbol" as const },
+                  items: closeEntries.map((entry) => ({
+                    description: entry.subtitle,
+                    destructive: true,
+                    label: entry.label,
+                    onPress: entry.onPress,
+                    type: "action" as const,
+                  })),
+                  label: "Close terminal",
+                  type: "submenu" as const,
+                },
+              ]
+            : []),
         ],
         title: "Terminal",
       },
@@ -435,6 +484,7 @@ export function useThreadGitCenterHeaderItems(props: ThreadGitControlsProps): He
 export function ThreadGitControls(props: ThreadGitControlsProps) {
   const model = useThreadGitControlModel(props);
   const showActionControls = props.showActionControls ?? true;
+  const closeEntries = terminalCloseEntries(props);
 
   if (!showActionControls) {
     return null;
@@ -484,15 +534,7 @@ export function ThreadGitControls(props: ThreadGitControlsProps) {
               key={session.terminalId}
               icon="terminal"
               onPress={() => props.onOpenTerminal(session.terminalId)}
-              subtitle={[
-                getTerminalStatusLabel({
-                  status: session.status,
-                  hasRunningSubprocess: session.hasRunningSubprocess,
-                }),
-                basename(session.cwd),
-              ]
-                .filter(Boolean)
-                .join(" · ")}
+              subtitle={terminalSessionSubtitle(session)}
             >
               <Toolbar.Label>{session.displayLabel}</Toolbar.Label>
             </Toolbar.MenuAction>
@@ -505,6 +547,20 @@ export function ThreadGitControls(props: ThreadGitControlsProps) {
           >
             <Toolbar.Label>Open new terminal</Toolbar.Label>
           </Toolbar.MenuAction>
+          {closeEntries ? (
+            <Toolbar.Menu title="Close terminal" icon="xmark">
+              {closeEntries.map((entry) => (
+                <Toolbar.MenuAction
+                  key={entry.key}
+                  destructive
+                  onPress={entry.onPress}
+                  subtitle={entry.subtitle}
+                >
+                  <Toolbar.Label>{entry.label}</Toolbar.Label>
+                </Toolbar.MenuAction>
+              ))}
+            </Toolbar.Menu>
+          ) : null}
         </Toolbar.Menu>
       ) : null}
       {showActionControls && props.showDirectFileControl ? (

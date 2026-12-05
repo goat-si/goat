@@ -6,7 +6,8 @@ import { useSyncExternalStore } from "react";
 import type { MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { EnvironmentId, type ScopedThreadRef, ThreadId } from "@goat/contracts";
-import { findThreadCard, threadKey } from "../../../host/threadIdentity.ts";
+import { findThreadCard, machineForNode, resolveThreadOpenKey, threadKey } from "../../../host/threadIdentity.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
 import { useMachineInterest, useOptionalHostClient } from "../../../host/HostProvider.tsx";
 
 /** Where a turn's tool call said a thread runs: no host for this machine, else the host label and the peer's node id. */
@@ -44,10 +45,20 @@ function placeMachine(cards: Cards, place: TurnThreadPlace): MachineRef | "ambig
   return named.length === 1 ? named[0]! : named.length > 1 ? "ambiguous" : null;
 }
 
-export function lookupTurnThreadCard(cards: Cards, place: TurnThreadPlace): TurnThreadCardLookup {
+export function lookupTurnThreadCard(cards: Cards, place: TurnThreadPlace, contextNodeId: string | null = null): TurnThreadCardLookup {
   if (place.host === null && place.nodeId === null) {
-    const card = findThreadCard(cards, place.threadId);
-    return card ? { key: threadKey(card.id, card.machine), machine: card.machine ?? null, ambiguous: false } : NONE;
+    if (contextNodeId === null) {
+      const card = findThreadCard(cards, place.threadId);
+      return card ? { key: threadKey(card.id, card.machine), machine: card.machine ?? null, ambiguous: false } : NONE;
+    }
+    // A turn of a thread on another machine started or messaged this thread there (task.create, thread.send without a
+    // host): its own machine first, else the one other machine holding the id, else that machine, so the card links it
+    // and the card can arrive (owner bug 2026-12-04, depth 2+).
+    const resolved = resolveThreadOpenKey(cards, place.threadId, contextNodeId);
+    if (resolved.ambiguous) return { key: null, machine: null, ambiguous: true };
+    const card = cards[resolved.key];
+    const machine = card ? card.machine ?? null : machineForNode(cards, contextNodeId);
+    return { key: resolved.held ? resolved.key : null, machine, ambiguous: false };
   }
   // A place on another machine resolves on that machine only: never to a same-id card here.
   const machine = placeMachine(cards, place);
@@ -67,10 +78,12 @@ export interface TurnThreadCardPlace extends TurnThreadCardLookup {
 export function useTurnThreadCardPlace(place: TurnThreadPlace, localEnvironmentId: EnvironmentId): TurnThreadCardPlace {
   const client = useOptionalHostClient();
   const { threadId, host, nodeId } = place;
+  // The timeline's own environment: a thread on another machine when it is not this one.
+  const contextNodeId = localEnvironmentId === GOAT2_ENVIRONMENT_ID ? null : String(localEnvironmentId);
   // A primitive snapshot: the card re-renders when its key or machine changes, not on every card frame.
   const token = useSyncExternalStore(
     client?.subscribe ?? NO_SUBSCRIBE,
-    () => (client ? JSON.stringify(lookupTurnThreadCard(client.getSnapshot().state.cards, { threadId, host, nodeId })) : null),
+    () => (client ? JSON.stringify(lookupTurnThreadCard(client.getSnapshot().state.cards, { threadId, host, nodeId }, contextNodeId)) : null),
     () => null,
   );
   // Fresh objects each render are fine: useQuietThreadShell and useMachineInterest compare by value.

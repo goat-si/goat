@@ -13,6 +13,16 @@ const modelSelection = { instanceId: "opencode", model: "test/model" };
 const settings: TurnSettings = { modelSelection, runtimeMode: "full-access" };
 const params: InitializeParams = { protocol: 1, engine: "opencode", threadId: "admission-test", cwd: process.cwd(), resume: null, modelSelection, runtimeMode: "full-access", mcp: null, instructions: null, launch: null };
 
+test("OpenCode 1 declines Plan before prompting", async () => {
+  fake.reset();
+  const session = await opencodeEngine.start(params, { emit() {}, log() {}, fail() {}, now: () => "2026-01-01T00:00:00Z" });
+  try {
+    const result = await session.startTurn([{ inputId: "i", text: "write a file", attachments: [] }], { ...settings, interactionMode: "plan" });
+    assert.deepEqual(result, { status: "declined", reason: "OpenCode 1.x does not support Plan mode" });
+    assert.equal(fake.calls.filter((call) => call.method === "prompt").length, 0);
+  } finally { await session.shutdown(); }
+});
+
 test("background prompt offers a held continuation and replays its events once", async () => {
   fake.reset(); const events: EngineEvent[] = [], failures: string[] = [];
   const session = await opencodeEngine.start(params, { emit: (event) => events.push(event), log() {}, fail: (reason) => failures.push(reason), now: () => "2026-01-01T00:00:00Z" });

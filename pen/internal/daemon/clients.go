@@ -128,7 +128,7 @@ func (d *Daemon) admitClient(remote []byte, p session.Payload, conn relay.Conn) 
 	}
 	slot, ok := d.svc.reservePhoneLocked(relayOf(conn), key)
 	if !ok {
-		return clientAdmission{}, errNotAdmitted
+		return clientAdmission{}, errNoPhoneSlot
 	}
 	return clientAdmission{reg: reg, slot: slot, hs: reg.trackLocked(conn, key, false)}, nil
 }
@@ -154,7 +154,7 @@ func (d *Daemon) admitPairing(remote []byte, p session.Payload, conn relay.Conn)
 	key := ident.B64.EncodeToString(remote)
 	slot, ok := d.svc.reservePhoneLocked(relayOf(conn), key)
 	if !ok {
-		return clientAdmission{}, nil, errNotAdmitted
+		return clientAdmission{}, nil, errNoPhoneSlot
 	}
 	if inv.budget--; inv.budget == 0 {
 		reg.out.push(jsonLine(map[string]any{"t": "invite-exhausted", "id": inv.id}))

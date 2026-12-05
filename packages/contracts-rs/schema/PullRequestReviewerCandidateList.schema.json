@@ -1,0 +1,69 @@
+{
+  "$defs": {
+    "PullRequestReviewerCandidate": {
+      "properties": {
+        "avatarUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "isBot": {
+          "type": "boolean"
+        },
+        "isRequested": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/PullRequestReviewerKind"
+        },
+        "login": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "isRequested",
+        "login",
+        "name",
+        "avatarUrl"
+      ],
+      "type": "object"
+    },
+    "PullRequestReviewerKind": {
+      "enum": [
+        "user",
+        "team"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "candidates": {
+      "items": {
+        "$ref": "#/$defs/PullRequestReviewerCandidate"
+      },
+      "type": "array"
+    },
+    "truncated": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "candidates",
+    "truncated"
+  ],
+  "title": "PullRequestReviewerCandidateList",
+  "type": "object"
+}

@@ -267,6 +267,7 @@ export interface Pause { readonly mechanism: PauseMechanism; readonly until: num
 export const MAX_PAUSES = 64;
 
 export interface ForgeDriver {
+  writePullRequest?(method: import("./pr-writes.ts").WriteMethod, key: PullRequestKey, input: Record<string, unknown>, signal: AbortSignal, context: ForgeRequestContext): Promise<unknown>;
   getPullRequestTimeline?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<Timeline>;
   getPullRequestDiff?(key: DiffKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestDiffResult>;
   getPullRequestDiffFileContents?(key: ContentsKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestDiffFileContentsResult>;
@@ -284,7 +285,7 @@ export interface ForgeDriver {
 }
 
 export type ErrorCode = "bad_request" | "unavailable" | "not_found" | "transport" | "cancelled" | "busy" |
-  "payload_too_large" | "origin_viewer_unavailable" | "rate_limited" | "unauthenticated" | "forbidden";
+  "payload_too_large" | "origin_viewer_unavailable" | "rate_limited" | "unauthenticated" | "forbidden" | "result_unknown" | "write_precondition";
 
 const MESSAGES: Record<ErrorCode, string> = {
   bad_request: "Invalid request",
@@ -294,6 +295,8 @@ const MESSAGES: Record<ErrorCode, string> = {
   not_found: "Pull request not found",
   transport: "Forge request failed",
   cancelled: "Forge request cancelled",
+  result_unknown: "The write may have been applied",
+  write_precondition: "Pull request write precondition failed",
   busy: "Forge helper busy",
   rate_limited: "Forge rate limit reached",
   payload_too_large: "This GitLab list is too large to load at once; narrow it with filters",

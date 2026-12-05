@@ -200,6 +200,20 @@ describe("Pen mobile pairing", () => {
     expect(s.targets).toHaveLength(0);
   });
 
+  // A node from Pen contract v1.6 answers a handshake that finds no free phone slot with 4429 (busy), which the bridge
+  // passes on as ERR_PEN_OPEN, never ERR_PEN_REFUSED: the machine stays paired and is asked again (backlog P1.md:275).
+  it("keeps a machine pending when its node is busy (4429), and completes it once a slot is free", async () => {
+    const busy = () => Object.assign(new Error("the node is busy (4429): a relay or node cap, such as this phone's session slots, is full; try again"), { code: "ERR_PEN_OPEN" });
+    const readIdentity = vi.fn<NonNullable<PenPairingOptions["readIdentity"]>>(async () => { throw busy(); });
+    const s = setup([new Error("network")], undefined, { readIdentity });
+    await s.client.pair(qr);
+    expect(await s.client.identified()).toBe("pending");
+    expect(await s.client.machines.load(nodeId)).not.toHaveProperty("refusedAt");
+    readIdentity.mockResolvedValueOnce({ environmentId: "env-1", label: "Mac", phoneId: "phone-1" });
+    expect(await s.client.recoverMachineIdentities()).toEqual([{ nodeId, outcome: "completed" }]);
+    expect(s.targets[0]).toMatchObject({ environmentId: "env-1", label: "Mac" });
+  });
+
   it("keeps a machine whose key item is gone pending, and recovery shares one run and never blocks a pairing", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });

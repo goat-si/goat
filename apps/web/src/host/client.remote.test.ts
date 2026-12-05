@@ -37,6 +37,17 @@ describe("remote machines' cards and thread views", () => {
       await read;
     }
   });
+  it("sends typed pull request writes with their request key", async () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
+    transport.open();
+    const call = client.pullRequestComment({ cwd: "/repo", pullRequest: { host: "github.com", repository: "a/b", number: 1 }, input: { body: "hello" } }, "key");
+    const frame = transport.sent.at(-1)!;
+    expect(frame).toMatchObject({ type: "pull_request_comment", clientRequestId: "key", input: { body: "hello" } });
+    if (!("reqId" in frame)) throw new Error("missing request id");
+    transport.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} });
+    await call;
+  });
   it("keeps same-id cards and subscriptions on different machines separate", () => {
     const transport = new ScriptedTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });

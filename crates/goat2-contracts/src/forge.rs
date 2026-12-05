@@ -313,6 +313,14 @@ pub struct ForgeProviderStatus {
     #[schemars(with = "crate::serde_util::Nullable<String>")]
     pub detail: Option<String>,
     pub auth: ProviderAuth,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProviderAuth")]
+    pub publish_auth: Option<ProviderAuth>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -447,6 +455,14 @@ pub struct GitWorkingTreeStatus {
 pub struct GitStatusResult {
     pub is_repo: bool,
     pub has_primary_remote: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "PendingRepositoryPublish")]
+    pub publish_pending: Option<Box<PendingRepositoryPublish>>,
     pub is_default_ref: bool,
     #[serde(deserialize_with = "crate::serde_util::required_nullable")]
     #[schemars(with = "crate::serde_util::Nullable<String>")]
@@ -468,6 +484,27 @@ pub struct GitStatusResult {
     #[serde(deserialize_with = "crate::serde_util::required_nullable")]
     #[schemars(with = "crate::serde_util::Nullable<PullRequestSummary>")]
     pub pr: Option<PullRequestSummary>,
+}
+
+/// A publish that may be resumed without creating another remote repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingRepositoryPublish {
+    pub repository: String,
+    pub expected_account: String,
+    pub visibility: PublishVisibility,
+    pub remote_name: String,
+    pub protocol: PublishProtocol,
+    pub stage: PendingPublishStage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingPublishStage {
+    Prepared,
+    Creating,
+    Created,
+    RemoteAdded,
 }
 
 /// Branch step outcome of `git_run_action` (v1 `git.ts:316-319`).
@@ -635,6 +672,57 @@ pub struct GitCheckoutBranchResult {
 #[serde(rename_all = "camelCase")]
 pub struct GitInitResult {
     pub cwd: String,
+}
+
+/// Repository created by a publish operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PublishVisibility {
+    Private,
+    Public,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PublishProtocol {
+    Auto,
+    Ssh,
+    Https,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PublishStatus {
+    Pushed,
+    RemoteAdded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishedRepository {
+    pub provider: String,
+    pub name_with_owner: String,
+    pub url: String,
+    pub ssh_url: String,
+}
+
+/// Answer to `publish_repository`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishRepositoryResult {
+    pub repository: PublishedRepository,
+    pub remote_name: String,
+    pub remote_url: String,
+    pub branch: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub upstream_branch: Option<String>,
+    pub status: PublishStatus,
 }
 
 /// Answer to `git_delete_branch`.
