@@ -388,6 +388,33 @@ describe("GOAT 2 decisionAnswer", () => {
     expect(resolves[3]).toMatchObject({ threadId: "t-3", requestId: "r-ans", outcome: "answered", answers: { q1: "yes", q2: ["a", "b"] }, text: "Filled" });
   });
 
+
+  // Lane goat2_decision_free_text: a durable decision answered in the person's own words.
+  it("maps a typed answer to resolve_request answered with the text, never with an option", async () => {
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_inbox: [
+          { type: "inbox", items: [makeDecision({ id: "d-typed", dock: { threadId: "t-1", requestId: "r-typed" } })] },
+        ],
+      },
+    });
+    const results = await runScoped(host, (wire) =>
+      Effect.gen(function* () {
+        const both = yield* Effect.flip(
+          answerGoat2Decision(wire, { id: "d-typed", optionId: "opt-a", text: "Ship Friday", reason: "r" }),
+        );
+        const typed = yield* answerGoat2Decision(wire, { id: "d-typed", text: "Ship Friday", reason: "Wrote it" });
+        return { both, typed };
+      }),
+    );
+    expect(results.both).toMatchObject({ code: "invalid_request" });
+    expect(results.typed).toMatchObject({ id: "d-typed", status: "answered", answer: "Ship Friday" });
+    const resolves = host.sent.filter((f) => f.type === "resolve_request");
+    expect(resolves).toHaveLength(1);
+    expect(resolves[0]).toMatchObject({ threadId: "t-1", requestId: "r-typed", outcome: "answered", text: "Ship Friday" });
+    expect(resolves[0]).not.toHaveProperty("optionId");
+  });
+
   it("refuses truncated items (C5-21) without sending resolve_request", async () => {
     const host = makeHostDouble({
       subscriptions: {

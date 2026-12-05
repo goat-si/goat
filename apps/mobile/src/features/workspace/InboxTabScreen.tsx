@@ -395,6 +395,7 @@ function FocusedInboxContent(props: {
     onAnswerDecision,
     onChangeDecisionDraft,
     decisionDraft,
+    decisionFreeText,
     onSelectOption,
     onChangeCustomAnswer,
   } = useDecisionInbox(props.session, props.isFocused, useDecisionInboxSideChat());
@@ -1030,6 +1031,7 @@ function FocusedInboxContent(props: {
                     <View className="gap-2">
                       <DecisionDurableCard
                         item={current}
+                        freeText={decisionFreeText(current.ref.environmentId)}
                         draft={decisionDraft}
                         disabled={!canOperateThread || paused}
                         responding={responding}
@@ -1372,6 +1374,7 @@ function FocusedInboxContent(props: {
                                   <View className="gap-2">
                                     <DecisionDurableCard
                                       item={item}
+                                      freeText={decisionFreeText(item.ref.environmentId)}
                                       draft={current?.id === item.id ? decisionDraft : undefined}
                                       disabled={!itemCanOperate || itemPaused || awaitingSelection}
                                       responding={itemResponding}

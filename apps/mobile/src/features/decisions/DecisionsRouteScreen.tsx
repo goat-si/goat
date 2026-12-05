@@ -94,6 +94,7 @@ function FocusedDecisionsContent(props: {
     onAnswerDecision,
     onChangeDecisionDraft,
     decisionDraft,
+    decisionFreeText,
     onSelectOption,
     onChangeCustomAnswer,
   } = useDecisionInbox(props.session, props.isFocused, useDecisionInboxSideChat(), target, handoff);
@@ -226,6 +227,7 @@ function FocusedDecisionsContent(props: {
               ) : current.kind === "decision" ? (
                 <DecisionDurableCard
                   item={current}
+                  freeText={decisionFreeText(current.ref.environmentId)}
                   draft={decisionDraft}
                   disabled={!canOperateThread || paused}
                   responding={responding}

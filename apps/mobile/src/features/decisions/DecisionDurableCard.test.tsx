@@ -10,6 +10,19 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  AppTextInput: (props: {
+    accessibilityLabel?: string;
+    value?: string;
+    editable?: boolean;
+    onChangeText?: (value: string) => void;
+  }) => (
+    <textarea
+      aria-label={props.accessibilityLabel}
+      value={props.value}
+      disabled={props.editable === false}
+      onChange={(event) => props.onChangeText?.(event.target.value)}
+    />
+  ),
 }));
 vi.mock("../../components/ui/Button", () => ({
   Button: (props: { label: string; disabled?: boolean; onPress?: () => void }) => (
@@ -54,7 +67,7 @@ function decision(recommended: string | null): Extract<DecisionItem, { kind: "de
   };
 }
 
-async function renderCard(recommended: string | null) {
+async function renderCard(recommended: string | null, freeText = false) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const onSubmit = vi.fn();
   const container = document.createElement("div");
@@ -66,6 +79,7 @@ async function renderCard(recommended: string | null) {
         draft={undefined}
         disabled={false}
         responding={false}
+        freeText={freeText}
         onChange={() => {}}
         onSubmit={onSubmit}
       />,
@@ -75,6 +89,7 @@ async function renderCard(recommended: string | null) {
     (button) => button.textContent === "Submit decision",
   )!;
   return {
+    container,
     onSubmit,
     submit,
     [Symbol.asyncDispose]: async () => {
@@ -99,3 +114,31 @@ it("waits for a choice when nothing is recommended", async () => {
   await using card = await renderCard(null);
   expect(card.submit.disabled).toBe(true);
 });
+
+// Lane goat2_decision_free_text: GOAT 1's "Or write your own answer" (DecisionUserInputForm.tsx:108-129 @916b5ccc1b2)
+// on a decision, when the host takes typed answers.
+it("offers no answer box on a host that takes only options", async () => {
+  await using card = await renderCard("sqlite");
+  expect(card.container.querySelector('[aria-label="Or write your own answer"]')).toBeNull();
+});
+
+it("submits the person's own words instead of the option when the host takes them", async () => {
+  await using card = await renderCard(null, true);
+  const box = card.container.querySelector<HTMLTextAreaElement>('[aria-label="Or write your own answer"]')!;
+  expect(box).not.toBeNull();
+  expect(card.submit.disabled).toBe(true);
+  const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  await act(() => {
+    setValue.call(box, "  Use DuckDB, it is embedded  ");
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(card.submit.disabled).toBe(false);
+  await act(() => card.submit.click());
+  const [answer] = card.onSubmit.mock.calls[0] ?? [];
+  expect(decodeAnswer(answer)).toEqual({
+    id: "decision:1",
+    text: "Use DuckDB, it is embedded",
+    reason: "Chose an answer in their own words.",
+  });
+});
+

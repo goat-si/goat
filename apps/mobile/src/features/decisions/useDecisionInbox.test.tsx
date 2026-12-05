@@ -148,8 +148,13 @@ vi.mock("../../state/session", () => ({
 }));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: string) =>
-    command === "approval" ? fixture.approval : fixture.userInput,
+    command === "approval"
+      ? fixture.approval
+      : command === "decisionFreeText"
+        ? async () => undefined
+        : fixture.userInput,
 }));
+vi.mock("../../state/hostDecisionFreeText", () => ({ readHostDecisionFreeTextCommand: "decisionFreeText" }));
 vi.mock("../../state/use-thread-selection", () => ({
   useThreadSelection: () => {
     throw new Error("Inbox must not read selection");

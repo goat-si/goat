@@ -118,6 +118,8 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   /** Host status remoteAssets: the paired host serves images and files of a remote thread. */
   let remoteAssetsSupported: boolean | null = null;
   let remoteSkillsSupported: boolean | null = null;
+  /** Host status decisionFreeText: the paired host takes a typed answer to a durable decision. */
+  let decisionFreeTextSupported: boolean | null = null;
   let closedError: Goat2WireClosedError | undefined;
   let firstError: Goat2WireError | undefined;
   let count = 0;
@@ -152,6 +154,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     remoteDeleteArchiveSupported = null;
     remotePanelsSupported = null;
     softDeleteReceipts = null;
+    decisionFreeTextSupported = null;
     remoteSecretAnswersSupported = null;
     remoteAssetsSupported = null;
     remoteSkillsSupported = null;
@@ -204,6 +207,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       remoteSecretAnswersSupported = frame.remoteSecretAnswers === true;
       remoteAssetsSupported = frame.remoteAssets === true;
       remoteSkillsSupported = frame.remoteSkills === true;
+      decisionFreeTextSupported = frame.decisionFreeText === true;
     }
     if (frame.type === "ping") { const error = sendNow({ type: "pong", at: frame.at }); if (error) fail("Could not send pong"); return; }
     if (frame.type === "computer_use_state") {
@@ -373,7 +377,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       () => Effect.sync(() => { computerUseStateWatchers.delete(watcher); }),
     );
   }), { bufferSize: Infinity });
-  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
+  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, decisionFreeText: () => decisionFreeTextSupported, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };

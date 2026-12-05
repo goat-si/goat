@@ -7,6 +7,7 @@ import {
   isDecisionItemWaiting,
   matchesDecisionRequest,
   orderDecisionQueue,
+  typedDecisionAnswer,
 } from "@goat/client-runtime/state/decision-inbox";
 import {
   seedUserInputDraftAnswers,
@@ -21,6 +22,7 @@ import {
   type ScopedThreadRef,
 } from "@goat/contracts";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { AsyncResult } from "effect/reactivity";
 import { decisionResponseErrorMessage, formatDecisionCommandFailure } from "./inboxBadge";
 import {
   buildPendingUserInputAnswers,
@@ -29,6 +31,7 @@ import {
   type PendingUserInputDraftAnswer,
 } from "../../lib/threadActivity";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import { readHostDecisionFreeTextCommand } from "../../state/hostDecisionFreeText";
 import { serverEnvironment } from "../../state/server";
 import { decisionInbox, environmentThreads, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -189,6 +192,29 @@ export function useDecisionInbox(
     "decision question response",
   );
   const answerDecision = useAtomCommand(serverEnvironment.answerDecision, "decision answer");
+  // GOAT 2: hosts that take a durable decision in the person's own words (host_status decisionFreeText). Only a
+  // true answer is kept: a read before the host's first status says false and is asked again for the next decision.
+  const readDecisionFreeText = useAtomCommand(readHostDecisionFreeTextCommand, { reportFailure: false });
+  const [freeTextHosts, setFreeTextHosts] = useState<Readonly<Record<string, true>>>({});
+  const decisionEnvironment = current?.kind === "decision" ? current.ref.environmentId : null;
+  useEffect(() => {
+    if (decisionEnvironment === null || freeTextHosts[decisionEnvironment]) return;
+    let live = true;
+    void Promise.resolve(readDecisionFreeText({ environmentId: decisionEnvironment, input: {} })).then(
+      (result) => {
+        if (live && result !== undefined && AsyncResult.isSuccess(result) && result.value === true)
+          setFreeTextHosts((previous) => ({ ...previous, [decisionEnvironment]: true }));
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [decisionEnvironment, currentId, freeTextHosts, readDecisionFreeText]);
+  const decisionFreeText = useCallback(
+    (environmentId: string) => freeTextHosts[environmentId] === true,
+    [freeTextHosts],
+  );
 
   useEffect(() => {
     if (!isFocused()) return;
@@ -351,8 +377,15 @@ export function useDecisionInbox(
     if (current === null || paused || inFlight.current.has(current.id)) return;
     const item = readActionItem(current.id);
     if (item?.kind !== "decision") return;
-    if (answer.id !== item.decision.id || answer.optionId === undefined) return;
-    const input = durableDecisionAnswer(item.decision, answer.optionId);
+    if (answer.id !== item.decision.id) return;
+    const input =
+      answer.text !== undefined
+        ? decisionFreeText(item.ref.environmentId)
+          ? typedDecisionAnswer(item.decision, answer.text)
+          : null
+        : answer.optionId !== undefined
+          ? durableDecisionAnswer(item.decision, answer.optionId)
+          : null;
     if (input === null) return;
     return runResponse(item, () =>
       answerDecision({ environmentId: item.ref.environmentId, input }),
@@ -458,6 +491,7 @@ export function useDecisionInbox(
     onAnswerDecision,
     onChangeDecisionDraft,
     decisionDraft: currentId === null ? undefined : decisionDraftsById[currentId],
+    decisionFreeText,
     onSelectOption,
     onChangeCustomAnswer,
   };

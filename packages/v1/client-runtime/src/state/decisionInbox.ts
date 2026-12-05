@@ -157,6 +157,21 @@ export function durableDecisionAnswer(decision: DurableDecision, optionId: strin
     ...(decision.from.host !== undefined ? { host: decision.from.host } : {}),
   };
 }
+
+/**
+ * GOAT 2: a durable decision answered in the person's own words (host status decisionFreeText), or null when the
+ * words are blank or longer than the host takes (4000 characters).
+ */
+export function typedDecisionAnswer(decision: DurableDecision, text: string) {
+  const typed = text.trim();
+  if (typed.length === 0 || typed.length > 4000) return null;
+  return {
+    id: decision.id,
+    text: typed,
+    reason: decisionAnswerReason("", "an answer in their own words"),
+    ...(decision.from.host !== undefined ? { host: decision.from.host } : {}),
+  };
+}
 const compareStrings = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
 const pendingKey = (environmentId: string, threadId: string, requestId: string) =>
   JSON.stringify([environmentId, threadId, requestId]);

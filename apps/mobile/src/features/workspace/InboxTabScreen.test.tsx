@@ -196,6 +196,7 @@ vi.mock("../decisions/useDecisionInbox", () => ({
     onSubmit: mocks.onSubmit,
     onAnswerDecision: mocks.onAnswerDecision,
     onChangeDecisionDraft: vi.fn(),
+    decisionFreeText: () => false,
     decisionDraft: "",
     onSelectOption: vi.fn(),
     onChangeCustomAnswer: vi.fn(),

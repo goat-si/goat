@@ -47,6 +47,7 @@ vi.mock("../../state/session", () => ({
   readEnvironmentScope: () => true,
 }));
 vi.mock("../../state/server", () => ({ serverEnvironment: { answerDecision: "decision" } }));
+vi.mock("../../state/hostDecisionFreeText", () => ({ readHostDecisionFreeTextCommand: "decisionFreeText" }));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: string) => (command === "userInput" ? fixture.userInput : vi.fn()),
 }));

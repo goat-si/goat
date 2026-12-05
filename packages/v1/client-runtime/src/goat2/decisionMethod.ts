@@ -594,7 +594,18 @@ export function answerGoat2Decision(
 
     let body: CommandBody;
     let answer: string;
-    if (input.optionId !== undefined) {
+    if (input.optionId !== undefined && input.text !== undefined) {
+      return yield* Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Send optionId or text, not both.",
+        }),
+      );
+    } else if (input.text !== undefined) {
+      // GOAT 2: a durable decision answered in the person's own words (host status decisionFreeText).
+      body = { type: "resolve_request", threadId: target.threadId, requestId: target.requestId, outcome: "answered", text: input.text };
+      answer = input.text;
+    } else if (input.optionId !== undefined) {
       body = { type: "resolve_request", threadId: target.threadId, requestId: target.requestId, outcome: "decided", optionId: input.optionId, text: input.reason };
       answer = input.optionId;
     } else if (input.decision !== undefined) {
@@ -607,7 +618,7 @@ export function answerGoat2Decision(
       return yield* Effect.fail(
         new OrchestratorMcpFailure({
           code: "invalid_request",
-          message: "Decision answer requires optionId, decision, or answers.",
+          message: "Decision answer requires optionId, text, decision, or answers.",
         }),
       );
     }
@@ -621,7 +632,7 @@ export function answerGoat2Decision(
     }
     return Schema.decodeUnknownSync(V1DecisionItem)({
       id: input.id,
-      source: input.optionId !== undefined ? "decision" : "pending_request",
+      source: input.optionId !== undefined || input.text !== undefined ? "decision" : "pending_request",
       from: {
         environmentId: EnvironmentId.make(hello.environmentId),
         ...(requestedHost !== undefined && requestedHost !== hello.environmentId ? { host: requestedHost } : {}),

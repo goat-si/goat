@@ -119,6 +119,11 @@ export const DecisionAnswerInput = Schema.Struct({
   host: Schema.optionalKey(TrimmedNonEmptyString),
   id: TrimmedNonEmptyString,
   optionId: Schema.optionalKey(TrimmedNonEmptyString),
+  /**
+   * GOAT 2: a durable decision answered in the person's own words instead of an option (host status
+   * decisionFreeText). Sent without optionId; the asking thread is told this text as the answer.
+   */
+  text: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(4000))),
   answers: Schema.optionalKey(ProviderUserInputAnswers),
   decision: Schema.optionalKey(Schema.Literals(["accept", "decline"])),
   reason: TrimmedNonEmptyString.check(Schema.isMaxLength(2000)),
