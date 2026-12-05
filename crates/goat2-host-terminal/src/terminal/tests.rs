@@ -1246,3 +1246,41 @@ async fn reap_orphan_terminals_without_running_core_never_spawns_hc() {
         "reap_orphan_terminals must never spawn hc server start when no core is listening"
     );
 }
+
+/// C4 review: a close of the Pool's main bot whose kill landed but whose removal comes after the
+/// brain deadline (the kill's answer was slow) is reported as LateWrite (it took effect in part),
+/// never as nothing done; the terminal is not removed.
+#[tokio::test]
+async fn a_close_whose_kill_landed_before_the_brain_deadline_reports_a_late_write() {
+    use goat2_engine_api::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE, wall_now_ms};
+    let core = FakeCore::start(vec![]).await;
+    let terminals = std::sync::Arc::new(TerminalService::new(config(&core)));
+    let info = terminals
+        .open("thr_1", "/work", vec![], 100, 30)
+        .await
+        .unwrap();
+    let (held, release) = core.hold_next_kill();
+    let soon = BrainDeadline {
+        until: std::time::Instant::now() + Duration::from_millis(300),
+        until_wall_ms: wall_now_ms() + 60_000,
+    };
+    let closing = {
+        let terminals = terminals.clone();
+        let address = info.address.clone();
+        tokio::spawn(
+            CALL_BRAIN_DEADLINE.scope(soon, async move { terminals.close(&address).await }),
+        )
+    };
+    held.await.unwrap();
+    // The kill has landed; its answer comes after the deadline.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    release.send(()).unwrap();
+    let closed = closing.await.unwrap();
+    assert!(
+        matches!(closed, Err(TerminalError::Core(HcError::LateWrite))),
+        "{closed:?}"
+    );
+    let log = core.log();
+    assert!(log.contains(&format!("kill {}", info.address)), "{log:?}");
+    assert!(!log.contains(&format!("rm {}", info.address)), "{log:?}");
+}

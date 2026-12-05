@@ -1773,10 +1773,6 @@ struct Actor {
     /// Queued input IDs accepted from non-terminal PR watch progress wakes (`pr-watch:progress:`),
     /// so `start_run` marks `Runtime.latest_run_background_wake` accurately.
     progress_wake_inputs: std::collections::HashSet<InputId>,
-    /// Set when a stop or interrupt of the Pool's main bot reached its fenced screen step after
-    /// the brain deadline of its MCP call (GOAT2_POOL=1): nothing was stopped, and the handler
-    /// answers it as fenced.
-    brain_refused: std::sync::atomic::AtomicBool,
     /// Set when a write to this thread's log fails. A failed write can leave the store refusing
     /// writes until restart, and an engine request nobody can see must not wait: the fenced
     /// thread stops its engine session and starts no run until the host restarts.
@@ -1897,7 +1893,6 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         forgotten: false,
         continuations: Vec::new(),
         progress_wake_inputs: std::collections::HashSet::new(),
-        brain_refused: std::sync::atomic::AtomicBool::new(false),
         tx: tx.clone(),
         brief_due: None,
         deferred_bot_switch,
@@ -2679,7 +2674,7 @@ impl Actor {
                         .await;
                     }
                     Phase::WaitingPermit | Phase::Starting(_) => {
-                        self.stop(true).await;
+                        let _ = self.stop(true).await;
                     }
                     Phase::Idle => {}
                 }
@@ -2873,25 +2868,15 @@ impl Actor {
                 cascade,
                 reply,
             } => {
-                self.brain_refused
-                    .store(false, std::sync::atomic::Ordering::Relaxed);
                 if let Some(refused) = brain_refusal() {
                     let _ = reply.send(Err(refused));
                     return;
                 }
+                // Refused (nothing interrupted) when the fence wait outlasted the brain permit.
                 let outcome = self
                     .interrupt(run_id, hold, reason, stopped_by, cascade)
                     .await;
-                // The fence wait outlasted the brain permit: nothing was interrupted.
-                if self
-                    .brain_refused
-                    .swap(false, std::sync::atomic::Ordering::Relaxed)
-                    && let Some(refused) = brain_refusal()
-                {
-                    let _ = reply.send(Err(refused));
-                    return;
-                }
-                let _ = reply.send(Ok(outcome));
+                let _ = reply.send(outcome);
             }
             Msg::StopStalled {
                 run_id,
@@ -2910,9 +2895,9 @@ impl Actor {
                     self.stop_inner_fenced(true, true, false, Some(&run_id))
                         .await
                 } else {
-                    None
+                    Ok(None)
                 };
-                let _ = reply.send(Ok(result));
+                let _ = reply.send(result);
             }
             Msg::InterruptWithCeiling {
                 run_id,
@@ -2949,26 +2934,22 @@ impl Actor {
                 let _ = reply.send(result);
             }
             Msg::Stop { hold, reply } => {
-                self.brain_refused
-                    .store(false, std::sync::atomic::Ordering::Relaxed);
                 if let Some(refused) = brain_refusal() {
                     if let Some(reply) = reply {
                         let _ = reply.send(Err(refused));
                     }
                     return;
                 }
-                let stopped = self.stop(hold).await;
-                // The fence wait outlasted the brain permit: nothing was stopped.
-                if self
-                    .brain_refused
-                    .swap(false, std::sync::atomic::Ordering::Relaxed)
-                    && let Some(refused) = brain_refusal()
-                {
-                    if let Some(reply) = reply {
-                        let _ = reply.send(Err(refused));
+                // Refused (nothing stopped) when the fence wait outlasted the brain permit.
+                let stopped = match self.stop(hold).await {
+                    Ok(stopped) => stopped,
+                    Err(refused) => {
+                        if let Some(reply) = reply {
+                            let _ = reply.send(Err(refused));
+                        }
+                        return;
                     }
-                    return;
-                }
+                };
                 if let Err(error) = super::pr_watch::end_thread(&self.host, &self.id).await {
                     tracing::warn!(thread = %self.id, %error, "could not stop pull request watches");
                 }
@@ -2993,8 +2974,9 @@ impl Actor {
                 stopped_by,
                 reply,
             } => {
+                // Refused (nothing cancelled) when the fence wait outlasted the brain permit.
                 let outcome = self.cancel_task(reason, stopped_by).await;
-                let _ = reply.send(Ok(outcome));
+                let _ = reply.send(outcome);
             }
             Msg::ResumeQueue(reply) => {
                 let result = self.check_tui_free().await;
@@ -5486,7 +5468,7 @@ impl Actor {
                 self.withdraw_starts();
             }
             Phase::Running(_) => {
-                self.stop_screen().await;
+                self.stop_screen().await?;
                 let turn_id = {
                     let Phase::Running(run) = &mut self.phase else {
                         unreachable!("matched a running run");
@@ -10133,18 +10115,19 @@ impl Actor {
         children
     }
 
-    async fn stop_screen(&self) {
+    /// Marks the run stopping and cancels its screen cell under the thread fence. Refused (nothing
+    /// done) when the fence wait outlasted the brain deadline of the fenced message this runs in
+    /// (the Pool's main bot, GOAT2_POOL=1): the operation that called it does nothing more and
+    /// answers the refusal. Outside a fenced message it always stops.
+    async fn stop_screen(&self) -> Result<(), Refusal> {
         let fence = self.host.fence_lock(&self.id);
         let _guard = fence.lock_owned().await;
-        // After the fence wait: inside a stop or interrupt of the Pool's main bot whose brain
-        // permit ran out meanwhile, nothing is stopped (the handler answers it as fenced).
-        if brain_refusal().is_some() {
-            self.brain_refused
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-            return;
+        if let Some(refused) = brain_refusal() {
+            return Err(refused);
         }
         self.host.runtime_update(&self.id, |rt| rt.stopping = true);
         self.host.inner.screen.cancel(self.id.as_str());
+        Ok(())
     }
 
     /// [Host::interrupt_thread] in the actor, one message, so the fence and the interrupt are
@@ -10156,7 +10139,7 @@ impl Actor {
         reason: Option<String>,
         stopped_by: Option<goat2_contracts::StoppedBy>,
         cascade: bool,
-    ) -> crate::api::InterruptOutcome {
+    ) -> Result<crate::api::InterruptOutcome, Refusal> {
         use crate::api::{InterruptOutcome, InterruptStatus};
         let active = match &self.phase {
             Phase::Running(run) => Some(run.run_id.clone()),
@@ -10168,7 +10151,7 @@ impl Actor {
             _ => false,
         };
         if !matches {
-            return InterruptOutcome {
+            return Ok(InterruptOutcome {
                 status: if run_id.is_some() {
                     InterruptStatus::AlreadyFinished
                 } else {
@@ -10178,23 +10161,12 @@ impl Actor {
                 run_id: active,
                 stop_cascade: false,
                 children_stopped: Vec::new(),
-            };
+            });
         }
-        self.stop_screen().await;
-        if self
-            .brain_refused
-            .load(std::sync::atomic::Ordering::Relaxed)
-        {
-            // Answered as fenced by the handler; nothing was interrupted.
-            return InterruptOutcome {
-                status: InterruptStatus::NothingToInterrupt,
-                run_id: None,
-                stop_cascade: false,
-                children_stopped: Vec::new(),
-            };
-        }
-        self.interrupt_after_screen(hold, reason, stopped_by, cascade)
-            .await
+        self.stop_screen().await?;
+        Ok(self
+            .interrupt_after_screen(hold, reason, stopped_by, cascade)
+            .await)
     }
 
     /// The runtime mode of the turn running now, if any.
@@ -10328,7 +10300,7 @@ impl Actor {
         }
     }
 
-    async fn stop(&mut self, hold: bool) -> Option<RunId> {
+    async fn stop(&mut self, hold: bool) -> Result<Option<RunId>, Refusal> {
         self.stop_inner(hold, hold, false).await
     }
 
@@ -10337,7 +10309,7 @@ impl Actor {
         hold: bool,
         mark_person: bool,
         cascade_hold: bool,
-    ) -> Option<RunId> {
+    ) -> Result<Option<RunId>, Refusal> {
         self.stop_inner_fenced(hold, mark_person, cascade_hold, None)
             .await
     }
@@ -10348,22 +10320,16 @@ impl Actor {
         mark_person: bool,
         cascade_hold: bool,
         expected_run: Option<&RunId>,
-    ) -> Option<RunId> {
+    ) -> Result<Option<RunId>, Refusal> {
         if matches!(self.phase, Phase::Running(_)) {
-            self.stop_screen().await;
-            if self
-                .brain_refused
-                .load(std::sync::atomic::Ordering::Relaxed)
-            {
-                return None;
-            }
+            self.stop_screen().await?;
         }
         let active = match &self.phase {
             Phase::Running(run) => Some(&run.run_id),
             _ => None,
         };
         if !stop_fence_matches(expected_run, active) {
-            return None;
+            return Ok(None);
         }
         // A queued start not begun yet does not happen: its input stays queued.
         self.start_only = None;
@@ -10379,7 +10345,7 @@ impl Actor {
         if matches!(&self.phase, Phase::Running(_)) {
             self.host.runtime_update(&self.id, |rt| rt.stopping = true);
         }
-        match &mut self.phase {
+        Ok(match &mut self.phase {
             // Preparing a workspace is work that has not started yet either (v1 ChildNeedsStop
             // counts preparing): hold, so the input waits, and stop the preparation. A checkout
             // being made finishes and is recorded and unlocked first; a running setup script is
@@ -10429,7 +10395,7 @@ impl Actor {
                 // A fenced watchdog Stop acknowledges the already-stopping run without sending
                 // a second interrupt, which could fail and tear down the engine session.
                 if already_stopping && expected_run.is_some() {
-                    return Some(run_id);
+                    return Ok(Some(run_id));
                 }
                 if turn_id.is_empty() {
                     self.finish_run(RunOutcome::Interrupted, Some("stopped".to_owned()))
@@ -10440,16 +10406,16 @@ impl Actor {
                 }
                 Some(run_id)
             }
-        }
+        })
     }
 
     async fn cancel_task(
         &mut self,
         reason: Option<String>,
         stopped_by: Option<goat2_contracts::StoppedBy>,
-    ) -> CancelTaskOutcome {
+    ) -> Result<CancelTaskOutcome, Refusal> {
         if matches!(self.phase, Phase::Running(_)) {
-            self.stop_screen().await;
+            self.stop_screen().await?;
         }
         self.start_only = None;
         let already_stopping = match &mut self.phase {
@@ -10459,7 +10425,7 @@ impl Actor {
         if matches!(&self.phase, Phase::Running(_)) {
             self.host.runtime_update(&self.id, |rt| rt.stopping = true);
         }
-        match &mut self.phase {
+        Ok(match &mut self.phase {
             Phase::Idle if self.preparing => {
                 self.set_held(true);
                 self.cancel_preparation();
@@ -10541,7 +10507,7 @@ impl Actor {
                     stopped_run_id: Some(run_id),
                 }
             }
-        }
+        })
     }
 
     async fn resolve(&mut self, r: Resolution) -> Result<(), Refusal> {
@@ -11308,7 +11274,8 @@ impl Actor {
     /// the run phase in memory. No `run.finished` is faked: the store settles the run at the
     /// next start like any run cut off by a crash.
     async fn settle_fenced(&mut self) {
-        self.stop_screen().await;
+        // Internal (a failed log write), never inside a fenced message: it always stops.
+        let _ = self.stop_screen().await;
         if self.session.is_some() {
             self.stop_session("the thread log could not be written")
                 .await;

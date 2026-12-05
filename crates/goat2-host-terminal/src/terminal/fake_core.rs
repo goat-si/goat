@@ -38,6 +38,12 @@ struct FakeState {
         tokio::sync::oneshot::Sender<()>,
         tokio::sync::oneshot::Receiver<()>,
     )>,
+    /// The same for the next `terminal.kill` (the kill is applied when it arrives; only its reply
+    /// waits), so a test can let time pass between a kill that landed and what follows it.
+    hold_kill: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
 }
 
 #[derive(Clone)]
@@ -163,6 +169,19 @@ impl FakeCore {
         let (held_tx, held_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         self.state.lock().unwrap().hold_get = Some((held_tx, release_rx));
+        (held_rx, release_tx)
+    }
+
+    /// Holds the reply to the next `terminal.kill` (applied when it arrives), as [Self::hold_next_get].
+    pub fn hold_next_kill(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (held_tx, held_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        self.state.lock().unwrap().hold_kill = Some((held_tx, release_rx));
         (held_rx, release_tx)
     }
 
@@ -390,10 +409,10 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                 other => error(&id, "usage", format!("fake core has no {other}")),
             }
         };
-        let hold = if method == "terminal.get" {
-            state.lock().unwrap().hold_get.take()
-        } else {
-            None
+        let hold = match method {
+            "terminal.get" => state.lock().unwrap().hold_get.take(),
+            "terminal.kill" => state.lock().unwrap().hold_kill.take(),
+            _ => None,
         };
         if let Some((held, release)) = hold {
             let out = out.clone();

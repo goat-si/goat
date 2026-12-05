@@ -882,12 +882,15 @@ mod tests {
                 "correlationId":"c", "workKind":"task", "title":"w"}),
             json!({"op":"deliver_origin_report", "correlationId":"c", "remoteThreadId":"t",
                 "status":"completed", "summary":"s", "source":"agent"}),
+            json!({"op":"organize_thread", "callerThreadId":"a", "callerRuntimeMode":"auto",
+                "input": {"threadId":"b", "action":"settle", "clientRequestId":"k"}}),
         ] {
             assert!(body(write.clone()).is_agent_write(), "{write}");
         }
         for read in [
             json!({"op":"read_thread", "callerThreadId":"a", "threadId":"b"}),
             json!({"op":"status_thread", "callerThreadId":"a", "threadId":"b"}),
+            json!({"op":"wait_thread", "callerThreadId":"a", "args": {"threadId":"b", "returnReply": true}}),
             json!({"op":"ui_new_thread_options"}),
             json!({"op":"opencodex_child_sync", "linkId":"l"}),
         ] {
