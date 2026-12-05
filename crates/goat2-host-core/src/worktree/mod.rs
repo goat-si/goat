@@ -10,6 +10,7 @@ pub mod inventory;
 pub mod ownership_receipt;
 pub mod remove_host;
 pub mod restore;
+pub mod storage_candidates;
 pub mod wiring;
 
 // Worktree tests that need the facade (a whole `Host`, core, the store, engines, projects or the glue
