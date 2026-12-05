@@ -182,8 +182,9 @@ fn launched_machines(frame: &serde_json::Value) -> Vec<(MachineRef, String)> {
         .collect()
 }
 
-/// The machines in an owner's `thread_child_machines` answer (at most 64 read), each with its launch
-/// time as written; entries that are not a valid [MachineRef] are skipped.
+/// The machines in an owner's `thread_child_machines` answer (at most 256 read: the view keeps the
+/// newest 64 its own mesh is bound to), each with its launch time as written; entries that are not
+/// a valid [MachineRef] are skipped.
 fn child_machines_answer(frame: &serde_json::Value) -> Vec<(MachineRef, String)> {
     frame
         .get("machines")
@@ -191,7 +192,7 @@ fn child_machines_answer(frame: &serde_json::Value) -> Vec<(MachineRef, String)>
         .map(|machines| {
             machines
                 .iter()
-                .take(64)
+                .take(256)
                 .filter_map(|entry| {
                     let machine: MachineRef =
                         serde_json::from_value(entry.get("machine")?.clone()).ok()?;

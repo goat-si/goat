@@ -1453,6 +1453,8 @@ async fn thread_peer_connection(
     );
     let mut subs: HashMap<String, super::Sub> = HashMap::new();
     let mut pages = tokio::task::JoinSet::new();
+    // Subscriptions of this stream whose child_machines ask was answered (at most one each).
+    let mut children_answered: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut last_seen = Instant::now();
     let mut timer = tokio::time::interval_at(
         tokio::time::Instant::now() + app.options.ping_interval,
@@ -1476,6 +1478,10 @@ async fn thread_peer_connection(
                     // holds ReadThreads). Peer-only: a UI connection never sends or receives it.
                     Message::Text(text) if child_machines_ask(&text).is_some() => {
                         let Some((sub_id, thread_id)) = child_machines_ask(&text) else { continue };
+                        // One answer per live subscription of this stream (a re-subscribe allows one
+                        // more): a peer cannot queue answers faster than it opens subscriptions, which
+                        // are capped at MAX_PEER_SUBSCRIPTIONS and each cost a replay already.
+                        if !subs.contains_key(&sub_id) || !children_answered.insert(sub_id.clone()) { continue; }
                         let machines = app.host.thread_child_machines(&thread_id);
                         send(&tx, serde_json::json!({"type": "thread_child_machines", "subId": sub_id, "threadId": thread_id, "machines": machines}));
                     }
@@ -1486,6 +1492,7 @@ async fn thread_peer_connection(
                                 continue;
                             }
                             subs.remove(&sub_id);
+                            children_answered.remove(&sub_id);
                             let host = app.host.clone();
                             let sub_tx = tx.for_subscription();
                             let live = sub_tx.live.clone();
@@ -1498,7 +1505,7 @@ async fn thread_peer_connection(
                             });
                             subs.insert(sub_id, super::Sub::new(handle, Some(resync_tx), live));
                         }
-                        Ok(ClientFrame::Unsubscribe { sub_id }) => { subs.remove(&sub_id); }
+                        Ok(ClientFrame::Unsubscribe { sub_id }) => { subs.remove(&sub_id); children_answered.remove(&sub_id); }
                         Ok(ClientFrame::ResyncItem { sub_id, item_id }) => {
                             if let Some(sender) = subs.get(&sub_id).and_then(|s| s.resync.as_ref()) { let _ = sender.send(item_id); }
                         }

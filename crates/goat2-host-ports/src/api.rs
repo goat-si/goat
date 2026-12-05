@@ -75,7 +75,7 @@ pub trait WsHost: Send + Sync + 'static {
         None
     }
     /// The machines `thread_id` (a thread of this host) launched children on, newest first, at
-    /// most 64, each as `{"machine": MachineRef, "at": RFC 3339}`: the answer to a peer that shows
+    /// most 256, each as `{"machine": MachineRef, "at": RFC 3339}`: the answer to a peer that shows
     /// the thread and asks on its thread stream (`ui_thread_view.child_machines/1`). The default is a
     /// host that launched none.
     fn thread_child_machines(&self, _thread_id: &ThreadId) -> Vec<serde_json::Value> {

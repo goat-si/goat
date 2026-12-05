@@ -66,6 +66,9 @@ struct ThreadPeerHost {
 
 #[async_trait::async_trait]
 impl WsHost for ThreadPeerHost {
+    fn thread_child_machines(&self, _thread_id: &ThreadId) -> Vec<Value> {
+        vec![json!({"machine": {"nodeId": "device-c", "name": "cc-02"}, "at": "2026-12-05T00:00:00Z"})]
+    }
     fn ui_token(&self) -> String {
         self.inner.ui_token()
     }
@@ -274,6 +277,81 @@ async fn peer_thread_requires_bound_membership_and_serves_local_replay_and_pages
     *host.binding.lock().unwrap() = Some("different-device".into());
     access.set_members(members(&["p"]));
     assert_eq!(next_frame(&mut changed).await, None);
+}
+
+/// P0 remote dispatch visible 2, final review P1: a peer's child_machines asks are answered at
+/// most once per live subscription of its thread stream (a re-subscribe allows one more), so a peer
+/// cannot make this host queue answers without bound.
+#[tokio::test]
+async fn child_machines_asks_are_answered_once_per_live_subscription() {
+    assert!(
+        crate::ws::peer::MESH_CAPABILITIES
+            .contains(&crate::ws::peer::MESH_CAP_UI_THREAD_CHILD_MACHINES)
+    );
+    let (_dir, inner, _url) = setup().await;
+    let host = Arc::new(ThreadPeerHost {
+        inner: inner.clone(),
+        binding: std::sync::Mutex::new(Some("device-p".into())),
+    });
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["p"]));
+    let (streams, rx) = mpsc::channel(8);
+    tokio::spawn(serve_peers(
+        rx,
+        peer_router(host.clone(), access.clone(), WsOptions::default()),
+    ));
+    let mut ws = dial(&streams, "p", PEER_THREAD_PATH).await.unwrap();
+    let text = |value: Value| ClientMessage::Text(value.to_string().into());
+    let ask = || text(json!({"type":"child_machines","subId":"s","threadId":"t"}));
+    // Frames up to the page answering `req`: how many child_machines answers came first.
+    async fn answers_before(ws: &mut PeerSocket, req: &str) -> usize {
+        let mut answers = 0;
+        loop {
+            let frame = next_frame(ws).await.expect("stream open");
+            if frame["type"] == "thread_child_machines" {
+                assert_eq!(frame["subId"], "s");
+                assert_eq!(frame["machines"][0]["machine"]["nodeId"], "device-c");
+                answers += 1;
+            }
+            if frame["type"] == "page" && frame["reqId"] == req {
+                return answers;
+            }
+        }
+    }
+    let barrier = |req: &str| {
+        text(json!({"type":"read_page","reqId":req,"threadId":"t","before":2,"limit":1}))
+    };
+    async fn caught_up(ws: &mut PeerSocket) {
+        while next_frame(ws).await.expect("stream open")["type"] != "thread_caught_up" {}
+    }
+    let subscribe = || text(json!({"type":"subscribe_thread","subId":"s","threadId":"t"}));
+
+    for _ in 0..3 {
+        ws.send(ask()).await.unwrap();
+    }
+    ws.send(barrier("none")).await.unwrap();
+    assert_eq!(answers_before(&mut ws, "none").await, 0, "no subscription");
+
+    ws.send(subscribe()).await.unwrap();
+    caught_up(&mut ws).await;
+    for _ in 0..5 {
+        ws.send(ask()).await.unwrap();
+    }
+    ws.send(barrier("once")).await.unwrap();
+    assert_eq!(answers_before(&mut ws, "once").await, 1, "one per subscription");
+
+    ws.send(subscribe()).await.unwrap();
+    caught_up(&mut ws).await;
+    for _ in 0..3 {
+        ws.send(ask()).await.unwrap();
+    }
+    ws.send(barrier("again")).await.unwrap();
+    assert_eq!(answers_before(&mut ws, "again").await, 1, "a re-subscribe allows one more");
+
+    ws.send(text(json!({"type":"unsubscribe","subId":"s"}))).await.unwrap();
+    ws.send(ask()).await.unwrap();
+    ws.send(barrier("gone")).await.unwrap();
+    assert_eq!(answers_before(&mut ws, "gone").await, 0, "after unsubscribe");
 }
 
 /// A member reads this host's own cards; includeRemote is forced off, so remote cards never travel two hops.

@@ -640,11 +640,15 @@ async fn a_remote_view_asks_the_owner_for_every_machine_the_coordinator_launched
         None,
     );
     *mesh.a.host.inner.pen_links.lock().unwrap() = Some(links.clone());
-    // B's ledger: launches onto C (bound on A) and Z (unknown to A); B's history names neither.
-    *mesh.bound.child_machines.lock().unwrap() = vec![
-        json!({"machine": {"nodeId": "device-z", "name": "Z"}, "at": "2026-12-05T01:00:00Z"}),
+    // B's ledger: 70 newer launches onto machines A's mesh does not know, then one onto C (bound on
+    // A); B's history names none of them. Unknown machines never hide C (final review P2).
+    let mut answer: Vec<Value> = (0..70)
+        .map(|i| json!({"machine": {"nodeId": format!("device-z{i:02}"), "name": "Z"}, "at": "2026-12-05T01:00:00Z"}))
+        .collect();
+    answer.push(
         json!({"machine": {"nodeId": "device-c", "name": "cc-02"}, "at": "2026-11-20T00:00:00Z"}),
-    ];
+    );
+    *mesh.bound.child_machines.lock().unwrap() = answer;
     let id = start_thread(&mesh.b.host).await;
     let mut ws = mesh.connect().await;
     send(&mut ws, json!({"type":"subscribe_thread","subId":"s","threadId":id,"machine":remote(),"after":null})).await;
