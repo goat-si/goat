@@ -66,9 +66,15 @@ fn the_goat1_homes_follow_v1() {
     assert_eq!(goat1_homes(u, Some("  ")), defaults);
     // A relative GOAT_HOME is not a place GOAT 1 could be found.
     assert_eq!(goat1_homes(u, Some("rel/goat")), defaults);
-    let mut explicit = vec![PathBuf::from("/srv/goat")];
+    // GOAT_HOME must be absolute on this OS (`/srv/goat` has no drive, so not on Windows).
+    let srv = if cfg!(windows) {
+        r"C:\srv\goat"
+    } else {
+        "/srv/goat"
+    };
+    let mut explicit = vec![PathBuf::from(srv)];
     explicit.extend(defaults.iter().cloned());
-    assert_eq!(goat1_homes(u, Some(" /srv/goat ")), explicit);
+    assert_eq!(goat1_homes(u, Some(&format!(" {srv} "))), explicit);
     assert_eq!(goat1_homes(u, Some("/u/.goat")), defaults);
     assert_eq!(
         goat1_acp_directories(&goat1_homes(u, None)[..1], KEY),
@@ -283,9 +289,16 @@ fn without_a_goat1_sign_in_nothing_is_copied_and_the_check_is_recorded() {
 #[test]
 fn an_unreadable_goat1_home_is_retried_later() {
     let f = fixture();
-    // The person's home exists, so the lookup reaches the over-long name (ENAMETOOLONG).
+    // The person's home exists, so the lookup reaches the bad name: over-long on Unix
+    // (ENAMETOOLONG); on Windows, where a long path is only "not found", a name with a character
+    // Win32 forbids (ERROR_INVALID_NAME).
     std::fs::create_dir_all(&f.home).unwrap();
-    let homes = vec![f.home.join("x".repeat(300))];
+    let bad = if cfg!(windows) {
+        "bad<name".to_owned()
+    } else {
+        "x".repeat(300)
+    };
+    let homes = vec![f.home.join(bad)];
     assert!(adopt(&f.target, &homes, KEY).is_err());
     assert!(!f.target.join(MARKER).exists());
     goat1_file(

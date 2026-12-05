@@ -209,7 +209,10 @@ fn temporary_index_preserves_source_timestamp() {
     let destination = dir.path().join("destination");
     std::fs::write(&source, "index").unwrap();
     let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_234_567_890);
-    std::fs::File::open(&source)
+    // Setting file times needs a writable handle on Windows (a read-only one is refused).
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&source)
         .unwrap()
         .set_times(std::fs::FileTimes::new().set_modified(timestamp))
         .unwrap();

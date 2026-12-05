@@ -1369,8 +1369,7 @@ impl ScopedForgeBackend for DetailBackend {
 #[tokio::test]
 async fn detail_cache_obeys_open_and_merged_ttl_with_account_scopes() {
     for (merged, ttl) in [(false, 60), (true, 600)] {
-        let scratch =
-            PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache/goat2/scratch/forge");
+        let scratch = crate::forge::test_home().join(".cache/goat2/scratch/forge");
         std::fs::create_dir_all(&scratch).unwrap();
         let directory = tempfile::Builder::new()
             .prefix("detail-")

@@ -1,6 +1,6 @@
 //! Test helpers shared by goat2-host and the goat2-host-* crates (dev-dependency only, PART_HOT Wave 0a).
-
-pub mod verbatim;
+//! The plain form of a verbatim Windows path moved to `goat2_host_worktree::verbatim` (the host's
+//! background fetch needs it too).
 
 /// The running test binary, for tests that re-run one test of it in a child process. On Linux it
 /// is /proc/self/exe, which still executes the binary after the file was deleted mid-run (kache's

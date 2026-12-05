@@ -20,7 +20,7 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 }
 
 fn repo(name: &str) -> PathBuf {
-    let root = PathBuf::from(std::env::var_os("HOME").unwrap())
+    let root = crate::forge::test_home()
         .join(".cache/goat2/scratch/pr_host_methods")
         .join(name);
     if root.exists() {
@@ -385,6 +385,17 @@ async fn fork_worktree_is_reused_and_preserves_same_named_branch() {
         "fork/pr-head"
     );
     assert_eq!(git(&root, &["rev-parse", "pr-head"]), original);
+    // The new worktree's scratch folder (GOAT_SCRATCH) is under this host's home
+    // (~/.cache/goat2/scratch), also on Windows where only USERPROFILE names the home
+    // (v1 os.homedir()); without a home it would fall back to a folder beside default_dir.
+    let scratch = crate::worktree::directory::resolve_worktree_scratch_dir(
+        Some(&crate::forge::test_home()),
+        &default_dir,
+        &path,
+    )
+    .unwrap();
+    assert!(scratch.is_dir(), "{}", scratch.display());
+    assert!(!crate::worktree::directory::scratch_root(&default_dir).exists());
     let (_, again, on_head) = checkout_worktree(
         &Git::default(),
         &root,

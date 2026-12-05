@@ -1,4 +1,5 @@
-//! The plain form of a canonical path, for tests that hand a path to git as an argument.
+//! The plain form of a canonical path, for code (and tests) that hand a path to git as an
+//! argument or in its environment.
 //!
 //! On Windows `std::fs::canonicalize` returns verbatim paths (`\\?\C:\Users\me\repo`,
 //! `\\?\UNC\server\share\repo`). git for Windows cannot open one given as an argument: `git clone
@@ -6,8 +7,10 @@
 //! writing" (goat-si/goat Actions run 47471360984, windows-latest). As a working directory it is
 //! fine: the host starts git inside canonical folders and the same clone test passes there (run
 //! 47472462463). GOAT 1 never produced them (Node's `path.resolve` is lexical, v1
-//! `SourceControlRepositoryService.ts:257`). A test that canonicalizes a temp dir (macOS
-//! `/var` -> `/private/var`) and then passes paths under it to git uses [`plain_path`]: like the
+//! `SourceControlRepositoryService.ts:257`). The host's background upstream fetch got a canonical
+//! git dir and failed `git --git-dir \\?\C:\...\.git count-objects` with "not a git repository"
+//! (run 47519485741), so it, and a test that canonicalizes a temp dir (macOS `/var` ->
+//! `/private/var`) and then passes paths under it to git, uses [`plain_path`]: like the
 //! `dunce` crate it drops the prefix only when the plain form names the same file (a drive or UNC
 //! root, at most 258 UTF-16 units (MAX_PATH - 2), no component Win32 would rewrite: `.`/`..`, a
 //! trailing dot or space, a reserved device name such as `NUL` or `COM1`, a character Win32

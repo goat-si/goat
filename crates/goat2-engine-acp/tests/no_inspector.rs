@@ -19,6 +19,14 @@ fn real_node() -> PathBuf {
 fn child_env() -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     env.insert("PATH".into(), "/usr/bin:/bin".into());
+    // Node does not start on Windows without SystemRoot (its CSPRNG init asserts). The host hands
+    // probes its own environment, which has it (probe::support::instance_environment).
+    #[cfg(windows)]
+    for name in ["SystemRoot", "PATH"] {
+        if let Ok(value) = std::env::var(name) {
+            env.insert(name.into(), value);
+        }
+    }
     env
 }
 

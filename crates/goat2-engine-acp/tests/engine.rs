@@ -1837,6 +1837,10 @@ async fn slash_command_first_keeps_the_preamble() {
 
 /// Final review finding 21 (v1 AcpSessionRuntime.ts:835): stderr without a newline reaches the
 /// exit reason even when a child of the agent keeps stderr open after the agent exits.
+/// Unix only: the stderr holder ends with the agent's process group, and Windows ends only the
+/// direct child (no Job Object yet, crate::process module docs), so there the holder keeps stderr
+/// open and the exit is never reported (recorded in docs/lanes/goat2_win_forge_acp_tests.md).
+#[cfg(unix)]
 #[tokio::test]
 async fn short_stderr_without_newline_reaches_the_exit_reason() {
     let dir = tempfile::tempdir().unwrap();
@@ -1903,7 +1907,12 @@ async fn continuation_byte_flood_cannot_bypass_the_frame_cap() {
 /// Final review 7-1 finding 2: a program that cannot start is named with ~ for the home folder.
 #[tokio::test]
 async fn spawn_failure_shows_home_as_tilde() {
-    let home = std::env::var("HOME").expect("HOME");
+    // The host's home: HOME, else USERPROFILE (Windows), as crate::stderr::home_directories reads.
+    let home = std::env::var("HOME")
+        .ok()
+        .filter(|home| !home.is_empty())
+        .or_else(|| std::env::var("USERPROFILE").ok())
+        .expect("HOME or USERPROFILE");
     let dir = tempfile::tempdir().unwrap();
     let mut spec = spec(dir.path(), RuntimeMode::FullAccess);
     spec.instance = Some(goat2_engine_api::ProviderTarget {
@@ -1922,7 +1931,8 @@ async fn spawn_failure_shows_home_as_tilde() {
         Ok(_) => panic!("started a missing program"),
         Err(error) => error.to_string(),
     };
-    assert!(error.contains("~/goat2-missing-acp-agent-7-1"), "{error}");
+    let shown = format!("~{}goat2-missing-acp-agent-7-1", std::path::MAIN_SEPARATOR);
+    assert!(error.contains(&shown), "{error}");
     assert!(!error.contains(&home), "{error}");
 }
 
@@ -1938,8 +1948,19 @@ async fn registry_post_settle_wake(agent: &str) {
     use goat2_engine_acp::registry::RegistryAgentFlavor;
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
-    let binary = dir.path().join("agy");
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_goat2-acp-mock-agent"), &binary).unwrap();
+    // The agy CLI by its name (`agy.exe` on Windows, which the flavor recognises too).
+    #[cfg(unix)]
+    let binary = {
+        let binary = dir.path().join("agy");
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_goat2-acp-mock-agent"), &binary).unwrap();
+        binary
+    };
+    #[cfg(windows)]
+    let binary = {
+        let binary = dir.path().join("agy.exe");
+        std::fs::copy(env!("CARGO_BIN_EXE_goat2-acp-mock-agent"), &binary).unwrap();
+        binary
+    };
     let mut steps = vec![
         json!({"update":{"sessionUpdate":"tool_call","toolCallId":"ready","title":"ready","kind":"execute","status":"completed"}}),
         json!({"respond":{"stopReason":"end_turn"}}),

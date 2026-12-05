@@ -408,6 +408,10 @@ pub async fn run_isolated_status_fetch(
     git_common_dir: &Path,
     remote_name: &str,
 ) -> Result<bool, GitCommandError> {
+    // git for Windows cannot open a verbatim (`\\?\C:\...`) path given as `--git-dir` or in
+    // `GIT_OBJECT_DIRECTORY`, and the common dir is canonical (verbatim there): hand git the plain
+    // form of the same folder (unchanged on every other OS).
+    let git_common_dir: &Path = &crate::worktree::verbatim::plain_path(git_common_dir);
     let fetch_cwd = if git_common_dir.file_name().is_some_and(|n| n == ".git") {
         git_common_dir.parent().unwrap_or(git_common_dir)
     } else {

@@ -2812,8 +2812,7 @@ mod credential_writer_tests {
         }
     }
     fn scratch() -> tempfile::TempDir {
-        let path =
-            PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache/goat2/scratch/forge");
+        let path = crate::forge::test_home().join(".cache/goat2/scratch/forge");
         std::fs::create_dir_all(&path).unwrap();
         tempfile::Builder::new()
             .prefix("writer-")

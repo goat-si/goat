@@ -2938,7 +2938,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // run_git hands these paths to git as arguments, and git for Windows cannot open a verbatim
         // (`\\?\`) one, which canonicalize gives there.
-        let base = goat2_host_testkit::verbatim::plain_path(&dir.path().canonicalize().unwrap())
+        let base = goat2_host_worktree::verbatim::plain_path(&dir.path().canonicalize().unwrap())
             .into_owned();
         let data = base.join("data");
         let seed = base.join("seed");
