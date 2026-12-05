@@ -95,6 +95,64 @@ afterEach(() => {
 });
 
 describe("V1PullRequestsScreen", () => {
+  it("continues partition cursors after the main list ends and retains membership", async () => {
+    const calls: ListInput[] = [];
+    const cursor = { updatedBefore: "2026-12-03T12:00:00Z", delivered: 1, scopeHash: "authored" };
+    installForgePort({
+      ...createTestForgePort({ enabled: true }),
+      listPullRequests: async (input) => {
+        calls.push(input);
+        if (input.involvement === "all") return listResult([OTHER]);
+        if (input.involvement === "reviewing") return listResult([TO_REVIEW]);
+        if (input.cursor) return listResult([MINE]);
+        return { ...listResult([]), continues: true, truncated: true, nextCursor: cursor };
+      },
+    });
+    await renderScreen();
+    expect(calls.map((call) => call.involvement)).toEqual(["all", "authored", "reviewing"]);
+    const button = [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Load more pull requests"));
+    expect(button).toBeDefined();
+    await act(async () => { button?.click(); });
+    await flush();
+    expect(calls.at(-1)?.cursor).toEqual(cursor);
+    expect(rowTitlesIn("authored")).toEqual(["My own change"]);
+    expect(rowTitlesIn("reviewRequested")).toEqual(["Needs my review"]);
+  });
+
+  it("only partitions successful repositories and retries a failed partition cursor", async () => {
+    const calls: ListInput[] = [];
+    let failPage = true;
+    const cursor = { updatedBefore: "2026-12-03T12:00:00Z", delivered: 1, scopeHash: "review" };
+    installForgePort({
+      ...createTestForgePort({ enabled: true }),
+      listPullRequests: async (input) => {
+        calls.push(input);
+        if (input.cwd === "/work/missing") throw new Error("Repository unavailable");
+        if (input.involvement === "all") return listResult([OTHER]);
+        if (input.involvement === "authored") return listResult([MINE]);
+        if (!input.cursor) return { ...listResult([]), continues: true, truncated: true, nextCursor: cursor };
+        if (failPage) throw new Error("Page failed");
+        return listResult([TO_REVIEW]);
+      },
+    });
+    await act(async () => {
+      root.render(<V1PullRequestsScreen projects={[...PROJECTS, { id: "missing", title: "missing", workspaceRoot: "/work/missing", archivedAt: null, deletedAt: null }]} projectsUnavailable={null} />);
+    });
+    await flush();
+    expect(calls.filter((call) => call.cwd === "/work/missing").map((call) => call.involvement)).toEqual(["all"]);
+    const loadMore = () => [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Load more pull requests"));
+    await act(async () => { loadMore()?.click(); });
+    await flush();
+    expect(container.textContent).toContain("Page failed");
+    expect(loadMore()).toBeDefined();
+    failPage = false;
+    await act(async () => { loadMore()?.click(); });
+    await flush();
+    expect(calls.filter((call) => call.cursor).map((call) => call.cursor)).toEqual([cursor, cursor]);
+    expect(rowTitlesIn("authored")).toEqual(["My own change"]);
+    expect(rowTitlesIn("reviewRequested")).toEqual(["Needs my review"]);
+    expect(container.textContent).not.toContain("Page failed");
+  });
   it("groups the All view into Authored, Review requested and Others (v1 PullRequestsPage.tsx:344)", async () => {
     const calls = installListPort();
     await renderScreen();

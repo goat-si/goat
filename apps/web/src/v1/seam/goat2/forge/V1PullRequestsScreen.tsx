@@ -67,6 +67,8 @@ const INVOLVEMENT_GROUP_LABEL_KEYS = {
   others: "pulls.group.others",
 } as const satisfies Record<PullRequestInvolvementGroupKey, string>;
 
+type PartitionPage = ProjectPullRequestPageState & { involvement: "authored" | "reviewing" };
+
 export interface V1PullRequestsScreenProps {
   readonly projects: ReadonlyArray<
     Pick<Project, "id" | "title" | "workspaceRoot" | "archivedAt" | "deletedAt">
@@ -96,6 +98,7 @@ export function V1PullRequestsScreen({
   const [entries, setEntries] = useState<ReadonlyArray<ListedPullRequest>>([]);
   const [involvementKeys, setInvolvementKeys] = useState<PullRequestInvolvementKeys | null>(null);
   const [pages, setPages] = useState<ReadonlyArray<ProjectPullRequestPageState>>([]);
+  const [partitionPages, setPartitionPages] = useState<ReadonlyArray<PartitionPage>>([]);
   const [errors, setErrors] = useState<ReadonlyArray<ProjectPullRequestError>>([]);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -155,6 +158,7 @@ export function V1PullRequestsScreen({
     const seq = ++requestSeqRef.current;
     setLoadingMore(false);
     setInvolvementKeys(null);
+    setPartitionPages([]);
     if (!enabled || projectsUnavailable !== null || workspaceProjects.length === 0) {
       setEntries([]);
       setPages([]);
@@ -207,19 +211,20 @@ export function V1PullRequestsScreen({
           limit: PULL_REQUEST_LIST_PAGE_LIMIT,
           ...(submittedQuery ? { query: submittedQuery } : {}),
         };
+        const result = await listPullRequests({ ...base, involvement: filters.involvement });
         const partitions = wantInvolvementGroups
           ? Promise.allSettled([
-              listPullRequests({ ...base, involvement: "authored" }),
-              listPullRequests({ ...base, involvement: "reviewing" }),
+              listPullRequests({ ...base, host: result.host, repository: result.repository, involvement: "authored" }),
+              listPullRequests({ ...base, host: result.host, repository: result.repository, involvement: "reviewing" }),
             ])
           : null;
-        const result = await listPullRequests({ ...base, involvement: filters.involvement });
         return { project, result, partitions: partitions ? await partitions : null };
       }),
     ).then((settled) => {
       if (cancelled || requestSeqRef.current !== seq) return;
       const batches: ReadonlyArray<ListedPullRequest>[] = [];
       const nextPages: ProjectPullRequestPageState[] = [];
+      const nextPartitionPages: PartitionPage[] = [];
       const nextErrors: ProjectPullRequestError[] = [];
       let repoProjectCount = 0;
       // Involvement groups show only when every listed project answered both partition lists;
@@ -243,6 +248,13 @@ export function V1PullRequestsScreen({
             batches.push(authoredEntries, reviewingEntries);
             for (const entry of authoredEntries) authoredKeys.add(entry.key);
             for (const entry of reviewingEntries) reviewingKeys.add(entry.key);
+            for (const [involvement, partition] of [["authored", authored.value], ["reviewing", reviewing.value]] as const) {
+              nextPartitionPages.push({
+                projectId: project.id, projectTitle: project.title, cwd: project.workspaceRoot,
+                host: result.host, repository: result.repository, involvement,
+                continues: partition.continues, truncated: partition.truncated, nextCursor: partition.nextCursor,
+              });
+            }
           } else {
             involvementComplete = false;
           }
@@ -279,6 +291,7 @@ export function V1PullRequestsScreen({
           : null,
       );
       setPages(nextPages);
+      setPartitionPages(involvementComplete ? nextPartitionPages : []);
       setErrors(surfacedErrors);
       setLoading(false);
       setHasLoadedOnce(true);
@@ -300,7 +313,9 @@ export function V1PullRequestsScreen({
     port,
   ]);
 
-  const continuablePages = pages.filter((page) => page.continues && page.nextCursor !== undefined);
+  const continuablePages = [...pages.map((page) => ({ ...page, involvement: filters.involvement, partition: false as const })),
+    ...partitionPages.map((page) => ({ ...page, partition: true as const }))]
+    .filter((page) => page.continues && page.nextCursor !== undefined);
 
   const handleLoadMore = async () => {
     const listPullRequests = port.listPullRequests;
@@ -315,7 +330,7 @@ export function V1PullRequestsScreen({
             host: page.host,
             repository: page.repository,
             state: filters.state,
-            involvement: filters.involvement,
+            involvement: page.involvement,
             limit: PULL_REQUEST_LIST_PAGE_LIMIT,
             ...(submittedQuery ? { query: submittedQuery } : {}),
             ...(page.nextCursor ? { cursor: page.nextCursor } : {}),
@@ -326,6 +341,9 @@ export function V1PullRequestsScreen({
       if (requestSeqRef.current !== seq) return;
       const appendedBatches: ReadonlyArray<ListedPullRequest>[] = [entries];
       const updatedPageByProject = new Map(pages.map((p) => [p.projectId, p]));
+      const updatedPartitions = new Map(partitionPages.map((p) => [`${p.projectId}\0${p.involvement}`, p]));
+      const authoredKeys = new Set(involvementKeys?.authored);
+      const reviewingKeys = new Set(involvementKeys?.reviewing);
       const succeededProjectIds = new Set<string>();
       const failedByProject = new Map<string, ProjectPullRequestError>();
       for (let i = 0; i < settled.length; i += 1) {
@@ -335,13 +353,18 @@ export function V1PullRequestsScreen({
         if (outcome.status === "fulfilled") {
           succeededProjectIds.add(page.projectId);
           const { result } = outcome.value;
-          appendedBatches.push(
-            buildListedPullRequests(
+          const newEntries = buildListedPullRequests(
               { id: page.projectId, title: page.projectTitle, workspaceRoot: page.cwd },
               result.items,
-            ),
-          );
-          updatedPageByProject.set(page.projectId, {
+            );
+          appendedBatches.push(newEntries);
+          if (page.partition) {
+            const keys = page.involvement === "authored" ? authoredKeys : reviewingKeys;
+            for (const entry of newEntries) keys.add(entry.key);
+            updatedPartitions.set(`${page.projectId}\0${page.involvement}`, {
+              ...page, continues: result.continues, truncated: result.truncated, nextCursor: result.nextCursor,
+            });
+          } else updatedPageByProject.set(page.projectId, {
             ...page,
             continues: result.continues,
             truncated: result.truncated,
@@ -358,6 +381,8 @@ export function V1PullRequestsScreen({
       }
       setEntries(mergeListedPullRequests(appendedBatches));
       setPages([...updatedPageByProject.values()]);
+      setPartitionPages([...updatedPartitions.values()]);
+      if (involvementKeys) setInvolvementKeys({ authored: authoredKeys, reviewing: reviewingKeys });
       setErrors((prev) => {
         const kept = prev.filter(
           (err) => !succeededProjectIds.has(err.projectId) && !failedByProject.has(err.projectId),
@@ -588,7 +613,7 @@ export function V1PullRequestsScreen({
               </div>
             ) : null}
 
-            {continuablePages.length > 0 && entries.length > 0 ? (
+            {continuablePages.length > 0 ? (
               <div className="flex justify-center py-2 text-xs text-muted-foreground">
                 {loadingMore ? (
                   <span className="inline-flex items-center gap-2">
@@ -606,7 +631,7 @@ export function V1PullRequestsScreen({
                   </Button>
                 )}
               </div>
-            ) : pages.some((page) => page.truncated) && entries.length > 0 ? (
+            ) : [...pages, ...partitionPages].some((page) => page.truncated) && entries.length > 0 ? (
               <div
                 data-pulls-truncated-notice=""
                 className="flex justify-center py-2 text-xs text-muted-foreground"
