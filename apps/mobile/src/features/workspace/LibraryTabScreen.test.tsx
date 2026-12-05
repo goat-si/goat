@@ -651,9 +651,11 @@ describe("LibraryTabScreen live production data", () => {
       "newer",
     );
     act(() => pill.click());
-    const sheet = first.host.querySelector('[data-testid="library-machine-sheet"]')!;
-    expect(sheet.textContent).toContain("Choose a machine");
-    expect(sheet.textContent).not.toContain("All machines");
+    // The same Fleet Switcher Sheet as the other tabs, without its All machines row.
+    const sheet = first.host.querySelector('[data-testid="fleet-switcher-sheet"]')!;
+    expect(sheet.textContent).toContain("Machines");
+    expect(sheet.querySelector('[data-testid="fleet-option-all"]')).toBeNull();
+    expect(sheet.querySelector('[data-testid="fleet-filter-needs_you"]')).not.toBeNull();
     const rows = Array.from(sheet.querySelectorAll('[data-testid^="fleet-machine-"]'));
     expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
       "C newer, Online",
@@ -855,5 +857,48 @@ describe("LibraryTabScreen live production data", () => {
     );
     expect(getFleetUiState().selectedEnvironmentId).toBe("machine-0");
     unmount();
+  });
+
+  it("switches Library to any machine in two taps from the health filters", () => {
+    mocks.workspace.environments = [
+      { environmentId: "studio", environmentLabel: "Mac Studio", connectionState: "connected" },
+      { environmentId: "mini", environmentLabel: "Mac mini", connectionState: "connected" },
+      { environmentId: "air", environmentLabel: "MacBook Air", connectionState: "disconnected" },
+    ];
+    mocks.cachedMachines = [
+      { id: "studio", lastActivityMs: 30, waiting: 0, running: 0 },
+      { id: "mini", lastActivityMs: 10, waiting: 2, running: 0 },
+    ];
+    for (const id of ["studio", "mini", "air"]) mocks.phoneCapabilitiesById.set(id, ["host_memory"]);
+    const { host, unmount } = renderLibrary();
+    try {
+      act(() =>
+        (host.querySelector('[data-testid="library-machine-pill"]') as HTMLButtonElement).click(),
+      );
+      const sheet = host.querySelector('[data-testid="fleet-switcher-sheet"]')!;
+      expect(sheet.querySelector('[data-testid="fleet-filter-needs_you"]')?.textContent).toBe(
+        "Needs you1",
+      );
+      expect(sheet.querySelector('[data-testid="fleet-filter-offline"]')?.textContent).toBe(
+        "Offline1",
+      );
+      act(() =>
+        (sheet.querySelector('[data-testid="fleet-filter-needs_you"]') as HTMLButtonElement).click(),
+      );
+      const rows = Array.from(host.querySelectorAll('[data-testid^="fleet-machine-"]'));
+      expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
+        "Mac mini, Needs you · 2",
+      ]);
+      act(() => (rows[0] as HTMLButtonElement).click());
+      expect(host.querySelector('[data-testid="fleet-switcher-sheet"]')).toBeNull();
+      expect(host.querySelector('[data-testid="library-machine-pill"]')?.textContent).toContain(
+        "Mac mini",
+      );
+      expect(host.querySelector('[data-testid="host-memory-browser"]')?.textContent).toBe("mini");
+      // A Library pick stays Library's own: the other tabs keep their machine filter.
+      expect(getFleetUiState().selectedEnvironmentId).toBeNull();
+    } finally {
+      unmount();
+    }
   });
 });

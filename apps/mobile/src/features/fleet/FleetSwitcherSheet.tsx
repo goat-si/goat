@@ -25,6 +25,8 @@ export interface FleetSwitcherSheetProps {
   readonly pinnedIds: ReadonlyArray<EnvironmentId>;
   readonly recentIds: ReadonlyArray<EnvironmentId>;
   readonly allowAllOption?: boolean;
+  /** Lists machines in the order given instead of the fleet order (Needs you -> Online -> Offline -> Error). */
+  readonly preserveOrder?: boolean;
   readonly onClose: () => void;
   readonly onSelectMachine: (environmentId: EnvironmentId | null) => void;
   readonly onTogglePin?: (environmentId: EnvironmentId) => void;
@@ -91,6 +93,7 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
     pinnedIds: props.pinnedIds,
     recentIds: props.recentIds,
     includeAllOption: props.allowAllOption,
+    preserveOrder: props.preserveOrder,
   });
 
   if (!props.open) return null;

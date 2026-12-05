@@ -159,11 +159,12 @@ export function filterAndSortFleetMachines(
   options: {
     readonly query: string;
     readonly filter: FleetHealthFilter;
+    /** Keep the caller's order (Library orders by its own fallback and recent activity). */
+    readonly preserveOrder?: boolean;
   },
 ): ReadonlyArray<FleetMachineSummary> {
   const normalized = options.query.trim().toLowerCase();
-  return machines
-    .filter((machine) => {
+  const matching = machines.filter((machine) => {
       if (!matchesFleetHealthFilter(machine, options.filter)) return false;
       if (normalized.length === 0) return true;
       return (
@@ -171,8 +172,8 @@ export function filterAndSortFleetMachines(
         String(machine.environmentId).toLowerCase().includes(normalized) ||
         (machine.displayUrl?.toLowerCase().includes(normalized) ?? false)
       );
-    })
-    .sort(compareFleetMachines);
+    });
+  return options.preserveOrder ? matching : matching.sort(compareFleetMachines);
 }
 
 export function buildFleetSwitcherListItems(
@@ -183,12 +184,14 @@ export function buildFleetSwitcherListItems(
     readonly pinnedIds: ReadonlyArray<EnvironmentId>;
     readonly recentIds: ReadonlyArray<EnvironmentId>;
     readonly includeAllOption?: boolean;
+    readonly preserveOrder?: boolean;
   },
 ): ReadonlyArray<FleetSwitcherListItem> {
   const counts = computeFleetCounts(machines);
   const filtered = filterAndSortFleetMachines(machines, {
     query: options.query,
     filter: options.filter,
+    preserveOrder: options.preserveOrder,
   });
   const pinnedSet = new Set<string>(options.pinnedIds.slice(0, MAX_PINNED_MACHINES).map(String));
   const items: FleetSwitcherListItem[] = [];
