@@ -584,10 +584,9 @@ mod screen_driver_tests {
             ("pi", sdk["pi"].clone(), true),
             ("omo", sdk["omo"].clone(), true),
             ("cursor", sdk["cursor"].clone(), true),
-            // OpenCode stays on the actor's own check (lane doc goat2_p0_send_gate.md): a restarted
-            // OpenCode 2 session rewrites the server's 'goat' instructions entry only at its first
-            // prompt, and server work in between can still read the old entry.
-            ("opencode", sdk["opencode"].clone(), false),
+            // OpenCode is gated since the host withdraws the memory a live session keeps in the
+            // OpenCode 2 server's 'goat' instructions entry (EngineSession::withdraw_memory).
+            ("opencode", sdk["opencode"].clone(), true),
             ("muse", sdk["muse"].clone(), true),
         ];
         for (driver, factory, gated) in built_ins {

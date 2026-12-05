@@ -323,29 +323,30 @@ async fn a_stop_while_a_gated_turn_waits_does_not_hang_and_writes_nothing() {
     turn_gate.release(1);
     assert!(turn_texts(&record).is_empty(), "{:?}", methods(&record));
 }
-/// P0-01.8 coordinator (A): OpenCode is not gated in this slice (a restarted OpenCode 2 session
-/// rewrites the server's 'goat' instructions entry only at its first prompt, and server work in
-/// between can still read the old entry), so the host keeps its own check for it; Cursor and Muse
-/// stay gated. Pinned per engine, for the factory and for a session it starts.
+/// P0-01.8: every helper engine is gated. OpenCode was not until the host could withdraw the
+/// memory a live session keeps outside the gated writes (OpenCode 2's server-side 'goat'
+/// instructions entry): `EngineSession::withdraw_memory`, `session.withdraw_memory` in the
+/// helper (helper_withdraw_memory.rs). Pinned per engine, for the factory and for a session it
+/// starts.
 #[tokio::test]
-async fn opencode_alone_of_the_helper_engines_declares_no_send_gate_support() {
+async fn every_helper_engine_declares_send_gate_support() {
     let (_dir, record) = record_file("helper-support");
-    for (driver, gated) in [
-        (EngineDriver::Cursor, true),
-        (EngineDriver::Muse, true),
-        (EngineDriver::Opencode, false),
+    for driver in [
+        EngineDriver::Cursor,
+        EngineDriver::Muse,
+        EngineDriver::Opencode,
     ] {
         let factory = HelperFactory::new(driver.clone(), launch(&record)).expect("a helper engine");
-        assert_eq!(factory.send_gate_support(), gated, "{driver:?}");
+        assert!(factory.send_gate_support(), "{driver:?}");
     }
-    // A session follows its driver: the scripted engine reporting as OpenCode is ungated.
+    // A session follows its driver: the scripted engine reporting as OpenCode is gated.
     let opencode = HelperFactory::fake(EngineDriver::Opencode, launch(&record));
-    assert!(!opencode.send_gate_support());
+    assert!(opencode.send_gate_support());
     let handle = opencode
         .start(spec("helper-support"))
         .await
         .expect("the fake helper starts");
-    assert!(!handle.session.send_gate_support());
+    assert!(handle.session.send_gate_support());
     handle.session.shutdown().await;
 }
 
