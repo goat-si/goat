@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""Select minimal affected Rust workspace crates for GOAT 2 fast PR/push CI.
+
+Uses `cargo metadata --format-version 1 --no-deps --locked` to build the workspace
+reverse-dependency graph (plus explicit cross-boundary `include_str!` edges) so
+small Rust PRs compile/check only the affected crate closure instead of all 48
+crates — critical on 4-vCPU `ubuntu-latest` runners used by contributor fork PRs.
+
+Fail-open by design on changed-path diffs (any global manifest/toolchain/CI file,
+deleted/unowned crate path, unknown non-Rust-free path, or diff failure falls back
+to `--workspace`). Fail-closed on explicit `--crates <csv>` overrides (rejects
+invalid syntax or unknown crate names with non-zero exit).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+from typing import Any
+
+CRATE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
+ZERO_SHA = "0" * 40
+
+# Paths independent of `cargo fmt` / `cargo check` (mirrors .github/workflows/ci.yml
+# and scripts/lane-merge.sh RUST_FREE + docs). Nested READMEs such as
+# `crates/goat2-parity/README.md` are intentionally NOT matched because Rust tests
+# embed them via `include_str!`.
+RUST_FREE_RE = re.compile(
+    r"^(apps/web/|apps/mobile/|apps/desktop/src/|packages/v1/|docs/|assets/|LICENSES/|"
+    r"\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)"
+)
+
+# Global Rust/CI files that always force a full `--workspace` check.
+WORKSPACE_FALLBACK_RE = re.compile(
+    r"^(?:Cargo\.toml|Cargo\.lock|rust-toolchain(?:\.toml)?|"
+    r"\.cargo/.*|\.github/workflows/ci\.yml|"
+    r"scripts/ci-select-rust-crates\.py|scripts/ci-rust-tests\.sh)$"
+)
+
+# Files whose modification warrants refreshing the hosted `ubuntu-latest` rust-cache
+# on `push` to `goat2` so contributor fork PRs restore warm dependencies.
+RUST_DEPS_CHANGED_RE = re.compile(
+    r"^(?:Cargo\.toml|Cargo\.lock|rust-toolchain(?:\.toml)?|"
+    r"\.cargo/.*|crates/[^/]+/Cargo\.toml)$"
+)
+
+# Non-crate paths embedded or consumed by specific workspace crates (`include_str!`
+# or `CARGO_MANIFEST_DIR` contract checks). Order: specific prefixes/files first.
+CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("packages/contracts-rs/", ("goat2-contracts",)),
+    ("packages/secret-redaction/", ("goat2-secret-redaction",)),
+    ("apps/engine-helper/", ("goat2-engine-sdk",)),
+    ("apps/server/", ("goat2-host-device",)),
+    ("pen/", ("goat2-host-mesh", "goat2-host", "goat2-mesh")),
+    ("scripts/fetch-cua-driver.sh", ("goat2-host-cua",)),
+    ("scripts/install-goat2-server.sh", ("goat2-host-service",)),
+    ("scripts/install-goat2-server.ps1", ("goat2-host-service",)),
+)
+
+# Implicit cross-crate edges not declared in Cargo.toml (verified `include_str!`
+# fixture embeds and wire-level parity runner).
+IMPLICIT_REVERSE_DEPS: tuple[tuple[str, str], ...] = (
+    ("goat2-screen-cell", "goat2-host-screen"),
+    ("goat2-host", "goat2-host-core"),
+    ("goat2-engine-acp", "goat2-host"),
+    ("goat2-contracts", "goat2-parity"),
+    ("goat2-host", "goat2-parity"),
+)
+
+
+def load_metadata(repo_root: pathlib.Path, metadata_path: str | None) -> dict[str, Any]:
+    if metadata_path:
+        return json.loads(pathlib.Path(metadata_path).read_text(encoding="utf-8"))
+    raw = subprocess.check_output(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"],
+        cwd=repo_root,
+        text=True,
+    )
+    return json.loads(raw)
+
+
+def build_workspace_graph(
+    meta: dict[str, Any],
+) -> tuple[dict[str, str], dict[str, set[str]]]:
+    root = pathlib.Path(meta["workspace_root"]).resolve()
+    crate_dirs: dict[str, str] = {}
+    for pkg in meta["packages"]:
+        manifest_dir = pathlib.Path(pkg["manifest_path"]).resolve().parent
+        rel_dir = os.path.relpath(manifest_dir, root).replace(os.sep, "/")
+        crate_dirs[pkg["name"]] = rel_dir
+
+    ws_names = set(crate_dirs.keys())
+    rdeps: dict[str, set[str]] = {name: set() for name in ws_names}
+    for pkg in meta["packages"]:
+        pkg_name = pkg["name"]
+        for dep in pkg.get("dependencies", []):
+            dep_name = dep.get("name")
+            if dep_name in ws_names and dep_name != pkg_name:
+                rdeps[dep_name].add(pkg_name)
+
+    for src, dst in IMPLICIT_REVERSE_DEPS:
+        if src in ws_names and dst in ws_names:
+            rdeps[src].add(dst)
+
+    return crate_dirs, rdeps
+
+
+def expand_rdeps(seeds: set[str], rdeps: dict[str, set[str]]) -> list[str]:
+    seen = set(seeds)
+    stack = list(seeds)
+    while stack:
+        cur = stack.pop()
+        for nxt in rdeps.get(cur, ()):
+            if nxt not in seen:
+                seen.add(nxt)
+                stack.append(nxt)
+    return sorted(seen)
+
+
+def compute_git_diff_paths(
+    repo_root: pathlib.Path, event: str, before_sha: str
+) -> tuple[list[str] | None, str | None]:
+    def run_git(*git_args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *git_args],
+            cwd=repo_root,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    if event == "pull_request":
+        if run_git("rev-parse", "--verify", "HEAD^1").returncode != 0:
+            return None, "missing-head-parent"
+        diff = run_git("-c", "core.quotepath=false", "diff", "--name-only", "HEAD^1", "HEAD")
+        if diff.returncode != 0:
+            return None, "git-diff-failed"
+        return [line.strip() for line in diff.stdout.splitlines() if line.strip()], None
+
+    if event == "push":
+        if not HEX40_RE.match(before_sha) or before_sha == ZERO_SHA:
+            return None, "no-before-sha"
+        if run_git("cat-file", "-e", f"{before_sha}^{{commit}}").returncode != 0:
+            fetched = run_git("fetch", "--no-tags", "--depth=1", "origin", before_sha)
+            if fetched.returncode != 0:
+                return None, "fetch-before-sha-failed"
+        diff = run_git("-c", "core.quotepath=false", "diff", "--name-only", before_sha, "HEAD")
+        if diff.returncode != 0:
+            return None, "git-diff-failed"
+        return [line.strip() for line in diff.stdout.splitlines() if line.strip()], None
+
+    return None, f"unhandled-event:{event}"
+
+
+def select_from_explicit_crates(
+    raw_crates: str,
+    ws_names: set[str],
+    rdeps: dict[str, set[str]],
+    include_rdeps: bool,
+) -> dict[str, Any]:
+    tokens = [t.strip() for t in re.split(r"[,\s]+", raw_crates) if t.strip()]
+    if not tokens:
+        raise ValueError("explicit --crates list is empty")
+
+    invalid_syntax = [t for t in tokens if not CRATE_NAME_RE.match(t)]
+    if invalid_syntax:
+        raise ValueError(f"invalid crate name syntax: {', '.join(invalid_syntax)}")
+
+    unknown = sorted({t for t in tokens if t not in ws_names})
+    if unknown:
+        raise ValueError(f"unknown workspace crate(s): {', '.join(unknown)}")
+
+    touched = sorted(set(tokens))
+    crates = expand_rdeps(set(touched), rdeps) if include_rdeps else touched
+    check_args = [arg for c in crates for arg in ("-p", c)]
+    return {
+        "rust": True,
+        "mode": "scoped",
+        "crates": crates,
+        "touched": touched,
+        "check_args": check_args,
+        "rust_deps_changed": False,
+        "reason": "explicit-crates",
+    }
+
+
+def select_from_changed_paths(
+    paths: list[str],
+    crate_dirs: dict[str, str],
+    rdeps: dict[str, set[str]],
+    force_workspace: bool,
+    include_rdeps: bool,
+) -> dict[str, Any]:
+    normalized = [p.strip().removeprefix("./") for p in paths if p.strip()]
+    if not normalized:
+        return {
+            "rust": True,
+            "mode": "workspace",
+            "crates": sorted(crate_dirs.keys()),
+            "touched": [],
+            "check_args": ["--workspace"],
+            "rust_deps_changed": False,
+            "reason": "empty-diff",
+        }
+
+    ws_names = set(crate_dirs.keys())
+    dir_items = sorted(crate_dirs.items(), key=lambda kv: len(kv[1]), reverse=True)
+    touched: set[str] = set()
+    fallback_reasons: list[str] = []
+    rust_deps_changed = False
+
+    for path in normalized:
+        if RUST_DEPS_CHANGED_RE.match(path):
+            rust_deps_changed = True
+
+        if WORKSPACE_FALLBACK_RE.match(path):
+            fallback_reasons.append(f"global:{path}")
+            continue
+
+        if RUST_FREE_RE.match(path):
+            continue
+
+        matched_crate = False
+        for name, rel_dir in dir_items:
+            if path == rel_dir or path.startswith(rel_dir + "/"):
+                touched.add(name)
+                matched_crate = True
+                break
+        if matched_crate:
+            continue
+
+        if path.startswith("crates/"):
+            fallback_reasons.append(f"unowned-crate:{path}")
+            continue
+
+        matched_boundary = False
+        for prefix, mapped in CROSS_BOUNDARY_PATH_CRATES:
+            if (prefix.endswith("/") and path.startswith(prefix)) or path == prefix:
+                for crate in mapped:
+                    if crate in ws_names:
+                        touched.add(crate)
+                matched_boundary = True
+                break
+        if matched_boundary:
+            continue
+
+        fallback_reasons.append(f"unmapped:{path}")
+
+    touched_sorted = sorted(touched)
+    if force_workspace:
+        fallback_reasons.insert(0, "forced-workspace")
+
+    if fallback_reasons:
+        return {
+            "rust": True,
+            "mode": "workspace",
+            "crates": sorted(ws_names),
+            "touched": touched_sorted,
+            "check_args": ["--workspace"],
+            "rust_deps_changed": rust_deps_changed,
+            "reason": fallback_reasons[0],
+        }
+
+    if not touched_sorted:
+        return {
+            "rust": False,
+            "mode": "none",
+            "crates": [],
+            "touched": [],
+            "check_args": [],
+            "rust_deps_changed": rust_deps_changed,
+            "reason": "rust-free",
+        }
+
+    crates = expand_rdeps(touched, rdeps) if include_rdeps else touched_sorted
+    if len(crates) >= len(ws_names):
+        return {
+            "rust": True,
+            "mode": "workspace",
+            "crates": sorted(ws_names),
+            "touched": touched_sorted,
+            "check_args": ["--workspace"],
+            "rust_deps_changed": rust_deps_changed,
+            "reason": "full-closure",
+        }
+
+    return {
+        "rust": True,
+        "mode": "scoped",
+        "crates": crates,
+        "touched": touched_sorted,
+        "check_args": [arg for c in crates for arg in ("-p", c)],
+        "rust_deps_changed": rust_deps_changed,
+        "reason": f"scoped:{len(crates)}/{len(ws_names)}",
+    }
+
+
+def format_output(result: dict[str, Any], fmt: str) -> str:
+    if fmt == "json":
+        return json.dumps(result, sort_keys=True)
+    if fmt == "github-output":
+        lines = [
+            f"rust={'true' if result['rust'] else 'false'}",
+            f"mode={result['mode']}",
+            f"crates={' '.join(result['crates'])}",
+            f"touched={' '.join(result['touched'])}",
+            f"check_args={' '.join(result['check_args'])}",
+            f"rust_deps_changed={'true' if result['rust_deps_changed'] else 'false'}",
+            f"reason={result['reason']}",
+        ]
+        return "\n".join(lines)
+    raise ValueError(f"unsupported format: {fmt}")
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Select affected GOAT 2 Rust crates for CI.")
+    parser.add_argument("--repo-root", default=".", help="Workspace root directory")
+    parser.add_argument("--metadata", help="Optional precomputed cargo metadata JSON file")
+    parser.add_argument("--changed-file", action="append", default=[], help="Changed repo path")
+    parser.add_argument("--changed-stdin", action="store_true", help="Read changed paths from stdin")
+    parser.add_argument("--git-diff", action="store_true", help="Compute changed paths from git diff")
+    parser.add_argument("--event", default="", help="GitHub event name for --git-diff")
+    parser.add_argument("--before-sha", default="", help="GitHub push before SHA for --git-diff")
+    parser.add_argument("--crates", default=None, help="Explicit CSV crate override (fail-closed)")
+    parser.add_argument("--force-workspace", action="store_true", help="Force --workspace check")
+    parser.add_argument("--include-rdeps", dest="include_rdeps", action="store_true", default=None)
+    parser.add_argument("--no-rdeps", dest="include_rdeps", action="store_false")
+    parser.add_argument("--format", choices=("json", "github-output"), default="json")
+    args = parser.parse_args(argv)
+
+    repo_root = pathlib.Path(args.repo_root).resolve()
+    try:
+        meta = load_metadata(repo_root, args.metadata)
+        crate_dirs, rdeps = build_workspace_graph(meta)
+    except Exception as exc:
+        if args.crates is not None:
+            print(f"ci-select-rust-crates: metadata error: {exc}", file=sys.stderr)
+            return 2
+        fallback = {
+            "rust": True,
+            "mode": "workspace",
+            "crates": [],
+            "touched": [],
+            "check_args": ["--workspace"],
+            "rust_deps_changed": False,
+            "reason": f"metadata-error:{type(exc).__name__}",
+        }
+        print(format_output(fallback, args.format))
+        return 0
+
+    if args.crates is not None:
+        include_rdeps = False if args.include_rdeps is None else args.include_rdeps
+        try:
+            result = select_from_explicit_crates(
+                args.crates, set(crate_dirs.keys()), rdeps, include_rdeps
+            )
+        except ValueError as exc:
+            print(f"ci-select-rust-crates: {exc}", file=sys.stderr)
+            return 2
+        print(format_output(result, args.format))
+        return 0
+
+    changed: list[str] = list(args.changed_file)
+    if args.changed_stdin:
+        changed.extend(sys.stdin.read().splitlines())
+    elif args.git_diff:
+        diff_paths, diff_err = compute_git_diff_paths(repo_root, args.event, args.before_sha)
+        if diff_err is not None or diff_paths is None:
+            result = {
+                "rust": True,
+                "mode": "workspace",
+                "crates": sorted(crate_dirs.keys()),
+                "touched": [],
+                "check_args": ["--workspace"],
+                "rust_deps_changed": False,
+                "reason": diff_err or "diff-error",
+            }
+            print(format_output(result, args.format))
+            return 0
+        changed.extend(diff_paths)
+
+    include_rdeps = True if args.include_rdeps is None else args.include_rdeps
+    result = select_from_changed_paths(
+        changed,
+        crate_dirs,
+        rdeps,
+        force_workspace=args.force_workspace,
+        include_rdeps=include_rdeps,
+    )
+    print(format_output(result, args.format))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
