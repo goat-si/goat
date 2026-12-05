@@ -189,8 +189,20 @@ impl Layout {
         let mut note = None;
         if !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit()) {
             let aside = parent.join(format!(".{}.next.{id}", self.label));
-            let swapped = fs::read_to_string(self.dir().join(INSTALL_ID))
-                .is_ok_and(|current| current.trim() == id);
+            // Only a missing id proves the swap did not happen (or was reverted); any other read
+            // error leaves the state unknown, so keep the journal and the copy aside.
+            let id_path = self.dir().join(INSTALL_ID);
+            let swapped = match fs::read_to_string(&id_path) {
+                Ok(current) => current.trim() == id,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                Err(e) => {
+                    return Err(format!(
+                        "cannot tell whether an interrupted update swapped {}: {}: {e}",
+                        self.dir().display(),
+                        id_path.display()
+                    ));
+                }
+            };
             if swapped && fs::symlink_metadata(&aside).is_ok_and(|m| m.is_dir()) {
                 let version = read_marker(&aside).unwrap_or_else(|_| "unknown".into());
                 self.keep_previous(&aside)?;
@@ -228,15 +240,24 @@ impl Layout {
     }
 
     /// Staging and trash folders a crashed run left for this label (the caller holds its lock).
+    /// Runs after `recover` kept any copy worth keeping; trash under previous/ is swept too.
     fn remove_leftovers(&self, parent: &Path) -> Result<(), String> {
         let next = format!(".{}.next.", self.label);
         let trash = format!(".{}.trash.", self.label);
-        for entry in fs::read_dir(parent).map_err(|e| format!("{}: {e}", parent.display()))? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with(&next) || name.starts_with(&trash) {
-                remove_tree(&entry.path())?;
+        let previous = self.root.join(PREVIOUS_DIR);
+        for folder in [parent, previous.as_path()] {
+            let entries = match fs::read_dir(folder) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("{}: {e}", folder.display())),
+                Ok(entries) => entries,
+            };
+            for entry in entries {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with(&next) || name.starts_with(&trash) {
+                    remove_tree(&entry.path())?;
+                }
             }
         }
         Ok(())
