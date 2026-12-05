@@ -393,3 +393,20 @@ The filter now reads live project activity when its menu is open or when two or 
 | 30 matching projects reset | 252 / 17 | 233 / 17 |
 
 The focused unit run passed 42 tests and the project-scope Playwright run passed both cases. In the real mesh run the return/focus interactions took 1.6/0.1 ms and the visible phases recorded 0/0/1/0/4 long tasks. All 10,000 cards rendered in 709.1 ms. The host logged its final socket flush 169.8 ms after the page received the reset marker. The page received caught-up 429.8 ms after that flush and painted the complete list 109.5 ms later. Both clocks ran on lidge. These intervals include scheduling and socket backpressure.
+
+Slice 10 landed as `07b59580bbd`. On that squash the default churn profile attributed 381 ms to cardSelectors.ts (including the worker index built for bot rows), 366 ms to the store's writeCard and 339 ms to partitionDelta. They are separate call paths. The entire sidebarPartitionCache module accounted for 526 ms including partitionDelta and shell derivation. A second run stored and retained 589 remote read positions. The remote-read sync path then took 292 ms during churn and 3 ms during reset.
+
+### Q21 slice 11 — bot rows on card publications
+
+The app previously rebuilt an index of bots, workers and remote parent nodes to read the bot rows. Now the bot selector owns its ordered membership, and the worker selector builds its index when queried. Unrelated direct replacements reuse membership. Replacing an existing bot rebuilds winners from the ordered bot keys, so a later duplicate still wins. Structural or unknown changes rebuild from the current record. Each revision reads a bot's configured session card from that revision, including profiles that point to a plain thread.
+
+The parent enumerated the map twice for one unrelated replacement. The new selector enumerated it zero times for that change and for an existing bot replacement. A 1,600-step comparison with the code from 07b59580bbd matched row values and order. Forced collection covered the previous raw maps, the last closed consumer, a replaced bot and a replaced preferred session card while current rows were held. Terra xhigh approved 4a9d524b54. A separate structural test verified deletion and reinsertion of a duplicate winner and immutability of the earlier rows.
+
+| Production Q5 mesh-scale, median of three (min–max) | 07b59580bbd | 4a9d524b54 |
+|---|---:|---:|
+| Churn main-thread ms | 2,684 (2,637–2,692) | 2,343 (2,287–2,355) |
+| Churn React commits | 147 | 147 |
+| Reset main-thread ms | 175 (168–177) | 174 (173–176) |
+| Reset React commits | 12 | 12 |
+
+Inclusive churn CPU in cardSelectors.ts fell from 381 to 1 ms. Chromium passed worker-panel navigation and the bot chat/worker separation case. A third existing board case expected three entries in the removed Now strip and failed on both revisions. The current BotSidebar and BotsRail unit suites explicitly assert its absence and passed all 13 cases. The worker navigation test now matches the exact Tasks heading. The selector/host/UI unit run passed 79 tests, the structural selector suite passed seven, and the dedicated store streaming performance case passed. Real mesh passed 30 of 35 gates, with 1.5/0.1 ms first interactions, 1/0/1/0/2 visible long tasks, 7.65% hidden CPU, and a 633.9 ms reset (530.7 ms through caught-up and 103.2 ms through paint).
