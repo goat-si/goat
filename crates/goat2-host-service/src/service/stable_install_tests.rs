@@ -291,7 +291,11 @@ fn managed_source_recognizes_versions_and_stable_copies_only() {
     fs::write(dev.join(HOST), "dev").unwrap();
     assert_eq!(managed_source(&dev.join(HOST)), None);
     fs::write(v1.join("goat2-pen"), "pen").unwrap();
-    assert_eq!(managed_source(&v1.join("goat2-pen")), None, "only goat2-host");
+    assert_eq!(
+        managed_source(&v1.join("goat2-pen")),
+        None,
+        "only goat2-host"
+    );
     // A current/<label> folder without its marker is not a stable copy.
     let fake = prefix.join("current/si.goat.goat2.host");
     fs::create_dir_all(&fake).unwrap();

@@ -2004,7 +2004,13 @@ mod tests {
         fs::create_dir_all(&target).unwrap();
         fs::write(target.join("goat2-host"), b"one").unwrap();
         let layout = Layout::new(prefix, "si.goat.goat2.host").unwrap();
-        layout.prepare(&target, "1").unwrap().activate().unwrap().commit().unwrap();
+        layout
+            .prepare(&target, "1")
+            .unwrap()
+            .activate()
+            .unwrap()
+            .commit()
+            .unwrap();
         let mut status = serde_json::json!({"running":true,"server":{"version":"1"},"registeredExe":layout.exe()});
         assert!(service_is_current(&status, prefix, &target, "1"));
         // The stable copy holds another version than the one being installed.
