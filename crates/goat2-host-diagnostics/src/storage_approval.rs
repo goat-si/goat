@@ -200,6 +200,13 @@ pub struct TokenView<'a> {
     pub state: ExecutionState<'a>,
 }
 
+/// Host-internal client-key result. Never expose the stored paths to a client.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ClientKeyView<'a> {
+    pub token: &'a str,
+    pub plan: TokenView<'a>,
+}
+
 // Reserve worst-case JSON for terminal results at issue time so finishing after effects
 // does not fail merely because the ledger filled up in the meantime.
 fn within_budget(ledger: &ConsentLedger) -> bool {
@@ -400,6 +407,39 @@ impl ConsentLedger {
         }
         *self = candidate;
         Ok(())
+    }
+
+    /// Resolve a client key across all threads in the authenticated environment.
+    /// Ambiguous keys fail before applying the optional thread check. A retained
+    /// but expired request fails stale; None means there is no retained key.
+    pub fn lookup_by_client_key(
+        &self,
+        environment: &str,
+        client_request_id: &str,
+        expected_thread: Option<&str>,
+        now_ms: u64,
+    ) -> Result<Option<ClientKeyView<'_>>, &'static str> {
+        if !valid_scope(environment)
+            || !valid_scope(client_request_id)
+            || expected_thread.is_some_and(|thread| !valid_scope(thread))
+        {
+            return Err(CONSENT_STALE);
+        }
+        let mut matches = self.records.iter().filter(|r| {
+            r.environment == environment
+                && r.client_request_id.as_deref() == Some(client_request_id)
+        });
+        let Some(record) = matches.next() else {
+            return Ok(None);
+        };
+        if matches.next().is_some() {
+            return Err(CONSENT_STALE);
+        }
+        let plan = self.lookup_token(&record.token, environment, expected_thread, now_ms)?;
+        Ok(Some(ClientKeyView {
+            token: &record.token,
+            plan,
+        }))
     }
 
     /// Look up an opaque token after authenticating its host environment. A supplied
@@ -1019,6 +1059,49 @@ mod tests {
                 None,
                 10 + CONSENT_TTL_MS + RESULT_RETENTION_MS
             ),
+            Err(CONSENT_STALE)
+        );
+    }
+    #[test]
+    fn storage_approval_client_key_lookup_checks_scope_ambiguity_and_expiry() {
+        let plan = [item("a", "/a")];
+        let mut ledger = ConsentLedger::default();
+        let issue = |environment, thread_id, request_id| IdempotentIssue {
+            environment,
+            thread_id,
+            client_request_id: "client",
+            request_id,
+            items: &plan,
+            now_ms: 10,
+        };
+        let receipt = ledger
+            .issue_idempotent(issue("host", "thread", "request"))
+            .unwrap();
+        let found = ledger
+            .lookup_by_client_key("host", "client", None, 11)
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.token, receipt.token);
+        assert_eq!(found.plan.thread_id, "thread");
+        assert_eq!(found.plan.request_id, "request");
+        assert_eq!(found.plan.items, &plan);
+        assert_eq!(
+            ledger.lookup_by_client_key("other", "client", None, 11),
+            Ok(None)
+        );
+        assert_eq!(
+            ledger.lookup_by_client_key("host", "client", Some("other"), 11),
+            Err(CONSENT_STALE)
+        );
+        assert_eq!(
+            ledger.lookup_by_client_key("host", "client", None, 10 + CONSENT_TTL_MS),
+            Err(CONSENT_STALE)
+        );
+        ledger
+            .issue_idempotent(issue("host", "other-thread", "other-request"))
+            .unwrap();
+        assert_eq!(
+            ledger.lookup_by_client_key("host", "client", Some("thread"), 11),
             Err(CONSENT_STALE)
         );
     }
