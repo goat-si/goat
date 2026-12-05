@@ -94,11 +94,34 @@ impl Machine {
             path,
             &format!(
                 "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then cat '{}'; exit 0; fi\n\
+                 if [ \"$1\" = link ] || [ \"$1\" = status ]; then cat '{}' 2>/dev/null || exit 1; exit 0; fi\n\
                  echo \"{label} $*\" >> '{}'\n[ \"$1\" = update ] || exit 1\n{update}\n",
                 state.display(),
+                path.with_extension("role").display(),
                 self.log.display()
             ),
         );
+    }
+
+    /// What the fake OpenCodex at `path` answers to `ocx link status --json` (no file: it fails).
+    fn role(&self, path: &Path, json: Option<&str>) {
+        let file = path.with_extension("role");
+        match json {
+            Some(json) => std::fs::write(file, json).unwrap(),
+            None => {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
+
+    /// OpenCodex installed with `bun add -g` (~/.bun/bin/ocx into bun's global node_modules).
+    fn bun_ocx(&self, version: &str, on_update: OnUpdate) -> (PathBuf, PathBuf) {
+        let entry = self
+            .home
+            .join(".bun/install/global/node_modules/@bitkyc08/opencodex/bin/ocx.mjs");
+        self.runtime(&entry, "bun-ocx", version, on_update);
+        link(&entry, &self.home.join(".bun/bin/ocx"));
+        (self.home.join(".bun/bin"), entry)
     }
 
     /// An npm global prefix with `ocx` from `@bitkyc08/opencodex` and its own npm, whose registry
@@ -323,6 +346,84 @@ async fn npm_and_desktop_opencodex_are_two_rows_and_only_the_npm_one_updates() {
 
 fn home_and_children() -> Vec<MockTargetBehavior> {
     home_and_children_rows()
+}
+
+/// Review R2 P1: `ocx update` on an npm or pnpm install always takes the newest release through
+/// its own manager (OpenCodex 2.100.14 bin/ocx.mjs:341-345), so GOAT cannot hold it to the
+/// offered version or the owning registry: such an install is shown, never updated.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_npm_opencodex_is_never_updated_unpinned() {
+    let m = Machine::new();
+    let bin = m.npm_ocx("2.100.12", OnUpdate::Bump("2.100.14"), "2.100.14");
+    m.role(&bin.join("../lib/node_modules/@bitkyc08/opencodex/bin/ocx.mjs"), Some("{}"));
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let ocx = entry(&rows, OPENCODEX_RUNTIME);
+    assert!(!ocx.selectable, "{ocx:?}");
+    assert!(ocx.reason.as_deref().unwrap_or("").contains("ocx update"), "{ocx:?}");
+    assert!(live.apply_runtime_update(&local(), ocx).await.is_err());
+    assert_eq!(m.changes(), "", "an unpinned ocx update ran");
+}
+
+/// Review R2 P1: a machine whose OpenCodex role cannot be read may be a Child; it is not offered.
+/// One that answers without a role is standalone and is.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_opencodex_role_is_not_offered() {
+    let m = Machine::new();
+    let (bin, entry_path) = m.bun_ocx("2.100.12", OnUpdate::Bump("2.100.14"));
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let unknown = rows(&live).await;
+    let ocx = entry(&unknown, OPENCODEX_RUNTIME);
+    assert!(!ocx.selectable, "{ocx:?}");
+    assert!(ocx.reason.as_deref().unwrap_or("").contains("role"), "{ocx:?}");
+    m.role(&entry_path, Some("{\"link\":null}"));
+    let standalone = rows(&live).await;
+    let ocx = entry(&standalone, OPENCODEX_RUNTIME);
+    assert!(ocx.selectable, "{ocx:?}");
+    assert_eq!(ocx.open_codex_role, None);
+}
+
+/// Review R2 P1: apply reads the role again and refuses when it is no longer the checked one.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_opencodex_whose_role_changed_since_the_check_is_not_updated() {
+    let m = Machine::new();
+    let (bin, entry_path) = m.bun_ocx("2.100.12", OnUpdate::Bump("2.100.14"));
+    m.role(&entry_path, Some("{\"link\":{\"role\":\"home\"}}"));
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let ocx = entry(&rows, OPENCODEX_RUNTIME);
+    assert_eq!(ocx.open_codex_role, Some(OpenCodexRole::Home));
+    m.role(&entry_path, Some("{\"link\":{\"role\":\"child\"}}"));
+    let err = live.apply_runtime_update(&local(), ocx).await.unwrap_err();
+    assert!(err.contains("role"), "{err}");
+    m.role(&entry_path, None);
+    let err = live.apply_runtime_update(&local(), ocx).await.unwrap_err();
+    assert!(err.contains("role"), "{err}");
+    assert_eq!(m.changes(), "");
+}
+
+/// A bun install goes to exactly the offered version through ocx's orchestrated update.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_bun_opencodex_updates_pinned_to_the_offered_version() {
+    let m = Machine::new();
+    let (bin, entry_path) = m.bun_ocx("2.100.12", OnUpdate::Bump("2.100.14"));
+    m.role(&entry_path, Some("{\"link\":{\"role\":\"home\"}}"));
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let outcome = live
+        .apply_runtime_update(&local(), entry(&rows, OPENCODEX_RUNTIME))
+        .await
+        .unwrap();
+    assert_eq!(outcome.to_version.as_deref(), Some("2.100.14"));
+    assert_eq!(m.changes(), "bun-ocx update --yes --json --version 2.100.14\n");
 }
 
 /// Review R1 P1: `ocx update` cannot be pinned, so right before it runs the owning npm is asked
