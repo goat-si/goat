@@ -538,10 +538,18 @@ impl Host {
         let Some(card) = self.inner.store.card(thread_id) else {
             return false;
         };
+        self.supplied_card_in_plan_mode(&card)
+    }
+
+    /// Evaluate the exact card being served, without reloading its fold from the store.
+    pub(crate) fn supplied_card_in_plan_mode(&self, card: &ThreadCard) -> bool {
+        if !self.inner.opts.plan_mode_enabled {
+            return false;
+        }
         if let Some(mode) = &card.engine.interaction_mode {
             return !matches!(mode, goat2_contracts::ProviderInteractionMode::Default);
         }
-        if crate::core::is_plan_mode_card(&card) {
+        if crate::core::is_plan_mode_card(card) {
             return true;
         }
         self.inner

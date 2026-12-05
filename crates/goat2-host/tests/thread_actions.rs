@@ -1014,13 +1014,10 @@ fn snooze_settle_and_auto_settle_survive_a_restart() {
     assert_eq!(snoozed_card.snoozed_until, Some(format_ms(wake)));
     assert!(effective_snoozed(&snoozed_card, now_ms()));
     assert_eq!(snoozed_card.settled_override, None);
-    // The sweep and the settle it causes ask the store seam for no thread log: the only reads
-    // are host startup's command dedupe (lane E, core/commands.rs rebuild_dedupe), which reads
-    // each of the newest 50 threads (here every thread, the main bot's too) once. The
-    // settled-by-sweep thread was read no more often.
+    // Only the two threads changed after creation could have input.accepted lines for
+    // startup dedupe. Neither the creation-only quiet thread nor the main bot needs a read.
     assert!(ids.iter().all(|id| every_card.contains(id)));
-    let expected: std::collections::HashMap<ThreadId, usize> =
-        every_card.into_iter().map(|id| (id, 1)).collect();
+    let expected = std::collections::HashMap::from([(snoozed.clone(), 1), (settled.clone(), 1)]);
     assert_eq!(body_reads, expected);
     assert_eq!(
         settled_card.settled_override,
