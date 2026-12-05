@@ -4792,6 +4792,7 @@ async fn do_replay(
             return None;
         }
     };
+    let had_reset = replay.reset.is_some();
     if let Some(reason) = replay.reset {
         send(
             tx,
@@ -4862,7 +4863,11 @@ async fn do_replay(
         None => host
             .store()
             .card(id)
-            .map(|raw| Box::new(host.serve_card(raw))),
+            .map(|raw| host.serve_card(raw))
+            .filter(|served| {
+                (!fresh && !had_reset) || served.start_hold.is_some() || served.run_stop.is_some()
+            })
+            .map(Box::new),
     };
     send(
         tx,
