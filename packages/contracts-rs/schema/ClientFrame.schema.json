@@ -329,6 +329,28 @@
       ],
       "type": "string"
     },
+    "ClientPreferencesPatch": {
+      "additionalProperties": false,
+      "properties": {
+        "defaultModelSelection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClosedModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "onboardingCompletedAt": {
+          "type": "string"
+        },
+        "onboardingStartedAt": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "ClosedMachineRef": {
       "additionalProperties": false,
       "properties": {
@@ -4832,6 +4854,60 @@
       "required": [
         "type",
         "reqId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "client_settings_get",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "patch": {
+          "$ref": "#/$defs/ClientPreferencesPatch"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "client_settings_update",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "patch"
       ],
       "type": "object"
     },

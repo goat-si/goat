@@ -1078,6 +1078,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // - Host-local settings, MCP, global skill deletion, and raw secret vault CRUD
         | ClientFrame::UpdateSettings { .. }
         // - This machine's keyboard shortcuts (desktop Settings > Shortcuts; phones have none, PRD part9)
+        | ClientFrame::ClientSettingsGet { .. }
+        | ClientFrame::ClientSettingsUpdate { .. }
         | ClientFrame::KeybindingsGet { .. }
         | ClientFrame::MeasureStorage { .. }
         | ClientFrame::KeybindingsSave { .. }

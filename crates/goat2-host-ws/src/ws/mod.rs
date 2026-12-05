@@ -1884,13 +1884,26 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     }
                                 });
                             }
+                            ClientFrame::ClientSettingsGet { req_id, .. } => {
+                                let reply = match app.host.read_client_preferences() {
+                                    Ok(value) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue {
+                                        onboarding_started_at: value.onboarding_started_at,
+                                        onboarding_completed_at: value.onboarding_completed_at,
+                                        default_model_selection: value.default_model_selection,
+                                        main_bot_model_chosen_by_person: app.host.main_bot_model_chosen_by_person(),
+                                        ..Default::default()
+                                    }),
+                                    Err(error) => HostFrame::command_err(req_id, *error),
+                                };
+                                send(&tx, reply);
+                            }
                             ClientFrame::MeasureStorage { req_id, .. } => {
                                 let host = app.host.clone();
                                 let tx = tx.clone();
                                 tokio::spawn(async move {
                                     let reply = match storage_measure::measure(host.storage_measure_dir()).await {
                                         Ok(measurement) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue {
-                                            storage_measurement: Some(measurement),
+                                            storage_measurement: Some(Box::new(measurement)),
                                             ..Default::default()
                                         }),
                                         Err(error) => HostFrame::command_err(req_id, error),

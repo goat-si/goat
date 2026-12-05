@@ -2117,6 +2117,9 @@
             "null"
           ]
         },
+        "defaultModelSelection": {
+          "$ref": "#/$defs/ModelSelection"
+        },
         "deleteReceipt": {
           "$ref": "#/$defs/ThreadDeleteReceipt",
           "description": "Soft-delete recovery receipt returned by `delete_thread` when 7-day soft-delete is active."
@@ -2245,6 +2248,12 @@
         },
         "machineNewThreadOptions": {
           "$ref": "#/$defs/MachineNewThreadOptions"
+        },
+        "mainBotModelChosenByPerson": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "mcpCallTool": {
           "anyOf": [
@@ -2498,6 +2507,13 @@
               "type": "null"
             }
           ]
+        },
+        "onboardingCompletedAt": {
+          "type": "string"
+        },
+        "onboardingStartedAt": {
+          "description": "Local client preferences, returned flat for client_settings_get/update.",
+          "type": "string"
         },
         "opencodexSync": {
           "$ref": "#/$defs/OpenCodexSyncResult",

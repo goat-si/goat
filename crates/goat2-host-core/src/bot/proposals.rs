@@ -373,7 +373,7 @@ pub(crate) async fn resolve(
         }
         value.bot_id = Some(profile.bot_id.clone());
         value.thread_id = Some(profile.session_thread_id.clone());
-        value.bot = Some(profile);
+        value.bot = Some(Box::new(profile));
     }
     Ok(value)
 }

@@ -299,7 +299,7 @@ async fn update_bot_checks_the_byte_cap_saves_and_moves_the_bot_thread_model() {
         &std::fs::read(t.dir.path().join("bots").join(format!("{}.json", b.bot_id))).unwrap(),
     )
     .unwrap();
-    assert_eq!(saved, bot2);
+    assert_eq!(saved, *bot2);
     assert_eq!(
         t.host
             .store()
