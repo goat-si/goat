@@ -200,6 +200,7 @@ mod tests {
             created_by: None,
             sender_thread_id: None,
             creation_source: None,
+            model_override: None,
         }
     }
     fn ids(items: &[QueuedInput]) -> Vec<InputId> {

@@ -158,6 +158,7 @@ mod tests {
                 stopped_by: None,
                 reason: None,
                 token_usage: None,
+                model_unavailable: None,
             }),
         )];
         let error = prepare(&store, &source, &target, &lines, Some(&run)).unwrap_err();

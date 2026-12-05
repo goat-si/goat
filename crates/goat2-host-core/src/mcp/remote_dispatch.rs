@@ -1173,6 +1173,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS].
     supports_ui_thread_commands: bool,
+    /// Peer advertises [goat2_contracts::BOT_MODEL_POLICY_CAPABILITY] (S5c-C1b).
+    supports_bot_model_policy: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_INTERACTION].
     supports_ui_thread_interaction: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_DELETE_ARCHIVE].
@@ -1404,6 +1406,11 @@ async fn open_and_handshake_peer_rpc(
         supports_ui_mark_read,
         supports_ui_attachments,
         supports_ui_thread_commands,
+        supports_bot_model_policy: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_contracts::BOT_MODEL_POLICY_CAPABILITY),
         supports_ui_thread_interaction: hello
             .hello
             .capabilities
@@ -2524,6 +2531,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 .clone()
                 .map(|k| format!("mcp:{}:launch:{k}", caller.thread_id))
                 .unwrap_or_else(|| format!("mcp:{}:launch", card.id)),
+            model_override: None,
         };
         match ask(host, &card.id, |tx| Msg::Input(input, tx)).await {
             Ok(InputAck { run_id: rid, .. }) => {
@@ -4593,6 +4601,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                 attachments: Vec::new(),
                 mode: None,
                 client_request_id: req_key,
+                model_override: None,
             };
             if let Err(r) = ask(host, &binding.launcher_thread_id, |tx| Msg::Wake(wake, tx)).await {
                 return SurfaceResult::err(ErrorCode::Internal, "internal", r.message, true);
@@ -6263,6 +6272,28 @@ pub(crate) async fn ui_thread_control(
             }
         )));
     }
+    // A peer without the bot model policy would ignore a one-reply override and answer on the
+    // thread's own model: refuse it here, before anything is sent.
+    if matches!(
+        &frame,
+        goat2_contracts::ClientFrame::SendInput {
+            model_override: Some(_),
+            ..
+        }
+    ) && !client.supports_bot_model_policy
+    {
+        return Err(crate::api::command_error(
+            crate::api::Reason::NotAvailable,
+            format!(
+                "{} does not run one-reply model overrides; send the message without one",
+                if machine.name.trim().is_empty() {
+                    &machine.node_id
+                } else {
+                    &machine.name
+                }
+            ),
+        ));
+    }
     let is_delete = matches!(frame, goat2_contracts::ClientFrame::DeleteThread { .. });
     // GOAT 1 #3148: read the caller's authority again before the bytes go and before the message goes.
     if let Some(ended) = caller_authority_ended() {
@@ -7565,6 +7596,7 @@ async fn execute_remote_launch(
                 .as_deref()
                 .map(|k| format!("remote:{}:{}:launch:{k}", peer.node_id, caller_thread_id))
                 .unwrap_or_else(|| format!("remote:{}:launch", card.id)),
+            model_override: None,
         };
         match ask(host, &card.id, |tx| Msg::Input(input, tx)).await {
             Ok(InputAck { run_id: rid, .. }) => {
@@ -8173,6 +8205,7 @@ async fn handle_remote_send(
                 new_id("call")
             )
         }),
+        model_override: None,
     };
     match ask(host, &card.id, |tx| {
         Msg::InputWithCeiling(input, effective_ceiling, tx)
@@ -8569,6 +8602,7 @@ async fn handle_deliver_origin_report(
         attachments: Vec::new(),
         mode: None,
         client_request_id: req_key,
+        model_override: None,
     };
     match ask(host, &dispatched.origin_thread_id, |tx| Msg::Wake(wake, tx)).await {
         Ok(InputAck { input_id, .. }) => SurfaceResult::ok(json!({
@@ -9042,6 +9076,7 @@ async fn deliver_local_run_completion(
         attachments: Vec::new(),
         mode: None,
         client_request_id,
+        model_override: None,
     };
     match ask(host, launcher_thread_id, |tx| Msg::Wake(wake, tx)).await {
         Ok(_) => true,

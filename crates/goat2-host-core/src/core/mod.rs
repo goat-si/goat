@@ -357,6 +357,9 @@ pub struct HostOptions {
     /// Optional override for 7-day soft-delete receipts on a person's delete and for
     /// `host_status.softDeleteReceipts` (`None` reads `GOAT2_SOFT_DELETE_RECEIPTS`, default on).
     pub soft_delete_receipts: Option<bool>,
+    /// Optional override for the bot model policy (S5c-C1b, `host_status.botModelPolicy`);
+    /// `None` reads `GOAT2_BOT_OFFLINE_MODEL_POLICY` (on only when it is `1`).
+    pub bot_model_policy: Option<bool>,
     /// The clock attachment uploads read (URL expiry, the 24 h sweep); None is the system clock.
     /// Tests set one to move time without waiting.
     pub upload_clock: Option<crate::assets::uploads::Clock>,
@@ -523,6 +526,7 @@ impl HostOptions {
             desktop_apps_provider: None,
             serves_desktop_apps: None,
             soft_delete_receipts: None,
+            bot_model_policy: None,
             upload_clock: None,
             forge: None,
             observed_check_timeout: crate::projects::scripts::OBSERVED_CHECK_TIMEOUT,
@@ -1326,6 +1330,9 @@ impl Host {
                 "workspace folder is not responding; its requests fail fast until it answers"
             );
         });
+        let bot_model_policy = opts
+            .bot_model_policy
+            .unwrap_or_else(crate::bot::model_policy::enabled_from_env);
         let providers = Arc::new(crate::providers::Providers::open(&opts.data_dir, factories));
         let projects = crate::projects::Projects::open(
             crate::projects::ProjectsOptions::for_data_dir(&opts.data_dir),
@@ -1696,7 +1703,7 @@ impl Host {
                 start_seq: std::sync::atomic::AtomicU64::new(0),
                 starts_settled: tokio::sync::Notify::new(),
                 bots: Mutex::new(Vec::new()),
-                bot: crate::bot::BotState::default(),
+                bot: crate::bot::BotState::with_model_policy(bot_model_policy),
                 inbox_feed: inbox_feed::InboxFeed::default(),
                 dedupe: Mutex::new(commands::DedupeCache::new()),
                 held_queues: Mutex::new(held_queues),

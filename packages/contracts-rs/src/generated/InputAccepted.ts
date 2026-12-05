@@ -8,6 +8,7 @@ import type { InputKind } from "./InputKind.ts";
 import type { InputMode } from "./InputMode.ts";
 import type { InputSource } from "./InputSource.ts";
 import type { MergeBackSource } from "./MergeBackSource.ts";
+import type { ReplyModelOverride } from "./ReplyModelOverride.ts";
 import type { ThreadId } from "./ThreadId.ts";
 
 /**
@@ -58,4 +59,8 @@ requestHash?: string,
  * `startsRun: false` when that start does not happen now; confirmed by the `run.started`
  * that carries it. Omitted when false (lines written before it read as false = queued).
  */
-startsRun?: true, };
+startsRun?: true,
+/**
+ * `send_input.modelOverride`: this input's reply runs on that model, alone in its run.
+ */
+modelOverride?: ReplyModelOverride, };

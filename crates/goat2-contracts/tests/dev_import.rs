@@ -111,6 +111,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
             available: true,
             offer_prompt: true,
         }),
+        bot_model_policy: false,
     };
     let status_json = serde_json::to_value(&status_frame).unwrap();
     assert!(host_validator.is_valid(&status_json), "{status_json}");

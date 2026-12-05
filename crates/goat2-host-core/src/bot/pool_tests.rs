@@ -162,6 +162,7 @@ async fn talk_to(host: &Host, main: &BotProfile, text: &str) {
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     })
     .await
     .unwrap();
@@ -192,6 +193,7 @@ async fn create_member(host: &Host, name: &str) -> BotProfile {
                 model: "gpt-5".into(),
                 options: None,
             },
+            approved_fallbacks: None,
         })
         .await
         .expect("create member bot");

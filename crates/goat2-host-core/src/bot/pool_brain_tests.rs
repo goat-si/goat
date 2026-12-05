@@ -413,6 +413,7 @@ async fn the_switch_off_gates_nothing_and_on_it_fails_closed_without_a_record() 
                 model: "gpt-5".into(),
                 options: None,
             },
+            approved_fallbacks: None,
         })
         .await
         .unwrap();
@@ -782,6 +783,7 @@ async fn the_main_bot_replies_only_under_the_fence_the_record_confirms() {
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     })
     .await
     .unwrap();
@@ -941,5 +943,169 @@ async fn a_takeover_waits_on_the_monotonic_clock_however_far_the_wall_clock_jump
         .await
         .unwrap();
     assert_eq!(held(&host).unwrap().machine, "m-b");
+    host.shutdown().await;
+}
+
+/// S5c-C1b: a reply of the Pool's main bot on another model (a one-reply override) is sent only
+/// under a fence the record confirms. Without the brain nothing reaches the engine and the input
+/// waits for a resend; once this machine holds the brain the resent override runs on its model.
+#[tokio::test]
+async fn an_override_reply_of_the_main_bot_waits_for_the_brain_fence() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(crate::engine::fake::FakeEngine::new(Default::default()));
+    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+    let host = Host::open(
+        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        Arc::new(store),
+        fake.clone(),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    let main = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap();
+    let thread = main.session_thread_id.clone();
+    let own = host.store().card(&thread).unwrap().engine.model_selection;
+    let models: Vec<goat2_contracts::ServerProviderModel> = [own.model.as_str(), "gpt-override"]
+        .iter()
+        .map(|slug| {
+            serde_json::from_value(serde_json::json!({
+                "slug": slug, "name": slug, "isCustom": false, "capabilities": null
+            }))
+            .unwrap()
+        })
+        .collect();
+    fake.set_probe(Ok(serde_json::from_value(serde_json::json!({
+        "installed": true, "version": "1.0", "status": "ready",
+        "auth": { "status": "authenticated" }, "models": models,
+        "checkedAt": "2026-12-05T00:00:00Z"
+    }))
+    .unwrap()));
+    host.command(
+        serde_json::from_value(serde_json::json!({
+            "type": "refresh_providers", "reqId": "r", "clientRequestId": "rp"
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    eventually("the catalog lists the override model", async || {
+        host.inner.providers.current().is_some_and(|list| {
+            list.iter().any(|e| {
+                e.instance_id == own.instance_id
+                    && e.probe.models.iter().any(|m| m.slug == "gpt-override")
+            })
+        })
+    })
+    .await;
+    crate::bot::model_policy::set_enabled(&host, true);
+
+    let cp = crate::control_plane::ControlPlaneHandle::start(
+        crate::control_plane::ControlPlaneConfig::standalone(
+            dir.path().to_path_buf(),
+            "m-solo".into(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(host.inner.control_plane.set(cp.clone()).is_ok());
+    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    let node = cp.node().unwrap();
+    let join = pool::JoinCtx {
+        machine: "m-solo".into(),
+        node: node.id(),
+        label: "solo".into(),
+        pooled: false,
+    };
+    eventually("the join kept the main bot", async || {
+        pool::reconcile(&host, &pool::NodeRecord(node.clone()), &join)
+            .await
+            .is_ok_and(|r| r.local_main == LocalMain::Kept)
+    })
+    .await;
+    assert!(held(&host).is_none(), "no brain yet");
+
+    let model_override = goat2_contracts::ReplyModelOverride {
+        selection: goat2_contracts::ModelSelection {
+            instance_id: own.instance_id.clone(),
+            model: "gpt-override".into(),
+            options: None,
+        },
+        consent: None,
+    };
+    host.command(ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id: "r".into(),
+        client_request_id: "fenced-override".into(),
+        thread_id: thread.clone(),
+        text: "hello".into(),
+        mode: goat2_contracts::InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+        model_override: Some(Box::new(model_override)),
+    })
+    .await
+    .unwrap();
+    let finished = || {
+        host.inner
+            .store
+            .read_after(&thread, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|l| match l.event {
+                goat2_contracts::LogEvent::RunFinished(f) => Some(f),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let turns = || {
+        fake.calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                crate::engine::fake::FakeCall::Turn {
+                    thread_id, model, ..
+                } if thread_id == thread => Some(model),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    eventually("the fenced run ended", async || !finished().is_empty()).await;
+    let run = finished().remove(0);
+    assert_eq!(run.outcome, goat2_contracts::RunOutcome::Failed);
+    assert!(
+        run.reason
+            .as_deref()
+            .is_some_and(|r| r.starts_with("not sent")),
+        "{run:?}"
+    );
+    assert!(turns().is_empty(), "nothing reached the engine");
+
+    // This machine takes the brain; the person resends: the override runs on its model.
+    keep_once(
+        &host,
+        &NodeBrain(node.clone()),
+        &desktop("m-solo", node.id()),
+        now_ms(),
+        &Instant::now,
+    )
+    .await
+    .unwrap();
+    assert!(held(&host).is_some());
+    host.command(
+        serde_json::from_value(serde_json::json!({
+            "type": "resolve_request", "reqId": "rr", "clientRequestId": "rr",
+            "threadId": thread, "requestId": format!("resend:{}", run.run_id), "outcome": "resend"
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    eventually("the resent override ran", async || !turns().is_empty()).await;
+    assert_eq!(turns(), ["gpt-override"]);
     host.shutdown().await;
 }

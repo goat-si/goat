@@ -874,6 +874,7 @@ async fn deliver(host: &Host, w: &Watch, pending: &Pending) -> Result<(), String
         source: None,
         request_hash: None,
         target_boundary: None,
+        model_override: None,
     };
     commands::ask(host, &w.thread_id, |tx| Msg::Wake(input, tx))
         .await

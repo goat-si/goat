@@ -195,6 +195,7 @@ async fn say(t: &T, id: &ThreadId, key: &str, text: &str) {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -219,6 +220,7 @@ async fn say_default(t: &T, id: &ThreadId, key: &str, text: &str) {
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     });
     t.host.command(frame).await.unwrap();
 }

@@ -778,6 +778,20 @@
       ],
       "type": "object"
     },
+    "ConsentScope": {
+      "anyOf": [
+        {
+          "enum": [
+            "bot_fallback",
+            "one_reply"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ContextHandoffId": {
       "description": "One move of a started thread to another provider instance (v1 `ContextHandoffId`). Host\nmade, 1..=256 UTF-16 units; the store refuses an empty or longer one on append.",
       "type": "string"
@@ -2075,6 +2089,33 @@
       "description": "A project the thread belongs to (card index column).",
       "type": "string"
     },
+    "ProviderBoundaryConsent": {
+      "description": "A person agreed that a bot's conversation may go to another provider (its data boundary\nchanges). It names exactly what was agreed: the provider it leaves, and the provider, model and\noptions it goes to. Changing any of them needs a new consent.",
+      "properties": {
+        "consentedAt": {
+          "description": "RFC 3339 time the person agreed.",
+          "type": "string"
+        },
+        "fromProvider": {
+          "$ref": "#/$defs/ProviderInstanceId",
+          "description": "The provider the conversation runs on when the person agreed."
+        },
+        "scope": {
+          "$ref": "#/$defs/ConsentScope"
+        },
+        "selection": {
+          "$ref": "#/$defs/ModelSelection",
+          "description": "The provider, model and options the person agreed to."
+        }
+      },
+      "required": [
+        "fromProvider",
+        "selection",
+        "consentedAt",
+        "scope"
+      ],
+      "type": "object"
+    },
     "ProviderFailure": {
       "description": "v1 `OrchestrationV2ProviderFailure`. Producers redact credentials before construction.",
       "properties": {
@@ -2467,6 +2508,17 @@
         "mode": {
           "$ref": "#/$defs/InputMode"
         },
+        "modelOverride": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReplyModelOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Copied from `input.accepted.modelOverride` and kept with the entry like the sender note."
+        },
         "senderThreadId": {
           "$ref": "#/$defs/ThreadId"
         },
@@ -2510,6 +2562,28 @@
       },
       "required": [
         "channelId"
+      ],
+      "type": "object"
+    },
+    "ReplyModelOverride": {
+      "description": "`SendInput.modelOverride`: this one reply runs on `selection`; the thread's and the bot's own\nmodel stay as they are, and so does every later reply. Bound to the input (and its\n`clientRequestId`): a retry with the same key and another override is `idempotency_conflict`.\nAn override on another provider than the thread's carries consent with scope `one_reply`.",
+      "properties": {
+        "consent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderBoundaryConsent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selection": {
+          "$ref": "#/$defs/ModelSelection"
+        }
+      },
+      "required": [
+        "selection"
       ],
       "type": "object"
     },

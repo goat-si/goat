@@ -1221,6 +1221,7 @@ async fn deliver(host: &Host, o: &Outgoing) -> Result<(), String> {
         source: None,
         request_hash: None,
         target_boundary: None,
+        model_override: None,
     };
     crate::core::commands::ask(host, &bot.session_thread_id, |tx| Msg::Input(input, tx))
         .await

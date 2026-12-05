@@ -1519,6 +1519,7 @@ async fn a_draft_thread_gets_its_worktree_from_its_first_message() {
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
         workspace_strategy: ws,
+        model_override: None,
     };
     let ws = || {
         Some(strategy(
@@ -1592,6 +1593,7 @@ async fn a_draft_thread_gets_its_worktree_from_its_first_message() {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: ws(),
+            model_override: None,
         })
         .await
         .unwrap_err();
@@ -1652,6 +1654,7 @@ async fn a_first_send_refused_after_its_workspace_was_recorded_can_be_sent_again
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
         workspace_strategy: w,
+        model_override: None,
     };
     // send_input refuses a message over 64 KB after the workspace was recorded.
     let first = t
@@ -1666,6 +1669,7 @@ async fn a_first_send_refused_after_its_workspace_was_recorded_can_be_sent_again
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: ws(worktree.clone()),
+            model_override: None,
         })
         .await;
     assert!(
@@ -2139,6 +2143,7 @@ async fn create_cache_write_failure_preserves_saved_launch_across_host_restart()
             context_records: None,
             workspace_strategy: None,
             machine: None,
+            model_override: None,
         })
         .await
         .unwrap();

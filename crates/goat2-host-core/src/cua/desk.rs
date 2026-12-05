@@ -1387,6 +1387,7 @@ mod tests {
             stopped_by: None,
             reason: None,
             token_usage: None,
+            model_unavailable: None,
         })
     }
 
@@ -2882,6 +2883,7 @@ mod tests {
                 source: None,
                 request_hash: None,
                 starts_run: true,
+                model_override: None,
             })
         };
         let started = |ids: &[&str]| {

@@ -179,6 +179,7 @@ impl World {
                     model: model.into(),
                     options: None,
                 },
+                approved_fallbacks: None,
             })
             .await
             .unwrap()
@@ -197,6 +198,7 @@ impl World {
                 attachments: None,
                 mode: InputMode::Followup,
                 workspace_strategy: None,
+                model_override: None,
             })
             .await
             .unwrap();
@@ -305,6 +307,7 @@ async fn unavailable_discovery_keeps_host_skill_and_ordinary_bot_message() {
             attachments: None,
             mode: InputMode::Followup,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();

@@ -1534,6 +1534,7 @@ nothing_to_do: None,
             source: None,
             request_hash: None,
             target_boundary: None,
+            model_override: None,
         };
 
         let (tx, rx) = oneshot::channel();

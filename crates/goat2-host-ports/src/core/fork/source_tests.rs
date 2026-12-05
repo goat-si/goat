@@ -210,6 +210,7 @@ fn accepted(seq: u64, id: &str) -> LogLine {
                 driver: EngineDriver::Codex,
                 id: "turn".into(),
             },
+            actual_execution: None,
         }),
     )
 }
@@ -223,6 +224,7 @@ fn finished(seq: u64, id: &str, outcome: RunOutcome) -> LogLine {
             stopped_by: None,
             reason: None,
             token_usage: None,
+            model_unavailable: None,
         }),
     )
 }

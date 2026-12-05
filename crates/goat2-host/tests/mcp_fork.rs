@@ -96,6 +96,7 @@ async fn harness_with_script(script: FakeScript) -> Harness {
                         driver: EngineDriver::Codex,
                         id: "turn".into(),
                     },
+                    actual_execution: None,
                 }),
                 LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
                     run_id: RunId::new("run"),
@@ -132,6 +133,7 @@ async fn harness_with_script(script: FakeScript) -> Harness {
                     stopped_by: None,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )
@@ -339,6 +341,7 @@ async fn fork_scope_replay_and_caller_key_namespace() {
                     stopped_by: None,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )
@@ -408,6 +411,7 @@ async fn merge_back_scope_and_acceptance() {
                     stopped_by: None,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )
@@ -535,6 +539,7 @@ async fn merge_back_to_child_refuses_ended_caller() {
                     stopped_by: None,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )
@@ -646,6 +651,7 @@ async fn fork_caps_runtime_mode_at_callers_mode() {
                     stopped_by: None,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )

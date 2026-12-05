@@ -39,6 +39,11 @@ pub fn hello_for_host(host: &dyn WsHost) -> goat2_contracts::MeshHello {
     if host.remote_update().is_some() && host.remote_update_executor().is_configured() {
         hello.capabilities.push(MESH_CAP_REMOTE_UPDATE.to_owned());
     }
+    if host.bot_model_policy() {
+        hello
+            .capabilities
+            .push(goat2_contracts::BOT_MODEL_POLICY_CAPABILITY.to_owned());
+    }
     hello
 }
 

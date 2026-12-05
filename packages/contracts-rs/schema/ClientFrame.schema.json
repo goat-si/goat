@@ -14,6 +14,28 @@
       ],
       "type": "string"
     },
+    "ApprovedFallback": {
+      "description": "One pre-approved backup model of a bot (`BotProfile.approvedFallbacks`, in the order tried).\nAn entry on another provider than the bot's own carries the person's consent.",
+      "properties": {
+        "consent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderBoundaryConsent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selection": {
+          "$ref": "#/$defs/ModelSelection"
+        }
+      },
+      "required": [
+        "selection"
+      ],
+      "type": "object"
+    },
     "AttachmentImageMimeType": {
       "description": "An image type the providers take (v1 `PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES`,\nchatAttachment.ts:18-23). Closed: a command names a type this build can send.",
       "enum": [
@@ -615,6 +637,20 @@
             "threadId"
           ],
           "type": "object"
+        }
+      ]
+    },
+    "ConsentScope": {
+      "anyOf": [
+        {
+          "enum": [
+            "bot_fallback",
+            "one_reply"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
         }
       ]
     },
@@ -1674,6 +1710,33 @@
       ],
       "type": "object"
     },
+    "ProviderBoundaryConsent": {
+      "description": "A person agreed that a bot's conversation may go to another provider (its data boundary\nchanges). It names exactly what was agreed: the provider it leaves, and the provider, model and\noptions it goes to. Changing any of them needs a new consent.",
+      "properties": {
+        "consentedAt": {
+          "description": "RFC 3339 time the person agreed.",
+          "type": "string"
+        },
+        "fromProvider": {
+          "$ref": "#/$defs/ProviderInstanceId",
+          "description": "The provider the conversation runs on when the person agreed."
+        },
+        "scope": {
+          "$ref": "#/$defs/ConsentScope"
+        },
+        "selection": {
+          "$ref": "#/$defs/ModelSelection",
+          "description": "The provider, model and options the person agreed to."
+        }
+      },
+      "required": [
+        "fromProvider",
+        "selection",
+        "consentedAt",
+        "scope"
+      ],
+      "type": "object"
+    },
     "ProviderConfigPatch": {
       "additionalProperties": {
         "maxLength": 4096,
@@ -2389,6 +2452,28 @@
         "nodeId",
         "epoch",
         "cardSeq"
+      ],
+      "type": "object"
+    },
+    "ReplyModelOverride": {
+      "description": "`SendInput.modelOverride`: this one reply runs on `selection`; the thread's and the bot's own\nmodel stay as they are, and so does every later reply. Bound to the input (and its\n`clientRequestId`): a retry with the same key and another override is `idempotency_conflict`.\nAn override on another provider than the thread's carries consent with scope `one_reply`.",
+      "properties": {
+        "consent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderBoundaryConsent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selection": {
+          "$ref": "#/$defs/ModelSelection"
+        }
+      },
+      "required": [
+        "selection"
       ],
       "type": "object"
     },
@@ -5567,6 +5652,16 @@
     },
     {
       "properties": {
+        "approvedFallbacks": {
+          "description": "Replaces `BotProfile.approvedFallbacks` (an empty list clears it); absent keeps it.\nChecked against the bot's model after this change ([crate::validate_approved_fallbacks]):\n`invalid_request` names the entry that fails.",
+          "items": {
+            "$ref": "#/$defs/ApprovedFallback"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "botId": {
           "$ref": "#/$defs/BotId"
         },
@@ -8779,6 +8874,17 @@
         "mode": {
           "$ref": "#/$defs/InputModeKnown"
         },
+        "modelOverride": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReplyModelOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "This one reply runs on another model ([crate::ReplyModelOverride]); send it only to a\nhost whose `host_status.botModelPolicy` (or hello capability\n[crate::BOT_MODEL_POLICY_CAPABILITY]) is on. A host with the policy off refuses it with\n`not_available`; one that cannot run it refuses with `CommandError.details` a\n[crate::ModelUnavailable]. The input never steers a running turn: it starts its own run."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -10560,6 +10666,16 @@
     {
       "description": "Create a member bot and its `bot` thread.",
       "properties": {
+        "approvedFallbacks": {
+          "description": "`BotProfile.approvedFallbacks`, checked as on `update_bot`.",
+          "items": {
+            "$ref": "#/$defs/ApprovedFallback"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,

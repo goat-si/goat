@@ -6020,6 +6020,7 @@ mod tests {
             source: None,
             request_hash: None,
             target_boundary: None,
+            model_override: None,
         };
         let ack = crate::core::commands::ask(&host, &tid, |tx| Msg::Wake(input(), tx))
             .await
@@ -6093,6 +6094,7 @@ mod tests {
             source: None,
             request_hash: None,
             target_boundary: None,
+            model_override: None,
         };
         let ack = crate::core::commands::ask(&host, &tid, |tx| Msg::Wake(input, tx))
             .await
@@ -6207,6 +6209,7 @@ mod tests {
             source: None,
             request_hash: None,
             target_boundary: None,
+            model_override: None,
         };
         assert!(
             crate::core::commands::ask(&host, &tid, |tx| Msg::Wake(input, tx))
@@ -6571,6 +6574,7 @@ mod tests {
                 mode: InputMode::Followup,
                 attachments: None,
                 workspace_strategy: None,
+                model_override: None,
             })
             .await
             .unwrap();
@@ -6751,6 +6755,7 @@ mod tests {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -8571,6 +8576,7 @@ mod tests {
                 mode: InputMode::Followup,
                 attachments: None,
                 workspace_strategy: None,
+                model_override: None,
             })
             .await
             .unwrap();
@@ -10104,6 +10110,7 @@ mod tests {
                 workspace_strategy: None,
                 attachments: None,
                 context_records: None,
+                model_override: None,
             })
             .await
             .expect_err("SendInput must refuse when the worktree folder is missing");

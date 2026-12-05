@@ -36,6 +36,8 @@ pub const BOT_INSTRUCTIONS_MAX_CHARS: usize = 16384;
 /// v1 `BotInstructions` also caps UTF-8 bytes. JSON Schema cannot express a byte limit, so the
 /// contract does not carry it; the host's bot store enforces it when it writes `bots/<botId>.json`.
 pub const BOT_INSTRUCTIONS_MAX_BYTES: usize = 16384;
+/// `BotProfile.approvedFallbacks`: at most this many backup models per bot (S5c-C1b).
+pub const BOT_APPROVED_FALLBACKS_MAX: usize = 4;
 /// `RequestOpened.context`, in characters (lane P2-E; v1 decision context has no cap).
 pub const REQUEST_CONTEXT_MAX_CHARS: usize = 4000;
 

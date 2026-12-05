@@ -115,6 +115,7 @@ impl ParentNotice {
             attachments: Vec::new(),
             mode: None,
             client_request_id: wake_key(&self.child, &self.run_id),
+            model_override: None,
         };
         let (reply, _) = oneshot::channel();
         host.send(&self.parent, Msg::Wake(input, reply));

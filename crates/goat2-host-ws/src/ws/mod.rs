@@ -3056,6 +3056,7 @@ async fn host_status(
                         } else {
                             Vec::new()
                         },
+                        bot_model_policy: host.bot_model_policy(),
                     },
                 );
                 last = Some(current);
@@ -7161,6 +7162,7 @@ mod tests {
             instructions: None,
             archived_at: None,
             exclude_shared_memory: false,
+            approved_fallbacks: Vec::new(),
         };
         host.cards
             .send(CardUpdate::BotChanged(Arc::new(bot)))
@@ -9052,6 +9054,7 @@ mod tests {
                     attachments: Vec::new(),
                     client_request_id: "large".into(),
                     starts_run: false,
+                    model_override: None,
                 })],
             )
             .unwrap();
@@ -9213,6 +9216,7 @@ mod tests {
                     outcome: goat2_contracts::RunOutcome::Completed,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 })],
             )
             .unwrap();
@@ -9237,6 +9241,7 @@ mod tests {
                             outcome: goat2_contracts::RunOutcome::Completed,
                             reason: None,
                             token_usage: None,
+                            model_unavailable: None,
                         }),
                     ],
                 )
@@ -9341,6 +9346,7 @@ mod tests {
             outcome: goat2_contracts::RunOutcome::Interrupted,
             reason: None,
             token_usage: None,
+            model_unavailable: None,
         }));
         store.append(&id, events).unwrap().lines
     }
@@ -11144,6 +11150,7 @@ mod tests {
             instructions,
             archived_at: None,
             exclude_shared_memory: false,
+            approved_fallbacks: Vec::new(),
         }
     }
 

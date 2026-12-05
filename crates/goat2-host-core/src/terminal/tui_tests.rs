@@ -944,6 +944,7 @@ async fn merge_back_refused_by_tui_hold_can_retry_same_key() {
                     stopped_by: None,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )

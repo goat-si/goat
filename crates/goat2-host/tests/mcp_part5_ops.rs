@@ -142,6 +142,7 @@ async fn start_thread_with_kind(
                     model: "gpt-6-astra".into(),
                     options: None,
                 },
+                approved_fallbacks: None,
             })
             .await
             .unwrap();
@@ -698,6 +699,7 @@ async fn worktree_handoff_detaches_and_restarts_engine_session_in_new_worktree()
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -779,6 +781,7 @@ async fn worktree_handoff_detaches_and_restarts_engine_session_in_new_worktree()
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -1592,6 +1595,7 @@ async fn queue_promote_to_steer_promotes_pending_input_and_rejects_unknown_id() 
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -1920,6 +1924,7 @@ async fn project_delete_requires_single_call_human_confirmation_refuses_bot_thre
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -1998,6 +2003,7 @@ async fn queue_promote_to_steer_gates_approval_required_and_preserves_key_and_al
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -2065,6 +2071,7 @@ async fn queue_promote_to_steer_gates_approval_required_and_preserves_key_and_al
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
