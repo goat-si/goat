@@ -16,7 +16,7 @@ import { foldedUnseenUnder, launchRootKey, liftedChildAttention } from "@goat/cl
 import { markPriorityRead, resolveThreadPriorityRank, selectPriorityClear, selectPriorityMarkReadTargets, withFoldedUnseen, type ThreadPriorityRank, type ThreadPriorityReadPlan } from "@goat/client-runtime/state/thread-list-priority";
 import { SidebarSearchResultRow, SortableThreadRow } from "../../../components/sidebar/SidebarThreadRow.tsx";
 import { SidebarOpenSubagent } from "../../../components/sidebar/SidebarOpenSubagent.tsx";
-import { useLaunchGroups } from "../../../components/sidebar/useLaunchGroups.ts";
+import { useLaunchGroupShowMore } from "./launchGroupShowMore.ts";
 import { planPinnedReorder } from "@goat/client-runtime/state/thread-sort";
 import { snoozeWakeLabel, type SnoozePreset } from "@goat/client-runtime/state/thread-settled";
 import { nextShownOrder, threadSearchMatchKey, threadSearchSubject, type ShownOrder } from "@goat/client-runtime/state/thread-search";
@@ -423,9 +423,10 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // v1 Sidebar.tsx:467-469: a closed shelf still lists the open thread.
   const visibleSnoozed = props.snoozedOpen ? snoozedRows : snoozedRows.filter((thread) => keyOf(thread) === activeRootKey);
 
-  // v1 Sidebar.tsx:388-396,946-947: the settled tail starts over at its first page when the project scope changes.
+  // v1 Sidebar.tsx:388-396,946-947: the settled tail starts over at its first page when the project scope changes, and
+  // (owner rule 2026-12-05; GOAT 1 keeps it, Sidebar.tsx:534) when the Threads shelf closes. New threads leave it alone.
   const [settledTail, setSettledTail] = useState({ scopeKey: projectScopeKey, count: SETTLED_TAIL_INITIAL_COUNT });
-  if (settledTail.scopeKey !== projectScopeKey) {
+  if (settledTail.scopeKey !== projectScopeKey || (!props.foldOpen && settledTail.count !== SETTLED_TAIL_INITIAL_COUNT)) {
     setSettledTail({ scopeKey: projectScopeKey, count: SETTLED_TAIL_INITIAL_COUNT });
   }
   const tailCount = settledTail.scopeKey === projectScopeKey ? settledTail.count : SETTLED_TAIL_INITIAL_COUNT;
@@ -504,8 +505,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   };
 
   // v1 useLaunchGroups (lifted): expansion remembered across sessions, the open thread's groups opened (and written so
-  // they stay open), a collapse on the open thread's path held until the route changes, "+N more" for the session.
-  const groups = useLaunchGroups(fold, activeKey);
+  // they stay open), a collapse on the open thread's path held until the route changes; "+N more" until a collapse.
+  const groups = useLaunchGroupShowMore(fold, activeKey);
   const shownChildrenOf = (parentKey: string) => shownLaunchChildrenWithAttention(fold.childrenByParentKey.get(parentKey) ?? [], { expanded: groups.isExpanded(parentKey), baseShown: groups.shownChildren(parentKey), stateByKey: fold.stateByKey, keyOf });
   const canStopTaskChild = (card: Goat2SidebarCard) => card.parent != null && card.fenced == null && card.workspace?.preparation !== "failed" && (card.status === "running" || card.status === "queued" || card.status === "needs_you");
   const navigate = useNavigate();

@@ -152,6 +152,16 @@ export function ThreadSidebarProjectsView({
   };
 
   const toggleProject = (projectKey: string) => {
+    // Owner rule 2026-12-05 (GOAT 1 keeps it, LegacySidebar.tsx:1382,1391 @916b5ccc1b2): collapsing a project puts it
+    // back on its preview, so opening it again lists the short list. New threads arriving while it is open leave it alone.
+    if (!collapsedKeys.has(projectKey)) {
+      setExpandedAllKeys((current) => {
+        if (!current.has(projectKey)) return current;
+        const next = new Set(current);
+        next.delete(projectKey);
+        return next;
+      });
+    }
     setCollapsedKeys((current) => {
       const next = new Set(current);
       if (next.has(projectKey)) next.delete(projectKey);
