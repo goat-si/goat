@@ -2,6 +2,10 @@
 
 Scope is Part 6, done condition 7, at `goat2-design@304191c`. The starting GOAT 2 revision is `3b15ff404f2`. The parity reference is GOAT 1 at `916b5ccc1b2`.
 
+Desk B landed S1 as `c65c9babb4c` in train 37 from `87beadc4e`. The independent reviewer approved that branch commit after two rounds. On macOS, the exact candidate passed scanner tests (10), the authenticated WebSocket test (1), phone denial (1) and all-targets Clippy for the diagnostics and WebSocket crates.
+
+The design owner confirmed the Part 5 worktree policy for Q11. The host checks the creation record, obtains the workspace lease, captures a snapshot and rechecks ignored files and identity immediately before the move. It retains mismatches and credits zero bytes for a retained worktree. An external process holding a file open across the rename can still write after the final check. Part 5 documents this residual risk in `crates/goat2-host-worktree/src/worktree/removal.rs:17`. The destructive capability stays off by default until Settings wiring lands and the owner has seen it.
+
 | Condition | Starting point | Lane verdict |
 | --- | --- | --- |
 | Warn once when disk pressure rises and open Settings > Storage for that machine | The web app already subscribes to disk pressure. The existing browser test covers repeated elevated and critical readings and the Storage action in `apps/web/src/v1/seam/goat2/diskPressureNotifications.browser.test.tsx:46`. | Existing coverage identified. Packaged verification pending. |
