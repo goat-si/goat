@@ -19,7 +19,7 @@ import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import { useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
 import { observeResize } from "~/lib/observeResize";
 
-import { getSharedWidgetViewportLru } from "../../seam/goat2/timeline/widgetViewportLru.ts";
+import { getSharedWidgetViewportLru } from "../../seam/goat2/timeline/widgetViewportLru";
 import { RenderErrorBoundary } from "../RenderErrorBoundary";
 import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
 import { Button } from "../ui/button";

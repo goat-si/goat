@@ -29,7 +29,13 @@ fn html_csp_blocks_external_egress_and_forbids_allow_same_origin() {
             "HTML_CSP missing `{directive}`: {HTML_CSP}"
         );
     }
-    for forbidden in ["allow-same-origin", "allow-popups", "allow-downloads", "https:", "http:"] {
+    for forbidden in [
+        "allow-same-origin",
+        "allow-popups",
+        "allow-downloads",
+        "https:",
+        "http:",
+    ] {
         assert!(
             !HTML_CSP.contains(forbidden),
             "HTML_CSP must not contain `{forbidden}`: {HTML_CSP}"
