@@ -29,10 +29,25 @@ import {
   sortLaunchGroupChildren,
   type LaunchDotState,
 } from "./Goat2SidebarLaunchGroup.tsx";
-import { foldLaunchedThreadsByFamily } from "./launchFoldFamilies.ts";
+import { foldLaunchedThreadsByFamily, ownLaunchState } from "./launchFoldFamilies.ts";
 import { sortSettledSidebarThreads } from "./sidebarProjects.ts";
 
 export interface SidebarShellsData {
+  /** The cards map this was derived from. */
+  readonly cards: Readonly<Record<string, Goat2SidebarCard>>;
+  /** Ids a card names as its launcher, parent or side-chat main thread: those cards' shells depend on other cards. */
+  readonly relatedIds: ReadonlySet<string>;
+  /** Root row key -> index in shells. */
+  readonly indexByKey: ReadonlyMap<string, number>;
+  /** The cards map of the last full build: its per-map indexes (children, launchers) are built once and still answer for
+   * any plain card (whose shell reads no other card). */
+  readonly fullCards: Readonly<Record<string, Goat2SidebarCard>>;
+  /** Which derivation this is (a counter): a delta names its predecessor by it. */
+  readonly generation: number;
+  /** Set when this differs from the derivation previousGeneration only by plain cards changed in place (shellsDelta). It
+   * holds no reference to that derivation or its cards map: through the shells cache (a WeakMap keyed by cards maps) a
+   * reference would keep every earlier 10,000-card derivation alive (light check round 2, P1). */
+  readonly delta?: { readonly previousGeneration: number; readonly changedKeys: ReadonlySet<string> };
   readonly cardList: readonly Goat2SidebarCard[];
   readonly shells: readonly EnvironmentThreadShell[];
   readonly subagentShells: readonly EnvironmentThreadShell[];
@@ -43,19 +58,86 @@ export interface SidebarShellsData {
 }
 
 const shellsDataCache = new WeakMap<object, SidebarShellsData>();
+let lastShellsData: SidebarShellsData | null = null;
+let shellsGeneration = 0;
+/** Past this share of changed cards a full rebuild is as cheap. */
+const MAX_DELTA_SHARE = 0.25;
 
-/** WeakMap-cached card -> v1 shell projection keyed by the cards map object reference. */
+/** A card whose shell depends on no other card: no launcher, parent or side-chat link, and no card links to it. */
+const plainCard = (card: Goat2SidebarCard, relatedIds: ReadonlySet<string>) =>
+  card.parent == null && card.launchedBy == null && card.sideChatOf == null && !relatedIds.has(card.id);
+
+/**
+ * The cards changed in place since previous (same keys, only plain cards changed, the same machine): their shells are
+ * rebuilt and every other shell, key and index is kept, so a card frame costs its own cards instead of all of them
+ * (mesh-30: 10,000 cards, 500 changes a second). Anything else (a card added or removed, a launch or subagent link, a
+ * shell that appears or disappears) returns null: the full rebuild.
+ */
+function shellsDelta(
+  previous: SidebarShellsData,
+  cards: Readonly<Record<string, Goat2SidebarCard>>,
+  keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string,
+): SidebarShellsData | null {
+  const before = previous.cards;
+  const changed: Goat2SidebarCard[] = [];
+  let count = 0;
+  for (const k in cards) {
+    count++;
+    const card = cards[k];
+    const old = before[k];
+    if (card === undefined || old === undefined) return null;
+    if (card === old) continue;
+    if (!plainCard(card, previous.relatedIds) || !plainCard(old, previous.relatedIds) || card.id !== old.id || card.machine?.nodeId !== old.machine?.nodeId) return null;
+    changed.push(card);
+  }
+  for (const _k in before) count--;
+  if (count !== 0 || changed.length > Math.max(8, previous.cardList.length * MAX_DELTA_SHARE)) return null;
+  const shells = [...previous.shells];
+  const cardByKey = new Map(previous.cardByKey);
+  const shellByKey = new Map(previous.shellByKey);
+  const changedKeys = new Set<string>();
+  for (const card of changed) {
+    // A plain card's shell reads no other card, so the last full build's map (its indexes already built) answers the same.
+    const shell = cardShell(card, previous.fullCards);
+    if (!shell || isSideChatThread(shell)) return null;
+    const k = keyOf(shell);
+    const index = previous.indexByKey.get(k);
+    if (index === undefined) return null;
+    shells[index] = shell;
+    cardByKey.set(k, card);
+    shellByKey.set(k, shell);
+    changedKeys.add(k);
+  }
+  const allShells = previous.subagentShells.length === 0 ? shells : [...shells, ...previous.subagentShells];
+  return { ...previous, cards, cardList: Object.values(cards), shells, cardByKey, shellByKey, allShells, generation: ++shellsGeneration, delta: { previousGeneration: previous.generation, changedKeys } };
+}
+
+/** WeakMap-cached card -> v1 shell projection keyed by the cards map object reference; incremental from the last one. */
 export function deriveSidebarShells(
   cards: Readonly<Record<string, Goat2SidebarCard>>,
   keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string,
+  { incremental: allowIncremental = true }: { readonly incremental?: boolean } = {},
 ): SidebarShellsData {
-  const hit = shellsDataCache.get(cards);
+  const hit = allowIncremental ? shellsDataCache.get(cards) : undefined;
   if (hit !== undefined) return hit;
+  const incremental = lastShellsData === null || !allowIncremental ? null : shellsDelta(lastShellsData, cards, keyOf);
+  if (incremental !== null) {
+    shellsDataCache.set(cards, incremental);
+    lastShellsData = incremental;
+    return incremental;
+  }
   const cardList = Object.values(cards);
   const shells: EnvironmentThreadShell[] = [];
   const subagentShells: EnvironmentThreadShell[] = [];
   const cardByKey = new Map<string, Goat2SidebarCard>();
   const shellByKey = new Map<string, EnvironmentThreadShell>();
+  const indexByKey = new Map<string, number>();
+  const relatedIds = new Set<string>();
+  for (const card of cardList) {
+    if (card.parent) relatedIds.add(card.parent.threadId);
+    if (card.launchedBy) relatedIds.add(card.launchedBy.threadId);
+    if (card.sideChatOf) relatedIds.add(card.sideChatOf);
+  }
   for (const card of cardList) {
     const shell = cardShell(card, cards);
     // Side chats live in their main thread's side chat tab, never as rows (v1 Sidebar.logic.ts:926, P3-T wp5b).
@@ -65,6 +147,7 @@ export function deriveSidebarShells(
       continue;
     }
     const k = keyOf(shell);
+    indexByKey.set(k, shells.length);
     shells.push(shell);
     cardByKey.set(k, card);
     shellByKey.set(k, shell);
@@ -72,6 +155,11 @@ export function deriveSidebarShells(
   const allShells = subagentShells.length === 0 ? shells : [...shells, ...subagentShells];
   const remoteHues = remoteEnvironmentHuesOf(cardList);
   const data: SidebarShellsData = {
+    generation: ++shellsGeneration,
+    cards,
+    fullCards: cards,
+    relatedIds,
+    indexByKey,
     cardList,
     shells,
     subagentShells,
@@ -80,7 +168,11 @@ export function deriveSidebarShells(
     allShells,
     remoteHues,
   };
-  shellsDataCache.set(cards, data);
+  // A forced full rebuild (incremental: false, a check) leaves the caches and the delta base alone.
+  if (allowIncremental) {
+    shellsDataCache.set(cards, data);
+    lastShellsData = data;
+  }
   return data;
 }
 
@@ -132,6 +224,172 @@ function replaceShellsInPlace(
   return rows.map((row) => shellByKey.get(keyOf(row)) ?? row);
 }
 
+/** One visible row's part of the partition signature: everything its rank, section and sort position read. */
+function signatureLine(
+  thread: EnvironmentThreadShell,
+  key: string,
+  rowCard: Goat2SidebarCard | undefined,
+  ctx: { readonly nowMs: number; readonly sortOrder: SidebarThreadSortOrder; readonly ownRank: SidebarPartitionInput["ownRank"]; readonly attention: unknown },
+): string {
+  const { nowMs, sortOrder: sidebarThreadSortOrder, ownRank } = ctx;
+  const isSnoozed = rowCard !== undefined && cardSnoozed(rowCard, nowMs);
+  const r = ownRank(thread);
+  const launcher = thread.source.launchedBy;
+  const isFailed =
+    thread.runtime?.status === "failed" ||
+    rowCard?.status === "failed" ||
+    rowCard?.fenced != null ||
+    rowCard?.workspace?.preparation === "failed";
+  const isSettledCandidate =
+    thread.pinnedAt == null &&
+    !isSnoozed &&
+    r === null &&
+    thread.settledOverride !== "active";
+  const settledTs = isSettledCandidate
+    ? sidebarThreadSortOrder === "created_at"
+      ? `${rowCard?.createdAt ?? thread.createdAt}${rowCard?.updatedAt ?? thread.updatedAt}`
+      : (rowCard?.updatedAt ?? thread.updatedAt)
+    : "";
+  const launch = launcher ? `${launcher.kind}:${launcher.via ?? ""}:${launcher.environmentId ?? ""}:${launcher.threadId}` : "";
+  return `${key}${r ?? ""}${threadLastPromptAt(thread)}${thread.pinnedAt ?? ""}${thread.pinOrderKey ?? ""}${thread.settledOverride ?? ""}${isSnoozed ? "1" : "0"}${thread.snoozedUntil ?? ""}${launch}${thread.runtime?.status ?? ""}${thread.hasPendingApprovals ? "1" : "0"}${thread.hasPendingUserInput ? "1" : "0"}${isFailed ? "1" : "0"}${rowCard?.unread ? "1" : "0"}${thread.pendingBackgroundTasks.length}${ctx.attention ?? ""}${settledTs}`;
+}
+
+/** One root row's rank and section, the same for the full pass and the incremental one (holds and releases included). */
+function placeRoot(
+  thread: EnvironmentThreadShell,
+  key: string,
+  ctx: Pick<SidebarPartitionInput, "holds" | "releasedKeys" | "releasingKeys" | "ownRank"> & {
+    readonly cardByKey: ReadonlyMap<string, Goat2SidebarCard>;
+    readonly nowMs: number;
+    readonly lift: Parameters<typeof liftedPriorityRank>[1];
+  },
+): { readonly rank: ThreadPriorityRank | null; readonly section: SidebarSection } {
+  const rowCard = ctx.cardByKey.get(key);
+  const isSnoozed = rowCard !== undefined && cardSnoozed(rowCard, ctx.nowMs);
+  const lifted = liftedPriorityRank(ctx.ownRank(thread), ctx.lift);
+  if (lifted !== null && !ctx.releasingKeys.current.has(key)) ctx.releasedKeys.current.delete(key);
+  const rank = isSnoozed
+    ? null
+    : holdThreadPriorityRank({
+        rank: lifted,
+        key,
+        settledOverride: thread.settledOverride,
+        holds: ctx.holds.current,
+        released: ctx.releasedKeys.current.has(key),
+      });
+  const isPinned = thread.pinnedAt != null;
+  const isSettled =
+    !isPinned &&
+    !isSnoozed &&
+    (thread.settledOverride === "settled" || (thread.settledOverride !== "active" && rank === null));
+  const section = resolveThreadListSection({
+    snoozed: isSnoozed,
+    settled: isSettled,
+    pinned: isPinned,
+    priority: rank !== null,
+  });
+  return { rank, section };
+}
+
+const SECTIONED: ReadonlySet<SidebarSection> = new Set<SidebarSection>(["priority", "pinned", "snoozed", "active"]);
+
+/**
+ * The incremental pass (mesh-30: 10,000 cards, 500 changes a second): the cards changed only plain threads in place
+ * (shellsDelta) that are no launcher, launched thread, subagent or subagent owner and kept their project scope. The
+ * launch fold and the subagent index stay; only the changed rows are placed again (placeRoot), and only the sections
+ * they left or joined are rebuilt, in root order and with the same sorts as the full pass, so the rows come out exactly
+ * as a full pass would order them. Anything else returns null: the full pass.
+ */
+function partitionDelta(input: SidebarPartitionInput, previous: SidebarPartitionResult, changedKeys: ReadonlySet<string>): SidebarPartitionResult | null {
+  const { shellsData, scopedKeys, holds, releasedKeys, releasingKeys, keyOf, ownRank, projectScopeKey, sidebarThreadSortOrder, releaseVersion } = input;
+  const { shells, cardByKey, shellByKey } = shellsData;
+  const before = previous.inputsKey.shellsData.shellByKey;
+  for (const key of changedKeys) {
+    const next = shellByKey.get(key);
+    const old = before.get(key);
+    if (next === undefined || old === undefined) return null;
+    if (scopedKeys !== null && isInSidebarProjectScope(next, scopedKeys) !== isInSidebarProjectScope(old, scopedKeys)) return null;
+    // A launch family's rows (a launcher, a folded launched thread) fold together: the full pass.
+    if (previous.fold.childrenByParentKey.has(key) || previous.fold.parentKeyByKey.has(key) || previous.fold.liftByKey.has(key) || previous.fold.unseenKeys.has(key) || previous.attentionByOwnerKey.has(key)) return null;
+  }
+  const now = new Date().toISOString();
+  const nowMs = Date.parse(now);
+  const visible = scopedKeys === null ? shells : replaceShellsInPlace(previous.visible, shellByKey, keyOf);
+  const roots = replaceShellsInPlace(previous.fold.roots, shellByKey, keyOf);
+  const beforeCards = previous.inputsKey.shellsData.cardByKey;
+  const line = (thread: EnvironmentThreadShell, key: string, card: Goat2SidebarCard | undefined) =>
+    signatureLine(thread, key, card, { nowMs, sortOrder: sidebarThreadSortOrder, ownRank, attention: previous.attentionByOwnerKey.get(key) });
+  const sortKeysKept = [...changedKeys].every((key) => {
+    const next = shellByKey.get(key);
+    const old = before.get(key);
+    return next !== undefined && old !== undefined && line(next, key, cardByKey.get(key)) === line(old, key, beforeCards.get(key));
+  });
+  if (sortKeysKept) {
+    // Nothing a rank, section or sort reads changed (a running row's streaming fields): the old rows with the new shells,
+    // and the previous signature still describes them (the full pass's fast path, for the changed rows only).
+    return {
+      ...previous,
+      inputsKey: { shellsData, projectScopeKey, sidebarThreadSortOrder, releaseVersion },
+      now, nowMs, visible,
+      fold: roots === previous.fold.roots ? previous.fold : {
+        ...previous.fold,
+        roots,
+        childrenByParentKey: previous.fold.childrenByParentKey,
+      },
+      priorityRows: replaceShellsInPlace(previous.priorityRows, shellByKey, keyOf),
+      sortedPins: replaceShellsInPlace(previous.sortedPins, shellByKey, keyOf),
+      snoozedRows: replaceShellsInPlace(previous.snoozedRows, shellByKey, keyOf),
+      activeRows: replaceShellsInPlace(previous.activeRows, shellByKey, keyOf),
+      threads: replaceShellsInPlace(previous.threads, shellByKey, keyOf),
+    };
+  }
+  const stateByKey = new Map(previous.fold.stateByKey);
+  const dotStateByKey = new Map(previous.dotStateByKey);
+  for (const key of changedKeys) {
+    const thread = shellByKey.get(key);
+    if (thread === undefined || !previous.fold.stateByKey.has(key)) continue;
+    const state = ownLaunchState(thread, undefined);
+    stateByKey.set(key, state);
+    dotStateByKey.set(key, resolveLaunchDotState(thread, state, cardByKey.get(key)));
+  }
+  const fold = { ...previous.fold, roots, stateByKey };
+  const rankOf = new Map(previous.rankOf);
+  const sectionByKey = new Map(previous.sectionByKey);
+  const touched = new Set<SidebarSection>();
+  for (const key of changedKeys) {
+    const oldSection = previous.sectionByKey.get(key);
+    const thread = shellByKey.get(key);
+    if (oldSection === undefined || thread === undefined) continue; // not a visible root before or now (scope unchanged)
+    const { rank, section } = placeRoot(thread, key, { holds, releasedKeys, releasingKeys, ownRank, cardByKey, nowMs, lift: previous.attentionByOwnerKey.get(key) ?? previous.fold.liftByKey.get(key) });
+    sectionByKey.set(key, section);
+    if (rank !== null) rankOf.set(key, rank);
+    else rankOf.delete(key);
+    touched.add(oldSection);
+    touched.add(section);
+  }
+  const rowsOf = (section: SidebarSection) => roots.filter((thread) => sectionByKey.get(keyOf(thread)) === section);
+  const priorityRows = touched.has("priority") ? sortPriorityThreadsForSidebar(rowsOf("priority"), rankOf) : replaceShellsInPlace(previous.priorityRows, shellByKey, keyOf);
+  if (touched.has("priority")) holds.current = new Map(priorityRows.map((thread) => [keyOf(thread), thread.settledOverride]));
+  const sortedPins = touched.has("pinned") ? sortPinnedThreadsByOrderKey(rowsOf("pinned")) : replaceShellsInPlace(previous.sortedPins, shellByKey, keyOf);
+  const snoozedRows = touched.has("snoozed") ? rowsOf("snoozed").toSorted((a, b) => wakeMs(a) - wakeMs(b)) : replaceShellsInPlace(previous.snoozedRows, shellByKey, keyOf);
+  const activeRows = touched.has("active") ? sortThreadsForSidebar(rowsOf("active")) : replaceShellsInPlace(previous.activeRows, shellByKey, keyOf);
+  let threads = replaceShellsInPlace(previous.threads, shellByKey, keyOf);
+  if ([...touched].some((section) => !SECTIONED.has(section))) {
+    const rows = roots.filter((thread) => !SECTIONED.has(sectionByKey.get(keyOf(thread)) ?? "priority"));
+    sortSettledSidebarThreads(rows, cardByKey, keyOf, sidebarThreadSortOrder);
+    threads = rows;
+  }
+  const urgentKeys = new Set([...rankOf.entries()].filter(([, r]) => r === 0 || r === 1).map(([k]) => k));
+  const nextWakeMs = snoozedRows.reduce((earliest, row) => Math.min(earliest, wakeMs(row)), Number.POSITIVE_INFINITY);
+  return {
+    ...previous,
+    inputsKey: { shellsData, projectScopeKey, sidebarThreadSortOrder, releaseVersion },
+    // No signature: the next full pass compares against none and folds and sorts afresh.
+    signature: "",
+    now, nowMs, nextWakeMs, visible, fold, dotStateByKey, rankOf, sectionByKey, priorityRows, sortedPins, snoozedRows, activeRows, threads, urgentKeys,
+  };
+}
+
 export interface SidebarPartitionInput {
   readonly previous: SidebarPartitionResult | null;
   readonly shellsData: SidebarShellsData;
@@ -180,6 +438,20 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
     return previous;
   }
 
+  const delta = shellsData.delta;
+  if (
+    previous !== null &&
+    delta !== undefined &&
+    delta.previousGeneration === previous.inputsKey.shellsData.generation &&
+    previous.inputsKey.projectScopeKey === projectScopeKey &&
+    previous.inputsKey.sidebarThreadSortOrder === sidebarThreadSortOrder &&
+    previous.inputsKey.releaseVersion === releaseVersion &&
+    (previous.nextWakeMs === Number.POSITIVE_INFINITY || Date.now() < previous.nextWakeMs)
+  ) {
+    const incremental = partitionDelta(input, previous, delta.changedKeys);
+    if (incremental !== null) return incremental;
+  }
+
   const inputsKey = { shellsData, projectScopeKey, sidebarThreadSortOrder, releaseVersion };
   const { shells, subagentShells, cardByKey, shellByKey, allShells } = shellsData;
   const visible =
@@ -202,28 +474,7 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
   }
   for (const thread of visible) {
     const key = keyOf(thread);
-    const rowCard = cardByKey.get(key);
-    const isSnoozed = rowCard !== undefined && cardSnoozed(rowCard, nowMs);
-    const r = ownRank(thread);
-    const launcher = thread.source.launchedBy;
-    const isFailed =
-      thread.runtime?.status === "failed" ||
-      rowCard?.status === "failed" ||
-      rowCard?.fenced != null ||
-      rowCard?.workspace?.preparation === "failed";
-    const isSettledCandidate =
-      thread.pinnedAt == null &&
-      !isSnoozed &&
-      r === null &&
-      thread.settledOverride !== "active";
-    const settledTs = isSettledCandidate
-      ? sidebarThreadSortOrder === "created_at"
-        ? `${rowCard?.createdAt ?? thread.createdAt}\x1e${rowCard?.updatedAt ?? thread.updatedAt}`
-        : (rowCard?.updatedAt ?? thread.updatedAt)
-      : "";
-    sigParts.push(
-      `${key}\x1f${r ?? ""}\x1f${threadLastPromptAt(thread)}\x1f${thread.pinnedAt ?? ""}\x1f${thread.pinOrderKey ?? ""}\x1f${thread.settledOverride ?? ""}\x1f${isSnoozed ? "1" : "0"}\x1f${thread.snoozedUntil ?? ""}\x1f${launcher ? `${launcher.kind}:${launcher.via ?? ""}:${launcher.environmentId ?? ""}:${launcher.threadId}` : ""}\x1f${thread.runtime?.status ?? ""}\x1f${thread.hasPendingApprovals ? "1" : "0"}${thread.hasPendingUserInput ? "1" : "0"}${isFailed ? "1" : "0"}${rowCard?.unread ? "1" : "0"}\x1f${thread.pendingBackgroundTasks.length}\x1f${attentionByOwnerKey.get(key) ?? ""}\x1f${settledTs}`,
-    );
+    sigParts.push(signatureLine(thread, key, cardByKey.get(key), { nowMs, sortOrder: sidebarThreadSortOrder, ownRank, attention: attentionByOwnerKey.get(key) }));
   }
   const signature = sigParts.join("\n");
 
@@ -301,30 +552,7 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
   const snoozed: EnvironmentThreadShell[] = [];
   for (const thread of fold.roots) {
     const key = keyOf(thread);
-    const rowCard = cardByKey.get(key);
-    const isSnoozed = rowCard !== undefined && cardSnoozed(rowCard, nowMs);
-    const lifted = liftedPriorityRank(ownRank(thread), attentionByOwnerKey.get(key) ?? fold.liftByKey.get(key));
-    if (lifted !== null && !releasingKeys.current.has(key)) releasedKeys.current.delete(key);
-    const rank = isSnoozed
-      ? null
-      : holdThreadPriorityRank({
-          rank: lifted,
-          key,
-          settledOverride: thread.settledOverride,
-          holds: holds.current,
-          released: releasedKeys.current.has(key),
-        });
-    const isPinned = thread.pinnedAt != null;
-    const isSettled =
-      !isPinned &&
-      !isSnoozed &&
-      (thread.settledOverride === "settled" || (thread.settledOverride !== "active" && rank === null));
-    const section = resolveThreadListSection({
-      snoozed: isSnoozed,
-      settled: isSettled,
-      pinned: isPinned,
-      priority: rank !== null,
-    });
+    const { rank, section } = placeRoot(thread, key, { holds, releasedKeys, releasingKeys, ownRank, cardByKey, nowMs, lift: attentionByOwnerKey.get(key) ?? fold.liftByKey.get(key) });
     sectionByKey.set(key, section);
     if (rank !== null) rankOf.set(key, rank);
     if (section === "priority") priority.push(thread);
