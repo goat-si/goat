@@ -559,6 +559,11 @@ async function seedCrossPlatformRepo(
   await writeFile(join(repoRoot, "apps", "web", "dist", "index.html"), "<html></html>\n");
   await writeFile(join(repoRoot, "assets", "goat2", "goat2-512.png"), "png");
   await writeFile(join(electronDist, "resources", "default_app.asar"), "default");
+  if (platform === "linux") {
+    await writeFile(join(electronDist, "chrome-sandbox"), buildMinimalElfBuffer(arch), { mode: 0o755 });
+    await mkdir(join(repoRoot, "scripts/release"), { recursive: true });
+    await writeFile(join(repoRoot, "scripts/release/linux-install-update"), "#!/usr/bin/python3 -I\n");
+  }
   const binBytes = platform === "windows" ? buildMinimalPeBuffer(arch) : buildMinimalElfBuffer(arch);
   await writeFile(join(electronDist, platform === "windows" ? "electron.exe" : "electron"), withElectronFuseWire(binBytes, platform));
   for (const bin of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY]) {

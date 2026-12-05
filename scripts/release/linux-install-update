@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-MAX_BYTES = 1024 * 1024 * 1024
+MAX_BYTES = 2 * 1024 * 1024 * 1024
 ED25519_SPKI_PREFIX = bytes.fromhex('302a300506032b6570032100')
 CHANNELS = {'/opt/goat2-desktop/install-update': 'goat2-desktop',
             '/opt/goat2-desktop-nightly/install-update': 'goat2-desktop-nightly'}
@@ -56,7 +56,7 @@ def install(argv, stream):
     if len(signature) != 64 or base64.b64encode(signature).decode('ascii') != argv[1]:
         raise Refused('invalid signature')
     os.umask(0o077)
-    with tempfile.TemporaryDirectory(prefix='goat2-update-', dir='/run') as work:
+    with tempfile.TemporaryDirectory(prefix='goat2-update-', dir='/var/cache') as work:
         deb, sig = work + '/update.deb', work + '/signature'
         with open(sig, 'xb') as f:
             f.write(signature)
@@ -94,7 +94,13 @@ def install(argv, stream):
         if status != 'install ok installed' or arch != old_arch or not re.fullmatch(r'[0-9][A-Za-z0-9.+:~\-]*', old_version):
             raise Refused('installed package mismatch')
         run(['/usr/bin/dpkg', '--compare-versions', version, 'gt', old_version])
-        run(['/usr/bin/dpkg', '--install', deb])
+        # dpkg takes its database lock after the version check. Refuse a downgrade
+        # under that lock too, and confirm the configured version before relaunch.
+        os.umask(0o022)
+        run(['/usr/bin/dpkg', '--refuse-downgrade', '--install', deb])
+        confirmed = run(['/usr/bin/dpkg-query', '--show', '--showformat=${Status}\t${Version}\t${Architecture}\n', package])
+        if confirmed.decode('ascii').strip().split('\t') != ['install ok installed', version, arch]:
+            raise Refused('package version changed during the update')
 
 
 def main():

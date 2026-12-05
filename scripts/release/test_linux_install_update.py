@@ -34,7 +34,8 @@ class InstallerTests(unittest.TestCase):
         if args[0] == '/usr/bin/dpkg-deb':
             return {'Package': b'goat2-desktop\n', 'Architecture': b'amd64\n', 'Version': b'2.0\n'}[args[-1]]
         if args[0] == '/usr/bin/dpkg-query':
-            return b'install ok installed\t1.0\tamd64\n'
+            version = '2.0' if any('--install' in c for c in self.calls) else '1.0'
+            return f'install ok installed\t{version}\tamd64\n'.encode()
         return b''
 
     def invoke(self, data=b'deb', signature=None):
@@ -42,8 +43,8 @@ class InstallerTests(unittest.TestCase):
 
     def test_valid_installs_only_after_verification(self):
         self.invoke()
-        self.assertEqual([x[0].split('/')[-1] for x in self.calls], ['openssl', 'openssl', 'dpkg-deb', 'dpkg-deb', 'dpkg-deb', 'dpkg-query', 'dpkg', 'dpkg'])
-        self.assertEqual(self.calls[-1][1], '--install')
+        self.assertEqual([x[0].split('/')[-1] for x in self.calls], ['openssl', 'openssl', 'dpkg-deb', 'dpkg-deb', 'dpkg-deb', 'dpkg-query', 'dpkg', 'dpkg', 'dpkg-query'])
+        self.assertIn('--refuse-downgrade', self.calls[-2])
 
     def test_bad_signature_and_oversized_stream_stop_early(self):
         with self.assertRaises(installer.Refused): self.invoke(signature='!')
@@ -94,8 +95,8 @@ class CryptoIntegrationTests(unittest.TestCase):
             def commands(args):
                 if args[0] == '/usr/bin/dpkg-deb':
                     return {'Package': b'goat2-desktop', 'Architecture': b'amd64', 'Version': version.encode()}[args[-1]]
-                if args[0] == '/usr/bin/dpkg-query': return b'install ok installed\t1.0\tamd64\n'
-                if args[0] == '/usr/bin/dpkg' and args[1] == '--install':
+                if args[0] == '/usr/bin/dpkg-query': return b'install ok installed\t2.0\tamd64\n' if installs else b'install ok installed\t1.0\tamd64\n'
+                if args[0] == '/usr/bin/dpkg' and '--install' in args:
                     installs.append(pathlib.Path(args[-1]).read_bytes())
                     return b''
                 return real_run(args)
