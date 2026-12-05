@@ -3138,6 +3138,51 @@ impl Host {
         self.append_with(id, events, false)
     }
 
+    /// Publish a host approval only when its complete serialized display survives redaction.
+    /// The publication guard covers both the check and the store/broadcast operation.
+    pub(crate) fn append_exact_approval(
+        &self,
+        id: &ThreadId,
+        expected: &ThreadCursor,
+        opened: goat2_contracts::RequestOpened,
+    ) -> StoreResult<Option<Appended>> {
+        if opened.kind != goat2_contracts::RequestKind::Approval {
+            return Err(crate::store::StoreError::InvalidEvent(
+                "expected approval".into(),
+            ));
+        }
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let _publication = self.inner.approval_values.publication();
+        if opened
+            .expires_at
+            .as_deref()
+            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+            .is_none_or(|expiry| expiry <= chrono::Utc::now())
+        {
+            return Err(crate::store::StoreError::InvalidEvent(
+                "approval expired".into(),
+            ));
+        }
+        let mut events = vec![LogEvent::RequestOpened(opened.clone())];
+        self.redact_approval_events(&mut events);
+        let unchanged =
+            matches!(events.as_slice(), [LogEvent::RequestOpened(actual)] if actual == &opened);
+        let roundtrip = serde_json::to_vec(&opened).ok().and_then(|bytes| {
+            serde_json::from_slice::<goat2_contracts::RequestOpened>(&bytes).ok()
+        });
+        if !unchanged || roundtrip.as_ref() != Some(&opened) {
+            return Err(crate::store::StoreError::InvalidEvent(
+                "approval display changed".into(),
+            ));
+        }
+        let appended = self.inner.store.append_if(id, expected, events)?;
+        if let Some(appended) = &appended {
+            self.publish(id, appended);
+        }
+        Ok(appended)
+    }
+
     /// Called under the approval registry's publication guard, before store and live delivery.
     fn redact_approval_events(&self, events: &mut [LogEvent]) {
         for event in events {

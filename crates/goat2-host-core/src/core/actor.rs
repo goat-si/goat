@@ -9946,20 +9946,24 @@ impl Actor {
         }
         // Engine request of the running turn, or a runless request of this session: answer the
         // engine first.
-        let engine_key = match &self.phase {
-            Phase::Running(run) => run
-                .engine_requests
-                .iter()
-                .find(|(_, id)| id == &r.request_id)
-                .map(|(k, _)| k.clone()),
-            _ => None,
-        }
-        .or_else(|| {
-            self.session_requests
-                .iter()
-                .find(|(_, id)| id == &r.request_id)
-                .map(|(k, _)| k.clone())
-        });
+        let engine_key = if crate::diagnostics::storage_request::is_storage_request(&r.request_id) {
+            None
+        } else {
+            match &self.phase {
+                Phase::Running(run) => run
+                    .engine_requests
+                    .iter()
+                    .find(|(_, id)| id == &r.request_id)
+                    .map(|(k, _)| k.clone()),
+                _ => None,
+            }
+            .or_else(|| {
+                self.session_requests
+                    .iter()
+                    .find(|(_, id)| id == &r.request_id)
+                    .map(|(k, _)| k.clone())
+            })
+        };
         if let (Some(key), Some(session)) = (&engine_key, &self.session) {
             session
                 .session
