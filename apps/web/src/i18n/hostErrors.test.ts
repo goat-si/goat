@@ -16,3 +16,10 @@ describe("host error presentation", () => {
     ]) expect(localizeHostError(message, "en")).toBe(message);
   });
 });
+
+it("does not translate an unrelated server timeout that resembles a remote git timeout", async () => {
+  const { loadWebLocale } = await import("./index");
+  await loadWebLocale("ko");
+  const original = "The server did not answer in 4 s.";
+  expect(localizeHostError(original, "ko")).toBe(original);
+});
