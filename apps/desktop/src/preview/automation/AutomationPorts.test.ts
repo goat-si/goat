@@ -217,6 +217,24 @@ test("a replaced guest still reports its sticky human owner", async () => {
   assert.notEqual(replaced.ownerReport, false);
 });
 
+test("a human takeover during claim settlement produces one human report", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const events: AutomationEvent[] = [];
+  port.subscribe((event) => events.push(event));
+  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
+  await flush();
+  const runtime = h.attach();
+  const ref = (await opening) as AgentTabRef;
+  await flush();
+  events.length = 0;
+  const claim = port.claimTab(id(2), ref);
+  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), controller: "human" });
+  await claim;
+  await flush();
+  assert.equal(events.filter((event) => event.kind === "state" && event.controller === "human" && event.ownerReport !== false).length, 1);
+});
+
 test("openAgentTab asks the renderer, settles when the guest attaches, replays the same tab, refuses another URL", async () => {
   const h = harness();
   const port = h.ports.portFor(THREAD);
