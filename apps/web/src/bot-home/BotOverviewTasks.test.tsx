@@ -199,6 +199,65 @@ describe("BotOverviewTasks", () => {
     expect(host.querySelectorAll("button[data-task]")).toHaveLength(7);
   });
 
+  it("names ledger states on the rows when the host keeps the work ledger (PRD part7/multi-bot right panel Work, S5)", () => {
+    setWebLocaleForTest("en");
+    const running = (id: string) => makeTask(id, { status: "running", activeRunId: "r-" + id, activeRunStartedAt: "2026-12-01T11:30:00Z", updatedAt: "2026-12-01T11:40:00Z" });
+    const work = [
+      { workKey: "a", threadId: "a", title: "Task a", state: "working", since: "2026-12-01T11:30:00Z", deliverables: { done: 1, total: 3 } },
+      { workKey: "b", threadId: "b", title: "Task b", state: "no_progress", since: "2026-12-01T11:40:00Z" },
+      { workKey: "c", threadId: "c", title: "Task c", state: "waiting_reset", since: "2026-12-01T11:50:00Z", resumeAt: "2026-12-01T15:00:00Z" },
+      { workKey: "changelog", title: "Write the changelog", state: "queued", since: "2026-12-01T11:55:00Z" },
+    ] as const;
+    const host = render(createElement(BotOverviewTasks, { tasks: [running("a"), running("b"), running("c")], work, now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "ready" }));
+    const row = (key: string) => host.querySelector<HTMLElement>(`[data-task="${key}"]`)!;
+    expect(row("a").textContent).toContain("1/3 deliverables");
+    expect(row("b").textContent).toContain("No progress · 20m");
+    expect(row("b").getAttribute("aria-label")).toContain("No progress · 20m");
+    expect(row("b").querySelector('[data-task-glyph="no_progress"]')).not.toBeNull();
+    expect(row("c").textContent).toContain("Waiting for usage reset · resumes");
+    const queued = host.querySelector<HTMLElement>('[data-task-queued="changelog"]')!;
+    expect(queued.textContent).toContain("Write the changelog");
+    expect(queued.textContent).toContain("Queued");
+    expect(queued.tagName).not.toBe("BUTTON");
+
+    cleanup?.();
+    cleanup = null;
+    const plain = render(createElement(BotOverviewTasks, { tasks: [running("b")], now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "ready" }));
+    expect(plain.textContent).not.toContain("No progress");
+  });
+
+  it("a usage-limited task the host holds for its reset says so instead of Needs you; ledger rows without a card still show (review P1/P2)", () => {
+    setWebLocaleForTest("en");
+    const limited = makeTask("u", { status: "needs_you", needsYou: { kind: "question", summary: "Usage limit reached" }, updatedAt: "2026-12-01T11:50:00Z" } as Partial<ThreadCard>);
+    const asking = makeTask("q", { status: "needs_you", needsYou: { kind: "question", summary: "Which branch?" }, updatedAt: "2026-12-01T11:45:00Z" } as Partial<ThreadCard>);
+    const work = [
+      { workKey: "u", threadId: "u", title: "Task u", state: "waiting_reset", since: "2026-12-01T11:50:00Z", deliverables: { done: 2, total: 4 } },
+      { workKey: "q", threadId: "q", title: "Task q", state: "waiting_for_you", since: "2026-12-01T11:45:00Z" },
+      { workKey: "gone", threadId: "t-elsewhere", title: "Index the docs", state: "no_progress", since: "2026-12-01T11:30:00Z", machine: "mac-studio" },
+    ] as const;
+    const host = render(createElement(BotOverviewTasks, { tasks: [limited, asking], work, now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "ready" }));
+    const u = host.querySelector<HTMLElement>('[data-task="u"]')!;
+    expect(u.textContent).toContain("Waiting for usage reset");
+    expect(u.textContent).not.toContain("Needs you");
+    expect(u.getAttribute("aria-label")).toContain("2/4 deliverables");
+    expect(host.querySelector<HTMLElement>('[data-task="q"]')!.textContent).toContain("Needs you");
+    const orphan = host.querySelector<HTMLElement>('[data-task-ledger="gone"]')!;
+    expect(orphan.textContent).toContain("Index the docs");
+    expect(orphan.textContent).toContain("No progress · 30m");
+    expect(orphan.textContent).toContain("mac-studio");
+  });
+
+  it("does not put a local ledger row on a remote card with the same id (review P2)", () => {
+    setWebLocaleForTest("en");
+    const remote = makeTask("same", { status: "running", activeRunId: "r1", activeRunStartedAt: "2026-12-01T11:30:00Z", machine: { nodeId: "n-2", name: "lidge" } } as Partial<ThreadCard>);
+    const work = [{ workKey: "same", threadId: "same", title: "Local twin", state: "no_progress", since: "2026-12-01T11:30:00Z", machine: "cc-09" }] as const;
+    const host = render(createElement(BotOverviewTasks, { tasks: [remote], work, now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "ready" }));
+    const key = threadKey("same", { nodeId: "n-2", name: "lidge" } as ThreadCard["machine"]);
+    const remoteRow = [...host.querySelectorAll<HTMLElement>("[data-task]")].find((el) => el.dataset.task === key)!;
+    expect(remoteRow.textContent).not.toContain("No progress");
+    expect(host.querySelector('[data-task-ledger="same"]')?.textContent).toContain("Local twin");
+  });
+
   it("names a task stopped by a tools change on its row and in its spoken name; a plain done row does not (PRD part7/index done-condition 2)", () => {
     setWebLocaleForTest("en");
     const host = render(

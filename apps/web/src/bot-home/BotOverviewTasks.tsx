@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { botTaskPullRequestsSpokenLabel, V1BotTaskPullRequestChips } from "@v1/surfaces";
 import { botTaskBucket, sortBotTasks, type BotTaskBucket } from "../host/cardSelectors.ts";
 import { threadKey } from "../host/threadIdentity.ts";
+import type { BotWorkRow } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../host/wire.ts";
 import { useWebT } from "../i18n/index.ts";
 import { duration, shortTime } from "../lib/format.ts";
@@ -18,6 +19,8 @@ import "./botHome.css";
 const FONT = '"SF Pro", system-ui, sans-serif';
 /** The run ended because the bot's tools were narrowed (run.finished stoppedBy tools_changed, goat2_p7_host_events S1). */
 const toolsChanged = (card: ThreadCard) => !card.activeRunId && card.latestRunOutcome === "tools_changed";
+/** Ledger states that are not moving: the row shows them with a still glyph, never the spinner. */
+const STILL_STATES = new Set(["queued", "no_progress", "waiting_reset"]);
 /** ThreadCard.pullRequests (wire only, goat2_pr_card_state); absent from hosts that do not send it yet. */
 type TaskCardWithPullRequests = ThreadCard & {
   readonly pullRequests?: ReadonlyArray<{ readonly repository: string; readonly number: number; readonly state: string; readonly watching?: boolean | undefined }>;
@@ -53,7 +56,14 @@ function TasksSkeleton({ label }: { readonly label: string }) {
   );
 }
 
-function TaskStatusGlyph({ bucket }: { readonly bucket: BotTaskBucket }) {
+function TaskStatusGlyph({ bucket, still }: { readonly bucket: BotTaskBucket; readonly still?: string | undefined }) {
+  if (still !== undefined) {
+    return (
+      <span data-task-glyph={still} aria-hidden="true" style={{ display: "inline-flex", flexShrink: 0, opacity: 0.55 }}>
+        <P.TaskRunningIcon />
+      </span>
+    );
+  }
   if (bucket === "needs_you") {
     return (
       <span
@@ -99,12 +109,16 @@ function TaskStatusGlyph({ bucket }: { readonly bucket: BotTaskBucket }) {
 
 export function BotOverviewTasks({
   tasks,
+  work,
   childTimes,
   now,
   onOpenTask,
   listState = "ready",
 }: {
   readonly tasks: ReadonlyArray<ThreadCard>;
+  /** The bot's work ledger rows (goat2_p7_host_events S5), only when the host keeps the ledger (host_status.botWorkLedger):
+   * they name states a card cannot (queued, no progress, waiting for a usage reset) and the deliverables done. */
+  readonly work?: ReadonlyArray<BotWorkRow> | undefined;
   readonly childTimes?: ReadonlyMap<string, string>;
   readonly now: Date;
   /** Gets the store key of the task (threadKey: machine-scoped for a remote card), never the bare card.id. */
@@ -117,6 +131,15 @@ export function BotOverviewTasks({
   const [showAllDone, setShowAllDone] = useState(false);
 
   const sorted = sortBotTasks(tasks);
+  // A ledger row belongs to the card with its thread id on its machine: a remote card (machine set) takes only a row naming
+  // that machine, so a same-id twin on another machine never borrows it (review P2).
+  const rows = work ?? [];
+  const rowOf = (card: ThreadCard): BotWorkRow | undefined =>
+    rows.find((row) => row.threadId === card.id && (card.machine ? row.machine === card.machine.name : true));
+  const matched = new Set<BotWorkRow>();
+  for (const card of tasks) { const row = rowOf(card); if (row) matched.add(row); }
+  // Work the list has no card for (queued for a free lane, or a worker whose card is not here): listed, not openable.
+  const ledgerOnly = rows.filter((row) => !matched.has(row) && row.state !== "done");
   const activeRows: Array<{ card: ThreadCard; bucket: Exclude<BotTaskBucket, "done"> }> = [];
   const doneRows: ThreadCard[] = [];
   for (const card of sorted) {
@@ -185,7 +208,39 @@ export function BotOverviewTasks({
     }
   };
 
+  /** The ledger's word for work that is not moving (queued, no progress, waiting for a usage reset), else null. */
+  const ledgerStateText = (row: BotWorkRow | undefined): string | null => {
+    switch (row?.state) {
+      case "queued":
+        return webT("botHome.work.queued");
+      case "no_progress":
+        return webT("botHome.work.noProgress", { duration: duration(row.since, nowIso) });
+      case "waiting_reset":
+        return row.resumeAt
+          ? webT("botHome.work.waitingResetUntil", { time: shortTime(row.resumeAt, now).toLowerCase() })
+          : webT("botHome.work.waitingReset");
+      default:
+        return null;
+    }
+  };
+  /** A running card the ledger says is not moving; or a needs_you card the host holds for a usage reset (its open
+   * usage-limit request is what makes it needs_you, watchdog.rs; review P1). Other needs_you cards keep Needs you. */
+  const stillRow = (card: ThreadCard, bucket: BotTaskBucket): BotWorkRow | undefined => {
+    const row = rowOf(card);
+    if (bucket === "running" && row && STILL_STATES.has(row.state)) return row;
+    if (bucket === "needs_you" && row?.state === "waiting_reset") return row;
+    return undefined;
+  };
+  const stillText = (card: ThreadCard, bucket: BotTaskBucket): string | null => ledgerStateText(stillRow(card, bucket));
+  const deliverablesOf = (row: BotWorkRow | undefined): string | null =>
+    row?.deliverables ? webT("botHome.work.deliverables", { done: row.deliverables.done, total: row.deliverables.total }) : null;
+  const deliverablesText = (card: ThreadCard): string | null => deliverablesOf(rowOf(card));
   const rowMeta = (card: ThreadCard, bucket: BotTaskBucket): string => {
+    const meta = stillText(card, bucket) ?? baseMeta(card, bucket);
+    const d = deliverablesText(card);
+    return d ? (meta ? `${meta} · ${d}` : d) : meta;
+  };
+  const baseMeta = (card: ThreadCard, bucket: BotTaskBucket): string => {
     const label = statusLabel(bucket);
     if (bucket === "running") {
       return card.activeRunStartedAt ? `${label} · ${duration(card.activeRunStartedAt, nowIso)}` : label;
@@ -202,14 +257,15 @@ export function BotOverviewTasks({
   const rowLabel = (card: ThreadCard, bucket: BotTaskBucket): string =>
     bucket === "done" && toolsChanged(card) ? webT("botHome.tasks.statusToolsChanged") : statusLabel(bucket);
 
-  const loadingEmpty = listState === "loading" && sorted.length === 0;
+  const total = sorted.length + ledgerOnly.length;
+  const loadingEmpty = listState === "loading" && total === 0;
   return (
-    <P.PanelSectionCount label={webT("botHome.tasks.title")} count={loadingEmpty ? "" : sorted.length}>
+    <P.PanelSectionCount label={webT("botHome.tasks.title")} count={loadingEmpty ? "" : total}>
       {loadingEmpty ? (
         <TasksSkeleton label={copy.tasksLoading} />
-      ) : listState === "offline" && sorted.length === 0 ? (
+      ) : listState === "offline" && total === 0 ? (
         <div data-tasks-offline="" role="status" style={noteStyle}>{copy.tasksOffline}</div>
-      ) : sorted.length === 0 ? (
+      ) : total === 0 ? (
         <div style={{ display: "flex", flexDirection: "column" }}>
           <div data-tasks-empty="" style={{ ...noteStyle, color: "var(--goat2-ink, #0D0D0D)", paddingBottom: 2 }}>
             {webT("botHome.tasks.empty")}
@@ -219,12 +275,32 @@ export function BotOverviewTasks({
       ) : (
         <div data-bot-tasks-list="" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
           {listState === "offline" ? <div data-tasks-offline="" role="status" style={noteStyle}>{copy.tasksOfflineSaved}</div> : null}
+          {ledgerOnly.map((row) => {
+            const state = ledgerStateText(row) ?? (row.state === "waiting_for_you" ? webT("botHome.tasks.statusNeedsYou") : webT("botHome.tasks.statusRunning"));
+            const meta = [state, row.machine, deliverablesOf(row)].filter(Boolean).join(" · ");
+            return (
+            <div
+              key={"ledger:" + row.workKey}
+              data-task-ledger={row.workKey}
+              {...(row.state === "queued" ? { "data-task-queued": row.workKey } : {})}
+              aria-label={[row.title, meta].filter(Boolean).join(", ")}
+              style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 10, minHeight: 44, padding: "4px 8px", width: "100%" }}
+            >
+              <TaskStatusGlyph bucket={row.state === "waiting_for_you" ? "needs_you" : "running"} still={STILL_STATES.has(row.state) ? row.state : undefined} />
+              <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 1, minWidth: 0 }}>
+                <span style={{ color: "var(--goat2-ink, #0D0D0D)", fontFamily: FONT, fontSize: 13, lineHeight: "16px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.title}</span>
+                <span style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: FONT, fontSize: 12, lineHeight: "16px" }}>{meta}</span>
+              </span>
+            </div>
+            );
+          })}
           {visibleRows.map(({ card, bucket }) => {
             // A remote card lives under its machine-scoped key; a bare id would open (or stop) a same-id local task.
             const key = threadKey(card.id, card.machine);
             const peerName = card.machine?.name?.trim() || null;
             const meta = rowMeta(card, bucket);
-            const label = rowLabel(card, bucket);
+            const still = stillText(card, bucket);
+            const label = [still ?? rowLabel(card, bucket), deliverablesText(card)].filter(Boolean).join(" · ");
             const metaColor =
               bucket === "needs_you"
                 ? "var(--goat2-accent-blue, #0169CC)"
@@ -242,7 +318,7 @@ export function BotOverviewTasks({
                 title={card.title}
                 onClick={() => onOpenTask(key)}
               >
-                <TaskStatusGlyph bucket={bucket} />
+                <TaskStatusGlyph bucket={bucket} still={still !== null ? stillRow(card, bucket)?.state : undefined} />
                 <span
                   style={{
                     boxSizing: "border-box",

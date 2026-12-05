@@ -5,7 +5,7 @@ import type {
   ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot, NativeAgentSummary,
 } from "./wire.ts";
 import { trimLiveLines } from "./liveLineWindow.ts";
-import { COMMAND_OUTPUT_TAIL_UTF16, isKnownTurnItem, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
+import { COMMAND_OUTPUT_TAIL_UTF16, isKnownTurnItem, type BotWorkRow, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
 import { presentFenced } from "./deriveThread.ts";
 import { threadKey, threadKeyParts } from "./threadIdentity.ts";
 
@@ -118,6 +118,9 @@ export interface HostState {
   cardCursor: CardCursor | null;
   cards: Record<string, ThreadCard>;
   bots: Record<string, BotProfile>;
+  /** Each bot's work rows from the host's work ledger (goat2_p7_host_events S5, `bot_work_changed` on the cards
+   * subscription, sent again with every cards answer). Absent until the host sends any (a host without the ledger). */
+  botWork?: Readonly<Record<string, ReadonlyArray<BotWorkRow>>>;
   threads: Record<string, ThreadView>;
   /**
    * Live output of unfinished tool items (text_append command_output / file_change_output), by threadId then itemId.
@@ -470,7 +473,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         const machinesReplaying = [...(state.machinesReplaying ?? []).filter((id) => id !== nodeId), nodeId];
         return none({ ...state, cards, cardCursor, cardsResets, machinesReplaying });
       }
-      return none({ ...state, cards: {}, bots: {}, cardsCaughtUp: false, cardCursor: null, cardsResets, machinesReplaying: [] });
+      return none({ ...state, cards: {}, bots: {}, botWork: {}, cardsCaughtUp: false, cardCursor: null, cardsResets, machinesReplaying: [] });
     }
     case "card_changed": {
       if (frame.subId !== state.cardsSubId) return none(state);
@@ -508,8 +511,12 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (frame.subId !== state.cardsSubId) return none(state);
       if (state.bots[frame.botId] === undefined) return none(state);
       const { [frame.botId]: _gone, ...rest } = state.bots;
-      return none({ ...state, bots: rest });
+      const { [frame.botId]: _goneWork, ...work } = state.botWork ?? {};
+      return none({ ...state, bots: rest, ...(state.botWork ? { botWork: work } : {}) });
     }
+    case "bot_work_changed":
+      if (frame.subId !== state.cardsSubId) return none(state);
+      return none({ ...state, botWork: { ...state.botWork, [frame.botId]: frame.rows } });
     case "thread_reset":
       if (state.threads[frame.threadId]?.subId !== frame.subId) return none(state);
       return none(dropToolOutput(withThread(state, frame.threadId, (t) => ({ ...emptyThread(t.threadId, t.subId), resetCount: t.resetCount + 1, ...(frame.reason === "thread_missing" ? { subscriptionError: "Thread not found." } : {}) })), frame.threadId));

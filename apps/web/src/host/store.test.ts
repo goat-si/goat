@@ -746,3 +746,18 @@ describe("finished tool output is kept until the log holds it", () => {
     expect(live(s)?.finishedRunId).toBeUndefined();
   });
 });
+
+describe("bot work rows (goat2_p7_host_events S5)", () => {
+  const row = (threadId: string, state: string) => ({ workKey: threadId, threadId, title: "Work " + threadId, state, since: "2026-12-05T10:00:00Z" });
+  it("keeps the latest bot_work_changed rows per bot, drops them with the bot and on a full cards reset", () => {
+    let s = run(withSub(), { type: "bot_work_changed", subId: "c1", botId: "b", rows: [row("w1", "working")] } as HostFrame);
+    expect(s.botWork?.["b"]?.map((r) => r.state)).toEqual(["working"]);
+    s = run(s, { type: "bot_work_changed", subId: "c1", botId: "b", rows: [row("w1", "no_progress"), row("w2", "queued")] } as HostFrame);
+    expect(s.botWork?.["b"]?.map((r) => r.state)).toEqual(["no_progress", "queued"]);
+    expect(run(s, { type: "bot_work_changed", subId: "other", botId: "b", rows: [] } as HostFrame).botWork?.["b"]).toHaveLength(2);
+    s = run(s, { type: "bot_changed", subId: "c1", bot: { botId: "b" } } as unknown as HostFrame, { type: "bot_removed", subId: "c1", botId: "b" } as HostFrame);
+    expect(s.botWork?.["b"]).toBeUndefined();
+    s = run(s, { type: "bot_work_changed", subId: "c1", botId: "c", rows: [row("w3", "done")] } as HostFrame, { type: "cards_reset", subId: "c1" } as HostFrame);
+    expect(s.botWork).toEqual({});
+  });
+});

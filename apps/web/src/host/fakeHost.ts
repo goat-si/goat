@@ -9,7 +9,7 @@ import {
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { StorageCleanupReport } from "./wire.ts";
 import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInventory.ts";
-import type { ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, CommandError } from "@goat2/contracts-rs";
+import type { BotWorkRow, ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, CommandError } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, REPLAY_MAX_BYTES, isKnownTurnItem, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
@@ -490,6 +490,17 @@ export class FakeHost implements Transport {
   private phonePairings = new Map<string, { inviteId: string; name: string; platform: string; code: string; expiresAt: string }>();
   private phoneSeq = 0;
   private phoneId(prefix: string) { return (prefix + "a".repeat(26)).slice(0, 25) + "abcdefghijklmnopqrstuvwxyz234567"[++this.phoneSeq % 32]; }
+  /** goat2_p7_host_events S5/S2 as goat2-host serves them with GOAT2_BOT_WATCHDOG: host_status.botWorkLedger and
+   * botStallAlerts (unless advertise is false: rows from a host that does not say it keeps the ledger), then the bot's
+   * rows on the cards subscription (bot_work_changed). */
+  private botWatchdog = false;
+  serveBotWork(botId: string, rows: ReadonlyArray<BotWorkRow>, advertise = true) {
+    if (advertise && !this.botWatchdog) {
+      this.botWatchdog = true;
+      for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+    }
+    for (const sub of this.cardSubs) this.emit({ type: "bot_work_changed", subId: sub, botId, rows: [...rows] });
+  }
   servePhones() {
     this.phonesServed = true;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
@@ -540,6 +551,7 @@ export class FakeHost implements Transport {
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
       ...(this.machineIdentity !== null ? { machineIdentity: true } : {}),
       ...(this.sshScene !== null ? { sshConnect: true } : {}),
+      ...(this.botWatchdog ? { botWorkLedger: true, botStallAlerts: true } : {}),
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
       ...(this.keybindingsServed ? { keybindings: true } : {}),

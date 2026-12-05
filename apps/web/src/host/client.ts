@@ -1,4 +1,4 @@
-import { HostCapabilityFeed } from "./computerUsePermissions.ts";
+import { HostCapabilityFeed, type HostCapabilityField } from "./computerUsePermissions.ts";
 import { publishCardRevision } from "./cardRevisions.ts";
 import { RemoteSettingsFeedRegistry, remoteSettingsOutdatedError, type RemoteSettingsFeedState } from "./remoteSettingsFeeds.ts";
 import { HostStatusFeed, type HostStatus } from "./hostStatus.ts";
@@ -3284,6 +3284,8 @@ export class HostClient {
   watchBotModelPolicyCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "botModelPolicy"); }
   /** host_status.botTools (goat2_p7_host_events S1): the host keeps BotProfile.tools and takes update_bot.tools. */
   watchBotToolsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "botTools"); }
+  /** Any host_status capability flag by name (null until the host answers). */
+  watchHostCapability(field: HostCapabilityField, cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, field); }
   /** Live `subscribe_pull_request` / `pull_request_changed` subscription (P3-G / S12). */
   subscribePullRequest(
     input: {
