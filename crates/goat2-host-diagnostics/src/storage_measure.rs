@@ -62,6 +62,9 @@ pub struct CandidateMeasurement {
 
 /// Measure one candidate below `worktrees`, using only single relative components.
 /// An error means the result must not be used for authorization.
+/// On macOS access is checked by name between metadata observations, which cannot
+/// exclude replacement and restoration during the check. The stamp is an observation;
+/// deletion additionally requires Part 5 snapshot capture and verification.
 pub fn measure_candidate(
     root: &File,
     components: &[&std::ffi::OsStr],
@@ -132,12 +135,33 @@ mod unix {
         },
     };
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     thread_local! { static ACCESS_ERROR: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) }; }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     pub(super) fn deny_file_access(errno: Option<i32>) {
         ACCESS_ERROR.with(|value| value.set(errno));
+    }
+
+    #[cfg(target_os = "macos")]
+    fn verify_file_read_access(parent: libc::c_int, name: &CStr) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(errno) = ACCESS_ERROR.with(|value| value.get()) {
+            return Err(io::Error::from_raw_os_error(errno));
+        }
+        // Single-component, parent-relative lookup; do not follow a substituted symlink.
+        let result = unsafe {
+            libc::faccessat(
+                parent,
+                name.as_ptr(),
+                libc::R_OK,
+                libc::AT_EACCESS | libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]
@@ -374,10 +398,13 @@ mod unix {
                         *total = total.checked_add(s.st_size as u64).ok_or_else(invalid)?;
                     }
                     #[cfg(target_os = "macos")]
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "descriptor-based read access check unavailable",
-                    ));
+                    {
+                        verify_file_read_access(fd, &name)?;
+                        if metadata(&stat_at(fd, &name)?) != metadata(&s) {
+                            return Err(invalid());
+                        }
+                        *total = total.checked_add(s.st_size as u64).ok_or_else(invalid)?;
+                    }
                 }
                 libc::S_IFLNK => {
                     #[cfg(target_os = "linux")]
@@ -795,25 +822,6 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink, time::Duration};
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn candidate_regular_files_fail_closed_without_descriptor_access_check() {
-        let dir = tempfile::tempdir().unwrap();
-        put(dir.path(), "worktrees/project/candidate/file", 3);
-        let root = fs::File::open(fs::canonicalize(dir.path()).unwrap()).unwrap();
-        let parts = [
-            std::ffi::OsStr::new("project"),
-            std::ffi::OsStr::new("candidate"),
-        ];
-        assert_eq!(
-            measure_candidate(&root, &parts, None, limits(100))
-                .unwrap_err()
-                .kind(),
-            std::io::ErrorKind::Unsupported
-        );
-    }
-
-    #[cfg(target_os = "linux")]
     #[test]
     fn candidate_rejects_denied_and_unsupported_file_access_checks() {
         let dir = tempfile::tempdir().unwrap();
@@ -831,7 +839,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn candidate_measurement_is_stable_and_bounded() {
         let dir = tempfile::tempdir().unwrap();
