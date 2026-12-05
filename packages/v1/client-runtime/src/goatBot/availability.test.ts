@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   canSendToGoatBot,
   environmentSupportsChannelLedger,
+  goatBotDiagnosticsHome,
   goatBotHomeReadBack,
   goatBotRefusedBy,
   goatBotRefusedText,
@@ -557,5 +558,71 @@ describe("refused computers (#3550)", () => {
         ensure: idle,
       }),
     ).toStrictEqual({ kind: "offline", environmentId: primary });
+  });
+});
+
+describe("goatBotDiagnosticsHome", () => {
+  // A GOAT 2 host: settings loaded, the bot served, no Home claims.
+  const goat2 = (environmentId: EnvironmentId, connected = true) =>
+    env(environmentId, {
+      connected,
+      homeTarget: {
+        environmentId,
+        connected,
+        supportsHome: false,
+        supportsBot: true,
+        settingsLoaded: true,
+        home: null,
+      },
+    });
+
+  it("names the picked machine as the home where no machine takes Home claims", () => {
+    const environments = [goat2(remote)];
+    const selection = resolveGoatBotHomeSelection(environments, null);
+    expect(selection.resolution.state).toBe("unclaimed");
+    expect(goatBotDiagnosticsHome(selection, pickGoatBotEnvironment(environments, null))).toEqual({
+      state: "fixed",
+      environmentId: remote,
+      homeConnected: true,
+      homeSupportsBot: true,
+    });
+  });
+
+  it("falls back to the first machine known to run the bot while none is picked", () => {
+    const environments = [env(primary, { supportsChannelLedger: false }), goat2(remote, false)];
+    const selection = resolveGoatBotHomeSelection(environments, null);
+    expect(goatBotDiagnosticsHome(selection, null, environments)).toMatchObject({
+      state: "fixed",
+      environmentId: remote,
+      homeConnected: false,
+    });
+  });
+
+  it("checks a connected machine whose config has not arrived, and keeps claims where they exist", () => {
+    const loading = env(remote, {
+      homeTarget: {
+        environmentId: remote,
+        connected: true,
+        supportsHome: false,
+        supportsBot: false,
+        settingsLoaded: false,
+        home: null,
+      },
+    });
+    expect(
+      goatBotDiagnosticsHome(resolveGoatBotHomeSelection([loading], null), loading),
+    ).toEqual({ state: "unknown" });
+    const claimed = env(remote, {
+      homeTarget: {
+        environmentId: remote,
+        connected: true,
+        supportsHome: true,
+        supportsBot: true,
+        settingsLoaded: true,
+        home: { environmentId: remote, claimedAt: 1, claimId: "claim" },
+      },
+    });
+    const selection = resolveGoatBotHomeSelection([claimed], null);
+    expect(goatBotDiagnosticsHome(selection, claimed)).toBe(selection.resolution);
   });
 });

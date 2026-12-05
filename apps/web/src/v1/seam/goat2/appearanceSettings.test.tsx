@@ -37,8 +37,8 @@ import {
   CUSTOM_THEMES_STORAGE_KEY,
   MIN_IMPORT_CONTRAST,
   __resetThemePaletteForTests,
-  parseImportedThemeJson,
 } from "./appearanceThemeImport.ts";
+import { parseImportedThemeJson } from "./themeFileImport.ts";
 import { DEFAULT_HOST_SETTINGS } from "./generalSettingsHost.ts";
 import { V1I18n } from "./i18n.tsx";
 

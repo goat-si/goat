@@ -16,7 +16,7 @@ import type {
 } from "@goat/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { resolveProviderInteractionMode } from "../../state/legacy-plan-mode";
+import { resolveSendInteractionMode } from "../../state/legacy-plan-mode";
 
 type Command<Input, E> = (request: {
   readonly environmentId: EnvironmentId;
@@ -117,7 +117,7 @@ export async function resumeHeldQueue<E>(
       readonly runtimeMode?: RuntimeMode | undefined;
       readonly interactionMode?: ProviderInteractionMode | undefined;
     };
-    readonly provider: Parameters<typeof resolveProviderInteractionMode>[0];
+    readonly provider: Parameters<typeof resolveSendInteractionMode>[0];
     readonly resumeQueue: Command<ResumeThreadQueueInput, E>;
   },
 ): Promise<AtomCommandResult<unknown, E | Error>> {
@@ -130,10 +130,7 @@ export async function resumeHeldQueue<E>(
     ...input,
     thread,
     runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
-    interactionMode: resolveProviderInteractionMode(
-      input.provider,
-      draft.interactionMode ?? thread.interactionMode,
-    ),
+    interactionMode: resolveSendInteractionMode(input.provider, draft.interactionMode, thread.interactionMode),
   });
   if (failed !== null) return failed;
   return input.resumeQueue({

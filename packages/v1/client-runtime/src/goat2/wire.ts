@@ -38,6 +38,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   fleet: true,
   fleet_delta: true,
   fleet_summary: true,
+  git_action_progress: true,
   host_status: true,
   inbox: true,
   item_started: true,
@@ -68,9 +69,11 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   thread_reset: true,
   thread_usage: true,
   usage: true,
+  vcs_branch_changed: true,
   vcs_diff: true,
   vcs_diff_file_contents: true,
   vcs_patch: true,
+  vcs_status_changed: true,
   workspace_changed: true,
   workspace_watching: true,
 };
@@ -113,6 +116,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   let remoteDeleteArchiveSupported: boolean | null = null;
   let remotePanelsSupported: boolean | null = null;
   let softDeleteReceipts: boolean | null = null;
+  let vcsLiveStatusSupported: boolean | null = null;
   /** Host status remoteSecretAnswers: the paired host carries a remote thread's secret answer to its machine. */
   let remoteSecretAnswersSupported: boolean | null = null;
   /** Host status remoteAssets: the paired host serves images and files of a remote thread. */
@@ -154,6 +158,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     remoteDeleteArchiveSupported = null;
     remotePanelsSupported = null;
     softDeleteReceipts = null;
+    vcsLiveStatusSupported = null;
     remoteSecretAnswersSupported = null;
     remoteAssetsSupported = null;
     remoteSkillsSupported = null;
@@ -204,6 +209,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       remoteDeleteArchiveSupported = frame.remoteDeleteArchive === true;
       remotePanelsSupported = frame.remotePanels === true;
       softDeleteReceipts = typeof frame.softDeleteReceipts === "boolean" ? frame.softDeleteReceipts : null;
+      vcsLiveStatusSupported = frame.vcsLiveStatus === true;
       remoteSecretAnswersSupported = frame.remoteSecretAnswers === true;
       remoteAssetsSupported = frame.remoteAssets === true;
       remoteSkillsSupported = frame.remoteSkills === true;
@@ -239,12 +245,19 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     const e = sendNow(scoped as ClientFrame); return e ? Effect.fail(e) : Effect.void;
   }));
   // Never automatically resend a command whose result is unknown; it may already have taken effect.
-  const command = (raw: CommandBody, options?: { clientRequestId?: string }) => Effect.flatMap(hello, () => Effect.callback<Extract<HostFrame, { type: "command_result" }>["value"], Failure | Goat2CommandError | Goat2ResultUnknownError>(resume => {
+  const command = (
+    raw: CommandBody,
+    options?: {
+      clientRequestId?: string;
+      onProgress?: (frame: Extract<HostFrame, { type: "git_action_progress" }>) => void;
+    },
+  ) => Effect.flatMap(hello, () => Effect.callback<Extract<HostFrame, { type: "command_result" }>["value"], Failure | Goat2CommandError | Goat2ResultUnknownError>(resume => {
     const scoped = scopeRemoteThreadCommand(raw, self ?? undefined);
     if (scoped instanceof Goat2CommandError) { resume(Effect.fail(scoped)); return; }
     const body = scoped;
     const reqId = newId();
     requests.set(reqId, { receive: frame => {
+      if (frame.type === "git_action_progress") { options?.onProgress?.(frame); return; }
       if (frame.type !== "command_result" && frame.type !== "error") return;
       requests.delete(reqId);
       if (frame.type === "error") return resume(Effect.fail(new Goat2CommandError({ code: frame.code, reason: frame.code, message: frame.message })));
@@ -377,7 +390,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       () => Effect.sync(() => { computerUseStateWatchers.delete(watcher); }),
     );
   }), { bufferSize: Infinity });
-  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, botModelPolicy: () => botModelPolicySupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
+  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, botModelPolicy: () => botModelPolicySupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, vcsLiveStatus: () => vcsLiveStatusSupported, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };
