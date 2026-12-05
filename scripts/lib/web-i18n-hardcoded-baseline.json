@@ -505,13 +505,6 @@
     "Ask",
     "This tab is open in the GOAT desktop app."
   ],
-  "apps/web/src/v1/seam/goat2/browser/previewCapture.ts": [
-    "Unable to stop recording",
-    "An error occurred.",
-    "Unable to start recording",
-    "Unable to capture screenshot",
-    "An error occurred."
-  ],
   "apps/web/src/v1/seam/goat2/browser/threadPreviewAnnotations.tsx": [
     "Preview annotations to send",
     "Remove preview annotation {}"

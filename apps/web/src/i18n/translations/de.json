@@ -4615,5 +4615,16 @@
   "forge.pushedBranch": "{branch} gepusht",
   "forge.pushedCommits": "Commits gepusht",
   "forge.changesCommitted": "Änderungen committet",
-  "forge.actionCompleted": "Git-Aktion abgeschlossen"
+  "forge.actionCompleted": "Git-Aktion abgeschlossen",
+  "browser.copyRecordingFailed": "Aufnahmepfad konnte nicht kopiert werden",
+  "browser.clipboardUnavailable": "Zwischenablage-API nicht verfügbar.",
+  "browser.recordingSaved": "Aufnahme gespeichert",
+  "browser.copied": "Kopiert!",
+  "browser.stopRecordingFailed": "Aufnahme konnte nicht gestoppt werden",
+  "browser.startRecordingFailed": "Aufnahme konnte nicht gestartet werden",
+  "browser.screenshotSaved": "Screenshot gespeichert",
+  "browser.copyImage": "Bild kopieren",
+  "browser.copyScreenshotPathFailed": "Screenshot-Pfad konnte nicht kopiert werden",
+  "browser.copyScreenshotFailed": "Screenshot konnte nicht kopiert werden",
+  "browser.captureFailed": "Screenshot konnte nicht erstellt werden"
 }

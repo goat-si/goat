@@ -4615,5 +4615,16 @@
   "forge.pushedBranch": "{branch} poussé",
   "forge.pushedCommits": "Commits poussés",
   "forge.changesCommitted": "Modifications commitées",
-  "forge.actionCompleted": "Action Git terminée"
+  "forge.actionCompleted": "Action Git terminée",
+  "browser.copyRecordingFailed": "Impossible de copier le chemin de l’enregistrement",
+  "browser.clipboardUnavailable": "API du presse-papiers indisponible.",
+  "browser.recordingSaved": "Enregistrement sauvegardé",
+  "browser.copied": "Copié !",
+  "browser.stopRecordingFailed": "Impossible d’arrêter l’enregistrement",
+  "browser.startRecordingFailed": "Impossible de démarrer l’enregistrement",
+  "browser.screenshotSaved": "Capture d’écran sauvegardée",
+  "browser.copyImage": "Copier l’image",
+  "browser.copyScreenshotPathFailed": "Impossible de copier le chemin de la capture",
+  "browser.copyScreenshotFailed": "Impossible de copier la capture",
+  "browser.captureFailed": "Impossible de prendre une capture"
 }

@@ -4615,5 +4615,16 @@
   "forge.pushedBranch": "已推送 {branch}",
   "forge.pushedCommits": "已推送提交",
   "forge.changesCommitted": "已提交更改",
-  "forge.actionCompleted": "Git 操作已完成"
+  "forge.actionCompleted": "Git 操作已完成",
+  "browser.copyRecordingFailed": "无法复制录制路径",
+  "browser.clipboardUnavailable": "剪贴板 API 不可用。",
+  "browser.recordingSaved": "录制已保存",
+  "browser.copied": "已复制！",
+  "browser.stopRecordingFailed": "无法停止录制",
+  "browser.startRecordingFailed": "无法开始录制",
+  "browser.screenshotSaved": "截图已保存",
+  "browser.copyImage": "复制图像",
+  "browser.copyScreenshotPathFailed": "无法复制截图路径",
+  "browser.copyScreenshotFailed": "无法复制截图",
+  "browser.captureFailed": "无法截取屏幕"
 }

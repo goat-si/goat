@@ -4615,5 +4615,16 @@
   "forge.pushedBranch": "Se envió {branch}",
   "forge.pushedCommits": "Commits enviados",
   "forge.changesCommitted": "Cambios confirmados",
-  "forge.actionCompleted": "Acción de Git completada"
+  "forge.actionCompleted": "Acción de Git completada",
+  "browser.copyRecordingFailed": "No se pudo copiar la ruta de la grabación",
+  "browser.clipboardUnavailable": "API del portapapeles no disponible.",
+  "browser.recordingSaved": "Grabación guardada",
+  "browser.copied": "¡Copiado!",
+  "browser.stopRecordingFailed": "No se pudo detener la grabación",
+  "browser.startRecordingFailed": "No se pudo iniciar la grabación",
+  "browser.screenshotSaved": "Captura guardada",
+  "browser.copyImage": "Copiar imagen",
+  "browser.copyScreenshotPathFailed": "No se pudo copiar la ruta de la captura",
+  "browser.copyScreenshotFailed": "No se pudo copiar la captura",
+  "browser.captureFailed": "No se pudo tomar la captura"
 }

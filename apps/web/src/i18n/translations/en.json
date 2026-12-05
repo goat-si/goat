@@ -4615,5 +4615,16 @@
   "forge.pushedBranch": "Pushed {branch}",
   "forge.pushedCommits": "Pushed commits",
   "forge.changesCommitted": "Changes committed",
-  "forge.actionCompleted": "Git action completed"
+  "forge.actionCompleted": "Git action completed",
+  "browser.copyRecordingFailed": "Unable to copy recording path",
+  "browser.clipboardUnavailable": "Clipboard API unavailable.",
+  "browser.recordingSaved": "Recording saved",
+  "browser.copied": "Copied!",
+  "browser.stopRecordingFailed": "Unable to stop recording",
+  "browser.startRecordingFailed": "Unable to start recording",
+  "browser.screenshotSaved": "Screenshot saved",
+  "browser.copyImage": "Copy image",
+  "browser.copyScreenshotPathFailed": "Unable to copy screenshot path",
+  "browser.copyScreenshotFailed": "Unable to copy screenshot",
+  "browser.captureFailed": "Unable to capture screenshot"
 }

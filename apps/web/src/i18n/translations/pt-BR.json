@@ -4615,5 +4615,16 @@
   "forge.pushedBranch": "{branch} enviado",
   "forge.pushedCommits": "Commits enviados",
   "forge.changesCommitted": "Alterações commitadas",
-  "forge.actionCompleted": "Ação do Git concluída"
+  "forge.actionCompleted": "Ação do Git concluída",
+  "browser.copyRecordingFailed": "Não foi possível copiar o caminho da gravação",
+  "browser.clipboardUnavailable": "API da área de transferência indisponível.",
+  "browser.recordingSaved": "Gravação salva",
+  "browser.copied": "Copiado!",
+  "browser.stopRecordingFailed": "Não foi possível parar a gravação",
+  "browser.startRecordingFailed": "Não foi possível iniciar a gravação",
+  "browser.screenshotSaved": "Captura de tela salva",
+  "browser.copyImage": "Copiar imagem",
+  "browser.copyScreenshotPathFailed": "Não foi possível copiar o caminho da captura",
+  "browser.copyScreenshotFailed": "Não foi possível copiar a captura",
+  "browser.captureFailed": "Não foi possível capturar a tela"
 }

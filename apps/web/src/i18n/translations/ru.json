@@ -4615,5 +4615,16 @@
   "forge.pushedBranch": "Отправлено: {branch}",
   "forge.pushedCommits": "Коммиты отправлены",
   "forge.changesCommitted": "Изменения закоммичены",
-  "forge.actionCompleted": "Действие Git выполнено"
+  "forge.actionCompleted": "Действие Git выполнено",
+  "browser.copyRecordingFailed": "Не удалось скопировать путь записи",
+  "browser.clipboardUnavailable": "API буфера обмена недоступен.",
+  "browser.recordingSaved": "Запись сохранена",
+  "browser.copied": "Скопировано!",
+  "browser.stopRecordingFailed": "Не удалось остановить запись",
+  "browser.startRecordingFailed": "Не удалось начать запись",
+  "browser.screenshotSaved": "Снимок экрана сохранён",
+  "browser.copyImage": "Копировать изображение",
+  "browser.copyScreenshotPathFailed": "Не удалось скопировать путь снимка экрана",
+  "browser.copyScreenshotFailed": "Не удалось скопировать снимок экрана",
+  "browser.captureFailed": "Не удалось сделать снимок экрана"
 }

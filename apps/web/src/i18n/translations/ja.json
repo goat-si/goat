@@ -4615,5 +4615,16 @@
   "forge.pushedBranch": "{branch} をプッシュしました",
   "forge.pushedCommits": "コミットをプッシュしました",
   "forge.changesCommitted": "変更をコミットしました",
-  "forge.actionCompleted": "Git 操作が完了しました"
+  "forge.actionCompleted": "Git 操作が完了しました",
+  "browser.copyRecordingFailed": "録画パスをコピーできません",
+  "browser.clipboardUnavailable": "クリップボード API を利用できません。",
+  "browser.recordingSaved": "録画を保存しました",
+  "browser.copied": "コピーしました",
+  "browser.stopRecordingFailed": "録画を停止できません",
+  "browser.startRecordingFailed": "録画を開始できません",
+  "browser.screenshotSaved": "スクリーンショットを保存しました",
+  "browser.copyImage": "画像をコピー",
+  "browser.copyScreenshotPathFailed": "スクリーンショットのパスをコピーできません",
+  "browser.copyScreenshotFailed": "スクリーンショットをコピーできません",
+  "browser.captureFailed": "スクリーンショットを撮影できません"
 }
