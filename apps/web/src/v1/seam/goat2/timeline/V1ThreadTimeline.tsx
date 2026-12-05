@@ -53,7 +53,7 @@ import {
 } from "./outboxTimeline.tsx";
 import { composerDraftKeyForThread, setComposerDraftText } from "../composer/composerDraftStore.ts";
 import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
-import { useChildCardsForThread } from "./childSubagentRows.ts";
+import { useChildCardsForThread, type ThreadMachineProviders } from "./childSubagentRows.ts";
 import { installTimelineHost } from "./hostItems.ts";
 import {
   extractConversationSubagents,
@@ -173,6 +173,8 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onResumeComputerUse?: (() => void | Promise<unknown>) | undefined;
   /** The composer area below the timeline (for ScrollToEndButton clearance and centering parity with GOAT 1). */
   readonly composerArea?: HTMLElement | null | undefined;
+  /** The provider list of the machine a remote thread runs on (useMachineProviders): drivers for its child rows. */
+  readonly threadMachineProviders?: ThreadMachineProviders | undefined;
 }
 export { renderComputerUseHistoryEntry };
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
@@ -188,7 +190,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     botName,
     locale,
     onResumeComputerUse,
-    composerArea = null,
+    composerArea = null, threadMachineProviders = null,
   } = props;
   const webT = useWebT();
   const listRef = useRef<LegendListRef | null>(null);
@@ -269,7 +271,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   // Optional: a timeline rendered without a host (browser tests) has none, and its inspector says not connected.
   const client = useOptionalHostClient();
   const providers = useProviderEntries();
-  const hostChildCards = useChildCardsForThread(client, threadId, providers);
+  const hostChildCards = useChildCardsForThread(client, threadId, providers, threadMachineProviders);
   const childCards = childCardsProp ?? hostChildCards;
   useLayoutEffect(() => (client ? installTimelineHost(client) : undefined), [client]);
 
