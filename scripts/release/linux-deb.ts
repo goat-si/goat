@@ -38,7 +38,7 @@ export async function buildLinuxDeb(options: DebOptions, runner: CommandRunner):
   const depends = [
     "libasound2t64 | libasound2", "libatspi2.0-0t64 | libatspi2.0-0", "libatomic1", "libgbm1",
     "libgtk-3-0t64 | libgtk-3-0", "libnss3", "libsecret-1-0", "libxss1", "libxtst6",
-    "xdg-utils", "python3", "openssl", "pkexec | policykit-1",
+    "xdg-utils", "apt", "python3", "openssl", "pkexec | policykit-1",
   ];
   await writeFile(join(root, "DEBIAN/control"), [
     `Package: ${name}`, `Version: ${linuxDebVersion(options.version)}`,

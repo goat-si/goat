@@ -34,7 +34,7 @@ class InstallerTests(unittest.TestCase):
         if args[0] == '/usr/bin/dpkg-deb':
             return {'Package': b'goat2-desktop\n', 'Architecture': b'amd64\n', 'Version': b'2.0\n'}[args[-1]]
         if args[0] == '/usr/bin/dpkg-query':
-            version = '2.0' if any('--install' in c for c in self.calls) else '1.0'
+            version = '2.0' if any(c[0] == '/usr/bin/apt-get' for c in self.calls) else '1.0'
             return f'install ok installed\t{version}\tamd64\n'.encode()
         return b''
 
@@ -43,8 +43,8 @@ class InstallerTests(unittest.TestCase):
 
     def test_valid_installs_only_after_verification(self):
         self.invoke()
-        self.assertEqual([x[0].split('/')[-1] for x in self.calls], ['openssl', 'openssl', 'dpkg-deb', 'dpkg-deb', 'dpkg-deb', 'dpkg-query', 'dpkg', 'dpkg', 'dpkg-query'])
-        self.assertIn('--refuse-downgrade', self.calls[-2])
+        self.assertEqual([x[0].split('/')[-1] for x in self.calls], ['openssl', 'openssl', 'dpkg-deb', 'dpkg-deb', 'dpkg-deb', 'dpkg-query', 'dpkg', 'apt-get', 'dpkg-query'])
+        self.assertIn('--no-remove', self.calls[-2])
 
     def test_bad_signature_and_oversized_stream_stop_early(self):
         with self.assertRaises(installer.Refused): self.invoke(signature='!')
@@ -70,7 +70,7 @@ class InstallerTests(unittest.TestCase):
                 return original(args, **kwargs)
             with mock.patch.object(installer, 'run', side_effect=altered):
                 with self.assertRaises(installer.Refused): self.invoke()
-            self.assertFalse(any(c[0].endswith('/dpkg') and '--install' in c for c in self.calls))
+            self.assertFalse(any(c[0].endswith('/apt-get') for c in self.calls))
 
     def test_reject_location(self):
         with self.assertRaises(installer.Refused): real_trusted_install('/tmp/install-update')
@@ -96,7 +96,7 @@ class CryptoIntegrationTests(unittest.TestCase):
                 if args[0] == '/usr/bin/dpkg-deb':
                     return {'Package': b'goat2-desktop', 'Architecture': b'amd64', 'Version': version.encode()}[args[-1]]
                 if args[0] == '/usr/bin/dpkg-query': return b'install ok installed\t2.0\tamd64\n' if installs else b'install ok installed\t1.0\tamd64\n'
-                if args[0] == '/usr/bin/dpkg' and '--install' in args:
+                if args[0] == '/usr/bin/apt-get' and 'install' in args:
                     installs.append(pathlib.Path(args[-1]).read_bytes())
                     return b''
                 return real_run(args)

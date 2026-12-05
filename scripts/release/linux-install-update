@@ -97,7 +97,8 @@ def install(argv, stream):
         # dpkg takes its database lock after the version check. Refuse a downgrade
         # under that lock too, and confirm the configured version before relaunch.
         os.umask(0o022)
-        run(['/usr/bin/dpkg', '--refuse-downgrade', '--install', deb])
+        run(['/usr/bin/apt-get', '-y', '--no-remove', '--no-install-recommends',
+             '-o', 'Dpkg::Options::=--refuse-downgrade', 'install', deb])
         confirmed = run(['/usr/bin/dpkg-query', '--show', '--showformat=${Status}\t${Version}\t${Architecture}\n', package])
         if confirmed.decode('ascii').strip().split('\t') != ['install ok installed', version, arch]:
             raise Refused('package version changed during the update')
