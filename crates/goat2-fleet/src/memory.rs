@@ -435,22 +435,82 @@ pub fn resolve_cgroup_mount(mountinfo: &str, own: &str) -> Option<(std::path::Pa
         .map(|(_, mount, relative)| (mount, relative))
 }
 
-/// Limited levels visible through this process's current cgroup v2 mount.
+/// The leaf and any ancestors with a finite memory.high or memory.max. Discovery does not
+/// depend on memory.current or memory.stat, which may be unavailable independently.
+#[cfg(target_os = "linux")]
+pub fn cgroup_pressure_dirs(root: &std::path::Path, own: &str) -> Vec<std::path::PathBuf> {
+    use std::path::{Component, Path};
+    let own = Path::new(own.trim().trim_start_matches('/'));
+    if own.components().any(|c| !matches!(c, Component::Normal(_))) {
+        return Vec::new();
+    }
+    let mut dir = root.join(own);
+    let mut dirs = Vec::new();
+    for depth in 0..64 {
+        let constrained = ["memory.high", "memory.max"].iter().any(|name| {
+            std::fs::read_to_string(dir.join(name))
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .is_some()
+        });
+        if depth == 0 || constrained {
+            dirs.push(dir.clone());
+        }
+        if dir == root || !dir.pop() {
+            break;
+        }
+    }
+    dirs
+}
+
+/// Combine the system PSI reading with every discovered cgroup PSI reading.
+#[cfg(target_os = "linux")]
+pub fn cgroup_psi(dirs: &[std::path::PathBuf], system: Option<Psi>) -> Option<Psi> {
+    dirs.iter()
+        .filter_map(|dir| std::fs::read_to_string(dir.join("memory.pressure")).ok())
+        .filter_map(|s| Psi::parse(&s))
+        .fold(system, |acc, p| Some(acc.map_or(p, |a| a.worst(p))))
+}
+
+#[cfg(target_os = "linux")]
+fn current_cgroup_mount() -> Option<(std::path::PathBuf, String)> {
+    let own = std::fs::read_to_string("/proc/self/cgroup")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("0::").map(str::to_owned))?;
+    resolve_cgroup_mount(&std::fs::read_to_string("/proc/self/mountinfo").ok()?, &own)
+}
+
+/// Limited capacity levels visible through this process's current cgroup v2 mount.
 #[cfg(target_os = "linux")]
 pub fn current_cgroup_levels() -> Vec<(CgroupLevel, std::path::PathBuf)> {
-    let Some((mount, own)) = std::fs::read_to_string("/proc/self/cgroup")
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find_map(|line| line.strip_prefix("0::").map(str::to_owned))
+    current_cgroup_mount()
+        .map(|(mount, own)| cgroup_levels(&mount, &own))
+        .unwrap_or_default()
+}
+
+/// Capacity and PSI sources from one membership and mount snapshot.
+#[cfg(target_os = "linux")]
+pub fn current_cgroup_memory_sources() -> (
+    Vec<(CgroupLevel, std::path::PathBuf)>,
+    Vec<std::path::PathBuf>,
+) {
+    current_cgroup_mount()
+        .map(|(mount, own)| {
+            (
+                cgroup_levels(&mount, &own),
+                cgroup_pressure_dirs(&mount, &own),
+            )
         })
-        .and_then(|own| {
-            resolve_cgroup_mount(&std::fs::read_to_string("/proc/self/mountinfo").ok()?, &own)
-        })
-    else {
-        return Vec::new();
-    };
-    cgroup_levels(&mount, &own)
+        .unwrap_or_default()
+}
+
+/// Cgroups whose PSI and events are relevant to this process.
+#[cfg(target_os = "linux")]
+pub fn current_cgroup_pressure_dirs() -> Vec<std::path::PathBuf> {
+    current_cgroup_mount()
+        .map(|(mount, own)| cgroup_pressure_dirs(&mount, &own))
+        .unwrap_or_default()
 }
 
 impl Psi {

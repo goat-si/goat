@@ -71,7 +71,7 @@ async fn monitor(mut fd: AsyncFd<File>, kind: Kind, notify: Arc<Notify>) {
     }
 }
 
-/// Watch system and currently limited cgroup PSI and cgroup memory events. Missing or
+/// Watch system and current leaf and constrained cgroup PSI and cgroup memory events. Missing or
 /// inaccessible sources are nonfatal. Dropping this future aborts all monitors and closes fds.
 pub async fn watch(notify: Arc<Notify>) {
     let mut tasks = JoinSet::new();
@@ -86,7 +86,7 @@ pub async fn watch(notify: Arc<Notify>) {
     for trigger in TRIGGERS {
         add(Path::new("/proc/pressure/memory"), Kind::Psi, Some(trigger));
     }
-    for (_, dir) in goat2_fleet::memory::current_cgroup_levels() {
+    for dir in goat2_fleet::memory::current_cgroup_pressure_dirs() {
         for trigger in TRIGGERS {
             add(&dir.join("memory.pressure"), Kind::Psi, Some(trigger));
         }
