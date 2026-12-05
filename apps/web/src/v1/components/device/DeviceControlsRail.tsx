@@ -47,6 +47,7 @@ export function DeviceControlsRail(props: {
   onFloat: () => void;
   onClose: () => void;
   onPowerOff: () => void;
+  onOpenSettings?: (() => void) | undefined;
 }) {
   const { view, handle, controls } = props;
   const popupSide = "left";
@@ -216,6 +217,7 @@ export function DeviceControlsRail(props: {
             <MoreHorizontal />
           </MenuTrigger>
           <MenuPopup side={popupSide} align="end">
+            {props.onOpenSettings ? <MenuItem onClick={props.onOpenSettings}>Device settings</MenuItem> : null}
             <MenuItem onClick={props.onFloat}>
               <PictureInPicture2 />
               Float device over chat

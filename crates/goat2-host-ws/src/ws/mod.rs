@@ -862,6 +862,103 @@ impl Tx {
 /// patches at once); more are refused with busy.
 const VCS_READS_IN_FLIGHT: usize = 4;
 
+/// Maximum lifecycle `git_action_progress` frames emitted per `git_run_action`.
+pub(crate) const MAX_GIT_ACTION_LIFECYCLE_EVENTS: usize = 256;
+/// Maximum `hook_output` frames emitted per `git_run_action`.
+pub(crate) const MAX_GIT_ACTION_OUTPUT_FRAMES: usize = 4_096;
+
+/// Sends a serialized `git_action_progress` frame only when the connection queue stays under cap:
+/// high-rate `hook_output` lines yield at half `tx.cap` (leaving headroom for lifecycle frames and
+/// `command_result`), while lifecycle frames yield at `tx.cap`. Uses an atomic `fetch_update`
+/// reservation on `tx.queued` so concurrent actions can never race past the connection byte cap.
+pub(in crate::ws) fn try_send_bounded_git_progress_text(
+    tx: &Tx,
+    text: String,
+    is_hook_output: bool,
+) -> bool {
+    let len = text.len();
+    if tx.inner.is_closed() || len > limits::HOST_FRAME_MAX_BYTES {
+        return false;
+    }
+    let limit = if is_hook_output { tx.cap / 2 } else { tx.cap };
+    let reserved = tx
+        .queued
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+            cur.checked_add(len).filter(|&next| next <= limit)
+        })
+        .is_ok();
+    if !reserved {
+        return false;
+    }
+    let mut out = Outgoing::text(text);
+    out.live = tx.live.clone();
+    if out.retired() {
+        tx.queued.fetch_sub(len, Ordering::SeqCst);
+        return false;
+    }
+    tx.enqueued.fetch_add(len as u64, Ordering::SeqCst);
+    if tx.inner.send(out).is_err() {
+        tx.queued.fetch_sub(len, Ordering::SeqCst);
+        tx.sent.fetch_add(len as u64, Ordering::SeqCst);
+        return false;
+    }
+    true
+}
+
+/// Builds a bounded [`crate::forge::git_actions::progress::GitActionProgressSink`] for one
+/// `git_run_action` call on either the local UI WS or a peer `/mesh/panel_stream` connection.
+pub(in crate::ws) fn make_bounded_git_progress_sink(
+    tx: Tx,
+    req_id: String,
+    cwd: String,
+    action: goat2_contracts::GitStackedAction,
+    machine: Option<goat2_contracts::MachineRef>,
+) -> crate::forge::git_actions::progress::GitActionProgressSink {
+    let lifecycle_count = Arc::new(AtomicUsize::new(0));
+    let output_count = Arc::new(AtomicUsize::new(0));
+    Arc::new(move |event| {
+        if tx.inner.is_closed() {
+            return;
+        }
+        let is_hook_output = matches!(
+            event,
+            goat2_contracts::GitActionProgressEvent::HookOutput { .. }
+        );
+        let counter = if is_hook_output {
+            &output_count
+        } else {
+            &lifecycle_count
+        };
+        let max_count = if is_hook_output {
+            MAX_GIT_ACTION_OUTPUT_FRAMES
+        } else {
+            MAX_GIT_ACTION_LIFECYCLE_EVENTS
+        };
+        if counter
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+                (cur < max_count).then_some(cur + 1)
+            })
+            .is_err()
+        {
+            return;
+        }
+        let frame = HostFrame::GitActionProgress {
+            machine: machine.clone(),
+            req_id: req_id.clone(),
+            cwd: cwd.clone(),
+            action,
+            event,
+        };
+        let Ok(text) = serde_json::to_string(&frame) else {
+            counter.fetch_sub(1, Ordering::SeqCst);
+            return;
+        };
+        if !try_send_bounded_git_progress_text(&tx, text, is_hook_output) {
+            counter.fetch_sub(1, Ordering::SeqCst);
+        }
+    })
+}
+
 fn send(tx: &Tx, frame: impl serde::Serialize) {
     let Ok(text) = serde_json::to_string(&frame) else {
         // Never the frame content (it can hold sign-in links): only that it was dropped.
@@ -1289,8 +1386,11 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::VcsPatch { .. }
                                 | ClientFrame::VcsDiffFileContents { .. }
                                 | ClientFrame::GitStatus { .. }
+                                | ClientFrame::VcsRefreshUpstream { .. }
                                 | ClientFrame::ThreadPullRequest { .. }
                                 | ClientFrame::SubscribePullRequest { .. }
+                                | ClientFrame::SubscribeVcsStatus { .. }
+                                | ClientFrame::SubscribeVcsBranch { .. }
                                 | ClientFrame::WorkspaceListEntries { .. }
                                 | ClientFrame::WorkspaceReadFile { .. }
                                 | ClientFrame::WorkspaceAssetUrl { .. }
@@ -1317,6 +1417,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             if matches!(
                                 frame,
                                 ClientFrame::GitStatus { .. }
+                                    | ClientFrame::VcsRefreshUpstream { .. }
                                     | ClientFrame::ForgeProviders { .. }
                                     | ClientFrame::PullRequestList { .. }
                                     | ClientFrame::PullRequestGet { .. }
@@ -1336,6 +1437,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             ) {
                                 error(&tx, None, req_id, &refusal.reason, &refusal.message);
                             } else if let ClientFrame::SubscribePullRequest { sub_id, .. }
+                                | ClientFrame::SubscribeVcsStatus { sub_id, .. }
+                                | ClientFrame::SubscribeVcsBranch { sub_id, .. }
                                 | ClientFrame::SubscribeWorkspace { sub_id, .. }
                                 | ClientFrame::SubscribeTerminal { sub_id, .. } = &frame
                             {
@@ -1415,16 +1518,45 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             // own task (the only sender of its frames, so a list never arrives
                             // after a newer one), so the client has it when the answer arrives.
                             let refresh = matches!(frame, ClientFrame::RefreshProviders { .. }).then(|| providers_subs.clone());
+                            let git_progress: Option<crate::forge::git_actions::progress::GitActionProgressSink> =
+                                match &frame {
+                                    ClientFrame::GitRunAction { cwd, action, .. } => Some(
+                                        make_bounded_git_progress_sink(
+                                            tx.clone(),
+                                            req_id.clone(),
+                                            cwd.as_str().to_owned(),
+                                            *action,
+                                            None,
+                                        ),
+                                    ),
+                                    _ => None,
+                                };
                             let conn_alive = conn_alive.clone();
-                            tokio::spawn(async move { let reply = if let Some(trace) = send_trace {
-                                crate::send_trace::ACTIVE.scope(trace, Box::pin(host.command_from_connection(conn_id, conn_alive, frame))).await
-                            } else { Box::pin(host.command_from_connection(conn_id, conn_alive, frame)).await };
-                            match reply {
-                                Ok(value) => {
-                                    if let Some(subs) = refresh { flush_providers(&subs).await; }
-                                    send(&tx,HostFrame::command_ok(req_id,value))
+                            tokio::spawn(async move {
+                                let run_cmd = async {
+                                    if let Some(trace) = send_trace {
+                                        crate::send_trace::ACTIVE
+                                            .scope(trace, Box::pin(host.command_from_connection(conn_id, conn_alive, frame)))
+                                            .await
+                                    } else {
+                                        Box::pin(host.command_from_connection(conn_id, conn_alive, frame)).await
+                                    }
+                                };
+                                let reply = if let Some(sink) = git_progress {
+                                    crate::forge::git_actions::progress::ACTIVE_GIT_ACTION_PROGRESS
+                                        .scope(sink, run_cmd)
+                                        .await
+                                } else {
+                                    run_cmd.await
+                                };
+                                match reply {
+                                    Ok(value) => {
+                                        if let Some(subs) = refresh { flush_providers(&subs).await; }
+                                        send(&tx,HostFrame::command_ok(req_id,value))
+                                    }
+                                    Err(e) => send(&tx,HostFrame::command_err(req_id,e)),
                                 }
-                                Err(e) => send(&tx,HostFrame::command_err(req_id,e)) } });
+                            });
                             continue;
                         }
                         match frame {
@@ -1776,6 +1908,74 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                         subs.insert(sub_id, Sub::new(handle, None, live));
                                     }
                                     None => error(&tx, Some(sub_id), None, "not_available", "forge is not available on this host"),
+                                }
+                            }
+                            ClientFrame::SubscribeVcsStatus {
+                                sub_id,
+                                cwd,
+                                thread_id,
+                                include_pr,
+                                include_branch_changes,
+                                ..
+                            } => {
+                                subs.remove(&sub_id);
+                                match app.host.forge() {
+                                    Some(forge) => {
+                                        let host = app.host.clone();
+                                        let tx = tx.tagged();
+                                        let live = tx.live.clone();
+                                        let id = sub_id.clone();
+                                        let cwd_wire = cwd.as_str().to_owned();
+                                        let cwd_path = std::path::PathBuf::from(&cwd_wire);
+                                        let handle = tokio::spawn(async move {
+                                            crate::forge::ws::serve_vcs_status_subscription(
+                                                host,
+                                                forge,
+                                                id,
+                                                cwd_path,
+                                                cwd_wire,
+                                                thread_id,
+                                                include_pr == Some(true),
+                                                include_branch_changes == Some(true),
+                                                move |frame| send(&tx, frame),
+                                            )
+                                            .await
+                                        });
+                                        subs.insert(sub_id, Sub::new(handle, None, live));
+                                    }
+                                    None => error(&tx, Some(sub_id), None, "not_available", "live VCS status is not available on this host"),
+                                }
+                            }
+                            ClientFrame::SubscribeVcsBranch {
+                                sub_id,
+                                cwd,
+                                thread_id,
+                                ..
+                            } => {
+                                subs.remove(&sub_id);
+                                match app.host.forge() {
+                                    Some(forge) => {
+                                        let host = app.host.clone();
+                                        let tx = tx.tagged();
+                                        let live = tx.live.clone();
+                                        let id = sub_id.clone();
+                                        let cwd_wire = cwd.as_str().to_owned();
+                                        let cwd_path = std::path::PathBuf::from(&cwd_wire);
+                                        let handle = tokio::spawn(async move {
+                                            crate::forge::ws::serve_vcs_branch_subscription(
+                                                host,
+                                                forge,
+                                                id,
+                                                cwd_path,
+                                                cwd_wire,
+                                                thread_id,
+                                                move |frame| send(&tx, frame),
+                                            )
+                                            .await
+                                        });
+                                        subs.insert(sub_id, Sub::new(handle, None, live));
+                                    }
+                                    None => error(&tx, Some(sub_id), None, "not_available", "live VCS branch status is not available on this host"),
                                 }
                             }
                             _ => error(&tx,None,None,"bad_frame","unsupported frame"),
@@ -2609,6 +2809,7 @@ async fn host_status(
                         pressure: value.pressure.clone(),
                         disk: value.disk.clone(),
                         admission: value.admission.clone(),
+                        folders_not_responding: value.folders_not_responding.clone(),
                         // R-D phones: present when this host keeps a phone list, the same test subscribe_phones uses;
                         // without it the desktop's Settings > Devices pairing section stays Planned (apps/web DevicesSection).
                         phones: host.phones().map(|_| goat2_contracts::PhoneCapacity {
@@ -2650,6 +2851,8 @@ async fn host_status(
                         screen_relay_ready: value.screen_relay_ready,
                         // P3-G: forge/PR capability switch (true when this host has a forge service).
                         forge: host.serves_forge(),
+                        // Live VCS status/branch subscriptions + isolated upstream refresh.
+                        vcs_live_status: host.forge().is_some(),
                         git_pull: host.serves_forge(),
                         // CORE-P6-SECRETS-FIX: managed secrets vault capability switch.
                         secrets: host.serves_secrets(),
@@ -2659,6 +2862,8 @@ async fn host_status(
                         remote_thread_context: host.serves_remote_thread_context(),
                         // Add a machine over SSH (lane goat2_ssh_fleet_connect): ssh_hosts_list / ssh_connect / ssh_forget.
                         ssh_connect: host.serves_ssh_connect(),
+                        // Part 10 first run and account menu: identity_read / identity_set.
+                        machine_identity: host.serves_machine_identity(),
                         // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).
                         dev_import: dev_import.clone(),
                     },
@@ -5019,6 +5224,8 @@ async fn thread(
     local_ui: bool,
 ) {
     let full = tx.unbounded();
+    // While this subscription lives the thread is open: its remote children's machines stay linked.
+    let _view = host.open_thread_view(&id);
     let (mut rx, snapshot) = host.watch_thread(&id);
     let Some(mut sent) = do_replay(
         &host,
@@ -5061,7 +5268,12 @@ async fn thread(
     tx.burst_done();
     let mut tick = tokio::time::interval(coalesce.every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut widget_tick = tokio::time::interval(WIDGET_COALESCE_EVERY);
+    // Start widget coalescing after one full window (not immediately at t=0) and re-arm on the
+    // first delta of each fresh widget burst so idle gaps never cause a 0ms partial flush.
+    let mut widget_tick = tokio::time::interval_at(
+        tokio::time::Instant::now() + WIDGET_COALESCE_EVERY,
+        WIDGET_COALESCE_EVERY,
+    );
     widget_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         // Over the connection's queue cap a frame of this subscription was dropped: once the
@@ -5149,6 +5361,7 @@ async fn thread(
                         }
                     }
                     Ok(ThreadLive::Text { item_id, stream, offset, stream_kind, text }) => {
+                        let had_pending_widget = streams.has_pending_widget();
                         if !streams.append(item_id, stream, offset, stream_kind, text) {
                             // Refresh rather than retain an incomplete or divergent buffer: the
                             // resume's snapshot (offset 0) replaces the client's text of the item.
@@ -5156,6 +5369,8 @@ async fn thread(
                         } else if stream_kind == goat2_contracts::ContentStreamKind::WidgetHtml {
                             if streams.pending_widget_bytes >= WIDGET_COALESCE_BYTES {
                                 streams.flush_widget(host.as_ref(), &tx, &full, &sub, &id);
+                            } else if !had_pending_widget && streams.has_pending_widget() {
+                                widget_tick.reset();
                             }
                         } else if streams.pending_bytes >= coalesce.bytes {
                             streams.flush_non_widget(host.as_ref(), &tx, &full, &sub, &id);
@@ -10244,6 +10459,43 @@ mod tests {
         assert!(snap_text.ends_with(WIDGET_TRUNCATED_MARKER));
     }
 
+    #[tokio::test]
+    async fn widget_html_coalesces_fresh_burst_after_idle_gap() {
+        let (_dir, host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        subscribe_to_snapshot(&mut ws).await;
+
+        let kind = goat2_contracts::ContentStreamKind::WidgetHtml;
+        for (item_id, body) in [
+            ("widget-after-idle-1", "<p>Burst 1</p>"),
+            ("widget-after-idle-2", "<p>Burst 2</p>"),
+        ] {
+            // Stay idle past one full 120ms coalescing interval before starting a fresh burst;
+            // the first delta must re-arm the 120ms window instead of flushing on an expired tick.
+            tokio::time::sleep(WIDGET_COALESCE_EVERY + Duration::from_millis(40)).await;
+            let parts = ["<section>", body, "</section>"];
+            let mut off = 0u64;
+            for part in parts {
+                host.lines
+                    .send(ThreadLive::Text {
+                        stream: 1,
+                        item_id: ItemId::from(item_id),
+                        stream_kind: kind,
+                        offset: off,
+                        text: part.into(),
+                    })
+                    .unwrap();
+                off += part.encode_utf16().count() as u64;
+            }
+            let frame = read(&mut ws).await;
+            assert_eq!(frame["type"], "text_append");
+            assert_eq!(frame["itemId"], item_id);
+            assert_eq!(frame["streamKind"], "widget_html");
+            assert_eq!(frame["offset"], 0);
+            assert_eq!(frame["text"], format!("<section>{body}</section>"));
+        }
+    }
+
     /// Item B (v1 CommandOutputHub.ts): the subscription snapshot is a replace append, and a
     /// subscriber more than COMMAND_OUTPUT_BEHIND_UTF16 behind on a command's output gets the
     /// command's tail (a replace from its base) instead of every append.
@@ -13664,6 +13916,7 @@ mod tests {
                     waiting_thread_ids: Vec::new(),
                     max_runs: None,
                 },
+                folders_not_responding: Vec::new(),
             }),
             cached: None,
             work: Some(goat2_contracts::FleetMachineWork {
@@ -14229,6 +14482,66 @@ mod tests {
             goat2_contracts::PreviewFrameEvent::Unavailable {
                 reason: goat2_contracts::PreviewFrameNoPicture::Private,
             }
+        );
+    }
+
+    #[test]
+    fn bounded_git_progress_sink_caps_memory_for_noisy_hook_on_stalled_client() {
+        let cap = 4_096usize;
+        let (raw_tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
+        let tx = Tx::new(raw_tx, cap);
+        let sink = make_bounded_git_progress_sink(
+            tx.clone(),
+            "req-noisy".to_owned(),
+            "/repo".to_owned(),
+            goat2_contracts::GitStackedAction::Commit,
+            None,
+        );
+
+        // Simulate a noisy hook emitting 5,000 output lines to a completely stalled client.
+        sink(goat2_contracts::GitActionProgressEvent::HookStarted {
+            hook_name: "pre-commit".to_owned(),
+        });
+        for i in 0..5_000 {
+            sink(goat2_contracts::GitActionProgressEvent::HookOutput {
+                hook_name: Some("pre-commit".to_owned()),
+                stream: goat2_contracts::GitActionProgressStream::Stderr,
+                text: format!("noisy line {i:05} {}", "x".repeat(120)),
+            });
+        }
+        // HookOutput must never grow the queue past half the cap.
+        let queued_after_flood = tx.queued.load(Ordering::SeqCst);
+        assert!(
+            queued_after_flood <= cap / 2,
+            "HookOutput exceeded half queue cap: {queued_after_flood} > {}",
+            cap / 2
+        );
+
+        // Lifecycle frames still fit in the reserved upper half of `tx.cap`.
+        sink(goat2_contracts::GitActionProgressEvent::HookFinished {
+            hook_name: "pre-commit".to_owned(),
+            exit_code: Some(0),
+            duration_ms: Some(12),
+        });
+        assert!(tx.queued.load(Ordering::SeqCst) <= cap);
+
+        let mut saw_started = false;
+        let mut saw_finished = false;
+        let mut output_frames = 0usize;
+        while let Ok(frame) = rx.try_recv() {
+            let v: serde_json::Value = serde_json::from_str(&frame.into_text()).unwrap();
+            match v["event"]["kind"].as_str() {
+                Some("hook_started") => saw_started = true,
+                Some("hook_finished") => saw_finished = true,
+                Some("hook_output") => output_frames += 1,
+                _ => {}
+            }
+        }
+        assert!(saw_started, "hook_started must be delivered");
+        assert!(saw_finished, "hook_finished must survive hook_output flood");
+        assert!(
+            output_frames > 0 && output_frames < 50,
+            "got {output_frames}"
         );
     }
 }

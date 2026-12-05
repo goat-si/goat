@@ -180,10 +180,17 @@ async fn jump_routes_are_flattened_with_strict_checking_on_every_hop() {
     assert_eq!(proxy.matches("ControlPath=none").count(), 2);
     assert_eq!(proxy.matches("BatchMode=yes").count(), 2);
     assert_eq!(proxy.matches("ProxyJump=none").count(), 2);
-    assert!(proxy.ends_with("-W '[%h]:%p' -- 'bastion'"), "{proxy}");
+    // POSIX ssh runs ProxyCommand through the shell (single quotes); Windows OpenSSH splits it with
+    // CommandLineToArgvW rules (double quotes, an inner quote as \").
+    let (tail, inner_edge) = if cfg!(windows) {
+        (r#"-W "[%h]:%p" -- "bastion""#, r#"\"edge\""#)
+    } else {
+        ("-W '[%h]:%p' -- 'bastion'", "'\\''edge'\\''")
+    };
+    assert!(proxy.ends_with(tail), "{proxy}");
     // The inner hop (edge) is reached first; its %h survives one expansion.
     assert!(proxy.contains("[%%h]:%%p"), "{proxy}");
-    assert!(proxy.contains("'\\''edge'\\''"), "{proxy}");
+    assert!(proxy.contains(inner_edge), "{proxy}");
     assert!(jump_options(&JumpG, Some("loop")).await.is_err());
     assert!(
         jump_options(&JumpG, Some("-oProxyCommand=x"))

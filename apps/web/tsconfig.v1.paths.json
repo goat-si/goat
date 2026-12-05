@@ -53,6 +53,9 @@
       "@goat/client-runtime/device/duo-control": [
         "./src/v1/packages/client-runtime/src/device/duoControl.ts"
       ],
+      "@goat/client-runtime/device/duo-viewer": [
+        "./src/v1/packages/client-runtime/src/device/duoViewer.ts"
+      ],
       "@goat/client-runtime/device/frame": [
         "./src/v1/packages/client-runtime/src/device/frame.ts"
       ],
@@ -404,6 +407,9 @@
       "@goat/shared/changedFileKind": [
         "./src/v1/packages/shared/src/changedFileKind.ts"
       ],
+      "@goat/shared/chartJson": [
+        "./../../packages/v1/shared/src/chartJson.ts"
+      ],
       "@goat/shared/chatList": [
         "./src/v1/packages/shared/src/chatList.ts"
       ],
@@ -623,6 +629,9 @@
       "@goat/shared/video": [
         "./src/v1/packages/shared/src/video.ts"
       ],
+      "@goat/shared/vizChartRuntime": [
+        "./../../packages/v1/shared/src/vizChartRuntime.ts"
+      ],
       "@goat/source-control-azure-devops/shared/definition": [
         "./src/v1/packages/source-control-azure-devops/src/shared/definition.ts"
       ],
@@ -652,6 +661,9 @@
       ],
       "@goat/source-control-gitlab/shared/definition": [
         "./src/v1/packages/source-control-gitlab/src/shared/definition.ts"
+      ],
+      "@noble/hashes/sha2": [
+        "./src/v1/seam/npm/noble-hashes-sha2.ts"
       ],
       "@tanstack/react-router": [
         "./src/v1/seam/npm/tanstack-react-router.tsx"

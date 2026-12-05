@@ -6,9 +6,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+use axum::body::Bytes;
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
+#[cfg(test)]
+use tokio::sync::mpsc;
+use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio::task::JoinHandle;
 
 pub const STILL_FRAME_DELAY: Duration = Duration::from_millis(100);
@@ -22,11 +25,11 @@ const MAX_PART_BYTES: usize = 16 * 1024 * 1024;
 /// Tracks `multipart/x-mixed-replace` part framing (`--boundary\r\nContent-Length: N\r\n\r\n<body\r\n>`)
 /// and retains the last complete part at a part boundary (<= 16 MiB).
 pub struct MjpegPartTracker {
-    pieces: Vec<Vec<u8>>,
+    pieces: Vec<Bytes>,
     size: usize,
     part_end: Option<usize>,
     tracking: bool,
-    still: Option<Vec<Vec<u8>>>,
+    still: Option<Vec<Bytes>>,
 }
 
 impl Default for MjpegPartTracker {
@@ -50,37 +53,36 @@ impl MjpegPartTracker {
         self.still.is_some()
     }
 
-    pub fn take_still(&mut self) -> Option<Vec<Vec<u8>>> {
+    pub fn take_still(&mut self) -> Option<Vec<Bytes>> {
         self.still.take()
     }
 
-    pub fn feed(&mut self, chunk: &[u8]) {
+    pub fn feed(&mut self, chunk: Bytes) {
         if !self.tracking {
             return;
         }
         let mut rest = chunk;
-        let mut completed_part: Option<Vec<Vec<u8>>> = None;
+        let mut completed_part: Option<Vec<Bytes>> = None;
 
         while !rest.is_empty() {
             if self.part_end.is_none() {
-                let head: Vec<u8> = if self.size == 0 {
+                let mut buf = Vec::new();
+                let head: &[u8] = if self.size == 0 {
                     let take = rest.len().min(MAX_HEADER_BYTES + HEADER_END.len());
-                    rest[..take].to_vec()
+                    &rest[..take]
                 } else {
-                    let mut buf = Vec::with_capacity(
-                        self.size + rest.len().min(MAX_HEADER_BYTES + HEADER_END.len()),
-                    );
+                    buf.reserve(self.size + rest.len().min(MAX_HEADER_BYTES + HEADER_END.len()));
                     for p in &self.pieces {
                         buf.extend_from_slice(p);
                     }
                     let take = rest.len().min(MAX_HEADER_BYTES + HEADER_END.len());
                     buf.extend_from_slice(&rest[..take]);
-                    buf
+                    &buf
                 };
-                let header_end = find_subslice(&head, HEADER_END);
+                let header_end = find_subslice(head, HEADER_END);
                 match header_end {
                     None if head.len() <= MAX_HEADER_BYTES => {
-                        self.pieces.push(rest.to_vec());
+                        self.pieces.push(rest.clone());
                         self.size += rest.len();
                         break;
                     }
@@ -110,9 +112,9 @@ impl MjpegPartTracker {
             let part_end = self.part_end.expect("part_end set");
             let needed = part_end.saturating_sub(self.size);
             let take = rest.len().min(needed);
-            self.pieces.push(rest[..take].to_vec());
+            self.pieces.push(rest.slice(..take));
             self.size += take;
-            rest = &rest[take..];
+            rest = rest.slice(take..);
 
             if self.size < part_end {
                 break;
@@ -160,7 +162,7 @@ fn parse_part_length(headers: &str) -> Option<usize> {
     None
 }
 
-fn ends_with_crlf(pieces: &[Vec<u8>]) -> bool {
+fn ends_with_crlf(pieces: &[Bytes]) -> bool {
     let mut last_two = [0u8; 2];
     let mut count = 0usize;
     for piece in pieces.iter().rev() {
@@ -178,6 +180,7 @@ fn ends_with_crlf(pieces: &[Vec<u8>]) -> bool {
 }
 
 /// Re-emit the latest complete MJPEG part once after `delay` of upstream silence.
+#[cfg(test)]
 pub fn repeat_still_frame_channel(
     mut upstream_rx: mpsc::Receiver<Result<Vec<u8>, std::io::Error>>,
     mut stop_rx: watch::Receiver<bool>,
@@ -199,7 +202,7 @@ pub fn repeat_still_frame_channel(
                     next = upstream_rx.recv() => {
                         match next {
                             Some(Ok(chunk)) => {
-                                tracker.feed(&chunk);
+                                tracker.feed(Bytes::copy_from_slice(&chunk));
                                 if out_tx.send(Ok(chunk)).await.is_err() { break; }
                             }
                             Some(Err(err)) => {
@@ -212,7 +215,7 @@ pub fn repeat_still_frame_channel(
                     () = tokio::time::sleep(delay) => {
                         if let Some(parts) = tracker.take_still() {
                             for piece in parts {
-                                if out_tx.send(Ok(piece)).await.is_err() {
+                                if out_tx.send(Ok(piece.to_vec())).await.is_err() {
                                     return;
                                 }
                             }
@@ -228,7 +231,7 @@ pub fn repeat_still_frame_channel(
                     next = upstream_rx.recv() => {
                         match next {
                             Some(Ok(chunk)) => {
-                                tracker.feed(&chunk);
+                                tracker.feed(Bytes::copy_from_slice(&chunk));
                                 if out_tx.send(Ok(chunk)).await.is_err() { break; }
                             }
                             Some(Err(err)) => {
@@ -261,6 +264,7 @@ pub fn signal_session_id(body: &[u8]) -> Option<String> {
 struct PeerWatcher {
     owner: String,
     handle: JoinHandle<()>,
+    _hub_lease: Option<super::HubLeaseGuard>,
 }
 
 #[derive(Default)]
@@ -271,14 +275,28 @@ struct RegistryInner {
 }
 
 /// Bounds concurrent WebRTC peers per owner (max 16) and closes upstream peers on revocation.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct WebRtcPeerRegistry {
     inner: Arc<StdMutex<RegistryInner>>,
+    max_peer_lifetime: Duration,
+}
+
+impl Default for WebRtcPeerRegistry {
+    fn default() -> Self {
+        Self::with_max_lifetime(Duration::from_secs(4 * 3600))
+    }
 }
 
 impl WebRtcPeerRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_max_lifetime(max_peer_lifetime: Duration) -> Self {
+        Self {
+            inner: Arc::new(StdMutex::new(RegistryInner::default())),
+            max_peer_lifetime,
+        }
     }
 
     pub fn reserve(&self, owner: &str) -> bool {
@@ -305,6 +323,7 @@ impl WebRtcPeerRegistry {
             .clone()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn opened(
         &self,
         owner: String,
@@ -313,18 +332,24 @@ impl WebRtcPeerRegistry {
         session_id: String,
         mut stop_rx: watch::Receiver<bool>,
         http: reqwest::Client,
+        hub_lease: Option<super::HubLeaseGuard>,
     ) {
         let inner = self.inner.clone();
         let owner_for_task = owner.clone();
         let key_for_task = key.clone();
+        let max_peer_lifetime = self.max_peer_lifetime;
+        // Install the watcher before its task can remove it, even for a zero lifetime.
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let handle = tokio::spawn(async move {
-            loop {
-                if *stop_rx.borrow() {
-                    break;
+            tokio::select! {
+            _ = tokio::time::sleep(max_peer_lifetime) => {},
+            _ = async {
+                loop {
+                    if *stop_rx.borrow() || stop_rx.changed().await.is_err() {
+                        break;
+                    }
                 }
-                if stop_rx.changed().await.is_err() {
-                    break;
-                }
+            } => {},
             }
             for attempt in 0..5u32 {
                 let res = tokio::time::timeout(
@@ -353,8 +378,14 @@ impl WebRtcPeerRegistry {
             }
         });
 
-        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(prev) = guard.watchers.insert(key, PeerWatcher { owner, handle }) {
+        if let Some(prev) = guard.watchers.insert(
+            key,
+            PeerWatcher {
+                owner,
+                handle,
+                _hub_lease: hub_lease,
+            },
+        ) {
             prev.handle.abort();
             adjust_slot(&mut guard.slots, &prev.owner, -1);
         }

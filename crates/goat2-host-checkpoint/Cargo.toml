@@ -33,4 +33,5 @@ uuid.workspace = true
 [dev-dependencies]
 goat2-engine-api = { workspace = true, features = ["test-support"] }
 goat2-host-testkit.workspace = true
+goat2-thread-store.workspace = true
 tempfile.workspace = true

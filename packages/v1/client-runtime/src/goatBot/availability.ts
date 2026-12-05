@@ -5,7 +5,13 @@ import {
   type ThreadId,
 } from "@goat/contracts";
 import { SESSION_ENDED_STEP } from "../connection/diagnosis.ts";
-import { pickGoatBotHomeCandidate, resolveGoatBotHome, type GoatBotHomeTarget } from "./home.ts";
+import {
+  pickGoatBotHomeCandidate,
+  resolveGoatBotHome,
+  type GoatBotFixedHome,
+  type GoatBotHomeResolution,
+  type GoatBotHomeTarget,
+} from "./home.ts";
 
 /** One machine as GOAT Bot sees it. */
 export interface GoatBotEnvironmentInput {
@@ -130,6 +136,32 @@ export function resolveGoatBotHomeSelection(
 /** A machine whose server config has not arrived yet may still turn out to support the bot. */
 export function goatBotSupportUnknown(environment: GoatBotEnvironmentInput | null): boolean {
   return environment?.homeTarget !== undefined && !environment.homeTarget.settingsLoaded;
+}
+
+/**
+ * The home a status line describes: the claim resolution where machines take Home claims, else
+ * the machine the bot was picked on (`pickGoatBotEnvironment`), which a GOAT 2 host always is,
+ * or, when none is picked (nothing connected and no saved bot), the first listed machine known
+ * to run the bot. Without this a machine that takes no claims reads as "unclaimed" forever.
+ */
+export function goatBotDiagnosticsHome(
+  selection: Pick<ReturnType<typeof resolveGoatBotHomeSelection>, "supported" | "resolution">,
+  picked: GoatBotEnvironmentInput | null,
+  environments: ReadonlyArray<GoatBotEnvironmentInput> = [],
+): GoatBotHomeResolution | GoatBotFixedHome {
+  if (selection.supported) return selection.resolution;
+  const environment =
+    picked ??
+    environments.find((entry) => entry.supportsChannelLedger || entry.homeTarget?.supportsBot === true) ??
+    null;
+  if (environment === null) return selection.resolution;
+  if (environment.connected && goatBotSupportUnknown(environment)) return { state: "unknown" };
+  return {
+    state: "fixed",
+    environmentId: environment.environmentId,
+    homeConnected: environment.connected,
+    homeSupportsBot: environment.supportsChannelLedger,
+  };
 }
 
 /**

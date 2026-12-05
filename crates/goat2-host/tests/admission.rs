@@ -388,6 +388,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         pressure: value.pressure,
         disk: value.disk,
         admission: value.admission,
+        folders_not_responding: value.folders_not_responding,
         phones: None,
         workspace_files_thread_scope: false,
         remote_panels: false,
@@ -404,11 +405,13 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         screen_relay_ready: false,
         git_text_generation: false,
         forge: false,
+        vcs_live_status: false,
         git_pull: false,
         secrets: false,
         slack_channel: false,
         remote_thread_context: false,
         ssh_connect: false,
+        machine_identity: false,
         dev_import: None,
     })
     .expect("passes the contract's checks");

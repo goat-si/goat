@@ -165,9 +165,12 @@ fn command_value_payloads_have_exact_wire_shapes() {
         skipped: 0,
     };
     let sync = OpenCodexSyncResult {
+        deferred_hosts: Vec::new(),
+        unknown_hosts: Vec::new(),
         home_host: Some("local".into()),
         synced_hosts: vec!["local".into(), "build-linux-1".into()],
         failed_hosts: vec![OpenCodexHostSyncFailure {
+            link_mismatch: None,
             host: "offline-child".into(),
             role: Some(OpenCodexRole::Child),
             error: "host unreachable".into(),
@@ -208,4 +211,101 @@ fn command_value_payloads_have_exact_wire_shapes() {
 
     let decoded: CommandValue = serde_json::from_value(encoded).unwrap();
     assert_eq!(decoded, value);
+}
+
+#[test]
+fn opencodex_child_sync_outcomes_are_typed_and_old_results_still_read() {
+    use goat2_contracts::{
+        OpenCodexChildSyncOutcome, OpenCodexHostSyncDeferral, OpenCodexHostSyncUnknown,
+        OpenCodexLinkMismatchReason, OpenCodexSyncDeferral, OpenCodexSyncUnknownCause,
+    };
+
+    // A host before P1-03.1 sends neither list and no linkMismatch: both read as empty / absent.
+    let old: OpenCodexSyncResult = serde_json::from_value(json!({
+        "homeHost": "local", "syncedHosts": ["local"],
+        "failedHosts": [{"host": "c", "role": "child", "error": "x"}], "modelsLoaded": 3
+    }))
+    .unwrap();
+    assert!(old.deferred_hosts.is_empty() && old.unknown_hosts.is_empty());
+    assert_eq!(old.failed_hosts[0].link_mismatch, None);
+
+    let result = OpenCodexSyncResult {
+        home_host: Some("local".into()),
+        synced_hosts: vec!["local".into()],
+        failed_hosts: vec![OpenCodexHostSyncFailure {
+            host: "linked-elsewhere".into(),
+            role: Some(OpenCodexRole::Child),
+            error: "refused: other_link".into(),
+            link_mismatch: Some(OpenCodexLinkMismatchReason::OtherLink),
+        }],
+        models_loaded: 3,
+        deferred_hosts: vec![OpenCodexHostSyncDeferral {
+            host: "busy-child".into(),
+            reason: OpenCodexSyncDeferral::Busy,
+            busy_threads: Some(2),
+        }],
+        unknown_hosts: vec![OpenCodexHostSyncUnknown {
+            host: "slow-child".into(),
+            cause: OpenCodexSyncUnknownCause::TimedOut,
+        }],
+    };
+    let encoded = serde_json::to_value(&result).unwrap();
+    assert_eq!(encoded["failedHosts"][0]["linkMismatch"], "other_link");
+    assert_eq!(
+        encoded["deferredHosts"][0],
+        json!({"host": "busy-child", "reason": "busy", "busyThreads": 2})
+    );
+    assert_eq!(
+        encoded["unknownHosts"][0],
+        json!({"host": "slow-child", "cause": "timed_out"})
+    );
+    assert_eq!(
+        serde_json::from_value::<OpenCodexSyncResult>(encoded).unwrap(),
+        result
+    );
+
+    // The Child's answer to the mesh RPC: one tagged outcome.
+    for (outcome, wire) in [
+        (
+            OpenCodexChildSyncOutcome::Synced { models_loaded: 9 },
+            json!({"outcome": "synced", "modelsLoaded": 9}),
+        ),
+        (
+            OpenCodexChildSyncOutcome::Deferred {
+                reason: OpenCodexSyncDeferral::ActivityUnknown,
+                busy_threads: None,
+            },
+            json!({"outcome": "deferred", "reason": "activity_unknown"}),
+        ),
+        (
+            OpenCodexChildSyncOutcome::LinkMismatch {
+                reason: OpenCodexLinkMismatchReason::Disconnected,
+            },
+            json!({"outcome": "link_mismatch", "reason": "disconnected"}),
+        ),
+        (
+            OpenCodexChildSyncOutcome::Unknown {
+                cause: OpenCodexSyncUnknownCause::TimedOut,
+            },
+            json!({"outcome": "unknown", "cause": "timed_out"}),
+        ),
+        (
+            OpenCodexChildSyncOutcome::Failed {
+                error: "ocx exited 1".into(),
+            },
+            json!({"outcome": "failed", "error": "ocx exited 1"}),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(&outcome).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<OpenCodexChildSyncOutcome>(wire).unwrap(),
+            outcome
+        );
+    }
+    // A reason a newer OpenCodex or GOAT adds stays readable, never an error.
+    let newer: OpenCodexChildSyncOutcome =
+        serde_json::from_value(json!({"outcome": "link_mismatch", "reason": "brand_new"})).unwrap();
+    assert!(
+        matches!(newer, OpenCodexChildSyncOutcome::LinkMismatch { reason } if !reason.is_known())
+    );
 }

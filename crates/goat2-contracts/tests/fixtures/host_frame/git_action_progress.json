@@ -1,0 +1,12 @@
+{
+  "type": "git_action_progress",
+  "reqId": "req-git-action-1",
+  "cwd": "/tmp/repo",
+  "action": "commit",
+  "event": {
+    "kind": "hook_output",
+    "hookName": "pre-commit",
+    "stream": "stderr",
+    "text": "Running eslint on src/app.ts"
+  }
+}

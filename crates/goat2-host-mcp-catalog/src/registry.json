@@ -48,6 +48,12 @@
         },
         "host": {
           "type": "string"
+        },
+        "includeOutputSchema": {
+          "type": "boolean"
+        },
+        "topic": {
+          "type": "string"
         }
       },
       "required": [],
@@ -59,7 +65,7 @@
         "args": {}
       }
     ],
-    "guide": "Find paths with goat_describe. Pass path (or aliases name, tool, resource, resource+verb), paths, or query; limit is 1-50, default 10. A path that names no path or resource is searched as a query. With query, path must be a resource name and narrows the search to it. detail is names, summary or full; path and paths default to summary in a GOAT thread and to full for an outside client. Pass nextCursor with the same query and path for the next page. Remote host queries are refused until remote describe routing is available.",
+    "guide": "Find paths with goat_describe. Pass path (or aliases name, tool, resource, resource+verb), paths, or query; limit is 1-50, default 10. A path that names no path or resource is searched as a query. With query, path must be a resource name and narrows the search to it. detail is names, summary or full (outputSchema is omitted by default; pass includeOutputSchema:true to include it); path and paths default to summary in a GOAT thread and to full for an outside client. For screen.run, pass topic (core, tab, app, errors, all) to read topic-specific API docs. Pass nextCursor with the same query and path for the next page. Remote host queries are refused until remote describe routing is available.",
     "annotations": {
       "idempotentHint": true,
       "openWorldHint": false
@@ -668,6 +674,7 @@
   },
   {
     "path": "thread.send",
+    "hostRoutable": true,
     "name": "goat_thread_send",
     "summary": "Send to a GOAT thread",
     "description": "Send a message to any thread, on this machine or with host on another machine, starting or steering a turn. mode interrupt stops the running turn and then starts a new turn with this message; to only stop a thread, use goat_thread_stop or goat_thread_interrupt.",
@@ -786,6 +793,7 @@
   },
   {
     "path": "thread.read",
+    "hostRoutable": true,
     "name": "goat_thread_read",
     "summary": "Read a GOAT thread",
     "description": "Read any thread's durable state and paginated messages, on this machine or with host on another machine.",
@@ -857,6 +865,7 @@
   },
   {
     "path": "thread.list",
+    "hostRoutable": true,
     "name": "goat_thread_list",
     "summary": "List GOAT threads with scope metadata and budget-aware pagination",
     "description": "List threads with explicit scope metadata (scope, total, totalAllProjects, hint) and budget-aware pagination. Bot and unbound threads default to allProjects: true; repo-bound threads default to own launched/child threads unless filters or allProjects: true are passed. Use thread.list to browse or filter; use thread.search for keyword search.",
@@ -969,6 +978,10 @@
         "timeoutMs": {
           "type": "integer",
           "maximum": 60000
+        },
+        "host": {
+          "type": "string",
+          "description": "Optional remote host target (local host when omitted)."
         }
       },
       "required": [
@@ -993,7 +1006,8 @@
     },
     "parameters": {
       "threadId": "The thread to wait on. With host, the id that host returned.",
-      "timeoutMs": "How long to wait, at most 60000 milliseconds. A timeout leaves the run going."
+      "timeoutMs": "How long to wait, at most 60000 milliseconds. A timeout leaves the run going.",
+      "host": "Optional remote host target (local host when omitted)."
     }
   },
   {
@@ -1028,10 +1042,11 @@
   },
   {
     "path": "thread.interrupt",
+    "hostRoutable": true,
     "name": "goat_thread_interrupt",
     "summary": "Interrupt a GOAT thread",
-    "description": "Interrupt a GOAT thread’s running turn without sending it anything, on this machine or, with host, on the machine you launched it on. runId is required: read the child's active run with goat_thread_read or goat_thread_status first. stopCascade:true is not available yet. Retry with the same clientRequestId.",
-    "guide": "runId names the run to interrupt, so a retry never interrupts a later run. An identical retained key and arguments replay the first outcome for 24 hours after it; after that the key is free again. A run that has already ended, or a thread with no active turn, returns without another interruption side effect. stopCascade:true is not available yet. The target must be a direct child of the calling thread, or with host a thread this thread launched on that machine. A machine running an older GOAT 2 answers remote_outdated and is not touched.",
+    "description": "Interrupt a GOAT thread’s running turn without sending it anything, on this machine or, with host, on the machine you launched it on. Locally runId is optional (defaults to the active run); pass runId to bind strictly to one run or when using a remote host. stopCascade:true is not available yet. Retry with the same clientRequestId.",
+    "guide": "Locally, omit runId to interrupt the thread's active run directly (saving a thread.read/thread.status call), or pass runId so a retry after 24h key expiry never interrupts a later run. Remote interrupts (with host) require runId. An identical retained key and arguments replay the first outcome for 24 hours after it; after that the key is free again. A run that has already ended, or a thread with no active turn, returns without another interruption side effect. stopCascade:true is not available yet. The target must be a direct child of the calling thread, or with host a thread this thread launched on that machine. A machine running an older GOAT 2 answers remote_outdated and is not touched.",
     "effect": "destructive",
     "capability": "threads.launch",
     "requires": "either",
@@ -1069,7 +1084,6 @@
       },
       "required": [
         "threadId",
-        "runId",
         "clientRequestId"
       ],
       "additionalProperties": false
@@ -1107,7 +1121,7 @@
     },
     "parameters": {
       "threadId": "The thread whose turn to interrupt.",
-      "runId": "The run to interrupt (required; read it with goat_thread_read).",
+      "runId": "Optional locally (defaults to the active run); required when interrupting on a remote host or to bind retries to one run.",
       "host": "The machine the thread runs on (as given to goat_thread_launch); omit for this machine.",
       "reason": "Why it stops, recorded with the interruption.",
       "stopCascade": "Not available yet.",
@@ -1116,6 +1130,7 @@
   },
   {
     "path": "thread.stop",
+    "hostRoutable": true,
     "name": "goat_thread_stop",
     "summary": "Interrupt a GOAT thread",
     "description": "Stop a child thread’s running turn without sending it anything, on this machine or, with host, on the machine you launched it on.",
