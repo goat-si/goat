@@ -2909,6 +2909,43 @@ async fn keyed_outcomes_survive_a_restart() {
     assert_eq!(r["status"], "ok", "{r}");
 }
 
+/// R2 P1: on Windows, a store whose folder permissions changed after a keyed call completed
+/// refuses the retry (storage_failed, nothing runs) instead of running it as new.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_store_whose_permissions_changed_refuses_the_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    // The first host's store is the host's own (router asks it per call), so it can be closed
+    // (pins released) before the restart, as a stopped host's is.
+    let first = Arc::new(Fake {
+        dir: Some(dir.path().to_path_buf()),
+        keys: std::sync::Mutex::new(Some(keys::open_handle(Some(dir.path().to_path_buf())))),
+        ..Fake::default()
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(axum::serve(listener, router(first.clone())).into_future());
+    let refused = json!({"path":"thread.start","args":{"task":"refused","clientRequestId":"k1"}});
+    let r = call(&url, "good", "goat_call", refused.clone()).await;
+    assert_eq!(r["error"]["reason"], "not_empty", "{r}");
+    assert_eq!(first.calls.load(Ordering::SeqCst), 1);
+    first.keys.lock().unwrap().take();
+    let out = std::process::Command::new("icacls")
+        .arg(dir.path().join("mcp-keys"))
+        .args(["/grant", "*S-1-1-0:(OI)(CI)R"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "icacls failed");
+    let (url, second) = serve_with(Some(dir.path().to_path_buf())).await;
+    let r = call(&url, "good", "goat_call", refused).await;
+    assert_eq!(r["error"]["reason"], "storage_failed", "{r}");
+    assert_eq!(
+        second.calls.load(Ordering::SeqCst),
+        0,
+        "the retry ran as new"
+    );
+}
+
 /// Review P1: a host with a data dir whose store cannot be opened refuses keyed calls (nothing
 /// runs) instead of running them unrecorded.
 #[tokio::test]

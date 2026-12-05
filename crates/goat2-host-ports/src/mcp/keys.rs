@@ -127,19 +127,25 @@ pub fn now_ms() -> i64 {
 
 /// Open the keyed-record store under `data_dir` and prune it hourly. Never logs a row.
 pub fn open_handle(data_dir: Option<PathBuf>) -> KeysHandle {
+    open_handle_explained(data_dir).0
+}
+
+/// [open_handle], with the reason when the store is unavailable (what the host reports once:
+/// on Windows it says what the person can do, review R2).
+pub fn open_handle_explained(data_dir: Option<PathBuf>) -> (KeysHandle, Option<String>) {
     let Some(dir) = data_dir else {
-        return KeysHandle(Keys::Memory);
+        return (KeysHandle(Keys::Memory), None);
     };
     // Windows too: see the windows module (pinned, verified owner-only folder and file).
     let store = match KeyStore::open(&dir, now_ms()) {
         Ok(store) => Arc::new(store),
         Err(err) => {
             tracing::warn!(%err, "keyed outcome store unavailable: keyed calls are refused");
-            return KeysHandle(Keys::Unavailable);
+            return (KeysHandle(Keys::Unavailable), Some(err.to_string()));
         }
     };
     store.ensure_pruning();
-    KeysHandle(Keys::Durable(store))
+    (KeysHandle(Keys::Durable(store)), None)
 }
 
 pub struct KeyStore {
@@ -230,7 +236,7 @@ impl KeyStore {
             private_file(&path).map_err(not_private)?;
         }
         #[cfg(windows)]
-        let pins = windows::private_store(data_dir, now_ms).map_err(not_private)?;
+        let pins = windows::private_store(data_dir).map_err(not_private)?;
         #[cfg(all(test, windows))]
         windows::before_sqlite_open(&dir);
         let db = Connection::open(&path)?;
@@ -702,21 +708,23 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
     crate::server::make_staging_private(dir)
 }
 
-/// Windows (review R1): the store's data dir, folder and file are opened as handles that refuse
-/// symlinks and junctions, their owner-only descriptor is set and read back on those handles
-/// (goat2_host_kit::owner_acl), and the handles stay open without FILE_SHARE_DELETE for the
-/// store's lifetime, so nothing can be renamed, deleted or swapped between the check and
-/// SQLite's open, nor while the store is in use.
+/// Windows (reviews R1, R2): the store's data dir, folder and file are opened as handles that
+/// refuse symlinks and junctions, their owner-only descriptor is read back (and, on the files,
+/// set) on those handles (goat2_host_kit::owner_acl), and the handles stay open without
+/// FILE_SHARE_DELETE for the store's lifetime, so nothing can be renamed, deleted or swapped
+/// between the check and SQLite's open, nor while the store is in use.
 ///
-/// A folder that is already there is reused only when it reads back as this host made it (the
-/// exact descriptor) and its database and SQLite side files (-wal, -shm, -journal: a leftover
-/// one holds pages SQLite reads or replays on open) are owner-only too. Anything else may have
-/// been open to another account, which can still hold handles a descriptor change does not
-/// revoke: the folder is set aside (renamed to mcp-keys.untrusted-<ms>-<n>, kept, never read)
-/// and the store starts empty in a fresh folder created with the exact descriptor. What is
-/// lost: the keyed records in that folder (24 h idempotency records and merge-back receipts);
-/// on Windows there were none before this change (keys were memory-only). When it cannot be set
-/// aside (another process holds it), the store is unavailable and keyed calls are refused.
+/// Fail closed (R2): an existing store is used only when its folder reads back as this host
+/// made it (the exact descriptor), its database is there, and the database and SQLite side files
+/// (-wal, -shm, -journal: a leftover one holds pages SQLite reads or replays on open) are
+/// owner-only. Anything else (permissions changed by a backup/restore or by hand, a junction, a
+/// folder without its database) is never renamed, reset or reused: the store is unavailable,
+/// keyed calls are refused (no clientRequestId runs twice), and the reason with what the person
+/// can do is reported (the host logs it once in its diagnostics). Only a missing store is made,
+/// and it is made whole under a staging name (mcp-keys.creating-<uuid>, folder and database with
+/// the exact descriptor) and then renamed into place, so an interrupted creation never leaves a
+/// half-made store under the real name. A store that was set aside (mcp-keys.untrusted-*) with
+/// none in its place also fails closed: the next start does not begin empty.
 #[cfg(windows)]
 mod windows {
     use super::{DIR, FILE};
@@ -743,36 +751,41 @@ mod windows {
         }
     }
 
-    pub(super) fn private_store(data_dir: &Path, now_ms: i64) -> std::io::Result<Pins> {
+    /// Why the store is refused, with what the person can do.
+    fn refused(why: String) -> std::io::Error {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "{why}. Keyed MCP calls are refused so that no clientRequestId runs twice. To use \
+                 them again, restore owner-only permissions on the mcp-keys folder and its \
+                 mcp-keys.sqlite files (owner: this user; a single full-control entry for this \
+                 user, inherited by the files; no inheritance from the parent), or, with GOAT \
+                 stopped, move the folder away by hand: its pending keyed outcomes and merge-back \
+                 receipts are then lost"
+            ),
+        )
+    }
+
+    pub(super) fn private_store(data_dir: &Path) -> std::io::Result<Pins> {
         // The data dir itself must be a real folder: a junction's target is not what is checked.
         let data = Pinned::open_readonly(data_dir, Kind::Dir)?;
         let dir = data_dir.join(DIR);
-        let folder = if exists(&dir)? {
-            // A junction, symlink or file in place of the folder is refused. Only read: a
-            // trusted folder already has the exact descriptor and is not changed.
-            let folder = Pinned::open_readonly(&dir, Kind::Dir)?;
-            if trusted(&folder, &dir)? {
-                folder
-            } else {
-                drop(folder);
-                let aside = set_aside(data_dir, &dir, now_ms)?;
-                tracing::warn!(
-                    aside = %aside.display(),
-                    "the keyed-outcome folder was not private to this user: set aside, starting empty"
-                );
-                Pinned::create(&dir, Kind::Dir)?
+        if !exists(&dir)? {
+            if let Some(aside) = set_aside_store(data_dir)? {
+                return Err(refused(format!(
+                    "a keyed-outcome store was set aside ({}) and none is in its place",
+                    aside.display()
+                )));
             }
-        } else {
-            Pinned::create(&dir, Kind::Dir)?
-        };
+            create(data_dir, &dir)?;
+        }
+        // A junction, symlink or file in place of the folder is refused. Only read: the folder
+        // is never changed here.
+        let folder = Pinned::open_readonly(&dir, Kind::Dir)?;
+        check(&folder, &dir)?;
         let path = dir.join(FILE);
-        let db = if exists(&path)? {
-            let db = Pinned::open(&path, Kind::File)?;
-            db.make_exact()?;
-            db
-        } else {
-            Pinned::create(&path, Kind::File)?
-        };
+        let db = Pinned::open(&path, Kind::File)?;
+        db.make_exact()?;
         // Secured before SQLite opens anything; not held (SQLite deletes them), and inside the
         // pinned owner-only folder nobody else can replace them.
         for suffix in SIDE_FILES {
@@ -784,41 +797,75 @@ mod windows {
         Ok(Pins(vec![data, folder, db]))
     }
 
-    /// The folder reads back as this host made it, and every database or side file in it is
-    /// owner-only (exact, or the one entry inherited from the folder).
-    fn trusted(folder: &Pinned, dir: &Path) -> std::io::Result<bool> {
+    /// Make the store whole under a staging name, then give it its name (a rename never
+    /// replaces a folder that appeared meanwhile).
+    fn create(data_dir: &Path, dir: &Path) -> std::io::Result<()> {
+        let staging = data_dir.join(format!("{DIR}.creating-{}", uuid::Uuid::new_v4().simple()));
+        let made = (|| {
+            let folder = Pinned::create(&staging, Kind::Dir)?;
+            let db = Pinned::create(&staging.join(FILE), Kind::File)?;
+            drop((db, folder));
+            std::fs::rename(&staging, dir)
+        })();
+        if made.is_err() {
+            // Only what this call made: an owner-only folder with at most an empty database.
+            let _ = std::fs::remove_dir_all(&staging);
+        }
+        made
+    }
+
+    /// A store set aside by hand or by an earlier build of this branch (mcp-keys.untrusted-*).
+    fn set_aside_store(data_dir: &Path) -> std::io::Result<Option<PathBuf>> {
+        for entry in std::fs::read_dir(data_dir)? {
+            let entry = entry?;
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{DIR}.untrusted-"))
+            {
+                return Ok(Some(entry.path()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The folder reads back as this host made it, its database is there, and every database
+    /// or side file is owner-only (exact, or the one entry inherited from the folder).
+    fn check(folder: &Pinned, dir: &Path) -> std::io::Result<()> {
         if folder.verdict()? != Verdict::Exact {
-            return Ok(false);
+            return Err(refused(format!(
+                "the keyed-outcome folder {} is not private to this user (its permissions changed)",
+                dir.display()
+            )));
         }
         let path = dir.join(FILE);
+        if !exists(&path)? {
+            return Err(refused(format!(
+                "the keyed-outcome folder {} has no database (it was emptied or made by \
+                 something else)",
+                dir.display()
+            )));
+        }
         let files = std::iter::once(path.clone())
             .chain(SIDE_FILES.iter().map(|suffix| side(&path, suffix)));
         for file in files {
             if !exists(&file)? {
                 continue;
             }
-            // A junction, symlink or folder where a file should be: not trusted.
             let Ok(pinned) = Pinned::open_readonly(&file, Kind::File) else {
-                return Ok(false);
+                return Err(refused(format!(
+                    "{} is not a plain file (a junction, symlink or folder)",
+                    file.display()
+                )));
             };
             if pinned.verdict()? == Verdict::Other {
-                return Ok(false);
+                return Err(refused(format!(
+                    "{} is not private to this user (its permissions changed)",
+                    file.display()
+                )));
             }
         }
-        Ok(true)
-    }
-
-    fn set_aside(data_dir: &Path, dir: &Path, now_ms: i64) -> std::io::Result<PathBuf> {
-        for n in 0..100 {
-            let aside = data_dir.join(format!("{DIR}.untrusted-{now_ms}-{n}"));
-            if !exists(&aside)? {
-                std::fs::rename(dir, &aside)?;
-                return Ok(aside);
-            }
-        }
-        Err(std::io::Error::other(
-            "no free name to set the keyed-outcome folder aside",
-        ))
+        Ok(())
     }
 
     /// After SQLite's open: the pathnames still name the pinned folder and file.
@@ -1534,7 +1581,7 @@ mod windows_tests {
             .to_string()
     }
 
-    fn set_aside(data: &Path) -> Vec<PathBuf> {
+    fn untrusted_folders(data: &Path) -> Vec<PathBuf> {
         std::fs::read_dir(data)
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -1547,76 +1594,167 @@ mod windows_tests {
             .collect()
     }
 
-    /// R1 P1-1: a folder that was not this user's alone (an explicit grant for Everyone) may
-    /// have handles another account opened while it could: it is set aside, never reused, and
-    /// the store starts empty in a fresh owner-only folder.
-    #[test]
-    fn a_folder_that_was_not_private_is_set_aside_and_the_store_starts_fresh() {
-        let data = tempfile::tempdir().unwrap();
-        let dir = data.path().join(DIR);
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::write(dir.join(FILE), b"old").unwrap();
-        icacls(&dir, &["/grant", "*S-1-1-0:(OI)(CI)R"]);
-        let handle = open_handle(Some(data.path().to_path_buf()));
+    /// A completed key ("done") and an unsettled one ("open", a call a stopped host never
+    /// answered), written by an earlier start.
+    fn write_outcomes(data: &Path) -> (Value, SurfaceResult, i64) {
+        let args = json!({"task": "t", "clientRequestId": "done"});
+        let ok = SurfaceResult::ok(json!({"threadId": "t1"}));
+        let t0 = now_ms();
+        let handle = open_handle(Some(data.to_path_buf()));
         let store = handle.durable().expect("durable keys on Windows");
-        store
-            .reserve(&key("w"), &json!({"x": 1}), now_ms())
-            .unwrap();
-        let aside = set_aside(data.path());
-        assert_eq!(aside.len(), 1, "the old folder is set aside");
-        assert_eq!(std::fs::read(aside[0].join(FILE)).unwrap(), b"old");
-        assert!(is_owner_only(&dir).unwrap());
-        assert!(is_owner_only(&dir.join(FILE)).unwrap());
+        assert!(matches!(
+            store.reserve(&key("done"), &args, t0).unwrap(),
+            Found::Reserved
+        ));
+        store.complete(&key("done"), &ok, t0).unwrap();
+        assert!(matches!(
+            store.reserve(&key("open"), &args, t0).unwrap(),
+            Found::Reserved
+        ));
+        (args, ok, t0)
     }
 
-    /// R1 P1-2: a leftover rollback journal with its own protected, permissive DACL (it may
-    /// hold pages another account wrote; SQLite replays a hot journal on open) makes the folder
-    /// untrusted before SQLite opens anything.
-    #[test]
-    fn a_permissive_leftover_journal_is_never_replayed() {
-        let data = tempfile::tempdir().unwrap();
-        {
-            let handle = open_handle(Some(data.path().to_path_buf()));
-            handle.durable().expect("durable keys on Windows");
+    /// The earlier start's outcomes are all still there: the completed key replays, the
+    /// unsettled one is unknown (never run again).
+    fn assert_outcomes_kept(data: &Path, args: &Value, ok: &SurfaceResult, t0: i64) {
+        let handle = open_handle(Some(data.to_path_buf()));
+        let store = handle.durable().expect("durable keys once private again");
+        match store.reserve(&key("done"), args, t0 + 1).unwrap() {
+            Found::Replay(result) => assert_eq!(&*result, ok),
+            _ => panic!("the completed key would run again"),
         }
+        assert!(matches!(
+            store.reserve(&key("open"), args, t0 + 1).unwrap(),
+            Found::Unknown
+        ));
+    }
+
+    /// Refused: keyed calls cannot run (no store), and nothing was renamed, reset or created.
+    fn assert_fails_closed(data: &Path) {
+        for _ in 0..2 {
+            let handle = open_handle(Some(data.to_path_buf()));
+            assert!(
+                matches!(handle.0, Keys::Unavailable),
+                "keyed calls accepted"
+            );
+        }
+        assert!(
+            untrusted_folders(data).is_empty(),
+            "the store was set aside"
+        );
+    }
+
+    /// R2 P1: an existing store whose folder permissions changed (backup/restore, a permissions
+    /// change) fails closed: keyed calls are refused, nothing is set aside or reset, and once
+    /// owner-only permissions are restored every outcome is still there (no retry runs as new).
+    #[test]
+    fn a_changed_folder_acl_fails_closed_and_keeps_the_outcomes() {
+        let data = tempfile::tempdir().unwrap();
+        let (args, ok, t0) = write_outcomes(data.path());
         let dir = data.path().join(DIR);
-        let journal = dir.join(format!("{FILE}-journal"));
-        std::fs::write(&journal, b"journal pages").unwrap();
+        icacls(&dir, &["/grant", "*S-1-1-0:(OI)(CI)R"]);
+        assert_fails_closed(data.path());
+        assert!(dir.join(FILE).exists());
+        // What the person does: restore owner-only permissions.
+        icacls(&dir, &["/remove:g", "*S-1-1-0"]);
+        assert!(is_owner_only(&dir).unwrap());
+        assert_outcomes_kept(data.path(), &args, &ok, t0);
+    }
+
+    /// R2 P1 (and R1 P1-2): a leftover rollback journal with its own protected, permissive DACL
+    /// fails closed before SQLite opens (or replays) anything; the store is kept.
+    #[test]
+    fn a_permissive_leftover_journal_fails_closed_and_keeps_the_outcomes() {
+        let data = tempfile::tempdir().unwrap();
+        let (args, ok, t0) = write_outcomes(data.path());
+        let journal = data.path().join(DIR).join(format!("{FILE}-journal"));
+        std::fs::write(&journal, b"").unwrap();
         let me = format!("*{}:F", user_sid());
         icacls(
             &journal,
             &["/inheritance:r", "/grant:r", "*S-1-1-0:F", "/grant:r", &me],
         );
         assert!(!is_owner_only(&journal).unwrap());
-        let handle = open_handle(Some(data.path().to_path_buf()));
-        handle.durable().expect("durable keys on Windows");
-        assert_eq!(set_aside(data.path()).len(), 1, "the folder is set aside");
-        assert!(!journal.exists(), "the journal stays beside the new store");
+        assert_fails_closed(data.path());
+        assert!(journal.exists(), "the journal was moved or replayed away");
+        // What the person does: restore owner-only permissions on the journal.
+        icacls(&journal, &["/remove:g", "*S-1-1-0"]);
+        assert_outcomes_kept(data.path(), &args, &ok, t0);
     }
 
-    /// The folder this host made is reused on the next start (nothing set aside, the outcome
-    /// replays), and a leftover journal that inherited the folder's entry is secured too.
+    /// R2 P1: a junction where the database file should be fails closed; its target is never
+    /// opened as the store.
+    #[test]
+    fn a_junction_in_place_of_the_file_fails_closed() {
+        let data = tempfile::tempdir().unwrap();
+        write_outcomes(data.path());
+        let dir = data.path().join(DIR);
+        let elsewhere = data.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::rename(dir.join(FILE), data.path().join("moved.sqlite")).unwrap();
+        junction(&dir.join(FILE), &elsewhere);
+        assert_fails_closed(data.path());
+        assert!(std::fs::read_dir(&elsewhere).unwrap().next().is_none());
+    }
+
+    /// R2 P1 (interrupted): a store folder without its database (reset by hand, or made by
+    /// something other than this host, which creates folder and file before the folder gets
+    /// its name) fails closed.
+    #[test]
+    fn a_folder_without_its_database_fails_closed() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = data.path().join(DIR);
+        drop(
+            goat2_host_kit::owner_acl::Pinned::create(&dir, goat2_host_kit::owner_acl::Kind::Dir)
+                .unwrap(),
+        );
+        assert_fails_closed(data.path());
+        assert!(!dir.join(FILE).exists(), "a fresh database was made");
+    }
+
+    /// R2 P1 (interrupted): a store that was set aside (mcp-keys.untrusted-*, by an earlier
+    /// build of this branch or by hand) and not replaced fails closed: the next start does not
+    /// begin empty.
+    #[test]
+    fn a_set_aside_store_without_a_replacement_fails_closed() {
+        let data = tempfile::tempdir().unwrap();
+        write_outcomes(data.path());
+        std::fs::rename(
+            data.path().join(DIR),
+            data.path().join(format!("{DIR}.untrusted-1-0")),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let handle = open_handle(Some(data.path().to_path_buf()));
+            assert!(
+                matches!(handle.0, Keys::Unavailable),
+                "keyed calls accepted"
+            );
+        }
+        assert!(!data.path().join(DIR).exists(), "an empty store was made");
+    }
+
+    /// A first creation that was interrupted leaves only a staging folder (the store never had
+    /// a name, so it held no outcome): the next start creates the store.
+    #[test]
+    fn an_interrupted_first_creation_starts_the_store() {
+        let data = tempfile::tempdir().unwrap();
+        std::fs::create_dir(data.path().join(format!("{DIR}.creating-left"))).unwrap();
+        let handle = open_handle(Some(data.path().to_path_buf()));
+        handle.durable().expect("durable keys on Windows");
+        assert!(is_owner_only(&data.path().join(DIR).join(FILE)).unwrap());
+    }
+
+    /// The folder this host made is reused on the next start (the outcomes replay), and a
+    /// leftover journal that inherited the folder's entry is secured too.
     #[test]
     fn the_hosts_own_folder_is_reused_and_its_side_files_secured() {
         let data = tempfile::tempdir().unwrap();
-        let args = json!({"task": "t", "clientRequestId": "a"});
-        let ok = SurfaceResult::ok(json!({"threadId": "t1"}));
-        let t0 = now_ms();
-        {
-            let handle = open_handle(Some(data.path().to_path_buf()));
-            let store = handle.durable().expect("durable keys on Windows");
-            store.reserve(&key("a"), &args, t0).unwrap();
-            store.complete(&key("a"), &ok, t0).unwrap();
-        }
+        let (args, ok, t0) = write_outcomes(data.path());
         let journal = data.path().join(DIR).join(format!("{FILE}-journal"));
         std::fs::write(&journal, b"").unwrap();
-        let handle = open_handle(Some(data.path().to_path_buf()));
-        let store = handle.durable().expect("durable keys on Windows");
-        assert!(set_aside(data.path()).is_empty(), "own folder set aside");
-        assert!(matches!(
-            store.reserve(&key("a"), &args, t0 + 1).unwrap(),
-            Found::Replay(_)
-        ));
+        assert_outcomes_kept(data.path(), &args, &ok, t0);
+        assert!(untrusted_folders(data.path()).is_empty());
         assert!(is_owner_only(&journal).unwrap());
     }
 
@@ -1634,26 +1772,6 @@ mod windows_tests {
             !target.join(DIR).exists(),
             "store made through the junction"
         );
-    }
-
-    /// R1 P1-1: a junction where the database file should be makes the folder untrusted: it is
-    /// set aside and the junction's target is never opened as the store.
-    #[test]
-    fn a_junction_in_place_of_the_file_is_set_aside() {
-        let data = tempfile::tempdir().unwrap();
-        {
-            let handle = open_handle(Some(data.path().to_path_buf()));
-            handle.durable().expect("durable keys on Windows");
-        }
-        let dir = data.path().join(DIR);
-        std::fs::remove_file(dir.join(FILE)).unwrap();
-        let elsewhere = data.path().join("elsewhere");
-        std::fs::create_dir(&elsewhere).unwrap();
-        junction(&dir.join(FILE), &elsewhere);
-        let handle = open_handle(Some(data.path().to_path_buf()));
-        handle.durable().expect("durable keys on Windows");
-        assert_eq!(set_aside(data.path()).len(), 1);
-        assert!(std::fs::read_dir(&elsewhere).unwrap().next().is_none());
     }
 
     /// Privacy that cannot be verified fails closed: a keys folder that is a junction to another
