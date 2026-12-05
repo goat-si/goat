@@ -195,13 +195,14 @@ it('renders a single-column Agents panel without duplicate headings, uses the st
     await expect.poll(() => sendMessage.mock.calls.length).toBe(1)
     expect(sendMessage).toHaveBeenCalledWith('child-merge-u1', 'Please verify the lint step too')
 
-    // 6. Stepper moves to a finished native agent; composer shows disabled reason once in the standard composer.
+    // 6. Stepper moves to a finished native agent: GOAT 1's ProviderSubagentBar takes the composer's place (v1
+    //    ChatView.tsx:1821-1823, 3680-3700 @ 916b5ccc1b2), no disabled composer (goat2_ts_agents_panel_render).
     await userEvent.click(page.getByRole('button', { name: 'Next agent' }))
     await userEvent.click(page.getByRole('button', { name: 'Next agent' }))
     await expect.element(page.getByText('Audit finished cleanly.')).toBeVisible()
-    await expect.element(page.getByText('This subagent has finished')).toBeVisible()
-    expect(host.querySelector('[data-goat2-composer] [data-composer-placeholder="true"]')?.textContent).toBe('This subagent has finished')
-    expect(host.querySelector('[data-goat2-composer-editor="true"]')?.getAttribute('aria-disabled')).toBe('true')
+    await expect.poll(() => host.querySelector('[data-agent-provider-bar]')?.textContent ?? '').toContain('Runs on its own')
+    expect(host.querySelector('[data-agent-provider-bar]')?.textContent).toContain('Completed in')
+    expect(host.querySelector('[data-goat2-composer]')).toBeNull()
 
     // 7. Back button returns to the full-width list view.
     await userEvent.click(page.getByRole('button', { name: 'Back' }))

@@ -1,3 +1,4 @@
+import { webT } from "../../../i18n/index";
 // v1 projectScripts.ts builds scripts and releases the roles claimed by a new action.
 // GOAT 2 saves the resulting project script array through update_project.
 import * as Cause from "effect/Cause";
@@ -12,18 +13,18 @@ import { buildProjectScript, nextProjectScriptId, releaseClaimedRoles } from "..
 export function projectScriptActions(client: HostClient | null, project: Project | undefined, projects: readonly Project[], unavailable: string | null) {
   const fail = (message: string): ProjectScriptActionResult => AsyncResult.failure(Cause.fail(new Error(message)));
   async function save(scripts: Project["scripts"]): Promise<ProjectScriptActionResult> {
-    if (!client || !project) return fail(unavailable ?? "This connection cannot change project actions.");
+    if (!client || !project) return fail(unavailable ?? webT("rightPanel.actionsUnavailable"));
     try {
       const result = await client.command({ type: "update_project", projectId: project.id, scripts });
-      return result.ok ? AsyncResult.success(undefined) : fail(result.error?.message ?? "Failed to save action.");
+      return result.ok ? AsyncResult.success(undefined) : fail(result.error?.message ?? webT("rightPanel.actionSaveFailed"));
     } catch (error) {
-      return fail(error instanceof Error ? error.message : "Failed to save action.");
+      return fail(error instanceof Error ? error.message : webT("rightPanel.actionSaveFailed"));
     }
   }
   function changed(id: string | null, input: NewProjectScriptInput) {
-    if (input.keybinding) return Promise.resolve(fail("This connection cannot change keyboard shortcuts."));
+    if (input.keybinding) return Promise.resolve(fail(webT("rightPanel.shortcutsUnavailable")));
     if (!project) return save([]);
-    if (id !== null && !project.scripts.some((script) => script.id === id)) return Promise.resolve(fail("Action no longer exists."));
+    if (id !== null && !project.scripts.some((script) => script.id === id)) return Promise.resolve(fail(webT("rightPanel.actionMissing")));
     const scriptId = id ?? nextProjectScriptId(input.name, projects.flatMap((p) => p.scripts.map((s) => s.id)));
     const built = buildProjectScript(scriptId, input);
     const script = {
@@ -54,7 +55,7 @@ export function projectScriptActions(client: HostClient | null, project: Project
       const result = await save((project?.scripts ?? []).filter((s) => s.id !== id));
       if (result._tag === "Failure") {
         const error = squashAtomCommandFailure(result);
-        toastManager.add({ type: "error", title: "Failed to delete action", description: error instanceof Error ? error.message : String(error) });
+        toastManager.add({ type: "error", title: webT("rightPanel.actionDeleteFailed"), description: error instanceof Error ? error.message : String(error) });
       }
       return result;
     },

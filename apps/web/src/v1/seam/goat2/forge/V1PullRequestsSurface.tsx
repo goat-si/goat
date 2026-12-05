@@ -12,7 +12,7 @@ import { ScrollArea } from "../../../components/ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
-import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
+import { useWebT, webT as translate, type WebTranslationKey } from "../../../../i18n/index.ts";
 import {
   pullRequestKey,
   resolveThreadCurrentBranch,
@@ -52,6 +52,7 @@ function PullRequestRow({
   readonly pr: PullRequestSummary;
   readonly onSelect: (summary: PullRequestSummary) => void;
 }) {
+  const t = useWebT();
   const checksPresentation = pr.checksState ? pullRequestChecksStatePresentation(pr.checksState) : null;
   const updated = formatShortRelativeTime(pr.updatedAt ?? pr.syncedAt);
   return (
@@ -128,14 +129,14 @@ function PullRequestRow({
               href={pr.url}
               target="_blank"
               rel="noopener noreferrer"
-              aria-label={`Open PR #${pr.number} on ${pr.host}`}
+              aria-label={t("pulls.openExternalAria", { number: pr.number, host: pr.host })}
               className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity group-hover/pr-row:opacity-100 focus-visible:opacity-100 hover:bg-accent hover:text-foreground"
             />
           }
         >
           <ArrowUpRightIcon aria-hidden className="size-3.5" />
         </TooltipTrigger>
-        <TooltipPopup>Open on {pr.host}</TooltipPopup>
+        <TooltipPopup>{t("threadPr.openOnHost", { host: pr.host })}</TooltipPopup>
       </Tooltip>
     </div>
   );
@@ -217,7 +218,7 @@ export function V1PullRequestsSurface({
         setThreadPrEntry({
           scope: currentScope,
           prs: [],
-          error: err instanceof Error ? err.message : "Could not load pull requests.",
+          error: err instanceof Error ? err.message : translate("pullRequest.loadFailed"),
         });
       })
       .finally(() => {
@@ -237,14 +238,14 @@ export function V1PullRequestsSurface({
     <div data-right-panel="pull-requests" className="flex min-h-0 flex-1 flex-col bg-background text-foreground">
       <div className="flex flex-col gap-2 border-b border-border/60 px-3 py-2.5">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="font-medium text-sm">Pull requests</h3>
+          <h3 className="font-medium text-sm">{webT("nav.pullRequests")}</h3>
           <Tooltip>
             <TooltipTrigger
               render={
                 <Button
                   size="icon-xs"
                   variant="ghost"
-                  aria-label="Refresh pull requests"
+                  aria-label={webT("pulls.refreshAria")}
                   disabled={loading}
                   onClick={() => setRefreshTick((tick) => tick + 1)}
                 />
@@ -252,11 +253,11 @@ export function V1PullRequestsSurface({
             >
               <RefreshCwIcon aria-hidden className={cn("size-3.5", loading && "animate-spin")} />
             </TooltipTrigger>
-            <TooltipPopup side="bottom">Refresh pull requests</TooltipPopup>
+            <TooltipPopup side="bottom">{webT("pulls.refreshAria")}</TooltipPopup>
           </Tooltip>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Pull request state filter">
+        <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label={webT("pullRequest.stateFilter")}>
           {STATE_FILTERS.map((filter) => {
             const active = stateFilter === filter.id;
             return (
@@ -280,10 +281,10 @@ export function V1PullRequestsSurface({
         </div>
 
         <Input
-          aria-label="Filter pull requests"
+          aria-label={webT("pulls.filtersAria")}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="Filter by #number, title, branch, or author"
+          placeholder={webT("pullRequest.filterHint")}
           size="sm"
         />
       </div>
@@ -294,17 +295,17 @@ export function V1PullRequestsSurface({
             <div className="flex flex-col items-center gap-2 px-4 py-8 text-center">
               <p className="text-destructive text-xs">{error}</p>
               <Button size="xs" variant="outline" onClick={() => setRefreshTick((tick) => tick + 1)}>
-                Retry
+                {webT("status.action.retry")}
               </Button>
             </div>
           ) : loading && filteredThreadPrs.length === 0 ? (
             <div
               role="status"
-              aria-label="Loading pull requests"
+              aria-label={webT("pulls.loadingAria")}
               data-pr-list-skeleton=""
               className="space-y-2 px-2 py-2"
             >
-              <span className="sr-only">Loading pull requests…</span>
+              <span className="sr-only">{webT("pulls.loading")}</span>
               {[0, 1, 2].map((index) => (
                 <div key={index} className="flex items-center gap-2 rounded-md py-1.5">
                   <span aria-hidden="true" className="size-4 shrink-0 animate-pulse rounded-full bg-muted" />
@@ -318,13 +319,13 @@ export function V1PullRequestsSurface({
           ) : filteredThreadPrs.length === 0 ? (
             <p className="px-2 py-8 text-center text-muted-foreground text-xs">
               {linkedPrs.length === 0
-                ? "No pull request is linked to this thread yet."
-                : "No linked pull requests match the current filter."}
+                ? webT("pullRequest.noLinked")
+                : webT("pullRequest.noLinkedMatches")}
             </p>
           ) : (
-            <section aria-label="Linked to this thread" className="space-y-1">
+            <section aria-label={webT("pullRequest.linkedToThread")} className="space-y-1">
               <p className="px-2 font-medium text-2xs uppercase tracking-wide text-muted-foreground">
-                Linked to this thread
+                {webT("pullRequest.linkedToThread")}
               </p>
               {filteredThreadPrs.map((pr) => (
                 <PullRequestRow
@@ -339,7 +340,7 @@ export function V1PullRequestsSurface({
             data-pr-list-scope-note=""
             className="border-t border-border/50 px-2 pt-2 text-2xs text-muted-foreground"
           >
-            Showing pull requests linked to this thread.
+            {webT("pullRequest.showingLinked")}
           </p>
         </div>
       </ScrollArea>

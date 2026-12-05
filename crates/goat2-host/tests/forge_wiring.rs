@@ -527,8 +527,9 @@ async fn recv_command_result(ws: &mut Ws, req_id: &str) -> Value {
 
 async fn recv_until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
     let mut seen = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
-        let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+        let msg = tokio::time::timeout_at(deadline, ws.next())
             .await
             .unwrap_or_else(|e| panic!("ws frame before timeout: {e:?}; seen={seen:?}"))
             .expect("ws open")
@@ -4306,6 +4307,21 @@ async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval
     .await;
     assert_eq!(hs["vcsLiveStatus"], true, "{hs}");
 
+    // 1b. Pin automaticGitFetchInterval to 0 before subscribing so background auto-fetch
+    // cannot race the local-edit assertions in Steps 3-4; Step 5 explicitly enables it.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "update_settings",
+            "reqId": "set-init-off-fetch",
+            "clientRequestId": "set-init-off-fetch-key",
+            "automaticGitFetchInterval": 0,
+        }),
+    )
+    .await;
+    let set_init_off = recv_command_result(&mut ws, "set-init-off-fetch").await;
+    assert_eq!(set_init_off["ok"], true, "{set_init_off}");
+
     // 2. Open live subscribe_vcs_status + subscribe_vcs_branch subscriptions.
     send_json(
         &mut ws,
@@ -4349,11 +4365,14 @@ async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval
     assert_eq!(init_branch["isRepo"], true, "{init_branch}");
 
     // 3. Subdir edit + same-line-count edit both push live vcs_status_changed with rising revision.
+    // Match `updateKind == "local"` explicitly so a delayed OS watcher `RemoteRef` event from
+    // setup's `git push` (e.g. macOS FSEvents) cannot race ahead of the local revision.
     std::fs::write(work.join("src/nested/file.txt"), "bbb\n").unwrap();
     let edit1 = recv_until(&mut ws, |v| {
         v["type"] == "vcs_status_changed"
             && v["subId"] == "sub-vcs-live"
             && v["revision"].as_u64().unwrap_or(0) > rev1
+            && v["updateKind"] == "local"
             && v["status"]["hasWorkingTreeChanges"] == true
     })
     .await;
@@ -4367,9 +4386,12 @@ async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval
         v["type"] == "vcs_status_changed"
             && v["subId"] == "sub-vcs-live"
             && v["revision"].as_u64().unwrap_or(0) > rev2
+            && v["updateKind"] == "local"
+            && v["status"]["hasWorkingTreeChanges"] == true
     })
     .await;
     let rev3 = edit2["revision"].as_u64().unwrap();
+    assert_eq!(edit2["updateKind"], "local", "{edit2}");
     assert!(rev3 > rev2, "same-line-count edit must advance revision");
 
     // 4. External CLI git add + commit + branch switch push both status and branch updates live.
@@ -4385,19 +4407,20 @@ async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval
             .unwrap();
         assert!(s.success());
     }
-    let mut saw_status_branch = false;
+    let mut feat_rev: Option<u64> = None;
     let mut saw_branch_frame = false;
-    tokio::time::timeout(Duration::from_secs(6), async {
-        while !(saw_status_branch && saw_branch_frame) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !(feat_rev.is_some() && saw_branch_frame) {
             let frame = recv_until(&mut ws, |v| {
                 v["subId"] == "sub-vcs-live" || v["subId"] == "sub-branch-live"
             })
             .await;
             if frame["type"] == "vcs_status_changed"
+                && frame["revision"].as_u64().unwrap_or(0) > rev3
                 && frame["status"]["refName"] == "feat/cli-live"
                 && frame["status"]["hasWorkingTreeChanges"] == false
             {
-                saw_status_branch = true;
+                feat_rev = frame["revision"].as_u64();
             }
             if frame["type"] == "vcs_branch_changed" && frame["refName"] == "feat/cli-live" {
                 saw_branch_frame = true;
@@ -4406,6 +4429,7 @@ async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval
     })
     .await
     .expect("both status and branch streams should reflect CLI checkout");
+    let rev4 = feat_rev.expect("feat/cli-live status revision");
 
     // Switch back to main and test lifecycle-bound automaticGitFetchInterval + vcs_refresh_upstream.
     let s = std::process::Command::new("git")
@@ -4414,12 +4438,14 @@ async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval
         .status()
         .unwrap();
     assert!(s.success());
-    let _ = recv_until(&mut ws, |v| {
+    let back_to_main = recv_until(&mut ws, |v| {
         v["type"] == "vcs_status_changed"
             && v["subId"] == "sub-vcs-live"
+            && v["revision"].as_u64().unwrap_or(0) > rev4
             && v["status"]["refName"] == "main"
     })
     .await;
+    let rev5 = back_to_main["revision"].as_u64().unwrap();
 
     // 5. Lower automaticGitFetchInterval to 150ms via update_settings -> peer push auto-updates behindCount!
     send_json(
@@ -4481,12 +4507,16 @@ async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval
     let auto_behind = recv_until(&mut ws, |v| {
         v["type"] == "vcs_status_changed"
             && v["subId"] == "sub-vcs-live"
+            && v["revision"].as_u64().unwrap_or(0) > rev5
+            && v["updateKind"] == "remote"
             && v["status"]["behindCount"] == 1
     })
     .await;
+    let rev6 = auto_behind["revision"].as_u64().unwrap();
     assert_eq!(auto_behind["updateKind"], "remote", "{auto_behind}");
 
-    // 6. Disable automatic fetching (0), push a second commit, verify explicit vcs_refresh_upstream
+    // 6. Disable automatic fetching (0), drain any in-flight auto-fetch started before the
+    //    disable took effect, push a second commit, and verify explicit vcs_refresh_upstream
     //    updates behindCount == 2 and broadcasts to active subscribers.
     send_json(
         &mut ws,
@@ -4500,6 +4530,22 @@ async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval
     .await;
     let set_off = recv_command_result(&mut ws, "set-off-fetch").await;
     assert_eq!(set_off["ok"], true, "{set_off}");
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "vcs_refresh_upstream",
+            "reqId": "req-drain-fetch",
+            "clientRequestId": "cid-drain-fetch",
+            "cwd": cwd,
+            "threadId": thread_id,
+            "includeBranchChanges": true,
+        }),
+    )
+    .await;
+    let drained = recv_command_result(&mut ws, "req-drain-fetch").await;
+    assert_eq!(drained["ok"], true, "{drained}");
+    assert_eq!(drained["value"]["gitStatus"]["behindCount"], 1, "{drained}");
 
     std::fs::write(peer.join("remote_2.txt"), "two\n").unwrap();
     for args in [
@@ -4531,7 +4577,7 @@ async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval
     .await;
     let mut saw_cmd = false;
     let mut saw_push = false;
-    tokio::time::timeout(Duration::from_secs(6), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !(saw_cmd && saw_push) {
             let frame = recv_until(&mut ws, |v| {
                 v["reqId"] == "req-refresh-up" || v["subId"] == "sub-vcs-live"
@@ -4544,6 +4590,8 @@ async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval
             }
             if frame["type"] == "vcs_status_changed"
                 && frame["subId"] == "sub-vcs-live"
+                && frame["revision"].as_u64().unwrap_or(0) > rev6
+                && frame["updateKind"] == "remote"
                 && frame["status"]["behindCount"] == 2
             {
                 saw_push = true;

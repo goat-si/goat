@@ -216,6 +216,10 @@ export const HARDCODED_UI_KEEP: readonly KeepEntry[] = [
   { file: "packages/bot-face/src/FaceGallery.tsx", text: "GOAT 1's states, the same for every bot: reading sweeps the eyes, working blinks and glances, the rest hold still. A waiting face carries the blue dot.", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
   { file: "packages/bot-face/src/FaceGallery.tsx", text: "Sizes", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
   { file: "packages/bot-face/src/FaceGallery.tsx", text: "Reads from 64px down to 16px.", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
+  { file: "apps/web/src/v1/seam/components/RightPanelTab.tsx", text: "iOS", reason: "iOS is an operating system product name." },
+  { file: "apps/web/src/v1/seam/components/RightPanelTab.tsx", text: "Android", reason: "Android is an operating system product name." },
+  { file: "apps/web/src/v1/seam/components/search/ProjectContentSearchDialog.tsx", text: "Aa", reason: "Example letters illustrate case-sensitive search." },
+  { file: "apps/web/src/v1/seam/components/search/ProjectContentSearchDialog.tsx", text: "ab", reason: "Example letters illustrate whole-word search." },
 ];
 
 function walk(dir: string, repoRoot: string, out: string[]): void {

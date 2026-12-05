@@ -20,6 +20,7 @@ import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { channelEnvironment } from "../../state/channels";
 import { useEnvironmentQuery } from "../../state/query";
 import { MobileBotPanelEmpty } from "./MobileBotPanelEmpty";
+import { MobileBotSvgIcon } from "./MobileBotSvgChips";
 import {
   mobileNotePlaces,
   type MobileNoteWording,
@@ -100,11 +101,29 @@ function MobileNotesSection(
   return (
     <View className="gap-3 py-2">
       {props.title === undefined ? (
-        <Text className="text-foreground-muted">{GOAT_BOT_NOTES_COPY}</Text>
+        <View className="flex-row items-start gap-2">
+          <View className="pt-0.5">
+            <MobileBotSvgIcon
+              name="book"
+              size={16}
+              colorClassName="accent-icon-muted"
+              testID="bot-memory-icon"
+            />
+          </View>
+          <Text className="flex-1 text-foreground-muted">{GOAT_BOT_NOTES_COPY}</Text>
+        </View>
       ) : (
-        <Text accessibilityRole="header" className="font-semibold text-foreground">
-          {props.title}
-        </Text>
+        <View className="flex-row items-center gap-2">
+          <MobileBotSvgIcon
+            name="book"
+            size={16}
+            colorClassName="accent-icon"
+            testID="bot-memory-icon"
+          />
+          <Text accessibilityRole="header" className="font-semibold text-foreground">
+            {props.title}
+          </Text>
+        </View>
       )}
       {props.member && props.scoped !== true ? (
         <Text className="text-foreground-muted">{GOAT_BOT_NOTES_SHARED_COPY}</Text>

@@ -1,3 +1,4 @@
+import { webT } from "../../../i18n/index";
 // GOAT 2 seam (lane F, owner new-thread brief part 1 slice 2): the new thread's v1 canvas and details card. v1 wraps the
 // chat in ChatCanvas (ThreadFindProvider.tsx:18) and floats ThreadDetailsPanel in it (ChatView.tsx:4011-4092 @916b5ccc1b2):
 // the workspace row (BranchToolbar panel layout), Open in, the project's scripts with Add project script, and Select ref.
@@ -90,8 +91,8 @@ export function NewThreadCanvas({ children }: { readonly children: ReactNode }) 
             // once a thread exists): inform the user and focus the composer instead of silently ignoring the click.
             toastManager.add({
               type: "info",
-              title: `Start a thread to run "${script.name}"`,
-              description: "Send a message to start this thread, then run project scripts in its terminal.",
+              title: webT("rightPanel.startThreadToRun", { name: script.name }),
+              description: webT("rightPanel.startThreadScriptHelp"),
             });
             composerHandleRef.current?.focusAtEnd();
           }}

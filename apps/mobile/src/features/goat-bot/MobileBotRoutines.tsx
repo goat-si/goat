@@ -24,6 +24,7 @@ import {
 import { MobileBotCheckInForm } from "./MobileBotCheckInForm";
 import type { MobileCheckInDraft, MobileCheckInDraftUpdate } from "./mobileCheckInDraft";
 import { MobileBotPanelEmpty } from "./MobileBotPanelEmpty";
+import { MobileBotActionChip, MobileBotMetaChip, MobileBotSvgIcon } from "./MobileBotSvgChips";
 import { MobileRoutineRunStrip } from "./MobileRoutineRunStrip";
 
 /** The bot's routines on its home: the check-in form, then each bound routine with its switch. */
@@ -65,13 +66,7 @@ export function MobileBotRoutines(props: {
   // Asking the bot for a routine needs no list, so the entry point never waits on it.
   const newRoutine =
     !hideMobileCreation && props.onNewRoutine ? (
-      <Pressable
-        accessibilityRole="button"
-        onPress={props.onNewRoutine}
-        className="min-h-[44px] justify-center self-start"
-      >
-        <Text className="text-foreground underline">New routine</Text>
-      </Pressable>
+      <MobileBotActionChip icon="repeat" label="New routine" onPress={props.onNewRoutine} />
     ) : null;
   return (
     <>
@@ -246,15 +241,27 @@ function MobileRoutineRow(props: {
           accessibilityRole="button"
           accessibilityState={{ expanded }}
           onPress={() => setExpanded((value) => !value)}
-          className="min-h-[44px] flex-1 justify-center"
+          className="min-h-[44px] flex-1 justify-center gap-1"
         >
           <Text className="font-semibold text-foreground">{row.title}</Text>
-          <Text className="text-foreground-muted">
-            {row.scheduleText} · {row.nextText}
-          </Text>
-          <Text className={row.lastFailed ? "text-danger-foreground" : "text-foreground-muted"}>
-            {row.lastText}
-          </Text>
+          <View className="flex-row flex-wrap items-center gap-1.5">
+            <MobileBotMetaChip icon="clock" label={row.scheduleText} />
+            <Text className="text-xs text-foreground-muted">{row.nextText}</Text>
+          </View>
+          <View className="flex-row items-center gap-1.5">
+            <MobileBotSvgIcon
+              name={row.lastFailed ? "alert-circle" : "check-circle"}
+              size={14}
+              colorClassName={row.lastFailed ? "accent-danger-foreground" : "accent-icon-muted"}
+            />
+            <Text
+              className={
+                row.lastFailed ? "text-xs text-danger-foreground" : "text-xs text-foreground-muted"
+              }
+            >
+              {row.lastText}
+            </Text>
+          </View>
         </Pressable>
         <ThemedSwitch
           accessibilityLabel={`${row.enabled ? "Pause" : "Resume"} ${row.title}`}
@@ -288,9 +295,9 @@ function MobileRoutineRow(props: {
           accessibilityState={{ disabled: running }}
           disabled={running}
           onPress={requestRunNow}
-          className="min-h-[44px] self-start justify-center"
+          className="min-h-[44px] self-start justify-center rounded-full border border-border bg-grouped-card px-3.5 py-2 active:opacity-75"
         >
-          <Text className="text-foreground">Run now</Text>
+          <Text className="text-sm font-medium text-foreground">Run now</Text>
         </Pressable>
       ) : null}
       {error !== null ? (

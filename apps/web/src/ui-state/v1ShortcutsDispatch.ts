@@ -489,3 +489,34 @@ export function dispatchDailyShortcut(
     }
   }
 }
+
+/** v1 forwarded layout commands this dispatcher runs (browser/forwardedShortcuts.ts; rightPanel.new has its own
+ * listener, useRightPanelNewShortcut.ts). */
+const FORWARDED_COMMANDS: ReadonlySet<string> = new Set([
+  "sidebar.toggle",
+  "sidebar.toggleActivity",
+  "rightPanel.toggle",
+  "rightPanel.close",
+  "view.reopenClosed",
+]);
+
+const FORWARDED_EVENT: DispatchableKeyboardEvent = {
+  key: "",
+  metaKey: false,
+  ctrlKey: false,
+  altKey: false,
+  shiftKey: false,
+  preventDefault: () => undefined,
+};
+
+/**
+ * Runs a chord the desktop forwarded out of a focused web page (a menu action named by its keybinding command, GOAT 1
+ * ReopenClosedViewShortcut.tsx:218-222 and the chat route's menu actions @ 916b5ccc1b2) as if that command had been
+ * pressed in the app: it goes through the same resolver, so the same guards hold (nothing acts behind an open dialog,
+ * menu or the command palette; v1 drops a forwarded reopen while the palette is open). Other menu actions
+ * (rightPanel.new, preview.*) have their own listeners; returns false for them.
+ */
+export function dispatchForwardedCommand(command: string, deps: DailyShortcutDispatchDeps): boolean {
+  if (!FORWARDED_COMMANDS.has(command)) return false;
+  return dispatchDailyShortcut(FORWARDED_EVENT, { ...deps, lookup: { resolveCommand: () => command } });
+}

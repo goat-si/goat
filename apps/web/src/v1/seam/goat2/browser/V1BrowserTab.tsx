@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index";
 // GOAT 2 right-panel Browser tab body.
 // Renders navigation and address bar chrome (with trailing menu and Ask button), mounts the
 // browser surface slot with DOM overlays above the <webview> (live <AgentCursor /> and Cmd+F
@@ -116,6 +117,7 @@ export function V1BrowserTab(props: V1BrowserTabProps) {
 }
 
 function V1BrowserTabBody(props: V1BrowserTabProps) {
+  const t = useWebT();
   const { threadRef, tabId, visible } = props;
   const hasAppRootToast = useHasAppRootToastProvider();
   const browser = useGoat2ThreadBrowser(threadRef);
@@ -169,10 +171,10 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
     showEmptyState ||
     isUnreachable;
   const pickDisabledReason = isUnreachable
-    ? "Page is unreachable"
+    ? t("browser.pageUnreachable")
     : showEmptyState
-      ? "Load a page to annotate"
-      : "Waiting for page to load";
+      ? t("browser.loadToAnnotate")
+      : t("browser.waitingPage");
 
   useSpacePreviewThumbnailCapture({
     bridge: previewBridge,
@@ -293,7 +295,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
         setPickActive(false);
         toastManager.add({
           type: "error",
-          title: "Unable to start element picker",
+          title: t("browser.pickerFailed"),
         });
       });
   };
@@ -303,8 +305,8 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
     toastManager.add({
       type: "success",
       title: event.screenshotFailed
-        ? "Element attached (preview thumbnail unavailable)"
-        : "Annotation attached to composer",
+        ? t("browser.elementAttachedNoThumbnail")
+        : t("browser.annotationAttached"),
     });
   });
   const onPickStateChange = useEffectEvent((event: Goat2PreviewPickStateEvent) => {
@@ -448,7 +450,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
         onAsk({ url, title: navStatus._tag === "Idle" ? "" : navStatus.title });
       }}
     >
-      Ask
+      {t("browser.ask")}
     </Button>
   ) : null;
   const trailingActions = moreMenu || ask ? (
@@ -529,7 +531,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
           ) : (
             <div className="flex h-full items-center justify-center p-8 text-center">
               <p className="max-w-sm text-sm text-muted-foreground">
-                This tab is open in the GOAT desktop app.
+                {t("browser.desktopTab")}
               </p>
             </div>
           )

@@ -2,7 +2,7 @@
 import { createRequire, findPackageJSON } from "node:module";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import { parseRequest, SpeechHelper, type SpeechModule, type SpeechReply } from "./helper.ts";
+import { parseRequest, serializeReply, SpeechHelper, type SpeechModule, type SpeechReply } from "./helper.ts";
 
 /** transcribe-cpp has an import-only export; load its disk entry with require, as GOAT 1 does (native.ts:137-160). */
 async function loadSpeechModule(acceleration: "auto" | "cpu"): Promise<SpeechModule> {
@@ -15,7 +15,7 @@ async function loadSpeechModule(acceleration: "auto" | "cpu"): Promise<SpeechMod
 
 const helper = new SpeechHelper(loadSpeechModule);
 const write = (reply: SpeechReply) => {
-  process.stdout.write(JSON.stringify(reply) + "\n");
+  process.stdout.write(serializeReply(reply) + "\n");
 };
 
 let queue = Promise.resolve();

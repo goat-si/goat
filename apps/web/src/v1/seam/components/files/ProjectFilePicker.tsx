@@ -1,3 +1,4 @@
+import { useWebT, webT } from "../../../../i18n/index";
 import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 // Seam (G20) for v1 apps/web/src/components/files/ProjectFilePicker.tsx @916b5ccc1b2:
 // Live workspace file quick-picker (Cmd+P) backed by host workspace_search_entries.
@@ -48,6 +49,7 @@ function splitEntryPath(entryPath: string): { readonly fileName: string; readonl
 }
 
 export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => void }) {
+  const t = useWebT();
   const port = usePalettePort();
   const hostClient = useOptionalHostClient();
   const { activeThreadId, cwd, machine } = resolveActiveThreadCwd(port);
@@ -117,7 +119,7 @@ export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => 
           setEntries([]);
           setTruncated(false);
           setLoading(false);
-          setError(err instanceof Error ? err.message : "Workspace entries could not be searched.");
+          setError(err instanceof Error ? err.message : webT("files.searchFailed"));
         });
     };
 
@@ -197,21 +199,21 @@ export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => 
           aria-activedescendant={activeEntry ? `project-file-option-${activeIndex}` : undefined}
           aria-controls="project-file-picker-list"
           aria-expanded={entries.length > 0}
-          aria-label="Search files"
+          aria-label={t("files.searchFiles")}
           autoFocus
           className="h-7 w-full min-w-0 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder disabled:cursor-not-allowed disabled:opacity-60"
           disabled={!canSearch || isOffline}
           maxLength={MAX_QUERY_LENGTH}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Search files..."
+          placeholder={t("files.searchPlaceholder")}
           role="combobox"
           type="text"
           value={query}
         />
         {loading && (
           <LoaderCircleIcon
-            aria-label="Searching files"
+            aria-label={t("files.searching")}
             className="size-4 shrink-0 animate-spin text-muted-foreground"
           />
         )}
@@ -220,11 +222,11 @@ export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => 
       <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
         {!canSearch ? (
           <div className="px-4 py-8 text-center text-sm text-muted-foreground">
-            Open a thread with a workspace folder to search files.
+            {t("files.workspaceRequired")}
           </div>
         ) : isOffline ? (
           <div className="px-4 py-8 text-center text-sm text-muted-foreground">
-            Not connected to GOAT host.
+            {t("settings.machines.notConnected")}
           </div>
         ) : error ? (
           <div
@@ -235,15 +237,15 @@ export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => 
           </div>
         ) : loading && entries.length === 0 ? (
           <div className="px-4 py-8 text-center text-sm text-muted-foreground">
-            Searching files...
+            {t("files.searchingProgress")}
           </div>
         ) : entries.length === 0 ? (
           <div className="px-4 py-8 text-center text-sm text-muted-foreground">
-            No matching files found.
+            {t("files.noMatches")}
           </div>
         ) : (
           <div
-            aria-label="Workspace files"
+            aria-label={t("files.workspaceFiles")}
             className="flex flex-col gap-0.5"
             id="project-file-picker-list"
             role="listbox"
@@ -303,12 +305,12 @@ export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => 
       <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-foreground/[0.025] px-3.5 py-2 text-xs text-muted-foreground">
         <span>
           {!canSearch
-            ? "Open a thread with a workspace folder"
+            ? t("files.openWorkspaceThread")
             : truncated
-              ? `Showing first ${entries.length} matches (truncated)`
-              : `${entries.length} ${entries.length === 1 ? "file" : "files"}`}
+              ? t("files.truncatedMatches", { count: entries.length })
+              : t(entries.length === 1 ? "files.countOne" : "settings.memory.history.filesOther", { count: entries.length })}
         </span>
-        <span className="shrink-0">↑↓ Navigate · ↵ Open · Esc Close</span>
+        <span className="shrink-0">{t("files.keyboardHelp")}</span>
       </div>
     </div>
   );

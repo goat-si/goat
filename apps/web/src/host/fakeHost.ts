@@ -438,6 +438,12 @@ export class FakeHost implements Transport {
     this.fleetRows = rows;
     for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot: this.fleetSnapshot() });
   }
+  /** Screen tests and e2e (composer machine picker): serve this exact fleet snapshot from now on. */
+  private fleetOverride: FleetSnapshot | null = null;
+  showFleetSnapshot(snapshot: FleetSnapshot) {
+    this.fleetOverride = snapshot;
+    for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot });
+  }
 
   /** R-D phones as goat2-host serves them (e2e/fleet.spec.ts): host_status.phones, the list, one live invite, waiting
    * pairings. Off until servePhones(), as on a host without Pen. */
@@ -608,6 +614,7 @@ export class FakeHost implements Transport {
     for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot: this.fleetSnapshot() });
   }
   private fleetSnapshot(): FleetSnapshot {
+    if (this.fleetOverride !== null) return this.fleetOverride;
     // This device as goat2-host serves it (lane R-E): online, its version, one HostSample.
     const since = this.opts.now();
     const local = { status: { machine: { nodeId: "demo-local", name: "This device" }, state: "online" as const, version: "0.0.0+demo" },

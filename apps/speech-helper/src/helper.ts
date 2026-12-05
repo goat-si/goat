@@ -47,9 +47,28 @@ const MAX_FEED_SAMPLES = MODEL_SAMPLE_RATE_HZ * 10;
 const MAX_TRANSCRIBE_SAMPLES = MODEL_SAMPLE_RATE_HZ * 300;
 /** GOAT 1 native.ts:11,80: replies stay under 1 MB. */
 const MAX_TEXT_CHARS = 900_000;
+/** GOAT 1 native.ts:10-12: no serialized reply is longer than this. */
+const MAX_REPLY_CHARS = 1_000_000;
+const FEED_SECONDS = 10;
+const TRANSCRIBE_SECONDS = 300;
 
 function fail(message: string): never {
   throw new Error(message);
+}
+
+/** Refuses audio longer than maxSeconds at its own rate before allocating anything for it. */
+function boundedPcm(base64: unknown, sampleRateHz: number, maxSeconds: number, message: string): Float32Array {
+  if (typeof base64 !== "string") fail("Invalid speech audio length.");
+  if (!Number.isInteger(sampleRateHz) || sampleRateHz < MIN_SAMPLE_RATE_HZ || sampleRateHz > MAX_SAMPLE_RATE_HZ)
+    fail("Unsupported sample rate.");
+  if (base64.length > Math.ceil((sampleRateHz * 2 * maxSeconds) / 3) * 4) fail(message);
+  return decodePcm16(base64, sampleRateHz);
+}
+
+/** One stdout line; an oversized reply becomes an error reply. */
+export function serializeReply(reply: SpeechReply): string {
+  const line = JSON.stringify(reply);
+  return line.length > MAX_REPLY_CHARS ? JSON.stringify({ id: reply.id, ok: false, error: "Speech response is too large." }) : line;
 }
 
 /** Little-endian mono PCM16 (base64) to Float32 at 16 kHz, resampled linearly (GOAT 1 native.ts:59-69). */
@@ -130,7 +149,7 @@ export class SpeechHelper {
       }
       case "feed": {
         const stream = this.stream ?? fail("No speech stream is running.");
-        const pcm = decodePcm16(request.pcm16, request.sampleRateHz);
+        const pcm = boundedPcm(request.pcm16, request.sampleRateHz, FEED_SECONDS, "Invalid speech chunk length.");
         if (pcm.length > MAX_FEED_SAMPLES) fail("Invalid speech chunk length.");
         const update = await stream.feed(pcm);
         const text = update.committedChanged || update.tentativeChanged ? stream.text : null;
@@ -149,7 +168,7 @@ export class SpeechHelper {
       }
       case "transcribe": {
         const model = this.loaded();
-        const pcm = decodePcm16(request.pcm16, request.sampleRateHz);
+        const pcm = boundedPcm(request.pcm16, request.sampleRateHz, TRANSCRIBE_SECONDS, "Invalid speech audio length.");
         if (pcm.length > MAX_TRANSCRIBE_SAMPLES) fail("Invalid speech audio length.");
         return { text: await this.transcribe(model, pcm, request.language) };
       }

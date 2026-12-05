@@ -10,10 +10,14 @@ export function sceneUi(scene: string): Partial<UiState> {
     case "25D-0": return { ...base, pinned: [], panelThreadId: "t-review-7712" };
     case "1N65-1": return { ...base, mode: "threads", threadId: "t-billing" };
     case "worktree-restore": case "1NEM-1": case "1OXX-1": return { ...base, mode: "threads", threadId: "t-billing" };
+    // Lane goat2_ts_composer_machine_picker: a fleet of several machines for the new thread's Run on picker.
+    case "machine-picker": return { ...base, mode: "threads", threadId: "t-billing" };
     // Lane F verification scenes (not boards): v1 plan card and compaction row; an interrupted run.
     case "v1-rows": case "v1-interrupted": return { ...base, mode: "threads", threadId: "t-billing" };
     // P3-R verification scenes (not boards): Explored reads in the billing turn; Settings > General (tool calls in chat).
     case "v1-toolcalls": case "v1-minimap": case "v1-inspector": case "v1-live-output": case "v1-html-render": case "v1-html-lost": return { ...base, mode: "threads", threadId: "t-billing" };
+    // goat2_ts_agents_panel_render verification scene (not a board): a thread whose subagent is 46 minutes into a round.
+    case "agents-running": return { ...base, mode: "threads", threadId: "t-coordinator" };
     case "settings-general": return { ...base, mode: "settings", settingsPath: "/settings/general", settingsSearch: {} };
     // Part 2 provider boards (design/paper/part2, GOAT 2 redesign): Providers list + detail, sign-in, catalog, cloud
     // opt-in, repair; the bot's model page.
