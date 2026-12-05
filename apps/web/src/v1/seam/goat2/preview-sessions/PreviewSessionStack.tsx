@@ -14,6 +14,7 @@ import { TimelineThreadContext } from "../timeline/threadContext.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { Placeholder, PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
 import { useGoat2HostedBrowserTab } from "../browser/Goat2BrowserHost.tsx";
+import { usePersonHoldsThreadTab } from "../browser/personHold.ts";
 import { AGENT_CARDS_SCROLL_ATTRIBUTE, NativeBrowserPicture } from "./NativeBrowserPicture.tsx";
 import { useDocumentVisible } from "./livePictureSource.ts";
 
@@ -45,15 +46,20 @@ interface CardsProps {
  * A card's picture. A browser tab this window hosts shows its own webview over the picture (GOAT 1 AgentScreenCard.tsx
  * :550-563 @916b5ccc1b2); any other session, or a hosted tab the card cannot show, shows PreviewSessionPicture. A card
  * is a passive view and never shows a page a person drives; the large card is their own view (v1 :253-259).
+ * The mask does not depend on the tab being drawn here or the session running (v1 masks on the owner alone): a browser
+ * card whose tab this window does not host (a screen_run card with only a screenshot, a hibernated or closed tab) has
+ * unknown ownership, so it fails closed while a person holds any browser tab of its thread (personHold.ts).
  */
 function CardPicture({ card, stopped, large, controls }: { readonly card: PreviewCard; readonly stopped: boolean; readonly large: boolean; readonly controls: (layer: { readonly overWebview: boolean }) => ReactNode }) {
   const t = useWebT();
   const browser = card.kind === "browser";
   const hosted = useGoat2HostedBrowserTab(browser ? card.threadId : undefined, browser ? card.tabId : undefined);
+  const threadHeld = usePersonHoldsThreadTab(browser ? card.threadId : undefined);
   const visible = useDocumentVisible();
   const layoutVersion = useContext(AgentStackLayoutContext);
   const picture = <div className="flex size-full items-center justify-center overflow-hidden text-muted-foreground"><TimelineThreadContext.Provider value={card.threadId ?? null}><PreviewSessionPicture card={card} stopped={stopped} /></TimelineThreadContext.Provider></div>;
-  if (hosted && card.status !== "stopped" && !large && (hosted.personHeld || hosted.overlay?.controller === "human")) {
+  const masked = browser && (hosted ? !large && (hosted.personHeld || hosted.overlay?.controller === "human") : threadHeld);
+  if (masked) {
     return <><div className="flex size-full items-center justify-center overflow-hidden"><Placeholder icon="person" text={t("previewSessions.personInControl")} /></div>{controls({ overWebview: false })}</>;
   }
   if (hosted && card.status !== "stopped") {

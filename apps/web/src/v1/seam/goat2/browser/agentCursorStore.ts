@@ -213,6 +213,9 @@ function visibleOrNull(snapshot: AgentCursorSnapshot | undefined): AgentCursorSn
 /**
  * Selects the single authoritative cursor snapshot for a browser tab surface and counts active
  * distinct agent owners on the thread.
+ * The host's tab cursor target id is the desktop's runtime tab id (goat2-host-screen tabs.rs tab_cursor_ref), which names
+ * the environment, thread and tab (browser/previewRuntimeTabId.ts). With a runtime id only that exact target matches: a
+ * bare tab id or a ":tabId" suffix could be another environment's or machine's tab of the same thread.
  */
 export function selectAgentCursorForTab(
   byThreadId: Readonly<Record<string, Readonly<Record<string, AgentCursorSnapshot>>>>,
@@ -231,21 +234,8 @@ export function selectAgentCursorForTab(
   let matched: AgentCursorSnapshot | null = null;
   if (runtimeTabId !== null) {
     matched = visibleOrNull(targets[runtimeTabId]);
-  }
-  if (matched === null && tabId !== null) {
+  } else if (tabId !== null) {
     matched = visibleOrNull(targets[tabId]);
-  }
-  if (matched === null && tabId !== null) {
-    const suffix = `:${tabId}`;
-    for (const [targetId, entry] of Object.entries(targets)) {
-      if (targetId.endsWith(suffix)) {
-        const candidate = visibleOrNull(entry);
-        if (candidate !== null) {
-          matched = candidate;
-          break;
-        }
-      }
-    }
   }
   return { snapshot: matched, activeAgentCount: activeOwners.size };
 }
