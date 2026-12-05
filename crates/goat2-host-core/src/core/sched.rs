@@ -552,7 +552,7 @@ impl Scheduler {
             .filter(|w| !w.resume && w.thread.is_some() && !w.tx.is_closed())
             .filter(|_| {
                 state.held == 0
-                    && !self.max_runs.is_some_and(|max| state.running >= max)
+                    && self.max_runs.is_none_or(|max| state.running < max)
                     && (state.hard_hold || (state.level == Level::Critical && state.starting > 0))
             })
             .collect();
