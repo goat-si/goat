@@ -43,6 +43,29 @@ const nonconnectedPhases: ReadonlyArray<EnvironmentConnectionPhase | null> = [
 ];
 
 describe("decision inbox", () => {
+  it("loads the oldest 200 Pen threads and leaves overflow available by its scoped ref", () => {
+    const h = harness();
+    const remote = Array.from({ length: 201 }, (_, index) => ref(a, "goat2-remote:peer:thread-" + index));
+    const shells = remote.map((scope, index) => ({
+      ...shell(scope, { remoteMachine: { nodeId: "peer", name: "Studio" }, remoteNeedsYou: true }),
+      updatedAt: new Date(2_000_000 - index * 1_000).toISOString(),
+    }));
+    h.registry.set(h.shells, [shell(ref(b)), ...shells]);
+    const stop = h.registry.mount(h.inbox.itemsAtom);
+    try {
+      const state = h.registry.get(h.inbox.itemsAtom);
+      expect(h.registry.get(h.inbox.summaryAtom).refs).toHaveLength(202);
+      expect(state.overflowRefs).toEqual([remote[0]]);
+      expect(h.activeSources.has(threadKey(remote[0]!))).toBe(false);
+      expect(h.activeSources.has(threadKey(ref(b)))).toBe(true);
+      h.registry.set(h.shells, [shell(ref(b)), ...shells.slice(0, -1)]);
+      expect(h.registry.get(h.inbox.itemsAtom).overflowRefs).toBeUndefined();
+      expect(h.activeSources.has(threadKey(remote[0]!))).toBe(true);
+    } finally {
+      stop();
+      h.registry.dispose();
+    }
+  });
   it("counts each open ask on a remote waiting card", () => {
     const h = harness();
     const remote = ref(a, "goat2-remote:peer-1:thread");
@@ -77,6 +100,27 @@ describe("decision inbox", () => {
       h.registry.set(h.shells, [shell(remote, { pendingRuntimeRequest: null, remoteMachine: { nodeId: "peer-1", name: "Mac Studio" } })]);
       expect(h.registry.get(h.inbox.summaryAtom)).toMatchObject({ count: 0, refs: [] });
       expect(h.registry.get(h.inbox.itemsAtom).items).toEqual([]);
+    } finally { stop(); h.registry.dispose(); }
+  });
+  it("counts a forwarded pending request once when its remote card is also present", () => {
+    const h = harness();
+    const remote = ref(a, "goat2-remote:peer-1:thread");
+    h.registry.set(h.shells, [shell(remote, {
+      pendingRuntimeRequest: null, remoteMachine: { nodeId: "peer-1", name: "Mac Studio" },
+      remoteNeedsYou: true, remoteOpenAsks: 3,
+    })]);
+    h.registry.set(h.feeds(a), { items: [{
+      id: "pending:thread:r-1", source: "pending_request", from: { environmentId: a, host: "peer-1", threadId: ThreadId.make("thread") },
+      title: "Approve", context: "", options: [], recommended: null, requiredProfile: "person",
+      expiresAt: null, status: "open", answer: null, answeredBy: null,
+      createdAt: "2026-10-13T01:00:00Z", updatedAt: "2026-10-13T01:00:00Z", humanRequired: true,
+      pending: { threadId: ThreadId.make("thread"), requestId: RuntimeRequestId.make("r-1"), questions: [], approval: { kind: "command" } },
+    }] });
+    h.set(remote, [request("r-1", "2026-10-13T01:00:00Z")]);
+    const stop = h.registry.mount(h.inbox.itemsAtom);
+    try {
+      expect(h.registry.get(h.inbox.summaryAtom)).toMatchObject({ count: 3, total: 3, refs: [remote] });
+      expect(h.registry.get(h.inbox.itemsAtom).items).toMatchObject([{ kind: "approval", ref: remote }]);
     } finally { stop(); h.registry.dispose(); }
   });
   it("orders oldest first with a deterministic id tie-break and never mutates input", () => {
@@ -823,14 +867,16 @@ describe("decision inbox", () => {
       // Simulate Home returning not_found if anything ever tried to subscribe to remoteThreadId on Home.
       h.set(ref(a, localThreadId), [request("req-local", "2026-10-13T00:05:00Z")]);
       h.set(ref(a, remoteThreadId), [], "live", "not_found");
+      const scopedRemote = ref(a, "goat2-remote:node-unconnected-peer:t-remote-pending");
+      h.set(scopedRemote, [request("req-remote", "2026-10-13T00:05:00Z")]);
       h.registry.set(h.feeds(a), { items: [localPending, forwardedRemotePending] });
       h.registry.set(h.feeds(b), { items: [] });
 
       const summary = h.registry.get(h.inbox.summaryAtom);
       expect(summary.count).toBe(2);
       expect(summary.total).toBe(2);
-      // Only the local thread is subscribed on Home; the forwarded remote thread is NEVER subscribed on Home.
-      expect(summary.refs).toEqual([ref(a, localThreadId)]);
+      // The forwarded subscription uses its machine-scoped identity, never the raw local ID.
+      expect(summary.refs).toEqual([scopedRemote, ref(a, localThreadId)]);
 
       const snapshot = h.registry.get(h.inbox.itemsAtom);
       expect(snapshot.errors).toEqual([]);
@@ -838,14 +884,15 @@ describe("decision inbox", () => {
       expect(h.sourceReads.has(threadKey(ref(a, remoteThreadId)))).toBe(false);
       expect(h.activeSources.has(threadKey(ref(a, remoteThreadId)))).toBe(false);
       expect(snapshot.items.map((entry) => [entry.kind, entry.ref.threadId])).toEqual([
+        ["approval", scopedRemote.threadId],
         ["approval", localThreadId],
-        ["decision", remoteThreadId],
       ]);
 
-      // Removing the forwarded item from Home's feed marks it removed via feedEnvironments.
-      const remoteItemId = snapshot.items[1]!.id;
-      h.registry.set(h.feeds(a), { items: [localPending] });
+      // A live projection confirms the request resolved before the feed removes it.
+      const remoteItemId = snapshot.items[0]!.id;
+      h.set(scopedRemote, []);
       expect(isDecisionItemRemoved(h.registry.get(h.inbox.itemsAtom), remoteItemId)).toBe(true);
+      h.registry.set(h.feeds(a), { items: [localPending] });
     } finally {
       stopItems();
       stopSummary();

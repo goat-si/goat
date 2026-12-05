@@ -1948,6 +1948,7 @@
   "inbox.kind.question": "问题",
   "inbox.kind.needsYou": "待你处理",
   "inbox.needsYouFallback": "等待你处理",
+  "inbox.updateRemote": "请更新 {machine} 上的 GOAT 2，以查看和回答请求。",
   "inbox.onMachine": "在 {machine} 上",
   "inbox.requestsOther": "{count} 个请求",
   "inbox.kind.decision": "决策",

@@ -686,5 +686,6 @@
   "42a02a4b27828027": "Nicht verfügbar",
   "8bd4debf3479adec": "{provider}, {status}",
   "bdc0b4461091d084": "Um über Tailscale zu koppeln, schalte Tailscale auf diesem Handy und auf dem Gerät ein, angemeldet im selben Tailnet.",
-  "60211092e5e19da2": "Ohne Konto bekommt dieses Handy Benachrichtigungen nur, solange GOAT darauf geöffnet ist."
+  "60211092e5e19da2": "Ohne Konto bekommt dieses Handy Benachrichtigungen nur, solange GOAT darauf geöffnet ist.",
+  "217df8805d3b4f9e": "GOAT 2 auf {machine} aktualisieren"
 }

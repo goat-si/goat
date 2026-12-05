@@ -54,6 +54,7 @@ export interface ThreadView {
   pageCursor?: InheritedHistoryCursor | undefined;
   pageError?: string | null;
   subscriptionError?: string | null;
+  subscriptionErrorCode?: string | null;
   /** Ancestry is independent of this thread's sequence and fold. */
   inherited?: InheritedHistoryState;
   inheritedStatus?: "idle" | "loading" | "complete" | "incomplete" | "error";
@@ -594,7 +595,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
       const inherited = frame.inheritedHistory;
-      return none(withThread(state, frame.threadId, (v) => ({ ...v, caughtUp: true, subscriptionError: null, cursor: frame.cursor,
+      return none(withThread(state, frame.threadId, (v) => ({ ...v, caughtUp: true, subscriptionError: null, subscriptionErrorCode: null, cursor: frame.cursor,
         ...(inherited ? { inherited: mergeInherited(v.inherited, inherited), inheritedStatus: inheritedStatus(inherited), childHasOlder: v.childHasOlder || inherited.status === "pending", hasOlder: v.hasOlder || inherited.status === "pending" || inherited.nextCursor !== undefined } : {}),
         nativeAgents: frame.nativeAgents ?? v.checkpointFold?.nativeAgents,
         nativeAgentsTruncated: frame.nativeAgentsTruncated ?? v.checkpointFold?.nativeAgentsTruncated,
@@ -702,7 +703,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (frame.subId && frame.code !== "payload_too_large") {
         for (const id in state.threads) {
           const thread = state.threads[id];
-          if (thread?.subId === frame.subId) return none(withThread(state, id, (v) => ({ ...v, subscriptionError: frame.message || frame.code, caughtUp: false })));
+          if (thread?.subId === frame.subId) return none(withThread(state, id, (v) => ({ ...v, subscriptionError: frame.message || frame.code, subscriptionErrorCode: frame.code, caughtUp: false })));
         }
       }
       if (frame.reqId) {

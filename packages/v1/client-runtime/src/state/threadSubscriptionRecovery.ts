@@ -7,6 +7,8 @@ import * as Stream from "effect/Stream";
 import { isAuthorizationFailure, subscriptionRetryDelay } from "../rpc/client.ts";
 
 import { threadStreamFailureMessage } from "./threadTextAppends.ts";
+import { OrchestrationV2GetThreadProjectionError } from "@goat/contracts";
+import { Goat2SubscriptionError } from "../goat2/wire.ts";
 
 const THREAD_SUBSCRIPTION_RETRY_DELAY: Duration.Input = "250 millis";
 const SYNC_ERROR = "Could not synchronize the thread.";
@@ -19,7 +21,7 @@ const SYNC_ERROR = "Could not synchronize the thread.";
 export const makeThreadSubscriptionRecovery = Effect.fnUntraced(function* (input: {
   readonly isCold: () => boolean;
   readonly initialNeedsFreshSnapshot?: boolean;
-  readonly setStreamError: (message: string | null) => Effect.Effect<void>;
+  readonly setStreamError: (message: string | null, code?: string) => Effect.Effect<void>;
   readonly logAttributes: Record<string, unknown>;
 }) {
   const resubscribes = yield* Queue.unbounded<void>();
@@ -47,10 +49,14 @@ export const makeThreadSubscriptionRecovery = Effect.fnUntraced(function* (input
       triedColdSocket ||= openingOverSocket;
       return openingOverSocket;
     },
-    onExpectedFailure: (cause: Cause.Cause<unknown>) =>
-      !isAuthorizationFailure(cause) && failedColdOpen()
+    onExpectedFailure: (cause: Cause.Cause<unknown>) => {
+      const error = Cause.squash(cause);
+      const code = error instanceof OrchestrationV2GetThreadProjectionError && error.cause instanceof Goat2SubscriptionError
+        ? error.cause.code : undefined;
+      return !isAuthorizationFailure(cause) && failedColdOpen() && code !== "remote_outdated"
         ? Effect.void
-        : input.setStreamError(threadStreamFailureMessage(cause)),
+        : input.setStreamError(threadStreamFailureMessage(cause), code);
+    },
     retryExpectedFailureAfter: THREAD_SUBSCRIPTION_RETRY_DELAY,
     resubscriptions: Stream.fromQueue(resubscribes),
     /** A delete event parks the subscription; a miss while mounted keeps asking. */

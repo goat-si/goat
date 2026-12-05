@@ -1948,6 +1948,7 @@
   "inbox.kind.question": "質問",
   "inbox.kind.needsYou": "対応が必要",
   "inbox.needsYouFallback": "対応待ち",
+  "inbox.updateRemote": "リクエストを表示して回答するには、{machine}のGOAT 2を更新してください。",
   "inbox.onMachine": "{machine} 上",
   "inbox.requestsOther": "リクエスト {count} 件",
   "inbox.kind.decision": "判断",

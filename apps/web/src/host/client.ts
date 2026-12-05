@@ -971,7 +971,7 @@ export class HostClient {
       const threads = { ...state.threads };
       for (const threadId of this.watched.keys()) {
         const prev = threads[threadId] ?? emptyThread(threadId, null);
-        threads[threadId] = { ...prev, subId: `thread-${++this.subCounter}`, caughtUp: false, pageReqId: null, subscriptionError: null };
+        threads[threadId] = { ...prev, subId: `thread-${++this.subCounter}`, caughtUp: false, pageReqId: null, subscriptionError: null, subscriptionErrorCode: null };
       }
       state = { ...state, threads };
       this.setState(state);
@@ -1622,7 +1622,7 @@ export class HostClient {
     for (const [threadId, view] of Object.entries(s.threads)) {
       if (view.subscriptionError !== REMOTE_MACHINE_UNAVAILABLE || !view.subId || !this.watched.has(threadId)) continue;
       if (!s.cards[threadId]?.machine) continue;
-      (threads ??= { ...s.threads })[threadId] = this.subscribeThreadView({ ...view, subscriptionError: null });
+      (threads ??= { ...s.threads })[threadId] = this.subscribeThreadView({ ...view, subscriptionError: null, subscriptionErrorCode: null });
     }
     if (threads) this.setState({ ...this.snapshot.state, threads });
   }
@@ -2063,7 +2063,7 @@ export class HostClient {
     if (n === 0) {
       const subId = `thread-${++this.subCounter}`;
       const prev = this.snapshot.state.threads[threadId];
-      let view = prev ? { ...prev, subId, caughtUp: false, subscriptionError: null } : emptyThread(threadId, subId);
+      let view = prev ? { ...prev, subId, caughtUp: false, subscriptionError: null, subscriptionErrorCode: null } : emptyThread(threadId, subId);
       if (this.snapshot.connection === "open") view = this.subscribeThreadView(view);
       this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: view } });
     }

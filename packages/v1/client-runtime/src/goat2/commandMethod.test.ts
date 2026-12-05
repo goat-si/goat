@@ -218,6 +218,28 @@ describe("GOAT 2 command methods", () => {
     expect(result.unsupportedOther).toMatchObject({ detail: "unsupported" });
   });
 
+  it("routes same-id local and Pen inbox responses, including resend and dismissal", async () => {
+    const remoteId = tid("goat2-remote:peer-1:thread-1");
+    const sent = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* dispatchGoat2Command(wire, { type: "runtime-request.respond", threadId: tid("thread-1"), commandId: cid("local"), requestId: reqId("same"), decision: "accept" });
+      yield* dispatchGoat2Command(wire, { type: "runtime-request.respond", threadId: remoteId, commandId: cid("approval"), requestId: reqId("same"), decision: "accept" });
+      yield* dispatchGoat2Command(wire, { type: "runtime-request.respond", threadId: remoteId, commandId: cid("question"), requestId: reqId("question"), answers: { q: "yes" } });
+      yield* dispatchGoat2Command(wire, { type: "runtime-request.respond", threadId: remoteId, commandId: cid("resend"), requestId: reqId("resend:run"), answers: { "goat2:resend": "resend" } });
+      yield* dispatchGoat2Command(wire, { type: "runtime-request.respond", threadId: remoteId, commandId: cid("drop"), requestId: reqId("resend:run"), answers: { "goat2:resend": "dropped" } });
+      yield* dispatchGoat2Command(wire, { type: "thread.user-input.dismiss", threadId: remoteId, commandId: cid("dismiss"), requestId: reqId("question") });
+      return host.sent;
+    })));
+    expect(sent).toMatchObject([
+      { type: "resolve_request", threadId: "thread-1", requestId: "same", outcome: "accept" },
+      { type: "resolve_request", threadId: "thread-1", machine: { nodeId: "peer-1" }, requestId: "same", outcome: "accept" },
+      { type: "resolve_request", threadId: "thread-1", machine: { nodeId: "peer-1" }, requestId: "question", outcome: "answered", answers: { q: "yes" } },
+      { type: "resolve_request", threadId: "thread-1", machine: { nodeId: "peer-1" }, requestId: "resend:run", outcome: "resend" },
+      { type: "resolve_request", threadId: "thread-1", machine: { nodeId: "peer-1" }, requestId: "resend:run", outcome: "dropped" },
+      { type: "resolve_request", threadId: "thread-1", machine: { nodeId: "peer-1" }, requestId: "question", outcome: "cancel" },
+    ]);
+    expect(sent[0]).not.toHaveProperty("machine");
+  });
+
   it("routes remote archive, unarchive and delete to the thread's machine once the host forwards them", async () => {
     const remoteId = tid("goat2-remote:peer-1:thread-1");
     const result = await run(scoped((host, wire) => Effect.gen(function* () {

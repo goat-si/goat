@@ -117,7 +117,7 @@ export function goat2InboxFeed(source: Goat2InboxSource): DecisionFeed {
     }
     items.push(...placeholderItems(threadId, card, from));
   }
-  // Waiting threads the bridge does not watch (past its limit, or on another machine) count per ask too; the inbox
+  // Waiting threads the bridge does not watch (past a watch limit or on an outdated peer) count per ask too; the inbox
   // lists them as card rows (InboxScreen), so the count and the list agree at any fleet size.
   for (const threadId of source.unwatched ?? []) {
     const card = source.cards[threadId];
@@ -138,6 +138,7 @@ export interface InboxCardRow {
   readonly at: string;
   /** Requests the thread waits on (counted like the feed's placeholders, so the inbox header and the rail agree). */
   readonly asks: number;
+  readonly outdated: boolean;
 }
 export function inboxCardRows(source: Goat2InboxSource): ReadonlyArray<InboxCardRow> {
   const rows: InboxCardRow[] = [];
@@ -151,6 +152,7 @@ export function inboxCardRows(source: Goat2InboxSource): ReadonlyArray<InboxCard
       summary: card.needsYou?.summary ?? "",
       at: card.updatedAt,
       asks: cardAsks(card),
+      outdated: source.outdated?.includes(key) ?? false,
     });
   }
   return rows;

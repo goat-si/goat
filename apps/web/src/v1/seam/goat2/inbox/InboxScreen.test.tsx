@@ -5,6 +5,11 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { blankCard } from "../../../../host/fakeHost.ts";
+import { FakeHost } from "../../../../host/fakeHost.ts";
+import { demoWorld } from "../../../../host/demoWorld.ts";
+import { HostClient } from "../../../../host/client.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
+import { memoryStorage } from "../../../../host/outbox.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 import type { ThreadCard } from "../../../../host/wire.ts";
 import { InboxScreen } from "./InboxScreen.tsx";
@@ -26,6 +31,40 @@ afterEach(() => {
 });
 
 describe("InboxScreen at fleet scale", () => {
+  it("shows update guidance for an outdated remote peer", () => {
+    const machine = { nodeId: "peer", name: "Peer" };
+    const card = waitingCard("old", "2026-12-05T00:00:00Z", machine);
+    const key = threadKey(card.id, machine);
+    setGoat2InboxSource({ connected: true, waiting: [], unwatched: [key], outdated: [key], cards: { [key]: card }, threads: {} });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => root.render(createElement(InboxScreen, { onOpenThread: () => {} })));
+    expect(container.textContent).toContain("Update GOAT 2 on Peer to view and answer its requests.");
+    expect(container.querySelector("[data-inbox-loading]")).toBeNull();
+    expect(container.querySelector("button")).toBeNull();
+    act(() => root.unmount());
+  });
+  it("renders a loaded remote approval and opens the scoped thread", () => {
+    const machine = { nodeId: "peer", name: "Peer" };
+    const card = waitingCard("same", "2026-12-05T00:00:00Z", machine);
+    const key = threadKey(card.id, machine);
+    const open = [{ type: "request.opened", requestId: "req", runId: "r", itemId: null, kind: "approval", summary: "Approve it", at: card.updatedAt }] as unknown as NonNullable<Parameters<typeof setGoat2InboxSource>[0]>["threads"][string]["open"];
+    setGoat2InboxSource({ connected: true, waiting: [key], cards: { [key]: card }, threads: { [key]: { open, items: {}, caughtUp: true } } });
+    const opened = vi.fn();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: null });
+    act(() => root.render(createElement(HostProvider, { value: { client, desktop: false, build: null, now: () => new Date() }, children: createElement(InboxScreen, { onOpenThread: opened }) })));
+    const row = container.querySelector("[data-inbox-item]") as HTMLButtonElement | null;
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain("Thread same");
+    expect(row?.textContent).toContain("On Peer");
+    act(() => row?.click());
+    expect(opened).toHaveBeenCalledWith(key);
+    act(() => root.unmount());
+    client.close();
+  });
   it("lists one row per unloaded waiting thread of 100 machines, names the machine and opens the thread", () => {
     const cards: Record<string, ThreadCard> = {};
     const unwatched: string[] = [];

@@ -300,7 +300,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     }));
   });
   // Null is a text resync: it shows as synchronizing, never as an error.
-  const setStreamError = (message: string | null) =>
+  const setStreamError = (message: string | null, code?: string) =>
     Effect.sync(() => {
       catchUp = [];
     }).pipe(
@@ -315,6 +315,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                 ? "synchronizing"
                 : statusWithoutLiveData(current.data),
           error: Option.fromNullishOr(message),
+          errorCode: code,
         })),
       ),
       Effect.andThen(noteStatus),
@@ -864,7 +865,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const markSynchronizing = Effect.gen(function* () {
     if (yield* Ref.get(resumingLive)) return;
     yield* SubscriptionRef.update(state, (current) =>
-      current.status === "deleted"
+      current.status === "deleted" || (current.errorCode === "remote_outdated" && Option.isSome(current.error))
         ? current
         : { ...current, status: "synchronizing" as const, error: Option.none() },
     );

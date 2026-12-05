@@ -99,6 +99,8 @@ function InboxLoadingSkeleton() {
 
 function InboxItem({ item, onOpen }: { readonly item: DecisionItem; readonly onOpen: () => void }) {
   const t = useWebT();
+  const source = useAtomValue(inboxSourceAtom);
+  const machine = source.cards[item.ref.threadId]?.machine;
   const shell = useThreadShell(item.ref);
   const parentShell = useThreadShell(item.routing.parentRef ?? null);
   const parentTitle = parentShell?.title || item.routing.parentTitle;
@@ -127,6 +129,7 @@ function InboxItem({ item, onOpen }: { readonly item: DecisionItem; readonly onO
             </span>
           </span>
         </span>
+        {machine ? <span className="text-xs text-muted-foreground">{t("inbox.onMachine", { machine: machine.name || machine.nodeId })}</span> : null}
         {parentTitle ? (
           <span className="text-xs text-muted-foreground">
             {t("inbox.askedByAgentIn", { parent: parentTitle })}
@@ -162,6 +165,13 @@ function InboxCardItem({ row, onOpen }: { readonly row: InboxCardRow; readonly o
   const title = row.title || t("inbox.untitledThread");
   const label = t("inbox.kind.needsYou");
   const summary = row.summary || t("inbox.needsYouFallback");
+  if (row.outdated) return (
+    <li data-inbox-card={row.key} className="list-none px-3 py-2.5">
+      <p className="text-sm font-medium text-foreground">{title}</p>
+      <p className="text-xs text-muted-foreground">{t("inbox.updateRemote", { machine: row.machineName ?? "" })}</p>
+      <p className="text-sm text-foreground/90">{summary}</p>
+    </li>
+  );
   return (
     <li className="list-none">
       <button
@@ -204,7 +214,7 @@ export function InboxScreen({ onOpenThread }: { readonly onOpenThread: (threadId
   const t = useWebT();
   const snapshot = useAtomValue(decisionInbox.itemsAtom);
   const items = orderDecisionQueue(snapshot.items, []);
-  // Waiting threads whose requests are not loaded here (past the watch limit, or on another machine): one row each,
+  // Waiting threads whose requests are not loaded here (past a watch limit or on an outdated peer): one row each,
   // after the loaded requests, so every waiting thread at 100 machines is listed and opens its thread.
   const cardRows = inboxCardRows(useAtomValue(inboxSourceAtom));
   // Counted per request, as the feed and the rail count them.

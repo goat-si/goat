@@ -1948,6 +1948,7 @@
   "inbox.kind.question": "Pergunta",
   "inbox.kind.needsYou": "Precisa de você",
   "inbox.needsYouFallback": "Aguardando você",
+  "inbox.updateRemote": "Atualize o GOAT 2 em {machine} para ver e responder às solicitações.",
   "inbox.onMachine": "Em {machine}",
   "inbox.requestsOther": "{count} solicitações",
   "inbox.kind.decision": "Decisão",

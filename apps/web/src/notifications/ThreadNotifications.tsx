@@ -29,6 +29,8 @@ export function threadsOnScreen(ui: UiState, state: Pick<HostState, "cards" | "b
  * thread mode (the inbox's rule, App.tsx V1InboxScreen onOpenThread; docs/structure/71: it lands where the dock answers it). */
 export function openThreadPatch(threadId: string, state: Pick<HostState, "cards" | "bots">): Partial<UiState> {
   const card = state.cards[threadId];
+  // Bot profiles are local. A relayed worker or bot opens in its owning thread view.
+  if (card?.machine) return { mode: "threads", threadId };
   const route = card ? notificationRoute(card, state.cards, state.bots) : null;
   if (route?.kind === "bot") {
     return route.own

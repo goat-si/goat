@@ -8,6 +8,7 @@ import { webT, type WebLocale } from "../i18n/index.ts";
 import { CodeCellApprovalContext } from "./CodeCellApprovalContext.tsx";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { newId } from "../host/client.ts";
+import { threadKeyParts } from "../host/threadIdentity.ts";
 
 export interface ComposerDock {
   readonly active: "approval" | "question" | null;
@@ -89,6 +90,10 @@ export function useComposerDock(input: {
       const key = fingerprint ? (uncertainAnswer.current?.body === fingerprint ? uncertainAnswer.current.key : newId()) : undefined;
       const r = await client.command(command, key);
       if (fingerprint && key) uncertainAnswer.current = !r.ok && r.error?.code === "unknown_outcome" ? { body: fingerprint, key, requestId: body.requestId } : null;
+      const remote = input.machine ?? (threadId ? client.getSnapshot().state.cards[threadId]?.machine : undefined);
+      if (!r.ok && r.error?.reason === "remote_outdated" && (remote || threadKeyParts(threadId))) {
+        return webT("inbox.updateRemote", { machine: remote?.name || remote?.nodeId || threadKeyParts(threadId)?.nodeId || "" }, input.locale);
+      }
       return r.ok ? null : (r.error?.message ?? webT("dock.error.hostRefused"));
     },
   });

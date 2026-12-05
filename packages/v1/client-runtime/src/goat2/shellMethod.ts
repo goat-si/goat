@@ -49,6 +49,7 @@ import {
 import {
   folderProjectIdOf,
   folderProjectShell,
+  isFailedStartHold,
   indexActiveBackgroundChildren,
   projectThreadShell,
   realProjectShells,
@@ -246,17 +247,17 @@ const projectCard = (
     remoteFolderId ?? `${REMOTE_MACHINE_ID_PREFIX}${encodeURIComponent(machine.nodeId)}:${projected.projectId}`,
   );
   const launchedBy = mapRemoteLaunchedBy(projected.launchedBy, machine, envId, hostNodeId);
+  const hasCounts = card.openAsks !== undefined || card.openResends !== undefined;
+  const count = (card.openAsks ?? 0) + (card.openResends ?? 0);
+  const legacyKind = card.needsYou?.kind;
+  const legacyWait = !hasCounts && (legacyKind === "approval" || legacyKind === "question" ||
+    legacyKind === "decision" || legacyKind === "resend");
   return {
     ...projected,
     remoteMachine: machine,
     ...(launchedBy !== undefined ? { launchedBy } : {}),
-    ...(card.openAsks !== undefined ? { remoteOpenAsks: card.openAsks } : {}),
-    // needsYou names only the newest request; openAsks also finds older requests.
-    // Peers predating openAsks expose only the newest request kind.
-    ...(!card.fenced && ((card.openAsks ?? 0) > 0 || (card.openAsks === undefined &&
-      (card.needsYou?.kind === "approval" || card.needsYou?.kind === "question" || card.needsYou?.kind === "decision")))
-      ? { remoteNeedsYou: true }
-      : {}),
+    ...(hasCounts ? { remoteOpenAsks: count } : {}),
+    ...(!card.fenced && !isFailedStartHold(card) && (count > 0 || legacyWait) ? { remoteNeedsYou: true } : {}),
     id: scopedThreadId,
     projectId: scopedProjectId,
     lineage: {

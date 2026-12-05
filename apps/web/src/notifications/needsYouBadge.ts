@@ -28,9 +28,9 @@ export function watchNeedsYouCount(source: BadgeSource, publish: (count: number)
       whole = false;
       counts.clear();
       total = 0;
-      for (const card of Object.values(state.cards)) {
+      for (const [key, card] of Object.entries(state.cards)) {
         const n = cardNeedsYouCount(card);
-        if (n > 0) counts.set(card.id, n);
+        if (n > 0) counts.set(key, n);
         total += n;
       }
     } else {

@@ -101,6 +101,7 @@ export interface NotificationDeps {
 }
 
 interface State extends CardObservation {
+  readonly key: string;
   readonly card: ThreadCard;
   readonly route: NotificationRoute;
   readonly status: CardAttentionStatus | null;
@@ -126,14 +127,14 @@ function announcerSnapshot(state: State, open: ReadonlySet<string>, now: number)
   const { card, status } = state;
   const request = status === "approval" ? "approval" : status === "input" ? "input" : null;
   return {
-    key: card.id,
+    key: state.key,
     title: card.title,
     request,
     requestId: request === null ? null : (state.requestId ?? null),
     runId: card.latestRunCompletedAt ?? null,
     runStatus: RUN_STATUS[card.status] ?? finishedRunStatus(card),
     activeRunId: null,
-    snoozed: open.has(card.id) || cardSnoozed(card, now),
+    snoozed: open.has(state.key) || cardSnoozed(card, now),
   };
 }
 
@@ -282,8 +283,8 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
 
   // v1 present (:396-504), GOAT 2 rules above.
   const presentThread = (state: State, kind: "input" | "completion") => {
-    const { card, status } = state;
-    if (!allowsThreadAlert(deps.threadAlerts(), kind, status) || viewing(card.id)) return;
+    const { status } = state;
+    if (!allowsThreadAlert(deps.threadAlerts(), kind, status) || viewing(state.key)) return;
     const mode: V1NotificationMode = kit.mode();
     if (kit.hasNotificationSound(mode)) {
       playSound(kind);
@@ -294,7 +295,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     const { card, status } = state;
     // A usage limit shown as the newest request is not the ask this alert is about: its text is left out.
     const summary = (status === "approval" || status === "input") && card.needsYou?.kind !== "usage_limit" ? card.needsYou?.summary : undefined;
-    const tag = kit.tag(card.id);
+    const tag = kit.tag(state.key);
     const handle = show(
       threadNotificationTitle(kind, status),
       {
@@ -303,10 +304,10 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
         silent: true,
         requireInteraction: kind === "completion" && env.windows(),
       },
-      card.id,
+      state.key,
       true,
     );
-    if (kind === "input" && asking(state)) rememberAsk(card.id, tag, handle);
+    if (kind === "input" && asking(state)) rememberAsk(state.key, tag, handle);
   };
 
   // v1 createGoatBotAttentionPresenter (GoatBotAttentionNotifier.tsx:23-58): no sound setting, shown unless the person is
@@ -315,7 +316,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     const { card, status, route } = state;
     if (route.kind !== "bot") return;
     const event = botAttentionKind(route, card, kind, status);
-    if (event === null || !allowsBotAlert(deps.botAlerts(), event) || viewing(card.id)) return;
+    if (event === null || !allowsBotAlert(deps.botAlerts(), event) || viewing(state.key)) return;
     if (botBannerOk()) botBanner(state, kind);
   };
   const botBanner = (state: State, kind: "input" | "completion") => {
@@ -324,9 +325,9 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     const event = botAttentionKind(route, card, kind, status);
     if (event === null) return;
     const identity = kind === "completion" ? String(state.completedAt) : (state.attention ?? "");
-    const tag = "goat2:" + card.id + ":" + event + ":" + identity;
-    const handle = show(botAttentionTitle(route.botName, event), { tag }, card.id, false);
-    if (kind === "input" && asking(state)) rememberAsk(card.id, tag, handle);
+    const tag = "goat2:" + state.key + ":" + event + ":" + identity;
+    const handle = show(botAttentionTitle(route.botName, event), { tag }, state.key, false);
+    if (kind === "input" && asking(state)) rememberAsk(state.key, tag, handle);
   };
 
   // Results (finished, failed, usage limit; a bot's finished or failed) the first pass after an outage finds are held
@@ -339,7 +340,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   };
   // Would this result be shown on its own right now (alert settings, the thread on screen)? Mirrors present*.
   const resultAllowed = ({ state, kind }: { readonly state: State; readonly kind: "input" | "completion" }) => {
-    if (viewing(state.card.id)) return false;
+    if (viewing(state.key)) return false;
     if (state.route.kind === "bot") {
       const event = botAttentionKind(state.route, state.card, kind, state.status);
       return event !== null && allowsBotAlert(deps.botAlerts(), event);
@@ -377,7 +378,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     show(
       summaryTitle,
       { body: titles.length > 3 ? shown + " and " + (titles.length - 3) + " more" : shown, tag: "goat2:results:" + env.now(), silent: true },
-      banners[0]!.state.card.id,
+      banners[0]!.state.key,
       true,
     );
   };
@@ -487,13 +488,13 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     /** One card: its route resolved against the current cards and bots; skipped when the same object or every field the
      * decision reads is unchanged; otherwise observed, queued for its gate and stepped through the announcer. Returns
      * the state to keep, or null for a card that never notifies (a side chat). */
-    const visit = (card: ThreadCard, prior: State | undefined): State | null => {
+    const visit = (key: string, card: ThreadCard, prior: State | undefined): State | null => {
       // The same id with another log epoch is a new thread (the store recreated it): nothing of the old one carries over,
       // but it is a thread the person was already shown, so an ask it opened (even before its first card reached us,
       // during an outage) still notifies once (review P1 on ef7fe8a).
       let recreated = false;
       if (prior && prior.card.epoch !== card.epoch) {
-        forget(card.id);
+        forget(key);
         prior = undefined;
         recreated = true;
       }
@@ -502,18 +503,18 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       if (prior && (prior.card === card || sameForNotifications(prior.card, card))) {
         return prior.card === card && sameRoute(prior.route, route) ? prior : { ...prior, card, route };
       }
-      const seen = observeCard(card, asks.get(card.id));
-      asks.set(card.id, seen.memory);
-      const state: State = { ...seen.observation, card, route, status: seen.status };
+      const seen = observeCard(card, asks.get(key));
+      asks.set(key, seen.memory);
+      const state: State = { ...seen.observation, key, card, route, status: seen.status };
       changed.push([prior, state, recreated]);
       // The background announcer, stepped for this card only: v1's fold (backgroundThreadAnnouncement.ts:76-113) on
       // the thread's own memory; an unchanged card cannot announce, so it is not stepped (v1 refolded every thread).
       if (card.archivedAt !== null) {
-        announced.delete(card.id);
+        announced.delete(key);
       } else {
-        const memory = announced.has(card.id) ? new Map([[card.id, announced.get(card.id)]]) : new Map<string, unknown>();
+        const memory = announced.has(key) ? new Map([[key, announced.get(key)]]) : new Map<string, unknown>();
         const step = kit.nextBackgroundAnnouncement(memory, [announcerSnapshot(state, open, now)], null);
-        announced.set(card.id, step.memory.get(card.id));
+        announced.set(key, step.memory.get(key));
         if (step.announcement !== null) spoken.push(step.announcement);
       }
       return state;
@@ -525,7 +526,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       for (const id of changes.ids) {
         const card = cards[id];
         if (!card) continue; // a side chat that left (onlyRouteSafe: nothing that notified)
-        const state = visit(card, previous.get(id));
+        const state = visit(id, card, previous.get(id));
         if (state) previous.set(id, state);
         else previous.delete(id);
       }
@@ -535,21 +536,21 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       // cards or all gates again. No JSON comparisons.
       const leaving = previous;
       const next = new Map<string, State>();
-      for (const card of Object.values(cards)) {
-        const prior = leaving.get(card.id);
-        if (prior) leaving.delete(card.id);
-        const state = visit(card, prior);
-        if (state) next.set(card.id, state);
+      for (const [key, card] of Object.entries(cards)) {
+        const prior = leaving.get(key);
+        if (prior) leaving.delete(key);
+        const state = visit(key, card, prior);
+        if (state) next.set(key, state);
       }
       // What is left in the previous map left the host (deleted threads, a thread missing reset): forgotten by key.
       for (const id of leaving.keys()) forget(id);
       previous = next;
     }
     if (changed.length === 0) return;
-    for (const [, state] of changed) if (!asking(state)) closeAsks(state.card.id);
+    for (const [, state] of changed) if (!asking(state)) closeAsks(state.key);
     heldResults = afterOutage ? [] : null;
     for (const [prior, state, recreated] of changed) {
-      const gate = gateFor(state.card.id);
+      const gate = gateFor(state.key);
       const options = {
         archived: state.card.archivedAt !== null,
         quiet: cardRunQuiet(state.card),
@@ -559,10 +560,10 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
         // Prime the fresh gate with the thread "seen, nothing open" at its current run (a first sighting marks that run
         // handled, so an older completion stays quiet), then observe it: an open ask is fresh and notifies once.
         const primed: State = { ...state, attention: null, requestId: null };
-        gate.observe(state.card.id, undefined, primed, options);
-        gate.observe(state.card.id, primed, state, options);
+        gate.observe(state.key, undefined, primed, options);
+        gate.observe(state.key, primed, state, options);
       } else {
-        gate.observe(state.card.id, prior, state, options);
+        gate.observe(state.key, prior, state, options);
       }
     }
     const held = heldResults;

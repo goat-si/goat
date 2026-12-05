@@ -605,6 +605,7 @@ describe("subscribeGoat2Thread", () => {
       ).pipe(Effect.timeout("10 seconds")),
     );
     expect(subErr).toBeInstanceOf(OrchestrationV2GetThreadProjectionError);
+    expect(subErr).toMatchObject({ cause: { code: "denied" } });
 
     // 4. Wire drop -> propagates Goat2WireClosedError
     const dropHost = makeHostDouble({
