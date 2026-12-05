@@ -118,6 +118,7 @@ describe("key names before a call reaches the driver", () => {
     assert.isTrue(driverPressesKeypad("0.62.0-goat.1"));
     assert.isTrue(driverPressesKeypad("0.62.0-goat.2"));
     assert.isTrue(driverPressesKeypad("0.69.0-goat.1"));
+    assert.isTrue(driverPressesKeypad("0.73.1-goat.1"));
     for (const key of ["KP_0", "KP_9", "KP_Add", "kp_decimal"]) {
       const line = call("press_key", { ...window, key });
       assert.deepEqual(resolveKeyCall(line, { keypad: true }), { line }, key);
