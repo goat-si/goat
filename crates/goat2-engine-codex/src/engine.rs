@@ -5296,8 +5296,12 @@ impl Actor {
                 turn_id,
                 mut failure,
             } => {
-                // Notifications already received by the transport are newer than the read.
-                while let Ok(inbound) = self.inbound.try_recv() {
+                // Bound this pass to the notifications queued at the read boundary. Producers
+                // can keep sending while we handle them; later arrivals remain for the main loop.
+                for _ in 0..self.inbound.len() {
+                    let Ok(inbound) = self.inbound.try_recv() else {
+                        break;
+                    };
                     Box::pin(self.on_inbound_event(Some(inbound))).await;
                     if self.exited {
                         return;
