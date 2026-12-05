@@ -125,3 +125,69 @@ async fn tailnet_peers_run_on_the_host_command_path_and_are_read_again_each_time
         "phones never list this computer's tailnet"
     );
 }
+
+/// Blocks every probe until released, and says when the first one started.
+struct Stalled {
+    started: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+impl GoatProbe for Stalled {
+    fn goat_at(&self, _addr: SocketAddr) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+        let (started, release) = (self.started.clone(), self.release.clone());
+        Box::pin(async move {
+            started.notify_one();
+            release.notified().await;
+            false
+        })
+    }
+}
+
+/// Review R1 P1: listing the tailnet never holds the command lock, so a device that does not answer cannot stall
+/// other commands.
+#[tokio::test]
+async fn a_stalled_probe_does_not_hold_other_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_test_host(dir.path());
+    host.set_identity_probes(Arc::new(Tailnet(Arc::new(Mutex::new(vec![device(
+        "slow",
+        "100.64.0.50",
+    )])))));
+    let (started, release) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    host.set_goat_probe(Arc::new(Stalled {
+        started: started.clone(),
+        release: release.clone(),
+    }));
+    let listing = {
+        let host = host.clone();
+        tokio::spawn(async move {
+            host.command(ClientFrame::TailnetPeersList {
+                req_id: "r1".into(),
+                client_request_id: "peers-1".into(),
+            })
+            .await
+        })
+    };
+    // The probe proves it is running before anything is timed.
+    tokio::time::timeout(std::time::Duration::from_secs(10), started.notified())
+        .await
+        .expect("the probe started");
+    let other = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        host.command(ClientFrame::ListScheduledTasks {
+            req_id: "r2".into(),
+            client_request_id: "tasks-1".into(),
+            project_id: None,
+        }),
+    )
+    .await;
+    assert!(
+        other.is_ok(),
+        "another command waited for the stalled probe"
+    );
+    release.notify_one();
+    let got = listing.await.unwrap().expect("tailnet_peers_list");
+    assert_eq!(got.tailnet_peers.expect("tailnetPeers").peers.len(), 1);
+}

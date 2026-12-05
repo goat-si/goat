@@ -2823,6 +2823,8 @@ async fn handle_merge_back_inner(
             Command::FleetUpdateCheck { .. }
             | Command::IdentityRead { .. }
             | Command::IdentitySet { .. }
+            // Reads Tailscale, Pen (up to 5 s) and probes devices (1.5 s each): never under the command lock.
+            | Command::TailnetPeersList { .. }
             // Waits minutes on OpenCodex Children (P1-03.1); FleetUpdater runs one sync at a time itself.
             | Command::OpencodexSync { .. }
             | Command::SearchAcpRegistry { .. }

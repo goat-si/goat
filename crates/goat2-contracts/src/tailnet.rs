@@ -26,7 +26,9 @@ pub struct TailnetPeer {
         regex(pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]+$")
     )]
     pub name: String,
-    /// Its tailnet address, IPv4 when it has one, in canonical form: what `ssh_connect.target` takes for it.
+    /// Its tailnet address, IPv4 when it has one, in canonical form: what `ssh_connect.target` takes for it. Serde takes
+    /// only an IP literal in Rust's canonical form; the schema checks only its length and characters (an IP grammar in a
+    /// regex would be unreadable), so a non-IP like ":::" passes the schema and is refused on read.
     #[serde(deserialize_with = "tailnet_address")]
     #[schemars(length(min = 2, max = 45), regex(pattern = r"^[0-9A-Fa-f:.]+$"))]
     pub address: String,
