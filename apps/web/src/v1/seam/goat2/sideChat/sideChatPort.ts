@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../../../i18n/hostErrors";
 // P3-T: the side chat's entry points for GOAT 2's thread view (@v1/surfaces), on P3-W's right panel tabs (lifted v1
 // rightPanelStore.ts, recorded adaptation: one "side-chat:<threadId>" tab per side chat). Adapted from v1
 // components/sideChat/sideChatFromComposer.ts:8-15 (queueSideChatQuestion), ChatView.tsx:919-928 (sideChatAvailable,
@@ -220,7 +221,7 @@ export async function restoreSideChats(
     if (!result.ok) {
       allOk = false;
       useSideChatClose.setState({
-        error: { parentId, message: result.error?.message ?? webT("sideChat.restoreFailed") },
+        error: { parentId, message: (result.error?.message ? localizeHostError(result.error.message) : null) ?? webT("sideChat.restoreFailed") },
       });
       continue;
     }
@@ -278,7 +279,7 @@ function retire(client: Client, parentId: string, entries: readonly SideChatArch
       settledCount += 1;
       if (!result.ok) {
         failedCount += 1;
-        useSideChatClose.setState({ error: { parentId, message: result.error?.message ?? webT("sideChat.closeFailed") } });
+        useSideChatClose.setState({ error: { parentId, message: (result.error?.message ? localizeHostError(result.error.message) : null) ?? webT("sideChat.closeFailed") } });
         if (settledCount === entries.length && failedCount === entries.length) {
           toastManager.close(toastId);
         }

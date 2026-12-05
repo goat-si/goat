@@ -1,0 +1,40 @@
+# PR panel lifts from v1 @ 916b5ccc1b2; adaptations described in docs/PROVENANCE.md.
+pkg:@goat/client-runtime/pull-request-markdown
+pkg:@goat/shared/diffCutLines
+apps/web/src/components/RelativeTime.tsx
+apps/web/src/components/pullRequest/PullRequestMarkdown.tsx
+apps/web/src/components/pullRequest/pullRequestMarkdown.logic.ts
+apps/web/src/components/pullRequest/PullRequestDiffCommitMenu.tsx
+apps/web/src/components/pullRequest/pullRequestDiffModel.ts
+packages/shared/src/diffCutLines.ts
+packages/client-runtime/src/pullRequestMarkdown.ts
+packages/client-runtime/src/githubEmojiAliases.ts
+packages/client-runtime/src/githubEmojiAliases1.ts
+packages/client-runtime/src/githubEmojiAliases2.ts
+packages/client-runtime/src/githubEmojiAliases3.ts
+adapted:apps/web/src/components/pullRequest/PullRequestMoreReplies.tsx bd151d871e697c76d99eb72a0d67efdb86be8c77cdd10b6f432016592f48d482
+adapted:apps/web/src/components/pullRequest/PullRequestTimelineTab.tsx 0c0e1b3b766c9aafff56a5432f4dae523a068c31602ddcc5d0a1760209f16b85
+adapted:apps/web/src/components/pullRequest/pullRequestDetail.logic.ts 216cd82f031c80be30236781bed2b0441ac73ac2764d42637f31069320d8515b
+adapted:apps/web/src/components/pullRequest/PullRequestCodeTab.tsx 402f414e0370963f6967a6260cfbe48d5a9addf6863195ac4991e44ee3c9a249
+pkg:@goat/shared/pullRequestAnchor
+adapted:packages/shared/src/pullRequestAnchor.ts d70cfcfe6e850cc2e1db846bfc7d157463d21cf300abf48a6598f2e11ba046bb
+adapted:apps/web/src/components/pullRequest/PullRequestTitleEditor.tsx 045366b5f0cbdafc09fc79be9a2a8e6596cdb9fdc2aec968339c31718462ad36
+apps/web/src/components/pullRequest/PullRequestEditButton.tsx
+adapted:apps/web/src/components/pullRequest/PullRequestComposer.tsx 9cb75339ff56a62505ed687f85cc3460022fe060cfcad4ce64fed12b0653c14f
+adapted:apps/web/src/components/pullRequest/PullRequestReactions.tsx 7c0488098cde9835e196794f2998f5521d629dd97a4d41a7fe09910bb6a97738
+pkg:@goat/client-runtime/pull-request-reactions
+packages/client-runtime/src/pullRequestReactions.ts
+apps/web/src/components/pullRequest/PullRequestOrphanThreads.tsx
+apps/web/src/components/pullRequest/pullRequestThreadsByPath.ts
+adapted:apps/web/src/components/pullRequest/PullRequestReviewAnnotation.tsx d045340f6ed3f9f942a2b53c645ef90120474902eb3ca96d4d370669b615ec54
+adapted:apps/web/src/components/pullRequest/PullRequestInlineDraft.tsx ed5364770e9409f89ec6b6467c22ebba4d38a0ed7a84ca31cf4a335fc47a25bf
+adapted:apps/web/src/components/pullRequest/PullRequestReviewForm.tsx 630617b027e36aba081c4c5cc6f836729b959f37b887e439c31d90a96b06e341
+adapted:apps/web/src/components/pullRequest/pullRequestReviewStore.ts 4ef011c55113356d3b7d852b44226562373ca95f9d5f4a8f3e4bc7fd068adf8d
+apps/web/src/components/pullRequest/PullRequestStaleReviewComments.tsx
+apps/web/src/components/pullRequest/PullRequestStaleInlineDraft.tsx
+apps/web/src/components/pullRequest/PullRequestCandidatePicker.tsx
+pkg:@goat/client-runtime/pull-request-reviewers
+packages/client-runtime/src/pullRequestReviewers.ts
+adapted:apps/web/src/components/pullRequest/PullRequestReviewerPicker.tsx b386af7cf36de5919fc44181cbb9268a973f7a95108312ec1555bf4cbe5bfde5
+adapted:apps/web/src/components/pullRequest/PullRequestLabelPicker.tsx 09ccdcc52f1d042e0f69ced4cdb1310036140444d226829e216d4c64f2ba6853
+adapted:apps/web/src/components/PullRequestThreadDialog.tsx fc08f649c6168edc490353571e52425f0274af51fb5a9fda8e2a0eb97c0b6fc0

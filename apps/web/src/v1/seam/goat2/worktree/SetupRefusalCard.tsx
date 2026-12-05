@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../../../i18n/HostErrorText";
 import { useWebT } from "../../../../i18n/index.ts";
 
 export interface SetupRefusalCardProps {
@@ -26,7 +27,7 @@ export function SetupRefusalCard({ name, command, digest, busy, error, worktreeP
       </dl>
       {onCancel && worktreePath ? <p className="mt-2 text-muted-foreground">{t("worktree.setupRefusal.cleanup", { path: worktreePath })}</p> : null}
       {onCancel && branch ? <p className="mt-1 text-muted-foreground">{t("worktree.setupRefusal.branchKept", { branch })}</p> : null}
-      {error ? <p role="alert" className="mt-2 text-destructive">{error}</p> : null}
+      {error ? <p role="alert" className="mt-2 text-destructive"><HostErrorText message={error} /></p> : null}
       <div className="mt-3 flex flex-wrap gap-2">
         {onSkip ? <button type="button" className="rounded border border-border px-3 py-1" disabled={busy} onClick={onSkip}>{t("worktree.setupRefusal.skip")}</button> : null}
         {onCancel ? <button type="button" className="rounded border border-border px-3 py-1" disabled={busy} onClick={onCancel}>{t("worktree.setupRefusal.cancel")}</button> : null}

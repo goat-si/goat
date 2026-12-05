@@ -1,0 +1,56 @@
+{
+  "$defs": {
+    "PullRequestCommentUpdateKind": {
+      "description": "v1 `packages/contracts/src/pullRequest.ts:873`: comment-update kinds exclude reviews.",
+      "enum": [
+        "issue-comment",
+        "review-comment"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "allowStale": {
+      "type": "boolean"
+    },
+    "body": {
+      "type": "string"
+    },
+    "commentId": {
+      "type": "string"
+    },
+    "expectedAccountId": {
+      "type": "string"
+    },
+    "host": {
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/PullRequestCommentUpdateKind"
+    },
+    "number": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "projectId": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "projectId",
+    "repository",
+    "number",
+    "commentId",
+    "kind",
+    "body"
+  ],
+  "title": "PullRequestCommentUpdateInput",
+  "type": "object"
+}

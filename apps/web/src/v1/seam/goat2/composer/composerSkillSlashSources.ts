@@ -55,6 +55,7 @@ export type ComposerSkillCategory =
   | "Built-in skills";
 
 export interface ComposerSkillTriggerItem {
+  readonly pickBehavior?: "provider-text" | "skill-chip" | undefined;
   readonly id: string;
   readonly kind: "skill";
   readonly category: ComposerSkillCategory;
@@ -205,6 +206,7 @@ function catalogEntryToTriggerItem(
   return {
     id: skillItemIdForCatalogEntry(skill),
     kind: "skill",
+    pickBehavior: skill.pickBehavior ?? "skill-chip",
     category,
     name: skill.name,
     displayName,
@@ -389,6 +391,7 @@ export function buildSkillTriggerItems(
         item: {
           id: `skill:global:${skill.name}`,
           kind: "skill",
+          pickBehavior: "provider-text",
           category: "Global skills",
           name: skill.name,
           displayName,
@@ -403,6 +406,7 @@ export function buildSkillTriggerItems(
         item: {
           id: `skill:builtin:${skill.name}`,
           kind: "skill",
+          pickBehavior: "provider-text",
           category: "Built-in skills",
           name: skill.name,
           displayName,
@@ -417,6 +421,7 @@ export function buildSkillTriggerItems(
         item: {
           id: `skill:provider:${skill.name}`,
           kind: "skill",
+          pickBehavior: "provider-text",
           category: "Provider skills",
           name: skill.name,
           displayName,

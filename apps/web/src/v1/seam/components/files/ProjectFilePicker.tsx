@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../../../i18n/hostErrors";
 import { useWebT, webT } from "../../../../i18n/index";
 import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 // Seam (G20) for v1 apps/web/src/components/files/ProjectFilePicker.tsx @916b5ccc1b2:
@@ -233,7 +234,7 @@ export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => 
             className="px-4 py-8 text-center text-sm text-destructive"
             role="alert"
           >
-            {error}
+            {localizeHostError(error)}
           </div>
         ) : loading && entries.length === 0 ? (
           <div className="px-4 py-8 text-center text-sm text-muted-foreground">

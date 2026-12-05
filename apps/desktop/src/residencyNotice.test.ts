@@ -1,3 +1,4 @@
+import { setDesktopUiStrings } from "./i18n/desktopText.ts";
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
@@ -14,13 +15,13 @@ import {
 } from "./residencyNotice.ts";
 
 describe("normalizeResidencyLocale", () => {
-  test("normalizes Korean locale variants to ko and defaults all others to en", () => {
+  test("normalizes supported locale variants and defaults unsupported ones to en", () => {
     assert.equal(normalizeResidencyLocale(), "en");
     assert.equal(normalizeResidencyLocale(null), "en");
     assert.equal(normalizeResidencyLocale(""), "en");
     assert.equal(normalizeResidencyLocale("en"), "en");
     assert.equal(normalizeResidencyLocale("en-US"), "en");
-    assert.equal(normalizeResidencyLocale("ja-JP"), "en");
+    assert.equal(normalizeResidencyLocale("ja-JP"), "ja");
     assert.equal(normalizeResidencyLocale("ko"), "ko");
     assert.equal(normalizeResidencyLocale("KO"), "ko");
     assert.equal(normalizeResidencyLocale("ko-KR"), "ko");
@@ -74,7 +75,8 @@ describe("decideWindowCloseResidency", () => {
     });
   });
 
-  test("localizes the first-close notice in EN and KO (via input.locale or optional locale arg)", () => {
+  test("uses the active native catalog for the first-close notice", () => {
+    setDesktopUiStrings({ locale: "ko", strings: { residencyNotice: "GOAT가 메뉴 막대에서 계속 실행 중이에요 · 설정에서 변경" } });
     const koFromInput = decideWindowCloseResidency({
       residencyEnabled: true,
       firstCloseNoticeShown: false,
@@ -101,6 +103,7 @@ describe("decideWindowCloseResidency", () => {
       "GOAT가 메뉴 막대에서 계속 실행 중이에요 · 설정에서 변경",
     );
 
+    setDesktopUiStrings({ locale: "en", strings: {} });
     const enFallback = decideWindowCloseResidency({
       residencyEnabled: true,
       firstCloseNoticeShown: false,
@@ -232,7 +235,8 @@ describe("decideActiveRunQuitPrompt", () => {
     );
   });
 
-  test("localizes active-run quit prompts in EN and KO for 1, many, and unknown counts", () => {
+  test("uses the active native catalog for 1, many, and unknown counts", () => {
+    setDesktopUiStrings({ locale: "ko", strings: { residencyQuitOne: "실행 중인 작업 1개가 중단돼요", residencyQuitOther: "실행 중인 작업 {count}개가 중단돼요", residencyQuitUnknown: "실행 중인 작업이 중단될 수 있어요", residencyKeep: "백그라운드에서 계속 실행", residencyQuit: "종료" } });
     assert.deepEqual(
       decideActiveRunQuitPrompt({
         activeRunCount: 1,
@@ -283,6 +287,7 @@ describe("decideActiveRunQuitPrompt", () => {
       },
     );
 
+    setDesktopUiStrings({ locale: "en", strings: {} });
     assert.deepEqual(
       decideActiveRunQuitPrompt({
         activeRunCount: 2,

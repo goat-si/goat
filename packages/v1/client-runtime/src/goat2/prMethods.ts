@@ -1,3 +1,4 @@
+import { getGoat2PullRequestPermissions } from "./prMethods.writes.ts";
 import {
   GitCommandError,
   ProjectId,
@@ -56,6 +57,7 @@ import {
 import { wireThread } from "./remoteThreadIdentity.ts";
 import {
   Goat2CommandError,
+  Goat2HostStatusTimeoutError,
   Goat2ReadError,
   Goat2ResultUnknownError,
   Goat2WireClosedError,
@@ -408,7 +410,7 @@ export function getGoat2PullRequestSummary(
 export function getGoat2PullRequestDetail(
   wire: Goat2Wire,
   input: PullRequestRef & { readonly threadId?: string },
-): Effect.Effect<PullRequestDetail, PullRequestOperationError | PullRequestUnavailableError> {
+): Effect.Effect<PullRequestDetail, PullRequestOperationError | PullRequestUnavailableError | import("./wire.ts").Goat2HostStatusTimeoutError | import("./wire.ts").Goat2WireClosedError | import("./wire.ts").Goat2WireError> {
   return resolveProjectCwd(wire, input, "detail").pipe(
     Effect.flatMap((cwd) =>
       withRefresh(wire, input, (refresh) =>
@@ -435,9 +437,12 @@ export function getGoat2PullRequestDetail(
                 }),
               );
             }
-            return Effect.sync(() => toV1PullRequestDetail(input, cwd, detail));
+            const adapted = toV1PullRequestDetail(input, cwd, detail);
+            return wire.awaitPullRequestMethod("pull_request_capabilities").pipe(
+              Effect.flatMap((supported) => supported ? getGoat2PullRequestPermissions(wire, input, adapted) : Effect.succeed(adapted)),
+            );
           }),
-          Effect.mapError((error) => mapPullRequestError("detail", error)),
+          Effect.mapError((error) => error instanceof Goat2HostStatusTimeoutError || error instanceof Goat2WireClosedError || error instanceof Goat2WireError ? error : mapPullRequestError("detail", error)),
         ),
     ),
   );
@@ -468,7 +473,7 @@ export function getGoat2PullRequestPreview(
 export function getGoat2PullRequestChecks(
   wire: Goat2Wire,
   input: PullRequestRef & { readonly threadId?: string },
-): Effect.Effect<PullRequestChecks | null, PullRequestOperationError | PullRequestUnavailableError> {
+) {
   return getGoat2PullRequestDetail(wire, input).pipe(
     Effect.map((detail) =>
       Schema.decodeUnknownSync(PullRequestChecks)({
@@ -986,6 +991,9 @@ export function listGoat2PullRequests(
         .command({
           type: "pull_request_list",
           cwd: target.workspaceRoot,
+          // Older hosts reject the new field. The v1 RPC has no refresh intent, so request a
+          // fresh list on capable hosts for every list call, including pull-to-refresh.
+          ...(wire.supportsPullRequestMethod("pull_request_list") ? { refresh: true } : {}),
           ...(input.threadId ? { threadId: input.threadId } : {}),
           ...(hostFilter !== undefined ? { host: hostFilter } : {}),
           ...(query !== undefined ? { query } : {}),

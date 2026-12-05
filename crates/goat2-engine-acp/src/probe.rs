@@ -460,6 +460,7 @@ pub(crate) fn probe_spec(
 ) -> goat2_engine_api::SessionSpec {
     use goat2_contracts::{EngineConfig, ModelSelection, ProviderInstanceId, RuntimeMode};
     goat2_engine_api::SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: "provider-probe".into(),
         engine: EngineConfig {
             interaction_mode: None,

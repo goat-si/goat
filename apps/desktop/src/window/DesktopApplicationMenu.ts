@@ -1,3 +1,4 @@
+import { desktopText, type DesktopTranslator } from "../i18n/desktopText.ts";
 // Lifted from GOAT v1 apps/desktop/src/window/DesktopApplicationMenu.ts (adapted): same template,
 // order, labels and accelerators, without the items whose features GOAT 2 does not have yet
 // (Check for Updates, Settings..., Paste as Text, "Let GOAT Use a Browser Tab…"). v1's
@@ -20,6 +21,7 @@ export interface DesktopApplicationMenuActions {
 
 export function buildApplicationMenuTemplate(
   actions: DesktopApplicationMenuActions,
+  t: DesktopTranslator = desktopText,
 ): MenuItemConstructorOptions[] {
   const { displayName, platform } = actions;
   const zoomClick = (direction: MainWindowZoomDirection) => () => actions.zoomMain(direction);
@@ -31,33 +33,33 @@ export function buildApplicationMenuTemplate(
     template.push({
       label: displayName,
       submenu: [
-        { role: "about", label: `About ${displayName}` },
+        { role: "about", label: t("about", { name: displayName }) },
         ...(actions.checkForUpdates
-          ? [{ label: "Check for Updates…", click: actions.checkForUpdates }]
+          ? [{ label: t("checkUpdates"), click: actions.checkForUpdates }]
           : []),
         { type: "separator" },
         { role: "services" },
         { type: "separator" },
-        { role: "hide", label: `Hide ${displayName}` },
+        { role: "hide", label: t("hide", { name: displayName }) },
         { role: "hideOthers" },
         { role: "unhide" },
         { type: "separator" },
-        { role: "quit", label: `Quit ${displayName}` },
+        { role: "quit", label: t("quitNamed", { name: displayName }) },
       ],
     });
   }
 
   template.push(
     {
-      label: "File",
+      label: t("file"),
       submenu: [
-        { label: "Start Host", click: actions.startHost },
-        { label: "Restart GOAT Host…", click: actions.restartHost },
+        { label: t("startHost"), click: actions.startHost },
+        { label: t("restartHost"), click: actions.restartHost },
         ...(platform !== "darwin" && actions.checkForUpdates
-          ? [{ label: "Check for Updates…", click: actions.checkForUpdates }]
+          ? [{ label: t("checkUpdates"), click: actions.checkForUpdates }]
           : []),
         {
-          label: "Close Developer Tools",
+          label: t("closeDevTools"),
           accelerator: "CmdOrCtrl+W",
           visible: false,
           click: () => {
@@ -69,12 +71,12 @@ export function buildApplicationMenuTemplate(
         },
         // Cmd/Ctrl+W belongs to the renderer's tab close; it must never close the window.
         platform === "darwin"
-          ? { label: "Close Window", click: (_item, window) => window?.close() }
+          ? { label: t("closeWindow"), click: (_item, window) => window?.close() }
           : { role: "quit" },
       ],
     },
     {
-      label: "Edit",
+      label: t("edit"),
       submenu: [
         { role: "undo" },
         { role: "redo" },
@@ -89,7 +91,7 @@ export function buildApplicationMenuTemplate(
           ? [
               { type: "separator" as const },
               {
-                label: "Speech",
+                label: t("speech"),
                 submenu: [{ role: "startSpeaking" as const }, { role: "stopSpeaking" as const }],
               },
             ]
@@ -97,25 +99,25 @@ export function buildApplicationMenuTemplate(
       ],
     },
     {
-      label: "View",
+      label: t("view"),
       submenu: [
         /* Native reload/DevTools/zoom roles target focused guests; these commands must target the app. */
-        { label: "Reload", accelerator: "CmdOrCtrl+R", click: mainContentsClick("reload") },
+        { label: t("reload"), accelerator: "CmdOrCtrl+R", click: mainContentsClick("reload") },
         {
-          label: "Force Reload",
+          label: t("forceReload"),
           accelerator: "Shift+CmdOrCtrl+R",
           click: mainContentsClick("forceReload"),
         },
         {
-          label: "Toggle Developer Tools",
+          label: t("toggleDevTools"),
           accelerator: platform === "darwin" ? "Alt+Command+I" : "Ctrl+Shift+I",
           click: mainContentsClick("toggleDevTools"),
         },
         { type: "separator" },
-        { label: "Actual Size", accelerator: "CmdOrCtrl+0", click: zoomClick("reset") },
-        { label: "Zoom In", accelerator: "CmdOrCtrl+=", click: zoomClick("in") },
+        { label: t("actualSize"), accelerator: "CmdOrCtrl+0", click: zoomClick("reset") },
+        { label: t("zoomIn"), accelerator: "CmdOrCtrl+=", click: zoomClick("in") },
         {
-          label: "Zoom In",
+          label: t("zoomIn"),
           accelerator: "CmdOrCtrl+Plus",
           visible: false,
           click: zoomClick("in"),
@@ -123,29 +125,29 @@ export function buildApplicationMenuTemplate(
         ...(platform === "darwin"
           ? [
               {
-                label: "Zoom In",
+                label: t("zoomIn"),
                 accelerator: "CmdOrCtrl+Shift+=",
                 visible: false,
                 click: zoomClick("in"),
               },
             ]
           : []),
-        { label: "Zoom Out", accelerator: "CmdOrCtrl+-", click: zoomClick("out") },
+        { label: t("zoomOut"), accelerator: "CmdOrCtrl+-", click: zoomClick("out") },
         // Keypad codes do not match number-row accelerators.
         {
-          label: "Actual Size",
+          label: t("actualSize"),
           accelerator: "CmdOrCtrl+num0",
           visible: false,
           click: zoomClick("reset"),
         },
         {
-          label: "Zoom In",
+          label: t("zoomIn"),
           accelerator: "CmdOrCtrl+numadd",
           visible: false,
           click: zoomClick("in"),
         },
         {
-          label: "Zoom Out",
+          label: t("zoomOut"),
           accelerator: "CmdOrCtrl+numsub",
           visible: false,
           click: zoomClick("out"),
@@ -157,6 +159,7 @@ export function buildApplicationMenuTemplate(
     {
       // Electron's default Window submenu adds a Ctrl+W close role off macOS.
       role: "windowMenu",
+      label: t("windowMenu"),
       submenu: [
         { role: "minimize" },
         { role: "zoom" },
