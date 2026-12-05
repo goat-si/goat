@@ -16,6 +16,8 @@ import { modelRef, sameModel } from "./modelRef.ts";
 import { cuaMcpServerName, formatOpenCode2Approval, goatMcpServerName, permissionKind, permissionReply, sessionRules, type Rule } from "./permissions.ts";
 import { projectToolCompletion } from "./project.ts";
 import { startOpenCode2Runtime, type OpenCode2Runtime } from "./runtime.ts";
+import { bounded, delay, type OpenCode2Delay } from "./timing.ts";
+import { GoatInstructionsEntry } from "./goatEntry.ts";
 export { formatOpenCode2Approval } from "./permissions.ts";
 
 // reported: steer_updated completed already went out when the stream showed the delivery.
@@ -24,24 +26,7 @@ type Tool = { name: string; messageId: string; input: Record<string, unknown>; c
 type Detached = { childId: string; turnId: string; id: string; tool: Tool; texts: Map<string, string>; ambiguous?: boolean };
 type Turn = { id: string; promptId: string; admitted: boolean; draining: boolean; queue: V2Event[]; queueBytes: number; takenWakeKeys?: string[]; takingWake?: boolean; wakeStarted?: boolean; priorWakeEvents?: Set<string>; priorWakeTerminals?: Set<string>; steers: Map<string, Steer>; settled: Set<string>; running: boolean; awaitingStart: boolean; held?: TurnOutcome; interrupted: boolean; stopping: boolean; admissionCancelled: ReturnType<typeof Promise.withResolvers<void>>; finished: ReturnType<typeof Promise.withResolvers<void>>; settlement?: AbortController; projection: OpenCode2Projection; tools: Map<string, Tool>; completedTools: Set<string> };
 type Pending = ({ type: "permission"; value: PermissionRequest } | { type: "form"; value: FormInfo }) & { answering?: boolean };
-export type OpenCode2Delay = (milliseconds: number, signal: AbortSignal) => Promise<void>;
-const delay: OpenCode2Delay = (milliseconds, signal) => new Promise((resolve, reject) => {
-  const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); }, milliseconds);
-  const abort = () => { clearTimeout(timer); signal.removeEventListener("abort", abort); reject(new Error("cancelled")); };
-  signal.addEventListener("abort", abort, { once: true }); if (signal.aborted) abort();
-});
-async function bounded<T>(milliseconds: number, parent: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const controller = new AbortController();
-  const cancel = () => controller.abort();
-  parent?.addEventListener("abort", cancel, { once: true }); if (parent?.aborted) cancel();
-  const timer = setTimeout(cancel, milliseconds); timer.unref();
-  const aborted = new Promise<never>((_, reject) => {
-    const fail = () => reject(new Error("OpenCode 2 operation cancelled or timed out"));
-    controller.signal.addEventListener("abort", fail, { once: true }); if (controller.signal.aborted) fail();
-  });
-  try { if (controller.signal.aborted) return await aborted; return await Promise.race([run(controller.signal), aborted]); }
-  finally { clearTimeout(timer); parent?.removeEventListener("abort", cancel); controller.abort(); }
-}
+export type { OpenCode2Delay } from "./timing.ts";
 const clearRejections = new Set(["InvalidRequestError", "ConflictError", "UnauthorizedError", "CommandNotFoundError", "SkillNotFoundError"]);
 function rejected(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
@@ -65,10 +50,9 @@ export class OpenCode2Session implements EngineSession {
   private readonly runtime: OpenCode2Runtime;
   private readonly host: EngineHost;
   private readonly params: InitializeParams;
-  /** GOAT's instructions: written to the server's "goat" instructions entry before every turn; session.withdraw_memory replaces them. */
+  /** GOAT's instructions, written to the server's "goat" instructions entry before every turn; withdrawMemory replaces them. */
   private instructions: Instructions | null | undefined;
-  /** The last write of the "goat" instructions entry (settled either way): writes go out one at a time, in call order. */
-  private entryWrite: Promise<void> = Promise.resolve();
+  private readonly goatEntry: GoatInstructionsEntry;
   private readonly timer: OpenCode2Delay;
   private readonly shutdownSignal = new AbortController();
   private readonly requests = new Map<string, Pending>();
@@ -109,7 +93,7 @@ export class OpenCode2Session implements EngineSession {
   /** Resume cancels GOAT steers left in the durable inbox, so unread steers are taken back. */
   readonly unreadSteersCancelledOnExit = true;
   private constructor(runtime: OpenCode2Runtime, params: InitializeParams, host: EngineHost, id: string, model: ModelRef | undefined, catalog: ModelInfo[], wait: OpenCode2Delay) {
-    this.runtime = runtime; this.params = params; this.instructions = params.instructions; this.host = safeHost(host, params, runtime.redactionSecrets ?? []); this.engineRef = id; this.nativeModel = model; this.timer = wait;
+    this.runtime = runtime; this.params = params; this.instructions = params.instructions; this.host = safeHost(host, params, runtime.redactionSecrets ?? []); this.engineRef = id; this.goatEntry = new GoatInstructionsEntry(runtime, id); this.nativeModel = model; this.timer = wait;
     this.settings = { modelSelection: params.modelSelection, runtimeMode: params.runtimeMode, ...(params.interactionMode !== undefined ? { interactionMode: params.interactionMode } : {}) }; this.first = params.resume === null;
     for (const entry of catalog) this.catalog.set(`${entry.providerID}/${entry.id}`, entry);
   }
@@ -808,34 +792,11 @@ export class OpenCode2Session implements EngineSession {
     return { status: "accepted" as const, turnId: id };
     } finally { this.starting = false; }
   }
-  /** Writes the server's "goat" instructions entry after any earlier write of it has settled, so the last call's value lands last. */
-  private writeGoatEntry(value: string, signal: AbortSignal): Promise<void> {
-    const write = this.entryWrite.then(() => {
-      if (signal.aborted) throw new Error("OpenCode 2 instructions write cancelled");
-      const aborted = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new Error("OpenCode 2 instructions write cancelled")), { once: true }));
-      return Promise.race([this.runtime.client.session.instructions.entry.put({ sessionID: this.engineRef, key: "goat", value }, { signal }), aborted]);
-    }).then(() => undefined);
-    this.entryWrite = write.catch(() => undefined);
-    return write;
-  }
-  /**
-   * P0-01.8 (GOAT 1 #3973): the server keeps GOAT's instructions in the session's "goat" entry and
-   * its own background work reads them, so memory going off rewrites that entry at once (bounded,
-   * 10 s) with the instructions built without memory, or "" when there are none. Later turns write
-   * the replacement too. GOAT 1 clears its memory entry only inside a turn
-   * (packages/provider-opencode/src/server/v2/adapter.ts:3287-3306).
-   */
+  /** P0-01.8: the server's background work reads the "goat" entry: rewrite it now, without memory ("" for none; goatEntry.ts). */
   async withdrawMemory(instructions: Instructions | null) {
     this.instructions = instructions;
     if (this.closed) throw new HelperError("transport", "OpenCode 2 session is closed");
-    const controller = new AbortController(); const stop = () => controller.abort();
-    this.shutdownSignal.signal.addEventListener("abort", stop, { once: true });
-    try {
-      await Promise.race([
-        this.writeGoatEntry(instructions?.appendSystemPrompt ?? "", controller.signal).catch(() => { throw new HelperError("transport", "OpenCode 2 could not replace GOAT's instructions"); }),
-        this.timer(10_000, controller.signal).then(() => { throw new HelperError("transport", "OpenCode 2 did not replace GOAT's instructions within 10 s"); }),
-      ]);
-    } finally { this.shutdownSignal.signal.removeEventListener("abort", stop); controller.abort(); }
+    await this.goatEntry.replace(instructions?.appendSystemPrompt ?? "", this.timer, this.shutdownSignal.signal);
   }
   async startTurn(inputs: ReadonlyArray<EngineInput>, settings: TurnSettings) {
     if (this.closed || this.active || this.starting || this.uncertain || this.recovering || this.discardingWake || this.awaitingCancelledForm) return { status: "declined" as const, reason: "OpenCode 2 session is not ready for a new turn" };
@@ -854,7 +815,7 @@ export class OpenCode2Session implements EngineSession {
         try { await this.ensureMcp(); } catch { throw new HelperError("start_failed", "OpenCode 2 could not connect the GOAT MCP server"); }
         if (this.closed) return { status: "declined" as const, reason: "OpenCode 2 session is closed" };
         const goat = this.instructions?.appendSystemPrompt;
-        if (goat) await bounded(10_000, this.shutdownSignal.signal, (signal) => this.writeGoatEntry(goat, signal));
+        if (goat) await bounded(10_000, this.shutdownSignal.signal, (signal) => this.goatEntry.write(goat, signal));
         if (this.mcpFresh && olderThan226(this.runtime.version)) await this.timer(250, this.shutdownSignal.signal);
         this.mcpFresh = false;
         const prompt = await buildOpenCode2Prompt(inputs, this.first ? this.instructions?.firstMessagePreamble : null);

@@ -93,7 +93,7 @@ turn start would carry them). No `goat2-contracts` change.
 - Helper protocol: request `session.withdraw_memory {instructions: {appendSystemPrompt, firstMessagePreamble} or
   null}`, answered `{}` or an error (`apps/engine-helper/PROTOCOL.md`; `EngineSession.withdrawMemory` in
   `engine.ts`, required for every engine). OpenCode 2 rewrites the `goat` entry with the replacement's
-  `appendSystemPrompt` or `""` when there is none, bounded at 10 s (the session's injectable timer), after any
+  `appendSystemPrompt` or `""` when there is none, bounded at 10 s (the session's injectable timer; `opencode2/goatEntry.ts`), after any
   entry write already in flight (writes of the entry go one at a time, in call order, so the replacement lands
   last), and later turns write the replacement. OpenCode 1.x replaces the instructions it sends as `system` with
   every prompt and steer; Cursor and Muse replace the preamble they would prepend to the first prompt (nothing once
