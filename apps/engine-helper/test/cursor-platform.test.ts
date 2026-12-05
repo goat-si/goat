@@ -1,5 +1,5 @@
 // win-arm64: @cursor/sdk ships no native @cursor/sdk-win32-arm64 package, so the Cursor engine reports that plainly
-// instead of failing inside the SDK loader (docs/backlog/P1.md "Windows win-arm64 missing @cursor/sdk-win32-arm64").
+// instead of failing inside the SDK loader.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";

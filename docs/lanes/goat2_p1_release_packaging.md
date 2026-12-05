@@ -17,3 +17,5 @@ node --test apps/engine-helper/test/cursor-platform.test.ts scripts/release/{ass
 GOAT 1 pins the same SDK in `packages/provider-cursor/package.json:52`. Its builder emits AppImage and Debian packages in `scripts/build-desktop-artifact.ts:3098`. The release verifier lists both architectures in `scripts/lib/release-verify.ts:506` and defines the version-free AppImage name used for in-place updates at line 513.
 
 **Owner item.** Windows Authenticode signing requires the owner's certificate.
+
+The s1 SDK check passed all three tests. The independent review of s1 and s2 (`d49e10571d9c`) found no P0/P1 issues. The Windows workflow installs the exact NSIS artifact immediately before passing the installation directory to verification. A standalone caller remains responsible for supplying the corresponding installation. The existing host-only report cannot satisfy assembly’s desktop inventory.
