@@ -168,6 +168,24 @@ describe("remote cards (R-D)", () => {
     expect(Object.keys(s.cards).sort()).toEqual([remoteKey("fresh-m2", "m2"), "local", remoteKey("on-m3", "m3")].sort());
     expect(s.cardCursor?.remotes?.map((r) => r.nodeId)).toEqual(["m2", "m3"]);
   });
+
+  // Owner bug report 2026-12-05 (docs/lanes/goat2_fleet_scale_100.md F1): a machine the client never had cards from
+  // starts work after the subscription caught up; its host link comes up and the host sends that machine's reset, its
+  // running card, then a catch-up naming it (the order goat2-host's pen_links integration test records). The card is in
+  // the store at once and the machine settles, with no resubscribe or reload.
+  it("a machine that starts work after the catch-up shows its running card at once and settles without a resubscribe", () => {
+    const { t, client, sub } = caughtUp();
+    const subscribes = t.sent.filter((f) => f.type === "subscribe_cards").length;
+    t.emit({ type: "cards_reset", subId: sub.subId, reason: "epoch_changed", epoch: "r4", machine: { nodeId: "m4", name: "Machine m4" } });
+    t.emit({ type: "card_changed", subId: sub.subId, card: { ...card("busy-m4", 1, "m4"), status: "running" } as ThreadCard });
+    const live = client.getSnapshot().state.cards[remoteKey("busy-m4", "m4")];
+    expect(live?.status).toBe("running");
+    t.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e1", cardSeq: 1, remotes: [{ nodeId: "m2", epoch: "r2", cardSeq: 7 }, { nodeId: "m3", epoch: "r3", cardSeq: 3 }, { nodeId: "m4", epoch: "r4", cardSeq: 1 }] } });
+    const s = client.getSnapshot().state;
+    expect(cardsSettled(s)).toBe(true);
+    expect(Object.keys(s.cards)).toContain(remoteKey("on-m2", "m2"));
+    expect(t.sent.filter((f) => f.type === "subscribe_cards").length).toBe(subscribes);
+  });
 });
 
 describe("notification readers while a machine replays (R-D review round 2)", () => {
