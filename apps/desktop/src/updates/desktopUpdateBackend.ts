@@ -55,7 +55,7 @@ const ALLOWED_INSTALLER_EXTENSIONS_BY_PLATFORM: Readonly<
 > = {
   darwin: [".dmg", ".pkg"],
   win32: [".exe", ".msi", ".msix"],
-  linux: [".appimage", ".deb", ".rpm", ".tar.gz"],
+  linux: [".appimage", ".deb", ".rpm"],
 };
 
 export interface ResolveDesktopReleasePublicKeysInput {
@@ -415,6 +415,9 @@ export async function validateVerifiedArtifactForInstall(
 
   if (!isAllowedInstallerFileName(resolvedFile, platform)) {
     throw new UpdateDiagnostic("updateDiagnostic76", { v1: String(platform) });
+  }
+  if (platform === "linux" && resolvedFile.toLowerCase().endsWith(".deb")) {
+    throw new UpdateDiagnostic("updateLinuxManualInstall");
   }
 }
 

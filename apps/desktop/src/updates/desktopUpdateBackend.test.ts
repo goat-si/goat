@@ -428,6 +428,39 @@ describe("createDesktopUpdaterBackend", () => {
     assert.equal(ipcMain.handlers.size, 0);
   });
 
+  for (const extension of ["tar.gz", "deb"]) it(`rejects a signed Linux ${extension} through the normal install entry`, async () => {
+    const dir = await makeTempDir();
+    const execPath = join(dir, "goat2-desktop");
+    await writeFile(execPath, "binary");
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const fixture = makeSignedFixture(Buffer.from("signed archive"), {
+      fileName: `goat2-1.2.0-linux-x64.${extension}`, signWith: privateKey,
+    });
+    const ipcMain = new FakeIpcMain();
+    let opened = false;
+    let quit = false;
+    const backend = createDesktopUpdaterBackend({
+      appVersion: "1.0.0", isPackaged: false, isDevChannel: false,
+      userDataDir: join(dir, "user"), execPath, platform: "linux", arch: "x64",
+      env: { GOAT2_UPDATE_FEED_URL: "https://updates.example.com/desktop", GOAT2_RELEASE_PUBLIC_KEY: publicKey.export({ type: "spki", format: "pem" }).toString() },
+      fetch: fixture.fetch, runningWork: makeIdleWork(), ipcMain,
+      isTrustedInvoke: (event) => event === trustedEvent, getBroadcastTargets: () => [],
+      askInstall: async () => "now", openVerifiedArtifact: async () => { opened = true; return ""; },
+      quitApp: () => { quit = true; }, autoDownload: false,
+    });
+    backend.configure();
+    try {
+      await ipcMain.invoke(IPC_CHANNELS.UPDATE_CHECK, trustedEvent);
+      const download = await ipcMain.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD, trustedEvent) as { completed: boolean };
+      assert.equal(download.completed, true);
+      const install = await ipcMain.invoke(IPC_CHANNELS.UPDATE_INSTALL, trustedEvent) as { completed: boolean; state: DesktopUpdateState };
+      assert.equal(install.completed, false);
+      assert.equal(install.state.errorContext, "install");
+      assert.equal(opened, false);
+      assert.equal(quit, false);
+    } finally { backend.dispose(); }
+  });
+
   it("verifies via GOAT2_RELEASE_PUBLIC_KEY_PATH and runs installOnQuit without recursive quitApp", async () => {
     const dir = await makeTempDir();
     const userDataDir = join(dir, "userData");

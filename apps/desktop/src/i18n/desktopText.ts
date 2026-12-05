@@ -298,6 +298,7 @@ export const DESKTOP_TEXT_EN = {
   updateDiagnostic75: "Downloaded update artifact real path escapes the updater cache directory.",
   updateDiagnostic76: "Refusing to launch unsupported desktop update artifact type for {v1}.",
   updateDiagnostic77: "Failed to open verified desktop update installer: {v1}",
+  updateLinuxManualInstall: "Automatic Debian installation is unavailable. Download and install the package from the GOAT 2 releases page using your package manager.",
   windowMenu: "Window",
   updateArtifactUrlInvalid: "Update manifest artifact URL is invalid.",
   updateNoTrustedKeys: "No trusted public keys are configured to verify the update signature.",
