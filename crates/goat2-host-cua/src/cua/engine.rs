@@ -818,6 +818,9 @@ pub struct CuaAppEngine {
     respawn_cap_override: std::sync::RwLock<Option<(usize, Duration)>>,
     #[cfg(test)]
     turn_ended_timeout_override: std::sync::RwLock<Option<Duration>>,
+    /// Test-only: replaces the call deadline around driver startup with a trigger the test fires.
+    #[cfg(test)]
+    startup_deadline_trigger: std::sync::RwLock<Option<Arc<tokio::sync::Notify>>>,
     /// Optional explicit driver transport override (used by tests or unpackaged opt-out).
     transport_override: std::sync::RwLock<Option<DriverTransport>>,
     /// Most recent driver startup phase reached (for exact timeout diagnostics).
@@ -1741,6 +1744,8 @@ impl CuaAppEngine {
             respawn_cap_override: std::sync::RwLock::new(None),
             #[cfg(test)]
             turn_ended_timeout_override: std::sync::RwLock::new(None),
+            #[cfg(test)]
+            startup_deadline_trigger: std::sync::RwLock::new(None),
             transport_override: std::sync::RwLock::new(None),
             startup_phase: Arc::new(StartupPhaseTracker::new(DriverStartupPhase::Resolve)),
             cursor_emitter: Arc::new(tokio::sync::Mutex::new(HostCursorEmitter::new())),
@@ -1861,6 +1866,37 @@ impl CuaAppEngine {
             return d;
         }
         TURN_ENDED_TIMEOUT
+    }
+
+    /// Bounds driver startup by the call deadline. Tests may install a trigger instead
+    /// (`startup_deadline_trigger`) so they fire the deadline only after the fake driver proved
+    /// the phase it reached; outside tests this is exactly `timeout_at(deadline, start)`.
+    async fn start_within_deadline<F: std::future::Future>(
+        &self,
+        deadline: tokio::time::Instant,
+        start: F,
+    ) -> Result<F::Output, tokio::time::error::Elapsed> {
+        #[cfg(test)]
+        {
+            let trigger = self
+                .startup_deadline_trigger
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(trigger) = trigger {
+                return tokio::select! {
+                    biased;
+                    out = start => Ok(out),
+                    () = trigger.notified() => {
+                        // The same error type the timer gives, so the caller takes its deadline path.
+                        Err(tokio::time::timeout(Duration::ZERO, std::future::pending::<()>())
+                            .await
+                            .expect_err("a zero timeout on a pending future elapses"))
+                    }
+                };
+            }
+        }
+        tokio::time::timeout_at(deadline, start).await
     }
 
     fn startup_timeout_error(phase: DriverStartupPhase) -> AppError {
@@ -3646,25 +3682,26 @@ impl CuaAppEngine {
             }
         });
         self.startup_phase.set(DriverStartupPhase::Spawn);
-        let started = tokio::time::timeout_at(
-            deadline,
-            CuaDriver::start_with_transport_and_phase(
-                &launch,
-                transport,
-                &manifest,
-                DriverCallbacks {
-                    on_emergency_stop: Some(on_emergency_stop),
-                    on_human_input: Some(on_human_input),
-                },
-                &mask_env,
-                Some(&self.startup_phase),
-            ),
-        )
-        .await
-        .map_err(|_| {
-            self.record_zero_rt_crash(inner);
-            late()
-        })?;
+        let started = self
+            .start_within_deadline(
+                deadline,
+                CuaDriver::start_with_transport_and_phase(
+                    &launch,
+                    transport,
+                    &manifest,
+                    DriverCallbacks {
+                        on_emergency_stop: Some(on_emergency_stop),
+                        on_human_input: Some(on_human_input),
+                    },
+                    &mask_env,
+                    Some(&self.startup_phase),
+                ),
+            )
+            .await
+            .map_err(|_| {
+                self.record_zero_rt_crash(inner);
+                late()
+            })?;
         let driver = started.map_err(|e| {
             let phase = self.startup_phase.get();
             tracing::warn!(
@@ -15487,17 +15524,19 @@ while True:
             .unwrap();
         // Each fake driver proves it reached its phase with a marker file, then blocks on stdin
         // (it exits when the engine drops it; kill_on_drop also stops it) and never advances.
-        // The test waits in real time, bounded and while the call is pending, for the marker and
-        // for the engine to report the intended phase; only then can the call deadline fire.
-        // Ordering: readiness bound (30 s) < call deadline (40 s) < daemon handshake limit (60 s,
-        // raised from 10 s for this thread only) so the error is the startup timeout naming the
-        // phase. Once readiness is proven the phase cannot change, so the test pauses tokio's
-        // clock and the deadline arrives in virtual time instead of 40 real seconds.
+        // The call starts with no live deadline: the engine's startup deadline is replaced by a
+        // test trigger (`startup_deadline_trigger`) and the context deadline is an hour away. The
+        // test waits in real time, bounded and while the call is pending, for the marker and for
+        // the engine to report the intended phase, and only then fires the deadline. The
+        // phase-naming timeout message proves the call-deadline path ran: a handshake timeout
+        // would say the driver did not start. The handshake limit is raised from 10 s to 60 s for
+        // this thread (guard restores it), above the 30 s readiness bound, so a slow fake under
+        // load is never cut off by it before it proves readiness.
         const READY_BOUND: Duration = Duration::from_secs(30);
-        const CALL_DEADLINE: Duration = Duration::from_secs(40);
-        crate::cua::driver::set_daemon_start_timeout_for_current_thread(Some(
+        const NO_LIVE_DEADLINE: Duration = Duration::from_secs(3600);
+        let _start_timeout = crate::cua::driver::override_daemon_start_timeout_for_current_thread(
             Duration::from_secs(60),
-        ));
+        );
 
         // Phase 1: spawned, never binds its socket -> endpoint_ready timeout.
         let started = dir.path().join("slow-endpoint.started");
@@ -15523,8 +15562,10 @@ select.select([sys.stdin], [], [], 60)
             None,
             Arc::new(Desk::default()),
         );
+        let trigger1 = Arc::new(tokio::sync::Notify::new());
+        *engine1.startup_deadline_trigger.write().unwrap() = Some(trigger1.clone());
         let mut c1 = startup_ctx();
-        c1.deadline = tokio::time::Instant::now() + CALL_DEADLINE;
+        c1.deadline = tokio::time::Instant::now() + NO_LIVE_DEADLINE;
         let call1 = engine1.call(c1, AppMethod::ListApps, json!({}));
         tokio::pin!(call1);
         let ready1 = tokio::time::timeout(READY_BOUND, async {
@@ -15542,9 +15583,8 @@ select.select([sys.stdin], [], [], 60)
             ),
             seen = ready1 => seen.expect("fake driver did not start within the readiness bound"),
         }
-        tokio::time::pause();
+        trigger1.notify_one();
         let err1 = call1.await.unwrap_err();
-        tokio::time::resume();
         assert_eq!(
             engine1.last_startup_phase(),
             DriverStartupPhase::EndpointReady
@@ -15583,8 +15623,10 @@ select.select([sys.stdin], [], [], 60)
             None,
             Arc::new(Desk::default()),
         );
+        let trigger2 = Arc::new(tokio::sync::Notify::new());
+        *engine2.startup_deadline_trigger.write().unwrap() = Some(trigger2.clone());
         let mut c2 = startup_ctx();
-        c2.deadline = tokio::time::Instant::now() + CALL_DEADLINE;
+        c2.deadline = tokio::time::Instant::now() + NO_LIVE_DEADLINE;
         let call2 = engine2.call(c2, AppMethod::ListApps, json!({}));
         tokio::pin!(call2);
         let ready2 = tokio::time::timeout(READY_BOUND, async {
@@ -15601,10 +15643,8 @@ select.select([sys.stdin], [], [], 60)
             ),
             seen = ready2 => seen.expect("fake driver did not bind within the readiness bound"),
         }
-        tokio::time::pause();
+        trigger2.notify_one();
         let err2 = call2.await.unwrap_err();
-        tokio::time::resume();
-        crate::cua::driver::set_daemon_start_timeout_for_current_thread(None);
         assert_eq!(engine2.last_startup_phase(), DriverStartupPhase::Metadata);
         assert!(
             err2.message().contains("metadata"),

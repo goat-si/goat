@@ -862,10 +862,27 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Test-only: overrides [DAEMON_START_TIMEOUT] for driver starts on the current thread.
+/// Test-only: overrides [DAEMON_START_TIMEOUT] for driver starts on the current thread until the
+/// returned guard drops (also on panic), which restores the previous value.
 #[cfg(test)]
-pub(crate) fn set_daemon_start_timeout_for_current_thread(timeout: Option<Duration>) {
-    DAEMON_START_TIMEOUT_OVERRIDE.with(|cell| cell.set(timeout));
+#[must_use = "the override ends when the guard drops"]
+pub(crate) fn override_daemon_start_timeout_for_current_thread(
+    timeout: Duration,
+) -> DaemonStartTimeoutGuard {
+    let previous = DAEMON_START_TIMEOUT_OVERRIDE.with(|cell| cell.replace(Some(timeout)));
+    DaemonStartTimeoutGuard { previous }
+}
+
+#[cfg(test)]
+pub(crate) struct DaemonStartTimeoutGuard {
+    previous: Option<Duration>,
+}
+
+#[cfg(test)]
+impl Drop for DaemonStartTimeoutGuard {
+    fn drop(&mut self) {
+        DAEMON_START_TIMEOUT_OVERRIDE.with(|cell| cell.set(self.previous));
+    }
 }
 
 fn daemon_start_timeout() -> Duration {
