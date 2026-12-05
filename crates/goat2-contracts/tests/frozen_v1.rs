@@ -17,6 +17,10 @@ const ADDED_AFTER_FREEZE: &[(&str, &str)] = &[
         include_str!("fixtures/log_line/goal_updated.json"),
     ),
     (
+        "limit_recovery.updated",
+        include_str!("fixtures/log_line/limit_recovery_updated.json"),
+    ),
+    (
         "input.steering",
         include_str!("fixtures/log_line/input_steering.json"),
     ),
@@ -65,6 +69,7 @@ fn frozen_log_decodes_and_reencodes_unchanged() {
             panic!("{added} fixture is not a known event")
         };
         assert_eq!(line.event.type_tag(), *added);
+        assert_eq!(line.v, line.event.line_version(), "{added} line version");
     }
 }
 

@@ -27,6 +27,10 @@ fn client_ids_are_nonempty_and_bounded_in_utf16() {
 
     for (frame, fields) in [
         (
+            json!({"type":"update_limit_recovery","reqId":"r","clientRequestId":"c","threadId":"t","expectedRunId":"run","resetAt":null,"action":"resume_now"}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
             json!({"type":"create_project","reqId":"r","clientRequestId":"c","title":"t"}),
             vec!["reqId", "clientRequestId"],
         ),

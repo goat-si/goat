@@ -4268,8 +4268,10 @@ pub enum ClientFrame {
     #[schemars(extend("additionalProperties" = false))]
     UpdateLimitRecovery {
         #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
         req_id: String,
         #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
         expected_run_id: RunId,
