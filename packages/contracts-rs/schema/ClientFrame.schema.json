@@ -4799,6 +4799,14 @@
     {
       "additionalProperties": false,
       "properties": {
+        "cloneId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "subId": {
           "maxLength": 256,
           "minLength": 1,
@@ -4827,6 +4835,9 @@
           "minLength": 1,
           "pattern": "\\S",
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "protocol": {
           "$ref": "#/$defs/SourceControlCloneProtocol"
@@ -4873,6 +4884,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -4880,6 +4894,41 @@
         },
         "type": {
           "const": "cancel_project_clone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cloneId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Read the current retained snapshot for one clone on its owning machine.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cloneId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "get_project_clone",
           "type": "string"
         }
       },
@@ -5085,6 +5134,9 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "reqId": {
           "maxLength": 256,
@@ -8467,6 +8519,9 @@
           "minLength": 1,
           "pattern": "\\S",
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "partialPath": {
           "maxLength": 512,

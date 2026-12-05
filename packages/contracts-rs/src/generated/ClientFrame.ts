@@ -157,7 +157,7 @@ machine?: MachineRef, } | { "type": "subscribe_usage", subId: string, } | { "typ
  * its frames (host status `remotePreview`), latest-only, with that machine's Pause,
  * Private and Stop applied before any queued picture. A host before it refuses the field.
  */
-machine?: MachineRef, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "keybindings_get", reqId: string, clientRequestId: string, } | { "type": "keybindings_save", reqId: string, clientRequestId: string, rules: Array<KeybindingEntry>, ifAbsent?: boolean, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_project_clones", subId: string, } | { "type": "clone_project", reqId: string, clientRequestId: string, remoteUrl: string, destinationPath: string, title?: string, protocol?: SourceControlCloneProtocol, } | { "type": "cancel_project_clone", reqId: string, clientRequestId: string, cloneId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
+machine?: MachineRef, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "keybindings_get", reqId: string, clientRequestId: string, } | { "type": "keybindings_save", reqId: string, clientRequestId: string, rules: Array<KeybindingEntry>, ifAbsent?: boolean, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_project_clones", subId: string, machine?: MachineRef, cloneId?: string, } | { "type": "clone_project", reqId: string, clientRequestId: string, remoteUrl: string, destinationPath: string, title?: string, protocol?: SourceControlCloneProtocol, machine?: MachineRef, } | { "type": "cancel_project_clone", reqId: string, clientRequestId: string, cloneId: string, machine?: MachineRef, } | { "type": "get_project_clone", reqId: string, clientRequestId: string, cloneId: string, machine?: MachineRef, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
 /**
  * Absent or null: no default model.
  */
@@ -173,7 +173,7 @@ pinned?: boolean,
 /**
  * Archived projects leave pickers; threads and files are kept.
  */
-archived?: boolean, } | { "type": "delete_project", reqId: string, clientRequestId: string, projectId: ProjectId, force?: boolean, } | { "type": "open_project_folder", reqId: string, clientRequestId: string, workspaceRoot: string, } | { "type": "subscribe_host_status", subId: string, } | { "type": "update_settings", reqId: string, clientRequestId: string, goatBotAlerts?: GoatBotAlertsKnown,
+archived?: boolean, } | { "type": "delete_project", reqId: string, clientRequestId: string, projectId: ProjectId, force?: boolean, } | { "type": "open_project_folder", reqId: string, clientRequestId: string, workspaceRoot: string, machine?: MachineRef, } | { "type": "subscribe_host_status", subId: string, } | { "type": "update_settings", reqId: string, clientRequestId: string, goatBotAlerts?: GoatBotAlertsKnown,
 /**
  * Absent leaves cleanup settings unchanged.
  */
@@ -538,7 +538,7 @@ offset?: number,
 /**
  * Retry only these remote peer host ids (skipping local and other peers); absent searches local + all connected peers.
  */
-hosts?: Array<string>, } | { "type": "subscribe_terminal", subId: string, terminalId: string, after?: TerminalCursor, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_input", terminalId: string, data: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "browse_directory", reqId: string, clientRequestId: string, partialPath: string, cwd?: string, } | { "type": "workspace_read_file", reqId: string, clientRequestId: string, cwd: string, relativePath: string,
+hosts?: Array<string>, } | { "type": "subscribe_terminal", subId: string, terminalId: string, after?: TerminalCursor, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_input", terminalId: string, data: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "browse_directory", reqId: string, clientRequestId: string, partialPath: string, cwd?: string, machine?: MachineRef, } | { "type": "workspace_read_file", reqId: string, clientRequestId: string, cwd: string, relativePath: string,
 /**
  * An absent file answers `exists: false` with empty contents instead of a refusal.
  */

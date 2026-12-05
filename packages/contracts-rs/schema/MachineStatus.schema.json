@@ -99,6 +99,13 @@
         }
       ]
     },
+    "remoteProjectAdd": {
+      "description": "Capability from the authenticated current connection; absent until a hello is received.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "state": {
       "$ref": "#/$defs/MachineState"
     },
