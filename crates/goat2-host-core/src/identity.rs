@@ -270,12 +270,15 @@ pub async fn set(
             if !owner_signed {
                 return e;
             }
-            let prefix = "Your owner name was saved, but this machine was not renamed:";
             match e {
-                IdentityError::Invalid(t) => IdentityError::Invalid(format!("{prefix} {t}")),
-                IdentityError::Unavailable(t) => {
-                    IdentityError::Unavailable(format!("{prefix} {t}"))
-                }
+                // Pen answered with a refusal: the rename did not happen.
+                IdentityError::Invalid(t) => IdentityError::Invalid(format!(
+                    "Your owner name was saved, but this machine was not renamed: {t}"
+                )),
+                // No answer (timeout, lost connection): Pen may still have taken the rename.
+                IdentityError::Unavailable(t) => IdentityError::Unavailable(format!(
+                    "Your owner name was saved, but GOAT could not confirm whether this machine was renamed: {t}"
+                )),
             }
         };
         let answer = pen_call(

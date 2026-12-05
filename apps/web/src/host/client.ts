@@ -3498,10 +3498,10 @@ export class HostClient {
   }
 
   /** This machine's owner name, machine name and Tailscale-only state (identity_read; never replayed by the host). */
-  async identityRead(): Promise<{ readonly ok: true; readonly value: MachineIdentity } | { readonly ok: false; readonly message: string }> {
+  async identityRead(): Promise<{ readonly ok: true; readonly value: MachineIdentity } | { readonly ok: false; readonly message: string; readonly retryable: boolean }> {
     const result = await this.command({ type: "identity_read" } as CommandBody, newId(), { readOnly: true });
     const value = (result.value as { identity?: MachineIdentity } | undefined)?.identity;
-    if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not answer." };
+    if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not answer.", retryable: result.error?.retryable === true };
     return { ok: true, value };
   }
 
