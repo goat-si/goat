@@ -7198,6 +7198,7 @@ mod tests {
             role: goat2_contracts::BotRole::Member,
             session_thread_id: "t".into(),
             default_model_selection: test_selection(),
+            approved_fallbacks: Vec::new(),
             instructions: None,
             archived_at: None,
             exclude_shared_memory: false,
