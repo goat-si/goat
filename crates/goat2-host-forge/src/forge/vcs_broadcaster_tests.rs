@@ -25,6 +25,48 @@ use crate::worktree::git::Git;
 
 pub(super) const LIVE_EVENT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Waits (bounded) until the OS watcher behind `broadcaster`'s live status subscription for `dir`
+/// provably delivers events, so a test arms its deadline on a live update only after that.
+///
+/// The subscription's readiness barrier means the OS watch was installed. On macOS that is not
+/// the same as "delivering": `FSEventStreamStart` returns before fseventsd delivers to the new
+/// stream, and on a loaded Mac edits made in that gap arrive late or never. The wait ends once any
+/// OS event reaches the watcher callback after probing starts; the probes (new files under
+/// `.git/`, a new name each so the kernel cannot fold one into the previous) make sure one does.
+/// Probe paths classify as ignored and Git status does not change, so the asserted updates below
+/// still have to come from the test's own edits within their own deadlines.
+pub(super) async fn wait_status_watcher_live(broadcaster: &VcsStatusBroadcaster, dir: &Path) {
+    let count = || {
+        broadcaster
+            .watcher_event_counts(dir)
+            .status
+            .expect("live status subscription is active")
+    };
+    let before = count();
+    let deadline = tokio::time::Instant::now() + LIVE_EVENT_TIMEOUT;
+    for probe in 0u32.. {
+        std::fs::write(
+            dir.join(format!(".git/goat-watch-probe-{probe}")),
+            "probe\n",
+        )
+        .unwrap();
+        let next_probe = tokio::time::Instant::now() + Duration::from_millis(250);
+        while tokio::time::Instant::now() < next_probe {
+            if count() > before {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the OS status watcher delivered no event for {} probe files under .git within \
+             {LIVE_EVENT_TIMEOUT:?}: the watcher never became live",
+            probe + 1
+        );
+    }
+    unreachable!("probe loop only ends by returning or panicking");
+}
+
 pub(super) fn run_git(cwd: &Path, args: &[&str]) {
     let out = Command::new("git")
         .current_dir(cwd)
@@ -351,6 +393,9 @@ async fn clean_repo_local_replay_emits_no_spurious_status_update() {
     let initial = sub.take_initial().expect("initial snapshot");
     assert!(initial.status.is_repo);
     assert!(!initial.status.has_working_tree_changes);
+
+    // Arm the deadlines below only once the OS watcher provably delivers events.
+    wait_status_watcher_live(&broadcaster, dir.path()).await;
 
     // Simulate a delayed local watcher replay (e.g. macOS FSEvents delivering pre-subscribe
     // setup events after `FSEventStreamStart`) while the repository is clean and unchanged.

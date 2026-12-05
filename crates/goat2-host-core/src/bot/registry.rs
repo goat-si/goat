@@ -440,6 +440,7 @@ fn create_bot_with_id_chosen_by(
         instructions,
         archived_at: None,
         exclude_shared_memory: false,
+        approved_fallbacks: Vec::new(),
     };
     save_bot_record(
         host,
@@ -904,6 +905,7 @@ mod tests {
             instructions: Some("Keep replies concise.".into()),
             archived_at: None,
             exclude_shared_memory: false,
+            approved_fallbacks: Vec::new(),
         };
 
         // Plain BotProfile JSON deserializes as BotRecord with no pending switch.
@@ -1037,6 +1039,7 @@ mod tests {
                 mode: goat2_contracts::InputMode::Followup,
                 attachments: None,
                 workspace_strategy: None,
+                model_override: None,
             })
             .await
             .unwrap();
@@ -1059,6 +1062,7 @@ mod tests {
                 default_model_selection: Some(target.clone()),
                 instructions: None,
                 exclude_shared_memory: None,
+                approved_fallbacks: None,
             })
             .await
             .unwrap();
@@ -1091,6 +1095,7 @@ mod tests {
                 mode: goat2_contracts::InputMode::Steer,
                 attachments: None,
                 workspace_strategy: None,
+                model_override: None,
             })
             .await
             .unwrap();
@@ -1174,6 +1179,7 @@ mod tests {
                 mode: goat2_contracts::InputMode::Followup,
                 attachments: None,
                 workspace_strategy: None,
+                model_override: None,
             })
             .await
             .unwrap();
@@ -1194,6 +1200,7 @@ mod tests {
                 }),
                 instructions: None,
                 exclude_shared_memory: None,
+                approved_fallbacks: None,
             })
             .await
             .unwrap();
@@ -1249,6 +1256,7 @@ mod tests {
                 mode: goat2_contracts::InputMode::Followup,
                 attachments: None,
                 workspace_strategy: None,
+                model_override: None,
             })
             .await
             .unwrap();

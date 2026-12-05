@@ -112,6 +112,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
             available: true,
             offer_prompt: true,
         }),
+        bot_model_policy: false,
     };
     let status_json = serde_json::to_value(&status_frame).unwrap();
     assert!(status_json.get("botProposals").is_none());

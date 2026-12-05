@@ -235,6 +235,7 @@ pub(super) async fn run_status_debouncer(
     let invalidate_noisy = Arc::clone(&entry.invalidate_noisy_cache);
     let pending_noisy = Arc::clone(&entry.pending_noisy_checks);
     let wake = Arc::clone(&entry.wake);
+    let watcher_events = Arc::clone(&entry.watcher_events);
     let watcher_slot = Arc::clone(&entry.watcher);
     let canonical_for_setup = entry.canonical_cwd.clone();
     let repo_for_setup = initial_repo.clone();
@@ -254,6 +255,7 @@ pub(super) async fn run_status_debouncer(
                 wake.notify_one();
                 return;
             };
+            watcher_events.fetch_add(1, Ordering::AcqRel);
             let repo_guard = repo_for_cb.lock().unwrap_or_else(|p| p.into_inner());
             let policies_guard = policies_for_cb.lock().unwrap_or_else(|p| p.into_inner());
             let decision = classify_status_event(
@@ -776,6 +778,7 @@ pub(super) async fn run_branch_debouncer(
     let repo_for_cb = Arc::clone(&entry.repo_paths);
     let pending = Arc::clone(&entry.pending);
     let wake = Arc::clone(&entry.wake);
+    let watcher_events = Arc::clone(&entry.watcher_events);
     let watcher_slot = Arc::clone(&entry.watcher);
     let canonical_for_setup = entry.canonical_cwd.clone();
     let repo_for_setup = initial_repo.clone();
@@ -794,6 +797,7 @@ pub(super) async fn run_branch_debouncer(
                 wake.notify_one();
                 return;
             };
+            watcher_events.fetch_add(1, Ordering::AcqRel);
             let repo_guard = repo_for_cb.lock().unwrap_or_else(|p| p.into_inner());
             let hit = classify_branch_event(&event, &canonical_for_cb, repo_guard.as_ref());
             drop(repo_guard);
