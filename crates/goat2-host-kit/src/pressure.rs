@@ -101,6 +101,7 @@ pub struct Settings {
     /// How long every reading must stay clear before the level falls.
     pub recover: Duration,
     pub critical_recover: Duration,
+    pub hard_admission_enabled: bool,
 }
 
 impl Default for Settings {
@@ -125,6 +126,7 @@ impl Default for Settings {
             sustain: Duration::from_secs(3 * 60),
             recover: Duration::from_secs(5 * 60),
             critical_recover: Duration::from_secs(90),
+            hard_admission_enabled: false,
         }
     }
 }
@@ -611,6 +613,7 @@ pub struct State {
     pub reasons: Vec<Reason>,
     pub load_per_core: Option<f64>,
     at_least_elevated: Option<SystemTime>,
+    at_least_critical: Option<SystemTime>,
     at_most_ok: Option<SystemTime>,
     at_most_elevated: Option<SystemTime>,
     stalls: Vec<Stall>,
@@ -626,6 +629,7 @@ impl State {
             reasons: Vec::new(),
             load_per_core: None,
             at_least_elevated: None,
+            at_least_critical: None,
             at_most_ok: None,
             at_most_elevated: None,
             stalls: Vec::new(),
@@ -638,6 +642,7 @@ impl State {
     /// to be seen again.
     fn restart_evidence(&mut self) {
         self.at_least_elevated = None;
+        self.at_least_critical = None;
         self.at_most_ok = None;
         self.at_most_elevated = None;
         self.stalls.clear();
@@ -658,7 +663,15 @@ impl State {
     /// Elevated readings rise after sustain; critical readings and qualifying stalls rise at once.
     /// Hard sources recover independently from the soft level.
     pub fn step(&mut self, sample: &Sample, s: &Settings, now: SystemTime) {
-        for (source, critical, healthy) in hard_readings(sample, s) {
+        if !s.hard_admission_enabled {
+            self.hard.clear();
+            self.hard_since = None;
+        }
+        for (source, critical, healthy) in if s.hard_admission_enabled {
+            hard_readings(sample, s)
+        } else {
+            Vec::new()
+        } {
             if critical == Some(true) {
                 self.hard_since.get_or_insert(now);
                 let why = hard_reason(source, sample, s);
@@ -687,7 +700,9 @@ impl State {
         }
         let soft = |scale| {
             let (_, mut reasons) = classify(sample, s, scale);
-            reasons.retain(|r| r.level != Level::Critical || r.signal == Signal::Load);
+            if s.hard_admission_enabled {
+                reasons.retain(|r| r.level != Level::Critical || r.signal == Signal::Load);
+            }
             (
                 reasons.iter().map(|r| r.level).max().unwrap_or(Level::Ok),
                 reasons,
@@ -704,18 +719,23 @@ impl State {
         let clear = stay.max(stall);
         let since = |cur: Option<SystemTime>, holds: bool| holds.then(|| cur.unwrap_or(now));
         self.at_least_elevated = since(self.at_least_elevated, enter >= Level::Elevated);
+        self.at_least_critical = since(self.at_least_critical, enter >= Level::Critical);
         self.at_most_ok = since(self.at_most_ok, clear == Level::Ok);
         self.at_most_elevated = since(self.at_most_elevated, clear <= Level::Elevated);
         let held = |start: Option<SystemTime>, d: Duration| {
             start.is_some_and(|t| now.duration_since(t).unwrap_or_default() >= d)
         };
-        let risen = stall.max(if enter == Level::Critical {
-            Level::Critical
-        } else if held(self.at_least_elevated, s.sustain) {
-            Level::Elevated
-        } else {
-            Level::Ok
-        });
+        let risen = stall.max(
+            if (s.hard_admission_enabled && enter == Level::Critical)
+                || (!s.hard_admission_enabled && held(self.at_least_critical, s.sustain))
+            {
+                Level::Critical
+            } else if held(self.at_least_elevated, s.sustain) {
+                Level::Elevated
+            } else {
+                Level::Ok
+            },
+        );
         let before = self.level;
         if risen > self.level {
             self.level = risen;
@@ -1050,10 +1070,22 @@ impl Monitor {
         } else {
             effective_since(d)
         };
-        let mut reasons = nd.reasons.clone();
+        let mut reasons = Vec::new();
+        for hard in nd.hard.values().chain(
+            st.legacy_disk
+                .iter()
+                .chain(st.disks.values())
+                .flat_map(|disk| disk.state.hard.values()),
+        ) {
+            let mut why = hard.reason.clone();
+            why.message.push_str(&format!(
+                "; runs resume after triggering resources are observed healthy for {} seconds",
+                num(self.settings.critical_recover.as_secs_f64())
+            ));
+            reasons.push(why);
+        }
+        reasons.extend(nd.reasons.iter().cloned());
         reasons.extend(d.reasons.iter().cloned());
-        reasons.extend(nd.hard.values().map(|h| h.reason.clone()));
-        reasons.extend(d.hard.values().map(|h| h.reason.clone()));
         Snapshot {
             level,
             hard_hold: !nd.hard.is_empty() || !d.hard.is_empty(),
@@ -1203,9 +1235,103 @@ mod tests {
     use super::*;
     use goat2_fleet::probe::utilization;
 
+    fn enabled_settings() -> Settings {
+        Settings {
+            hard_admission_enabled: true,
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn default_mode_preserves_sustained_memory_critical() {
+        let m = Monitor::new(Settings::default(), at(0));
+        let bad = Sample {
+            memory_free_ratio: Some(0.01),
+            ..Sample::default()
+        };
+        let first = m.feed_resources(&bad, SAMPLE_INTERVAL, at(0));
+        assert_eq!(first.level, Level::Ok);
+        assert!(!first.hard_hold);
+        for t in (30..180).step_by(30) {
+            assert_eq!(
+                m.feed_resources(&bad, SAMPLE_INTERVAL, at(t)).level,
+                Level::Ok
+            );
+        }
+        let sustained = m.feed_resources(&bad, SAMPLE_INTERVAL, at(180));
+        assert_eq!(sustained.level, Level::Critical);
+        assert!(!sustained.hard_hold);
+        let thermal = Monitor::new(Settings::default(), at(0));
+        let hot = Sample {
+            thermal_critical: Some(true),
+            ..Sample::default()
+        };
+        for t in (0..=210).step_by(30) {
+            let snap = thermal.feed_resources(&hot, SAMPLE_INTERVAL, at(t));
+            assert_eq!(snap.level, Level::Ok);
+            assert!(!snap.hard_hold);
+        }
+    }
+
+    #[test]
+    fn enabled_hold_reports_cause_and_configured_recovery_first() {
+        let settings = Settings {
+            critical_recover: Duration::from_secs(42),
+            ..enabled_settings()
+        };
+        let m = Monitor::new(settings, at(0));
+        let bad = Sample {
+            load_per_core: Some(4.0),
+            memory_free_ratio: Some(0.01),
+            ..Sample::default()
+        };
+        let snapshot = m.feed_resources(&bad, SAMPLE_INTERVAL, at(0));
+        assert!(snapshot.hard_hold);
+        assert_eq!(snapshot.level, Level::Critical);
+        assert_eq!(snapshot.reasons[0].signal, Signal::Memory);
+        assert!(snapshot.reasons[0].message.contains("memory 1% free"));
+        assert!(snapshot.busy_message().contains("healthy for 42 seconds"));
+        assert!(
+            snapshot.to_contract().0.reasons[0]
+                .message
+                .contains("healthy for 42 seconds")
+        );
+    }
+
+    #[test]
+    fn default_load_and_disk_keep_legacy_sustain_and_recovery() {
+        for bad in [
+            loaded(4.0),
+            Sample {
+                disk_available_bytes: Some(10 << 30),
+                ..Sample::default()
+            },
+        ] {
+            let m = Monitor::new(Settings::default(), at(0));
+            for t in (0..180).step_by(30) {
+                let snap = m.feed(&bad, SAMPLE_INTERVAL, at(t));
+                assert_eq!(snap.level, Level::Ok);
+                assert!(!snap.hard_hold);
+            }
+            assert_eq!(
+                m.feed(&bad, SAMPLE_INTERVAL, at(180)).level,
+                Level::Critical
+            );
+            let good = Sample {
+                load_per_core: Some(0.1),
+                disk_available_bytes: Some(100 << 30),
+                ..Sample::default()
+            };
+            for t in (210..510).step_by(30) {
+                assert_eq!(m.feed(&good, SAMPLE_INTERVAL, at(t)).level, Level::Critical);
+            }
+            assert_eq!(m.feed(&good, SAMPLE_INTERVAL, at(510)).level, Level::Ok);
+        }
+    }
+
     #[test]
     fn missed_recovery_window_does_not_release_on_first_returning_sample() {
-        let m = Monitor::new(Settings::default(), at(0));
+        let m = Monitor::new(enabled_settings(), at(0));
         let bad = Sample {
             memory_free_ratio: Some(0.01),
             ..Sample::default()
@@ -1227,7 +1353,7 @@ mod tests {
     fn short_recovery_and_unrelated_unknown_source() {
         let settings = Settings {
             critical_recover: Duration::from_secs(5),
-            ..Settings::default()
+            ..enabled_settings()
         };
         let m = Monitor::new(settings, at(0));
         let bad = Sample {
@@ -1245,7 +1371,7 @@ mod tests {
 
     #[test]
     fn missed_disk_sample_resets_hard_recovery() {
-        let m = Monitor::new(Settings::default(), at(0));
+        let m = Monitor::new(enabled_settings(), at(0));
         let disk = |free: u64| Sample {
             disk_available_bytes: Some(free << 30),
             disk_total_bytes: Some(1_000_000_000_000),
@@ -1328,7 +1454,7 @@ mod tests {
             ),
         ];
         for (bad, good) in cases {
-            let m = Monitor::new(Settings::default(), at(0));
+            let m = Monitor::new(enabled_settings(), at(0));
             let first = m.feed_resources(&bad, SAMPLE_INTERVAL, at(0));
             assert!(first.hard_hold);
             assert_eq!(first.level, Level::Critical);
@@ -1343,7 +1469,7 @@ mod tests {
 
     #[test]
     fn unknown_and_other_sources_cannot_clear_a_hold() {
-        let m = Monitor::new(Settings::default(), at(0));
+        let m = Monitor::new(enabled_settings(), at(0));
         let bad = Sample {
             low_memory: Some(true),
             commit_ratio: Some(0.99),
@@ -1372,7 +1498,7 @@ mod tests {
 
     #[test]
     fn psi_disk_and_clock_gaps_preserve_independent_holds() {
-        let m = Monitor::new(Settings::default(), at(0));
+        let m = Monitor::new(enabled_settings(), at(0));
         let bad = Sample {
             memory_psi: Some(Psi {
                 full_avg10: 25.0,
@@ -1417,11 +1543,11 @@ mod tests {
 
     #[test]
     fn load_is_soft_and_warning_requires_sustain() {
-        let m = Monitor::new(Settings::default(), at(0));
+        let m = Monitor::new(enabled_settings(), at(0));
         let snap = m.feed_resources(&loaded(3.5), SAMPLE_INTERVAL, at(0));
         assert_eq!(snap.level, Level::Critical);
         assert!(!snap.hard_hold);
-        let m = Monitor::new(Settings::default(), at(0));
+        let m = Monitor::new(enabled_settings(), at(0));
         for t in (0..180).step_by(30) {
             assert_eq!(
                 m.feed_resources(&loaded(1.6), SAMPLE_INTERVAL, at(t)).level,
@@ -1448,7 +1574,7 @@ mod tests {
 
     #[test]
     fn independent_feeds_preserve_state_and_do_not_recover_on_unknown_disk() {
-        let m = Monitor::new(Settings::default(), at(0));
+        let m = Monitor::new(enabled_settings(), at(0));
         let disk = Sample {
             disk_available_bytes: Some(10 << 30),
             disk_total_bytes: Some(1_000_000_000_000),
@@ -1490,7 +1616,7 @@ mod tests {
 
     #[test]
     fn independent_volumes_keep_holds_and_recover_only_on_own_readings() {
-        let m = Monitor::new(Settings::default(), at(0));
+        let m = Monitor::new(enabled_settings(), at(0));
         let disk = |free: u64| Sample {
             disk_available_bytes: Some(free << 30),
             disk_total_bytes: Some(1_000_000_000_000),
@@ -1531,7 +1657,7 @@ mod tests {
 
     #[test]
     fn disk_updates_do_not_keep_resource_evidence_fresh() {
-        let m = Monitor::new(Settings::default(), at(0));
+        let m = Monitor::new(enabled_settings(), at(0));
         let disk = Sample {
             disk_available_bytes: Some(10 << 30),
             disk_total_bytes: Some(1_000_000_000_000),
@@ -1550,7 +1676,7 @@ mod tests {
     #[test]
     fn disk_free_without_total_is_judged_by_absolute_thresholds() {
         for combined in [false, true] {
-            let m = Monitor::new(Settings::default(), at(0));
+            let m = Monitor::new(enabled_settings(), at(0));
             let low = Sample {
                 disk_available_bytes: Some(10 << 30),
                 ..Sample::default()
@@ -1573,7 +1699,7 @@ mod tests {
     fn pending_stalls_use_settings_and_expire() {
         let settings = Settings {
             critical_event_loop_delay_ms: 8000,
-            ..Settings::default()
+            ..enabled_settings()
         };
         let monitor = Monitor::new(settings, at(0));
         monitor.feed(
@@ -1599,7 +1725,7 @@ mod tests {
 
     #[test]
     fn classify_uses_v1_thresholds_and_messages() {
-        let s = Settings::default();
+        let s = enabled_settings();
         let (level, reasons) = classify(&loaded(3.2), &s, 1.0);
         assert_eq!(level, Level::Critical);
         assert_eq!(reasons[0].message, "load 3.2 per core (threshold 3)");
@@ -1625,7 +1751,7 @@ mod tests {
 
     #[test]
     fn disk_floor_is_15_gib_on_a_large_volume_and_5_percent_on_a_small_one() {
-        let s = Settings::default();
+        let s = enabled_settings();
         let tb = 1_000_000_000_000u64;
         let disk = |free_gib: f64, total: u64| Sample {
             disk_available_bytes: Some((free_gib * GIB) as u64),
@@ -1649,7 +1775,7 @@ mod tests {
 
     #[test]
     fn a_level_rises_after_sustain_and_falls_after_recovery_with_hysteresis() {
-        let s = Settings::default();
+        let s = enabled_settings();
         let mut st = State::new(at(0));
         st.step(&loaded(3.5), &s, at(0));
         assert_eq!(st.level, Level::Critical);
@@ -1673,7 +1799,7 @@ mod tests {
 
     #[test]
     fn critical_steps_down_to_elevated_while_readings_stay_in_the_elevated_band() {
-        let s = Settings::default();
+        let s = enabled_settings();
         let mut st = State::new(at(0));
         st.step(&loaded(3.5), &s, at(0));
         st.step(&loaded(3.5), &s, at(180));
@@ -1685,7 +1811,7 @@ mod tests {
 
     #[test]
     fn repeated_stalls_raise_the_level_at_once_and_one_alone_does_not() {
-        let s = Settings::default();
+        let s = enabled_settings();
         let stall = |ms| Sample {
             event_loop_delay_ms: Some(ms),
             ..Sample::default()
@@ -1706,7 +1832,7 @@ mod tests {
 
     #[test]
     fn the_monitor_combines_disk_and_other_signals_and_a_gap_restarts_evidence() {
-        let m = Monitor::new(Settings::default(), at(0));
+        let m = Monitor::new(enabled_settings(), at(0));
         let low_disk = Sample {
             disk_available_bytes: Some((10.0 * GIB) as u64),
             disk_total_bytes: Some(1_000_000_000_000),
@@ -1735,7 +1861,7 @@ mod tests {
 
     #[test]
     fn a_backward_clock_jump_restarts_pressure_evidence() {
-        let m = Monitor::new(Settings::default(), at(1000));
+        let m = Monitor::new(enabled_settings(), at(1000));
         m.feed(&loaded(3.5), SAMPLE_INTERVAL, at(1000));
         m.feed(&loaded(3.5), SAMPLE_INTERVAL * 2, at(1150));
         m.feed(&loaded(3.5), SAMPLE_INTERVAL, at(1100));
@@ -1747,7 +1873,7 @@ mod tests {
 
     #[test]
     fn a_sampling_gap_discards_stale_stall_evidence() {
-        let m = Monitor::new(Settings::default(), at(0));
+        let m = Monitor::new(enabled_settings(), at(0));
         let stall = Sample {
             event_loop_delay_ms: Some(6_000),
             ..Sample::default()
@@ -1840,7 +1966,7 @@ mod tests {
 
     /// The host's level once a reading has held for the sustain time (three minutes).
     fn held(sample: &Sample) -> Snapshot {
-        let m = Monitor::new(Settings::default(), at(0));
+        let m = Monitor::new(enabled_settings(), at(0));
         for t in (0..=180).step_by(30) {
             m.feed(sample, SAMPLE_INTERVAL, at(t));
         }
@@ -1898,7 +2024,7 @@ mod tests {
 
     #[test]
     fn swap_traffic_raises_the_level_by_itself_and_zero_turns_it_off() {
-        let s = Settings::default();
+        let s = enabled_settings();
         let swapping = |mib: f64| Sample {
             kernel_memory_pressure: Some(KernelPressure::Normal),
             swap_bytes_per_sec: Some(mib * MIB),
@@ -1912,7 +2038,7 @@ mod tests {
         let off = Settings {
             elevated_swap_mib_per_sec: 0.0,
             critical_swap_mib_per_sec: 0.0,
-            ..Settings::default()
+            ..enabled_settings()
         };
         assert_eq!(classify(&swapping(500.0), &off, 1.0).0, Level::Ok);
         assert_eq!(classify(&swapping(0.0), &off, 1.0).0, Level::Ok);
@@ -1920,7 +2046,7 @@ mod tests {
 
     #[test]
     fn a_mac_whose_kernel_level_cannot_be_read_is_still_judged_by_swap_not_free_memory() {
-        let s = Settings::default();
+        let s = enabled_settings();
         // The VM counters were read, the sysctl was not (review r1 P2).
         let mut reading = goat2_fleet::Reading {
             memory_available_bytes: Some(1 << 30),
@@ -1947,7 +2073,7 @@ mod tests {
 
     #[test]
     fn linux_keeps_mem_available_and_adds_psi() {
-        let s = Settings::default();
+        let s = enabled_settings();
         let linux = |psi: Psi| Sample {
             memory_free_ratio: Some(0.4),
             memory_psi: Some(psi),
@@ -2034,7 +2160,7 @@ mod tests {
         let snap = held(&low);
         assert_eq!(snap.level, Level::Critical);
         assert_eq!(messages(&snap), ["Windows reports low memory"]);
-        let s = Settings::default();
+        let s = enabled_settings();
         let commit = |r: f64| Sample {
             commit_ratio: Some(r),
             ..Sample::default()
@@ -2043,7 +2169,7 @@ mod tests {
         let off = Settings {
             elevated_commit_percent: 0.0,
             critical_commit_percent: 0.0,
-            ..Settings::default()
+            ..enabled_settings()
         };
         assert_eq!(classify(&commit(0.99), &off, 1.0).0, Level::Ok);
     }
