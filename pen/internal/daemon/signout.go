@@ -39,26 +39,41 @@ func SignOutPending(st *state.Store) bool {
 
 // signOutLoop honours a request a running daemon's control socket never delivered.
 func (d *Daemon) signOutLoop(ctx context.Context) {
-	d.every(ctx, signOutEvery, func() { d.honourSignOutRequest(ctx) })
+	d.every(ctx, signOutEvery, func() {
+		d.honourSignOutRequest(ctx)
+		d.signOutChecks.Add(1)
+	})
 }
 
 // honourSignOutRequest runs a pending sign-out: the same AccountLogout a running daemon does, push revocation included,
 // so the devices of the account_state.json it removes are revoked, not dropped. On failure the request stays for the
-// next start.
+// next check. Whether it still applies is decided again under acctSave (accountLogout): a sign-in since the check below
+// ended it.
 func (d *Daemon) honourSignOutRequest(ctx context.Context) {
-	if _, err := os.Stat(d.st.Path(signOutRequestFile)); errors.Is(err, os.ErrNotExist) {
+	if !SignOutPending(d.st) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, signOutPushWait)
 	defer cancel()
-	if _, err := d.AccountLogoutContext(ctx); err != nil {
-		d.opt.Logf("pending sign-out: %v (asked again at the next start)", err)
+	if _, _, err := d.accountLogout(ctx, true); err != nil {
+		d.opt.Logf("pending sign-out: %v (asked again at the next check)", err)
 	}
 }
 
-// dropSignOutRequest ends a pending request: a sign-out answered it, or a sign-in on this node came after it.
+// dropSignOutRequest ends a pending request: a sign-out answered it, or a sign-in on this node came after it. Callers
+// hold acctSave.
 func (d *Daemon) dropSignOutRequest() {
 	if err := os.Remove(d.st.Path(signOutRequestFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		d.opt.Logf("%s: %v", signOutRequestFile, err)
 	}
+}
+
+// signInEndsRequestLocked is every sign-in's last step under acctSave: a node signed in now counts a sign-in and ends a
+// request written before it, in the same hold in which accountLogout decides whether a request still applies.
+func (d *Daemon) signInEndsRequestLocked() {
+	if !d.signedIn() {
+		return
+	}
+	d.acctGen++
+	d.dropSignOutRequest()
 }

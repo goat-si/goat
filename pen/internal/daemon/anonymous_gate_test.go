@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -336,4 +337,48 @@ func TestARunningDaemonTheLogoutCouldNotReachSignsOutThroughTheRequest(t *testin
 		t.Fatalf("after the request: signed in %v, halted %q", n.d.signedIn(), halted(n))
 	}
 	eventually(t, 10*time.Second, "the signed-out solo node stayed on the relay", func() bool { return !rs.Online(n.d.NodeID()) })
+}
+
+// Delta check P1: the loop saw a pending request, then a sign-in ended it before the loop's sign-out ran. The sign-out
+// must not clear the newer sign-in.
+func TestASignInThatLandsWhileTheLoopIsAboutToHonourARequestSurvivesIt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "solo")
+	if _, err := mesh.Found(st, id, "solo", 1); err != nil {
+		t.Fatal(err)
+	}
+	n := gatedOn(t, ctx, st, 20*time.Millisecond)
+	n.d.SetLocalAccountState(&LocalAccountState{AccountID: "acct-old"})
+	paused, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	hook := func() { once.Do(func() { close(paused); <-release }) }
+	n.d.testHooks.signOutRequest.Store(&hook)
+	if err := RequestSignOut(st); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-paused:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the loop never took the request")
+	}
+	checks := n.d.signOutChecks.Load()
+	n.d.SetLocalAccountState(&LocalAccountState{AccountID: "acct-new"}) // the sign-in, while the loop is paused
+	close(release)
+	eventually(t, 10*time.Second, "the paused check never finished", func() bool { return n.d.signOutChecks.Load() > checks })
+	n.d.mu.Lock()
+	acct := n.d.localAcct
+	n.d.mu.Unlock()
+	if acct == nil || acct.AccountID != "acct-new" {
+		t.Fatalf("the loop's sign-out cleared the newer sign-in (account %+v)", acct)
+	}
+	if SignOutPending(st) {
+		t.Fatal("the request outlived the sign-in")
+	}
+	if err := rs.WaitOnline(ctx, n.d.NodeID()); err != nil {
+		t.Fatal(err)
+	}
 }

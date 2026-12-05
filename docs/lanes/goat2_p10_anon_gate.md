@@ -125,3 +125,14 @@ request before it reports it pending. P2: a daemon that checked just before the 
 uplinks with the account before the CLI's second call is served (control is served after `startUplinks`). That daemon
 started before the logout; it signs out when the second call or its loop reaches it, as any running daemon does. The
 comments no longer claim "before its first uplink" for that case.
+
+Fresh delta check (gpt-6.1-terra xhigh) at `f665457861`: CHANGES. P1: the loop checked the request, then a sign-in
+could land before its sign-out took `acctSave`, and the sign-out cleared the newer account. Fixed: `accountLogout`
+decides whether a request still applies under `acctSave`, and every sign-in (`SetLocalAccountState`,
+`SetEntitlementToken`, own bind) ends a request and counts a sign-in (`acctGen`) in the same hold
+(`signInEndsRequestLocked`); red-first `TestASignInThatLandsWhileTheLoopIsAboutToHonourARequestSurvivesIt` (fails on
+`f665457861` with only its pause hook and counter added: `the loop's sign-out cleared the newer sign-in`). P2: the
+request vanished before the push revocation and relay teardown, so `goat2-pen logout` could return with the old uplink
+up. Fixed: a sign-out removes the request after the teardown, and only when no sign-in came since it cleared the
+account (a request still there then asks for a newer sign-out); the running-daemon test's `halted` check now follows
+that milestone.
