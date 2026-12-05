@@ -3271,11 +3271,7 @@ async fn launch_on_remote_peer(
         .map(str::to_owned)
         .unwrap_or_else(|| correlation_id.clone());
     if let Some(lane) = lane.take() {
-        lane.started(
-            &final_correlation_id,
-            remote_thread_id.as_ref(),
-            deduplicated,
-        );
+        lane.started(&final_correlation_id, remote_thread_id.as_ref());
     }
 
     {
