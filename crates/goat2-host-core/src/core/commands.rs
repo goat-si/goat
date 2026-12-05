@@ -607,6 +607,7 @@ fn remember(
                     | "create_asset_url"
                     | "browse_directory"
                     | "list_bot_notes"
+                    | "list_bot_proposals"
                     | "search_acp_registry"
                     | "computer_use_permissions"
             )
@@ -2960,6 +2961,7 @@ async fn handle_merge_back_inner(
             | Command::StopAgents { .. }
             | Command::BrowseDirectory { .. }
             | Command::ListBotNotes { .. }
+            | Command::ListBotProposals { .. }
             | Command::ListBotWork { .. }
             | Command::SearchAcpRegistry { .. }
             | Command::ComputerUsePermissions { .. }
@@ -4344,6 +4346,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::DeleteBot { .. }
         | Command::DeleteProviderInstance { .. }
         | Command::ListBotNotes { .. }
+        | Command::ListBotProposals { .. }
+        | Command::ResolveBotProposal { .. }
         | Command::RefreshProviders { .. }
         | Command::RestoreBot { .. }
         | Command::SetProviderInstance { .. }
@@ -7195,6 +7199,16 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         Command::DeleteBot { bot_id, .. } => crate::bot::commands::delete_bot(host, &bot_id)
             .await
             .map_err(Refused::from),
+        Command::ListBotProposals { .. } => crate::bot::proposals::list(host)
+            .await
+            .map_err(Refused::from),
+        Command::ResolveBotProposal {
+            proposal_id,
+            accept,
+            ..
+        } => crate::bot::proposals::resolve(host, &proposal_id, accept)
+            .await
+            .map_err(Refused::from),
         Command::ListBotNotes { bot_id, .. } => crate::bot::commands::list_bot_notes(host, &bot_id)
             .await
             .map_err(Refused::from),
@@ -10008,6 +10022,9 @@ impl WsHost for Host {
     }
     fn serves_ssh_connect(&self) -> bool {
         true
+    }
+    fn serves_bot_proposals(&self) -> bool {
+        self.options().bot_proposals_enabled
     }
     fn serves_bot_tools(&self) -> bool {
         self.inner.opts.bot_tools_enabled
