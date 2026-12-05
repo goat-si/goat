@@ -527,6 +527,30 @@ async fn closing_pen_session_gate_immediately_closes_active_phone_streams() {
 }
 
 #[tokio::test]
+async fn phone_storage_capability_is_hidden_and_command_denied() {
+    let h = setup_harness().await;
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    ws.send(Message::text(
+        json!({"type":"subscribe_host_status","subId":"storage"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let (status, _) = until(&mut ws, |f| f["type"] == "host_status").await;
+    assert_ne!(status["storageMeasure"], true, "{status}");
+    ws.send(Message::text(
+        json!({"type":"measure_storage","reqId":"storage","clientRequestId":"storage"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let (denied, _) = until(&mut ws, |f| f["reqId"] == "storage").await;
+    assert_eq!(denied["type"], "error", "{denied}");
+    assert_eq!(denied["code"], "not_authorized", "{denied}");
+    h.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn denied_local_only_frames_return_not_authorized_without_executing() {
     let h = setup_harness().await;
     let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)

@@ -1953,7 +1953,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 match app.host.watch_host_status() {
                                     Some(rx) => {
                                         let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
-                                        let policy=push_policy.clone(); let push=app.options.push; let handle=tokio::spawn(async move { host_status(host,rx,tx,id,push,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                        let policy=push_policy.clone(); let push=app.options.push; let local = phone.is_none(); let handle=tokio::spawn(async move { host_status(host,rx,tx,id,push,local,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
@@ -2941,6 +2941,7 @@ async fn host_status(
     tx: Tx,
     sub_id: String,
     push: bool,
+    local: bool,
     policy: Arc<push::PushPolicy>,
 ) {
     let mut providers = host.watch_providers();
@@ -2984,7 +2985,8 @@ async fn host_status(
                         remote_settings: true,
                         // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).
                         keybindings: host.watch_keybindings().is_some(),
-                        storage_measure: cfg!(any(target_os = "linux", target_vendor = "apple"))
+                        storage_measure: local
+                            && cfg!(any(target_os = "linux", target_vendor = "apple"))
                             && host.storage_measure_dir().is_some(),
                         remote_secret_answers: true,
                         // lane goat2_decision_free_text: a typed answer to a durable decision.
