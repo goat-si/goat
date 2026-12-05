@@ -11,7 +11,7 @@
 //! limited cgroup) and adds PSI; Windows keeps them on Task Manager's Available and adds the commit
 //! charge and Windows' own low-memory event.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
@@ -675,6 +675,9 @@ impl Snapshot {
 /// Reads one sample of this machine. Blocking (CPU needs a short interval).
 pub trait Sampler: Send + Sync + std::fmt::Debug {
     fn sample(&self) -> Sample;
+    fn sample_resources(&self) -> Sample {
+        self.sample()
+    }
 }
 
 /// The two v1 pressure states (every signal but the disk, and the disk alone) and the time of
@@ -689,7 +692,9 @@ pub struct Monitor {
 struct MonitorState {
     non_disk: State,
     disk: State,
-    last: Option<SystemTime>,
+    last_resources: Option<SystemTime>,
+    last_disk: Option<SystemTime>,
+    volume: Option<PathBuf>,
     disk_available: Option<u64>,
     disk_total: Option<u64>,
 }
@@ -701,7 +706,9 @@ impl Monitor {
             inner: Mutex::new(MonitorState {
                 non_disk: State::new(now),
                 disk: State::new(now),
-                last: None,
+                last_resources: None,
+                last_disk: None,
+                volume: None,
                 disk_available: None,
                 disk_total: None,
             }),
@@ -711,20 +718,72 @@ impl Monitor {
     /// Feed one sample; the interval is how often samples are meant to come.
     pub fn feed(&self, sample: &Sample, interval: Duration, now: SystemTime) -> Snapshot {
         let mut st = self.inner.lock().expect("pressure");
-        if let Some(last) = st.last
-            && now
-                .duration_since(last)
-                .map_or(true, |elapsed| elapsed > interval * GAP_FACTOR)
-        {
+        self.step_resources(&mut st, sample, interval, now);
+        self.step_disk(&mut st, sample, interval, now);
+        Self::snapshot_of(&st)
+    }
+
+    pub fn feed_resources(&self, sample: &Sample, interval: Duration, now: SystemTime) -> Snapshot {
+        let mut st = self.inner.lock().expect("pressure");
+        self.step_resources(&mut st, sample, interval, now);
+        Self::snapshot_of(&st)
+    }
+
+    pub fn feed_disk_at(
+        &self,
+        sample: &Sample,
+        volume: &Path,
+        interval: Duration,
+        now: SystemTime,
+    ) -> Snapshot {
+        let mut st = self.inner.lock().expect("pressure");
+        if st.volume.as_deref().is_some_and(|old| old != volume) {
+            st.disk = State::new(now);
+            st.last_disk = None;
+            st.disk_available = None;
+            st.disk_total = None;
+        }
+        st.volume = Some(volume.to_path_buf());
+        self.step_disk(&mut st, sample, interval, now);
+        Self::snapshot_of(&st)
+    }
+
+    fn step_resources(
+        &self,
+        st: &mut MonitorState,
+        sample: &Sample,
+        interval: Duration,
+        now: SystemTime,
+    ) {
+        if stale(st.last_resources, interval, now) {
             st.non_disk.restart_evidence();
+        }
+        st.last_resources = Some(now);
+        st.non_disk.step(&sample.non_disk(), &self.settings, now);
+    }
+
+    fn step_disk(
+        &self,
+        st: &mut MonitorState,
+        sample: &Sample,
+        interval: Duration,
+        now: SystemTime,
+    ) {
+        if stale(st.last_disk, interval, now) {
             st.disk.restart_evidence();
         }
-        st.last = Some(now);
-        st.non_disk.step(&sample.non_disk(), &self.settings, now);
-        st.disk.step(&sample.disk_only(), &self.settings, now);
-        st.disk_available = sample.disk_available_bytes;
-        st.disk_total = sample.disk_total_bytes;
-        Self::snapshot_of(&st)
+        if let (Some(available), Some(total)) =
+            (sample.disk_available_bytes, sample.disk_total_bytes)
+            && total > 0
+        {
+            st.last_disk = Some(now);
+            st.disk.step(&sample.disk_only(), &self.settings, now);
+            st.disk_available = Some(available);
+            st.disk_total = Some(total);
+        } else {
+            st.disk.restart_evidence();
+            st.last_disk = None;
+        }
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -768,6 +827,13 @@ impl Monitor {
     }
 }
 
+fn stale(last: Option<SystemTime>, interval: Duration, now: SystemTime) -> bool {
+    last.is_some_and(|last| {
+        now.duration_since(last)
+            .map_or(true, |elapsed| elapsed > interval * GAP_FACTOR)
+    })
+}
+
 /// This machine, read as v1's HostResources does (goat2_fleet::probe: one-minute load per logical
 /// core, whole-host CPU busy over 200 ms, available memory, free space on the data folder's
 /// volume), its memory pressure (macOS: the kernel's level and swap traffic since the previous
@@ -798,7 +864,16 @@ impl SystemSampler {
 
 impl Sampler for SystemSampler {
     fn sample(&self) -> Sample {
-        let reading = goat2_fleet::probe::read(&self.data_dir);
+        let mut sample = self.sample_resources();
+        if let Some((available, total)) = goat2_fleet::probe::read_disk(&self.data_dir) {
+            sample.disk_available_bytes = Some(available);
+            sample.disk_total_bytes = Some(total);
+        }
+        sample
+    }
+
+    fn sample_resources(&self) -> Sample {
+        let reading = goat2_fleet::probe::read_resources();
         let now = std::time::Instant::now();
         let since = self.last.lock().expect("sampler").replace(now);
         let event_loop_delay_ms = match (&self.stall, since) {
@@ -832,6 +907,65 @@ mod tests {
             load_per_core: Some(load),
             ..Sample::default()
         }
+    }
+
+    #[test]
+    fn independent_feeds_preserve_state_and_do_not_recover_on_unknown_disk() {
+        let m = Monitor::new(Settings::default(), at(0));
+        let disk = Sample {
+            disk_available_bytes: Some(10 << 30),
+            disk_total_bytes: Some(1_000_000_000_000),
+            ..Sample::default()
+        };
+        for t in (0..=180).step_by(30) {
+            m.feed_disk_at(&disk, Path::new("/a"), SAMPLE_INTERVAL, at(t));
+            m.feed_resources(&loaded(3.5), SAMPLE_INTERVAL, at(t));
+        }
+        assert_eq!(m.snapshot().level, Level::Critical);
+        for t in (210..=600).step_by(30) {
+            m.feed_resources(&loaded(3.5), SAMPLE_INTERVAL, at(t));
+            m.feed_disk_at(&Sample::default(), Path::new("/a"), SAMPLE_INTERVAL, at(t));
+        }
+        let snap = m.snapshot();
+        assert_eq!(snap.disk_level, Level::Critical);
+        assert_eq!(snap.disk_available_bytes, disk.disk_available_bytes);
+        let snap = m.feed_disk_at(
+            &Sample::default(),
+            Path::new("/b"),
+            SAMPLE_INTERVAL,
+            at(630),
+        );
+        assert_eq!(snap.level, Level::Critical);
+        assert_eq!(snap.disk_level, Level::Ok);
+        assert_eq!(snap.load_per_core, Some(3.5));
+        assert_eq!(snap.disk_available_bytes, None);
+    }
+
+    #[test]
+    fn resource_sampler_does_not_read_disk() {
+        let sampler = SystemSampler::new(PathBuf::from("/missing/goat-volume"), None);
+        let sample = sampler.sample_resources();
+        assert_eq!(sample.disk_available_bytes, None);
+        assert!(sample.memory_total_bytes.is_some());
+        assert!(goat2_fleet::probe::read_disk(Path::new("/missing/goat-volume")).is_none());
+    }
+
+    #[test]
+    fn disk_updates_do_not_keep_resource_evidence_fresh() {
+        let m = Monitor::new(Settings::default(), at(0));
+        let disk = Sample {
+            disk_available_bytes: Some(10 << 30),
+            disk_total_bytes: Some(1_000_000_000_000),
+            ..Sample::default()
+        };
+        m.feed_resources(&loaded(3.5), SAMPLE_INTERVAL, at(0));
+        for t in (0..=180).step_by(30) {
+            m.feed_disk_at(&disk, Path::new("/a"), SAMPLE_INTERVAL, at(t));
+        }
+        let snap = m.feed_resources(&loaded(3.5), SAMPLE_INTERVAL, at(180));
+        assert_eq!(snap.disk_level, Level::Critical);
+        assert_eq!(snap.load_per_core, Some(3.5));
+        assert_eq!(m.inner.lock().unwrap().non_disk.level, Level::Ok);
     }
 
     #[test]

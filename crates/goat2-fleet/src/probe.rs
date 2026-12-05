@@ -60,6 +60,21 @@ impl Reading {
 /// Read this machine. Blocking: the CPU reading waits 200 ms between its two counter reads
 /// (skipped when the platform has no counters). `disk_path` picks the volume.
 pub fn read(disk_path: &Path) -> Reading {
+    let mut reading = read_resources();
+    if let Some((free, total)) = read_disk(disk_path) {
+        reading.disk_available_bytes = Some(free);
+        reading.disk_total_bytes = Some(total);
+    }
+    reading
+}
+
+/// Read disk capacity alone, without sampling CPU or waiting.
+pub fn read_disk(path: &Path) -> Option<(u64, u64)> {
+    sys::disk(path)
+}
+
+/// Read CPU and memory without accessing a disk volume.
+pub fn read_resources() -> Reading {
     let cpus = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(0);
@@ -67,10 +82,6 @@ pub fn read(disk_path: &Path) -> Reading {
         std::thread::sleep(Duration::from_millis(200));
         utilization(before, sys::cpu_ticks()?, TICKS_WRAP_32)
     });
-    let (disk_available_bytes, disk_total_bytes) = match sys::disk(disk_path) {
-        Some((free, total)) => (Some(free), Some(total)),
-        None => (None, None),
-    };
     let memory = sys::memory();
     Reading {
         load_per_core: sys::load_one()
@@ -79,8 +90,8 @@ pub fn read(disk_path: &Path) -> Reading {
         cpu_utilization,
         memory_available_bytes: memory.as_ref().map(|m| m.available),
         memory_total_bytes: memory.as_ref().map(|m| m.total),
-        disk_available_bytes,
-        disk_total_bytes,
+        disk_available_bytes: None,
+        disk_total_bytes: None,
         kernel_memory_pressure: sys::kernel_memory_pressure(),
         mac_vm: memory.as_ref().and_then(|m| m.mac_vm),
         memory_psi: memory.as_ref().and_then(|m| m.psi),
