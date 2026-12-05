@@ -138,6 +138,30 @@ fn every_event_type_is_written_and_reencodes_byte_for_byte() {
             ],
         )
         .unwrap();
+    // Recovery updates belong to the most recent failed run and are durable log events.
+    store
+        .append(
+            &p,
+            vec![
+                started("limited", &[]),
+                finished("limited", RunOutcome::Failed),
+                LogEvent::LimitRecoveryUpdated(LimitRecoveryUpdated {
+                    run_id: RunId::new("limited"),
+                    generation: 1,
+                    previous_request_id: None,
+                    request_id: "recovery-1".into(),
+                    recovery: Some(LimitRecovery {
+                        run_id: RunId::new("limited"),
+                        generation: 1,
+                        reset_at: Some(serde_json::from_str("\"2026-12-03T00:00:00Z\"").unwrap()),
+                        auto_resume: true,
+                        snooze: true,
+                        request_id: "recovery-1".into(),
+                    }),
+                }),
+            ],
+        )
+        .unwrap();
     // G16: the started thread, with nothing in flight, moves to another provider instance.
     let switched: LogEvent = serde_json::from_value(serde_json::json!({"type": "provider.switched",
         "contextHandoffId": "h1", "providerInstanceId": "claude",
