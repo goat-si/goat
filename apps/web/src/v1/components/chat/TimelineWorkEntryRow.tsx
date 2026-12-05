@@ -3,6 +3,7 @@ import { screenRunPresentation } from "../../goat2/timeline/screenCellRow";
 import { SetupRefusalContext, SetupRefusalPrompt } from "../../seam/goat2/worktree/setupRefusalContext";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 import { ScreenCellThumbnails } from "./ScreenCellThumbnails";
+import { ViewedToolImages } from "./ViewedToolImages";
 import {
   getQuestionAnswerPreview,
   getQuestionAnswerText,
@@ -229,6 +230,7 @@ export function ViewedImagesTimelineRow({
           />
         ) : null;
       })}
+      <ViewedToolImages toolImages={row.toolImages} />
     </div>
   );
 }

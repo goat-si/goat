@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   goatBotNewBelowReducer as reduce,
+  goatBotNewBelowIds,
   initialGoatBotNewBelow,
   type GoatBotNewBelow,
 } from "./useGoatBotNewBelow";
@@ -10,6 +11,16 @@ const scrolledUp = (ids: ReadonlyArray<string>): GoatBotNewBelow =>
   reduce(initialGoatBotNewBelow("chat", ids), { type: "scroll", atEnd: false });
 
 describe("goatBotNewBelowReducer", () => {
+  it("counts a page the bot made (html.render) like its messages, never the person's own", () => {
+    const rows = [
+      { kind: "user", id: "mine" },
+      { kind: "bot", id: "words" },
+      { kind: "html-render", id: "page" },
+      { kind: "day", id: "day" },
+    ];
+    expect(goatBotNewBelowIds(rows)).toEqual(["words", "page"]);
+  });
+
   it("counts each bubble of a multi-bubble reply that arrives while the person reads further up", () => {
     let state = scrolledUp(["a"]);
     state = reduce(state, { type: "messages", ids: ["a", "b"] });

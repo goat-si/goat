@@ -1,31 +1,26 @@
 // W3-Chat S2g (Grok Bot hands-on RM-02/05/08/11): puts the bot chat's own controls into the rows the v1 timeline renders,
-// without changing the v1 lift: small slot elements are added to each bot answer's row (Reply/Copy, the document card,
-// the unread divider) and to each table (Copy table), and React portals render into them. The list virtualizes, so a
+// without changing the v1 lift: small slot elements are added to each bot answer's row (Reply/Copy, Show more, the
+// unread divider) and to each table (Copy table), and React portals render into them. The list virtualizes, so a
 // MutationObserver places slots again as rows mount; slots are removed when the bot chat unmounts.
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { answerFor, documentOutline, documentWordCount, isLongBotBubble, tableToTsv, type BotAnswer, type DocumentOutline } from "./botChatText.ts";
+import { answerFor, botBubbleHasLiveVisual, isLongBotBubble, tableToTsv, type BotAnswer } from "./botChatText.ts";
 import { scrolledToBottom } from "./botChatUnread.ts";
 import { useCopyFeedback, writeClipboardText, type CopyState } from "./useCopyFeedback.ts";
 import { useThreadFindQueryForId } from "@v1/surfaces";
 import {
   ArrowDownGlyph,
   BotActionChip,
-  BotMetaChip,
   CheckGlyph,
   CloseGlyph,
   CopyGlyph,
-  DocumentGlyph,
-  OpenViewerGlyph,
   ReplyGlyph,
-  SectionsGlyph,
   TableGlyph,
-  WordsGlyph,
 } from "./BotSvgChips.tsx";
 import { useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import type { BotChatPolish } from "./BotChatPolish.tsx";
 
-type SlotKind = "actions" | "meta-actions" | "doc" | "fold" | "table" | "divider" | "read-receipt";
+type SlotKind = "actions" | "meta-actions" | "fold" | "table" | "divider" | "read-receipt";
 
 interface SlotEntry {
   readonly id: number;
@@ -36,6 +31,8 @@ interface SlotEntry {
 }
 
 const ANSWER_ROW = '[data-timeline-row-kind="message"][data-message-role="assistant"]';
+/** What ChatMarkdown draws for a live visual (LiveVisualFrame), a chart (ChartJsonCard) or an embedded page. */
+const LIVE_VISUAL = "[data-live-visual], [data-chart-json], iframe";
 const USER_ROW = '[data-timeline-row-kind="message"][data-message-role="user"]';
 /** v1's per-answer meta row (MessagesTimeline AssistantMessageMeta) holds this button; Reply joins it there. */
 const V1_META_COPY = 'button[aria-label="Copy message"]';
@@ -83,6 +80,7 @@ function clearRow(row: Element) {
     md.removeAttribute("data-bot-foldable");
     md.removeAttribute("data-bot-folded");
   }
+  for (const md of row.querySelectorAll("[data-bot-visual]")) md.removeAttribute("data-bot-visual");
 }
 
 interface FoldOverride {
@@ -180,7 +178,7 @@ function metaRowCopy(root: HTMLElement, answer: BotAnswer): HTMLElement | null {
   return null;
 }
 
-/** Adds the missing slots for the rendered answers, read receipt, and open document's tables in page order. */
+/** Adds the missing slots for the rendered answers and the read receipt in page order. */
 function placeSlots(
   root: HTMLElement,
   threadId: string | null,
@@ -210,8 +208,12 @@ function placeSlots(
     } else divider?.remove();
 
     const markdown = body.querySelector<HTMLElement>(":scope > [data-thread-find-text]");
+    // goat-viz: a bubble holding a live visual takes the chat's width and never folds (botChatPolish.css).
+    const visual = markdown !== null && (botBubbleHasLiveVisual(answer.text) || markdown.querySelector(LIVE_VISUAL) !== null);
+    if (markdown && visual) markdown.dataset.botVisual = "true";
+    else markdown?.removeAttribute("data-bot-visual");
     let fold = childSlot(body, "fold");
-    if (markdown && isLongBotBubble(answer.text)) {
+    if (markdown && !visual && isLongBotBubble(answer.text)) {
       const expanded = isExpandedFold(`${threadId ?? ""}:${answer.key}`, answer.text, foldOverrides, findQuery);
       markdown.dataset.botFoldable = "true";
       markdown.dataset.botFolded = expanded ? "false" : "true";
@@ -225,14 +227,6 @@ function placeSlots(
       }
       fold?.remove();
     }
-
-    let doc = childSlot(body, "doc");
-    if (markdown && documentOutline(answer.text)) {
-      doc ??= makeSlot("doc");
-      const anchor = fold?.isConnected ? fold : markdown;
-      if (anchor.nextElementSibling !== doc) anchor.after(doc);
-      push("doc", doc, answer.key);
-    } else doc?.remove();
 
     // v1 puts the meta row under the answer, or in its own assistant-meta row when work rows followed the answer.
     const metaCopy = body.querySelector<HTMLElement>(V1_META_COPY) ?? metaRowCopy(root, answer);
@@ -270,9 +264,6 @@ function placeSlots(
       existing?.remove();
     }
   }
-
-  const documentBody = root.querySelector("[data-bot-document-body]");
-  if (documentBody) placeTableSlots(documentBody, null, out);
   return out;
 }
 
@@ -384,6 +375,7 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
         folded.removeAttribute("data-bot-foldable");
         folded.removeAttribute("data-bot-folded");
       }
+      for (const visual of root.querySelectorAll("[data-bot-visual]")) visual.removeAttribute("data-bot-visual");
     };
   }, [root]);
 
@@ -422,7 +414,7 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
           String(slot.id),
         ),
       )}
-      {count > 0 && !polish.unread.atBottom && !polish.documentAnswer ? (
+      {count > 0 && !polish.unread.atBottom ? (
         <UnreadPill count={count} copy={copy} onJump={jump} onDismiss={() => dispatchUnread({ type: "dismissed" })} />
       ) : null}
     </>
@@ -461,11 +453,6 @@ function SlotContent({
         <span>{expanded ? copy.showLess : copy.showMore}</span>
       </BotActionChip>
     );
-  }
-  if (slot.kind === "doc") {
-    const outline = documentOutline(answer.text);
-    const words = outline ? documentWordCount(answer.text) : 0;
-    return outline ? <DocumentCard outline={outline} words={words} copy={copy} onOpen={(opener) => polish.openDocument(answer, opener)} /> : null;
   }
   return <MessageActions answer={answer} withCopy={slot.kind === "actions"} copy={copy} onReply={() => polish.startReply(answer)} />;
 }
@@ -507,46 +494,6 @@ function MessageActions({ answer, withCopy, copy, onReply }: {
         <span>{copy.reply}</span>
       </BotActionChip>
     </>
-  );
-}
-
-function DocumentCard({ outline, words, copy, onOpen }: { readonly outline: DocumentOutline; readonly words: number; readonly copy: BotHomeCopy; readonly onOpen: (opener: HTMLElement) => void }) {
-  const sectionsText = fill(outline.sections === 1 ? copy.docSectionsOne : copy.docSectionsMany, { count: outline.sections });
-  const tablesText = outline.tables > 0 ? fill(outline.tables === 1 ? copy.docTablesOne : copy.docTablesMany, { count: outline.tables }) : null;
-  const wordsText = words > 0 ? fill(words === 1 ? copy.docWordsOne : copy.docWordsMany, { count: words }) : null;
-  return (
-    <div className="bot-doc-card" data-bot-doc-card="">
-      <span className="bot-doc-badge">
-        <DocumentGlyph size={16} />
-      </span>
-      <span className="bot-doc-body">
-        <span className="bot-doc-title">{outline.title}</span>
-        <span className="bot-doc-meta">
-          <BotMetaChip kind="sections" icon={<SectionsGlyph />}>{sectionsText}</BotMetaChip>
-          {tablesText ? (
-            <>
-              <span className="bot-chip-sep" aria-hidden="true"> · </span>
-              <BotMetaChip kind="tables" icon={<TableGlyph size={14} />}>{tablesText}</BotMetaChip>
-            </>
-          ) : null}
-          {wordsText ? (
-            <>
-              <span className="bot-chip-sep" aria-hidden="true"> · </span>
-              <BotMetaChip kind="words" icon={<WordsGlyph />}>{wordsText}</BotMetaChip>
-            </>
-          ) : null}
-        </span>
-      </span>
-      <BotActionChip
-        variant="outline"
-        data-bot-doc-open=""
-        aria-label={fill(copy.docOpenLabel, { title: outline.title })}
-        icon={<OpenViewerGlyph />}
-        onClick={(e) => onOpen(e.currentTarget)}
-      >
-        {copy.docOpen}
-      </BotActionChip>
-    </div>
   );
 }
 

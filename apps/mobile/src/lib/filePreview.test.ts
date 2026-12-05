@@ -167,6 +167,8 @@ vi.mock("../state/threads", () => ({ environmentThreadShells: {}, threadEnvironm
 vi.mock("../state/entities", () => ({
   useLiveThreadLinkLabels: (text: string) => text,
   useContextChipIcons: () => new Map(),
+  useAssistantMessageText: () => null,
+  useQuietThreadShell: () => null,
 }));
 vi.mock("../state/use-thread-selection", () => ({
   useThreadSelection: () => ({ selectedThread: null }),

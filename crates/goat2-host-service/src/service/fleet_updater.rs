@@ -2369,7 +2369,10 @@ impl LiveFleetBackend {
         release_base_url: Option<String>,
         remote_peers: RemotePeersFn,
     ) -> Self {
-        let ssh_config_path = crate::config::home_dir().map(|h| h.join(".ssh").join("config"));
+        // The config the system ssh reads (Windows: the profile's, never HOME's).
+        let ssh_config_path = crate::config::ssh_home_dir()
+            .ok()
+            .map(|h| h.join(".ssh").join("config"));
         Self {
             local_host_label: local_host_label.into(),
             local_version: local_version.into(),
@@ -2596,6 +2599,7 @@ impl LiveFleetBackend {
         if !is_valid_ssh_host_alias(host) {
             return Err(format!("invalid SSH host alias: {host}"));
         }
+        crate::ssh::pin::secure_all_in(None)?;
         let mut cmd = Command::new("ssh");
         cmd.args([
             "-o",
@@ -2648,6 +2652,7 @@ impl LiveFleetBackend {
             if !is_valid_ssh_host_alias(&target.host) {
                 return Err(format!("invalid SSH host alias: {}", target.host));
             }
+            crate::ssh::pin::secure_all_in(None)?;
             // The remote login shell runs `sh -c '<script>'`, whatever shell it is.
             let remote = format!("sh -c {}", runtime_install::sh_quote(script));
             let mut cmd = Command::new("ssh");

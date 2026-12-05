@@ -2827,6 +2827,12 @@ async fn handle_merge_back_inner(
             Command::FleetUpdateCheck { .. }
             | Command::IdentityRead { .. }
             | Command::IdentitySet { .. }
+            // Reads Tailscale, Pen (up to 5 s) and probes devices (1.5 s each): never under the command lock.
+            | Command::TailnetPeersList { .. }
+            // A code join waits on another machine and its person (up to 10 minutes): never under the command lock.
+            | Command::CodeJoinStart { .. }
+            | Command::CodeJoinFinish { .. }
+            | Command::CodeJoinAnswer { .. }
             // Waits minutes on OpenCodex Children (P1-03.1); FleetUpdater runs one sync at a time itself.
             | Command::OpencodexSync { .. }
             | Command::SearchAcpRegistry { .. }
@@ -2869,6 +2875,7 @@ async fn handle_merge_back_inner(
             | Command::RespondWorktreeCleanupPreview { .. }
             // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
             | Command::OpenMachine { .. }
+            | Command::RetryMachine { .. }
             | Command::SetMachineInterest { .. }
             | Command::SetMachineEnabled { .. }
             | Command::StartThread { machine: Some(_), .. }
@@ -2967,6 +2974,11 @@ async fn handle_merge_back_inner(
             | Command::SshHostsList { .. }
             // identity_read reads Pen and Tailscale again on every call (first run polls it after a save).
             | Command::IdentityRead { .. }
+            // tailnet_peers_list reads Tailscale and asks the devices again on every call.
+            | Command::TailnetPeersList { .. }
+            // A code join is a live session with Pen: a repeat starts or ends that session again, never a replay.
+            | Command::CodeJoinStart { .. }
+            | Command::CodeJoinFinish { .. }
     );
     // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
     // thread's actor when it admits the input (see [send_with_attachments]).
@@ -4288,6 +4300,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::TrustMachine { .. }
         | Command::WorkspaceWriteFile { .. } => 0,
         Command::OpenMachine { .. }
+        | Command::RetryMachine { .. }
         | Command::LocateThread { .. }
         | Command::GetMachineNewThreadOptions { .. }
         | Command::SetMachineInterest { .. }
@@ -4422,6 +4435,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::Unsubscribe { .. }
         | Command::ReadPage { .. }
         | Command::ResyncItem { .. }
+        | Command::VcsCommits { .. }
         | Command::VcsDiff { .. }
         | Command::VcsPatch { .. }
         | Command::VcsDiffFileContents { .. }
@@ -4502,6 +4516,10 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SshHostsList { .. }
         | Command::SshConnect { .. }
         | Command::SshForget { .. }
+        | Command::CodeJoinStart { .. }
+        | Command::CodeJoinFinish { .. }
+        | Command::CodeJoinAnswer { .. }
+        | Command::TailnetPeersList { .. }
         | Command::IdentityRead { .. }
         | Command::IdentitySet { .. }
         | Command::FleetUpdateCheck { .. }
@@ -5021,6 +5039,60 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
                 ..CommandValue::default()
             })
         }
+        Command::CodeJoinStart { address, name, .. } => {
+            let address = address
+                .parse::<std::net::IpAddr>()
+                .map_err(|_| command_error(Reason::InvalidRequest, "invalid address"))?;
+            let started = host
+                .code_join_state()
+                .start(&host.inner.opts.data_dir, address, name)
+                .await
+                .map_err(code_join_error)?;
+            Ok(CommandValue {
+                code_join_started: Some(Box::new(started)),
+                ..CommandValue::default()
+            })
+        }
+        Command::CodeJoinFinish {
+            join_id, confirm, ..
+        } => {
+            let result = host
+                .code_join_state()
+                .finish(&join_id, confirm)
+                .await
+                .map_err(code_join_error)?;
+            if result.outcome == goat2_contracts::CodeJoinOutcome::Joined {
+                // The fleet changed under this host: the status feed shows the new machine count.
+                host.inner.sched.touch();
+            }
+            Ok(CommandValue {
+                code_join_result: Some(Box::new(result)),
+                ..CommandValue::default()
+            })
+        }
+        Command::CodeJoinAnswer { id, accept, .. } => {
+            let answer = host
+                .code_join_state()
+                .answer(&host.inner.opts.data_dir, &id, accept)
+                .await
+                .map_err(code_join_error)?;
+            Ok(CommandValue {
+                code_join_answer: Some(Box::new(answer)),
+                ..CommandValue::default()
+            })
+        }
+        Command::TailnetPeersList { .. } => {
+            let peers = crate::tailnet::list(
+                &host.inner.opts.data_dir,
+                host.identity_probes(),
+                host.goat_probe(),
+            )
+            .await;
+            Ok(CommandValue {
+                tailnet_peers: Some(Box::new(peers)),
+                ..CommandValue::default()
+            })
+        }
         Command::IdentityRead { .. } => {
             let identity =
                 crate::identity::read(&host.inner.opts.data_dir, host.identity_probes()).await;
@@ -5390,6 +5462,48 @@ async fn execute_1(
 ) -> Executed {
     let store = host.inner.store.clone();
     match frame {
+        Command::RetryMachine { machine, .. } => {
+            if crate::api::WsHost::this_machine(host)
+                .is_some_and(|local| local.node_id == machine.node_id)
+            {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "the local machine cannot be retried",
+                )
+                .into());
+            }
+            let links = host.inner.pen_links.lock().expect("pen links").clone();
+            let Some(links) = links else {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "remote machines are not available on this host now",
+                ));
+            };
+            match links.retry_machine(&machine.node_id) {
+                Ok(()) => Ok(CommandValue::default()),
+                Err(crate::pen_links::MachineOpError::NotFound) => Err(command_error(
+                    Reason::MachineNotFound,
+                    "no authorized remote machine matches that device id",
+                )
+                .into()),
+                Err(crate::pen_links::MachineOpError::IdentityMismatch) => Err(command_error(
+                    Reason::IdentityChanged,
+                    "the remote machine failed Pen 2 identity verification",
+                )
+                .into()),
+                Err(crate::pen_links::MachineOpError::VersionMismatch) => Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "the remote machine runs an incompatible mesh protocol version",
+                )),
+                Err(
+                    crate::pen_links::MachineOpError::Unreachable
+                    | crate::pen_links::MachineOpError::InvalidInterest,
+                ) => Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "the remote machine cannot be retried",
+                )),
+            }
+        }
         Command::SetMachineEnabled {
             machine, enabled, ..
         } => {
@@ -7166,6 +7280,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             default_model_selection,
             instructions,
             exclude_shared_memory,
+            tools,
             approved_fallbacks,
             ..
         } => crate::bot::commands::update_bot_with_memory_isolation(
@@ -7177,6 +7292,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 face,
                 default_model_selection,
                 instructions,
+                tools,
                 approved_fallbacks,
             },
             exclude_shared_memory,
@@ -10006,8 +10122,22 @@ impl WsHost for Host {
     fn serves_ssh_connect(&self) -> bool {
         true
     }
+    fn serves_bot_tools(&self) -> bool {
+        self.inner.opts.bot_tools_enabled
+    }
     fn serves_machine_identity(&self) -> bool {
         true
+    }
+    fn serves_tailnet_peers(&self) -> bool {
+        true
+    }
+    fn serves_code_join(&self) -> bool {
+        true
+    }
+    fn code_joins(&self) -> Vec<goat2_contracts::CodeJoinRequest> {
+        let sched = self.inner.sched.clone();
+        self.code_join_state()
+            .waiting(&self.inner.opts.data_dir, Arc::new(move || sched.touch()))
     }
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
         Some(self.inner.memory.clone())
@@ -10502,6 +10632,7 @@ impl WsHost for Host {
         );
         // Remote mesh machines bound and tracked over Pen 2 (Bridge #1).
         if let Some(links) = self.inner.pen_links.lock().expect("pen links").clone() {
+            snapshot.relay = links.fleet_relay_usage();
             for remote in links.fleet_machines() {
                 if remote.status.machine.node_id != machine.node_id {
                     snapshot.machines.push(remote);
@@ -11021,6 +11152,18 @@ impl Host {
 impl Host {
     pub fn set_machine_for_test(&self, machine: goat2_contracts::MachineRef) {
         let _ = self.inner.machine.set(Ok(machine));
+    }
+}
+
+/// How a code join command failed, as a command error.
+fn code_join_error(e: crate::code_join::CodeJoinError) -> goat2_contracts::CommandError {
+    match e {
+        crate::code_join::CodeJoinError::Invalid(m) => command_error(Reason::InvalidRequest, m),
+        crate::code_join::CodeJoinError::Unavailable(m) => command_error(Reason::NotAvailable, m),
+        crate::code_join::CodeJoinError::UnknownJoin => command_error(
+            Reason::InvalidRequest,
+            "No code join with that id is waiting here (it ended or was abandoned).",
+        ),
     }
 }
 

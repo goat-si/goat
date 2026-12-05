@@ -2,6 +2,7 @@ import { workRowSymbolName } from "./thread-work-log-icons";
 import { Button } from "../../components/ui/Button";
 import { ThreadSubagentGroup } from "./thread-subagent-group";
 import { useWorkShimmerTurn } from "./work-shimmer-arbiter";
+import { ThreadWidgetVisibilityContext } from "./widgetWebViewLru";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import {
   EXPANDABLE_ROW_MIN_HEIGHT,
@@ -26,6 +27,7 @@ import type { LegendListRef } from "@legendapp/list/react-native";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import { useIsFocused } from "@react-navigation/native";
 import {
+  useContext,
   useEffect,
   useEffectEvent,
   useId,
@@ -288,6 +290,8 @@ export function ShimmeringWorkContent(props: {
   const appIsActive = useAppActive();
   const reducedMotion = useReduceMotionEnabled();
   const screenIsFocused = useIsFocused();
+  const widgetVisibility = useContext(ThreadWidgetVisibilityContext);
+  const rowVisible = widgetVisibility === null || widgetVisibility.visible;
   const progress = useAnimatedValue(0, { useNativeDriver: true });
   const gradientId = `work-shimmer-${useId().replaceAll(":", "")}`;
   const contentWidth = Math.min(
@@ -295,7 +299,7 @@ export function ShimmeringWorkContent(props: {
     (props.showIcon ? SHIMMER_ICON_AND_GAP_WIDTH : 0) + Math.ceil(textWidth),
   );
   const animates = useWorkShimmerTurn(
-    contentWidth > 0 && !reducedMotion && appIsActive && screenIsFocused,
+    contentWidth > 0 && !reducedMotion && appIsActive && screenIsFocused && rowVisible,
   );
 
   useEffect(() => {
@@ -651,7 +655,7 @@ function ThreadWorkGroupList(props: {
     return unsubscribe;
   }, []);
   const getFixedItemSize = (row: ThreadFeedActivity, index: number) =>
-    props.expandedRows[row.id] || props.rowSizing.fixedRowHeight === undefined
+    props.expandedRows[row.id] || row.prominent || props.rowSizing.fixedRowHeight === undefined
       ? undefined
       : props.rowSizing.fixedRowHeight + (index < props.activities.length - 1 ? WORK_ROW_GAP : 0);
   const renderItem = ({ item, index }: { item: ThreadFeedActivity; index: number }) => (
@@ -760,7 +764,7 @@ function WorkspacePreparationRetryButton(props: {
   readonly runId: RunId;
 }) {
   const retryable = useAtomValue(
-    environmentThreadDetails.threadAtom(scopeThreadRef(props.environmentId, props.threadId)),
+    environmentThreadDetails.quietThreadAtom(scopeThreadRef(props.environmentId, props.threadId)),
     (thread) => {
       const run = thread?.projection.runs.find((candidate) => candidate.id === props.runId);
       return run?.status === "failed" && run.workspacePreparation !== undefined;
@@ -805,7 +809,7 @@ export function setupScriptSkipCopy(locale: string) {
 
 function CurrentSetupScriptSkipButton(props: SetupScriptSkipProps & { readonly itemId: string }) {
   const current = useAtomValue(
-    environmentThreadDetails.threadAtom(scopeThreadRef(props.environmentId, props.threadId)),
+    environmentThreadDetails.quietThreadAtom(scopeThreadRef(props.environmentId, props.threadId)),
     (thread) => {
       const projection = thread?.projection;
       if (!projection) return false;
@@ -968,8 +972,10 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       : undefined;
   const hasHistory = hasComputerUseHistory(row.projectedItem.item);
   const screenCell = parseScreenCellEntry(row.projectedItem.item, row.workEntry.toolLifecycleStatus);
+  const inlineScreenCell = screenCell !== null && screenCell.images.length > 0;
   const canExpand =
-    (row.canExpand || hasHistory || screenCell !== null) && notifiedSubagentThreadId === undefined;
+    (inlineScreenCell ? false : row.canExpand || hasHistory || screenCell !== null) &&
+    notifiedSubagentThreadId === undefined;
   const reasoning = row.projectedItem.item.type === "reasoning" ? row.projectedItem.item : null;
   const fetchedItem = fetchedDetail.data?.item ?? null;
   const isRead = toolGroupAction(row.workEntry) === "read";
@@ -1006,7 +1012,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
         ? formatItemFullDetail(row.projectedItem, fetchedItem)
         : row.getFullDetail()
       : null;
-  const outputImages = expanded && fetchedItem ? turnItemOutputImages(fetchedItem) : [];
+  const outputImages = expanded ? turnItemOutputImages(shownItem) : [];
   const viewedImagePath = workEntryViewedImagePath(row.workEntry);
   const fetchedOutput =
     !expanded || streamsOutput
@@ -1214,14 +1220,16 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
         </View>
       </WorkLogPressable>
 
-      {threadComputerUseEntry(
-        props.environmentId,
-        row.projectedItem,
-        computerUse,
-        row.workEntry.toolLifecycleStatus,
-        expanded && (hasHistory || screenCell !== null),
-        props.onPressPreview,
-      )}
+      {hasHistory || screenCell !== null
+        ? threadComputerUseEntry(
+            props.environmentId,
+            row.projectedItem,
+            computerUse,
+            row.workEntry.toolLifecycleStatus,
+            expanded,
+            props.onPressPreview,
+          )
+        : null}
       {expanded &&
       (reasoning ||
         inlineDiff ||

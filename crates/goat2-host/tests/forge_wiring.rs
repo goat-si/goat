@@ -4921,6 +4921,9 @@ async fn git_status_refresh_upstream_branch_changes_provider_and_fetch_interval_
     server.abort();
 }
 
+#[path = "support/vcs_ready.rs"]
+mod vcs_ready;
+
 #[tokio::test]
 async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval() {
     let (_repo_dir, bare, work) = init_repo_with_origin();
@@ -4987,7 +4990,7 @@ async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval
         v["type"] == "vcs_status_changed" && v["subId"] == "sub-vcs-live"
     })
     .await;
-    let rev1 = initial["revision"].as_u64().expect("revision");
+    let initial_revision = initial["revision"].as_u64().expect("revision");
     assert_eq!(initial["updateKind"], "snapshot", "{initial}");
     assert_eq!(initial["status"]["refName"], "main", "{initial}");
     assert_eq!(initial["status"]["behindCount"], 0, "{initial}");
@@ -5012,6 +5015,16 @@ async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval
     .await;
     assert_eq!(init_branch["refName"], "main", "{init_branch}");
     assert_eq!(init_branch["isRepo"], true, "{init_branch}");
+
+    let rev1 = vcs_ready::wait_live(
+        &mut ws,
+        &work,
+        "src/nested/file.txt",
+        "sub-vcs-live",
+        "sub-branch-live",
+    )
+    .await;
+    assert!(rev1 > initial_revision);
 
     // 3. Subdir edit + same-line-count edit both push live vcs_status_changed with rising revision.
     // Match `updateKind == "local"` explicitly so a delayed OS watcher `RemoteRef` event from

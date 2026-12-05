@@ -4,6 +4,7 @@
 //! words stay here, for tests and for the host's private log.
 
 use super::action_outcome::ActionOutcomeSafety;
+use super::refusal_routing::RecoveryAction;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScreenRunError {
@@ -12,6 +13,8 @@ pub struct ScreenRunError {
     pub effect_started: bool,
     pub next_step: String,
     pub safety: Option<ActionOutcomeSafety>,
+    /// Closed 4-class recovery action after host safety clamping.
+    pub recovery_action: Option<RecoveryAction>,
     /// A v1 ComputerUseRefusalReason literal.
     pub refused: Option<&'static str>,
     pub detail: Option<String>,
@@ -23,6 +26,23 @@ pub struct ScreenRunError {
     pub evidence: Vec<String>,
 }
 
+impl ScreenRunError {
+    /// Returns the closed 4-class recovery action for this error, enforcing the hard safety clamp
+    /// so any `effect_started` or possible-commit outcome always yields
+    /// [RecoveryAction::UseDifferentTool] (never [RecoveryAction::Retry]).
+    pub fn effective_recovery_action(&self) -> RecoveryAction {
+        let started = self.effect_started
+            || self.safety.is_some_and(|s| s.possible_commit)
+            || self.code == "unknown_outcome";
+        super::refusal_routing::clamp_recovery_action(
+            None,
+            started,
+            self.recovery_action,
+            Some(self.detail.as_deref().unwrap_or(self.code)),
+        )
+    }
+}
+
 /// v1 DesktopDriverReplies fail(): nothing started.
 pub fn fail(code: &'static str, next_step: impl Into<String>) -> ScreenRunError {
     ScreenRunError {
@@ -30,6 +50,7 @@ pub fn fail(code: &'static str, next_step: impl Into<String>) -> ScreenRunError 
         effect_started: false,
         next_step: next_step.into(),
         safety: None,
+        recovery_action: None,
         refused: None,
         detail: None,
         public_message: None,

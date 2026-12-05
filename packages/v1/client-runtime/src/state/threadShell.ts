@@ -1,6 +1,7 @@
 import type {
   EnvironmentId,
   OrchestrationV2ShellSnapshot,
+  OrchestrationV2ThreadShell,
   ProjectId,
   ScopedProjectRef,
   ScopedThreadRef,
@@ -11,10 +12,10 @@ import {
   isPendingApprovalRequest,
   isProviderNativeSubagentThread,
   isSideChatThread,
-  OrchestrationV2ThreadShell,
 } from "@goat/contracts";
-import * as Schema from "effect/Schema";
 import { Atom } from "effect/reactivity";
+
+import { sameObjectIgnoringKeys } from "./sameData.ts";
 
 import type { EnvironmentThreadShell, PendingSubagentRequest } from "./models.ts";
 import { presentThreadShell, threadRuntimeIsActive } from "./models.ts";
@@ -111,7 +112,12 @@ export function childThreadInputsTitle(
     : `${children.length} subagents need ${need}`;
 }
 
-const sameWireThreadShell = Schema.toEquivalence(OrchestrationV2ThreadShell);
+const STREAMING_SHELL_IGNORED_KEYS: ReadonlySet<string> = new Set([
+  "updatedAt",
+  "itemCount",
+  "visibleItemCount",
+  "latestVisibleMessage",
+]);
 
 // While a run streams, the server bumps the shell's timestamps, item counts and
 // latest message several times a second. Only the zero crossing of the counts
@@ -133,16 +139,7 @@ function sameApartFromStreaming(
   return (
     before.itemCount > 0 === after.itemCount > 0 &&
     before.visibleItemCount > 0 === after.visibleItemCount > 0 &&
-    sameWireThreadShell(
-      {
-        ...before,
-        updatedAt: after.updatedAt,
-        itemCount: after.itemCount,
-        visibleItemCount: after.visibleItemCount,
-        latestVisibleMessage: after.latestVisibleMessage,
-      },
-      after,
-    )
+    sameObjectIgnoringKeys(before, after, STREAMING_SHELL_IGNORED_KEYS)
   );
 }
 

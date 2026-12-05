@@ -229,6 +229,183 @@ fn member(node: &str) -> SnapshotMember {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn relay_samples_follow_current_bindings_and_clear_on_failure() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("channel"), "dev\n").unwrap();
+    let node = PenNode {
+        dir: dir.path().to_owned(),
+        channel: PenChannel::Dev,
+    };
+    let listener = UnixListener::bind(node.socket_path()).unwrap();
+    let (answers, mut answer_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (requests, mut request_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (completed, mut completion_rx) = tokio::sync::mpsc::unbounded_channel();
+    let server = tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let mut socket = BufReader::new(socket);
+            let mut request = String::new();
+            socket.read_line(&mut request).await.unwrap();
+            requests.send(request).unwrap();
+            let Some(answer) = answer_rx.recv().await else {
+                break;
+            };
+            socket
+                .get_mut()
+                .write_all(format!("{answer}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut rest = Vec::new();
+            socket.read_to_end(&mut rest).await.unwrap();
+            completed.send(()).unwrap();
+        }
+    });
+    let (bindings, alerts) = (
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    d(&bindings, &alerts, A, "device-a");
+    d(&bindings, &alerts, B, "device-b");
+    let (changed, mut changes) = watch::channel(0u64);
+    let pen = PenLinks::with_on_change(
+        node,
+        PathBuf::from("/nonexistent/pen"),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings.clone(),
+        alerts,
+        Some(Arc::new(move || {
+            changed.send_modify(|n| *n += 1);
+        })),
+    );
+    let mut offline = member(B);
+    offline.online = false;
+    let mut offline_a = member(A);
+    offline_a.online = false;
+    pen.sync(&[offline_a, offline]);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if pen
+                .members
+                .lock()
+                .unwrap()
+                .values()
+                .all(|m| m.task.is_finished())
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    changes.borrow_and_update();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), request_rx.recv())
+            .await
+            .expect("Pen request in time")
+            .unwrap(),
+        "{\"op\":\"ls\"}\n"
+    );
+    let report = serde_json::json!({"trafficReading":1,"members":[
+        {"nodeId":A,"self":false,"traffic24h":{"in":3,"out":4,"relays":[{"url":"https://private.example","in":3,"out":4}]}},
+        {"nodeId":B,"self":false,"traffic24h":{"in":8,"out":9,"relays":[{"url":"","in":8,"out":9}]}},
+        {"nodeId":"cccccccccccccccccccccccccc","self":false,"traffic24h":{"in":50,"out":50,"relays":[{"url":"","in":50,"out":50}]}}
+    ]}).to_string();
+    answers.send(report.clone()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while pen.fleet_relay_usage().is_none() {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("first relay sample");
+    let usage = pen.fleet_relay_usage().unwrap();
+    assert_eq!(usage.bytes_today, 24);
+    assert_eq!(usage.per_machine_bytes.get("device-a"), Some(&7));
+    assert_eq!(usage.per_machine_bytes.get("device-b"), Some(&17));
+    assert_eq!(usage.per_machine_bytes.len(), 2);
+    assert_eq!(usage.cap_bytes, 30_000_000_000);
+    assert_eq!(usage.device_warning_bytes, 5_000_000_000);
+    tokio::time::timeout(Duration::from_secs(10), completion_rx.recv())
+        .await
+        .expect("sample completes in time")
+        .unwrap();
+    let previous_wakes = *changes.borrow_and_update();
+    tokio::time::advance(Duration::from_secs(120)).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), request_rx.recv())
+            .await
+            .expect("Pen request in time")
+            .unwrap(),
+        "{\"op\":\"ls\"}\n"
+    );
+    answers.send(report).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), completion_rx.recv())
+        .await
+        .expect("sample completes in time")
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(120)).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), request_rx.recv())
+            .await
+            .expect("Pen request in time")
+            .unwrap(),
+        "{\"op\":\"ls\"}\n"
+    );
+    answers.send("invalid".into()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while pen.fleet_relay_usage().is_some() {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("failure wake in time");
+    assert_eq!(
+        *changes.borrow_and_update(),
+        previous_wakes + 1,
+        "only the failed sample wakes subscribers"
+    );
+    assert!(
+        pen.fleet_relay_usage().is_none(),
+        "failed samples clear the prior report"
+    );
+    tokio::time::advance(Duration::from_secs(120)).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), request_rx.recv())
+            .await
+            .expect("Pen request in time")
+            .unwrap(),
+        "{\"op\":\"ls\"}\n"
+    );
+    answers
+        .send(
+            serde_json::json!({"trafficReading":1,"members":[
+                {"nodeId":A,"self":false,"traffic24h":{"in":3,"out":4,"relays":[{"url":"","in":3,"out":4}]}},
+                {"nodeId":B,"self":false,"traffic24h":{"in":8,"out":9,"relays":[{"url":"","in":8,"out":9}]}}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while pen.fleet_relay_usage().is_none() {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("recovery wake in time");
+    bindings.forget_device("device-a");
+    assert_eq!(pen.fleet_relay_usage().unwrap().bytes_today, 17);
+    pen.sync(&[member(A)]);
+    assert_eq!(pen.fleet_relay_usage().unwrap().bytes_today, 0);
+    pen.stop();
+    assert!(pen.fleet_relay_usage().is_none());
+    server.abort();
+}
+
 /// Lane E P2-1: a member that leaves the mesh loses its link and alert at once, but its binding stays (identity
 /// memory, not access): another node claiming its device id is still refused, the former node rebinds on its return.
 #[tokio::test]
@@ -536,6 +713,10 @@ async fn unlinked_fleet_machines_state_reflects_pen_online_flag() {
         .iter()
         .find(|m| m.status.machine.node_id == "device-a")
         .unwrap();
+    assert_eq!(
+        a.status.link.as_ref().unwrap().phase,
+        goat2_contracts::MachineLinkPhase::Idle
+    );
     let b = machines
         .iter()
         .find(|m| m.status.machine.node_id == "device-b")
@@ -2375,6 +2556,8 @@ async fn disabled_machine_detaches_and_cannot_be_relinked_by_interest_or_work() 
     pen.set_machine_enabled("device-a", false).unwrap();
     assert!(!remote.has_link("device-a"));
     assert_eq!(pen.fleet_machines()[0].status.enabled, Some(false));
+    assert_eq!(pen.retry_machine("device-a"), Err(MachineOpError::NotFound));
+    assert_eq!(pen.retry_machine("unknown"), Err(MachineOpError::NotFound));
     let disabled_gen = pen.members.lock().unwrap().get(A).unwrap().member_gen;
     pen.set_machine_enabled("device-a", false).unwrap();
     assert_eq!(
@@ -2392,6 +2575,233 @@ async fn disabled_machine_detaches_and_cannot_be_relinked_by_interest_or_work() 
     pen.set_machine_enabled("device-a", true).unwrap();
     assert!(remote.has_link("device-a"));
     assert!(!pen.is_valid_rpc_incarnation(A, "device-a", old_gen));
+    pen.stop();
+}
+
+#[tokio::test]
+async fn retry_link_status_is_fenced_by_binding_and_generation() {
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = links(bindings, Arc::new(IdentityAlerts::default()));
+    pen.sync(&[member(A)]);
+    let (member_gen, link_gen) = {
+        let members = pen.members.lock().unwrap();
+        let m = members.get(A).unwrap();
+        (m.member_gen, m.link_gen)
+    };
+    let connecting = goat2_contracts::MachineLinkStatus {
+        phase: goat2_contracts::MachineLinkPhase::Connecting,
+        retry_at: None,
+        reason: None,
+    };
+    pen.set_probe_link_status(A, "device-a", member_gen, link_gen, connecting.clone());
+    assert_eq!(pen.fleet_machines()[0].status.link, Some(connecting));
+    pen.set_machine_enabled("device-a", false).unwrap();
+    pen.set_probe_link_status(A, "device-a", member_gen, link_gen, idle_link_status());
+    assert_eq!(
+        pen.fleet_machines()[0].status.link,
+        Some(idle_link_status())
+    );
+    pen.stop();
+}
+
+#[tokio::test]
+async fn retry_unlinked_coalesces_while_probe_is_running() {
+    struct HoldingTransport(Arc<AtomicU64>);
+    impl PeerTransport for HoldingTransport {
+        fn open(&self, _: ServiceTarget) -> TransportFuture {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::pending())
+        }
+    }
+    let opens = Arc::new(AtomicU64::new(0));
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let remote = RemoteLinks::new();
+    let pen = PenLinks::with_transport(
+        Arc::new(HoldingTransport(opens.clone())),
+        "self".into(),
+        remote.clone(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    pen.retry_machine("device-a").unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while opens.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    for _ in 0..20 {
+        pen.retry_machine("device-a").unwrap();
+    }
+    assert_eq!(opens.load(Ordering::SeqCst), 1);
+    assert!(pen.pending_rechecks.lock().unwrap().is_empty());
+    assert!(!remote.has_link("device-a"));
+    assert_eq!(
+        pen.fleet_machines()[0].status.link.as_ref().unwrap().phase,
+        goat2_contracts::MachineLinkPhase::Connecting
+    );
+    pen.stop();
+}
+
+#[tokio::test]
+async fn identity_alert_cancels_worker_probe_and_settles_status() {
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    pen.retry_machine("device-a").unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while pen.fleet_machines()[0].status.link.as_ref().unwrap().phase
+            != goat2_contracts::MachineLinkPhase::Connecting
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let generation = pen.members.lock().unwrap().get(A).unwrap().member_gen;
+    pen.on_rpc_identity_refused(A, "device-a", generation, "test refusal");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while pen.active_rechecks.lock().unwrap().contains_key(A) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        pen.fleet_machines()[0].status.link,
+        Some(idle_link_status())
+    );
+    assert!(pen.alerts.claimed(A).is_some());
+    pen.stop();
+}
+
+#[tokio::test]
+async fn restarting_probe_worker_releases_aborted_reservations() {
+    let bindings = Arc::new(Bindings::in_memory());
+    let mut members = Vec::new();
+    for i in 0..8 {
+        let node: String = std::iter::repeat_n((b'a' + i) as char, 26).collect();
+        bindings
+            .check_and_bind(&format!("device-{i}"), &node, T)
+            .unwrap();
+        members.push(SnapshotMember {
+            node_id: node,
+            noise_pub: "k".into(),
+            name: format!("peer-{i}"),
+            online: true,
+        });
+    }
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&members);
+    pen.set_unlinked_probe_interval(Duration::from_millis(10));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while pen.active_rechecks.lock().unwrap().len() != 8 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    pen.set_unlinked_probe_interval(Duration::from_secs(60));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !pen.active_rechecks.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("aborted worker must release its reservations");
+    pen.retry_machine("device-0").unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !pen
+            .active_rechecks
+            .lock()
+            .unwrap()
+            .contains_key(&members[0].node_id)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("replacement worker must reserve again");
+    pen.stop();
+}
+
+#[tokio::test]
+async fn stale_sweep_cleanup_preserves_replacement_reservations() {
+    let pen = links(
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    let old = ProbeReservations {
+        links: Arc::downgrade(&pen),
+        generation: 1,
+    };
+    {
+        let mut active = pen.active_rechecks.lock().unwrap();
+        active.insert(A.into(), 2);
+        active.insert(B.into(), 1);
+    }
+    drop(old);
+    let active = pen.active_rechecks.lock().unwrap();
+    assert_eq!(active.get(A), Some(&2));
+    assert!(!active.contains_key(B));
+    drop(active);
+    pen.stop();
+}
+
+#[tokio::test]
+async fn card_link_status_ignores_stale_generation() {
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = links(bindings, Arc::new(IdentityAlerts::default()));
+    pen.sync(&[member(A)]);
+    let generation = pen.members.lock().unwrap().get(A).unwrap().link_gen;
+    let source = PenCardSource {
+        transport: Arc::new(NeverConnectTransport),
+        target: ServiceTarget {
+            node_id: A.into(),
+            noise_pub: "x".into(),
+        },
+        device: "device-a".into(),
+        link_gen: generation,
+        pen_links: Arc::downgrade(&pen),
+    };
+    let status = goat2_contracts::MachineLinkStatus {
+        phase: goat2_contracts::MachineLinkPhase::Reconnecting,
+        retry_at: Some(42),
+        reason: Some(goat2_contracts::MachineLinkReason::Unreachable),
+    };
+    source.link_status_changed(status.clone());
+    assert_eq!(pen.fleet_machines()[0].status.link, Some(status));
+    pen.set_machine_enabled("device-a", false).unwrap();
+    source.link_status_changed(goat2_contracts::MachineLinkStatus {
+        phase: goat2_contracts::MachineLinkPhase::Connected,
+        retry_at: None,
+        reason: None,
+    });
+    assert_eq!(
+        pen.fleet_machines()[0].status.link,
+        Some(idle_link_status())
+    );
     pen.stop();
 }
 

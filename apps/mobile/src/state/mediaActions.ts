@@ -18,9 +18,18 @@ import { useRefreshAssetUrl } from "./assets";
 import { appAtomRegistry } from "./atom-registry";
 import { useEnvironmentQuery } from "./query";
 import { environmentSession } from "./session";
-import { downloadAndShareAttachment, shareLocalAttachment } from "../lib/attachmentDownload";
+import {
+  copyImageAttachmentToClipboard,
+  downloadAndShareAttachment,
+  shareLocalAttachment,
+} from "../lib/attachmentDownload";
 import { copyTextWithHaptic } from "../lib/copyTextWithHaptic";
 import { loadLocalAttachmentPreview } from "../lib/localAttachmentPreview";
+
+function isCopyableRasterImage(mimeType: string): boolean {
+  const normalized = mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  return normalized.startsWith("image/") && !normalized.includes("svg");
+}
 
 function allowsHostMedia(session: SessionGrantInput | null) {
   return session === null || sessionGrantsScope(session, AuthFilesystemReadScope);
@@ -52,6 +61,7 @@ export function useMediaActions(source: MediaActionsSource | undefined, onOpenFi
   );
   const controller = useRef<AbortController | null>(null);
   const [sharing, setSharing] = useState(false);
+  const [copying, setCopying] = useState(false);
   useEffect(() => () => controller.current?.abort(), []);
 
   const share = () => {
@@ -77,6 +87,7 @@ export function useMediaActions(source: MediaActionsSource | undefined, onOpenFi
         attachment: { name: source.name, mimeType: source.mimeType },
         signal: request.signal,
         sourceIdentifier: source.sourceIdentifier,
+        ...("environmentId" in source ? { environmentId: source.environmentId } : {}),
       };
       if (/^(file|content):/i.test(uri)) await shareLocalAttachment({ ...input, uri });
       else await downloadAndShareAttachment({ ...input, url: uri });
@@ -93,6 +104,59 @@ export function useMediaActions(source: MediaActionsSource | undefined, onOpenFi
         if (controller.current === request) {
           controller.current = null;
           if (!request.signal.aborted) setSharing(false);
+        }
+      });
+  };
+
+  const copyImage = () => {
+    if (
+      !source ||
+      !isCopyableRasterImage(source.mimeType) ||
+      controller.current ||
+      !canReadHostMedia(hostEnvironmentId)
+    ) {
+      return;
+    }
+    const request = new AbortController();
+    controller.current = request;
+    setCopying(true);
+    return (async () => {
+      if ("attachment" in source) {
+        const preview = await loadLocalAttachmentPreview(source.attachment, request.signal);
+        if (!preview) return;
+        const copied = await settlePromise(() =>
+          copyImageAttachmentToClipboard({
+            uri: preview.uri,
+            attachment: { name: source.name, mimeType: source.mimeType },
+            signal: request.signal,
+          }),
+        );
+        preview.dispose();
+        if (AsyncResult.isFailure(copied)) throw squashAtomCommandFailure(copied);
+        return;
+      }
+      const uri = "uri" in source ? normalizeNativeMarkdownUrl(source.uri) : await refresh();
+      if (request.signal.aborted || !canReadHostMedia(hostEnvironmentId)) return;
+      if (uri === null) throw new Error("The image could not be loaded. Reconnect and try again.");
+      await copyImageAttachmentToClipboard({
+        uri,
+        attachment: { name: source.name, mimeType: source.mimeType },
+        signal: request.signal,
+        ...("environmentId" in source ? { environmentId: source.environmentId } : {}),
+      });
+    })()
+      .catch((error: unknown) => {
+        if (!request.signal.aborted) {
+          Dialog.alert(
+            "Could not copy image",
+            error instanceof Error ? error.message : "Try again.",
+          );
+        }
+      })
+      .finally(() => {
+        if (controller.current === request) {
+          controller.current = null;
+          if (!request.signal.aborted) setCopying(false);
         }
       });
   };
@@ -150,11 +214,21 @@ export function useMediaActions(source: MediaActionsSource | undefined, onOpenFi
                 },
               ]
             : []),
+          ...(isCopyableRasterImage(source.mimeType)
+            ? [
+                {
+                  id: "copy-image" as const,
+                  title: copying ? "Copying image…" : "Copy image",
+                  run: copyImage,
+                  disabled: sharing || copying || !canReadMedia,
+                },
+              ]
+            : []),
           {
             id: "save" as const,
             title: sharing ? "Opening share sheet…" : "Save or share",
             run: share,
-            disabled: sharing || !canReadMedia,
+            disabled: sharing || copying || !canReadMedia,
           },
         ]
       : [];
@@ -162,6 +236,8 @@ export function useMediaActions(source: MediaActionsSource | undefined, onOpenFi
     title: reference?.kind === "file" ? reference.path : reference?.url,
     actions,
     sharing,
+    copying,
     share,
+    copyImage,
   };
 }

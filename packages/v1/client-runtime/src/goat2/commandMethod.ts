@@ -62,6 +62,7 @@ import {
   getGoat2ThreadFollowUpMode,
   getGoat2ThreadProviderInstanceId,
   getGoat2ThreadSeq,
+  recordGoat2AttachmentThread,
 } from "./threadRegistry.ts";
 import {
   Goat2CommandError,
@@ -1270,6 +1271,21 @@ export function dispatchGoat2Command(
       wire.command(body, { clientRequestId: input.commandId }).pipe(
         Effect.mapError((error) => mapDispatchError(input, error)),
         Effect.flatMap((value) => {
+          if (input.type === "message.dispatch" && input.attachments.length > 0) {
+            for (const att of input.attachments) {
+              recordGoat2AttachmentThread(wire, att.id, input.threadId);
+            }
+          }
+          if (
+            input.type === "thread.create" &&
+            typeof value?.threadId === "string" &&
+            value.threadId.length > 0 &&
+            input.initialMessage?.attachments !== undefined
+          ) {
+            for (const att of input.initialMessage.attachments) {
+              recordGoat2AttachmentThread(wire, att.id, value.threadId);
+            }
+          }
           if (input.type === "thread.create" && input.sideChatOf !== undefined && !value?.threadId) {
             return Effect.fail(dispatchError(input, "Host did not return a created threadId"));
           }
@@ -1709,6 +1725,9 @@ export function launchGoat2Thread(
             );
           }
           const threadId = ThreadId.make(value.threadId);
+          for (const att of rawAttachments) {
+            recordGoat2AttachmentThread(wire, att.id, threadId);
+          }
           return Effect.succeed<OrchestrationV2ThreadLaunchResult>({
             threadId,
             projection: buildLaunchThreadProjection(threadId, input),

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ThreadId } from "@goat/contracts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { videoMimeType } from "@goat/shared/video";
 import { ATTACHMENT_FILE_MAX_BYTES, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENTS_PER_INPUT_MAX, ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX, type ChatAttachmentInput, type MachineRef } from "@goat2/contracts-rs";
 import type { DesktopSnapShotContext } from "../../../env.d.ts";
 import { snapShotResultToFile, type SnapShotCaptureSuccess } from "../../../desktop/snapShot.ts";
@@ -14,7 +15,7 @@ import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { installTimelineHost } from "./timeline/hostItems";
 
 /** `preparing`: an image being fitted to 2000 px and compressed under the image limit before its upload starts. */
-type FileEntry = { attachment: ComposerImageAttachment | ComposerFileAttachment; error?: string; snapShotContext?: DesktopSnapShotContext; preparing?: boolean };
+type FileEntry = { attachment: ComposerImageAttachment | ComposerFileAttachment; previewUrl?: string; error?: string; snapShotContext?: DesktopSnapShotContext; preparing?: boolean };
 export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string; retryable?: boolean; snapShotContext?: DesktopSnapShotContext };
 export type ComposerUploads = { available: boolean; add: (files: File[]) => void; addSnapShot?: (result: SnapShotCaptureSuccess) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
 
@@ -53,9 +54,10 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
 
   useEffect(() => installTimelineHost(client), [client]);
   useEffect(() => () => {
-    for (const { attachment } of entriesRef.current) {
-      releaseAttachmentUpload(attachment.id, GOAT2_ENVIRONMENT_ID);
-      if (attachment.type === "image") URL.revokeObjectURL(attachment.previewUrl);
+    for (const entry of entriesRef.current) {
+      releaseAttachmentUpload(entry.attachment.id, GOAT2_ENVIRONMENT_ID);
+      if (entry.attachment.type === "image") URL.revokeObjectURL(entry.attachment.previewUrl);
+      else if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
     }
     entriesRef.current = [];
   }, [client, threadId]);
@@ -77,13 +79,16 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
       const prepare = preparable(file, mimeType);
       const image = prepare || (imageLike && mimeType !== "image/svg+xml");
       const id = newId();
+      const detectedVideoMime = image ? null : videoMimeType({ mimeType, name });
+      const effectiveFileMime = detectedVideoMime ?? (mimeType || "application/octet-stream");
       const entry: FileEntry = image
         ? {
             attachment: { type: "image", id, name, mimeType, sizeBytes: file.size, file, previewUrl: URL.createObjectURL(file) },
             ...(snapShotContext ? { snapShotContext } : {}),
           }
         : {
-            attachment: { type: "file", id, name, mimeType: mimeType || "application/octet-stream", sizeBytes: file.size, file },
+            attachment: { type: "file", id, name, mimeType: effectiveFileMime, sizeBytes: file.size, file },
+            ...(detectedVideoMime && file.size > 0 ? { previewUrl: URL.createObjectURL(file) } : {}),
             ...(snapShotContext ? { snapShotContext } : {}),
           };
       if (image && !prepare && !imageTypes.has(mimeType)) entry.error = `'${name}' is not a supported image type. Attach GIF, HEIC, HEIF, JPEG, PNG, or WebP images.`;
@@ -152,6 +157,7 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
     if (found) {
       releaseAttachmentUpload(id, GOAT2_ENVIRONMENT_ID);
       if (found.attachment.type === "image") URL.revokeObjectURL(found.attachment.previewUrl);
+      else if (found.previewUrl) URL.revokeObjectURL(found.previewUrl);
     }
     entriesRef.current = entriesRef.current.filter(({ attachment }) => attachment.id !== id);
     setEntries(entriesRef.current);
@@ -175,6 +181,7 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
         : !entry.error && state?.status === "ready" && sentSet.has(state.attachmentId);
       if (isSent) {
         if (entry.attachment.type === "image") URL.revokeObjectURL(entry.attachment.previewUrl);
+        else if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
       } else {
         remaining.push(entry);
       }
@@ -183,11 +190,12 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
     entriesRef.current = remaining;
     setEntries(remaining);
   };
-  const items: ComposerUploadItem[] = visibleEntries.map(({ attachment, error, snapShotContext, preparing }) => {
+  const items: ComposerUploadItem[] = visibleEntries.map(({ attachment, previewUrl, error, snapShotContext, preparing }) => {
     const state = uploadStates[attachment.id] ?? readAttachmentUpload(attachment.id, GOAT2_ENVIRONMENT_ID);
     const status = error ? "failed" : preparing ? "uploading" : state?.status ?? "uploading";
+    const resolvedPreviewUrl = attachment.type === "image" ? attachment.previewUrl : previewUrl;
     return { id: attachment.id, type: attachment.type, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.sizeBytes,
-      ...(attachment.type === "image" ? { previewUrl: attachment.previewUrl } : {}),
+      ...(resolvedPreviewUrl ? { previewUrl: resolvedPreviewUrl } : {}),
       ...(snapShotContext ? { snapShotContext } : {}),
       status,
       ...(error ? { reason: error } : state?.status === "failed" ? { reason: state.reason, retryable: true } : {}),

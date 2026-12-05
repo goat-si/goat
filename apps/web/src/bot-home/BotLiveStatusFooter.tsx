@@ -1,7 +1,8 @@
 // Grok Bot live status footer (IMG_3222.png): bare, borderless left-aligned `• • •  <phase>` row right above the composer.
 // Strictly follows D3 pure chat (zero raw tool names, commands, or file paths) and `$dev-design` neutral ink restraint.
 import { isKnownTurnItem } from "@goat2/contracts-rs";
-import type { ContentStreamKind, TurnItem } from "../host/wire.ts";
+import type { ContentStreamKind, LogLine, TurnItem } from "../host/wire.ts";
+import { createBotResultWatermarks } from "../host/botNotifyDedup.ts";
 import { fillCopy, useBotHomeCopy } from "./copy.ts";
 
 export type BotLiveStatus =
@@ -18,15 +19,51 @@ export interface BotLiveStatusInput {
   readonly hasActiveTool: boolean;
   readonly hasStreamedAssistantText: boolean;
   readonly backgroundActiveCount: number;
+  /** The live run already sent the person its result (botDeliveredResultAt): nothing is left to think about. */
+  readonly resultDelivered?: boolean | undefined;
 }
 
-export function hasActiveBotTool(runningItems: Readonly<Record<string, TurnItem>> | undefined): boolean {
+const NON_TOOL_ITEM_TYPES = new Set(["assistant_message", "user_message", "reasoning"]);
+
+function startedAfter(item: TurnItem, at: string | null | undefined): boolean {
+  if (!at || !item.startedAt) return true;
+  return Date.parse(item.startedAt) > Date.parse(at);
+}
+
+/** A tool is running; with `startedAfterAt`, only one started after that time (the send call that delivered a result
+ * is still finishing when its result line lands, and is not new work). */
+export function hasActiveBotTool(runningItems: Readonly<Record<string, TurnItem>> | undefined, startedAfterAt?: string | null): boolean {
   if (!runningItems) return false;
   for (const item of Object.values(runningItems)) {
-    if (!isKnownTurnItem(item)) return true;
-    if (item.type !== "assistant_message" && item.type !== "user_message" && item.type !== "reasoning") return true;
+    if (isKnownTurnItem(item) && NON_TOOL_ITEM_TYPES.has(item.type)) continue;
+    if (startedAfter(item, startedAfterAt)) return true;
   }
   return false;
+}
+
+/**
+ * When the live run's session already sent a result for every person's message it carries (`goat_send_to_user` kind
+ * "result", source "session"; botNotifyDedup.ts): the latest result's time, else null. A message steered in after it
+ * is owed its own answer, and a tool started after it is new work, so the footer speaks again.
+ */
+export function botDeliveredResultAt(lines: readonly LogLine[] | undefined): string | null {
+  if (!lines) return null;
+  let activeRunId: string | null = null;
+  const answers = createBotResultWatermarks();
+  for (const line of lines) {
+    answers.observe(line);
+    if (line.type === "checkpoint") activeRunId = line.fold.activeRunId;
+    else if (line.type === "run.started") activeRunId = line.runId;
+    else if (line.type === "run.finished" && activeRunId === line.runId) activeRunId = null;
+  }
+  const at = answers.resultAt(activeRunId);
+  if (at === null) return null;
+  for (const line of lines) {
+    if (line.type !== "item.completed" || line.runId !== activeRunId) continue;
+    if (isKnownTurnItem(line.item) && NON_TOOL_ITEM_TYPES.has(line.item.type)) continue;
+    if (startedAfter(line.item, at)) return null;
+  }
+  return at;
 }
 
 export function hasStreamedBotAssistantText(
@@ -45,6 +82,8 @@ export function deriveBotLiveStatus(input: BotLiveStatusInput): BotLiveStatus {
   if (input.fenced || input.awaitingUser) return { kind: "quiet" };
   if (input.running) {
     if (input.hasActiveTool) return { kind: "working" };
+    // The answer is already in the chat; what streams now is turn-closing chatter the chat leaves out.
+    if (input.resultDelivered) return { kind: "quiet" };
     if (input.hasStreamedAssistantText) return { kind: "wrapping" };
     return { kind: "thinking" };
   }
@@ -81,6 +120,7 @@ export function BotLiveStatusFooter({
   hasActiveTool,
   hasStreamedAssistantText,
   backgroundActiveCount,
+  resultDelivered,
   onOpenWork,
 }: BotLiveStatusFooterProps) {
   const copy = useBotHomeCopy();
@@ -91,6 +131,7 @@ export function BotLiveStatusFooter({
     hasActiveTool,
     hasStreamedAssistantText,
     backgroundActiveCount,
+    resultDelivered,
   });
   if (status.kind === "quiet") return null;
 
