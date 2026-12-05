@@ -707,8 +707,12 @@ async fn model_download_resumes_verifies_sha256_and_skips_if_already_installed()
     assert!(!mgr.final_path(&entry).expect("final_path").exists());
 
     // Second attempt resumes from offset 12,345, verifies SHA-256, and atomically promotes.
+    let events = Mutex::new(Vec::new());
+    let (_cancel, receiver) = watch::channel(false);
     let outcome = mgr
-        .download(&entry, &source)
+        .download_with_progress(&entry, &source, receiver, &|bytes, verifying| {
+            events.lock().unwrap().push((bytes, verifying))
+        })
         .await
         .expect("resumed download succeeds");
     assert_eq!(
@@ -726,6 +730,10 @@ async fn model_download_resumes_verifies_sha256_and_skips_if_already_installed()
         payload
     );
     assert_eq!(*source.calls.lock().unwrap(), vec![0, 12_345]);
+    assert_eq!(
+        events.lock().unwrap().last(),
+        Some(&(payload.len() as u64, true))
+    );
 
     // Third attempt detects verified installed file and makes zero network requests.
     let again = mgr
