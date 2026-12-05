@@ -11965,23 +11965,22 @@ mod switch_blocker_tests {
         .await
         .unwrap();
 
-        // Finish the turn: deferred switch is dropped and bot profile reconciles back to codex.
+        // Finish the turn: the thread stays on codex in Plan, while the person's cursor pick
+        // stays the bot's default and its switch stays pending until cursor is back (no silent
+        // downgrade, PRD v3 invariant 1: bot/registry.rs sync_bot_after_deferred_switch).
+        let cursor_pick = ModelSelection {
+            instance_id: ProviderInstanceId::new("cursor"),
+            model: "cursor-model".into(),
+            options: None,
+        };
         assert!(codex.finish_turn(&tid, "done on codex"));
         tokio::time::timeout(Duration::from_secs(5), async {
-            while host.store().card(&tid).unwrap().status != ThreadStatus::Idle
-                || host
-                    .bot(&main.bot_id)
-                    .unwrap()
-                    .default_model_selection
-                    .instance_id
-                    .as_str()
-                    != "codex"
-            {
+            while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("bot profile reconciled back to codex after dropped deferred switch");
+        .expect("turn finished on codex");
 
         let card = host.store().card(&tid).unwrap();
         assert_eq!(card.engine.provider_instance_id.as_str(), "codex");
@@ -11990,8 +11989,12 @@ mod switch_blocker_tests {
             Some(goat2_contracts::ProviderInteractionMode::Plan)
         );
         assert_eq!(
+            host.bot(&main.bot_id).unwrap().default_model_selection,
+            cursor_pick
+        );
+        assert_eq!(
             crate::bot::registry::persisted_pending_deferred_switch(&host, &card),
-            None
+            Some(cursor_pick)
         );
         host.shutdown().await;
     }
