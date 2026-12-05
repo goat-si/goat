@@ -11,7 +11,16 @@ import { AddProjectCard, type CloneRepositoryHandler } from "./AddProjectCard.ts
 
 const mocks = vi.hoisted(() => ({
   projectSettingsToast: vi.fn(),
+  fleet: { live: true, snapshot: { machines: [
+    { status: { machine: { nodeId: "local", name: "Local" }, state: "online", path: null }, cached: false },
+    { status: { machine: { nodeId: "remote", name: "Studio" }, state: "online", path: "direct", remoteProjectAdd: true }, cached: false },
+    { status: { machine: { nodeId: "old", name: "Old machine" }, state: "online", path: "direct", remoteProjectAdd: false }, cached: false },
+    { status: { machine: { nodeId: "unknown", name: "Unprobed" }, state: "online", path: "direct", remoteProjectAdd: undefined }, cached: false },
+    { status: { machine: { nodeId: "offline", name: "Offline" }, state: "offline", path: "direct", remoteProjectAdd: undefined }, cached: false },
+  ] }, unavailable: null },
 }));
+
+vi.mock("../../fleet/useFleetFeed.ts", () => ({ useFleetFeed: () => mocks.fleet }));
 
 vi.mock("@v1/surfaces", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@v1/surfaces")>()),
@@ -78,8 +87,11 @@ function mountCard(options: {
   const client = {
     command,
     cloneProject: (input: Parameters<HostClient["cloneProject"]>[0]) => command({ type: "clone_project", ...input }),
-    cancelProjectClone: (cloneId: string) => command({ type: "cancel_project_clone", cloneId }),
+    cancelProjectClone: (cloneId: string, _requestId?: string, machine?: { nodeId: string; name: string }) => command({ type: "cancel_project_clone", cloneId, ...(machine ? { machine } : {}) }),
     watchProjectClones: (callback: typeof publish) => { publish = callback; return () => { publish = undefined; }; },
+    watchScopedProjectClone: (_machine: unknown, _cloneId: string, callback: typeof publish) => { publish = callback; return () => { publish = undefined; }; },
+    watchHostStatus: (callback: (status: { remoteProjectAdd: boolean }) => void) => { callback({ remoteProjectAdd: true }); return () => {}; },
+    holdMachineInterest: () => () => {},
     setDocumentHidden: vi.fn(),
   } as unknown as HostClient;
   const onCreated = options.onCreated ?? vi.fn();
@@ -104,7 +116,7 @@ function mountCard(options: {
     act(() => root.unmount());
     host.remove();
   });
-  return { host, command, onCreated, onCancel, publish: (clone: ProjectCloneSnapshot) => act(() => publish?.({ clones: [clone], unavailable: null })) };
+  return { host, command, onCreated, onCancel, publish: (clone: ProjectCloneSnapshot) => act(() => publish?.({ clones: [clone], unavailable: null })), publishUnavailable: (message: string) => act(() => publish?.({ clones: [], unavailable: message })) };
 }
 
 const runningClone: ProjectCloneSnapshot = {
@@ -300,6 +312,135 @@ describe("parseCloneRepositoryInput", () => {
   });
 });
 
+describe("AddProjectCard machine target", () => {
+  it("defaults to this machine and opens the selected remote folder on its owner", async () => {
+    const remoteProject = makeProject("same-id", "Remote project", "/remote/project");
+    const machine = { nodeId: "remote", name: "Studio" };
+    const command = vi.fn<HostClient["command"]>(async (frame) => {
+      if (frame.type === "open_project_folder") {
+        const projectOpened = { project: remoteProject, created: true, machine };
+        return { type: "command_result", reqId: "r", ok: true, value: { projectOpened } };
+      }
+      if (frame.type === "get_machine_new_thread_options") return { type: "command_result", reqId: "r", ok: true, value: { machineNewThreadOptions: { projects: [remoteProject], providers: [], worktreeProjectIds: [] } } };
+      return { type: "command_result", reqId: "r", ok: true, value: {} };
+    });
+    const { host, onCreated } = mountCard({ command });
+    const selector = host.querySelector<HTMLSelectElement>('select[aria-label="Machine to add the project to"]');
+    expect(selector?.value).toBe("");
+    await act(async () => { selector!.value = "remote"; selector!.dispatchEvent(new Event("change", { bubbles: true })); });
+    await typeInto(host.querySelector<HTMLInputElement>('input[aria-label="Folder path"]')!, "/remote/project");
+    await vi.waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({ type: "browse_directory", partialPath: "/remote/project", machine })));
+    expect(host.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled).toBe(true);
+    expect(getButton(host, "New from title").disabled).toBe(true);
+    await click(getButton(host, "Add project"));
+    expect(command).toHaveBeenCalledWith(expect.objectContaining({ type: "open_project_folder", workspaceRoot: "/remote/project", machine }));
+    expect(onCreated).toHaveBeenCalledWith("same-id", machine, remoteProject, expect.objectContaining({ projects: [remoteProject] }));
+    expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "create_project" }));
+  });
+
+  it("explains an older machine and does not send project commands to it", async () => {
+    const { host, command } = mountCard({});
+    const selector = host.querySelector<HTMLSelectElement>('select[aria-label="Machine to add the project to"]');
+    expect(selector).not.toBeNull();
+    await act(async () => { selector!.value = "old"; selector!.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(host.textContent).toContain("Update GOAT 2 on Old machine");
+    expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "open_project_folder" }));
+  });
+
+  it("distinguishes an unprobed machine from an offline one", async () => {
+    const { host } = mountCard({});
+    const selector = host.querySelector<HTMLSelectElement>('select[aria-label="Machine to add the project to"]')!;
+    await act(async () => { selector.value = "unknown"; selector.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(host.textContent).toContain("Checking machine support");
+    expect(getButton(host, "Add project").disabled).toBe(true);
+    await act(async () => { selector.value = "offline"; selector.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(host.textContent).toContain("Offline is offline");
+    expect(getButton(host, "Add project").disabled).toBe(true);
+  });
+
+  it("reports a missing remote folder without creating a local folder", async () => {
+    const command = vi.fn<HostClient["command"]>(async (frame) => frame.type === "open_project_folder"
+      ? { type: "command_result", reqId: "r", ok: false, error: { code: "not_found", reason: "workspace_root_not_found", message: "Folder does not exist", retryable: false } }
+      : { type: "command_result", reqId: "r", ok: true, value: {} });
+    const { host, onCreated } = mountCard({ command });
+    const selector = host.querySelector<HTMLSelectElement>('select[aria-label="Machine to add the project to"]')!;
+    await act(async () => { selector.value = "remote"; selector.dispatchEvent(new Event("change", { bubbles: true })); });
+    await typeInto(host.querySelector<HTMLInputElement>('input[aria-label="Folder path"]')!, "/remote/missing");
+    await click(getButton(host, "Add project"));
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Folder does not exist");
+    expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "create_project" }));
+    expect(onCreated).not.toHaveBeenCalled();
+  });
+
+  it("keeps the chosen owner through clone progress and cancellation", async () => {
+    const machine = { nodeId: "remote", name: "Studio" };
+    const remoteProject = makeProject("same-id", "Remote project", "/work/app");
+    const command = vi.fn<HostClient["command"]>(async (frame) => {
+      if (frame.type === "clone_project") return { type: "command_result", reqId: "r", ok: true, value: { projectCloneStarted: { cloneId: "clone-1", snapshot: runningClone } } };
+      if (frame.type === "get_machine_new_thread_options") return { type: "command_result", reqId: "r", ok: true, value: { machineNewThreadOptions: { projects: [remoteProject], providers: [], worktreeProjectIds: [] } } };
+      return { type: "command_result", reqId: "r", ok: true, value: { projectCloneAction: { applied: true } } };
+    });
+    const { host, command: sent, onCreated } = mountCard({ command });
+    const selector = host.querySelector<HTMLSelectElement>('select[aria-label="Machine to add the project to"]')!;
+    await act(async () => { selector.value = "remote"; selector.dispatchEvent(new Event("change", { bubbles: true })); });
+    await startHostClone(host);
+    expect(sent).toHaveBeenCalledWith(expect.objectContaining({ type: "clone_project", machine }));
+    await click(host.querySelector<HTMLButtonElement>("[data-clone-cancel]")!);
+    expect(sent).toHaveBeenCalledWith(expect.objectContaining({ type: "cancel_project_clone", cloneId: "clone-1", machine }));
+    expect(onCreated).not.toHaveBeenCalled();
+  });
+
+  it("resolves a completed remote clone against its owner even when a local project has the same id", async () => {
+    const machine = { nodeId: "remote", name: "Studio" };
+    const remoteProject = makeProject("same-id", "Remote project", "/remote/app");
+    const command = vi.fn<HostClient["command"]>(async (frame) => {
+      if (frame.type === "clone_project") return { type: "command_result", reqId: "r", ok: true, value: { projectCloneStarted: { cloneId: "clone-1", snapshot: runningClone } } };
+      if (frame.type === "get_machine_new_thread_options") return { type: "command_result", reqId: "r", ok: true, value: { machineNewThreadOptions: { projects: [remoteProject], providers: [], worktreeProjectIds: [] } } };
+      return { type: "command_result", reqId: "r", ok: true, value: {} };
+    });
+    const { host, publish, onCreated } = mountCard({ command });
+    const selector = host.querySelector<HTMLSelectElement>('select[aria-label="Machine to add the project to"]')!;
+    await act(async () => { selector.value = "remote"; selector.dispatchEvent(new Event("change", { bubbles: true })); });
+    await startHostClone(host);
+    await act(async () => { publish({ ...runningClone, phase: "done", projectId: "same-id", sequence: 2 }); });
+    expect(command).toHaveBeenCalledWith({ type: "get_machine_new_thread_options", machine });
+    expect(onCreated).toHaveBeenCalledWith("same-id", machine, remoteProject, expect.objectContaining({ projects: [remoteProject] }));
+  });
+
+  it("resolves an already-terminal remote start snapshot on its owner", async () => {
+    const machine = { nodeId: "remote", name: "Studio" };
+    const remoteProject = makeProject("same-id", "Remote project", "/remote/app");
+    const command = vi.fn<HostClient["command"]>(async (frame) => {
+      if (frame.type === "clone_project") return { type: "command_result", reqId: "r", ok: true, value: { projectCloneStarted: { cloneId: "clone-1", snapshot: { ...runningClone, phase: "done", projectId: "same-id", sequence: 2 } } } };
+      if (frame.type === "get_machine_new_thread_options") return { type: "command_result", reqId: "r", ok: true, value: { machineNewThreadOptions: { projects: [remoteProject], providers: [], worktreeProjectIds: [] } } };
+      return { type: "command_result", reqId: "r", ok: true, value: {} };
+    });
+    const { host, onCreated } = mountCard({ command });
+    const selector = host.querySelector<HTMLSelectElement>('select[aria-label="Machine to add the project to"]')!;
+    await act(async () => { selector.value = "remote"; selector.dispatchEvent(new Event("change", { bubbles: true })); });
+    await startHostClone(host);
+    expect(onCreated).toHaveBeenCalledWith("same-id", machine, remoteProject, expect.objectContaining({ projects: [remoteProject] }));
+  });
+
+  it("ends a remote wait when its owner no longer retains the clone", async () => {
+    const command = vi.fn<HostClient["command"]>(async (frame) => {
+      if (frame.type === "clone_project") return { type: "command_result", reqId: "r", ok: true, value: { projectCloneStarted: { cloneId: "clone-1", snapshot: runningClone } } };
+      if (frame.type === "get_project_clone") return { type: "command_result", reqId: "r", ok: false, error: { code: "not_found", reason: "project_clone_not_found", message: "Clone no longer retained", retryable: false } };
+      return { type: "command_result", reqId: "r", ok: true, value: {} };
+    });
+    const { host, publishUnavailable, onCreated } = mountCard({ command });
+    const selector = host.querySelector<HTMLSelectElement>('select[aria-label="Machine to add the project to"]')!;
+    await act(async () => { selector.value = "remote"; selector.dispatchEvent(new Event("change", { bubbles: true })); });
+    await startHostClone(host);
+    publishUnavailable("Connection lost");
+    await click(getButton(host, "Retry status"));
+    expect(command).toHaveBeenCalledWith({ type: "get_project_clone", cloneId: "clone-1", machine: { nodeId: "remote", name: "Studio" } });
+    expect(host.textContent).toContain("Clone no longer retained");
+    expect(host.querySelector("[data-clone-progress]")).toBeNull();
+    expect(onCreated).not.toHaveBeenCalled();
+  });
+});
+
 describe("AddProjectCard -> Clone repository mode", () => {
   it("validates inputs, runs direct clone handler, registers resulting cwd, and calls onCreated", async () => {
     const onCloneRepository = vi.fn<CloneRepositoryHandler>(async () => ({
@@ -435,6 +576,24 @@ describe("AddProjectCard -> Clone repository mode", () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("cancelled");
     expect(host.querySelector("[data-clone-progress]")).toBeNull();
     expect(onCreated).not.toHaveBeenCalled();
+  });
+
+  it("reports when the host does not apply a cancellation", async () => {
+    const command = vi.fn<HostClient["command"]>(async (frame) => ({ type: "command_result", reqId: "r", ok: true, value: frame.type === "clone_project" ? { projectCloneStarted: { cloneId: "clone-1", snapshot: runningClone } } : { projectCloneAction: { applied: false } } }));
+    const { host, onCreated } = mountCard({ command });
+    await startHostClone(host);
+    await click(host.querySelector<HTMLButtonElement>("[data-clone-cancel]")!);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+    expect(host.querySelector("[data-clone-progress]")).not.toBeNull();
+    expect(onCreated).not.toHaveBeenCalled();
+  });
+
+  it("selects a project when the initial clone snapshot is already terminal", async () => {
+    const snapshot: ProjectCloneSnapshot = { ...runningClone, phase: "done", projectId: "prj-1", sequence: 2 };
+    const command = vi.fn<HostClient["command"]>(async () => ({ type: "command_result", reqId: "r", ok: true, value: { projectCloneStarted: { cloneId: "clone-1", snapshot } } }));
+    const { host, onCreated } = mountCard({ command });
+    await startHostClone(host);
+    expect(onCreated).toHaveBeenCalledExactlyOnceWith("prj-1");
   });
 
   it("reports host clone failure and re-enables the form", async () => {

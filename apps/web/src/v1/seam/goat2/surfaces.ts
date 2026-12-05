@@ -198,6 +198,7 @@ export { NewThreadToolbar } from "./NewThreadToolbar.tsx";
 export { NewThreadCanvas } from "./NewThreadCanvas.tsx";
 export { NewThreadDetailsToggle } from "./NewThreadDetailsToggle.tsx";
 export { resetNewThreadWorkspace, setRemoteNewThreadOptions, targetNewThreadMachine } from "./newThreadDraft.ts";
+export { openRemoteProject } from "./openRemoteProject.ts";
 export { V1CommandPalette } from "./palette/V1CommandPalette.tsx";
 export { ProjectCloneToastCoordinator as V1ProjectCloneToastCoordinator } from "../../components/ProjectCloneToastCoordinator";
 export { setHostProjectClones } from "../state/projectClones";

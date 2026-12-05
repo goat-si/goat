@@ -221,6 +221,7 @@ export declare const V1ThreadDetailsPopover: ComponentType<{ threadId: string; c
 /** After a started thread: the next new thread starts on the project checkout (v1 drops the draft after a send). */
 export declare function resetNewThreadWorkspace(): void;
 export declare function targetNewThreadMachine(machine: import("@goat2/contracts-rs").MachineRef | null): void;
+export declare function openRemoteProject(machine: import("@goat2/contracts-rs").MachineRef, projectId: string, options: import("@goat2/contracts-rs").MachineNewThreadOptions): void;
 /** The chosen remote machine's catalog (S1b picker; tests stand in for the peer options RPC). */
 export declare function setRemoteNewThreadOptions(machine: import("@goat2/contracts-rs").MachineRef, projects: import("@goat2/contracts-rs").Project[], providers: import("@goat2/contracts-rs").ServerProviderEntry[], worktreeProjectIds: string[]): void;
 /** Thread mode publishes the host's projects for v1's project lists (the hero's picker). */

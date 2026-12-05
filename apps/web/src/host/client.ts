@@ -441,6 +441,7 @@ export class HostClient {
   private projectCloneWatchers = new Set<(feed: ProjectClonesFeed) => void>();
   private projectClonesSubId: string | null = null;
   private lastProjectClones: ProjectClonesFeed | null = null;
+  private scopedProjectClones = new Set<{ machine: MachineRef; cloneId: string; subId: string | null; cb: (feed: ProjectClonesFeed) => void }>();
   private fleetWatchers = new Set<(feed: FleetFeed) => void>();
   private fleetSubId: string | null = null;
   private lastFleet: FleetFeed | null = null;
@@ -992,6 +993,7 @@ export class HostClient {
       if (this.providerSubscribers() > 0) this.subscribeProviders();
       if (this.projectWatchers.size > 0) this.subscribeProjects();
       if (this.projectCloneWatchers.size > 0) this.subscribeProjectClones();
+      for (const watch of this.scopedProjectClones) this.subscribeScopedProjectClone(watch);
       if (this.fleetWatchers.size > 0) this.subscribeFleet();
       if (this.usageWatchers > 0) this.subscribeUsage();
       this.phonesFeed.onOpen();
@@ -1376,6 +1378,13 @@ export class HostClient {
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.projectClonesSubId) {
       this.publishProjectClones({ clones: [], unavailable: frame.message || frame.code });
       return;
+    }
+    if ((frame.type === "error" || frame.type === "project_clones") && frame.subId !== undefined) {
+      const watch = [...this.scopedProjectClones].find((item) => item.subId === frame.subId);
+      if (watch) {
+        watch.cb(frame.type === "project_clones" ? { clones: frame.clones, unavailable: null } : { clones: [], unavailable: frame.message || frame.code });
+        return;
+      }
     }
     if (frame.type === "project_clones") {
       if (frame.subId === this.projectClonesSubId) this.publishProjectClones({ clones: frame.clones, unavailable: null });
@@ -2938,15 +2947,28 @@ export class HostClient {
     this.projectClonesSubId = `project-clones-${++this.subCounter}`;
     this.send({ type: "subscribe_project_clones", subId: this.projectClonesSubId });
   }
+  private subscribeScopedProjectClone(watch: { machine: MachineRef; cloneId: string; subId: string | null }) {
+    watch.subId = `project-clones-${++this.subCounter}`;
+    this.send({ type: "subscribe_project_clones", subId: watch.subId, machine: watch.machine, cloneId: watch.cloneId });
+  }
+  watchScopedProjectClone(machine: MachineRef, cloneId: string, cb: (feed: ProjectClonesFeed) => void): () => void {
+    const watch: { machine: MachineRef; cloneId: string; subId: string | null; cb: (feed: ProjectClonesFeed) => void } = { machine, cloneId, subId: null, cb };
+    this.scopedProjectClones.add(watch);
+    if (this.snapshot.connection === "open") this.subscribeScopedProjectClone(watch);
+    return () => {
+      this.scopedProjectClones.delete(watch);
+      if (watch.subId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: watch.subId });
+    };
+  }
   private publishProjectClones(feed: ProjectClonesFeed) {
     this.lastProjectClones = feed;
     for (const cb of this.projectCloneWatchers) cb(feed);
   }
-  cloneProject(input: { remoteUrl: string; destinationPath: string; title?: string; protocol?: SourceControlCloneProtocol }, clientRequestId?: string): Promise<CommandResult> {
+  cloneProject(input: { remoteUrl: string; destinationPath: string; title?: string; protocol?: SourceControlCloneProtocol; machine?: MachineRef }, clientRequestId?: string): Promise<CommandResult> {
     return this.command({ type: "clone_project", ...input }, clientRequestId);
   }
-  cancelProjectClone(cloneId: string, clientRequestId?: string): Promise<CommandResult> {
-    return this.command({ type: "cancel_project_clone", cloneId }, clientRequestId);
+  cancelProjectClone(cloneId: string, clientRequestId?: string, machine?: MachineRef): Promise<CommandResult> {
+    return this.command({ type: "cancel_project_clone", cloneId, ...(machine ? { machine } : {}) }, clientRequestId);
   }
 
   /** The host's projects; the latest feed is replayed to a new watcher. */

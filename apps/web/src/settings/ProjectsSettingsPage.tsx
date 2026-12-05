@@ -1,6 +1,6 @@
 import { localizeHostError } from "../i18n/hostErrors";
 // Calm GOAT 2 Settings > Projects page wired to all host-backed project contracts & commands.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 import type {
   DirectoryBrowseEntry,
   KnownProjectIcon,
@@ -20,6 +20,7 @@ import {
   openPathInFavoriteEditor,
   projectSettingsToast,
   projectTitleNeedsUpdate,
+  openRemoteProject,
 } from "@v1/surfaces";
 import { AddProjectCard } from "./projects/AddProjectCard.tsx";
 import { ProjectCheckoutsCard } from "./projects/ProjectCheckoutsCard.tsx";
@@ -615,9 +616,10 @@ export function ProjectsSettingsMain({
     else setLocalSelected(nextId);
   };
 
-  const handleCreated = (createdId: string) => {
+  const handleCreated: ComponentProps<typeof AddProjectCard>["onCreated"] = (createdId, machine, _project, options) => {
     setAdding(false);
-    selectProject(createdId);
+    if (machine && options) openRemoteProject(machine, createdId, options);
+    else if (!machine) selectProject(createdId);
   };
 
   const handleRemoved = (removedId: string) => {

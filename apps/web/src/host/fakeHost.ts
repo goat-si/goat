@@ -1604,6 +1604,8 @@ export class FakeHost implements Transport {
         return this.projectCloneHandler?.(frame) ?? this.fail("not_available", "Project cloning is not available yet.");
       case "cancel_project_clone":
         return this.cancelProjectCloneHandler?.(frame) ?? this.fail("not_available", "Project cloning is not available yet.");
+      case "get_project_clone":
+        return this.fail("not_available", "Project clone status needs a real host.");
       case "keybindings_get":
         if (!this.keybindingsServed) return this.fail("not_available", "keyboard shortcuts are not kept by this host");
         return this.ok({ keybindings: [...this.keybindings], keybindingsConfigPath: FAKE_KEYBINDINGS_PATH });
