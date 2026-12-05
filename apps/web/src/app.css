@@ -78,8 +78,6 @@
   --goat2-fleet-hot: #EA580C;
   --goat2-danger-strong: #DC2626;
   --goat2-bot-face-eyes: #FFFFFF;
-  /* Overlay scrollbar thumb while shown (GOAT 1 index.css:115 --app-scrollbar-thumb @ 916b5ccc1b2). */
-  --goat2-scrollbar-thumb-shown: rgb(217 217 217);
 }
 
 /* Harmonized with GOAT v1 dark palette (apps/web/src/v1/index.css :root / [data-app-sidebar] @variant dark). */
@@ -142,8 +140,6 @@ html.dark {
   --goat2-analysis-rule: rgb(255 255 255 / 10%);
   --goat2-analysis-dotted: rgb(255 255 255 / 18%);
   --goat2-analysis-bg: var(--goat2-canvas);
-  /* GOAT 1 index.css:170 (dark --app-scrollbar-thumb). */
-  --goat2-scrollbar-thumb-shown: rgb(255 255 255 / 36%);
 }
 
 html[data-high-contrast="true"] {
@@ -154,8 +150,6 @@ html[data-high-contrast="true"] {
   --goat2-input-border: #8F8F8F;
   --goat2-line: #CCCCCC;
   --goat2-card-border: #A8A8A8;
-  /* High contrast: the shown thumb stands at least 3:1 against the light canvas (GOAT 1 has no high-contrast thumb). */
-  --goat2-scrollbar-thumb-shown: #8F8F8F;
 }
 
 html.dark[data-high-contrast="true"] {
@@ -172,7 +166,6 @@ html.dark[data-high-contrast="true"] {
   --goat2-input-border: rgb(255 255 255 / 34%);
   --goat2-line: rgb(255 255 255 / 24%);
   --goat2-card-border: rgb(255 255 255 / 28%);
-  --goat2-scrollbar-thumb-shown: rgb(255 255 255 / 60%);
 }
 
 html, body, #root { margin: 0; height: 100%; background-color: var(--goat2-bg); color: var(--goat2-ink); }
@@ -445,80 +438,48 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   display: none !important;
 }
 
-/* Overlay scrollbars (docs/lanes/goat2_ts_overlay_scrollbars.md, owner 2026-12-05): every scroll container's thumb is
-   transparent at rest, shows while the pointer is over the container or while it scrolls (shell/overlayScrollbars.ts
-   sets data-goat2-scrolling until 800 ms after the last scroll event), then fades out. GOAT 1 index.css:2168-2191
-   @ 916b5ccc1b2 paints an always-on 6px thumb instead (the grey bar on the thread list); its hover-only
-   scrollbar-on-hover utility (index.css:2193-2203) uses the standard properties for the reason they are used here:
-   Chromium repaints them when :hover or an attribute changes, and Chromium 121+ (Electron) then ignores the
-   ::-webkit-scrollbar rules. The track stays transparent and the gutter keeps its width at rest and when shown, so
-   nothing moves when the thumb appears; macOS overlay scrollbars take no gutter at all. Everything sits in
-   @layer base, so an explicit choice still wins: scrollbar-width:none, Base UI's hidden native bars, Tailwind
-   utilities. The colour is a registered property so it can fade; the fade is limited to marked scroll containers. */
-@property --goat2-scrollbar-thumb {
-  syntax: "<color>";
-  inherits: false;
-  initial-value: transparent;
-}
+/* Scrollbars show on hover or while scrolling (docs/lanes/goat2_ts_overlay_scrollbars.md, owner 2026-12-05). Only the
+   visibility of the bars the app already draws changes: their width, look and scrolling stay as they were, and areas
+   that scroll without a visible bar stay that way. shell/overlayScrollbars.ts marks a scroll container with
+   data-goat2-scroll-hover while the pointer is inside it and with data-goat2-scrolling until 800 ms after its last
+   scroll event; the bar shows while either mark is there.
+   Two kinds of bar are drawn today:
+   - GOAT 2's own scroll areas (thread list, bot roster, settings, ...) use the platform scrollbar. A transparent
+     scrollbar-color hides it at rest and keeps its gutter; auto brings back exactly the same bar. In @layer base, so
+     every explicit choice still wins (scrollbar-width:none, Base UI's hidden native bars, utilities, inline styles).
+   - Inside GOAT 1 boundaries ([data-v1] subtrees: timeline, right panel, dialogs, ...) GOAT 1 index.css:2168-2191
+     @ 916b5ccc1b2 draws a 6px ::-webkit-scrollbar with an always-on thumb. Only that thumb is made transparent at
+     rest. scrollbar-color is inherited and any value other than auto switches the ::-webkit-scrollbar rules off, so
+     those subtrees, and the shadow-DOM views that style their own bars, are held at auto. */
 @layer base {
   :where(:not(iframe)) {
-    scrollbar-width: thin;
-    scrollbar-color: var(--goat2-scrollbar-thumb) transparent;
+    scrollbar-color: transparent transparent;
   }
-  :where(:hover, [data-goat2-scrolling]):where(:not(iframe)) {
-    --goat2-scrollbar-thumb: var(--goat2-scrollbar-thumb-shown);
-  }
-  /* Shadow-DOM views (@pierre/diffs, @pierre/trees) style their own scrollbars, hover-only already; scrollbar-color
-     inherits, so the host hands them auto and their ::-webkit-scrollbar rules keep working. */
-  :where(diffs-container, file-tree-container) {
+  :where([data-v1] *, diffs-container, file-tree-container),
+  :where([data-goat2-scroll-hover], [data-goat2-scrolling]):where(:not(iframe)) {
     scrollbar-color: auto;
   }
-  :where([data-goat2-scroll-area]) {
-    transition: --goat2-scrollbar-thumb 300ms ease-out;
-  }
-  :where([data-goat2-scroll-area]):where(:hover, [data-goat2-scrolling]) {
-    transition-duration: 100ms;
-  }
 }
-@media (prefers-reduced-motion: reduce) {
-  @layer base {
-    :where([data-goat2-scroll-area]) { transition-duration: 0s; }
-  }
+[data-v1] :not(iframe, [data-goat2-scroll-hover], [data-goat2-scrolling])::-webkit-scrollbar-thumb {
+  background: transparent;
 }
-/* GOAT 1 code blocks keep their own thumb colour (index.css:2545-2554) but follow the same show/hide. */
-[data-v1] .chat-markdown pre {
-  --goat2-scrollbar-thumb-shown: color-mix(in srgb, var(--contrast-border) 78%, transparent);
-  scrollbar-color: var(--goat2-scrollbar-thumb) transparent;
+/* GOAT 1 chat code blocks set their own thin bar and thumb colour (index.css:2545-2554): hidden the same way at rest. */
+[data-v1] .chat-markdown pre:not([data-goat2-scroll-hover], [data-goat2-scrolling]) {
+  scrollbar-color: transparent transparent;
 }
-/* GOAT 1's scrollbar-on-hover lists also show their thumb while keyboard focus is inside them, as in GOAT 1. */
-[data-v1] .scrollbar-on-hover {
-  scrollbar-color: var(--goat2-scrollbar-thumb) transparent;
+/* GOAT 1's scrollbar-on-hover lists (index.css:2193-2203) already hide their bar until hover or focus inside; they also
+   show it while they scroll, in the colour the utility uses on hover. Unlayered, so it beats the utility. */
+[data-v1] .scrollbar-on-hover[data-goat2-scrolling] {
+  scrollbar-color: var(--app-scrollbar-thumb) transparent;
 }
-[data-v1] .scrollbar-on-hover:focus-within {
-  --goat2-scrollbar-thumb: var(--goat2-scrollbar-thumb-shown);
-}
-/* The terminal draws its own scrollbar element (v1 terminal/ghostty/surface.ts:482-492): hidden until the pointer is
-   over the terminal or the scrollbar has keyboard focus. */
+/* The terminal draws its scrollbar as an element (v1 terminal/ghostty/surface.ts:482-492): hidden until the pointer is
+   over the terminal, its scrollback keys scrolled it (overlayScrollbars.ts marks the mount) or the scrollbar has
+   keyboard focus. */
 [data-v1] .goat-ghostty-input ~ [role="scrollbar"] {
   opacity: 0;
-  transition: opacity 300ms ease-out;
 }
 [data-v1] :hover > .goat-ghostty-input ~ [role="scrollbar"],
+[data-v1] [data-goat2-scrolling] > .goat-ghostty-input ~ [role="scrollbar"],
 [data-v1] .goat-ghostty-input ~ [role="scrollbar"]:focus-visible {
   opacity: 1;
-  transition-duration: 100ms;
-}
-@media (prefers-reduced-motion: reduce) {
-  [data-v1] .goat-ghostty-input ~ [role="scrollbar"],
-  [data-v1] :hover > .goat-ghostty-input ~ [role="scrollbar"] { transition: none; }
-}
-/* Engines without the standard properties (Safari before 18.2, Chromium before 121) use the WebKit pseudo-elements. */
-@supports not (scrollbar-color: auto) {
-  :not(iframe)::-webkit-scrollbar-thumb {
-    background: transparent;
-  }
-  :not(iframe):hover::-webkit-scrollbar-thumb,
-  [data-goat2-scrolling]::-webkit-scrollbar-thumb {
-    background: var(--goat2-scrollbar-thumb-shown);
-  }
 }
