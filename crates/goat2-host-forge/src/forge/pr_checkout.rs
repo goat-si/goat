@@ -421,9 +421,7 @@ async fn checkout_local(
         info.is_cross_repository,
     )
     .await?;
-    if branch_exists(git, cwd, &branch_name).await?
-        && !branch_matches_pr(git, cwd, &branch_name, info).await?
-    {
+    if branch_name_conflicts(git, cwd, &branch_name, info).await? {
         branch_name = unrelated_branch_alternative(git, cwd, info).await?;
     }
     let branch = &branch_name;
@@ -440,6 +438,11 @@ async fn checkout_local(
     let heads = stage_heads(git, cwd, info, existing.then_some(branch.as_str())).await?;
     let result = async {
         if !existing {
+            if transaction::branch_config_exists(git, cwd, branch).await? {
+                return Err(ForgeHostError::Precondition(
+                    "Branch configuration appeared during checkout; try again.".into(),
+                ));
+            }
             if git
                 .stdout(
                     "prCheckout.createBranch",
@@ -643,6 +646,18 @@ async fn branch_matches_pr(
     Ok(values.next() == Some(marker.as_str()) && values.next().is_none())
 }
 
+async fn branch_name_conflicts(
+    git: &Git,
+    cwd: &Path,
+    branch: &str,
+    info: &CheckoutInfo,
+) -> Result<bool, ForgeHostError> {
+    if branch_exists(git, cwd, branch).await? {
+        return Ok(!branch_matches_pr(git, cwd, branch, info).await?);
+    }
+    transaction::branch_config_exists(git, cwd, branch).await
+}
+
 async fn unrelated_branch_alternative(
     git: &Git,
     cwd: &Path,
@@ -660,6 +675,9 @@ async fn unrelated_branch_alternative(
             if branch_matches_pr(git, cwd, &candidate, info).await? {
                 return Ok(candidate);
             }
+            continue;
+        }
+        if transaction::branch_config_exists(git, cwd, &candidate).await? {
             continue;
         }
         let refs = git
@@ -744,9 +762,7 @@ async fn checkout_worktree(
     validate_branch(git, cwd, head).await?;
     let mut branch =
         choose_branch(git, cwd, info.number.get(), head, info.is_cross_repository).await?;
-    if branch_exists(git, cwd, &branch).await?
-        && !branch_matches_pr(git, cwd, &branch, info).await?
-    {
+    if branch_name_conflicts(git, cwd, &branch, info).await? {
         branch = unrelated_branch_alternative(git, cwd, info).await?;
     }
     let expected = format!("refs/pull/{}/head", info.number);
@@ -859,6 +875,9 @@ async fn checkout_worktree(
     let heads = stage_heads(git, cwd, info, existing.then_some(branch.as_str())).await?;
     let result = async {
         if !existing {
+            if transaction::branch_config_exists(git, cwd, &branch).await? {
+                return Err(ForgeHostError::Precondition("Branch configuration appeared during checkout; try again.".into()));
+            }
             if git
                 .stdout(
                     "prCheckout.createBranch",

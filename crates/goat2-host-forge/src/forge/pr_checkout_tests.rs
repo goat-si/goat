@@ -1125,3 +1125,63 @@ async fn provenance_distinguishes_pull_requests_with_the_same_head() {
         .unwrap();
     assert_eq!(reused, branch1);
 }
+
+#[tokio::test]
+async fn orphaned_branch_configuration_is_a_collision_and_survives_later_failure() {
+    for key in ["remote", "merge", "goatPullRequest"] {
+        for worktree in [false, true] {
+            for inject_failure in [false, true] {
+                let name = format!("orphan_config_{}_{}_{}", key, worktree, inject_failure);
+                let (root, info) = unpublished_head(&name);
+                publish_upstream(&root);
+                let config_key = format!("branch.pr-head.{key}");
+                let value = match key {
+                    "remote" => "precious-remote",
+                    "merge" => "refs/heads/precious",
+                    _ => "other.test/other/repo#99",
+                };
+                git(&root, &["config", "--add", &config_key, value]);
+                let before = git(&root, &["config", "--get-all", &config_key]);
+                if inject_failure {
+                    git(&root, &["update-ref", "-d", "refs/remotes/origin/pr-head"]);
+                    let base = git(&root, &["rev-parse", "HEAD"]);
+                    git(&root, &["update-ref", "refs/remotes/origin", base.trim()]);
+                }
+                let result = if worktree {
+                    let managed = root.join("managed");
+                    std::fs::create_dir(&managed).unwrap();
+                    checkout_worktree(
+                        &Git::default(),
+                        &root,
+                        &info,
+                        &managed,
+                        std::sync::Arc::new(|_| true),
+                    )
+                    .await
+                    .map(|v| v.0)
+                } else {
+                    checkout_local(&Git::default(), &root, &info)
+                        .await
+                        .map(|v| v.0)
+                };
+                if inject_failure {
+                    assert!(result.is_err(), "{name}: {result:?}");
+                } else {
+                    let branch = result.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+                    assert_ne!(branch, "pr-head", "{name}");
+                }
+                assert_eq!(
+                    git(&root, &["config", "--get-all", &config_key]),
+                    before,
+                    "{name}"
+                );
+                assert!(
+                    !branch_exists(&Git::default(), &root, "pr-head")
+                        .await
+                        .unwrap(),
+                    "{name}"
+                );
+            }
+        }
+    }
+}

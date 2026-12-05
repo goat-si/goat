@@ -322,7 +322,7 @@ pub(super) struct CheckoutUndo {
     pub created_remote: Option<(String, String)>,
     pub tracking: Option<(String, Option<String>, String)>,
     pub created_worktree: Option<PathBuf>,
-    pub branch_config: Option<(String, String, String)>,
+    pub branch_config: Vec<(String, String)>,
     pub branch_marker: Option<(String, String)>,
     pub advanced_existing: bool,
     pub lease: Option<std::sync::Arc<crate::worktree::lease::WorkspaceLease>>,
@@ -371,7 +371,7 @@ impl CheckoutUndo {
             created_remote: None,
             tracking: None,
             created_worktree: None,
-            branch_config: None,
+            branch_config: Vec::new(),
             branch_marker: None,
             advanced_existing: false,
             lease: None,
@@ -512,17 +512,10 @@ impl CheckoutUndo {
         {
             recovery.push(format!("Inspect the PR ownership marker {key}."));
         }
-        if let Some((branch, remote, merge)) = &self.branch_config
-            && can_remove_branch
-        {
-            for (key, value) in [
-                (format!("branch.{branch}.remote"), remote.as_str()),
-                (format!("branch.{branch}.merge"), merge.as_str()),
-            ] {
-                if !unset_owned_value(git, cwd, &key, value).await {
-                    recovery.push(format!(
-                        "Inspect the tracking configuration for branch {branch}."
-                    ));
+        if can_remove_branch {
+            for (key, value) in &self.branch_config {
+                if !unset_owned_value(git, cwd, key, value).await {
+                    recovery.push(format!("Inspect the tracking configuration {key}."));
                 }
             }
         }
@@ -585,6 +578,23 @@ impl CheckoutUndo {
         self.cleanup = None;
         recovery
     }
+}
+
+pub(super) async fn branch_config_exists(
+    git: &Git,
+    cwd: &Path,
+    branch: &str,
+) -> Result<bool, ForgeHostError> {
+    for suffix in ["remote", "merge", "goatPullRequest"] {
+        let key = format!("branch.{branch}.{suffix}");
+        if optional_output(git, cwd, &["config", "--get-all", &key])
+            .await?
+            .is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) async fn mark_branch(
@@ -656,18 +666,23 @@ pub(super) async fn apply_upstream(
     )
     .await?;
     if new_branch {
-        let upstream = format!("{remote}/{}", info.head_branch);
-        undo.branch_config = Some((
-            branch.to_owned(),
-            remote.clone(),
-            format!("refs/heads/{}", info.head_branch),
-        ));
-        run_git(
-            git,
-            cwd,
-            &["branch", "--set-upstream-to", &upstream, "--", branch],
-        )
-        .await?;
+        let remote_key = format!("branch.{branch}.remote");
+        let merge_key = format!("branch.{branch}.merge");
+        for (key, value) in [
+            (&remote_key, remote.as_str()),
+            (&merge_key, &format!("refs/heads/{}", info.head_branch)),
+        ] {
+            if optional_output(git, cwd, &["config", "--get-all", key])
+                .await?
+                .is_some()
+            {
+                return Err(ForgeHostError::Precondition(
+                    "Branch configuration appeared during checkout; try again.".into(),
+                ));
+            }
+            run_git(git, cwd, &["config", "--add", key, value]).await?;
+            undo.branch_config.push((key.clone(), value.to_owned()));
+        }
     }
     Ok(())
 }
