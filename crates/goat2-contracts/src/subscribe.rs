@@ -1686,6 +1686,11 @@ pub enum ClientFrame {
         client_request_id: String,
         thread_id: ThreadId,
         run_id: RunId,
+        /// The notice's `stall.lastActivityAt`: when given, a Wait from an older quiet stretch of
+        /// the same run answers `not_found` instead of quieting a newer stall.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        last_activity_at: Option<String>,
     },
     WriteBotNotes {
         #[serde(deserialize_with = "client_frame_id")]

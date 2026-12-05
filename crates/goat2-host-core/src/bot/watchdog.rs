@@ -410,7 +410,17 @@ fn worker_bot(host: &Host, card: &ThreadCard) -> Option<(BotId, ThreadId)> {
         return None;
     }
     let parent = super::routing::parent_thread_id(host, card)?;
-    let bot = super::registry::bot_of_thread(host, &parent)?;
+    // The bot's session thread, or one of the bot's own conversation threads (a Slack
+    // conversation is a `kind: bot` child of the session, slack_runtime/flow.rs): the work's
+    // origin, where its stall is told (GOAT 1 sends it to the task's originAddress,
+    // channelWorkerStall.ts:27-36).
+    let bot = super::registry::bot_of_thread(host, &parent).or_else(|| {
+        let origin = host.store().card(&parent)?;
+        if origin.kind != ThreadKind::Bot {
+            return None;
+        }
+        host.bot(origin.bot_id.as_ref()?)
+    })?;
     bot.archived_at.is_none().then_some((bot.bot_id, parent))
 }
 
@@ -1247,28 +1257,23 @@ fn notify_stall(
     if bot.archived_at.is_some() {
         return Ok(());
     }
-    let (still_quiet, stall_ms) = work_ledger::with(host, |l| {
-        let quiet = l.entry_for_thread(thread_id).is_some_and(|e| {
-            e.state == WorkState::Running
-                && e.stall_alerted
-                && e.last_progress_at_ms == last_progress_at_ms
-                && e.run.as_ref().is_some_and(|r| r.run_id == run_id)
-        });
-        (quiet, l.config.stall_ms)
-    });
-    if !still_quiet {
-        return Ok(());
-    }
+    let worker = host.store().card(thread_id);
+    // The work's origin: the thread that started the worker (the bot's thread or one of its
+    // conversations, e.g. Slack, whose user.notified lines go back to the person there).
+    let origin = worker
+        .as_ref()
+        .and_then(|c| worker_bot(host, c))
+        .map(|(_, parent)| parent)
+        .unwrap_or_else(|| bot.session_thread_id.clone());
     let stall = WorkStall {
         thread_id: thread_id.clone(),
         run_id: RunId::new(run_id),
         last_activity_at: activity_text(last_progress_at_ms),
     };
-    let bot_thread = &bot.session_thread_id;
-    if let Some(last) = host.store().last_seq(bot_thread) {
+    if let Some(last) = host.store().last_seq(&origin) {
         let (lines, _) = host
             .store()
-            .read_page(bot_thread, last + 1, STALL_DEDUPE_LINES)
+            .read_page(&origin, last + 1, STALL_DEDUPE_LINES)
             .map_err(|e| e.to_string())?;
         let written = lines.iter().any(
             |l| matches!(&l.event, LogEvent::UserNotified(n) if n.stall.as_ref() == Some(&stall)),
@@ -1277,31 +1282,62 @@ fn notify_stall(
             return Ok(());
         }
     }
-    let title = host
-        .store()
-        .card(thread_id)
-        .map(|c| c.title)
+    let title = worker
+        .as_ref()
+        .map(|c| c.title.clone())
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| work_key.to_owned());
-    host.append(
-        bot_thread,
-        vec![LogEvent::UserNotified(UserNotified {
-            run_id: None,
-            kind: NotifyKind::Notice,
-            text: stall_text(&title, stall_ms),
-            source: Some(NotificationSource::Watchdog),
-            stall: Some(stall),
-        })],
-    )
-    .map(|_| ())
-    .map_err(|e| e.to_string())
+    // Decided and written under the ledger lock, so the observer cannot record progress, an ask
+    // or the run's end in between; a worker card newer than the one the ledger saw means activity
+    // not observed yet, and the stretch is left to the observer.
+    work_ledger::with(host, |l| {
+        let unseen = worker.as_ref().map_or(0, |c| c.card_seq);
+        let quiet = l.entry_for_thread(thread_id).is_some_and(|e| {
+            e.state == WorkState::Running
+                && e.stall_alerted
+                && e.asks.is_empty()
+                && e.last_progress_at_ms == last_progress_at_ms
+                && e.last_card_seq >= unseen
+                && e.run.as_ref().is_some_and(|r| r.run_id == run_id)
+        });
+        if !quiet {
+            return Ok(());
+        }
+        host.append(
+            &origin,
+            vec![LogEvent::UserNotified(UserNotified {
+                run_id: None,
+                kind: NotifyKind::Notice,
+                text: stall_text(&title, l.config.stall_ms),
+                source: Some(NotificationSource::Watchdog),
+                stall: Some(stall),
+            })],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    })
 }
 
 /// `work_stall_wait`: the person waits on the stalled run `run_id` of worker `thread`. Its row
 /// leaves "no progress" and that quiet stretch is not reported again (progress starts a new
 /// one). False when no tracked worker is on that run.
-pub fn stall_wait(host: &Host, thread: &ThreadId, run_id: &RunId) -> bool {
-    let found = work_ledger::with(host, |l| l.stall_wait(thread, run_id.as_str()));
+pub fn stall_wait(
+    host: &Host,
+    thread: &ThreadId,
+    run_id: &RunId,
+    last_activity_at: Option<&str>,
+) -> bool {
+    let found = work_ledger::with(host, |l| {
+        if let Some(at) = last_activity_at {
+            let current = l
+                .entry_for_thread(thread)
+                .map(|e| activity_text(e.last_progress_at_ms));
+            if current.as_deref() != Some(at) {
+                return false;
+            }
+        }
+        l.stall_wait(thread, run_id.as_str())
+    });
     if found {
         persist(host, true);
     }

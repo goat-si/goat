@@ -6273,9 +6273,17 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             .await
             .map_err(Refused::from),
         Command::WorkStallWait {
-            thread_id, run_id, ..
+            thread_id,
+            run_id,
+            last_activity_at,
+            ..
         } => {
-            if crate::bot::watchdog::stall_wait(host, &thread_id, &run_id) {
+            if crate::bot::watchdog::stall_wait(
+                host,
+                &thread_id,
+                &run_id,
+                last_activity_at.as_deref(),
+            ) {
                 Ok(CommandValue {
                     thread_id: Some(thread_id),
                     ..Default::default()

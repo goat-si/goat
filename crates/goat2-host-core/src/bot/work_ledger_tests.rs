@@ -2687,11 +2687,26 @@ async fn a_stalled_worker_is_told_to_the_person_once_per_quiet_stretch_and_wait_
     });
 
     // Wait: the row leaves no-progress and that quiet stretch stays quiet.
-    assert!(watchdog::stall_wait(&host, &card.id, &RunId::new("run-1")));
+    assert!(
+        !watchdog::stall_wait(
+            &host,
+            &card.id,
+            &RunId::new("run-1"),
+            Some("2027-01-15T07:00:00.000Z")
+        ),
+        "a Wait from an older stretch does not quiet this one"
+    );
+    assert!(watchdog::stall_wait(
+        &host,
+        &card.id,
+        &RunId::new("run-1"),
+        Some("2027-01-15T08:00:00.000Z")
+    ));
     assert!(!watchdog::stall_wait(
         &host,
         &card.id,
-        &RunId::new("run-other")
+        &RunId::new("run-other"),
+        None
     ));
     work_ledger::with(&host, |l| {
         assert!(l.entry_for_thread(&card.id).unwrap().stall_waited);
@@ -2760,6 +2775,7 @@ async fn work_stall_wait_is_answered_on_the_command_path() {
         client_request_id: key.into(),
         thread_id: card.id.clone(),
         run_id: RunId::new(run),
+        last_activity_at: None,
     };
     crate::api::WsHost::command(&host, wait("run-1", "wait-1"))
         .await
@@ -2769,5 +2785,60 @@ async fn work_stall_wait_is_answered_on_the_command_path() {
     });
     let refused = crate::api::WsHost::command(&host, wait("run-gone", "wait-2")).await;
     assert!(refused.is_err(), "{refused:?}");
+    host.shutdown().await;
+}
+
+/// Review R1 P1: a worker started from one of the bot's conversations (a Slack conversation is a
+/// `kind: bot` child of the bot's session) is watched, and its stall is told on that conversation,
+/// where the Slack bridge forwards user.notified lines (GOAT 1 sends it to the task's
+/// originAddress, channelWorkerStall.ts:27-36).
+#[tokio::test]
+async fn a_stall_is_told_on_the_conversation_the_work_came_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let main = host.bots_snapshot()[0].clone();
+    let conversation = crate::core::commands::create_thread(
+        &host,
+        None,
+        crate::core::commands::NewThread {
+            project_id: None,
+            kind: ThreadKind::Bot,
+            title: "Slack: deploy".into(),
+            bot_id: Some(main.bot_id.clone()),
+            parent: Some(ParentRef {
+                thread_id: main.session_thread_id.clone(),
+                by_item_id: ItemId::new("slack-1"),
+            }),
+            launched_by: None,
+            bot_work_kind: None,
+            side_chat_of: None,
+            engine: engine(),
+        },
+    )
+    .unwrap();
+    let card = crate::core::commands::create_thread(
+        &host,
+        None,
+        crate::core::commands::NewThread {
+            project_id: None,
+            kind: ThreadKind::Worker,
+            title: "Deploy".into(),
+            bot_id: None,
+            parent: Some(ParentRef {
+                thread_id: conversation.id.clone(),
+                by_item_id: ItemId::new("item-deploy"),
+            }),
+            launched_by: None,
+            bot_work_kind: None,
+            side_chat_of: None,
+            engine: engine(),
+        },
+    )
+    .unwrap();
+    watchdog::observe(&host, &running(&card), T0);
+    assert_eq!(watchdog::tick(&host, T0 + 20 * MIN).len(), 1);
+    watchdog::flush(&host, T0 + 20 * MIN).await;
+    assert_eq!(stall_notices(&host, &conversation.id).len(), 1);
+    assert!(stall_notices(&host, &main.session_thread_id).is_empty());
     host.shutdown().await;
 }

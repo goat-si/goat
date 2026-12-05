@@ -5117,6 +5117,13 @@
           "minLength": 1,
           "type": "string"
         },
+        "lastActivityAt": {
+          "description": "The notice's `stall.lastActivityAt`: when given, a Wait from an older quiet stretch of\nthe same run answers `not_found` instead of quieting a newer stall.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
