@@ -14,9 +14,10 @@ render in the desktop app and on the phone, like GOAT 1.
 | host-side tab hold | host-owned per-tab sequence, local subscription replay and stream, desktop takeover and web card mask | IMPLEMENTED on `goat2_browser_preview_host_hold`; screenshot-only cards remain masked because desktop reattach does not prove a complete tab inventory; independent C4 review and delivery gates pending |
 | 3 phone | GOAT 1 mobile streams a floating mini browser from its server browser (`apps/mobile/src/features/browser/ThreadBrowserFloat.tsx:21-141` @ `916b5ccc1b2`); GOAT 2 has no server browser and refuses preview frames to phones (`crates/goat2-host-ws/src/ws/phone.rs` `SubscribePreviewFrames` LocalUiOnly) | OWNER DECISION: allow preview frames on phones, then a Rust+contracts capture/relay slice (full review, Desk A), then the mobile card. Not started |
 
-Round 1 fix: an expanded hosted card opens for a locally active person only while this window's input indicator is
-human; after that indicator goes idle it masks again until the host reports agent. Host-only person and unknown
-ownership stay masked when expanded. This is conservative when a person pauses for more than 750 ms.
+Round 2 fix: expanded hosted cards also mask all human and unknown ownership. Desktop input events carry no window
+identity, so no window can safely infer that a person's hold is its own. Screenshot-only cards remain masked until
+the host can prove a complete desktop tab inventory. A host-lifetime owner epoch distinguishes reconnects from
+restarts; a local hold is released only after a newer person record and then a newer agent record.
 
 ## Open fix-forward
 
