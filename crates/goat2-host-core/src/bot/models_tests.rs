@@ -432,7 +432,12 @@ fn same_family_never_resolves_to_an_older_version() {
         "the same version is not a downgrade"
     );
     assert_eq!(
-        resolve_selection(&catalog, "codex", &sel("codex", "gpt-6.3-astra", &[]), false),
+        resolve_selection(
+            &catalog,
+            "codex",
+            &sel("codex", "gpt-6.3-astra", &[]),
+            false
+        ),
         Err(ModelRefusal::Downgrade {
             selected: "gpt-6.3-astra".into(),
             newest_available: "gpt-6.2-astra".into(),
@@ -461,7 +466,10 @@ fn same_family_never_resolves_to_an_older_version() {
 
 #[test]
 fn resolve_selection_refuses_unrelated_defaults_and_dropped_options_unless_host_picked() {
-    let catalog = vec![m_effort("gpt-6.1-terra", true), m_effort("gpt-6.2-astra", false)];
+    let catalog = vec![
+        m_effort("gpt-6.1-terra", true),
+        m_effort("gpt-6.2-astra", false),
+    ];
     let missing = sel("codex", "gpt-9-nova", &[]);
     assert_eq!(
         resolve_selection(&catalog, "codex", &missing, false),
@@ -491,7 +499,11 @@ fn resolve_selection_refuses_unrelated_defaults_and_dropped_options_unless_host_
             &sel("codex", "gpt-6-astra", &[("reasoningEffort", "high")]),
             false
         ),
-        Ok(sel("codex", "gpt-6.2-astra", &[("reasoningEffort", "high")]))
+        Ok(sel(
+            "codex",
+            "gpt-6.2-astra",
+            &[("reasoningEffort", "high")]
+        ))
     );
     // A case-only difference is the same option value, not a dropped one.
     assert_eq!(
@@ -501,7 +513,11 @@ fn resolve_selection_refuses_unrelated_defaults_and_dropped_options_unless_host_
             &sel("codex", "gpt-6.1-terra", &[("reasoningEffort", "HIGH")]),
             false
         ),
-        Ok(sel("codex", "gpt-6.1-terra", &[("reasoningEffort", "high")]))
+        Ok(sel(
+            "codex",
+            "gpt-6.1-terra",
+            &[("reasoningEffort", "high")]
+        ))
     );
     assert!(
         resolve_selection(&catalog, "codex", &missing, false)
@@ -569,7 +585,10 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
     }
 }
 
-async fn catalog_host(dir: &std::path::Path, engines: &[(&str, crate::engine::fake::FakeEngine)]) -> Host {
+async fn catalog_host(
+    dir: &std::path::Path,
+    engines: &[(&str, crate::engine::fake::FakeEngine)],
+) -> Host {
     let host = reconcile_test_host(dir, engines);
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
@@ -684,7 +703,8 @@ async fn a_started_host_picked_bot_is_never_moved_to_the_catalog_default() {
     )
     .await;
     eventually("bot turn finished", || {
-        host.store().fold(&tid).is_some_and(|f| f.counters.runs > 0) && codex.active_turn(&tid).is_none()
+        host.store().fold(&tid).is_some_and(|f| f.counters.runs > 0)
+            && codex.active_turn(&tid).is_none()
     })
     .await;
 

@@ -251,7 +251,11 @@ fn family(slug: &str) -> (String, Vec<u32>) {
 
 /// The newest catalog model of the selection's family whose version is `at_least` or
 /// `below` the selected one.
-fn newest_of_family(models: &[ServerProviderModel], selected: &str, at_least: bool) -> Option<String> {
+fn newest_of_family(
+    models: &[ServerProviderModel],
+    selected: &str,
+    at_least: bool,
+) -> Option<String> {
     let (want, version) = family(selected.trim());
     if version.is_empty() || want.is_empty() {
         return None;
@@ -365,18 +369,16 @@ pub fn resolve_selection(
             })?
         }
         None => {
-            return Err(
-                match newest_of_family(models, &selection.model, false) {
-                    Some(newest_available) => ModelRefusal::Downgrade {
-                        selected: selection.model.clone(),
-                        newest_available,
-                    },
-                    None => ModelRefusal::ModelUnavailable {
-                        selected: selection.model.clone(),
-                        fallback: default_model_slug(models),
-                    },
+            return Err(match newest_of_family(models, &selection.model, false) {
+                Some(newest_available) => ModelRefusal::Downgrade {
+                    selected: selection.model.clone(),
+                    newest_available,
                 },
-            );
+                None => ModelRefusal::ModelUnavailable {
+                    selected: selection.model.clone(),
+                    fallback: default_model_slug(models),
+                },
+            });
         }
     };
     let mut next = selection.clone();
@@ -431,8 +433,12 @@ fn decide(host: &Host, list: &[ServerProviderEntry], bot: &BotProfile) -> Decisi
     let may_substitute = !started && super::registry::default_model_chosen_by_host(host, bot);
     match entry {
         Some(entry) if entry.enabled && !entry.probe.models.is_empty() => {
-            match resolve_selection(&entry.probe.models, &entry.driver, selection, may_substitute)
-            {
+            match resolve_selection(
+                &entry.probe.models,
+                &entry.driver,
+                selection,
+                may_substitute,
+            ) {
                 Ok(next) if next == *selection => Decision::Keep,
                 Ok(next) => Decision::Resolve {
                     old: selection.clone(),
@@ -548,8 +554,12 @@ fn reconcile(host: &Host, probe_only: bool, only_bot: Option<&goat2_contracts::B
                     continue;
                 }
                 // Then the profile, only while it still holds the same old default.
-                let updated =
-                    super::registry::update_bot_default_from_catalog(host, &bot.bot_id, &old, &next);
+                let updated = super::registry::update_bot_default_from_catalog(
+                    host,
+                    &bot.bot_id,
+                    &old,
+                    &next,
+                );
                 if let Err(err) = updated {
                     tracing::warn!(bot = %bot.bot_id, %err, "bot default model not updated");
                     continue;
@@ -583,8 +593,12 @@ fn reconcile(host: &Host, probe_only: bool, only_bot: Option<&goat2_contracts::B
                 if !emitted {
                     continue;
                 }
-                let updated =
-                    super::registry::update_bot_default_from_catalog(host, &bot.bot_id, &old, &next);
+                let updated = super::registry::update_bot_default_from_catalog(
+                    host,
+                    &bot.bot_id,
+                    &old,
+                    &next,
+                );
                 if let Err(err) = updated {
                     tracing::warn!(bot = %bot.bot_id, %err, "bot default provider not updated");
                     continue;
