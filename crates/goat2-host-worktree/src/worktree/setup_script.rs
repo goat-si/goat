@@ -131,26 +131,33 @@ pub fn load_project_scripts_for_root(
 /// Serializes policy writes with the final file-action check and process spawn.
 pub static REPOSITORY_ACTION_POLICY_LOCK: Mutex<()> = Mutex::new(());
 
+fn project_for_repository_policy(
+    data_dir: &Path,
+    project_root: &Path,
+) -> std::io::Result<Option<goat2_contracts::Project>> {
+    let path = data_dir.join(crate::projects::PROJECTS_FILE_NAME);
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let file: goat2_contracts::ProjectsFile = serde_json::from_slice(&bytes)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            let key = project_root_key(project_root);
+            Ok(file.projects.into_iter().find(|p| {
+                p.deleted_at.is_none()
+                    && project_root_key(Path::new(p.workspace_root.as_str())) == key
+            }))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => return Err(e),
+    }
+}
+
 /// Returns the selected script and whether it came from an untrusted repository file.
 pub fn resolve_project_setup_with_source(
     data_dir: &Path,
     project_root: &Path,
     worktree: &Path,
 ) -> std::io::Result<Option<(ProjectScriptSpec, bool)>> {
-    let path = data_dir.join(crate::projects::PROJECTS_FILE_NAME);
-    let project = match std::fs::read(path) {
-        Ok(bytes) => {
-            let file: goat2_contracts::ProjectsFile = serde_json::from_slice(&bytes)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-            let key = project_root_key(project_root);
-            file.projects.into_iter().find(|p| {
-                p.deleted_at.is_none()
-                    && project_root_key(Path::new(p.workspace_root.as_str())) == key
-            })
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
-    };
+    let project = project_for_repository_policy(data_dir, project_root)?;
     if let Some(project) = project {
         if !project.scripts.is_empty() {
             return Ok(project_scripts_setup_script(&project.scripts).map(|s| (s, false)));
@@ -173,6 +180,35 @@ pub fn resolve_setup_script_for_project(
         .map(|(s, _)| s)
 }
 
+/// Why the selected repository action may no longer start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RepositoryActionRefusal {
+    #[error("Repository actions are disabled for this project")]
+    Disabled,
+    #[error("Repository setup action changed before execution")]
+    Changed,
+}
+
+pub fn repository_action_is_disabled(error: &std::io::Error) -> bool {
+    matches!(
+        error
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<RepositoryActionRefusal>()),
+        Some(RepositoryActionRefusal::Disabled)
+    )
+}
+
+fn copy_spawn_error(error: &std::io::Error) -> std::io::Error {
+    if let Some(refusal) = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<RepositoryActionRefusal>())
+    {
+        std::io::Error::new(error.kind(), *refusal)
+    } else {
+        std::io::Error::new(error.kind(), error.to_string())
+    }
+}
+
 /// Revalidate a file action and spawn synchronously before releasing the policy lock.
 pub fn with_repository_action_spawn<T>(
     data_dir: &Path,
@@ -184,11 +220,19 @@ pub fn with_repository_action_spawn<T>(
     let _guard = REPOSITORY_ACTION_POLICY_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
+    if project_for_repository_policy(data_dir, project_root)?
+        .is_some_and(|p| p.scripts.is_empty() && p.repository_actions_enabled == Some(false))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            RepositoryActionRefusal::Disabled,
+        ));
+    }
     match resolve_project_setup_with_source(data_dir, project_root, worktree)? {
         Some((actual, true)) if actual == *expected => spawn(),
         _ => Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            "Repository setup action disabled or changed before execution",
+            RepositoryActionRefusal::Changed,
         )),
     }
 }
@@ -1861,10 +1905,7 @@ pub async fn run_setup_script_guarded_with_started(
         spawn()
     };
     if let Some(tx) = started_tx {
-        let status = spawned
-            .as_ref()
-            .map(|_| ())
-            .map_err(|e| std::io::Error::new(e.kind(), e.to_string()));
+        let status = spawned.as_ref().map(|_| ()).map_err(copy_spawn_error);
         let _ = tx.send(status);
     }
     let mut child = spawned?;
@@ -2032,10 +2073,7 @@ pub async fn run_setup_script_guarded_with_started(
     )
     .await;
     if let Some(tx) = started_tx {
-        let status = result
-            .as_ref()
-            .map(|_| ())
-            .map_err(|e| std::io::Error::new(e.kind(), e.to_string()));
+        let status = result.as_ref().map(|_| ()).map_err(copy_spawn_error);
         let _ = tx.send(status);
     }
     result

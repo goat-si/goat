@@ -1030,10 +1030,7 @@ async fn run_setup(
         match tokio::time::timeout(std::time::Duration::from_secs(30), started_rx).await {
             Ok(Ok(Ok(()))) => return Ok(()),
             Ok(Ok(Err(e)))
-                if file_origin
-                    && e.kind() == std::io::ErrorKind::PermissionDenied
-                    && e.to_string()
-                        == "Repository setup action disabled or changed before execution" =>
+                if file_origin && super::setup_script::repository_action_is_disabled(&e) =>
             {
                 return Ok(());
             }
@@ -1097,14 +1094,7 @@ async fn run_setup(
                 format!("Setup script exited with {code}."),
             ))
         }
-        Err(e)
-            if file_origin
-                && e.kind() == std::io::ErrorKind::PermissionDenied
-                && e.to_string()
-                    == "Repository setup action disabled or changed before execution" =>
-        {
-            Ok(())
-        }
+        Err(e) if file_origin && super::setup_script::repository_action_is_disabled(&e) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::Interrupted && stop_requested(&stop) => {
             Err(stopped(log, PreparationFailureReason::SetupScript))
         }
