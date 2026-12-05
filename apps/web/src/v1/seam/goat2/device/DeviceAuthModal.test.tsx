@@ -1,0 +1,543 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EnvironmentId, type DeviceServiceState } from "@goat/contracts";
+import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
+import { V1Boundary } from "../surfaces.ts";
+import { resetDeviceStateStoreForTests } from "../../state/device";
+import { DeviceAuthModal, DeviceRuntimeAuthCard } from "./DeviceAuthModal";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const ENV_ID = EnvironmentId.make("goat2-local");
+const originalFetch = globalThis.fetch;
+
+function sampleState(overrides: Partial<DeviceServiceState> = {}): DeviceServiceState {
+  return {
+    hosts: [
+      {
+        id: "local",
+        kind: "local",
+        label: "This machine",
+        platforms: [
+          { platform: "ios", available: true },
+          { platform: "android", available: true },
+        ],
+        hubInstalled: true,
+        agentDeviceInstalled: true,
+      },
+    ],
+    hostStatus: "ready",
+    hostStatuses: { local: { status: "ready" } },
+    devices: [],
+    sessions: [],
+    onboardingCompleted: true,
+    agentAccessEnabled: false,
+    hubBasePath: "/api/device-hub",
+    revision: 1,
+    ...overrides,
+  };
+}
+
+function setInputValue(input: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+beforeEach(() => {
+  resetDeviceStateStoreForTests();
+  window.goat2Host = { wsUrl: "ws://127.0.0.1:49201/ws", token: "bearer" };
+  if (typeof globalThis.ResizeObserver === "undefined") {
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  }
+  if (typeof Element.prototype.getAnimations !== "function") {
+    Element.prototype.getAnimations = () => [];
+  }
+});
+
+afterEach(() => {
+  resetDeviceStateStoreForTests();
+  delete window.goat2Host;
+  globalThis.fetch = originalFetch;
+  document.body.innerHTML = "";
+  vi.restoreAllMocks();
+});
+
+describe("DeviceAuthModal", () => {
+  it("confirms USB transport via physicalList, rejects Wi-Fi-only for Step 1, shows LAN/Pen 2 copy, and shows Paired. Agent control is off.", async () => {
+    const wifiPayloads: unknown[] = [];
+    let physicalDevicesPayload: unknown = {
+      devices: [
+        { udid: "WIFI-ONLY", name: "Wi-Fi iPhone", transport: "wifi", paired_wifi: true },
+      ],
+    };
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/device/physical-ios/devices")) {
+        return Response.json(physicalDevicesPayload);
+      }
+      if (url.endsWith("/api/device/physical-ios/USB-IPHONE-1/pair-wifi")) {
+        wifiPayloads.push(JSON.parse(String(init?.body)));
+        return Response.json({});
+      }
+      return Response.json(sampleState());
+    }) as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const onOpenChange = vi.fn();
+
+    // Wi-Fi-only device must NOT falsely satisfy USB Step 1.
+    await act(async () => {
+      root.render(
+        <V1Boundary>
+          <AppAtomRegistryProvider>
+            <DeviceAuthModal
+              open
+              onOpenChange={onOpenChange}
+              environmentId={ENV_ID}
+              state={sampleState({
+                devices: [
+                  {
+                    hostId: "local",
+                    id: "WIFI-ONLY",
+                    platform: "ios",
+                    name: "Wi-Fi iPhone",
+                    version: "iOS 27.0",
+                    booted: true,
+                    physical: true,
+                  },
+                ],
+              })}
+              canConfigure
+            />
+          </AppAtomRegistryProvider>
+        </V1Boundary>,
+      );
+    });
+
+    await vi.waitFor(() => {
+      expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+    });
+    expect(document.body.textContent).toContain("Ethernet");
+    expect(document.body.textContent).toContain("Pen 2");
+    expect(document.body.textContent).toContain("start read-only");
+    const saveWifiDisabled = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
+      (btn) => btn.textContent?.trim() === "Save Wi-Fi pairing",
+    );
+    expect(saveWifiDisabled?.disabled).toBe(true);
+
+    // Now re-render with a confirmed USB physical iPhone whose allow_control is explicitly false.
+    physicalDevicesPayload = {
+      devices: [
+        { udid: "USB-IPHONE-1", name: "Jun iPhone 18", transport: "usb", paired_wifi: false, allow_control: false },
+      ],
+    };
+    await act(async () => {
+      root.render(
+        <V1Boundary>
+          <AppAtomRegistryProvider>
+            <DeviceAuthModal
+              open={false}
+              onOpenChange={onOpenChange}
+              environmentId={ENV_ID}
+              state={sampleState()}
+              canConfigure
+            />
+          </AppAtomRegistryProvider>
+        </V1Boundary>,
+      );
+    });
+    await act(async () => {
+      root.render(
+        <V1Boundary>
+          <AppAtomRegistryProvider>
+            <DeviceAuthModal
+              open
+              onOpenChange={onOpenChange}
+              environmentId={ENV_ID}
+              state={sampleState()}
+              canConfigure
+            />
+          </AppAtomRegistryProvider>
+        </V1Boundary>,
+      );
+    });
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Jun iPhone 18");
+    });
+
+    // Safe focus: initial focus lands on the dialog heading (NOT Save Wi-Fi pairing).
+    const title = document.body.querySelector('[data-slot="dialog-title"]');
+    expect(title).not.toBeNull();
+    // Base UI schedules initial focus on the next animation frame.
+    await vi.waitFor(() => expect(document.activeElement).toBe(title));
+
+    // Wi-Fi toggle defaults to ON.
+    const wifiSwitch = document.body.querySelector<HTMLElement>('[role="switch"]');
+    expect(wifiSwitch?.getAttribute("aria-checked")).toBe("true");
+
+    const saveWifiButton = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
+      (btn) => btn.textContent?.trim() === "Save Wi-Fi pairing",
+    );
+    expect(saveWifiButton?.disabled).toBe(false);
+    await act(async () => {
+      saveWifiButton?.click();
+    });
+
+    await vi.waitFor(() => {
+      expect(wifiPayloads).toEqual([{ enabled: true }]);
+      expect(document.body.textContent).toContain("Paired. Agent control is off.");
+    });
+
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it("handles Android 2-port Wireless Debugging pairing, clears pairing code on success/close, and never leaks code in errors", async () => {
+    let failPair = true;
+    const pairBodies: unknown[] = [];
+    const connectBodies: unknown[] = [];
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/device/adb/pair")) {
+        pairBodies.push(JSON.parse(String(init?.body)));
+        if (failPair) {
+          return new Response(JSON.stringify({ error: "bad code 987654" }), { status: 400 });
+        }
+        return Response.json({});
+      }
+      if (url.endsWith("/api/device/adb/connect")) {
+        connectBodies.push(JSON.parse(String(init?.body)));
+        return Response.json({ ok: true, address: "192.168.1.42:40123", duplicateTransport: true });
+      }
+      return Response.json(sampleState());
+    }) as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const onOpenChange = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <V1Boundary>
+          <AppAtomRegistryProvider>
+            <DeviceAuthModal
+              open
+              onOpenChange={onOpenChange}
+              environmentId={ENV_ID}
+              state={sampleState()}
+              canConfigure
+              initialTab="android"
+            />
+          </AppAtomRegistryProvider>
+        </V1Boundary>,
+      );
+    });
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain("pairing address"));
+    expect(document.body.textContent).not.toContain("5555");
+
+    const pairAddrInput = document.body.querySelector<HTMLInputElement>('input[placeholder="192.168.1.42:37123"]')!;
+    const codeInput = document.body.querySelector<HTMLInputElement>('input[placeholder="123456"]')!;
+    const connectAddrInput = document.body.querySelector<HTMLInputElement>('input[placeholder="192.168.1.42:40123"]')!;
+    const pairButton = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
+      (btn) => btn.textContent?.trim() === "Pair device",
+    )!;
+    const connectButton = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
+      (btn) => btn.textContent?.trim() === "Connect",
+    )!;
+
+    // Validation rejects invalid 6-digit code.
+    await act(async () => {
+      setInputValue(pairAddrInput, "192.168.1.42:37123");
+      setInputValue(codeInput, "12");
+    });
+    await act(async () => {
+      pairButton.click();
+    });
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("6-digit");
+    expect(codeInput.getAttribute("aria-invalid")).toBe("true");
+    expect(document.getElementById(codeInput.getAttribute("aria-describedby")!)?.textContent).toContain("6-digit");
+    expect(pairBodies).toEqual([]);
+
+    // Failed pair must NOT echo the pairing code in error alert.
+    await act(async () => {
+      setInputValue(codeInput, "987654");
+    });
+    await act(async () => {
+      pairButton.click();
+    });
+    await vi.waitFor(() => {
+      const alertText = document.body.querySelector('[role="alert"]')?.textContent ?? "";
+      expect(alertText.length).toBeGreaterThan(0);
+      expect(alertText).not.toContain("987654");
+    });
+
+    // Successful pair clears pairing code and displays "Paired. Agent control is off."
+    failPair = false;
+    await act(async () => {
+      pairButton.click();
+    });
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Paired. Agent control is off.");
+    });
+    expect(codeInput.value).toBe("");
+    expect(pairBodies.at(-1)).toEqual({ address: "192.168.1.42:37123", pairingCode: "987654" });
+
+    // Separate IP:CONNECT_PORT triggers /api/device/adb/connect and surfaces duplicate transport status.
+    await act(async () => {
+      setInputValue(connectAddrInput, "192.168.1.42:40123");
+    });
+    await act(async () => {
+      connectButton.click();
+    });
+    await vi.waitFor(() => {
+      expect(connectBodies).toEqual([{ address: "192.168.1.42:40123" }]);
+      expect(document.body.textContent).toContain("USB");
+    });
+
+    // Closing modal clears any typed pairing code.
+    await act(async () => {
+      setInputValue(codeInput, "654321");
+    });
+    const closeButton = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
+      (btn) => btn.textContent?.trim() === "Close",
+    )!;
+    await act(async () => {
+      closeButton.click();
+    });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(codeInput.value).toBe("");
+
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it("never falsely claims agent control is off when Apple allowControl is true/unknown or Android machine access is on, and allows turning off Apple control", async () => {
+    const controlModeBodies: unknown[] = [];
+    let currentAllowControl: boolean | undefined = true;
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/device/physical-ios/devices")) {
+        return Response.json({
+          devices: [
+            {
+              udid: "USB-AUTHED",
+              name: "Authorized iPhone",
+              transport: "usb",
+              paired_wifi: false,
+              ...(currentAllowControl !== undefined ? { allow_control: currentAllowControl } : {}),
+            },
+          ],
+        });
+      }
+      if (url.endsWith("/api/device/physical-ios/USB-AUTHED/pair-wifi")) {
+        return Response.json({});
+      }
+      if (url.endsWith("/api/device/physical-ios/USB-AUTHED/control-mode")) {
+        const body = JSON.parse(String(init?.body)) as { allowControl: boolean };
+        controlModeBodies.push(body);
+        currentAllowControl = body.allowControl;
+        return Response.json({});
+      }
+      if (url.endsWith("/api/device/adb/pair")) {
+        return Response.json({});
+      }
+      return Response.json(sampleState({ agentAccessEnabled: true }));
+    }) as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+
+    // 1) Previously authorized Apple device (allow_control: true): must warn & offer Turn off device control.
+    await act(async () => {
+      root.render(
+        <V1Boundary>
+          <AppAtomRegistryProvider>
+            <DeviceAuthModal
+              open
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              state={sampleState()}
+              canConfigure
+            />
+          </AppAtomRegistryProvider>
+        </V1Boundary>,
+      );
+    });
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Authorized iPhone"));
+    const saveWifi = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === "Save Wi-Fi pairing",
+    )!;
+    await act(async () => {
+      saveWifi.click();
+    });
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("currently enabled on this device");
+      expect(document.body.textContent).not.toContain("Paired. Agent control is off.");
+    });
+
+    // Clicking Turn off device control sends POST /control-mode { allowControl: false } and updates to confirmed off.
+    const disableBtn = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === "Turn off device control",
+    )!;
+    await act(async () => {
+      disableBtn.click();
+    });
+    await vi.waitFor(() => {
+      expect(controlModeBodies).toEqual([{ allowControl: false }]);
+      expect(document.body.textContent).toContain("Paired. Agent control is off.");
+    });
+
+    // 2) Unknown allowControl (omitted): must ask user to confirm in Settings → Devices, never claim off.
+    currentAllowControl = undefined;
+    await act(async () => {
+      saveWifi.click();
+    });
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Confirm agent control in Settings");
+      expect(document.body.textContent).not.toContain("Paired. Agent control is off.");
+    });
+
+    // 3) Android pair when machine agentAccessEnabled is true: must NOT falsely claim control is off.
+    await act(async () => {
+      root.render(
+        <V1Boundary>
+          <AppAtomRegistryProvider>
+            <DeviceAuthModal
+              open
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              state={sampleState({ agentAccessEnabled: true })}
+              canConfigure
+              initialTab="android"
+            />
+          </AppAtomRegistryProvider>
+        </V1Boundary>,
+      );
+    });
+    const androidTab = [...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+      (b) => b.textContent?.trim() === "Android",
+    )!;
+    await act(async () => {
+      androidTab.click();
+    });
+    const pairAddrInput = document.body.querySelector<HTMLInputElement>('input[placeholder="192.168.1.42:37123"]')!;
+    const codeInput = document.body.querySelector<HTMLInputElement>('input[placeholder="123456"]')!;
+    const pairButton = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
+      (btn) => btn.textContent?.trim() === "Pair device",
+    )!;
+    await act(async () => {
+      setInputValue(pairAddrInput, "192.168.1.42:37123");
+      setInputValue(codeInput, "123456");
+    });
+    await act(async () => {
+      pairButton.click();
+    });
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Agent access is on");
+      expect(document.body.textContent).not.toContain("Paired. Agent control is off.");
+    });
+
+    act(() => root.unmount());
+    container.remove();
+  });
+});
+
+describe("DeviceRuntimeAuthCard", () => {
+  it("focuses heading on mount, dismisses via Escape from focused heading without resuming, restores focus on unmount, and disables resume without permission", () => {
+    const resume = vi.fn(), dismiss = vi.fn(), takeover = vi.fn(), stop = vi.fn();
+    const triggerButton = document.createElement("button");
+    triggerButton.textContent = "Prior focus";
+    document.body.append(triggerButton);
+    triggerButton.focus();
+    expect(document.activeElement).toBe(triggerButton);
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <DeviceRuntimeAuthCard
+          deviceName="Test phone"
+          platform="ios"
+          transport="usb"
+          threadLabel="thr_123"
+          reason="Face ID required"
+          canOperate={false}
+          onResume={resume}
+          onDismiss={dismiss}
+          onTakeOver={takeover}
+          onStop={stop}
+        />,
+      ),
+    );
+    const dialog = container.querySelector('[role="dialog"]')!;
+    const heading = dialog.querySelector("h3")!;
+    expect(document.activeElement).toBe(heading);
+    expect(dialog.getAttribute("aria-describedby")).toBeTruthy();
+    expect(dialog.textContent).toContain("Test phone");
+    expect(dialog.textContent).toContain("USB");
+    expect(dialog.textContent).not.toContain("thr_123");
+    expect(heading.className).toContain("focus-visible:ring-2");
+    expect(dialog.querySelector('button[aria-label="Close"]')).not.toBeNull();
+    expect(dialog.textContent).toContain("Face ID required");
+    expect(dialog.textContent).toContain("queued agent inputs");
+    const resumeButton = [...container.querySelectorAll("button")].find(
+      (item) => item.textContent?.trim() === "Resume",
+    );
+    expect(resumeButton?.disabled).toBe(true);
+    act(() =>
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      ),
+    );
+    expect(dismiss).toHaveBeenCalledOnce();
+    expect(resume).not.toHaveBeenCalled();
+
+    // Operator with permission can invoke Resume, Take over manually, and Stop (keep completed steps).
+    act(() =>
+      root.render(
+        <DeviceRuntimeAuthCard
+          deviceName="Test phone"
+          platform="ios"
+          transport="wifi"
+          threadLabel="thr_123"
+          reason="Face ID required"
+          canOperate
+          onResume={resume}
+          onDismiss={dismiss}
+          onTakeOver={takeover}
+          onStop={stop}
+        />,
+      ),
+    );
+    const buttons = [...container.querySelectorAll("button")];
+    act(() => buttons.find((b) => b.textContent?.trim() === "Resume")?.click());
+    act(() => buttons.find((b) => b.textContent?.trim() === "Take over manually")?.click());
+    act(() => buttons.find((b) => b.textContent?.trim() === "Stop (keep completed steps)")?.click());
+    expect(resume).toHaveBeenCalledOnce();
+    expect(takeover).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledOnce();
+
+    act(() => root.unmount());
+    expect(document.activeElement).toBe(triggerButton);
+    container.remove();
+    triggerButton.remove();
+  });
+});

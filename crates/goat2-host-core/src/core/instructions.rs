@@ -639,7 +639,7 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
         ],
     },
     CatalogGroup {
-        label: "Device simulators",
+        label: "Devices (simulators, emulators & physical)",
         paths: &[
             "device.list",
             "device.open",
@@ -1215,6 +1215,54 @@ mod tests {
     use crate::skills::builtin::code_mode_skill_pointer;
     use std::collections::BTreeSet;
     use std::path::Path;
+
+    #[test]
+    fn device_catalog_describes_hands_free_contract() {
+        assert!(
+            MCP_CATALOG_GROUPS
+                .iter()
+                .any(|group| group.label == "Devices (simulators, emulators & physical)")
+        );
+        for path in [
+            "device.list",
+            "device.open",
+            "device.screenshot",
+            "device.close",
+        ] {
+            let entry = goat2_host_mcp_catalog::entry(path).expect("device entry");
+            let text = format!(
+                "{} {}",
+                entry["description"].as_str().unwrap(),
+                entry["guide"].as_str().unwrap()
+            );
+            for required in [
+                "iOS/iPadOS Simulators",
+                "Android Emulators/Physical ADB",
+                "Physical iPhone/iPad",
+                "decision.request",
+                "never be bypassed",
+                "Face ID",
+                "Touch ID",
+                "passcode",
+                "CAPTCHA",
+                "Never ask the user to tap or test manually",
+                "observe/snapshot",
+                "@eN",
+                "expected_observation_id",
+                "wait_stable",
+                "wait_auth",
+                "banner_guard",
+                "call_guard",
+                "IME-safe Korean/Unicode",
+                "observe_after",
+                "apps/icons",
+                "control_lock",
+                "operator-only resume",
+            ] {
+                assert!(text.contains(required), "{path} missing {required}");
+            }
+        }
+    }
 
     fn assert_backticked_paths_listed(text: &str, listed: impl Fn(&str) -> bool) {
         for line in text.lines() {

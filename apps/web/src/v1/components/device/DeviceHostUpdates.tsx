@@ -1,3 +1,4 @@
+import { useWebT } from "~/seam/goat2/device/webI18n";
 import type { DeviceServiceState, EnvironmentId } from "@goat/contracts";
 import { useState } from "react";
 import { Button } from "~/components/ui/button";
@@ -11,6 +12,7 @@ export function DeviceHostUpdates({
   state: DeviceServiceState;
   environmentId: EnvironmentId;
 }) {
+  const t = useWebT();
   const retry = useAtomCommand(deviceEnvironment.list);
   const [pending, setPending] = useState<string | null>(null);
   if (state.hostStatus === "disabled") return null;
@@ -29,19 +31,8 @@ export function DeviceHostUpdates({
             <div className="min-w-0 flex-1">
               <p className="font-medium">{host.label}</p>
               <p className="whitespace-pre-wrap break-words text-muted-foreground">
-                {status.detail ??
-                  (failed
-                    ? "Device support could not start."
-                    : status.status === "installing"
-                      ? "Installing device tools…"
-                      : "Starting device tools…")}
+                {failed ? t("settings.deviceSettings.attention") : t("settings.deviceSettings.checking")}
               </p>
-              {failed ? (
-                <p className="mt-1 text-muted-foreground">
-                  Check the host connection and network access, then retry. Your device settings are
-                  saved.
-                </p>
-              ) : null}
             </div>
             {failed && state.supportsHostRetry ? (
               <Button
@@ -55,7 +46,7 @@ export function DeviceHostUpdates({
                   );
                 }}
               >
-                {pending === host.id ? "Retrying…" : "Retry"}
+                {pending === host.id ? t("settings.deviceSettings.checking") : t("onboarding.action.retry")}
               </Button>
             ) : null}
           </div>

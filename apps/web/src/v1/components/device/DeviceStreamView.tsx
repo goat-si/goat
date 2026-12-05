@@ -242,7 +242,7 @@ export function DeviceStreamView(props: {
   };
 
   const phoneUnavailableReason = isDuo && !screen?.supportsHingeAngle
-    ? "iPhone Duo 3D requires Device Hub 0.11.0 or newer"
+    ? "iPhone Duo 3D requires newer device support. Update GOAT on this machine."
     : phoneUnavailable
     ? "3D is unavailable on this browser"
     : mjpegUrl
@@ -438,6 +438,7 @@ export function DeviceStreamView(props: {
           ) : null}
         </div>
         </div>
+        <div className={cn("absolute inset-y-0 left-0 right-0", (!showPhone || !session) && "pointer-events-none", props.renderControls && "right-14")}>
         {session && showPhone && isDuo && model ? (
           <DeviceDuoViewport onFrameListener={session.setFrameListener}
             onControlRejectedListener={session.setControlRejectedListener} model={model}
@@ -460,6 +461,7 @@ export function DeviceStreamView(props: {
             onUnavailable={session.markPhoneUnavailable}
           />
         ) : null}
+        </div>
         {props.allowPhoneView && !props.renderControls && status === "streaming" ? (
           <div className="absolute top-3 left-3 flex gap-1 rounded-lg border border-border/50 bg-background/90 p-1 shadow-sm">
             <Button

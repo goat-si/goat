@@ -153,7 +153,7 @@ describe("Settings › Devices page", () => {
     const container = await mountPage();
     await vi.waitFor(() => expect(container.textContent).toContain("Device support"));
     const support = switchNamed(container, "Device support");
-    const agent = switchNamed(container, "Agent device access");
+    const agent = switchNamed(container, "Allow agents to control devices");
     expect(support?.getAttribute("aria-checked")).toBe("false");
     expect(isDisabled(agent)).toBe(true);
     expect(container.textContent).toContain("Turn on device support first.");
@@ -161,7 +161,7 @@ describe("Settings › Devices page", () => {
     await act(async () => { support?.click(); });
     await vi.waitFor(() => expect(configureBodies).toEqual([{ enableDeviceSupport: true, onboardingCompleted: true }]));
     await vi.waitFor(() => expect(switchNamed(container, "Device support")?.getAttribute("aria-checked")).toBe("true"));
-    await vi.waitFor(() => expect(container.textContent).toContain("Device hub is ready."));
+    await vi.waitFor(() => expect(container.textContent).toContain("Ready"));
   });
 
   it("shows why device support failed to start", async () => {
@@ -173,12 +173,12 @@ describe("Settings › Devices page", () => {
   it("turning agent device access on sends enableAgentDeviceAccess and says only a person can do it", async () => {
     served = deviceState();
     const container = await mountPage();
-    await vi.waitFor(() => expect(isDisabled(switchNamed(container, "Agent device access"))).toBe(false));
+    await vi.waitFor(() => expect(isDisabled(switchNamed(container, "Allow agents to control devices"))).toBe(false));
     expect(container.textContent).toContain("Only a person can turn this on");
     served = deviceState({ agentAccessEnabled: true });
-    await act(async () => { switchNamed(container, "Agent device access")?.click(); });
+    await act(async () => { switchNamed(container, "Allow agents to control devices")?.click(); });
     await vi.waitFor(() => expect(configureBodies).toEqual([{ enableAgentDeviceAccess: true }]));
-    await vi.waitFor(() => expect(switchNamed(container, "Agent device access")?.getAttribute("aria-checked")).toBe("true"));
+    await vi.waitFor(() => expect(switchNamed(container, "Allow agents to control devices")?.getAttribute("aria-checked")).toBe("true"));
   });
 
   it("turning device support off also turns agent access off", async () => {
@@ -198,8 +198,8 @@ describe("Settings › Devices page", () => {
     await vi.waitFor(() => expect(switchNamed(container, "Device support")?.getAttribute("aria-checked")).toBe("true"));
     await vi.waitFor(() => expect(container.textContent).toContain("This connection can't change device settings."));
     expect(isDisabled(switchNamed(container, "Device support"))).toBe(true);
-    expect(isDisabled(switchNamed(container, "Agent device access"))).toBe(true);
-    await act(async () => { switchNamed(container, "Agent device access")?.click(); });
+    expect(isDisabled(switchNamed(container, "Allow agents to control devices"))).toBe(true);
+    await act(async () => { switchNamed(container, "Allow agents to control devices")?.click(); });
     expect(configureBodies).toEqual([]);
   });
 
@@ -237,13 +237,21 @@ describe("Settings › Devices page", () => {
   it("says no project has its own setting when there are none", async () => {
     served = deviceState();
     const container = await mountPage();
-    await vi.waitFor(() => expect(container.textContent).toContain("No project has its own setting."));
+    await vi.waitFor(() => expect(container.querySelector("#device-project-overrides")).not.toBeNull());
+    expect(container.textContent).not.toContain("No project has its own setting.");
+    for (const id of ["devices", "device-support", "device-platform-support", "agent-device-access", "device-project-overrides"]) {
+      expect(container.querySelector(`#${id}`)).not.toBeNull();
+    }
+    for (const jargon of ["Device Hub", "RSD", "DDI", "usbmuxd"]) {
+      expect(container.textContent).not.toContain(jargon);
+    }
   });
 
   it("does not claim there are no project overrides before the device state loads", async () => {
     globalThis.fetch = vi.fn(async () => new Response("host unreachable", { status: 503 })) as typeof fetch;
     const container = await mountPage();
     await vi.waitFor(() => expect(container.querySelector('[role="alert"]')?.textContent).toContain("host unreachable"));
+    expect(container.textContent).toContain("Needs attention");
     expect(container.textContent).not.toContain("No project has its own setting.");
   });
 
