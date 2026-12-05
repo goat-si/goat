@@ -5077,12 +5077,19 @@ impl Host {
                 Some(self.inner.stall.clone()),
             )),
         };
+        let configured = self.inner.opts.pressure_interval;
+        let adaptive = std::env::var_os("GOAT2_ADAPTIVE_PRESSURE_SAMPLING")
+            .is_some_and(|v| v == "1")
+            && configured == crate::pressure::SAMPLE_INTERVAL
+            && self.inner.opts.pressure_sampler.is_none();
+        let events = Arc::new(tokio::sync::Notify::new());
+        #[cfg(target_os = "linux")]
+        if adaptive {
+            let events = events.clone();
+            let watcher = tokio::spawn(goat2_host_kit::pressure_events::watch(events));
+            self.track(&watcher);
+        }
         let task = tokio::spawn(async move {
-            let configured = host.inner.opts.pressure_interval;
-            let adaptive = std::env::var_os("GOAT2_ADAPTIVE_PRESSURE_SAMPLING")
-                .is_some_and(|v| v == "1")
-                && configured == crate::pressure::SAMPLE_INTERVAL
-                && host.inner.opts.pressure_sampler.is_none();
             let mut schedule = pressure_schedule::Schedule::new(
                 tokio::time::Instant::now(),
                 (!adaptive).then_some(configured),
@@ -5091,17 +5098,22 @@ impl Host {
             let mut was_active = *active.borrow_and_update() > 0;
             // At most one blocking read, including one that has timed out.
             let mut stuck = None;
+            let mut last_start: Option<tokio::time::Instant> = None;
             loop {
-                tokio::select! {
-                    _ = tokio::time::sleep_until(schedule.deadline()) => {},
-                    changed = active.changed(), if adaptive => {
-                        if changed.is_err() { return; }
-                        let now_active = *active.borrow_and_update() > 0;
-                        if now_active && !was_active { schedule.hint(tokio::time::Instant::now(), true); }
-                        was_active = now_active;
-                        continue;
-                    }
+                if !pressure_schedule::wait_for_sample(
+                    &mut schedule,
+                    &mut active,
+                    &mut was_active,
+                    &events,
+                    adaptive,
+                    last_start,
+                    &mut stuck,
+                )
+                .await
+                {
+                    return;
                 }
+                last_start = Some(tokio::time::Instant::now());
                 let sampler = sampler.clone();
                 let expected = schedule.interval();
                 let sample =
@@ -5124,7 +5136,11 @@ impl Host {
                             1.0,
                         )
                         .0 != crate::pressure::Level::Ok
-                            || host.pressure().level != crate::pressure::Level::Ok);
+                            || host.pressure().level != crate::pressure::Level::Ok
+                            || host
+                                .inner
+                                .pressure
+                                .has_pending_stalls(std::time::SystemTime::now()));
                     was_active = *active.borrow_and_update() > 0;
                     schedule.sampled(tokio::time::Instant::now(), was_active, pending, battery);
                 } else {

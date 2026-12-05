@@ -731,6 +731,17 @@ impl Monitor {
         Self::snapshot_of(&self.inner.lock().expect("pressure"))
     }
 
+    /// Whether recent stalls can still combine with future stalls in the window.
+    pub fn has_pending_stalls(&self, now: SystemTime) -> bool {
+        let st = self.inner.lock().expect("pressure");
+        let threshold = self.settings.critical_event_loop_delay_ms / 2;
+        st.non_disk.stalls.iter().any(|stall| {
+            stall.ms > 0
+                && stall.ms >= threshold
+                && now.duration_since(stall.at).unwrap_or_default() < STALL_WINDOW
+        })
+    }
+
     fn snapshot_of(st: &MonitorState) -> Snapshot {
         let (nd, d) = (&st.non_disk, &st.disk);
         let level = nd.level.max(d.level);
@@ -821,6 +832,34 @@ mod tests {
             load_per_core: Some(load),
             ..Sample::default()
         }
+    }
+
+    #[test]
+    fn pending_stalls_use_settings_and_expire() {
+        let settings = Settings {
+            critical_event_loop_delay_ms: 8000,
+            ..Settings::default()
+        };
+        let monitor = Monitor::new(settings, at(0));
+        monitor.feed(
+            &Sample {
+                event_loop_delay_ms: Some(3999),
+                ..Sample::default()
+            },
+            SAMPLE_INTERVAL,
+            at(0),
+        );
+        assert!(!monitor.has_pending_stalls(at(1)));
+        monitor.feed(
+            &Sample {
+                event_loop_delay_ms: Some(4000),
+                ..Sample::default()
+            },
+            SAMPLE_INTERVAL,
+            at(2),
+        );
+        assert!(monitor.has_pending_stalls(at(601)));
+        assert!(!monitor.has_pending_stalls(at(602)));
     }
 
     #[test]

@@ -39,6 +39,15 @@ impl Schedule {
                 120
             })
         });
+        if self.fixed.is_some() {
+            let next = self.deadline + self.interval;
+            self.deadline = if next >= now {
+                next
+            } else {
+                now + self.interval
+            };
+            return;
+        }
         let nominal = now + self.interval;
         // Idle maintenance can share this five-second monotonic grid with later probes.
         // Fast pressure checks and explicit intervals retain exact deadlines.
@@ -59,6 +68,11 @@ impl Schedule {
     pub(super) fn hint(&mut self, now: Instant, active: bool) {
         if self.fixed.is_none() && active {
             self.deadline = self.deadline.min(now);
+        }
+    }
+    pub(super) fn event(&mut self, deadline: Instant) {
+        if self.fixed.is_none() {
+            self.deadline = self.deadline.min(deadline);
         }
     }
     pub(super) fn defer(&mut self, now: Instant) {
@@ -89,6 +103,40 @@ pub(super) async fn read_once<T: Send + 'static>(
             None
         }
     }
+}
+
+/// Wait for a periodic deadline, activity, or an event. Event permits coalesce while a
+/// previous timed-out blocking read finishes, before the caller starts a fresh read.
+pub(super) async fn wait_for_sample<T>(
+    schedule: &mut Schedule,
+    active: &mut tokio::sync::watch::Receiver<usize>,
+    was_active: &mut bool,
+    events: &tokio::sync::Notify,
+    adaptive: bool,
+    last_start: Option<Instant>,
+    stuck: &mut Option<tokio::task::JoinHandle<T>>,
+) -> bool {
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(schedule.deadline()) => break,
+            _ = events.notified(), if adaptive => {
+                let now = Instant::now();
+                let earliest = last_start.map_or(now, |start| start + Duration::from_secs(1));
+                schedule.event(now.max(earliest));
+            }
+            changed = active.changed(), if adaptive => {
+                if changed.is_err() { return false; }
+                let now_active = *active.borrow_and_update() > 0;
+                if now_active && !*was_active { schedule.hint(Instant::now(), true); }
+                *was_active = now_active;
+            }
+        }
+    }
+    if let Some(job) = stuck.take() {
+        let _ = job.await;
+    }
+    tokio::select! { biased; _ = events.notified(), if adaptive => {}, _ = std::future::ready(()) => {} }
+    true
 }
 
 #[cfg(test)]
@@ -169,5 +217,112 @@ mod tests {
         assert_eq!(s.interval(), Duration::from_secs(7));
         s.hint(now + Duration::from_secs(1), true);
         assert_eq!(s.deadline(), now + Duration::from_secs(7));
+    }
+
+    #[test]
+    fn fixed_cadence_uses_start_deadlines_and_skips_missed_ticks() {
+        let now = Instant::now();
+        let mut s = Schedule::new(now, Some(Duration::from_secs(30)));
+        s.sampled(now + Duration::from_secs(8), false, false, None);
+        assert_eq!(s.deadline(), now + Duration::from_secs(30));
+        s.sampled(now + Duration::from_secs(70), false, false, None);
+        assert_eq!(s.deadline(), now + Duration::from_secs(100));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn burst_during_stuck_read_requests_one_successor_then_periodic() {
+        use std::sync::Arc;
+        let now = Instant::now();
+        let mut schedule = Schedule::new(now, None);
+        schedule.sampled(now, false, false, None);
+        let (_active_tx, mut active) = tokio::sync::watch::channel(0usize);
+        let events = Arc::new(tokio::sync::Notify::new());
+        let (release, gate) = tokio::sync::oneshot::channel::<()>();
+        let mut stuck = Some(tokio::spawn(async move {
+            let _ = gate.await;
+        }));
+        for _ in 0..20 {
+            events.notify_one();
+        }
+        let signal = events.clone();
+        let task = tokio::spawn(async move {
+            let mut was_active = false;
+            assert!(
+                wait_for_sample(
+                    &mut schedule,
+                    &mut active,
+                    &mut was_active,
+                    &signal,
+                    true,
+                    Some(now),
+                    &mut stuck
+                )
+                .await
+            );
+            schedule.sampled(Instant::now(), false, false, None);
+            (schedule, active, was_active, stuck)
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        for _ in 0..20 {
+            events.notify_one();
+        }
+        assert!(!task.is_finished());
+        release.send(()).unwrap();
+        let (mut schedule, mut active, mut was_active, mut stuck) = task.await.unwrap();
+        let next = schedule.deadline();
+        assert!(next > Instant::now());
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                wait_for_sample(
+                    &mut schedule,
+                    &mut active,
+                    &mut was_active,
+                    &events,
+                    true,
+                    Some(Instant::now()),
+                    &mut stuck
+                )
+            )
+            .await
+            .is_err()
+        );
+        tokio::time::advance(next.duration_since(Instant::now())).await;
+        assert!(
+            wait_for_sample(
+                &mut schedule,
+                &mut active,
+                &mut was_active,
+                &events,
+                true,
+                Some(now),
+                &mut stuck
+            )
+            .await
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn closing_activity_source_stops_wait_without_spinning() {
+        let mut schedule = Schedule::new(Instant::now(), None);
+        schedule.sampled(Instant::now(), false, false, None);
+        let (tx, mut active) = tokio::sync::watch::channel(0usize);
+        drop(tx);
+        let mut was_active = false;
+        let mut stuck: Option<tokio::task::JoinHandle<()>> = None;
+        assert!(
+            !wait_for_sample(
+                &mut schedule,
+                &mut active,
+                &mut was_active,
+                &tokio::sync::Notify::new(),
+                true,
+                None,
+                &mut stuck
+            )
+            .await
+        );
     }
 }
