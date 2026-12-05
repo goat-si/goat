@@ -376,7 +376,7 @@ usageLedger?: UsageLedgerSnapshot,
 /**
  * Local client preferences, returned flat for client_settings_get/update.
  */
-onboardingCompletedAt?: string, defaultModelSelection?: ModelSelection, mainBotModelChosenByPerson?: boolean,
+onboardingStartedAt?: string, onboardingCompletedAt?: string, defaultModelSelection?: ModelSelection, mainBotModelChosenByPerson?: boolean,
 /**
  * Result of `keybindings_get` and `keybindings_save`: this machine's custom keyboard shortcuts,
  * in file order. Absent-only; null is invalid.

@@ -18,6 +18,7 @@ fn client_settings_commands_accept_the_agreed_patch() {
 #[test]
 fn client_settings_patch_rejects_invalid_shapes() {
     for patch in [
+        json!({"onboardingStartedAt": null}),
         json!({"onboardingCompletedAt": null}),
         json!({"defaultModelSelection":{"instanceId":"codex","model":""}}),
         json!({"defaultModelSelection":{"instanceId":"codex","model":"gpt-5","unexpected":true}}),

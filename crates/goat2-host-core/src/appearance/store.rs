@@ -814,14 +814,18 @@ mod client_preferences_tests {
             serde_json::to_value(store.read_preferences().unwrap()).unwrap(),
             json!({})
         );
-        let patch: ClientPreferencesPatch = serde_json::from_value(json!({"onboardingCompletedAt":"2026-12-05T00:00:00Z","defaultModelSelection":{"instanceId":"codex","model":"gpt-5"}})).unwrap();
+        let patch: ClientPreferencesPatch = serde_json::from_value(json!({"onboardingStartedAt":"2026-12-05T00:00:00Z","onboardingCompletedAt":"2026-12-05T00:00:00Z","defaultModelSelection":{"instanceId":"codex","model":"gpt-5"}})).unwrap();
         let before = std::fs::read(&path).unwrap();
-        let invalid = serde_json::from_value(json!({"onboardingCompletedAt":"now"})).unwrap();
+        let invalid = serde_json::from_value(json!({"onboardingStartedAt":"now"})).unwrap();
         assert!(store.update_preferences(invalid).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
         let saved = store.update_preferences(patch).unwrap();
         assert_eq!(
             saved.onboarding_completed_at.as_deref(),
+            Some("2026-12-05T00:00:00Z")
+        );
+        assert_eq!(
+            saved.onboarding_started_at.as_deref(),
             Some("2026-12-05T00:00:00Z")
         );
         let reopened = AppearanceStore::open(dir.path());

@@ -344,6 +344,9 @@
         },
         "onboardingCompletedAt": {
           "type": "string"
+        },
+        "onboardingStartedAt": {
+          "type": "string"
         }
       },
       "type": "object"

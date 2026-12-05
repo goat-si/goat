@@ -6451,7 +6451,8 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 let prefs = host.inner.appearance.read_preferences().map_err(|_| {
                     command_error(Reason::NotAvailable, "Could not read client preferences.")
                 })?;
-                if prefs.onboarding_completed_at.is_some()
+                if (prefs.onboarding_started_at.is_some()
+                    || prefs.onboarding_completed_at.is_some())
                     && crate::bot::registry::default_model_chosen_by_host(host, &bot)
                 {
                     return Err(command_error(
