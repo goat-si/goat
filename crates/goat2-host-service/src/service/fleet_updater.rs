@@ -2836,10 +2836,11 @@ impl UpdateHolds {
         let mut guard = self.map.lock().unwrap_or_else(|p| p.into_inner());
         let map = guard.get_or_insert_with(|| self.load());
         let (out, changed) = change(map);
-        if changed && let Some(path) = &self.path {
-            if let Err(err) = save_holds(path, map) {
-                tracing::warn!(%err, "could not save runtime update holds");
-            }
+        if changed
+            && let Some(path) = &self.path
+            && let Err(err) = save_holds(path, map)
+        {
+            tracing::warn!(%err, "could not save runtime update holds");
         }
         out
     }
