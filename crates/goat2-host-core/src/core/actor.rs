@@ -906,6 +906,18 @@ pub enum Msg {
         delivered_in_wait: bool,
     },
     Permit(RunPermit),
+    DiskPermit {
+        generation: u64,
+        permit: RunPermit,
+        inputs: Vec<InputId>,
+        cwd: String,
+    },
+    DiskStartSlot {
+        pgen: u64,
+        inputs: Vec<InputId>,
+        cwd: String,
+        reply: tokio::sync::oneshot::Sender<bool>,
+    },
     PlanPermit {
         generation: u64,
         permit: RunPermit,
@@ -1009,6 +1021,8 @@ impl std::fmt::Debug for Msg {
             Msg::Forget => "forget",
             Msg::ChildResult { .. } => "child_result",
             Msg::Permit(_) => "permit",
+            Msg::DiskPermit { .. } => "disk_permit",
+            Msg::DiskStartSlot { .. } => "disk_start_slot",
             Msg::PlanPermit { .. } => "plan_permit",
             Msg::Started { .. } => "started",
             Msg::Engine { .. } => "engine",
@@ -1841,6 +1855,11 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             {
                 wait.abort();
             }
+            if !matches!(actor.phase, Phase::WaitingPermit)
+                && let Some(wait) = actor.permit_wait.take()
+            {
+                wait.abort();
+            }
             // A deleted thread's actor stays (refusing everything) until the host has deleted the
             // store thread and forgotten it, so no command can find a closed mailbox while the card
             // still exists and spawn a replacement; then it ends once no engine start is still to
@@ -1860,6 +1879,9 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             }
             if actor.is_fenced() {
                 Box::pin(actor.settle_fenced()).await;
+                if let Some(wait) = actor.permit_wait.take() {
+                    wait.abort();
+                }
             }
             actor.answer_queued_start();
             actor.sync_runtime();
@@ -2916,6 +2938,64 @@ impl Actor {
                 } else {
                     self.on_permit(permit).await;
                 }
+            }
+            Msg::DiskPermit {
+                generation,
+                permit,
+                inputs,
+                cwd,
+            } => {
+                if generation == self.permit_generation
+                    && matches!(self.phase, Phase::WaitingPermit)
+                {
+                    self.permit_wait = None;
+                    let current = self.host.inner.store.card(&self.id);
+                    let same_cwd = current.as_ref().is_some_and(|card| {
+                        crate::worktree::wiring::engine_in_workspace(card).cwd == cwd
+                    });
+                    let current_inputs: Vec<_> = self
+                        .batch_from(&self.pending())
+                        .iter()
+                        .map(|input| input.input_id.clone())
+                        .collect();
+                    if same_cwd && inputs == current_inputs && !self.host.is_shutting_down() {
+                        self.on_checked_permit(permit).await;
+                    } else {
+                        self.phase = Phase::Idle;
+                        drop(permit);
+                        self.maybe_start();
+                    }
+                }
+            }
+            Msg::DiskStartSlot {
+                pgen,
+                inputs,
+                cwd,
+                reply,
+            } => {
+                let current_inputs: Vec<_> = self
+                    .batch_from(&self.pending())
+                    .iter()
+                    .map(|input| input.input_id.clone())
+                    .collect();
+                let same_cwd = self.host.inner.store.card(&self.id).is_some_and(|card| {
+                    crate::worktree::wiring::engine_in_workspace(&card).cwd == cwd
+                });
+                let current = pgen == self.pgen && matches!(self.phase, Phase::Starting(_));
+                let valid = current
+                    && inputs == current_inputs
+                    && same_cwd
+                    && !self.is_fenced()
+                    && !(self.held && self.start_only.is_none())
+                    && !self.resend_blocked()
+                    && !self.host.is_shutting_down();
+                if current && !valid {
+                    self.pgen = self.pgen.wrapping_add(1);
+                    self.phase = Phase::Idle;
+                    self.withdraw_starts();
+                    self.maybe_start();
+                }
+                let _ = reply.send(valid);
             }
             Msg::PlanPermit {
                 generation,
@@ -5380,6 +5460,37 @@ impl Actor {
         if !matches!(self.phase, Phase::WaitingPermit) {
             return;
         }
+        if self.host.disk_preflight_enabled() {
+            let Some(card) = self.host.inner.store.card(&self.id) else {
+                self.phase = Phase::Idle;
+                return;
+            };
+            let cwd = crate::worktree::wiring::engine_in_workspace(&card).cwd;
+            let inputs = self
+                .batch_from(&self.pending())
+                .iter()
+                .map(|input| input.input_id.clone())
+                .collect();
+            let generation = self.permit_generation;
+            let host = self.host.clone();
+            let tx = self.tx.clone();
+            let task = tokio::spawn(async move {
+                host.check_start_disk(std::path::Path::new(&cwd)).await;
+                let _ = tx.send(Msg::DiskPermit {
+                    generation,
+                    permit,
+                    inputs,
+                    cwd,
+                });
+            });
+            self.permit_wait = Some(task.abort_handle());
+            self.host.track(&task);
+            return;
+        }
+        self.on_checked_permit(permit).await;
+    }
+
+    async fn on_checked_permit(&mut self, permit: RunPermit) {
         // A start in flight never crosses the fence.
         if (self.held && self.start_only.is_none())
             || self.is_fenced()
@@ -5519,6 +5630,12 @@ impl Actor {
         // The process start waits for a start slot when every one is in use: then the input
         // is waiting, not starting.
         let held_slot = self.host.inner.sched.try_start_slot();
+        let waited_for_slot = held_slot.is_none();
+        let slot_inputs: Vec<_> = self
+            .batch_from(&self.pending())
+            .iter()
+            .map(|input| input.input_id.clone())
+            .collect();
         if held_slot.is_none() {
             self.start_admitted = false;
             self.withdraw_starts();
@@ -5532,7 +5649,21 @@ impl Actor {
                 Some(slot) => slot,
                 None => host.inner.sched.start_slot().await,
             };
-            if host.is_shutting_down() {
+            let slot_valid = if waited_for_slot && host.disk_preflight_enabled() {
+                host.check_start_disk(std::path::Path::new(&spec_cwd)).await;
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                tx.send(Msg::DiskStartSlot {
+                    pgen,
+                    inputs: slot_inputs,
+                    cwd: spec_cwd.clone(),
+                    reply,
+                })
+                .is_ok()
+                    && rx.await.unwrap_or(false)
+            } else {
+                true
+            };
+            if host.is_shutting_down() || !slot_valid {
                 // Waited for a slot past the fence: the engine is never launched.
                 host.settle_start(start);
                 let _ = tx.send(Msg::Started {
