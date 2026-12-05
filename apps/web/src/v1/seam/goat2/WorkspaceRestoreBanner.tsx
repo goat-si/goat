@@ -1,9 +1,10 @@
+import { useWebT, webT } from "../../../i18n/index.ts";
 import {
   describeThreadWorkspaceRecovery,
-  describeThreadWorkspaceRestore,
   ThreadId,
   type ScopedThreadRef,
   type ThreadWorkspaceStatus,
+  type ThreadWorkspaceRestoreResult,
 } from "@goat/contracts";
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import { useState, useSyncExternalStore } from "react";
@@ -28,14 +29,50 @@ export function describeGoat2WorkspaceRecovery(
   },
 ): { readonly body: string; readonly inPlace: boolean } {
   const base = describeThreadWorkspaceRecovery(status);
-  if (!base.inPlace) return base;
+  if (!base.inPlace) {
+    const path = status.worktreePath;
+    const key = status.state === "cleaned"
+      ? path === null ? "details.cannotRestoreNoPath" : "details.cannotRestorePath"
+      : path === null ? "details.cannotRecreateNoPath" : "details.cannotRecreatePath";
+    return { body: webT(key, path === null ? undefined : { path }), inPlace: false };
+  }
   return {
     body:
       status.state === "cleaned"
-        ? "Restore brings back its files from the snapshot taken before cleanup, or start in a new worktree."
-        : `Recreate rebuilds it from ${status.branch ?? "its branch"}, or start in a new worktree.`,
+        ? webT("details.recoveryCleaned")
+        : webT("details.recoveryMissing", { branch: status.branch ?? webT("details.recoveryBranch") }),
     inPlace: true,
   };
+}
+
+function describeWorkspaceRestore(result: ThreadWorkspaceRestoreResult, previousBranch: string | null) {
+  const branch = result.branch;
+  const previous = previousBranch ?? branch;
+  let summary: string;
+  let lost: string | null;
+  switch (result.restoredFrom) {
+    case "present":
+      summary = webT("details.restoredPresent"); lost = null; break;
+    case "snapshot":
+      summary = webT("details.restoredSnapshot", { branch }); lost = webT("details.lostSnapshot"); break;
+    case "branch":
+      summary = webT("details.restoredBranch", { branch }); lost = webT("details.lostBranch"); break;
+    case "remote-branch":
+      summary = webT("details.restoredRemote", { branch }); lost = webT("details.lostRemote"); break;
+    case "base":
+      summary = webT("details.restoredBase", { branch }); lost = webT("details.lostBase"); break;
+    case "fresh":
+      if (result.startedFrom === "branch" || result.startedFrom === "remote-branch") {
+        summary = webT(result.startedFrom === "branch" ? "details.restoredFreshBranch" : "details.restoredFreshRemote", { branch, previous });
+        lost = webT("details.lostBranch");
+      } else {
+        summary = webT("details.restoredFreshBase", { branch });
+        lost = webT("details.lostFreshBase", { previous });
+      }
+      break;
+  }
+  if (result.setupScript === "started") summary = [summary, webT("details.setupStarted")].join(" ");
+  return { summary, lost };
 }
 
 function Goat2ThreadWorkspaceBanner({
@@ -47,6 +84,7 @@ function Goat2ThreadWorkspaceBanner({
   status: ThreadWorkspaceStatus;
   refresh: () => void;
 }) {
+  const t = useWebT();
   const restore = useAtomCommand(serverEnvironment.restoreThreadWorkspace, {
     reportFailure: false,
   });
@@ -68,10 +106,7 @@ function Goat2ThreadWorkspaceBanner({
       (result) => {
         if (result._tag === "Success") {
           setPending(null);
-          const { summary, lost } = describeThreadWorkspaceRestore({
-            ...result.value,
-            ...(status.branch === null ? {} : { previousBranch: status.branch }),
-          });
+          const { summary, lost } = describeWorkspaceRestore(result.value, status.branch);
           toastManager.add({
             type: "success",
             title: summary,
@@ -89,10 +124,10 @@ function Goat2ThreadWorkspaceBanner({
             ? failure.detail
             : failure instanceof Error
               ? failure.message
-              : "Could not restore the worktree.",
+              : t("details.restoreFailed"),
         );
       },
-      () => failed("Could not restore the worktree."),
+      () => failed(t("details.restoreFailed")),
     );
   };
   const recovery =
@@ -102,21 +137,21 @@ function Goat2ThreadWorkspaceBanner({
   const [title, body] =
     setupOnly || recovery === null
       ? [
-          "This worktree was recreated, but its setup did not finish.",
-          "Run setup now to finish preparing this worktree.",
+          t("details.setupUnfinished"),
+          t("details.setupHint"),
         ]
       : status.state === "cleaned"
-        ? ["This thread's worktree was cleaned up to save space.", recovery.body]
-        : ["This thread's worktree folder is missing.", recovery.body];
+        ? [t("details.cleaned"), recovery.body]
+        : [t("details.missing"), recovery.body];
   const primary = setupOnly
     ? pending === "restore"
-      ? "Running setup…"
-      : "Run setup now"
+      ? t("details.setupRunning")
+      : t("details.setupNow")
     : pending === "restore"
-      ? "Restoring…"
+      ? t("sidebar.deleted.restoring")
       : status.state === "cleaned"
-        ? "Restore"
-        : "Recreate";
+        ? t("sidebar.deleted.restore")
+        : t("details.recreate");
   return (
     <div className="flex flex-wrap items-center gap-2 p-2">
       <div className="min-w-0 flex-1">
@@ -124,7 +159,7 @@ function Goat2ThreadWorkspaceBanner({
         <div>{body}</div>
         {error && (
           <div role="alert">
-            {error} Start in a new worktree to keep working; the branch and any snapshot stay.
+            {error} {t("details.startFreshHint")}
           </div>
         )}
       </div>
@@ -140,7 +175,7 @@ function Goat2ThreadWorkspaceBanner({
       )}
       {!setupOnly && (
         <Button size="xs" variant="ghost" disabled={pending !== null} onClick={() => run("fresh")}>
-          {pending === "fresh" ? "Starting…" : "Start in a new worktree"}
+          {t(pending === "fresh" ? "botHome.peekStarting" : "details.startFresh")}
         </Button>
       )}
     </div>

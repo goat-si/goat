@@ -1,3 +1,4 @@
+import { webT } from "../../../../i18n/index.ts";
 // Seam (lane F, wp7 / Wave 3-3): ported from v1 apps/web/src/components/chat/MarkdownFileLink.logic.ts @916b5cc.
 // Enables real desktop file shell actions (open in editor, reveal in Finder/Explorer) when a local environment resolves.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
@@ -39,17 +40,17 @@ export function markdownFileCopyMenuItems({
   const items = [
     {
       id: "copy-full",
-      label: "Copy full path",
+      label: webT("chat.copyFullPath"),
       value: splitFilePathPosition(targetPath).path,
-      title: "Full path",
+      title: webT("chat.fullPath"),
     },
   ];
   if (workspaceRelativePath !== null) {
     items.unshift({
       id: "copy-relative",
-      label: "Copy relative path",
+      label: webT("chat.copyRelativePath"),
       value: workspaceRelativePath,
-      title: "Relative path",
+      title: webT("chat.relativePath"),
     });
   }
   return items;

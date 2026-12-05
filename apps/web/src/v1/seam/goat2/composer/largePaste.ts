@@ -1,3 +1,4 @@
+import { webT } from "../../../../i18n/index.ts";
 // Large-paste auto-collapse (>= 32KB UTF-8) and Cmd/Ctrl+Shift+V paste-as-plain-text helpers.
 // Adapted from GOAT v1 packages/client-runtime/src/textPaste.ts and apps/web/src/lib/desktopPasteAsText.ts
 // (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
@@ -39,8 +40,7 @@ export function formatPasteByteSize(bytes: number): string {
 
 export function formatLargePasteLabel(byteLength: number, lineCount: number): string {
   const size = formatPasteByteSize(byteLength);
-  const lines = `${lineCount} ${lineCount === 1 ? "line" : "lines"}`;
-  return `Pasted text (${size} · ${lines})`;
+  return webT(lineCount === 1 ? "composer.pastedTextOne" : "composer.pastedTextOther", { size, count: lineCount });
 }
 
 /**

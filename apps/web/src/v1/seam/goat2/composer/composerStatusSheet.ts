@@ -1,3 +1,4 @@
+import { useWebT, webT } from "../../../../i18n/index.ts";
 import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 // One-shot session status summary sheet opened by `/status` in the composer (U-23c).
 // Uses an external store (`useSyncExternalStore`) so the sheet stays ephemeral, zero-effect,
@@ -46,7 +47,7 @@ function formatCompactTokens(tokens: number): string {
 
 function formatContextUsageSummary(usage: ThreadTokenUsageSnapshot | null | undefined): string {
   if (!usage || !Number.isFinite(usage.usedTokens)) {
-    return "No usage reported yet";
+    return webT("context.unreported");
   }
   const used = Math.max(0, usage.usedTokens);
   const max =
@@ -56,12 +57,12 @@ function formatContextUsageSummary(usage: ThreadTokenUsageSnapshot | null | unde
   if (max !== null) {
     const pct = Math.min(100, Math.max(0, (used / max) * 100));
     const pctText = pct < 10 ? `${pct.toFixed(1).replace(/\.0$/, "")}%` : `${Math.round(pct)}%`;
-    return `${pctText} used (${formatCompactTokens(used)} / ${formatCompactTokens(max)} tokens)`;
+    return webT("composer.usagePercent", { percent: pctText, used: formatCompactTokens(used), max: formatCompactTokens(max) });
   }
   if (used > 0) {
-    return `${formatCompactTokens(used)} tokens used`;
+    return webT(used === 1 ? "composer.usageTokensOne" : "composer.usageTokensOther", { count: formatCompactTokens(used) });
   }
-  return "No usage reported yet";
+  return webT("context.unreported");
 }
 
 function resolveProviderModelLabel(
@@ -83,7 +84,7 @@ function resolveProviderModelLabel(
     if (providerLabel && engineModel) {
       return `${providerLabel} · ${engineModel}`;
     }
-    return engineModel || providerLabel || "Default model";
+    return engineModel || providerLabel || webT("composer.defaultModel");
   }
 
   const fallbackProvider =
@@ -101,7 +102,7 @@ function resolveProviderModelLabel(
     return fallbackModel ? `${providerLabel} · ${fallbackModel}` : providerLabel;
   }
 
-  return "Default model";
+  return webT("composer.defaultModel");
 }
 
 function resolveMachineLabel(input: {
@@ -112,10 +113,10 @@ function resolveMachineLabel(input: {
   const machineName =
     input.card?.machine?.name?.trim() || input.card?.machine?.nodeId?.trim() || "";
   if (machineName) return machineName;
-  if (input.demo) return "Demo host";
-  if (input.connection === "closed") return "Offline";
-  if (input.connection === "connecting") return "Reconnecting…";
-  return "Local machine";
+  if (input.demo) return webT("composer.demoHost");
+  if (input.connection === "closed") return webT("settings.machines.status.offline");
+  if (input.connection === "connecting") return webT("settings.machines.status.reconnecting");
+  return webT("composer.localMachine");
 }
 
 function resolveWorkspaceLabel(
@@ -134,12 +135,12 @@ function resolveWorkspaceLabel(
     return `${branch} · ${path}`;
   }
   if (branch) {
-    return isWorktree ? `${branch} (worktree)` : branch;
+    return isWorktree ? webT("composer.branchWorktree", { branch }) : branch;
   }
   if (path) {
     return path;
   }
-  return "No workspace";
+  return webT("composer.noWorkspace");
 }
 
 export function buildComposerStatusSnapshot(input: {
@@ -154,27 +155,20 @@ export function buildComposerStatusSnapshot(input: {
 }): ComposerStatusSnapshot {
   const override = input.override;
   const usage = input.contextUsage ?? input.card?.contextUsage ?? null;
+  // Keep the captured host data stable but format it when read, so an open sheet follows language changes.
   return {
-    providerModel:
-      override?.providerModel !== undefined
-        ? override.providerModel
-        : resolveProviderModelLabel(input.card, input.providers),
-    machine:
-      override?.machine !== undefined
-        ? override.machine
-        : resolveMachineLabel({
-            card: input.card,
-            connection: input.connection,
-            demo: input.demo,
-          }),
-    workspace:
-      override?.workspace !== undefined
-        ? override.workspace
-        : resolveWorkspaceLabel(input.card, input.cwd),
-    contextUsage:
-      override?.contextUsage !== undefined
-        ? override.contextUsage
-        : formatContextUsageSummary(usage),
+    get providerModel() {
+      return override?.providerModel ?? resolveProviderModelLabel(input.card, input.providers);
+    },
+    get machine() {
+      return override?.machine ?? resolveMachineLabel({ card: input.card, connection: input.connection, demo: input.demo });
+    },
+    get workspace() {
+      return override?.workspace ?? resolveWorkspaceLabel(input.card, input.cwd);
+    },
+    get contextUsage() {
+      return override?.contextUsage ?? formatContextUsageSummary(usage);
+    },
   };
 }
 
@@ -250,6 +244,7 @@ function renderStatusField(
 }
 
 export function ComposerStatusSheet(props: { readonly scopeKey: string }): ReactElement | null {
+  const t = useWebT();
   const snapshot = useComposerStatusSheet(props.scopeKey);
   if (!snapshot) return null;
 
@@ -265,7 +260,7 @@ export function ComposerStatusSheet(props: { readonly scopeKey: string }): React
     "div",
     {
       role: "region",
-      "aria-label": "Session status",
+      "aria-label": t("composer.sessionStatus"),
       "data-composer-status-sheet": "true",
       tabIndex: -1,
       onKeyDown: handleKeyDown,
@@ -282,13 +277,13 @@ export function ComposerStatusSheet(props: { readonly scopeKey: string }): React
           className: "size-3.5 shrink-0 text-muted-foreground",
           "aria-hidden": "true",
         }),
-        createElement("span", null, "Session status"),
+        createElement("span", null, t("composer.sessionStatus")),
       ),
       createElement(
         "button",
         {
           type: "button",
-          "aria-label": "Dismiss status",
+          "aria-label": t("composer.dismissStatus"),
           "data-composer-status-dismiss": "true",
           onClick: () => closeComposerStatusSheet(props.scopeKey),
           className:
@@ -300,10 +295,10 @@ export function ComposerStatusSheet(props: { readonly scopeKey: string }): React
     createElement(
       "dl",
       { className: "grid grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-2" },
-      renderStatusField("model", "Model", snapshot.providerModel),
-      renderStatusField("machine", "Machine", snapshot.machine),
-      renderStatusField("workspace", "Workspace", snapshot.workspace),
-      renderStatusField("context", "Context", snapshot.contextUsage),
+      renderStatusField("model", t("settings.projects.modelLabel"), snapshot.providerModel),
+      renderStatusField("machine", t("fleet.table.colMachine"), snapshot.machine),
+      renderStatusField("workspace", t("details.workspace"), snapshot.workspace),
+      renderStatusField("context", t("composer.context"), snapshot.contextUsage),
     ),
   );
 }

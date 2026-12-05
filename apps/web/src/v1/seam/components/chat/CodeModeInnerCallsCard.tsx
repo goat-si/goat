@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Seam: renders the decomposed inner GOAT tool calls executed inside a Universal Code Mode
 // (`goat_run`) cell directly beneath the parent WorkLogRow.
 import { use, useState } from "react";
@@ -78,6 +79,7 @@ function hasCallDetail(call: CodeRunInnerCall): boolean {
 }
 
 export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | undefined }) {
+  const t = useWebT();
   const decoration = use(ToolRowDecorationsContext).get(itemId ?? "");
   const innerCalls = decoration?.innerCalls;
   const [listOpenOverride, setListOpenOverride] = useState<boolean | null>(null);
@@ -107,8 +109,8 @@ export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | u
   const listOpen = listOpenOverride ?? defaultOpen;
 
   const headerLabel = truncated
-    ? `${innerCalls.length} of ${totalCount} inner calls`
-    : `${totalCount} ${totalCount === 1 ? "inner call" : "inner calls"}`;
+    ? t(totalCount === 1 ? "chat.callsHeaderTruncatedOne" : "chat.callsHeaderTruncatedOther", { shown: innerCalls.length, total: totalCount })
+    : t(totalCount === 1 ? "chat.callsHeaderOne" : "chat.callsHeaderOther", { count: totalCount });
 
   const toggleRow = (index: number) => {
     setExpandedRows((prev) => ({ ...prev, [index]: !prev[index] }));
@@ -133,22 +135,22 @@ export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | u
           <span className="text-foreground/90 tabular-nums">{headerLabel}</span>
           {runningCount > 0 ? (
             <Badge size="sm" variant="info" data-code-mode-status="running">
-              {`${runningCount} running`}
+              {t(runningCount === 1 ? "chat.callsRunningOne" : "chat.callsRunningOther", { count: runningCount })}
             </Badge>
           ) : null}
           {failedCount > 0 ? (
             <Badge size="sm" variant="error" data-code-mode-status="failed">
-              {`${failedCount} failed`}
+              {t(failedCount === 1 ? "chat.callsFailedOne" : "chat.callsFailedOther", { count: failedCount })}
             </Badge>
           ) : null}
           {needsHumanCount > 0 ? (
             <Badge size="sm" variant="warning" data-code-mode-status="needs_human">
-              {`${needsHumanCount} needs input`}
+              {t(needsHumanCount === 1 ? "chat.callsInputOne" : "chat.callsInputOther", { count: needsHumanCount })}
             </Badge>
           ) : null}
           {stoppedCount > 0 ? (
             <Badge size="sm" variant="secondary" data-code-mode-status="stopped">
-              {`${stoppedCount} stopped`}
+              {t(stoppedCount === 1 ? "chat.callsStoppedOne" : "chat.callsStoppedOther", { count: stoppedCount })}
             </Badge>
           ) : null}
         </span>
@@ -184,7 +186,7 @@ export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | u
                 {call.parallel === true ? (
                   <span
                     data-code-mode-parallel=""
-                    aria-label="Parallel call"
+                    aria-label={t("chat.parallelCall")}
                     className="inline-flex shrink-0 items-center rounded border border-border/70 bg-muted/60 px-1 text-2xs font-mono leading-tight text-muted-foreground"
                   >
                     ∥
@@ -252,7 +254,7 @@ export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | u
                   >
                     {call.argsSummary?.trim() ? (
                       <div className="flex min-w-0 flex-col gap-0.5">
-                        <span className="font-medium text-muted-foreground">Args</span>
+                        <span className="font-medium text-muted-foreground">{t("chat.args")}</span>
                         <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-2xs text-foreground/90 select-text">
                           {call.argsSummary.trim()}
                         </pre>
@@ -260,7 +262,7 @@ export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | u
                     ) : null}
                     {call.summary?.trim() ? (
                       <div className="flex min-w-0 flex-col gap-0.5">
-                        <span className="font-medium text-muted-foreground">Result</span>
+                        <span className="font-medium text-muted-foreground">{t("botHome.peekResult")}</span>
                         <p className="whitespace-pre-wrap break-words text-foreground/90 select-text">
                           {call.summary.trim()}
                         </p>
@@ -268,7 +270,7 @@ export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | u
                     ) : null}
                     {call.errorCode?.trim() ? (
                       <div className="flex min-w-0 items-center gap-1.5">
-                        <span className="font-medium text-muted-foreground">Error</span>
+                        <span className="font-medium text-muted-foreground">{t("settings.developer.table.error")}</span>
                         <span className="font-mono text-destructive">{call.errorCode.trim()}</span>
                       </div>
                     ) : null}
@@ -283,7 +285,7 @@ export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | u
               data-code-mode-truncated=""
               className="px-2.5 py-1 text-2xs text-muted-foreground tabular-nums"
             >
-              {`Showing ${innerCalls.length} of ${totalCount} inner calls`}
+              {t(totalCount === 1 ? "chat.callsShowingOne" : "chat.callsShowingOther", { shown: innerCalls.length, total: totalCount })}
             </div>
           ) : null}
         </div>

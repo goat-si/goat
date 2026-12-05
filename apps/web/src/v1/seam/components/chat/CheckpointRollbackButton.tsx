@@ -35,7 +35,7 @@ export function CheckpointRollbackButton(props: {
         }
       >
         <RotateCcwIcon className="size-3" />
-        Roll back
+        {tr("chat.rollBack")}
       </TooltipTrigger>
       {pending !== null ? (
         <TooltipPopup>{tr(pending === "error" ? "rollback.checkpoints.failed" : "rollback.checkpoints.checking")}</TooltipPopup>

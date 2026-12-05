@@ -1,3 +1,4 @@
+import { webT } from "../../../../i18n/index.ts";
 // GOAT 2 seam wrapper around the byte-frozen v1 `runStopBannerItem`
 // (`apps/web/src/v1/components/chat/ThreadActivityBanners.tsx`).
 import type { ComposerBannerStackItem } from "../../../components/chat/ComposerBannerStack";
@@ -28,7 +29,7 @@ export function runStopBannerItem(input: Goat2RunStopBannerInput): ComposerBanne
   ) {
     return {
       ...item,
-      description: "The provider has not confirmed the stop yet.",
+      description: webT("composer.stopUnconfirmed"),
     };
   }
   return item;

@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Seam (lane F / Wave 2C): replaces v1 apps/web/src/components/chat/FileChangeInlineDiff.tsx @916b5cc.
 // Renders inline unified diffs for expanded file_change timeline rows: first from the item's own patch
 // (via get_turn_item / useTurnItemDetail), falling back to GOAT 2's host vcs_diff / vcs_patch for the turn.
@@ -81,6 +82,7 @@ export const FileChangeInlineDiff = memo(function FileChangeInlineDiff(props: {
   readonly resolvedTheme: "light" | "dark";
   readonly onOpenTurnDiff: OpenTurnDiff;
 }) {
+  const t = useWebT();
   const { threadRef, projectedItem, runId, workspaceRoot, resolvedTheme, onOpenTurnDiff } = props;
   const client = useOptionalHostClient();
   const wireItem = projectedItem.item;
@@ -183,7 +185,7 @@ export const FileChangeInlineDiff = memo(function FileChangeInlineDiff(props: {
         if (!cancelled) {
           setTurnPatch({
             kind: "error",
-            message: error instanceof Error ? error.message : "Could not load diff.",
+            message: error instanceof Error ? error.message : t("chat.diffLoadFailed"),
           });
         }
       }
@@ -225,10 +227,10 @@ export const FileChangeInlineDiff = memo(function FileChangeInlineDiff(props: {
     );
   }
   if (awaitingOwnPatch || turnPatch.kind === "loading") {
-    return <InlineDiffNote>Loading diff…</InlineDiffNote>;
+    return <InlineDiffNote>{t("chat.diffLoading")}</InlineDiffNote>;
   }
   if (turnPatch.kind === "waiting") {
-    return <InlineDiffNote>The diff appears when this turn finishes.</InlineDiffNote>;
+    return <InlineDiffNote>{t("chat.diffWhenFinished")}</InlineDiffNote>;
   }
   if (turnPatch.kind === "error") {
     return <InlineDiffNote>{turnPatch.message}</InlineDiffNote>;
@@ -236,8 +238,8 @@ export const FileChangeInlineDiff = memo(function FileChangeInlineDiff(props: {
   if (turnPatch.kind !== "ready") {
     return (
       <div className="ms-7 flex items-center gap-2 py-1 text-xs text-muted-foreground">
-        <span>No net change to this file by the end of the turn.</span>
-        <InlineButton onClick={() => onOpenTurnDiff(runId, paths[0])}>Open diff</InlineButton>
+        <span>{t("chat.diffNoChange")}</span>
+        <InlineButton onClick={() => onOpenTurnDiff(runId, paths[0])}>{t("changedFiles.openDiff")}</InlineButton>
       </div>
     );
   }
@@ -334,6 +336,7 @@ function PlainUnifiedPatchCard(props: {
   readonly workspaceRoot: string | undefined;
   readonly onOpenTurnDiff: OpenTurnDiff;
 }) {
+  const t = useWebT();
   const { patch, filePath, runId, sourceItem, workspaceRoot, onOpenTurnDiff } = props;
   const displayPath = filePath
     ? (workspaceRelativeFilePath(filePath, workspaceRoot) ?? filePath)
@@ -350,12 +353,12 @@ function PlainUnifiedPatchCard(props: {
         </span>
         <span className="flex-1" />
         <InlineButton onClick={() => onOpenTurnDiff(runId, filePath, sourceItem)}>
-          Open diff
+          {t("changedFiles.openDiff")}
         </InlineButton>
         {patch.length > 0 ? (
           <MessageCopyButton
             text={patch}
-            label="Copy diff"
+            label={t("chat.diffCopy")}
             size="icon-xs"
             variant="ghost"
           />
@@ -377,6 +380,7 @@ function FileDiffCards(props: {
   readonly resolvedTheme: "light" | "dark";
   readonly onOpenTurnDiff: OpenTurnDiff;
 }) {
+  const t = useWebT();
   const { files, patch, runId, sourceItem, workspaceRoot, resolvedTheme, onOpenTurnDiff } = props;
   const supportsWorkers = typeof Worker !== "undefined";
   return (
@@ -411,12 +415,12 @@ function FileDiffCards(props: {
               />
               <span className="flex-1" />
               <InlineButton onClick={() => onOpenTurnDiff(runId, filePath, sourceItem)}>
-                Open diff
+                {t("changedFiles.openDiff")}
               </InlineButton>
               {filePatch.length > 0 ? (
                 <MessageCopyButton
                   text={filePatch}
-                  label="Copy diff"
+                  label={t("chat.diffCopy")}
                   size="icon-xs"
                   variant="ghost"
                 />
@@ -424,9 +428,9 @@ function FileDiffCards(props: {
             </div>
             {tooLarge ? (
               <div className="flex items-center gap-2 px-2.5 py-2 text-xs text-muted-foreground">
-                <span>{lineCount.toLocaleString()} lines is too long to show here.</span>
+                <span>{t(lineCount === 1 ? "chat.diffTooLongOne" : "chat.diffTooLongOther", { count: lineCount.toLocaleString() })}</span>
                 <InlineButton onClick={() => onOpenTurnDiff(runId, filePath, sourceItem)}>
-                  Show full diff in panel
+                  {t("chat.diffShowPanel")}
                 </InlineButton>
               </div>
             ) : (

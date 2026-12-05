@@ -72,19 +72,6 @@
     "Working",
     "Queued"
   ],
-  "apps/web/src/requests/CodeCellApprovalContext.tsx": [
-    "Code Mode approval details",
-    "Step #",
-    "Line",
-    "Effective arguments",
-    "Truncated",
-    "prior step",
-    "completed",
-    "Hide full script",
-    "Show full script",
-    "Loading script preview&hellip;",
-    "Full Code Mode script"
-  ],
   "apps/web/src/threads/BotCodingFold.tsx": [
     "Running bot coding work",
     "Bots ·",
@@ -113,11 +100,6 @@
     "Loading thread",
     "Loading thread…"
   ],
-  "apps/web/src/v1/seam/components/PersistentThreadTerminals.tsx": [
-    "Opening terminal…",
-    "Loading terminals…",
-    "Waiting for the host…"
-  ],
   "apps/web/src/v1/seam/components/RightPanelTab.tsx": [
     "Device tab name",
     "Unmute {}",
@@ -144,23 +126,6 @@
     "Scroll tabs right",
     "Scroll tabs right"
   ],
-  "apps/web/src/v1/seam/components/chat/AssistantCitationChip.tsx": [
-    "Copied quoted text",
-    "Copy quoted text",
-    "Copied",
-    "Copy quote",
-    "Go to quoted response: {}",
-    "Go to the response this replies to: {}",
-    "View cited assistant text: {}",
-    "Copied quoted text",
-    "Copy quoted text"
-  ],
-  "apps/web/src/v1/seam/components/chat/AssistantSelectionToolbar.tsx": [
-    "Selection is too long to quote",
-    "Quote selection in composer",
-    "Shorten selection",
-    "Quote"
-  ],
   "apps/web/src/v1/seam/components/chat/ChartJsonCard.tsx": [
     "Rendering",
     "chart",
@@ -170,117 +135,6 @@
     "Hover or click data points to inspect values",
     "Chart legend",
     "{} chart"
-  ],
-  "apps/web/src/v1/seam/components/chat/ChatMarkdownMedia.tsx": [
-    "Loading",
-    "video",
-    "image",
-    "Expand {}",
-    "{} unavailable: {}",
-    "{} unavailable",
-    "Retrying…",
-    "Retry",
-    "Expand {}"
-  ],
-  "apps/web/src/v1/seam/components/chat/CheckpointRollbackButton.tsx": [
-    "Roll back"
-  ],
-  "apps/web/src/v1/seam/components/chat/CodeModeInnerCallsCard.tsx": [
-    "{} running",
-    "{} failed",
-    "{} needs input",
-    "{} stopped",
-    "Parallel call",
-    "Args",
-    "Result",
-    "Error",
-    "Showing {} of {} inner calls"
-  ],
-  "apps/web/src/v1/seam/components/chat/CodexArtifactTemplateCard.tsx": [
-    "{} template",
-    "Copied {} prompt",
-    "Copy {} prompt",
-    "Copied",
-    "Copy",
-    "Use template"
-  ],
-  "apps/web/src/v1/seam/components/chat/ExpandedImageDialog.tsx": [
-    "Media preview",
-    "Media preview",
-    "Open file",
-    "Fit",
-    "Zoom",
-    "Close preview",
-    "Previous image",
-    "Video",
-    "Image",
-    "could not be loaded.",
-    "Retrying…",
-    "Retry",
-    "Next image"
-  ],
-  "apps/web/src/v1/seam/components/chat/FileChangeInlineDiff.tsx": [
-    "Loading diff…",
-    "The diff appears when this turn finishes.",
-    "No net change to this file by the end of the turn.",
-    "Open diff",
-    "Open diff",
-    "Copy diff",
-    "Open diff",
-    "Copy diff",
-    "lines is too long to show here.",
-    "Show full diff in panel"
-  ],
-  "apps/web/src/v1/seam/components/chat/LiveVisualFrame.tsx": [
-    "Unable to open link",
-    "Rendering",
-    "Open full screen",
-    "Open full screen",
-    "Click or scroll back to restore visual",
-    "Visual truncated at 256 KiB stream budget.",
-    "Visual error:",
-    "Fix visual",
-    "Dismiss visual error"
-  ],
-  "apps/web/src/v1/seam/components/chat/MarkdownThreadLink.tsx": [
-    "Open thread: {}"
-  ],
-  "apps/web/src/v1/seam/components/chat/OutputLoadError.tsx": [
-    "Couldn&apos;t load output:"
-  ],
-  "apps/web/src/v1/seam/components/chat/SkillInlineText.tsx": [
-    "View instructions",
-    "No description is available for this skill.",
-    "{}. Show details"
-  ],
-  "apps/web/src/v1/seam/components/chat/TurnMemoryDetails.tsx": [
-    "· rev {}"
-  ],
-  "apps/web/src/v1/seam/components/chat/UserMessageContextChips.tsx": [
-    "Capability, {}",
-    "Review comment, {}"
-  ],
-  "apps/web/src/v1/seam/components/chat/UserVideoAttachment.tsx": [
-    "Loading video…",
-    "Video unavailable",
-    "Retrying…",
-    "Retry",
-    "Expand {}",
-    "Expand"
-  ],
-  "apps/web/src/v1/seam/components/chat/V2LifecycleRow.tsx": [
-    "Interrupt requested",
-    "Run interrupted",
-    "Forked from conversation",
-    "Conversation fork",
-    "Open source conversation",
-    "Open fork",
-    "Created thread",
-    "Open {}",
-    "Open chat",
-    "Open {}",
-    "Context handoff pending",
-    "Context handoff"
   ],
   "apps/web/src/v1/seam/components/files/InlineAudioPreview.tsx": [
     "Open",
@@ -332,13 +186,6 @@
     "Showing first {} matches (truncated)",
     "↑↓ Navigate · ↵ Open · Esc Close"
   ],
-  "apps/web/src/v1/seam/components/settings/ProviderAuthTerminal.tsx": [
-    "Provider sign-in terminal"
-  ],
-  "apps/web/src/v1/seam/components/settings/themeEditorStore.ts": [
-    "Theme editor is not available yet",
-    "Switch between System, Light, and Dark in Settings › Appearance."
-  ],
   "apps/web/src/v1/seam/components/sidebar/SidebarOpenSubagent.tsx": [
     "Open subagent",
     "No active run to stop",
@@ -352,11 +199,6 @@
     "Could not snooze thread",
     "That snooze time has passed. Choose another time.",
     "Custom…"
-  ],
-  "apps/web/src/v1/seam/fileContextMenu.ts": [
-    "Could not open file",
-    "Unable to reveal file",
-    "Could not open in {}"
   ],
   "apps/web/src/v1/seam/fixture/V1Fixture.tsx": [
     "Run",
@@ -403,14 +245,6 @@
     "Toggle main sidebar (⌘B)",
     "Open GOAT Bot",
     "Notifications"
-  ],
-  "apps/web/src/v1/seam/goat2/V1ThreadTerminal.tsx": [
-    "Dismiss"
-  ],
-  "apps/web/src/v1/seam/goat2/WorkspaceRestoreBanner.tsx": [
-    "Start in a new worktree to keep working; the branch and any snapshot stay.",
-    "Starting…",
-    "Start in a new worktree"
   ],
   "apps/web/src/v1/seam/goat2/agents/V1AgentInlineRow.tsx": [
     "Open agent",
@@ -513,85 +347,6 @@
   "apps/web/src/v1/seam/goat2/changes/threadReviewComments.tsx": [
     "Line comments to send",
     "Remove comment on {}"
-  ],
-  "apps/web/src/v1/seam/goat2/composer/ComposerAttachmentStrip.tsx": [
-    "Preview {}",
-    "View snapshot accessibility context",
-    "Snapshot context",
-    "Snapshot context",
-    "App:",
-    "Window:",
-    "Retry upload for {}",
-    "Upload failed",
-    "Attachment failed",
-    "Attachment failed",
-    "Remove {}",
-    "Upload failed",
-    "Retry upload for {}",
-    "Upload failed",
-    "Remove {}"
-  ],
-  "apps/web/src/v1/seam/goat2/composer/ComposerSnapShotAction.tsx": [
-    "Capturing snapshot",
-    "Take snapshot",
-    "Open Screen Recording Settings",
-    "Retry",
-    "Dismiss snapshot status"
-  ],
-  "apps/web/src/v1/seam/goat2/composer/ComposerStashControls.tsx": [
-    "Stashed prompts: {}. {} stash.",
-    "Stash",
-    "Stash",
-    "Stashed prompts",
-    "Nothing stashed yet. Press",
-    "with a prompt in the composer to stash it.",
-    "Restore stashed prompt: {}",
-    "paste",
-    "Delete stashed prompt",
-    "Stash prompt ({})",
-    "Stash current draft ({})",
-    "Stash current draft"
-  ],
-  "apps/web/src/v1/seam/goat2/composer/ComposerTriggerMenu.tsx": [
-    "Skill",
-    "/skill:",
-    "Always allowed",
-    "Settings",
-    "Loading more…"
-  ],
-  "apps/web/src/v1/seam/goat2/composer/LargePasteStrip.tsx": [
-    "Collapsed pasted text",
-    "Expand into editor",
-    "Expand {} into editor",
-    "Inline",
-    "Remove {}"
-  ],
-  "apps/web/src/v1/seam/goat2/composer/ThreadComposerBannerStack.tsx": [
-    "Retry",
-    "Change model"
-  ],
-  "apps/web/src/v1/seam/goat2/composer/composerChipNodes.tsx": [
-    "model:{}/{}",
-    "Thread: {}"
-  ],
-  "apps/web/src/v1/seam/goat2/composer/folderDrop.ts": [
-    "This server does not support file attachments.",
-    "Folders can only be referenced on a server running on this computer",
-    "Couldn't get the path of \"{}\"",
-    "Type the folder path with @ instead.",
-    "Unable to add folder",
-    "The composer is busy; try again once it is ready."
-  ],
-  "apps/web/src/v1/seam/goat2/details/RemoteRunContextRow.tsx": [
-    "Run context: {}"
-  ],
-  "apps/web/src/v1/seam/goat2/details/V1ThreadDetailsPopover.tsx": [
-    "Workspace",
-    "Workspace folder unavailable",
-    "Project details unavailable",
-    "Version Control",
-    "Toggle thread details panel",
-    "Toggle thread details"
   ],
   "apps/web/src/v1/seam/goat2/files/V1FilesSurface.tsx": [
     "Hide file tree",
@@ -738,15 +493,6 @@
     "Git pull failed",
     "Unable to pull."
   ],
-  "apps/web/src/v1/seam/goat2/forkOperation.ts": [
-    "Fork outcome unknown",
-    "Check the thread list for the fork. This fork remains blocked while its outcome is unknown.",
-    "Still forking…",
-    "Could not fork thread",
-    "The host did not return a fork.",
-    "Fork created",
-    "Could not fork thread"
-  ],
   "apps/web/src/v1/seam/goat2/projectScriptActions.ts": [
     "Failed to delete action"
   ],
@@ -847,26 +593,6 @@
     "Some inherited history is unavailable.",
     "1 item in this thread could not be shown.",
     "{} items in this thread could not be shown."
-  ],
-  "apps/web/src/v1/seam/hooks/useForkPaletteItems.tsx": [
-    "Could not fork thread",
-    "Not connected to GOAT host."
-  ],
-  "apps/web/src/v1/seam/hooks/useSettings.ts": [
-    "Setting not saved",
-    "Could not save settings on this device. Try again.",
-    "Setting not saved",
-    "Could not save on this Mac:",
-    "The save failed."
-  ],
-  "apps/web/src/v1/seam/lib/copyThreadReference.ts": [
-    "Copied thread ID",
-    "Could not copy thread ID",
-    "Clipboard unavailable",
-    "Clipboard unavailable"
-  ],
-  "apps/web/src/v1/seam/state/checkpointRollback.ts": [
-    "Could not roll back checkpoint"
   ],
   "packages/bot-face/src/FaceGallery.tsx": [
     "GOAT · BOT FACES",

@@ -193,6 +193,8 @@ export const HARDCODED_UI_KEEP: readonly KeepEntry[] = [
   { file: "apps/web/src/v1/seam/goat2/SkillsMcpSettingsScreen.tsx", text: "$goat:&lt;folder-name&gt;", reason: "Example skill invocation syntax." },
   { file: "apps/web/src/v1/seam/goat2/fleet/FleetGraphCard.tsx", text: "Esc", reason: "Keyboard key name." },
   { file: "apps/web/src/settings/machines/MachineControls.tsx", text: "GOAT {}", reason: "Product name with its version." },
+  { file: "apps/web/src/v1/seam/goat2/composer/ComposerTriggerMenu.tsx", text: "/skill:", reason: "Command syntax is entered verbatim." },
+  { file: "apps/web/src/v1/seam/goat2/composer/composerChipNodes.tsx", text: "model:{}/{}", reason: "Model reference syntax and identifiers are entered verbatim." },
 ];
 
 function walk(dir: string, repoRoot: string, out: string[]): void {

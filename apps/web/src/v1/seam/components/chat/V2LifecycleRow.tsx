@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Seam (lane F / Wave 6-W5): replaces v1 apps/web/src/components/chat/V2LifecycleRow.tsx @916b5ccc1b2.
 // Restores v1-faithful lifecycle timeline rows (run_interrupt_request, run_interrupt_result, compaction,
 // handoff, fork, subagent, thread_created), EnvironmentSubagentAvatar, SubagentElapsed, and ModelSwitchRow
@@ -93,16 +94,16 @@ const SETTLED_SUBAGENT_STATUSES = new Set<OrchestrationV2TurnItem["status"]>([
 
 const STATUS_VISUALS: Record<
   OrchestrationV2TurnItem["status"],
-  { readonly dotClass: string; readonly label: string }
+  { readonly dotClass: string; readonly label: import("../../../../i18n/index.ts").WebTranslationKey }
 > = {
-  pending: { dotClass: "bg-info", label: "Queued" },
-  running: { dotClass: "bg-info", label: "Running" },
-  waiting: { dotClass: "bg-info", label: "Waiting" },
-  idle: { dotClass: "bg-muted-foreground/50", label: "Idle · resumable" },
-  completed: { dotClass: "bg-success", label: "Completed" },
-  failed: { dotClass: "bg-destructive", label: "Failed" },
-  cancelled: { dotClass: "bg-muted-foreground/60", label: "Stopped" },
-  interrupted: { dotClass: "bg-muted-foreground/60", label: "Stopped" },
+  pending: { dotClass: "bg-info", label: "agents.status.queued" },
+  running: { dotClass: "bg-info", label: "settings.machines.card.running" },
+  waiting: { dotClass: "bg-info", label: "chat.waiting" },
+  idle: { dotClass: "bg-muted-foreground/50", label: "chat.subagentIdle" },
+  completed: { dotClass: "bg-success", label: "agents.group.completed" },
+  failed: { dotClass: "bg-destructive", label: "agents.status.failed" },
+  cancelled: { dotClass: "bg-muted-foreground/60", label: "agents.status.stopped" },
+  interrupted: { dotClass: "bg-muted-foreground/60", label: "agents.status.stopped" },
 };
 
 const NOTIFICATION_OUTCOME_STATUS: Record<
@@ -116,12 +117,12 @@ const NOTIFICATION_OUTCOME_STATUS: Record<
   unknown: null,
 };
 
-const NOTIFICATION_OUTCOME_LABEL: Record<OrchestrationV2Notification["outcome"], string> = {
-  completed: "Finished",
-  failed: "Failed",
-  cancelled: "Stopped",
-  updated: "Updated",
-  unknown: "Finished",
+const NOTIFICATION_OUTCOME_LABEL: Record<OrchestrationV2Notification["outcome"], import("../../../../i18n/index.ts").WebTranslationKey> = {
+  completed: "agents.status.finished",
+  failed: "agents.status.failed",
+  cancelled: "agents.status.stopped",
+  updated: "fleetUpdates.dialog.statusUpdated",
+  unknown: "agents.status.finished",
 };
 
 function subagentStatusVisual(status: OrchestrationV2TurnItem["status"]) {
@@ -159,6 +160,7 @@ export function V2LifecycleRow(props: {
   readonly runs: ReadonlyArray<HandoffTimelineRun>;
   readonly onOpenThread: (threadId: ThreadId) => void;
 }) {
+  const t = useWebT();
   const { item } = props;
   if (item.type === "run_interrupt_request") {
     return (
@@ -167,7 +169,7 @@ export function V2LifecycleRow(props: {
           <span aria-hidden="true" className="font-mono">
             ■
           </span>
-          <span className="font-medium">Interrupt requested</span>
+          <span className="font-medium">{t("chat.interruptRequested")}</span>
           <span aria-hidden="true" className="opacity-50">
             ·
           </span>
@@ -183,7 +185,7 @@ export function V2LifecycleRow(props: {
     return (
       <div data-v2-item-type={item.type}>
         <TimelineSystemDivider
-          label="Run interrupted"
+          label={t("chat.runInterrupted")}
           detail={item.message}
           icon={SquareIcon}
           wrapDetail
@@ -195,15 +197,15 @@ export function V2LifecycleRow(props: {
     const tokenDetail =
       item.beforeTokenCount === undefined && item.afterTokenCount === undefined
         ? null
-        : `${item.beforeTokenCount ?? "?"} → ${item.afterTokenCount ?? "?"} tokens`;
+        : t(item.afterTokenCount === 1 ? "chat.tokenTransitionOne" : "chat.tokenTransitionOther", { before: item.beforeTokenCount ?? "?", after: item.afterTokenCount ?? "?" });
     const label =
       item.status === "failed"
-        ? "Context compaction failed"
+        ? t("chat.contextCompactionFailed")
         : item.status === "cancelled" || item.status === "interrupted"
-          ? "Context compaction stopped"
+          ? t("chat.contextCompactionStopped")
           : item.status === "pending" || item.status === "running" || item.status === "waiting"
-            ? "Compacting context"
-            : "Context compacted";
+            ? t("chat.contextCompacting")
+            : t("chat.contextCompacted");
     return (
       <div data-v2-item-type={item.type}>
         <TimelineSystemDivider
@@ -235,9 +237,9 @@ export function V2LifecycleRow(props: {
     return (
       <div data-v2-item-type={item.type}>
         <TimelineSystemDivider
-          label={item.source.type === "run" ? "Forked from conversation" : "Conversation fork"}
+          label={t(item.source.type === "run" ? "chat.forkedFromConversation" : "chat.conversationFork")}
           icon={GitForkIcon}
-          actionLabel={item.source.type === "run" ? "Open source conversation" : "Open fork"}
+          actionLabel={t(item.source.type === "run" ? "chat.openSourceConversation" : "fork.open")}
           onAction={() => props.onOpenThread(relatedThreadId)}
         />
       </div>
@@ -248,13 +250,13 @@ export function V2LifecycleRow(props: {
       <WorkLogRow
         data-v2-item-type={item.type}
         icon={<GoatWordmark className="size-4 text-icon-muted" aria-hidden />}
-        label={<>Created thread{item.title ? ` · ${item.title}` : ""}</>}
+        label={item.title ? t("chat.createdThreadNamed", { title: item.title }) : t("chat.createdThread")}
         trailing={
           <InlineButton
-            aria-label={`Open ${item.title ?? "created thread"}`}
+            aria-label={item.title ? t("chat.openNamed", { name: item.title }) : t("chat.openCreatedThread")}
             onClick={() => props.onOpenThread(item.targetThreadId)}
           >
-            Open chat
+            {t("chat.openChat")}
           </InlineButton>
         }
       />
@@ -269,7 +271,7 @@ export function V2LifecycleRow(props: {
         origin={item.origin}
         status={item.status}
         driver={item.driver}
-        title={formatSubagentDisplayTitle(item.title ?? "Subagent")}
+        title={formatSubagentDisplayTitle(item.title ?? t("chat.subagent"))}
         result={item.result}
         progress={item.progress}
         startedAt={item.startedAt}
@@ -404,6 +406,7 @@ export function SubagentNotificationLink(props: {
   readonly onOpenThread: (threadId: ThreadId) => void;
   readonly fallback: ReactNode;
 }) {
+  const t = useWebT();
   const thread = useAtomValue(environmentThreadDetails.threadAtom(props.parentRef));
   const subagents = thread?.projection.subagents as ReadonlyArray<OrchestrationV2Subagent> | undefined;
   const agent =
@@ -424,7 +427,7 @@ export function SubagentNotificationLink(props: {
       origin={agent.origin}
       status={agent.status}
       driver={agent.driver}
-      title={formatSubagentDisplayTitle(agent.title ?? "Subagent")}
+      title={formatSubagentDisplayTitle(agent.title ?? t("chat.subagent"))}
       result={agent.result}
       progress={agent.progress}
       startedAt={agent.startedAt}
@@ -436,7 +439,7 @@ export function SubagentNotificationLink(props: {
         : {
             event: {
               status: NOTIFICATION_OUTCOME_STATUS[props.outcome],
-              label: NOTIFICATION_OUTCOME_LABEL[props.outcome],
+              label: t(NOTIFICATION_OUTCOME_LABEL[props.outcome]),
               timestamp: formatShortTimestamp(props.createdAt, props.timestampFormat),
             },
           })}
@@ -464,11 +467,12 @@ function SubagentTimelineLink(props: {
     readonly timestamp: string;
   };
 }) {
+  const t = useWebT();
   const threadId = props.threadId;
   const conversationLinks = useTimelineConversationLink();
   const liveStatus = props.status;
   const status = props.event ? props.event.status : liveStatus;
-  const statusLabel = props.event?.label ?? subagentStatusVisual(liveStatus).label;
+  const statusLabel = props.event?.label ?? t(subagentStatusVisual(liveStatus).label);
   const result = props.result?.trim();
   const progress = props.progress?.trim();
   const settled = SETTLED_SUBAGENT_STATUSES.has(status ?? liveStatus);
@@ -547,7 +551,7 @@ function SubagentTimelineLink(props: {
     <button
       type="button"
       data-v2-item-type="subagent"
-      aria-label={`Open ${props.title}`}
+      aria-label={t("chat.openNamed", { name: props.title })}
       aria-description={statusLabel}
       title={detail ? `${props.title} — ${detail}` : props.title}
       onClick={handleClick}
@@ -569,16 +573,17 @@ function ProviderSwitchRow(props: {
   readonly pending: boolean;
   readonly failed: boolean;
 }) {
+  const t = useWebT();
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(props.environmentId)) ?? EMPTY_SERVER_PROVIDERS;
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
   const derived = deriveProviderInstanceEntries(providers);
   const entries = settings ? applyProviderInstanceSettings(derived, settings, null) : derived;
   const name = entries.find((entry) => entry.instanceId === props.toInstanceId)?.displayName ?? props.toInstanceId;
-  const verb = props.failed ? "Couldn’t switch to" : props.pending ? "Switching to" : "Switched to";
+
   return (
     <TimelineSystemDivider
-      label={`${verb} ${name}`}
+      label={t(props.failed ? "chat.switchFailed" : props.pending ? "chat.switchPending" : "chat.switchDone", { provider: name })}
       icon={ArrowRightLeftIcon}
       tone={props.failed ? "danger" : "neutral"}
       detail={props.detail}
@@ -619,13 +624,14 @@ export function HandoffRow(props: {
   readonly pending?: boolean;
   readonly failed?: boolean;
 }) {
+  const t = useWebT();
   const { from: fromEndpoints, to } = props.endpoints;
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
   const derived = deriveProviderInstanceEntries(props.providers);
   const entries = settings ? applyProviderInstanceSettings(derived, settings, null) : derived;
   return (
     <TimelineSystemDivider
-      label={props.pending ? "Context handoff pending" : "Context handoff"}
+      label={t(props.pending ? "chat.handoffPending" : "chat.handoff")}
       icon={ArrowRightLeftIcon}
       showDetailSeparator={false}
       tone={props.failed ? "danger" : "neutral"}

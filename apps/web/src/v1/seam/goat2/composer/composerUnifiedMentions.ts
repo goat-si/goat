@@ -1,3 +1,4 @@
+import { webT } from "../../../../i18n/index.ts";
 // Unified `@` mention assembly bridging GOAT 2's pure ranking & section engines with live composer sources:
 // Skills + Computer Use Apps/Windows + Open Browser Tabs + Workspace Files + Threads + Models.
 import type {
@@ -260,7 +261,7 @@ function appItemFromCuApp(app: CuApp, category: "Apps" | "Recent"): UnifiedAppIt
   if (app.localizedName?.trim() && app.localizedName.trim() !== app.name) {
     secondaryParts.push(app.name);
   }
-  secondaryParts.push(app.running ? "Running" : "Installed");
+  secondaryParts.push(webT(app.running ? "settings.machines.card.running" : "providers.badge.installed"));
   return {
     id: `app:${app.bundleId}`,
     kind: "app",
@@ -506,7 +507,7 @@ export function buildUnifiedAtMentionItems(
         ...(card.machine ? { host: card.machine.nodeId, machine: card.machine } : {}),
         title,
         label: title,
-        description: card.machine ? `Thread · ${card.machine.name.trim() || card.machine.nodeId}` : cwdBase || "Thread",
+        description: card.machine ? webT("composer.threadMachine", { machine: card.machine.name.trim() || card.machine.nodeId }) : cwdBase || webT("composer.thread"),
       };
       const updatedMs = card.updatedAt ? Date.parse(card.updatedAt) : NaN;
       const inCurrentProject = Boolean(
@@ -540,7 +541,7 @@ export function buildUnifiedAtMentionItems(
       threadId: match.threadId,
       ...(match.host ? { host: match.host, machine: { nodeId: match.host, name: hostLabel || match.host } } : {}),
       title, label: title,
-      description: hostLabel ? `Thread · ${hostLabel}` : "Thread",
+      description: hostLabel ? webT("composer.threadMachine", { machine: hostLabel }) : webT("composer.thread"),
     };
     const updatedMs = Date.parse(match.updatedAt);
     const activeProjectId = input.threadId ? input.cards?.[input.threadId]?.projectId : null;

@@ -1,3 +1,4 @@
+import { useWebT } from "../../../i18n/index.ts";
 // Seam (G20) for v1 apps/web/src/hooks/useForkPaletteItems.tsx @916b5ccc1b2:
 // Wires CommandPalette "Fork thread" / "Fork thread in new worktree" actions to GOAT 2's live `fork_thread` host command.
 import { createElement, useRef, useState, useSyncExternalStore } from "react";
@@ -26,6 +27,7 @@ const READ_FALSE = (): boolean => false;
 export function useForkPaletteItems(
   activeThread: { readonly environmentId: EnvironmentId; readonly id: ThreadId } | null,
 ): ReadonlyArray<CommandPaletteActionItem> {
+  const t = useWebT();
   const client = useOptionalHostClient();
   const port = usePalettePort();
   const navigate = useNavigate();
@@ -53,13 +55,13 @@ export function useForkPaletteItems(
   if (card === null || card.sideChatOf || card.kind === "bot") return EMPTY;
 
   const connected = client !== null ? hostConnected : (port?.connected ?? false);
-  const forkLabel = card.workspace?.worktreePath ? "Fork thread in same worktree" : "Fork thread";
+  const forkLabel = card.workspace?.worktreePath ? t("fork.sameWorktree") : t("fork.thread");
   const disabled = card.machine
     ? { disabled: true as const, description: remoteActionDetail(forkLabel, card.machine) }
     : forking
-    ? { disabled: true as const, description: "Forking thread…" }
+    ? { disabled: true as const, description: t("fork.forking") }
     : !connected || client === null
-      ? { disabled: true as const, description: "Not connected to GOAT host." }
+      ? { disabled: true as const, description: t("settings.machines.notConnected") }
       : {};
   const isRemoteThread = card.machine != null;
   const canForkIntoWorktree =
@@ -73,8 +75,8 @@ export function useForkPaletteItems(
     if (!client) {
       toastManager.add({
         type: "error",
-        title: "Could not fork thread",
-        description: "Not connected to GOAT host.",
+        title: t("fork.failed"),
+        description: t("settings.machines.notConnected"),
       });
       return;
     }
@@ -116,7 +118,7 @@ export function useForkPaletteItems(
     {
       kind: "action",
       value: "action:fork-thread-worktree",
-      title: "Fork thread in new worktree",
+      title: t("fork.newWorktree"),
       searchTerms: [...SEARCH_TERMS, "worktree"],
       icon: createElement(GitBranchIcon, { className: ITEM_ICON_CLASS }),
       ...disabled,

@@ -1,3 +1,4 @@
+import { webT } from "../../../../i18n/index.ts";
 // Seam: replaces v1 apps/web/src/components/chat/ComposerVoiceButton.tsx with an honest,
 // accessible GOAT 2 microphone button wired to GET /api/speech/status & POST /api/speech/transcribe.
 import { useId, useState, useSyncExternalStore } from "react";
@@ -92,7 +93,7 @@ export async function transcribeSpeechAudio(
     return {
       ok: false,
       code: "speech_unavailable",
-      message: "No GOAT host connected.",
+      message: webT("chat.voiceHostUnavailable"),
     };
   }
   const token = resolveHostToken();
@@ -135,7 +136,7 @@ export async function transcribeSpeechAudio(
   return {
     ok: false,
     code: response.status === 503 ? "speech_unavailable" : "transcription_failed",
-    message: `Speech transcription failed (${response.status}).`,
+    message: webT("chat.voiceTranscribeFailed", { status: response.status }),
   };
 }
 

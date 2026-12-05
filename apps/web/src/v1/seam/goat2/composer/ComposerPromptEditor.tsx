@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // TipTap rich composer editor for GOAT 2 threads (W5-S1).
 // Adapted from GOAT v1 apps/web/src/components/ComposerPromptEditorTiptap.tsx (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
 // Replaces the plain <textarea> in ThreadMode while staying cleanly extensible for W5-S2 inline mention/skill/slash chips.
@@ -179,10 +180,11 @@ function buildExtensions(
 
 export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPromptEditorProps>(
   function ComposerPromptEditor(props, ref) {
+    const t = useWebT();
     const {
       value,
       placeholder,
-      ariaLabel = "Message",
+      ariaLabel = t("composer.editorMessage"),
       title,
       disabled = false,
       isRunning = false,

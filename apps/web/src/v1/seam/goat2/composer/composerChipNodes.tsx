@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Inline TipTap atom chip extensions for GOAT 2's composer (W5-S2):
 // - composer-mention (@ files & folders) -> [basename](relative/path)
 // - composer-skill ($ skills) -> $goat:<folder> or $<builtin-name>
@@ -426,6 +427,7 @@ function ComposerTabNodeView({ node, selected }: NodeViewProps) {
 }
 
 function ComposerThreadNodeView({ node, selected }: NodeViewProps) {
+  const t = useWebT();
   const threadId = String(node.attrs.threadId ?? "");
   const host = String(node.attrs.host ?? "").trim();
   const machineName = String(node.attrs.machineName ?? "").trim();
@@ -444,7 +446,7 @@ function ComposerThreadNodeView({ node, selected }: NodeViewProps) {
       <ContextChip
         kind="thread"
         dir="ltr"
-        title={`Thread: ${title}`}
+        title={t("composer.threadTitle", { title })}
         spellCheck={false}
         data-composer-thread-chip="true"
       >
@@ -491,6 +493,7 @@ function ComposerAppNodeView({ node, selected }: NodeViewProps) {
 }
 
 function ComposerCapabilityNodeView({ node, selected }: NodeViewProps) {
+  const t = useWebT();
   const capability: ComposerCapabilitySlug =
     node.attrs.capability === "computer-use" ? "computer-use" : "browser";
   const contextId =
@@ -499,6 +502,7 @@ function ComposerCapabilityNodeView({ node, selected }: NodeViewProps) {
   const label =
     String(node.attrs.label ?? "") || (capability === "browser" ? "Browser" : "Computer");
   const source = String(node.attrs.source ?? "") || formatCapabilityChipMarkdown(capability);
+  const visibleLabel = label === "Browser" ? t("settings.skillsMcp.builtin.browser.label") : label === "Computer" ? t("composer.computer") : label;
   return (
     <NodeViewWrapper
       as="span"
@@ -520,7 +524,7 @@ function ComposerCapabilityNodeView({ node, selected }: NodeViewProps) {
           <MonitorIcon aria-hidden="true" />
         )}
         {/* A capability is not a person or file mention: icon + label, no '@' (v1 CapabilityContextChip.tsx:27-57). */}
-        <ContextChipLabel>{label}</ContextChipLabel>
+        <ContextChipLabel>{visibleLabel}</ContextChipLabel>
       </ContextChip>
     </NodeViewWrapper>
   );

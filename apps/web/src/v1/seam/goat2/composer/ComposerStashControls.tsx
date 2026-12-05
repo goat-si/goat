@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Prompt Stash UI controls (badge, collapsible banner menu, and subtle footer stash button).
 // Adapted from GOAT v1 apps/web/src/components/chat/ComposerStashBadge.tsx and ComposerStashMenu.tsx
 // (@916b5ccc1b2, MIT; docs/PROVENANCE.md) using the lifted v1 ComposerBanner primitives.
@@ -12,6 +13,7 @@ export const ComposerStashBadge = memo(function ComposerStashBadge(props: {
   readonly menuOpen: boolean;
   readonly onToggleMenu: () => void;
 }) {
+  const t = useWebT();
   if (props.count === 0) return null;
   return (
     <ComposerBanner.Root
@@ -23,7 +25,7 @@ export const ComposerStashBadge = memo(function ComposerStashBadge(props: {
       <ComposerBanner.Row
         render={<button type="button" />}
         data-prompt-stash-badge="true"
-        aria-label={`Stashed prompts: ${props.count}. ${props.menuOpen ? "Close" : "Open"} stash.`}
+        aria-label={t(props.menuOpen ? (props.count === 1 ? "composer.stashCloseOne" : "composer.stashCloseOther") : (props.count === 1 ? "composer.stashOpenOne" : "composer.stashOpenOther"), { count: props.count })}
         aria-expanded={props.menuOpen}
         className={cn(
           "transition-colors duration-200",
@@ -35,7 +37,7 @@ export const ComposerStashBadge = memo(function ComposerStashBadge(props: {
         <ComposerBanner.Icon>
           <BookmarkIcon />
         </ComposerBanner.Icon>
-        <ComposerBanner.Content>Stash</ComposerBanner.Content>
+        <ComposerBanner.Content>{t("composer.stash")}</ComposerBanner.Content>
         <ComposerBanner.Actions>
           <ComposerBanner.Count className="text-muted-foreground">{props.count}</ComposerBanner.Count>
         </ComposerBanner.Actions>
@@ -51,6 +53,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
   readonly onDelete: (entry: PromptStashEntry) => void;
   readonly onClose: () => void;
 }) {
+  const t = useWebT();
   const { entries, shortcutLabel, onRestore, onDelete, onClose } = props;
   const [highlightedId, setHighlightedId] = useState<string | null>(entries[0]?.id ?? null);
   const drawerRef = useRef<HTMLDivElement>(null);
@@ -135,19 +138,19 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
           <ComposerBanner.Icon>
             <BookmarkIcon />
           </ComposerBanner.Icon>
-          <ComposerBanner.Content className="text-muted-foreground">Stash</ComposerBanner.Content>
+          <ComposerBanner.Content className="text-muted-foreground">{t("composer.stash")}</ComposerBanner.Content>
           <ComposerBanner.Actions>
             <ComposerBanner.Count>{entries.length}</ComposerBanner.Count>
             <ComposerBanner.ToggleIcon expanded />
           </ComposerBanner.Actions>
         </ComposerBanner.Row>
         <ComposerBanner.Scroll>
-          <ComposerBanner.Children render={<ul role="list" />} aria-label="Stashed prompts">
+          <ComposerBanner.Children render={<ul role="list" />} aria-label={t("composer.stashedPrompts")}>
             {entries.length === 0 ? (
               <ComposerBanner.Row render={<li />}>
                 <ComposerBanner.Icon />
                 <ComposerBanner.Content className="text-muted-foreground">
-                  Nothing stashed yet. Press {shortcutLabel} with a prompt in the composer to stash it.
+                  {t("composer.stashEmpty", { shortcut: shortcutLabel })}
                 </ComposerBanner.Content>
               </ComposerBanner.Row>
             ) : (
@@ -174,7 +177,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
                       type="button"
                       className="min-w-0 flex-1 cursor-pointer truncate text-left text-foreground/85 outline-none before:absolute before:inset-0 before:rounded-sm focus-visible:before:ring-2 focus-visible:before:ring-inset focus-visible:before:ring-ring"
                       data-stash-restore={entry.id}
-                      aria-label={`Restore stashed prompt: ${stashEntrySnippet(entry)}`}
+                      aria-label={t("composer.restoreStash", { prompt: stashEntrySnippet(entry) })}
                       onPointerDown={(event) => event.preventDefault()}
                       onClick={() => onRestore(entry)}
                     >
@@ -184,12 +187,12 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
                   <ComposerBanner.Actions>
                     {entry.largePastes.length > 0 ? (
                       <span className="shrink-0 rounded bg-muted px-1 text-[10px] text-muted-foreground">
-                        +{entry.largePastes.length} paste{entry.largePastes.length === 1 ? "" : "s"}
+                        {t(entry.largePastes.length === 1 ? "composer.stashPasteOne" : "composer.stashPasteOther", { count: entry.largePastes.length })}
                       </span>
                     ) : null}
                     <ComposerBanner.Dismiss
                       className="z-10"
-                      aria-label="Delete stashed prompt"
+                      aria-label={t("composer.deleteStash")}
                       onPointerDown={(event) => event.preventDefault()}
                       onClick={() => onDelete(entry)}
                     />
@@ -209,13 +212,14 @@ export const ComposerStashButton = memo(function ComposerStashButton(props: {
   readonly shortcutLabel: string;
   readonly onStash: () => void;
 }) {
+  const t = useWebT();
   return (
     <button
       type="button"
       data-composer-stash-button="true"
       disabled={props.disabled}
-      title={props.disabled ? `Stash prompt (${props.shortcutLabel})` : `Stash current draft (${props.shortcutLabel})`}
-      aria-label="Stash current draft"
+      title={t(props.disabled ? "composer.stashPromptShortcut" : "composer.stashDraftShortcut", { shortcut: props.shortcutLabel })}
+      aria-label={t("composer.stashDraft")}
       className={cn(
         "inline-flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors",
         props.disabled

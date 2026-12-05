@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // GOAT 2 seam (lane goat2_remote_workspace_identity): the details card's run-context row for a started thread on another
 // machine, whose project lives on that machine. It draws v1's locked panel row of RunContextSelector (BranchToolbar.tsx,
 // the isLocked branch, @ 916b5ccc1b2) with that machine as the thread's environment, so it reads "Worktree · <machine>"
@@ -6,7 +7,7 @@
 // private there, so its locked markup is drawn here from the same exported parts.
 import { ComposerContextLabel } from "../../../components/ComposerContextLabel";
 import { EnvironmentMachineIcon } from "../../../components/EnvironmentMachineIcon";
-import { resolveWorkspaceChipLabel, type EnvMode, type EnvironmentOption } from "../../../components/BranchToolbar.logic";
+import { type EnvMode, type EnvironmentOption } from "../../../components/BranchToolbar.logic";
 import { THREAD_DETAILS_PANEL_ICON_CLASS, THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS } from "../../../components/chat/threadDetailsPanelStyles";
 import { FolderGitIcon, FolderIcon } from "../../../components/solar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
@@ -18,9 +19,11 @@ export function RemoteRunContextRow(props: {
   readonly worktreePath: string | null;
   readonly workspaceRoot: string;
 }) {
+  const t = useWebT();
   const { environment, envMode, worktreePath } = props;
   const WorkspaceIcon = envMode === "worktree" || worktreePath ? FolderGitIcon : FolderIcon;
-  const workspaceLabel = resolveWorkspaceChipLabel({ activeWorktreePath: worktreePath, effectiveEnvMode: envMode, activeEnvironment: environment });
+  const modeLabel = t(worktreePath ? "details.worktree" : envMode === "worktree" ? "details.newWorktree" : "details.local");
+  const workspaceLabel = environment.isPrimary ? modeLabel : `${modeLabel} · ${environment.label}`;
   // v1: a worktree still being made has no path yet and shows its label; otherwise the folder the thread works in.
   const workspacePath = envMode === "worktree" && !worktreePath ? null : (worktreePath ?? props.workspaceRoot);
   return (
@@ -31,7 +34,7 @@ export function RemoteRunContextRow(props: {
           "max-w-full",
           THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS,
         )}
-        aria-label={`Run context: ${[environment.label, workspaceLabel].filter(Boolean).join(", ")}`}
+        aria-label={t("details.runContext", { context: [environment.label, workspaceLabel].filter(Boolean).join(", ") })}
         data-composer-context-control
       >
         <Tooltip>

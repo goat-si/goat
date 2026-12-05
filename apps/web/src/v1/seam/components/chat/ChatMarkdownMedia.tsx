@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Seam (lane F / Wave 2C): replaces v1 apps/web/src/components/chat/ChatMarkdownMedia.tsx @916b5cc.
 // Resolves workspace/tool-output images and videos via GOAT 2's host asset URLs (useAssetUrlState / useAssetUrlRefresh),
 // enforces strict media URL sanitization (blocking javascript:/file:/vbscript:/data:text/html), and opens the
@@ -78,6 +79,7 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
   readonly workspaceMutationId?: string | null | undefined;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
 }) {
+  const t = useWebT();
   const kind = props.kind ?? "image";
   const assetState = useAssetUrlState(
     props.environmentId,
@@ -144,7 +146,7 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
         data-markdown-copy={props.copyMarkdown}
         className="inline-block! inline-flex items-center gap-2 rounded-md border border-border/40 bg-muted/40 px-2 py-1 text-xs text-muted-foreground"
       >
-        Loading {kind === "video" ? "video" : "image"}…
+        {t(kind === "video" ? "chat.loadingVideo" : "chat.loadingImage")}
       </span>
     );
   }
@@ -204,7 +206,7 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
     <button
       type="button"
       onClick={handleExpand}
-      aria-label={`Expand ${props.alt || displayName}`}
+      aria-label={t("chat.expandMedia", { name: props.alt || displayName })}
       data-markdown-image-expand=""
       className="inline-block! border-0 bg-transparent p-0 text-left align-middle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg"
     >
@@ -274,14 +276,15 @@ export function ChatMarkdownImageFallback(props: {
   readonly retrying?: boolean | undefined;
   readonly [key: string]: unknown;
 }) {
-  const what = props.kind === "video" ? "Video" : props.kind === "audio" ? "Audio" : "Image";
+  const t = useWebT();
+  const key = props.kind === "video" ? (props.alt ? "chat.mediaVideoUnavailableAlt" : "chat.videoUnavailable") : props.kind === "audio" ? (props.alt ? "chat.mediaAudioUnavailableAlt" : "chat.mediaAudioUnavailable") : (props.alt ? "chat.mediaImageUnavailableAlt" : "chat.mediaImageUnavailable");
   return (
     <span
       data-markdown-media-state="fallback"
       data-markdown-copy={props.copyMarkdown}
       className="inline-block! inline-flex items-center gap-2 rounded-md border border-border/40 bg-muted/40 px-2 py-1 text-xs text-muted-foreground"
     >
-      {props.alt ? `${what} unavailable: ${props.alt}` : `${what} unavailable`}
+      {t(key, { name: props.alt })}
       {props.detail ? ` (${props.detail})` : null}
       {props.onRetry ? (
         <button
@@ -290,7 +293,7 @@ export function ChatMarkdownImageFallback(props: {
           onClick={props.onRetry}
           className="underline hover:text-foreground disabled:opacity-50"
         >
-          {props.retrying ? "Retrying…" : "Retry"}
+          {t(props.retrying ? "search.retrying" : "status.action.retry")}
         </button>
       ) : null}
     </span>
@@ -310,6 +313,7 @@ export function ChatMarkdownDirectMedia(props: {
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
   readonly openInPreview?: OpenUrlInPreview | undefined;
 }) {
+  const t = useWebT();
   const safeUri = sanitizeMediaUrl(props.uri, props.kind);
   const [failedUri, setFailedUri] = useState<string | null>(null);
 
@@ -355,14 +359,14 @@ export function ChatMarkdownDirectMedia(props: {
           images: [
             {
               src: safeUri,
-              name: props.alt || safeUri.split("/").at(-1) || "Image",
+              name: props.alt || safeUri.split("/").at(-1) || t("botSidebar.libraryImage"),
               originalUrl: safeUri,
             },
           ],
           index: 0,
         })
       }
-      aria-label={`Expand ${props.alt || "image"}`}
+      aria-label={props.alt ? t("chat.expandMedia", { name: props.alt }) : t("chat.expandImage")}
       data-markdown-image-expand=""
       className="inline-block! border-0 bg-transparent p-0 text-left align-middle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg"
     >

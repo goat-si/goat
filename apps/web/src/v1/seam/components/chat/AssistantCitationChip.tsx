@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Seam (lane F / Wave 6-W5): replaces v1 apps/web/src/components/chat/AssistantCitationChip.tsx @916b5ccc1b2.
 // Renders accessible assistant citation embeds/chips (excerpt with highlighted quote, optional user comment,
 // scroll-to-source when mounted or navigate to the cited thread via GOAT 2's router seam, and copy-quote action)
@@ -97,6 +98,7 @@ function ResponseCard({
   readonly leading: boolean;
   readonly trailing: boolean;
 }) {
+  const t = useWebT();
   const { copied, openSource, copyQuote } = useCitationActions(citation);
 
   return (
@@ -131,8 +133,8 @@ function ResponseCard({
         <button
           type="button"
           onClick={copyQuote}
-          aria-label={copied ? "Copied quoted text" : "Copy quoted text"}
-          title={copied ? "Copied" : "Copy quote"}
+          aria-label={t(copied ? "chat.quoteCopied" : "chat.quoteCopy")}
+          title={t(copied ? "settings.account.copiedAction" : "chat.copyQuote")}
           data-citation-copy-button="true"
           className="mt-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
@@ -162,6 +164,7 @@ export function AssistantCitationEmbed({
   readonly leading?: boolean;
   readonly trailing?: boolean;
 }) {
+  const t = useWebT();
   const wholeResponse = citation.prefix === "" && citation.suffix === "";
   const { comment, ...quoted } = citation;
   return (
@@ -169,7 +172,7 @@ export function AssistantCitationEmbed({
       citation={citation}
       copyMarkdown={serializeAssistantCitation(citation)}
       cardCopyMarkdown={serializeAssistantCitation(quoted)}
-      label={`Go to quoted response: ${assistantCitationLabel(quoted)}`}
+      label={t("chat.goToQuote", { label: assistantCitationLabel(quoted) })}
       comment={comment}
       leading={leading}
       trailing={trailing}
@@ -202,11 +205,12 @@ export function ResponseReplyCard({
   readonly leading?: boolean;
   readonly trailing?: boolean;
 }) {
+  const t = useWebT();
   return (
     <ResponseCard
       citation={record.citation}
       copyMarkdown={copyMarkdown}
-      label={`Go to the response this replies to: ${record.label}`}
+      label={t("chat.goToReply", { label: record.label })}
       title={record.subagents?.map((subagent) => subagent.title).join(", ")}
       preview={flat(record.citation.text)}
       leading={leading}
@@ -221,6 +225,7 @@ export function AssistantCitationChip({
 }: {
   readonly citation: AssistantCitation;
 }) {
+  const t = useWebT();
   const { copied, openSource, copyQuote } = useCitationActions(citation);
   const label = assistantCitationLabel(citation);
 
@@ -235,7 +240,7 @@ export function AssistantCitationChip({
         type="button"
         onClick={openSource}
         className="inline-flex h-full min-w-0 cursor-pointer items-center gap-[0.33em] rounded-sm bg-transparent p-0 text-inherit no-underline focus-visible:outline-2 focus-visible:outline-foreground"
-        aria-label={`View cited assistant text: ${label}`}
+        aria-label={t("chat.viewCitation", { label })}
       >
         <QuoteIcon aria-hidden="true" />
         <ContextChipLabel className="max-w-[16em]" dir={textDirection(label)}>
@@ -243,7 +248,7 @@ export function AssistantCitationChip({
         </ContextChipLabel>
       </button>
       <ContextChipAction
-        aria-label={copied ? "Copied quoted text" : "Copy quoted text"}
+        aria-label={t(copied ? "chat.quoteCopied" : "chat.quoteCopy")}
         data-citation-copy-button="true"
         onClick={copyQuote}
       >

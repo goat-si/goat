@@ -1,3 +1,4 @@
+import { webT } from "../../i18n/index.ts";
 // Seam (lane F, wp7 / neon desktop open): replaces v1 apps/web/src/fileContextMenu.ts @916b5cc.
 // Wires file context menu capabilities (Open, Reveal in Finder/Explorer/Files, Open with <editors>,
 // Copy relative/full path) through GOAT 2's desktop bridge (window.goat2Desktop).
@@ -6,7 +7,6 @@ import { EDITORS, type ContextMenuItem, type EditorId, type EnvironmentId } from
 import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
 
 import { resolveDiffPathForWorkspace } from "../diffFileActions";
-import { revealInFileExplorerLabelForKind } from "../components/preview/fileExplorerLabel";
 import { copyFilePath, resolveFilePathCopyTargets } from "../filePathCopy";
 import { toastManager } from "../components/ui/toast";
 import { readLocalApi } from "./localApi";
@@ -68,7 +68,7 @@ export function buildFileContextMenuItems(input: {
 }): readonly ContextMenuItem<FileContextMenuAction>[] {
   const items: ContextMenuItem<FileContextMenuAction>[] = [];
   if (input.hasAbsolutePath && input.capabilities.canOpenDefault) {
-    items.push({ id: "open", label: "Open", icon: "pencil" });
+    items.push({ id: "open", label: webT("inbox.open"), icon: "pencil" });
   }
   if (input.hasAbsolutePath && input.capabilities.revealLabel !== undefined) {
     items.push({
@@ -81,15 +81,15 @@ export function buildFileContextMenuItems(input: {
   if (input.hasAbsolutePath && editorIds.length > 0) {
     items.push({
       id: "open-with",
-      label: "Open with",
+      label: webT("chat.openWith"),
       children: editorIds.map((editorId) => ({
         id: `editor:${editorId}` as FileContextMenuAction,
         label: EDITOR_LABEL_BY_ID.get(editorId) ?? editorId,
       })),
     });
   }
-  if (input.hasRelativePath) items.push({ id: "copy-relative", label: "Copy relative path" });
-  if (input.hasFullPath) items.push({ id: "copy-full", label: "Copy full path" });
+  if (input.hasRelativePath) items.push({ id: "copy-relative", label: webT("chat.copyRelativePath") });
+  if (input.hasFullPath) items.push({ id: "copy-full", label: webT("chat.copyFullPath") });
   return items;
 }
 
@@ -105,7 +105,7 @@ export function useFileContextMenu(environmentId: EnvironmentId | null) {
       environmentId !== null &&
       revealKind !== null &&
       availableEditors.includes("file-manager")
-        ? revealInFileExplorerLabelForKind(revealKind)
+        ? webT(revealKind === "finder" ? "chat.revealFinder" : revealKind === "file-explorer" ? "chat.revealExplorer" : "chat.revealFiles")
         : undefined,
     canOpenDefault: !isRemoteThread && environmentId !== null && availableEditors.includes("file-manager"),
     editorIds: !isRemoteThread && environmentId !== null ? availableEditors : [],
@@ -144,10 +144,10 @@ export function useFileContextMenu(environmentId: EnvironmentId | null) {
       type: "error",
       title:
         action === "open"
-          ? "Could not open file"
+          ? webT("toast.openFileFailed")
           : reveal
-            ? "Unable to reveal file"
-            : `Could not open in ${EDITOR_LABEL_BY_ID.get(editor) ?? editor}`,
+            ? webT("toast.revealFileFailed")
+            : webT("toast.openInFailed", { editor: EDITOR_LABEL_BY_ID.get(editor) ?? editor }),
       description: absolutePath,
     });
   };

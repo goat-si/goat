@@ -1,3 +1,4 @@
+import { useWebT } from "../../../i18n/index.ts";
 import { findThreadCard } from "../../../host/threadIdentity.ts";
 import { effectiveWritableThreadCwd } from "../../../host/threadCwd.ts";
 // v1 ChatTerminalDrawers' per-thread mount. GOAT 2 opens terminals explicitly
@@ -79,6 +80,7 @@ export function PersistentThreadTerminalDrawer({
   splitShortcutLabel, splitVerticalShortcutLabel, newShortcutLabel, closeShortcutLabel,
   onAddTerminalContext,
 }: Props) {
+  const t = useWebT();
   const client = useClient();
   const connection = useHostSelector((snapshot) => snapshot.connection);
   const threadCwd = useHostSelector((snapshot) => effectiveWritableThreadCwd(findThreadCard(snapshot.state.cards, threadId)).cwd);
@@ -177,7 +179,7 @@ export function PersistentThreadTerminalDrawer({
       {visible && error && <div role="alert" className="px-3 py-1 text-xs text-destructive">{error}</div>}
       {visible && !error && (opening || !summaries) && (
         <div role="status" className="px-3 py-1 text-xs text-muted-foreground">
-          {opening ? "Opening terminal…" : connection === "open" ? "Loading terminals…" : "Waiting for the host…"}
+          {t(opening ? "terminal.opening" : connection === "open" ? "terminal.loading" : "terminal.waitingHost")}
         </div>
       )}
       <ThreadTerminalDrawer

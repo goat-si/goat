@@ -1,3 +1,4 @@
+import { webT } from "../../../../i18n/index.ts";
 // Seam (lane F, wp7 / Wave 3-3): ported from v1 apps/web/src/components/chat/tablePng.ts @916b5cc.
 // Paints a rendered HTMLTableElement directly onto a 2D canvas (no SVG <foreignObject>, no compression worker)
 // and encodes a real PNG Blob for MarkdownTable's "Copy as PNG" action.
@@ -241,7 +242,7 @@ function paintOps(
 
 /** Paints a rendered `<table>` (and the backdrop behind it) onto a 2D canvas and encodes a PNG Blob. */
 export async function renderTablePng(table: HTMLTableElement): Promise<Blob> {
-  if (!table.isConnected) throw new Error("The table left the page before it was drawn.");
+  if (!table.isConnected) throw new Error(webT("chat.tableRemoved"));
   const bounds = table.getBoundingClientRect();
   const width = bounds.width + MARGIN * 2;
   const height = bounds.height + MARGIN * 2;
@@ -257,7 +258,7 @@ export async function renderTablePng(table: HTMLTableElement): Promise<Blob> {
     Math.max(1, Math.floor(width * scale)),
     Math.max(1, Math.floor(height * scale)),
   );
-  if (!surface) throw new Error("A canvas is unavailable for the table image.");
+  if (!surface) throw new Error(webT("chat.tableCanvasUnavailable"));
   const { canvas, context } = surface;
 
   const originX = bounds.left - MARGIN;
@@ -635,6 +636,6 @@ export async function renderTablePng(table: HTMLTableElement): Promise<Blob> {
   paintOps(context, scale, contentOps, images);
 
   const blob = await encodeCanvasPng(canvas);
-  if (!blob) throw new Error("The table image could not be encoded.");
+  if (!blob) throw new Error(webT("chat.tableEncodeFailed"));
   return blob;
 }

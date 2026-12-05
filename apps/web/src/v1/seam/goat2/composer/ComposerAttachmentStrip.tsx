@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Composer attachment preview strip (P5-U2 S24): image thumbnails + file rows above the editor.
 // Adapted from GOAT v1 apps/web/src/components/chat/ComposerAttachmentStrip.tsx (:110-308 image row, :406-500 file list).
 import { useState } from "react";
@@ -20,6 +21,7 @@ export function ComposerAttachmentStrip(props: {
   readonly onRemove: (id: string) => void;
   readonly onRetry?: ((id: string) => void) | undefined;
 }) {
+  const t = useWebT();
   const { items, onRemove, onRetry } = props;
   const { resolvedTheme } = useTheme();
   const [expandedPreview, setExpandedPreview] = useState<ExpandedImagePreview | null>(null);
@@ -78,7 +80,7 @@ export function ComposerAttachmentStrip(props: {
                 <button
                   type="button"
                   className="h-full w-full cursor-zoom-in"
-                  aria-label={`Preview ${image.name}`}
+                  aria-label={t("composer.preview", { label: image.name })}
                   onClick={() => openImagePreview(image.id)}
                 >
                   <img
@@ -121,7 +123,7 @@ export function ComposerAttachmentStrip(props: {
                                   size="icon-micro"
                                   data-snapshot-context-trigger="true"
                                   className="pointer-events-auto shrink-0"
-                                  aria-label="View snapshot accessibility context"
+                                  aria-label={t("composer.snapshotAccessibility")}
                                   onClick={(event) => event.stopPropagation()}
                                 />
                               }
@@ -130,19 +132,19 @@ export function ComposerAttachmentStrip(props: {
                         >
                           <TextIcon className="size-3" aria-hidden="true" />
                         </TooltipTrigger>
-                        <TooltipPopup side="top">Snapshot context</TooltipPopup>
+                        <TooltipPopup side="top">{t("composer.snapshotContext")}</TooltipPopup>
                       </Tooltip>
                       <PopoverPopup side="top" align="center" width="md">
                         <div className="max-h-64 space-y-1.5 overflow-y-auto text-xs">
-                          <PopoverTitle>Snapshot context</PopoverTitle>
+                          <PopoverTitle>{t("composer.snapshotContext")}</PopoverTitle>
                           {snapShotContext.appName ? (
                             <div className="text-secondary-label">
-                              App: <span className="text-foreground">{snapShotContext.appName}</span>
+                              {t("composer.snapshotApp", { name: snapShotContext.appName })}
                             </div>
                           ) : null}
                           {snapShotContext.windowTitle ? (
                             <div className="text-secondary-label">
-                              Window: <span className="text-foreground">{snapShotContext.windowTitle}</span>
+                              {t("composer.snapshotWindow", { name: snapShotContext.windowTitle })}
                             </div>
                           ) : null}
                           <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded border border-border/70 bg-muted/45 p-2 font-mono text-2xs leading-4 text-foreground">
@@ -168,13 +170,13 @@ export function ComposerAttachmentStrip(props: {
                         size="icon-xs"
                         className="absolute bottom-1 left-1"
                         onClick={() => onRetry(image.id)}
-                        aria-label={`Retry upload for ${image.name}`}
+                        aria-label={t("composer.retryUpload", { name: image.name })}
                       />
                     }
                   >
                     <RefreshIcon />
                   </TooltipTrigger>
-                  <TooltipPopup side="top">{image.reason ?? "Upload failed"}</TooltipPopup>
+                  <TooltipPopup side="top">{image.reason ?? t("composer.uploadFailed")}</TooltipPopup>
                 </Tooltip>
               ) : image.status === "failed" ? (
                 <Tooltip>
@@ -182,14 +184,14 @@ export function ComposerAttachmentStrip(props: {
                     render={
                       <span
                         role="img"
-                        aria-label={image.reason ?? "Attachment failed"}
+                        aria-label={image.reason ?? t("composer.attachmentFailed")}
                         className="absolute bottom-1 left-1 inline-flex items-center justify-center rounded bg-background/85 p-0.5 text-destructive"
                       >
                         <CircleAlertIcon className="size-3" />
                       </span>
                     }
                   />
-                  <TooltipPopup side="top">{image.reason ?? "Attachment failed"}</TooltipPopup>
+                  <TooltipPopup side="top">{image.reason ?? t("composer.attachmentFailed")}</TooltipPopup>
                 </Tooltip>
               ) : null}
               <Button
@@ -197,7 +199,7 @@ export function ComposerAttachmentStrip(props: {
                 size="icon-xs"
                 className="absolute right-1 top-1"
                 onClick={() => onRemove(image.id)}
-                aria-label={`Remove ${image.name}`}
+                aria-label={t("composer.remove", { label: image.name })}
               >
                 <XIcon />
               </Button>
@@ -238,7 +240,7 @@ export function ComposerAttachmentStrip(props: {
                 {file.status === "uploading"
                   ? formatAttachmentUploadProgress(file.progress ?? 0)
                   : file.status === "failed"
-                    ? (file.reason ?? "Upload failed")
+                    ? (file.reason ?? t("composer.uploadFailed"))
                     : formatAttachmentSize(file.sizeBytes)}
               </span>
               {file.status === "failed" && file.retryable && onRetry ? (
@@ -249,20 +251,20 @@ export function ComposerAttachmentStrip(props: {
                         variant="ghost"
                         size="icon-xs"
                         onClick={() => onRetry(file.id)}
-                        aria-label={`Retry upload for ${file.name}`}
+                        aria-label={t("composer.retryUpload", { name: file.name })}
                       />
                     }
                   >
                     <RefreshIcon />
                   </TooltipTrigger>
-                  <TooltipPopup side="top">{file.reason ?? "Upload failed"}</TooltipPopup>
+                  <TooltipPopup side="top">{file.reason ?? t("composer.uploadFailed")}</TooltipPopup>
                 </Tooltip>
               ) : null}
               <Button
                 variant="ghost"
                 size="icon-xs"
                 onClick={() => onRemove(file.id)}
-                aria-label={`Remove ${file.name}`}
+                aria-label={t("composer.remove", { label: file.name })}
               >
                 <XIcon />
               </Button>

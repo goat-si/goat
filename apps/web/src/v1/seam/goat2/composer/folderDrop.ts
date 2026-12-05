@@ -1,3 +1,4 @@
+import { webT } from "../../../../i18n/index.ts";
 import { getDesktopPathForFile } from "../../../../desktop/useDesktopBridges.ts";
 import { createMentionChipAttrs, type ComposerChipInsertion } from "./composerChipNodes.tsx";
 import { toastManager } from "../../../components/ui/toast";
@@ -10,7 +11,7 @@ export function droppedFolderChip(folder: File): ComposerChipInsertion | null {
 }
 
 export function notifyFileAttachmentsUnavailable(reason?: string | null): void {
-  toastManager.add({ type: "error", title: reason || "This server does not support file attachments." });
+  toastManager.add({ type: "error", title: reason || webT("composer.attachmentsUnsupported") });
 }
 
 export function addComposerFolders({ folders, editor, remote }: {
@@ -20,15 +21,15 @@ export function addComposerFolders({ folders, editor, remote }: {
 }): void {
   if (folders.length === 0) return;
   if (remote) {
-    toastManager.add({ type: "error", title: "Folders can only be referenced on a server running on this computer" });
+    toastManager.add({ type: "error", title: webT("composer.foldersLocalOnly") });
     return;
   }
   for (const folder of folders) {
     const chip = droppedFolderChip(folder);
     if (!chip) {
-      toastManager.add({ type: "error", title: `Couldn't get the path of "${folder.name}"`, description: "Type the folder path with @ instead." });
+      toastManager.add({ type: "error", title: webT("composer.folderPathFailed", { name: folder.name }), description: webT("composer.folderPathHint") });
     } else if (!editor) {
-      toastManager.add({ type: "error", title: "Unable to add folder", description: "The composer is busy; try again once it is ready." });
+      toastManager.add({ type: "error", title: webT("composer.folderAddFailed"), description: webT("composer.folderBusy") });
       return;
     } else {
       editor.focusAtEnd();

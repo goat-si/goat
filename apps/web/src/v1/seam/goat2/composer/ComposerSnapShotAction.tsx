@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Composer SnapShot button, active-composer delivery target, and live capture feedback strip (S4-08).
 // Uses useSyncExternalStore + React 19 ref cleanup with zero useEffect/useMemo/useCallback hooks.
 import { useRef } from "react";
@@ -33,6 +34,7 @@ export function ComposerSnapShotButton(props: {
   readonly onCaptured: (result: SnapShotCaptureSuccess) => void;
   readonly focusComposer: () => void;
 }) {
+  const t = useWebT();
   const ui = useSnapShotUiState();
   const platform = getDesktopSnapShotPlatformInfo();
   // Off until Settings > SnapShots > Enable SnapShots is on (desktop SnapShot settings, default enabled: false in
@@ -46,12 +48,12 @@ export function ComposerSnapShotButton(props: {
       : "";
 
   const tooltipText = capturing
-    ? "Capturing snapshot… Press Esc to cancel"
+    ? t("composer.snapshotCapturingHint")
     : !platform.supported
-      ? (platform.unsupportedReason ?? "Snapshots are currently supported on macOS")
+      ? (platform.unsupportedReason ?? t("composer.snapshotUnsupported"))
       : shortcutHint
-        ? `Take snapshot (${shortcutHint})`
-        : "Take snapshot";
+        ? t("composer.snapshotShortcut", { shortcut: shortcutHint })
+        : t("composer.snapshotTake");
 
   const handleClick = () => {
     if (!props.canAttach || capturing) return;
@@ -77,7 +79,7 @@ export function ComposerSnapShotButton(props: {
             disabled={!props.canAttach || capturing}
             onPointerDown={(event) => event.preventDefault()}
             onClick={handleClick}
-            aria-label={capturing ? "Capturing snapshot" : "Take snapshot"}
+            aria-label={t(capturing ? "composer.snapshotCapturing" : "composer.snapshotTake")}
             aria-busy={capturing || undefined}
             className={cn(
               capturing && "animate-pulse text-primary",
@@ -98,6 +100,7 @@ export function ComposerSnapShotFeedbackBanner(props: {
   readonly onCaptured?: (result: SnapShotCaptureSuccess) => void;
   readonly focusComposer?: () => void;
 }) {
+  const t = useWebT();
   const ui = useSnapShotUiState();
   if (ui.status === "idle" || !ui.feedbackMessage) return null;
 
@@ -155,7 +158,7 @@ export function ComposerSnapShotFeedbackBanner(props: {
             onClick={() => void openSnapShotPermissionSettings("screen-recording")}
             className="cursor-pointer rounded px-1.5 py-0.5 font-medium underline underline-offset-2 hover:opacity-85 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
-            Open Screen Recording Settings
+            {t("settings.snapshots.screenRecording.open")}
           </button>
         ) : null}
         {canRetry ? (
@@ -165,7 +168,7 @@ export function ComposerSnapShotFeedbackBanner(props: {
             onClick={handleRetry}
             className="cursor-pointer rounded px-1.5 py-0.5 font-medium underline underline-offset-2 hover:opacity-85 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
-            Retry
+            {t("status.action.retry")}
           </button>
         ) : null}
         {!isCapturing ? (
@@ -174,7 +177,7 @@ export function ComposerSnapShotFeedbackBanner(props: {
             variant="ghost"
             size="icon-xs"
             data-snapshot-dismiss="true"
-            aria-label="Dismiss snapshot status"
+            aria-label={t("settings.snapshots.feedback.dismissAria")}
             onClick={dismissSnapShotFeedback}
           >
             <XIcon className="size-3" />

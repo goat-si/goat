@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Part 12 Visualize: 1-time opaque-origin srcdoc streaming widget frame for Web / Desktop.
 // Streams incremental HTML fragments over a prototype-hardened MessageChannel at 120ms throttle,
 // reveals on goat/ready (>=32px), grows monotonically in 72px steps (250ms debounce) with final
@@ -154,8 +155,9 @@ interface VisualRuntimeError {
 }
 
 export function LiveVisualFrame(props: LiveVisualFrameProps) {
+  const t = useWebT();
   const mode: WidgetDisplayMode = props.mode === "wide" ? "wide" : "inline";
-  const displayTitle = props.title?.trim() || "Live visual";
+  const displayTitle = props.title?.trim() || t("chat.liveVisual");
   const theme = useHtmlRenderTheme();
   const isDraggingFiles = useWindowFileDragActive();
 
@@ -245,7 +247,7 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
         if (isEnvironmentUrlUnreachableError(cause)) {
           toastManager.add({
             type: "error",
-            title: "Unable to open link",
+            title: t("chat.visualOpenFailed"),
             description: cause.message,
           });
         } else {
@@ -446,7 +448,7 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
       portRef.current = null;
       setRuntimeError({
         kind: "runtime",
-        message: "Blocked unexpected frame navigation; bridge revoked.",
+        message: t("chat.visualNavigationBlocked"),
       });
       setErrorDismissed(false);
       return;
@@ -513,7 +515,7 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
               data-visual-skeleton="true"
               className="absolute inset-0 flex items-center justify-center rounded-[var(--radius)] border border-border bg-muted/40 text-xs text-muted-foreground"
             >
-              Rendering {displayTitle}…
+              {t("chat.visualRenderingTitle", { title: displayTitle })}
             </div>
           ) : null}
           <iframe
@@ -540,7 +542,7 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
                 render={
                   <Button
                     type="button"
-                    aria-label="Open full screen"
+                    aria-label={t("chat.visualFullScreen")}
                     size="icon-xs"
                     variant="outline"
                     className="bg-card/95"
@@ -550,7 +552,7 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
               >
                 <Maximize2Icon className="size-3.5" />
               </TooltipTrigger>
-              <TooltipPopup side="left">Open full screen</TooltipPopup>
+              <TooltipPopup side="left">{t("chat.visualFullScreen")}</TooltipPopup>
             </Tooltip>
           </div>
         </div>
@@ -563,13 +565,13 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
           style={{ height }}
         >
           <span className="font-medium text-foreground">{displayTitle}</span>
-          <span>Click or scroll back to restore visual</span>
+          <span>{t("chat.visualRestore")}</span>
         </button>
       )}
 
       {bounded.truncated ? (
         <div className="mt-1 text-[11px] text-muted-foreground">
-          Visual truncated at 256 KiB stream budget.
+          {t("chat.visualTruncated")}
         </div>
       ) : null}
 
@@ -582,19 +584,19 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
           <div className="flex min-w-0 items-center gap-1.5">
             <TriangleAlertIcon className="size-3.5 shrink-0 text-destructive" />
             <span className="truncate text-muted-foreground">
-              Visual error: {runtimeError.message}
+              {t("chat.visualError", { error: runtimeError.message })}
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1">
             <Button type="button" size="xs" variant="outline" onClick={triggerFixVisual}>
               <WrenchIcon className="size-3" />
-              <span>Fix visual</span>
+              <span>{t("chat.visualFix")}</span>
             </Button>
             <Button
               type="button"
               size="icon-xs"
               variant="ghost"
-              aria-label="Dismiss visual error"
+              aria-label={t("chat.visualDismiss")}
               onClick={() => setErrorDismissed(true)}
             >
               <XIcon className="size-3" />
