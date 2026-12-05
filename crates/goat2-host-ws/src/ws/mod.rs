@@ -2809,6 +2809,7 @@ async fn host_status(
                         pressure: value.pressure.clone(),
                         disk: value.disk.clone(),
                         admission: value.admission.clone(),
+                        folders_not_responding: value.folders_not_responding.clone(),
                         // R-D phones: present when this host keeps a phone list, the same test subscribe_phones uses;
                         // without it the desktop's Settings > Devices pairing section stays Planned (apps/web DevicesSection).
                         phones: host.phones().map(|_| goat2_contracts::PhoneCapacity {
@@ -13431,6 +13432,7 @@ mod tests {
                     waiting_thread_ids: Vec::new(),
                     max_runs: None,
                 },
+                folders_not_responding: Vec::new(),
             }),
             cached: None,
             work: Some(goat2_contracts::FleetMachineWork {
