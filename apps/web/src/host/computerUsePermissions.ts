@@ -53,6 +53,7 @@ export type HostCapabilityField =
   | "remoteSettings"
   | "remoteThreadContext"
   | "sshConnect"
+  | "machineIdentity"
   | "hostStatus";
 
 type HostCapabilityFrame = Pick<
@@ -70,6 +71,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   remoteSettings: null,
   remoteThreadContext: null,
   sshConnect: null,
+  machineIdentity: null,
   hostStatus: null,
 };
 
@@ -172,6 +174,7 @@ export class HostCapabilityFeed {
       remoteSettings: value === null ? (errored ? false : null) : value.remoteSettings === true,
       remoteThreadContext: value === null ? (errored ? false : null) : value.remoteThreadContext === true,
       sshConnect: value === null ? null : value.sshConnect === true,
+      machineIdentity: value === null ? null : value.machineIdentity === true,
       hostStatus: value === null ? null : true,
     };
     for (const [cb, field] of this.watchers) cb(this.enabled[field]);

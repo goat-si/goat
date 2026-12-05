@@ -35,6 +35,7 @@ pub use goat2_host_core::forge;
 pub use goat2_host_core::gateway;
 pub use goat2_host_core::grants;
 pub use goat2_host_core::html_render;
+pub use goat2_host_core::identity;
 pub mod http_guard;
 pub use goat2_host_core::keep_awake;
 pub use goat2_host_core::lifecycle;

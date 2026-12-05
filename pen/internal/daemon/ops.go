@@ -16,6 +16,30 @@ import (
 
 func (d *Daemon) selfKey() string { return ident.B64.EncodeToString(d.id.SignPub) }
 
+// setOwner signs a new owner record with name (Pen 2 meshes only) and pushes it. The current record's account
+// binding and avatar are kept; the same name again signs nothing.
+func (d *Daemon) setOwner(name string) error {
+	if !mesh.ValidOwnerName(name) {
+		return errors.New("invalid owner name: 1 to 64 characters, not blank, no control characters")
+	}
+	profile := mesh.OwnerProfile{OwnerName: name}
+	if o := d.view().Owner; o != nil {
+		if o.OwnerName == name {
+			return nil
+		}
+		profile.AccountID, profile.Avatar = o.AccountID, o.Avatar
+	}
+	if _, err := d.mesh().SetOwnerProfile(d.id, profile, d.now().UnixMilli()); err != nil {
+		if errors.Is(err, mesh.ErrOwnerRequiresV2) {
+			return errors.New("this mesh has no owner name: it was made by an older Pen")
+		}
+		return err
+	}
+	d.viewChanged()
+	d.spawn(func() { d.pushAll(d.runCtx) })
+	return nil
+}
+
 // revoke signs a revoke of subject (a member's signPub) and pushes it. A key already revoked can
 // still be revoked as compromised: a machine found stolen after it left must lose the keys it
 // admitted and the records it signed.
