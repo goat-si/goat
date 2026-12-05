@@ -676,41 +676,6 @@ fn a_rebuild_writes_no_row_for_a_log_whose_identity_cannot_be_read() {
     assert!(store.card(&tid("t")).unwrap().is_some());
 }
 
-/// Review R1 P1-4: whether an unfinished create committed is decided only from a handle whose
-/// identity was read; without one the folder and the creation intent stay. At 682014fef59 the
-/// create was abandoned (folder and row removed) from an unchecked read.
-#[test]
-fn an_unfinished_create_is_kept_when_its_logs_identity_cannot_be_read() {
-    let dir = tempfile::tempdir().unwrap();
-    {
-        let (store, _) = open(dir.path());
-        let _ = testing::create_thread_stopping_after(&store, tid("t"), created("t", "/w"), 3);
-        testing::crash(store);
-    }
-    assert!(log_path(dir.path(), "t").exists());
-    let (store, report) = Store::open(
-        dir.path(),
-        StoreOptions {
-            faults: Faults {
-                fail_file_id: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    )
-    .expect("the store opens");
-    assert!(
-        report.abandoned_creates.is_empty(),
-        "{:?}",
-        report.abandoned_creates
-    );
-    drop(store);
-    assert!(log_path(dir.path(), "t").exists(), "the folder was removed");
-    assert_eq!(index_rows(dir.path()), vec!["t".to_string()]);
-    let (_store, report) = open(dir.path());
-    assert_eq!(report.abandoned_creates, vec!["t".to_string()]);
-}
-
 /// Review R2 P1-3: a read-only open never opens cards.sqlite (another process may be writing it;
 /// an immutable read would not see that). The rows come from the thread folders, so an index row
 /// whose folder is gone is not served. At a1881959aa6 a complete index was read (immutable) and the

@@ -2279,7 +2279,6 @@ version = "0.0.0"
 dependencies = [
  "goat2-contracts",
  "goat2-secret-redaction",
- "goat2-thread-store",
  "libc",
  "rusqlite",
  "serde",

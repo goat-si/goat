@@ -9,7 +9,8 @@ publish = false
 
 [features]
 # Crash-test hooks that write thread data without the write gate (testing::create_thread_stopping_after).
-# Off in product builds; this crate's own tests turn it on through the dev-dependency below.
+# Off in product builds and enabled by no crate: this crate's tests reach the hook through cfg(test)
+# (src/crash_create_tests.rs), so the crate needs no self dev-dependency (scripts/check-layers.py).
 testing = []
 
 [dependencies]
@@ -32,7 +33,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 
 [dev-dependencies]
 tempfile = "3"
-goat2-thread-store = { path = ".", features = ["testing"] }
 
 # Layer 0: the crates under the goat2-host split (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
