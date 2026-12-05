@@ -1,9 +1,11 @@
 //! The fast tier of a bot turn (PRD bot redesign 4.1 #4): a deterministic check, in no time and
 //! without a model, of whether a person's message is small talk or a quick question the bot can
 //! answer at once from the conversation. A fast-tier turn gets a one-line hint in the engine text
-//! ([FAST_TIER_HINT]) so the session answers in one reply with no tool calls. Nothing else
-//! changes: the bot's model and options stay what the person chose (S5c-C1a, no silent
-//! downgrade), and the person's words in the log stay as sent.
+//! ([FAST_TIER_HINT]) so the session answers in its final message with no tool calls at all:
+//! [super::guards::run_finished] delivers that message as the result, so the reply takes one
+//! model round trip (a goat_send_to_user call would need a second one, which wrote filler such as
+//! "전송했습니다."). Nothing else changes: the bot's model and options stay what the person chose
+//! (S5c-C1a, no silent downgrade), and the person's words in the log stay as sent.
 //!
 //! A message is fast tier only when every signal says so: at most 280 characters and 4 lines,
 //! no code fence, URL or file path, no word that asks for work (code, files, tools, a routine,
@@ -19,7 +21,7 @@ pub const MAX_LINES: usize = 4;
 pub const MAX_CONTEXT_RATIO: f64 = 0.60;
 
 /// The hint a fast-tier turn carries ahead of the person's message (engine text only).
-pub const FAST_TIER_HINT: &str = "[Quick message: if this conversation already answers it, reply now with one goat_send_to_user {kind: \"result\"} and no other tool calls.]";
+pub const FAST_TIER_HINT: &str = "[Quick message: if this conversation already answers it, reply now in one short message as your final message, with no tool calls (do not call goat_send_to_user): GOAT delivers your final message.]";
 
 /// What the classifier looks at.
 #[derive(Debug, Clone, Copy, PartialEq)]

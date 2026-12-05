@@ -76,6 +76,28 @@ fn code_paths_urls_and_work_requests_are_standard() {
     }
 }
 
+/// Short Korean greetings and their jamo shorthand (real-device repro 2026-12-06: "하이",
+/// "ㅎㅇㅎㅇ") are fast tier, so they get the direct-reply hint.
+#[test]
+fn short_korean_greetings_and_jamo_shorthand_are_fast_tier() {
+    for text in [
+        "하이",
+        "ㅎㅇ",
+        "ㅎㅇㅎㅇ",
+        "안녕",
+        "안뇽",
+        "안녕하세요",
+        "ㅎㅇㅎㅇ!",
+        "하이 ㅋㅋ",
+    ] {
+        assert_eq!(
+            classify_fast_tier(&person(text)),
+            TurnTier::FastTier,
+            "{text:?}"
+        );
+    }
+}
+
 #[test]
 fn long_or_many_lines_are_standard() {
     let long = "a".repeat(MAX_CHARS + 1);
@@ -120,12 +142,25 @@ fn attachments_tools_last_turn_full_context_and_other_senders_are_standard() {
 }
 
 #[test]
-fn the_hint_goes_before_the_persons_words_and_names_one_result() {
+fn the_hint_goes_before_the_persons_words_and_asks_for_a_direct_reply_with_no_tool_call() {
     let text = with_hint("안녕");
     assert!(text.starts_with(FAST_TIER_HINT));
     assert!(text.ends_with("\n\n안녕"));
-    assert!(FAST_TIER_HINT.contains("goat_send_to_user {kind: \"result\"}"));
-    assert!(FAST_TIER_HINT.contains("no other tool calls"));
+    // A tool call costs a second model round trip and a filler line ("전송했습니다."): the
+    // quick reply is the final message itself, which GOAT delivers.
+    assert!(
+        FAST_TIER_HINT.contains("as your final message"),
+        "{FAST_TIER_HINT}"
+    );
+    assert!(FAST_TIER_HINT.contains("no tool calls"), "{FAST_TIER_HINT}");
+    assert!(
+        FAST_TIER_HINT.contains("do not call goat_send_to_user"),
+        "{FAST_TIER_HINT}"
+    );
+    assert!(
+        !FAST_TIER_HINT.contains("goat_send_to_user {kind"),
+        "the hint must not ask for a goat_send_to_user call: {FAST_TIER_HINT}"
+    );
     // The hint never names a model or asks for a cheaper one (S5c-C1a, no silent downgrade).
     for word in ["model", "mini", "cheaper", "smaller"] {
         assert!(!FAST_TIER_HINT.to_lowercase().contains(word), "{word}");

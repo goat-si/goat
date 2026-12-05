@@ -917,6 +917,11 @@ async fn hello_gets_one_answer_and_the_first_turn_carries_the_brief() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].kind, NotifyKind::Result);
     assert_eq!(sent[0].text, "Hi! What can I do for you?");
+    assert_eq!(
+        sent[0].source,
+        Some(goat2_contracts::NotificationSource::Session)
+    );
+    assert!(sent[0].run_id.is_some(), "{sent:?}");
 }
 
 #[tokio::test]
@@ -950,6 +955,11 @@ async fn ack_first_then_result_and_no_second_ack() {
     assert_eq!(sent[0].kind, NotifyKind::Ack);
     assert_eq!(sent[1].kind, NotifyKind::Result);
     assert_eq!(sent[1].text, "I'll report when it is done.");
+    // The final answer written as the last message goes out as the session's own result.
+    assert_eq!(
+        sent[1].source,
+        Some(goat2_contracts::NotificationSource::Session)
+    );
 }
 
 #[tokio::test]
@@ -4966,6 +4976,83 @@ async fn a_quick_message_carries_the_fast_tier_hint_and_the_model_stays() {
     assert_eq!(
         t.host.store().card(&id).unwrap().engine.model_selection,
         model
+    );
+}
+
+/// Real-device repro 2026-12-06: "하이" and "ㅎㅇㅎㅇ" answered in the final message, with no
+/// tool call, reach the person as exactly one result each (source session, the run's id), and
+/// the quick one carries the hint that asks for that direct reply.
+#[tokio::test]
+async fn korean_greetings_answered_directly_get_exactly_one_session_result_each() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "kg-1", "하이").await;
+    eventually("first turn", || t.fake.turn_texts(&id).len() == 1).await;
+    t.fake
+        .finish_turn(&id, "안녕하세요! GOAT입니다. 😊 무엇을 도와드릴까요?");
+    settled(&t, &id).await;
+    say(&t, &id, "kg-2", "ㅎㅇㅎㅇ").await;
+    eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
+    let quick = t.fake.turn_texts(&id)[1].clone();
+    assert_eq!(quick, with_hint("ㅎㅇㅎㅇ"));
+    assert!(quick.contains("do not call goat_send_to_user"), "{quick}");
+    t.fake
+        .finish_turn(&id, "ㅎㅇㅎㅇ! 안녕하세요, 무엇을 도와드릴까요?");
+    settled(&t, &id).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let sent = notified(&t, &id);
+    let texts: Vec<_> = sent.iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "안녕하세요! GOAT입니다. 😊 무엇을 도와드릴까요?",
+            "ㅎㅇㅎㅇ! 안녕하세요, 무엇을 도와드릴까요?"
+        ],
+        "{sent:?}"
+    );
+    for n in &sent {
+        assert_eq!(n.kind, NotifyKind::Result, "{n:?}");
+        assert_eq!(
+            n.source,
+            Some(goat2_contracts::NotificationSource::Session),
+            "{n:?}"
+        );
+        assert!(n.run_id.is_some(), "{n:?}");
+    }
+    assert_eq!(goat2_host::bot::guards::tracked(&t.host), (0, 0));
+}
+
+/// A reply already sent with goat_send_to_user {kind: "result"} is never sent again at the run's
+/// end, and a filler final message after it ("전송했습니다.") never reaches the person. Nor does
+/// a distinct final answer after a mid-turn result: that is why the rules say a turn that sent a
+/// result by tool sends its later results by tool too.
+#[tokio::test]
+async fn a_result_sent_by_tool_is_not_sent_again_and_a_filler_final_message_stays_out() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "tf-1", "하이").await;
+    eventually("running", || running(&t, &id)).await;
+    reply(&t, &id, "안녕하세요! GOAT입니다.").await;
+    t.fake.finish_turn(&id, "전송했습니다.");
+    settled(&t, &id).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let sent = notified(&t, &id);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].kind, NotifyKind::Result);
+    assert_eq!(sent[0].text, "안녕하세요! GOAT입니다.");
+    assert_eq!(goat2_host::bot::guards::tracked(&t.host), (0, 0));
+    say(&t, &id, "tf-2", "how is the build").await;
+    eventually("running again", || running(&t, &id)).await;
+    reply(&t, &id, "The first half passed.").await;
+    t.fake.emit(&id, command_item(&t, &id, "cargo build"));
+    t.fake.finish_turn(&id, "The whole build passes.");
+    settled(&t, &id).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let texts: Vec<_> = notified(&t, &id).into_iter().map(|n| n.text).collect();
+    assert_eq!(
+        texts,
+        ["안녕하세요! GOAT입니다.", "The first half passed."],
+        "a final message after a tool result is not delivered"
     );
 }
 
