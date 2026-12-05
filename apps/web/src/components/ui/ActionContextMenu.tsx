@@ -41,9 +41,11 @@ export function ActionContextMenu({
       />
       <MenuPopup aria-label={label} align="start" width="content" className="min-w-40">
         {groups
-          .filter((group) => group.length > 0)
+          .filter(
+            (group): group is readonly [ContextAction, ...ContextAction[]] => group.length > 0,
+          )
           .map((group, index) => (
-            <Fragment key={group[0]!.id}>
+            <Fragment key={group[0].id}>
               {index > 0 && <MenuSeparator />}
               {group.map((action) => (
                 <MenuItem key={action.id} disabled={action.disabled} onClick={action.onSelect}>

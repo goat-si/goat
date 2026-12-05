@@ -525,21 +525,6 @@ describe("ChatMarkdown streaming", () => {
   );
 });
 describe("ChatMarkdown workspace file opens", () => {
-  it("opens a Super Room code citation at its line without a thread", async () => {
-    setup();
-    const preview = vi.fn();
-    await using screen = await render(
-      <ChatMarkdown
-        cwd="/workspace/project"
-        environmentId={EnvironmentId.make("workspace")}
-        text="[ledger.mjs](/workspace/project/ledger.mjs:8)"
-        onPreviewFile={preview}
-      />,
-    );
-    await act(async () => screen.container.querySelector("a")!.click());
-    await vi.waitFor(() => expect(preview).toHaveBeenCalledExactlyOnceWith("ledger.mjs", 8));
-  });
-
   it("opens a link in the checkout used by the markdown", async () => {
     setup();
     const scratchThread = { ...threadRef, threadId: ThreadId.make("scratch-thread") };

@@ -1,7 +1,7 @@
 import { isSameOriginRendererNavigation } from "./rendererNavigation.ts";
-export { isSameOriginRendererNavigation } from "./rendererNavigation.ts";
+import { attachRoomFilePreviewBounds } from "./roomFilePreviewBounds.ts";
 import { contextMenuLabels } from "./contextMenuLabels.ts";
-import { browserContextMenuPrefix } from "./browserContextMenu.ts";
+import { browserContextMenuPrefix, parseMailtoAddress } from "./browserContextMenu.ts";
 import * as StackPopout from "../preview/PreviewSessionPopout.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -28,7 +28,6 @@ import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import {
   MENU_ACTION_CHANNEL,
-  ROOM_FILE_PREVIEW_WIDTH_CHANNEL,
   QUIT_SHORTCUT_CHANNEL,
   SNAP_SHOT_EVENT_CHANNEL,
   TRACKPAD_SCROLL_BEGIN_CHANNEL,
@@ -49,8 +48,7 @@ import {
   getInitialWindowBackgroundColor,
   getWindowTitleBarOptions,
   materialOptionsWithTitleBar,
-  MACOS_WORKSPACE_TOPBAR_HEIGHT,
-  MACOS_WINDOW_BUTTON_RADIUS,
+  syncMacosWindowButtons,
 } from "./DesktopWindowAppearance.ts";
 import * as DesktopWindowMaterial from "./material/DesktopWindowMaterial.ts";
 import type { DisplayBounds } from "./DesktopWindowBounds.ts";
@@ -64,32 +62,6 @@ import {
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
 import { attachMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeaders.ts";
-
-function parseMailtoAddress(rawUrl: string): Option.Option<string> {
-  let url: URL;
-  try {
-    url = new URL(rawUrl);
-  } catch {
-    return Option.none();
-  }
-  if (url.protocol !== "mailto:" || url.pathname === "") return Option.none();
-  try {
-    return Option.some(decodeURIComponent(url.pathname));
-  } catch {
-    return Option.some(url.pathname);
-  }
-}
-
-function syncMacosWindowButtons(window: Electron.BrowserWindow): void {
-  if (window.isDestroyed() || window.isFullScreen()) return;
-  window.setWindowButtonPosition({
-    x: 16,
-    y: Math.round(
-      (MACOS_WORKSPACE_TOPBAR_HEIGHT * window.webContents.getZoomFactor()) / 2 -
-        MACOS_WINDOW_BUTTON_RADIUS,
-    ),
-  });
-}
 
 const MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS = 500;
 const DEVELOPMENT_LOAD_RETRY_DELAYS_MS = [100, 250, 500, 1_000, 2_000] as const;
@@ -367,47 +339,7 @@ export const make = Effect.gen(function* () {
       readonly bounds: DesktopAppSettings.DesktopWindowBounds;
       readonly isMaximized: boolean;
     } | null = null;
-    let previewRequested = false;
-    let boundsBeforePreview: Electron.Rectangle | null = null;
-    function setRoomFilePreviewOpen(open: boolean) {
-      previewRequested = open;
-      if (
-        window.isDestroyed() ||
-        window.isMaximized() ||
-        window.isFullScreen() ||
-        window.isMinimized()
-      )
-        return;
-      if (!open) {
-        if (boundsBeforePreview) window.setBounds(boundsBeforePreview);
-        boundsBeforePreview = null;
-        return;
-      }
-      if (boundsBeforePreview) return;
-      const bounds = window.getBounds();
-      const area = Electron.screen.getDisplayMatching(bounds).workArea;
-      const width = Math.min(bounds.width + 384, area.width);
-      if (width <= bounds.width) return;
-      boundsBeforePreview = bounds;
-      window.setBounds({
-        ...bounds,
-        width,
-        x: Math.max(area.x, Math.min(bounds.x, area.x + area.width - width)),
-      });
-    }
-    window.webContents.on("ipc-message", (event, channel, open: unknown) => {
-      if (
-        channel === ROOM_FILE_PREVIEW_WIDTH_CHANNEL &&
-        event.senderFrame === window.webContents.mainFrame &&
-        typeof open === "boolean" &&
-        isSameOriginRendererNavigation({
-          applicationUrl,
-          navigationUrl: window.webContents.getURL(),
-        })
-      ) {
-        setRoomFilePreviewOpen(open);
-      }
-    });
+    const previewBounds = attachRoomFilePreviewBounds(window, applicationUrl);
     const readPersistableState = () => {
       if (window.isDestroyed()) {
         return null;
@@ -419,7 +351,7 @@ export const make = Effect.gen(function* () {
       }
       const isMaximized = window.isMaximized();
       const bounds =
-        boundsBeforePreview ??
+        previewBounds.normalBounds ??
         (window.isFullScreen() || isMaximized
           ? normalBoundsOnWindowDisplay(
               window.getNormalBounds(),
@@ -724,16 +656,16 @@ export const make = Effect.gen(function* () {
     });
     if (environment.platform !== "darwin")
       window.on("leave-full-screen", () => {
-        setRoomFilePreviewOpen(previewRequested);
+        previewBounds.refresh();
       });
     window.on("restore", () => {
-      setRoomFilePreviewOpen(previewRequested);
+      previewBounds.refresh();
     });
     window.on("resize", scheduleBoundsPersist);
     window.on("move", scheduleBoundsPersist);
     window.on("maximize", scheduleBoundsPersist);
     window.on("unmaximize", () => {
-      setRoomFilePreviewOpen(previewRequested);
+      previewBounds.refresh();
       scheduleBoundsPersist();
     });
     window.on("close", () => {
@@ -751,7 +683,7 @@ export const make = Effect.gen(function* () {
         window.webContents.send(WINDOW_FULLSCREEN_STATE_CHANNEL, true);
       });
       window.on("leave-full-screen", () => {
-        setRoomFilePreviewOpen(previewRequested);
+        previewBounds.refresh();
         syncMacosWindowButtons(window);
         window.webContents.send(WINDOW_FULLSCREEN_STATE_CHANNEL, false);
       });
@@ -801,7 +733,7 @@ export const make = Effect.gen(function* () {
     };
 
     window.webContents.on("did-start-navigation", (details) => {
-      if (details.isMainFrame && !details.isSameDocument) setRoomFilePreviewOpen(false);
+      if (details.isMainFrame && !details.isSameDocument) previewBounds.close();
     });
     window.webContents.on("did-finish-load", () => {
       if (

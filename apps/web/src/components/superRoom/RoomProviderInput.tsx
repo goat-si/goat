@@ -100,9 +100,11 @@ export function RoomProviderInput({
             e.preventDefault();
             const next =
               (active + (e.key === "ArrowDown" ? 1 : -1) + candidates.length) % candidates.length;
+            const candidate = candidates[next];
+            if (!candidate) return;
             setIndex(next);
             document
-              .getElementById(listId + candidates[next]!.handle)
+              .getElementById(listId + candidate.handle)
               ?.scrollIntoView({ block: "nearest" });
           } else if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();

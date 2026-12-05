@@ -1126,15 +1126,7 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
 });
 export type OrchestrationV2RuntimeRequest = typeof OrchestrationV2RuntimeRequest.Type;
 
-/** A provider's terminal acknowledgement can omit the decision already recorded by the user. */
-export function retainApprovalDecision(
-  requests: readonly OrchestrationV2RuntimeRequest[],
-  next: OrchestrationV2RuntimeRequest,
-): OrchestrationV2RuntimeRequest {
-  if (next.status !== "resolved" || next.decision !== undefined) return next;
-  const decision = requests.find((request) => request.id === next.id)?.decision;
-  return decision === undefined ? next : { ...next, decision };
-}
+export { retainApprovalDecision } from "./retainApprovalDecision.ts";
 
 /** Why GOAT compacted a thread on its own, on the `/compact` it sent. */
 export const OrchestrationV2IdleCompaction = Schema.Literals(["beforeCacheExpires", "onReturn"]);

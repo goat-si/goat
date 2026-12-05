@@ -129,6 +129,7 @@ import { V2EventTimelineRow } from "./TimelineV2EventRow";
 import { useTimelineEndPin } from "./useTimelineEndPin";
 import { startTimelinePositionRestore } from "./useTimelinePositionRestore";
 import {
+  resolveTimelineEndInset,
   attachTimelineViewport,
   nextListOpening,
   type TimelineListOpening,
@@ -137,14 +138,6 @@ import {
 import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
-// A floating preview over the lower half of a narrow chat covers the timeline's last rows,
-// so the end must scroll them above it as it does for the composer.
-function resolveTimelineEndInset(composerInset: number, canvas: ReturnType<typeof useChatCanvas>) {
-  const frame = canvas?.layout.overlapsChat ? canvas.layout.frame : null;
-  const height = canvas?.container.height ?? 0;
-  if (!frame || frame.y + frame.height / 2 < height / 2) return composerInset;
-  return Math.max(composerInset, Math.ceil(height - frame.y));
-}
 const EMPTY_TIMELINE_SKILLS: ReadonlyArray<ServerProviderSkill> = [];
 const TIMELINE_MAINTAIN_SCROLL_AT_END = {
   animated: false,

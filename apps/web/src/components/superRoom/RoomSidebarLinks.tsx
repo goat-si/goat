@@ -1,3 +1,4 @@
+import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
 import { roomDisplayName, roomErrorText } from "./roomText";
 import { useEffect, useState } from "react";
 import { AuthOrchestrationOperateScope } from "@goat/contracts";
@@ -65,6 +66,7 @@ export function RoomSidebarLinks({
   );
   const pins = savedPins ?? legacyPins;
   // Import once. An explicitly empty list means the user has unpinned every room.
+  // oxlint-disable-next-line goat/react-effect-budget -- Migrate locally stored pins when persisted client settings become available.
   useEffect(() => {
     if (savedPins === undefined && legacyPins.length)
       void updateClientSettingsWith((current) =>
@@ -166,9 +168,10 @@ export function RoomSidebarLinks({
             className="mx-1 flex select-none min-h-9 items-center gap-2 rounded-md px-2 text-sm font-medium hover:bg-sidebar-row-hover"
           >
             <MessagesSquareIcon className="size-4 shrink-0" aria-hidden="true" />
-            <span className="min-w-0 truncate" title={name}>
-              {name}
-            </span>
+            <Tooltip>
+              <TooltipTrigger render={<span className="min-w-0 truncate" />}>{name}</TooltipTrigger>
+              <TooltipPopup>{name}</TooltipPopup>
+            </Tooltip>
             {pinned && !archived && (
               <PinIcon
                 aria-hidden="true"

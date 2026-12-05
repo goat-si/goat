@@ -315,7 +315,7 @@ import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { useReplyBannerItems } from "./composerReply";
 import { useComposerReplyTarget } from "./composerReplyTarget";
-import type { ChatComposerHandle } from "./chatComposerHandle";
+import type { ChatComposerHandle, ComposerPendingProgress } from "./chatComposerHandle";
 
 export type { ChatComposerHandle };
 
@@ -371,19 +371,7 @@ export interface ChatComposerProps {
   activePendingApproval: PendingApproval | null;
   pendingApprovals: PendingApproval[];
   pendingUserInputs: PendingUserInput[];
-  activePendingProgress: {
-    questionIndex: number;
-    isLastQuestion: boolean;
-    canAdvance: boolean;
-    customAnswer: string;
-    activeQuestion: {
-      id: string;
-      options: ReadonlyArray<unknown>;
-      initialAnswer?: string | undefined;
-      multiSelect?: boolean | undefined;
-      allowCustomAnswer?: boolean | undefined;
-    } | null;
-  } | null;
+  activePendingProgress: ComposerPendingProgress | null;
   activePendingResolvedAnswers: Record<string, unknown> | null;
   activePendingIsResponding: boolean;
   activePendingDraftAnswers: Record<string, PendingUserInputDraftAnswer>;

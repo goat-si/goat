@@ -23,3 +23,5 @@ export const roomRpcHandlers = Effect.gen(function* () {
         : Effect.fail(unavailableRoom),
   });
 });
+
+export { SuperRoomService };

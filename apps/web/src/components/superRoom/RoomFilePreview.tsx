@@ -1,3 +1,4 @@
+import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
 import { roomErrorText } from "./roomText";
 import type { EnvironmentId } from "@goat/contracts";
 import { useGT } from "gt-react";
@@ -34,9 +35,12 @@ export default function RoomFilePreview({
       }}
     >
       <header className="flex items-center gap-2 border-b border-border px-3 py-2">
-        <h2 title={path} className="min-w-0 flex-1 truncate font-mono text-xs">
-          {path}
-        </h2>
+        <Tooltip>
+          <TooltipTrigger render={<h2 className="min-w-0 flex-1 truncate font-mono text-xs" />}>
+            {path}
+          </TooltipTrigger>
+          <TooltipPopup>{path}</TooltipPopup>
+        </Tooltip>
         {line && <span className="text-xs text-muted-foreground">L{line}</span>}
         <Button
           autoFocus

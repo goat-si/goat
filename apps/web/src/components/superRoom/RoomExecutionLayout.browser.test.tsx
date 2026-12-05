@@ -38,6 +38,7 @@ it("gives code half of a wide room and stacks it below a narrow conversation", a
       handle.dispatchEvent(new PointerEvent("pointermove", { ...pointer, clientX: from - 140 }));
       handle.dispatchEvent(new PointerEvent("pointerup", { ...pointer, clientX: from - 140 }));
     });
+    expect(capture).toHaveBeenCalledWith(1);
     expect(bounds().width).toBeCloseTo(860, -1);
     expect(
       screen.getByRole("button").element().parentElement!.getBoundingClientRect().width,

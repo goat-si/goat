@@ -47,45 +47,6 @@ const captureOne = DesktopSnapShotId.make("11111111-1111-4111-8111-111111111111"
 const captureTwo = DesktopSnapShotId.make("22222222-2222-4222-8222-222222222222");
 
 describe("DesktopWindow", () => {
-  it("rejects renderer navigations whose origin only serializes as null", () => {
-    for (const applicationUrl of ["goat://app/", "goat-dev://app/"]) {
-      assert.isTrue(
-        DesktopWindow.isSameOriginRendererNavigation({
-          applicationUrl,
-          navigationUrl: `${applicationUrl}threads?id=1#latest`,
-        }),
-        applicationUrl,
-      );
-    }
-    for (const navigationUrl of [
-      "goat://other/",
-      "goat://app.example/",
-      "goat://app:8080/",
-      "goat://user@other/",
-      "goat:app",
-      "goat-dev://app/",
-      "file:///etc/passwd",
-      "data:text/html,<p>hi</p>",
-      "javascript:alert(1)",
-      "about:blank",
-      "blob:goat://app/0b5e2c4a",
-    ]) {
-      assert.isFalse(
-        DesktopWindow.isSameOriginRendererNavigation({
-          applicationUrl: "goat://app/",
-          navigationUrl,
-        }),
-        navigationUrl,
-      );
-    }
-    assert.isFalse(
-      DesktopWindow.isSameOriginRendererNavigation({
-        applicationUrl: "data:text/html,app",
-        navigationUrl: "data:text/html,other",
-      }),
-    );
-  });
-
   it.effect(
     "opens and reopens the window without backend readiness when local execution is disabled",
     () =>

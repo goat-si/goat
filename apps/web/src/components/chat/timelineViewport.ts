@@ -1,3 +1,4 @@
+import type { useChatCanvas } from "./ChatCanvasContext";
 import { registerCommands } from "../../shortcuts/dispatcher";
 import {
   eventPathContainsSelector,
@@ -249,4 +250,16 @@ export function transitionTimelineFollow(
       // streamed chunk before the follow scroll catches up.
       return state.mode === "released" && state.atEnd ? { mode: "released", atEnd: false } : state;
   }
+}
+
+// A floating preview over the lower half of a narrow chat covers the timeline's last rows,
+// so the end must scroll them above it as it does for the composer.
+export function resolveTimelineEndInset(
+  composerInset: number,
+  canvas: ReturnType<typeof useChatCanvas>,
+) {
+  const frame = canvas?.layout.overlapsChat ? canvas.layout.frame : null;
+  const height = canvas?.container.height ?? 0;
+  if (!frame || frame.y + frame.height / 2 < height / 2) return composerInset;
+  return Math.max(composerInset, Math.ceil(height - frame.y));
 }

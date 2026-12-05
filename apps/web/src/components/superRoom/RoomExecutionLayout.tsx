@@ -3,7 +3,6 @@ import {
   useContext,
   useState,
   useEffect,
-  useCallback,
   type CSSProperties,
   type ReactNode,
 } from "react";
@@ -23,17 +22,18 @@ export function RoomExecutionLayout({ children }: { children: ReactNode }) {
   const [selected, select] = useState<string | null>(null);
   const [rowWidth, setRowWidth] = useState(0);
   const sideBySideFile = selected === "file" && rowWidth >= 672;
+  // oxlint-disable-next-line goat/react-effect-budget -- Match the native window width to the preview and restore it on unmount.
   useEffect(() => {
     if (!sideBySideFile) return;
     window.desktopBridge?.setRoomFilePreviewOpen?.(true);
     return () => window.desktopBridge?.setRoomFilePreviewOpen?.(false);
   }, [sideBySideFile]);
-  const measureRow = useCallback((node: HTMLDivElement | null) => {
+  function measureRow(node: HTMLDivElement | null) {
     if (!node) return;
     const measure = () => setRowWidth(node.clientWidth);
     measure();
     return observeResize(node, measure);
-  }, []);
+  }
   return (
     <ExecutionPanelContext.Provider value={{ host, selected, select }}>
       <div className="@container flex min-h-0 min-w-0 flex-1">
