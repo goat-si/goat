@@ -70,10 +70,11 @@ export async function checkForUpdatesFromMenu(deps: MenuUpdateCheckDeps): Promis
       buttons: [t("ok")],
     });
   } else if (state.status === "downloaded") {
+    const readyVersion = state.downloadedVersion ?? state.availableVersion;
     const { response } = await showMessageBox({
       type: "info",
       title: t("updateReady"),
-      message: (state.downloadedVersion ?? state.availableVersion) === null ? t("updateReadyGeneric", { name: displayName }) : t("updateReadyVersion", { name: displayName, version: (state.downloadedVersion ?? state.availableVersion)! }),
+      message: readyVersion === null ? t("updateReadyGeneric", { name: displayName }) : t("updateReadyVersion", { name: displayName, version: readyVersion }),
       detail: t("updateRestartWarning", { name: displayName }),
       buttons: [t("restart"), t("later")],
       defaultId: 0,

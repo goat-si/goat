@@ -246,7 +246,7 @@ export function writeMiniHudEnabledPref(file: string, enabled: boolean): void {
  * Runs zero inline scripts (strict CSP `default-src 'none'; style-src 'unsafe-inline'`);
  * DOM updates, elapsed timer, drag deltas, and button clicks are owned by cua-mini-hud-preload.cts.
  */
-const escapeHudText = (text: string): string => text.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+const escapeHudText = (text: string): string => text.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
 /** Translate the known local status labels at the UI boundary; host-provided summaries stay intact. */
 function localizedHudLabel(value: string): string {
   const ids: readonly DesktopTextId[] = ["hudTarget", "hudActive", "hudWaiting", "hudPaused", "hudThinking", "hudControllingTab", "hudControllingApp", "hudBrowser", "hudOperatingTab", "hudScreenCell", "hudWaitingApproval", "hudTakeoverComplete"];
