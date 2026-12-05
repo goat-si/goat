@@ -42,25 +42,57 @@ fn member_load(cached: Option<&PeerHostStatus>) -> Option<u32> {
     })
 }
 
+/// What the fan-out knows about a member before asking it: its last known load, and (for placement) whether its
+/// last known status could take the requested work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KnownMember {
+    load: u32,
+    placeable: bool,
+}
+
+/// Whether a member's last known status could take placement work: online now, accepting placements, and (when
+/// asked) on the requested platform with the requested provider instance or driver enabled.
+fn placeable(status: &PeerHostStatus, online: bool, reqs: &HostStatusPlacementArgs) -> bool {
+    online
+        && status.drain_state.is_none_or(|d| d == DrainState::Active)
+        && reqs.platform.as_ref().is_none_or(|p| *p == status.platform)
+        && (reqs.provider_instance_id.is_none() && reqs.driver.is_none()
+            || status.providers.iter().any(|p| {
+                p.enabled
+                    && p.status != ServerProviderState::Disabled
+                    && reqs
+                        .provider_instance_id
+                        .as_ref()
+                        .is_none_or(|i| *i == p.instance_id)
+                    && reqs.driver.as_ref().is_none_or(|d| *d == p.driver)
+            }))
+}
+
 /// Which members a fan-out queries live (at most cap) and which it lists from their last known status. Without
 /// placement the busiest machines come first (threads running or waiting, most first), so the machines doing work are
-/// the ones queried; with placement the known idle machines come first (least loaded first), then never-seen ones,
-/// since those are where new work goes. Ties keep node-id order.
+/// the ones queried. With placement the machines whose last known status could take the work come first, least
+/// loaded first, then never-seen ones, then the rest, so a suitable machine past the first cap is not passed over
+/// for offline, drained or unsuitable ones. Ties keep device-id order.
 fn fanout_plan(
     members: Vec<Member>,
-    load: impl Fn(&str) -> Option<u32>,
+    known: impl Fn(&str) -> Option<KnownMember>,
     placement: bool,
     cap: usize,
 ) -> (Vec<Member>, Vec<Member>) {
-    let mut ranked: Vec<(Option<u32>, Member)> =
-        members.into_iter().map(|m| (load(&m.1), m)).collect();
+    let mut ranked: Vec<(Option<KnownMember>, Member)> =
+        members.into_iter().map(|m| (known(&m.1), m)).collect();
     ranked.sort_by(|(a, am), (b, bm)| {
         let order = if placement {
-            // Known first, least loaded first.
-            a.is_none().cmp(&b.is_none()).then(a.cmp(b))
+            let group = |k: &Option<KnownMember>| match k {
+                Some(k) if k.placeable => 0,
+                None => 1,
+                Some(_) => 2,
+            };
+            group(a)
+                .cmp(&group(b))
+                .then(a.map(|k| k.load).cmp(&b.map(|k| k.load)))
         } else {
-            // Busiest first; idle and never-seen after.
-            b.unwrap_or(0).cmp(&a.unwrap_or(0))
+            b.map_or(0, |k| k.load).cmp(&a.map_or(0, |k| k.load))
         };
         order.then_with(|| am.1.cmp(&bm.1))
     });
@@ -238,20 +270,35 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
     } else {
         None
     };
-    let mut omitted_hosts: usize = 0;
+    let mut not_queried: usize = 0;
     if let Some(links) = pen_links {
         let members: Vec<Member> = links
             .bound_members()
             .into_iter()
             .filter(|(_, device_id, _)| local_status.machine.node_id != *device_id)
             .collect();
+        // Online now, by device id (unlinked machines are probed every 15 s, so this stays current).
+        let online: std::collections::HashSet<String> = links
+            .fleet_machines()
+            .into_iter()
+            .filter(|m| m.status.state == goat2_contracts::MachineState::Online)
+            .map(|m| m.status.machine.node_id)
+            .collect();
+        let no_reqs = HostStatusPlacementArgs::default();
+        let reqs = args.placement.as_ref().unwrap_or(&no_reqs);
         let (members, listed) = fanout_plan(
             members,
-            |device_id| member_load(links.cached_host_status(device_id).as_ref()),
+            |device_id| {
+                let cached = links.cached_host_status(device_id)?;
+                Some(KnownMember {
+                    load: member_load(Some(&cached)).unwrap_or(0),
+                    placeable: placeable(&cached, online.contains(device_id), reqs),
+                })
+            },
             args.placement.is_some(),
             MAX_FANOUT_REMOTES,
         );
-        omitted_hosts = listed.len();
+        not_queried = listed.len();
         let sem = Arc::new(Semaphore::new(MAX_FANOUT_CONCURRENCY));
         let deadline = tokio::time::Instant::now() + FANOUT_TOTAL_BUDGET;
         let mut futures = Vec::with_capacity(members.len());
@@ -321,7 +368,7 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
         }
     }
 
-    build_response_with_truncation(entries, args.placement.as_ref(), omitted_hosts)
+    build_response_with_truncation(entries, args.placement.as_ref(), not_queried)
 }
 
 async fn build_local_status(host: &Host) -> PeerHostStatus {
@@ -369,6 +416,9 @@ fn compatibility_for(remote: &PeerHostStatus) -> &'static str {
 struct EvaluatedEntry {
     json: Value,
     candidate: PlacementCandidate,
+    /// False for a member listed from its last known status without a live query: it is shown, never ranked for
+    /// placement (nothing about it was checked in this call).
+    queried: bool,
 }
 
 fn effective_drain_state(
@@ -502,6 +552,7 @@ fn entry_from_peer_status(
             providers,
             relayed,
         },
+        queried: true,
     }
 }
 
@@ -529,11 +580,13 @@ fn unsupported_entry(host_id: &str, compatibility: &'static str, message: &str) 
             providers: Vec::new(),
             relayed: false,
         },
+        queried: true,
     }
 }
 
 /// A member the fan-out did not query live (past [MAX_FANOUT_REMOTES]): named, with its last known running and waiting
-/// counts, so an agent sees every machine of a 100-machine fleet and can ask one directly with host.
+/// counts, so an agent sees every machine of a 100-machine fleet and can ask one directly with host. It is never
+/// ranked for placement (its candidate is only a placeholder).
 fn listed_entry(host_id: &str, name: &str, cached: Option<&PeerHostStatus>) -> EvaluatedEntry {
     let mut obj = serde_json::Map::new();
     obj.insert("host".into(), json!(host_id));
@@ -562,6 +615,7 @@ fn listed_entry(host_id: &str, name: &str, cached: Option<&PeerHostStatus>) -> E
     }
     let mut entry = unsupported_entry(host_id, "unknown", "");
     entry.json = Value::Object(obj);
+    entry.queried = false;
     entry
 }
 
@@ -606,6 +660,7 @@ fn unreachable_entry(
             providers: Vec::new(),
             relayed: false,
         },
+        queried: true,
     }
 }
 
@@ -678,22 +733,23 @@ fn build_response(
 fn build_response_with_truncation(
     entries: Vec<EvaluatedEntry>,
     placement: Option<&HostStatusPlacementArgs>,
-    omitted_hosts: usize,
+    not_queried: usize,
 ) -> SurfaceResult {
     let hosts_json: Vec<Value> = entries.iter().map(|e| e.json.clone()).collect();
     let mut out = serde_json::Map::new();
     out.insert("hosts".into(), Value::Array(hosts_json));
-    if omitted_hosts > 0 {
-        out.insert("truncated".into(), json!(true));
-        out.insert("omittedHosts".into(), json!(omitted_hosts));
+    if not_queried > 0 {
+        // Listed in hosts with reachability "not_queried" (fleet of 100: no member is dropped).
+        out.insert("notQueriedHosts".into(), json!(not_queried));
     }
     if let Some(reqs) = placement {
-        out.insert("placement".into(), rank_placement(&entries, reqs));
+        let queried: Vec<&EvaluatedEntry> = entries.iter().filter(|e| e.queried).collect();
+        out.insert("placement".into(), rank_placement(&queried, reqs));
     }
     SurfaceResult::ok(Value::Object(out))
 }
 
-fn rank_placement(entries: &[EvaluatedEntry], reqs: &HostStatusPlacementArgs) -> Value {
+fn rank_placement(entries: &[&EvaluatedEntry], reqs: &HostStatusPlacementArgs) -> Value {
     let candidates: Vec<PlacementCandidate> = entries.iter().map(|e| e.candidate.clone()).collect();
     let placement_reqs = PlacementRequirements {
         platform: reqs.platform.clone(),
@@ -757,13 +813,24 @@ mod tests {
             .collect()
     }
 
-    /// m090..m099 run or wait on work, m050 was never seen, the rest are idle.
-    fn load(device: &str) -> Option<u32> {
+    /// m090..m099 run or wait on work, m050 was never seen, m000..m039 are idle but could not take work (offline,
+    /// drained or without the provider), the rest are idle and could.
+    fn known(device: &str) -> Option<KnownMember> {
         let n: usize = device[1..].parse().unwrap();
         match n {
             50 => None,
-            90.. => Some(3),
-            _ => Some(0),
+            90.. => Some(KnownMember {
+                load: 3,
+                placeable: true,
+            }),
+            0..40 => Some(KnownMember {
+                load: 0,
+                placeable: false,
+            }),
+            _ => Some(KnownMember {
+                load: 0,
+                placeable: true,
+            }),
         }
     }
 
@@ -772,11 +839,11 @@ mod tests {
     }
 
     /// Fleet of 100 (owner 2026-12-05, docs/lanes/goat2_fleet_scale_100.md H10): the fan-out queried the first 32 by
-    /// node-id order and dropped the other 68. Now the busy machines are queried first (or, for placement, the known
-    /// idle ones), and every other member is still listed from its last known status.
+    /// node-id order and dropped the other 68. Now the busy machines are queried first (for placement, the ones whose
+    /// last known status could take the work, least loaded first), and every other member is still listed.
     #[test]
     fn a_fleet_of_100_queries_busy_machines_first_and_lists_the_rest() {
-        let (queried, listed) = fanout_plan(members(100), load, false, MAX_FANOUT_REMOTES);
+        let (queried, listed) = fanout_plan(members(100), known, false, MAX_FANOUT_REMOTES);
         assert_eq!(queried.len(), 32);
         assert_eq!(listed.len(), 68);
         let q = devices(&queried);
@@ -787,14 +854,43 @@ mod tests {
             );
         }
 
-        let (queried, listed) = fanout_plan(members(100), load, true, MAX_FANOUT_REMOTES);
+        let (queried, listed) = fanout_plan(members(100), known, true, MAX_FANOUT_REMOTES);
         let q = devices(&queried);
         assert!(
-            q.iter().all(|d| load(d) == Some(0)),
-            "placement asks known idle machines: {q:?}"
+            q.iter().all(|d| known(d)
+                == Some(KnownMember {
+                    load: 0,
+                    placeable: true
+                })),
+            "placement asks idle machines that can take the work, never the 40 that cannot: {q:?}"
         );
         assert_eq!(listed.len(), 68);
-        assert!(devices(&listed).contains(&"m099".to_owned()));
+        assert!(devices(&listed).contains(&"m000".to_owned()));
+    }
+
+    /// A listed (not queried) member never shows up in the placement ranking, neither eligible nor skipped.
+    #[test]
+    fn placement_ranks_only_queried_members() {
+        let listed = listed_entry("m077", "Worker 077", None);
+        let response = build_response_with_truncation(
+            vec![listed],
+            Some(&HostStatusPlacementArgs::default()),
+            1,
+        );
+        let SurfaceResult::Ok { value, .. } = response else {
+            panic!("host.status answers ok");
+        };
+        assert_eq!(value["hosts"].as_array().unwrap().len(), 1);
+        assert!(
+            value["placement"]["eligible"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            value["placement"]["skipped"].as_array().unwrap().is_empty(),
+            "{value}"
+        );
     }
 
     #[test]
@@ -809,6 +905,7 @@ mod tests {
             panic!("host.status answers ok");
         };
         assert_eq!(value["hosts"][0]["host"], "m077");
-        assert_eq!(value["omittedHosts"], 1);
+        assert_eq!(value["notQueriedHosts"], 1);
+        assert!(value.get("truncated").is_none());
     }
 }
