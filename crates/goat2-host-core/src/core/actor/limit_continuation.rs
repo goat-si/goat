@@ -141,6 +141,7 @@ impl Actor {
         }
         self.accept_with_ceiling(
             NewInput {
+                model_override: None,
                 caller_run: None,
                 from: InputSource::System,
                 created_by: Some(goat2_contracts::Actor::System),
