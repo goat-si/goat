@@ -511,11 +511,21 @@ pub fn task_name(data_dir: &Path, account: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An absolute path on this platform: `/opt/x` on Unix, `C:/opt/x` on Windows (where `/opt/x` has no drive).
+    pub(crate) fn abs(posix: &str) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(format!("C:{posix}"))
+        } else {
+            PathBuf::from(posix)
+        }
+    }
+
     #[test]
     fn task_xml_escapes_values_and_encodes_utf16le() {
         let spec = Spec {
-            exe: "/opt/a&b/goat2-host.exe".into(),
-            data_dir: "/home/한<글/data".into(),
+            exe: abs("/opt/a&b/goat2-host.exe"),
+            data_dir: abs("/home/한<글/data"),
             port: 0,
             path_env: "/bin".into(),
         };
@@ -524,7 +534,8 @@ mod tests {
         assert!(xml.contains("/home/한&lt;글/data"));
         assert!(xml.contains("DOMAIN\\a&amp;b"));
         assert!(xml.contains(&format!("<URI>{}</URI>", windows_task_name(&spec.data_dir))));
-        assert!(xml.contains("data-dir=/home/한&lt;글/data"));
+        let drive = if cfg!(windows) { "C:" } else { "" };
+        assert!(xml.contains(&format!("data-dir={drive}/home/한&lt;글/data")));
         assert!(xml.contains("&quot;--service-unit&quot;"));
         let bytes = task_xml_utf16(&xml);
         assert_eq!(&bytes[..2], &[0xff, 0xfe]);
@@ -545,6 +556,8 @@ mod tests {
         assert_ne!(unit_base(&d), unit_base(&other));
         assert_eq!(unit_base(&other), unit_base(&other));
     }
+    // launchd (macOS) and systemd (other Unix) are only used on Unix; their renderers take Unix paths.
+    #[cfg(unix)]
     #[test]
     fn plist_escapes_values_and_sets_service_environment() {
         let spec = Spec {
@@ -565,22 +578,28 @@ mod tests {
     #[test]
     fn service_definitions_quote_paths_and_keep_v1_restart_settings() {
         let spec = Spec {
-            exe: "/opt/a b/host".into(),
-            data_dir: "/home/a b/data%".into(),
+            exe: abs("/opt/a b/host"),
+            data_dir: abs("/home/a b/data%"),
             port: 0,
             path_env: "/usr/bin:/bin".into(),
         };
-        let unit = render_unit(&spec).unwrap();
-        assert!(unit.contains(
-            "ExecStart=\"/opt/a b/host\" \"serve\" \"--wait\" \"--data-dir\" \"/home/a b/data%%\""
-        ));
-        assert!(unit.contains("WorkingDirectory=%h"));
-        assert!(unit.contains("IOWeight=1000"));
-        assert!(unit.contains("ManagedOOMPreference=avoid"));
-        assert!(unit.contains("KillMode=mixed"));
-        assert!(unit.contains("Restart=always\nRestartSec=5"));
-        let plist = render_plist(&spec).unwrap();
-        assert!(plist.contains("<key>ExitTimeOut</key>\n\t<integer>90</integer>"));
-        assert!(render_task(&spec, "EXAMPLE\\user").is_err());
+        // systemd and launchd are only used on Unix.
+        #[cfg(unix)]
+        {
+            let unit = render_unit(&spec).unwrap();
+            assert!(unit.contains(
+                "ExecStart=\"/opt/a b/host\" \"serve\" \"--wait\" \"--data-dir\" \"/home/a b/data%%\""
+            ));
+            assert!(unit.contains("WorkingDirectory=%h"));
+            assert!(unit.contains("IOWeight=1000"));
+            assert!(unit.contains("ManagedOOMPreference=avoid"));
+            assert!(unit.contains("KillMode=mixed"));
+            assert!(unit.contains("Restart=always\nRestartSec=5"));
+            let plist = render_plist(&spec).unwrap();
+            assert!(plist.contains("<key>ExitTimeOut</key>\n\t<integer>90</integer>"));
+        }
+        // Task Scheduler expands %VAR%, so a task refuses the % in the data dir.
+        let err = render_task(&spec, "EXAMPLE\\user").unwrap_err();
+        assert!(err.contains('%'), "{err}");
     }
 }
