@@ -462,6 +462,53 @@ fn same_family_never_resolves_to_an_older_version() {
         same_family(&tens, "gpt-6-astra").as_deref(),
         Some("gpt-6.10-astra")
     );
+    // A catalog alias or name that points at an older version is no way around it.
+    let aliased: Vec<ServerProviderModel> = serde_json::from_value(serde_json::json!([
+        { "slug": "gpt-6.2-astra", "name": "GPT-6.4-ASTRA", "isCustom": false, "isDefault": false,
+          "aliases": ["gpt-6.3-astra"], "capabilities": null },
+        { "slug": "gpt-6.1-terra", "name": "GPT-6.1-TERRA", "isCustom": false, "isDefault": true, "capabilities": null }
+    ]))
+    .unwrap();
+    assert_eq!(resolve(&aliased, "codex", "gpt-6.3-astra"), None, "alias");
+    assert_eq!(resolve(&aliased, "codex", "gpt-6.4-astra"), None, "name");
+    assert_eq!(
+        resolve_selection(
+            &aliased,
+            "codex",
+            &sel("codex", "gpt-6.3-astra", &[]),
+            false
+        ),
+        Err(ModelRefusal::Downgrade {
+            selected: "gpt-6.3-astra".into(),
+            newest_available: "gpt-6.2-astra".into(),
+        })
+    );
+    // A host pick never takes an older family member as its catalog default either: the first
+    // model that is not one, else nothing.
+    let older_default = vec![m("gpt-6.2-astra", true), m("gpt-6.1-terra", false)];
+    assert_eq!(
+        resolve_selection(
+            &older_default,
+            "codex",
+            &sel("codex", "gpt-6.3-astra", &[]),
+            true
+        )
+        .unwrap()
+        .model,
+        "gpt-6.1-terra"
+    );
+    assert_eq!(
+        resolve_selection(
+            &[m("gpt-6.2-astra", true)],
+            "codex",
+            &sel("codex", "gpt-6.3-astra", &[]),
+            true
+        ),
+        Err(ModelRefusal::Downgrade {
+            selected: "gpt-6.3-astra".into(),
+            newest_available: "gpt-6.2-astra".into(),
+        })
+    );
 }
 
 #[test]
@@ -524,6 +571,29 @@ fn resolve_selection_refuses_unrelated_defaults_and_dropped_options_unless_host_
             .unwrap_err()
             .to_string()
             .contains("gpt-9-nova is not available here")
+    );
+    // Two reasoning options landing on one target option: equal values keep the intent, unequal
+    // ones would lose one of them.
+    let same = sel(
+        "codex",
+        "gpt-6.1-terra",
+        &[("effort", "high"), ("reasoningEffort", "high")],
+    );
+    assert_eq!(
+        resolve_selection(&catalog, "codex", &same, false).map(|s| s.options),
+        Ok(sel("codex", "gpt-6.1-terra", &[("reasoningEffort", "high")]).options)
+    );
+    let clash = sel(
+        "codex",
+        "gpt-6.1-terra",
+        &[("effort", "low"), ("reasoningEffort", "high")],
+    );
+    assert_eq!(
+        resolve_selection(&catalog, "codex", &clash, false),
+        Err(ModelRefusal::OptionsDropped {
+            model: "gpt-6.1-terra".into(),
+            dropped: vec!["reasoningEffort".into()],
+        })
     );
 }
 
@@ -751,18 +821,18 @@ async fn an_explicit_unstarted_pick_is_never_moved_across_providers_but_the_firs
     let first_start = sel("claudeAgent", "claude-sonnet-4-6", &[]);
     assert_kept(&host, &main, &first_start);
 
-    // A person picks a Claude model before the first message; then Claude lists no models while
-    // Codex does. The explicit pick stays on Claude (profile and thread), nothing moves to Codex.
+    // A person picks the very model the host picked, before the first message; then Claude lists
+    // no models while Codex does. The explicit pick stays on Claude (profile and thread).
     command(
         &host,
         serde_json::json!({
             "type": "update_bot", "reqId": "r", "clientRequestId": "ub-pick",
             "botId": main.bot_id,
-            "defaultModelSelection": {"instanceId": "claudeAgent", "model": "claude-haiku-4-5"},
+            "defaultModelSelection": {"instanceId": "claudeAgent", "model": "claude-sonnet-4-6"},
         }),
     )
     .await;
-    let picked = sel("claudeAgent", "claude-haiku-4-5", &[]);
+    let picked = first_start;
     assert_kept(&host, &main, &picked);
     codex.set_probe(Ok(probe(effort_models(&[("gpt-6.1-terra", true)]))));
     claude.set_probe(Ok(probe(serde_json::json!([]))));
@@ -773,6 +843,95 @@ async fn an_explicit_unstarted_pick_is_never_moved_across_providers_but_the_firs
     .await;
     reconcile_locked(&host).await;
     assert_kept(&host, &main, &picked);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deferred_switch_waits_instead_of_losing_options_after_a_catalog_change() {
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    let dir = tempfile::tempdir().unwrap();
+    let codex = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..Default::default()
+    });
+    codex.set_probe(Ok(probe(effort_models(&[("gpt-6-astra", true)]))));
+    let claude = FakeEngine::new(Default::default());
+    claude.set_probe(Ok(probe(effort_models(&[("claude-sonnet-4-6", true)]))));
+    let host = catalog_host(
+        dir.path(),
+        &[("codex", codex.clone()), ("claudeAgent", claude.clone())],
+    )
+    .await;
+    refresh(&host, "rp-1", |list| {
+        models_of(list, "codex").is_some_and(|m| m.len() == 1)
+            && models_of(list, "claudeAgent").is_some_and(|m| m.len() == 1)
+    })
+    .await;
+    let main = host.bots_snapshot().into_iter().next().unwrap();
+    let tid = main.session_thread_id.clone();
+    command(
+        &host,
+        serde_json::json!({
+            "type":"send_input", "reqId":"r", "clientRequestId":"busy", "threadId":tid, "text":"busy", "mode":"followup"
+        }),
+    )
+    .await;
+    eventually("bot turn running", || codex.active_turn(&tid).is_some()).await;
+    // A person moves the busy bot to Claude with high effort: deferred until the turn ends.
+    command(
+        &host,
+        serde_json::json!({
+            "type": "update_bot", "reqId": "r", "clientRequestId": "ub-defer",
+            "botId": main.bot_id,
+            "defaultModelSelection": {"instanceId": "claudeAgent", "model": "claude-sonnet-4-6",
+                "options": [{"id": "reasoningEffort", "value": "high"}]},
+        }),
+    )
+    .await;
+    let chosen = sel(
+        "claudeAgent",
+        "claude-sonnet-4-6",
+        &[("reasoningEffort", "high")],
+    );
+    let pending = || {
+        super::super::registry::persisted_pending_deferred_switch(
+            &host,
+            &host.store().card(&tid).unwrap(),
+        )
+    };
+    assert_eq!(pending(), Some(chosen.clone()));
+
+    // Claude's catalog no longer offers high effort: the catalog pass must not send (and so
+    // persist) a stripped selection; the pending switch and the default stay as chosen.
+    claude.set_probe(Ok(probe(serde_json::json!([{
+        "slug": "claude-sonnet-4-6", "name": "CLAUDE-SONNET-4-6", "isCustom": false, "isDefault": true,
+        "capabilities": { "optionDescriptors": [{
+            "type": "select", "id": "reasoningEffort", "label": "Reasoning", "role": "reasoning",
+            "options": [{"id": "low", "label": "Low"}]
+        }] }
+    }]))));
+    refresh(&host, "rp-2", |list| {
+        list.iter().any(|e| {
+            e.instance_id.as_str() == "claudeAgent"
+                && !is_checking_status(e)
+                && dropped_options(
+                    chosen.options.as_deref(),
+                    e.probe.models[0]
+                        .capabilities
+                        .as_ref()
+                        .and_then(|c| c.option_descriptors.as_deref())
+                        .unwrap_or_default(),
+                ) == ["reasoningEffort"]
+        })
+    })
+    .await;
+    reconcile_locked(&host).await;
+    assert_eq!(pending(), Some(chosen.clone()), "pending switch stripped");
+    assert_eq!(
+        host.bot(&main.bot_id).unwrap().default_model_selection,
+        chosen
+    );
+    assert!(codex.finish_turn(&tid, "done"));
     host.shutdown().await;
 }
 
