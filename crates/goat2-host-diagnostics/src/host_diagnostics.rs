@@ -80,6 +80,10 @@ pub struct HostDiagnosticsSnapshot {
     pub strays: Option<StrayScanReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage: Option<StorageUsageReport>,
+    /// Workspace folders whose disk checks do not answer (the host's bounded folder probes), with
+    /// the host's hint (on macOS: the privacy prompt or Full Disk Access); empty when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders_not_responding: Vec<goat2_contracts::HostFolderNotResponding>,
     pub host_log: HostLogStats,
     pub recent_logs: Vec<HostLogEntry>,
 }
@@ -224,6 +228,7 @@ impl HostDiagnostics {
             stalls: stall_summary,
             strays,
             storage,
+            folders_not_responding: Vec::new(),
             host_log: host_log_stats,
             recent_logs,
         }

@@ -4404,8 +4404,9 @@ impl Host {
     }
 
     /// Wake `subscribe_host_status` subscribers whenever the folders that do not answer change
-    /// (fs_gate): at once when a probe times out or a stuck one returns, and every few seconds
-    /// while any is listed (a backoff that runs out wakes nobody by itself).
+    /// (fs_gate): at once when a probe times out or a stuck one returns, and within 5 s otherwise
+    /// (a backoff that runs out, or a probe whose request was cancelled turning stuck, wakes nobody
+    /// by itself; the recheck is one scan of the gate's small map).
     pub(crate) fn spawn_folder_status_watch(&self) {
         let weak = Arc::downgrade(&self.inner);
         let mut changes = goat2_host_worktree::fs_gate::watch_changes();
@@ -4424,11 +4425,7 @@ impl Host {
                     Host { inner }.notify_host_status();
                     last = listed;
                 }
-                let recheck = if last.is_empty() {
-                    Duration::from_secs(3600)
-                } else {
-                    Duration::from_secs(5)
-                };
+                let recheck = Duration::from_secs(5);
                 tokio::select! {
                     changed = changes.changed() => if changed.is_err() { return },
                     _ = tokio::time::sleep(recheck) => {}

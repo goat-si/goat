@@ -9339,14 +9339,20 @@ impl WsHost for Host {
     ) -> Option<crate::diagnostics::HostDiagnosticsSnapshot> {
         let diag = self.inner.diagnostics.as_ref()?;
         let status = crate::api::WsHost::host_status(self);
-        let (pressure, disk, admission) = match status {
-            Some(s) => (Some(s.pressure), Some(s.disk), Some(s.admission)),
-            None => (None, None, None),
+        let (pressure, disk, admission, folders_not_responding) = match status {
+            Some(s) => (
+                Some(s.pressure),
+                Some(s.disk),
+                Some(s.admission),
+                s.folders_not_responding,
+            ),
+            None => (None, None, None, Vec::new()),
         };
-        Some(
-            diag.collect_snapshot(opts, pressure, disk, admission, Some(&self.inner.stall))
-                .await,
-        )
+        let mut snapshot = diag
+            .collect_snapshot(opts, pressure, disk, admission, Some(&self.inner.stall))
+            .await;
+        snapshot.folders_not_responding = folders_not_responding;
+        Some(snapshot)
     }
 
     fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {
