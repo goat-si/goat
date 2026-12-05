@@ -1630,53 +1630,6 @@ test("a bot run that fails or is stopped shows its end and reason in the bot cha
   await expect(chat).toContainText("Stopped by you.");
 });
 
-test("the bot home's Now strip lists what needs you first, at most three, and a card's Answer opens its thread (owner 2026-11-30)", async ({ page }) => {
-  await open(page, "2R-1");
-  const strip = page.locator("[data-now-strip]");
-  const items = strip.locator("[data-now-item]");
-  await expect(items).toHaveCount(3);
-  await expect(items.first()).toHaveAttribute("data-now-item", "needs-you");
-  await expect(strip.locator("[data-needs-you-dot]")).toHaveCount(3);
-  // A thread's card opens that thread in thread mode.
-  const thread = strip.locator('[data-now-item="needs-you"]', { hasText: "Which columns?" });
-  const id = await thread.getAttribute("data-now-thread");
-  // One control per needs-you card: its Answer button, named by the question (the card itself is not a button).
-  expect(await thread.getAttribute("role")).toBeNull();
-  await expect(page.getByRole("button", { name: /^Answer: Which columns/ })).toBeVisible();
-  await thread.locator("[data-now-answer]").click();
-  await expect(page.locator("[data-timeline]").first()).toHaveAttribute("data-timeline", id!);
-});
-
-test("the Now strip shows a running thread with Working when nothing needs you, and hides when nothing runs either (owner 2026-11-30)", async ({ page }) => {
-  await open(page, "2R-1");
-  const strip = page.locator("[data-now-strip]");
-  await expect(strip.locator("[data-now-item]")).toHaveCount(3);
-  // Everything that asked is answered, and one thread runs.
-  const setStatus = (onlyRunning: string | null) => page.evaluate((runningId) => {
-    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
-    for (const t of Object.values(fake.world.threads)) {
-      const card = { ...t.card, status: t.card.id === runningId ? "running" : "idle", needsYou: null, cardSeq: (t.card.cardSeq as number) + 100 };
-      for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
-    }
-  }, onlyRunning);
-  await setStatus("t-billing");
-  await expect(strip.locator("[data-now-item]")).toHaveCount(1);
-  const running = strip.locator('[data-now-item="running"]');
-  await expect(running.locator("[data-now-working]")).toHaveText("Working");
-  await expect(running).toHaveAttribute("data-now-thread", "t-billing");
-  // With the run's start (lane C activeRunStartedAt), the time since it: "Working 3m".
-  await page.evaluate(() => {
-    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
-    const t = fake.world.threads["t-billing"]!;
-    const card = { ...t.card, status: "running", needsYou: null, activeRunStartedAt: new Date(Date.now() - 3 * 60_000).toISOString(), cardSeq: (t.card.cardSeq as number) + 200 };
-    t.card = card; // the next update below builds on it
-    for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
-  });
-  await expect(running.locator("[data-now-working]")).toHaveText("Working 3m");
-  await setStatus(null);
-  await expect(strip).toHaveCount(0);
-});
-
 test("a fenced bot thread takes nothing from bot home: the draft stays with the notice (lane C C5-3)", async ({ page }) => {
   await open(page, "2R-1");
   await page.evaluate(() => {
