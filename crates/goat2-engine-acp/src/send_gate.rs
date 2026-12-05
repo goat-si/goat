@@ -231,13 +231,17 @@ pub(crate) async fn write_lines<W: AsyncWrite + Unpin>(
                         let _ = next.verdict.send(Sent::Refused);
                     }
                     Some(Ok(permit)) => {
+                        // Forgotten as unwritten before the caller's check: a caller whose
+                        // deadline passes after the check keeps its cancel, since the line is
+                        // then written (the agent may read it from the first byte). A cancel for
+                        // a line skipped here goes out for an id the agent never saw; the agent
+                        // ignores it.
+                        gated.writing(&id);
                         if next.verdict.is_closed() {
                             // Its deadline passed while it waited: never written.
                             drop(permit);
                             continue;
                         }
-                        // The agent may read it from the first byte: a cancel for it goes out.
-                        gated.writing(&id);
                         let result = write_line(&mut stdin, &line).await;
                         if result.is_ok() && let Some(hook) = &hook {
                             hook(&line);
@@ -404,14 +408,22 @@ mod tests {
             .await
             .unwrap();
         let mut read = pipe.end();
-        assert_eq!(
-            read_line(&mut read).await.unwrap(),
-            request("u", "session/set_mode")
+        let mut written = Vec::new();
+        while let Some(line) = read_line(&mut read).await {
+            written.push(line);
+        }
+        // The gated line is never written. Its cancel is dropped when the writer saw the caller
+        // gone first; when the permit came first the id was already forgotten as unwritten
+        // (review R1 P3) and the cancel goes out for an id the agent never saw, which it ignores.
+        assert!(
+            written
+                .iter()
+                .all(|line| *line == request("u", "session/set_mode") || *line == cancel("g")),
+            "{written:?}"
         );
-        assert_eq!(
-            read_line(&mut read).await,
-            None,
-            "only the ungated line was written"
+        assert!(
+            written.contains(&request("u", "session/set_mode")),
+            "{written:?}"
         );
     }
 
