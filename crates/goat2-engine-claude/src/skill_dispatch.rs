@@ -92,6 +92,7 @@ mod tests {
     use super::*;
     fn input(text: &str, authored: &str, start: usize) -> EngineInput {
         EngineInput {
+            kind: goat2_engine_api::EngineInputKind::Prompt,
             input_id: "i".into(),
             text: text.into(),
             authored_text: Some(authored.into()),

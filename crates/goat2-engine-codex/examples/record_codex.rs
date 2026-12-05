@@ -86,6 +86,7 @@ fn input(id: &str, text: &str) -> Vec<EngineInput> {
         authored_range: None,
         source_range: None,
         native_skills: None,
+        kind: goat2_engine_api::EngineInputKind::Prompt,
         input_id: InputId::new(id),
         text: text.into(),
         attachments: Vec::new(),
