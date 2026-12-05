@@ -27,7 +27,11 @@ const SERVER_HELPERS: [&str; 3] = ["engine-helper", "forge-helper", "browser-hel
 /// ships beside goat2-host (`.exe` on Windows).
 pub const PEN_BINARY: &str = "goat2-pen";
 
-/// Linux `cua-driver` binaries and Wayland helper files shipped beside `goat2-host`.
+/// Targets whose server archive bundles the pinned `cua-driver` files (`CUA_DRIVER_BUNDLE_PLATFORMS`,
+/// scripts/release/server-archive-layout.ts). Linux is out until cua-driver-rs is rebuilt for the
+/// glibc 2.28 release floor (scripts/release/verify-abi-floor.ts); add "linux" back with it.
+pub const CUA_BUNDLED_OSES: [&str; 1] = ["windows"];
+/// Linux `cua-driver` binaries and Wayland helper files (shipped only when [CUA_BUNDLED_OSES] has "linux").
 pub const LINUX_CUA_ENTRIES: [&str; 5] = [
     "cua-driver",
     "cua-cursor-theme",
@@ -98,13 +102,17 @@ pub fn required_entries(os: &str, arch: &str) -> Option<Vec<String>> {
                 ]
                 .map(str::to_owned),
             );
-            entries.extend(WINDOWS_CUA_ENTRIES.map(str::to_owned));
+            if CUA_BUNDLED_OSES.contains(&target) {
+                entries.extend(WINDOWS_CUA_ENTRIES.map(str::to_owned));
+            }
         }
         "linux" => {
             entries.extend(
                 ["hc", "herdr-core/LICENSE", "herdr-core/THIRD-PARTY-NOTICES"].map(str::to_owned),
             );
-            entries.extend(LINUX_CUA_ENTRIES.map(str::to_owned));
+            if CUA_BUNDLED_OSES.contains(&target) {
+                entries.extend(LINUX_CUA_ENTRIES.map(str::to_owned));
+            }
         }
         _ => entries.extend(
             ["hc", "herdr-core/LICENSE", "herdr-core/THIRD-PARTY-NOTICES"].map(str::to_owned),
@@ -370,11 +378,6 @@ mod tests {
             "hc",
             "herdr-core/LICENSE",
             "herdr-core/THIRD-PARTY-NOTICES",
-            "cua-driver",
-            "cua-cursor-theme",
-            "wayland-helper/install.sh",
-            "wayland-helper/winrects@cua/metadata.json",
-            "wayland-helper/winrects@cua/extension.js",
         ];
         let mut linux_expected = linux_expected;
         linux_expected.extend([
