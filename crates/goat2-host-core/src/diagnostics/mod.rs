@@ -6,6 +6,7 @@
 //! this module re-exports them and keeps the test that needs a whole `Host`.
 
 pub use goat2_host_diagnostics::*;
+mod storage_acp;
 pub mod storage_cleanup;
 pub(crate) mod storage_execute;
 pub mod storage_request;

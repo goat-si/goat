@@ -110,7 +110,7 @@ pub async fn candidates(host: &Host) -> Result<StorageCleanupCandidates, Invento
         items,
         partial: result.partial,
         omissions: vec![
-            "ACP inventory is bounded and excludes binary installs and packages without matching receipts; exclusive sizes and consumer state are unavailable.".into(),
+            "ACP package inventory requires Linux openat2 and safe same-mount access; it is bounded and excludes binary installs and packages without matching receipts or regular executables. Exclusive sizes and consumer state are unavailable.".into(),
             "Installed GOAT versions outside the data directory have no trusted local inventory."
                 .into(),
         ],
