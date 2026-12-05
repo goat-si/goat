@@ -9,11 +9,14 @@ import {
   type ThemeAppearance,
   type ThemeDefinition,
 } from "../../packages/shared/src/themePalettes";
+import { isVsCodeThemeFile, parseThemeImport, parseVsCodeThemeFile } from "../../vscodeThemeImport.ts";
+import { THEME_FILE_VERSION } from "../themePalette.ts";
 
 export const ACTIVE_THEME_PALETTE_STORAGE_KEY = "goat2:theme-palette";
 export const CUSTOM_THEMES_STORAGE_KEY = "goat2:custom-themes";
 export const DEFAULT_THEME_PALETTE_ID = "default";
-export const THEME_IMPORT_MAX_BYTES = 200_000;
+// GOAT 1 ThemeImportDialog.tsx:36 MAX_THEME_FILE_BYTES.
+export const THEME_IMPORT_MAX_BYTES = 256 * 1024;
 
 export const MIN_IMPORT_CONTRAST = 4.5;
 
@@ -31,10 +34,16 @@ export type ThemeImportErrorCode =
   | "invalid_json"
   | "missing_colors"
   | "invalid_color"
-  | "low_contrast";
+  | "low_contrast"
+  | "unreadable_theme";
 
 export type ThemeImportResult =
-  | { readonly ok: true; readonly theme: ImportedThemePalette }
+  | {
+      readonly ok: true;
+      readonly theme: ImportedThemePalette;
+      /** A pasted VS Code theme without a name: it took GOAT 1's generic name and may need a number. */
+      readonly unnamed?: boolean;
+    }
   | { readonly ok: false; readonly errorCode: ThemeImportErrorCode; readonly detail: string };
 
 export interface ThemeSwatchColors {
@@ -109,28 +118,6 @@ export const APPLIED_CSS_PROPERTIES: ReadonlyArray<string> = [
   "--goat2-palette-text",
   "--goat2-palette-accent",
   "--goat2-palette-sidebar",
-];
-
-const EDITOR_TOKEN_MAP: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
-  ["canvas", ["editor.background"]],
-  ["surface", ["editorWidget.background", "sideBar.background", "editor.background"]],
-  ["text", ["editor.foreground", "foreground"]],
-  ["textMuted", ["descriptionForeground", "editorLineNumber.foreground"]],
-  ["sidebar", ["sideBar.background", "activityBar.background", "editor.background"]],
-  ["sidebarForeground", ["sideBar.foreground", "editor.foreground", "foreground"]],
-  ["sidebarBorder", ["sideBar.border", "panel.border", "contrastBorder"]],
-  ["accent", ["button.background", "focusBorder", "textLink.foreground", "activityBarBadge.background"]],
-  ["accentForeground", ["button.foreground", "activityBarBadge.foreground"]],
-  ["focus", ["focusBorder", "button.background"]],
-  ["input", ["input.background", "editorWidget.background"]],
-  ["border", ["panel.border", "input.border", "sideBar.border", "contrastBorder"]],
-  ["codeBackground", ["editor.background", "terminal.background"]],
-  ["codeForeground", ["editor.foreground", "terminal.foreground"]],
-  ["terminalBackground", ["terminal.background", "editor.background"]],
-  ["terminalForeground", ["terminal.foreground", "editor.foreground"]],
-  ["messageSurface", ["editorWidget.background", "list.hoverBackground", "sideBar.background"]],
-  ["messageForeground", ["editor.foreground", "foreground"]],
-  ["errorForeground", ["errorForeground", "editorError.foreground"]],
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -483,8 +470,12 @@ function stripJsonComments(raw: string): string {
   return out.replace(/,\s*([}\]])/g, "$1");
 }
 
-/** Parses standard editor color-theme JSON or GOAT native theme JSON into an ImportedThemePalette. */
-export function parseImportedThemeJson(raw: string, fallbackName?: string): ThemeImportResult {
+export type ThemeSource =
+  | { readonly ok: true; readonly definition: ThemeDefinition; readonly unnamed: boolean }
+  | ThemeImportResult;
+
+/** Reads one theme file: VS Code and GOAT 1 files as a GOAT 1 definition, GOAT 2 role JSON as a palette. */
+export function readThemeSource(raw: string, fallbackName?: string): ThemeSource {
   if (raw.length > THEME_IMPORT_MAX_BYTES) {
     return {
       ok: false,
@@ -510,6 +501,32 @@ export function parseImportedThemeJson(raw: string, fallbackName?: string): Them
     };
   }
 
+  // VS Code color themes and GOAT 1 theme files go through GOAT 1's converter (vscodeThemeImport.ts @916b5ccc1b2).
+  if (isVsCodeThemeFile(parsed) || parsed["version"] === THEME_FILE_VERSION) {
+    // Many VS Code theme files carry no name; GOAT 1 then calls every one "VS Code theme" (vscodeThemeImport.ts:171-179),
+    // so a file is named after its file name instead (GOAT 1 does that only on a batch collision).
+    const named = [parsed["displayName"], parsed["name"]].some(
+      (candidate) => typeof candidate === "string" && candidate.trim().length > 0,
+    );
+    const stem = fallbackName?.replace(/\.[^.]+$/, "").trim() ?? "";
+    try {
+      if (isVsCodeThemeFile(parsed) && !named && stem) {
+        return { ok: true, definition: parseVsCodeThemeFile({ ...parsed, name: stem }), unnamed: false };
+      }
+      return {
+        ok: true,
+        definition: parseThemeImport(raw),
+        unnamed: isVsCodeThemeFile(parsed) && !named,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        errorCode: "unreadable_theme",
+        detail: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
   const rawColors = parsed["colors"];
   if (!isRecord(rawColors)) {
     return {
@@ -530,55 +547,24 @@ export function parseImportedThemeJson(raw: string, fallbackName?: string): Them
     };
   }
 
-  const isEditorFormat = colorEntries.some(([key]) => key.includes("."));
   const mapped: Record<string, string> = {};
-
-  if (isEditorFormat) {
-    const tokenLookup = new Map<string, string>(
-      colorEntries.map(([key, value]) => [key, value.trim()]),
-    );
-    for (const [role, candidates] of EDITOR_TOKEN_MAP) {
-      for (const candidate of candidates) {
-        const match = tokenLookup.get(candidate);
-        if (match !== undefined) {
-          if (!isSafeCssColor(match)) {
-            return {
-              ok: false,
-              errorCode: "invalid_color",
-              detail: `${candidate}: ${match}`,
-            };
-          }
-          mapped[role] = match;
-          break;
-        }
-      }
-    }
-    if (!mapped["canvas"] || !mapped["text"]) {
+  for (const [role, value] of colorEntries) {
+    const trimmed = value.trim();
+    if (!isSafeCssColor(trimmed)) {
       return {
         ok: false,
-        errorCode: "missing_colors",
-        detail: 'Editor theme JSON must include at least "editor.background" and "editor.foreground".',
+        errorCode: "invalid_color",
+        detail: `${role}: ${trimmed}`,
       };
     }
-  } else {
-    for (const [role, value] of colorEntries) {
-      const trimmed = value.trim();
-      if (!isSafeCssColor(trimmed)) {
-        return {
-          ok: false,
-          errorCode: "invalid_color",
-          detail: `${role}: ${trimmed}`,
-        };
-      }
-      mapped[role] = trimmed;
-    }
-    if (!mapped["canvas"] || !mapped["text"]) {
-      return {
-        ok: false,
-        errorCode: "missing_colors",
-        detail: 'Native theme JSON must include at least "canvas" and "text" colors.',
-      };
-    }
+    mapped[role] = trimmed;
+  }
+  if (!mapped["canvas"] || !mapped["text"]) {
+    return {
+      ok: false,
+      errorCode: "missing_colors",
+      detail: 'Native theme JSON must include at least "canvas" and "text" colors.',
+    };
   }
 
   const canvasRgba = parseColorToRgba(mapped["canvas"]);
@@ -620,7 +606,7 @@ export function parseImportedThemeJson(raw: string, fallbackName?: string): Them
       label: labelCandidate.slice(0, 80),
       appearance,
       colors: fullColors,
-      source: isEditorFormat ? "editor-json" : "native-json",
+      source: "native-json",
     },
   };
 }
@@ -663,6 +649,20 @@ export function sanitizeThemeColorMap(
   return safeColors;
 }
 
+// A paired Light/Dark theme keeps both halves in the local cache, so it is whole on the next start before the host
+// answers (or when it never does).
+function readStoredThemeVariants(
+  raw: unknown,
+): Readonly<Partial<Record<ThemeAppearance, Readonly<Record<string, string>>>>> | null {
+  if (!isRecord(raw)) return null;
+  const variants: Partial<Record<ThemeAppearance, Readonly<Record<string, string>>>> = {};
+  for (const mode of ["light", "dark"] as const) {
+    const colors = sanitizeThemeColorMap(raw[mode]);
+    if (colors) variants[mode] = colors;
+  }
+  return Object.keys(variants).length > 0 ? variants : null;
+}
+
 export function readStoredCustomThemes(): ReadonlyArray<ImportedThemePalette> {
   if (typeof window === "undefined") return [];
   try {
@@ -680,11 +680,13 @@ export function readStoredCustomThemes(): ReadonlyArray<ImportedThemePalette> {
       const safeColors = sanitizeThemeColorMap(item["colors"]);
       if (!id || !label || !appearance || !safeColors) continue;
       if (!safeColors["canvas"] || !safeColors["text"]) continue;
+      const variants = readStoredThemeVariants(item["variants"]);
       valid.push({
         id,
         label,
         appearance,
         colors: safeColors,
+        ...(variants ? { variants } : {}),
         source:
           item["source"] === "native-json"
             ? "native-json"

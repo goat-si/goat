@@ -16,6 +16,7 @@ import {
 } from "@goat/client-runtime/goatBot";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useStableCallback } from "../../../hooks/useStableCallback";
+import { useReducedMotion } from "../../hooks/useAppearancePrefs.ts";
 
 export function useDeadlinePassed(deadlineMs: number | null): boolean {
   const store = deadlineStore(deadlineMs);
@@ -79,7 +80,11 @@ export function useGoatBotFaceMotion(
     };
   });
   const pageVisible = useSyncExternalStore(subscribePageVisibility, readPageVisible);
-  const reducedMotion = useSyncExternalStore(subscribeReducedMotion, readReducedMotion);
+  // v1 reads only the OS setting (useGoatBotFace.ts:120-126,156); GOAT 2's Settings > Appearance "Reduce motion"
+  // stills faces too (PRD part6 appearance: motion "reduce" applies to bot face motion).
+  const osReducedMotion = useSyncExternalStore(subscribeReducedMotion, readReducedMotion);
+  const settingReducedMotion = useReducedMotion();
+  const reducedMotion = osReducedMotion || settingReducedMotion;
   const eligible =
     state !== undefined &&
     place !== undefined &&
