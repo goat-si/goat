@@ -15332,16 +15332,26 @@ while True:
             (inner.generation, inner.driver.as_ref().unwrap().pid())
         };
 
-        let mut short_ctx = bound_ctx();
-        short_ctx.deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        let err = engine
-            .call(short_ctx, AppMethod::PressKey, json!({"key": "a"}))
-            .await
-            .expect_err("unanswered press_key must time out");
-        assert!(
-            received.exists(),
-            "the driver must have received the press_key before its deadline"
-        );
+        // Order marker before deadline: the marker wait is bounded at 10 s and runs while the
+        // call is pending; the call deadline (20 s) can only expire after the marker was seen.
+        let mut slow_ctx = bound_ctx();
+        slow_ctx.deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let call = engine.call(slow_ctx, AppMethod::PressKey, json!({"key": "a"}));
+        tokio::pin!(call);
+        let marker_wait = tokio::time::timeout(Duration::from_secs(10), async {
+            while !received.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        tokio::select! {
+            biased;
+            result = &mut call => panic!(
+                "press_key ended (ok: {}) before the driver proved it received it",
+                result.is_ok()
+            ),
+            seen = marker_wait => seen.expect("driver did not receive press_key within 10 s"),
+        }
+        let err = call.await.expect_err("unanswered press_key must time out");
         assert_eq!(err.code(), "unknown_outcome");
         assert_eq!(err.effect(), Effect::Unknown);
         assert!(
