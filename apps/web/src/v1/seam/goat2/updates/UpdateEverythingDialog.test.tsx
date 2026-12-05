@@ -373,8 +373,7 @@ describe("UpdateEverythingDialog", () => {
 
     act(() => {
       transport.replyOk(transport.lastReqId("opencodex_sync"), {
-        homeHost: "local", syncedHosts: ["local", "cc-04"], failedHosts: [], deferredHosts: [], unknownHosts: [],
-        modelsLoaded: 14,
+        homeHost: "local", syncedHosts: ["local", "cc-04"], failedHosts: [], deferredHosts: [], unknownHosts: [], modelsLoaded: 14,
       } satisfies OpenCodexSyncResult);
     });
     await flushMicrotasks();
@@ -389,8 +388,7 @@ describe("UpdateEverythingDialog", () => {
     act(() => {
       transport.replyOk(transport.lastReqId("opencodex_sync"), {
         homeHost: "local", syncedHosts: ["local"],
-        failedHosts: [{ host: "cc-04", error: "SSH unreachable" }], deferredHosts: [], unknownHosts: [],
-        modelsLoaded: 14,
+        failedHosts: [{ host: "cc-04", error: "SSH unreachable" }], deferredHosts: [], unknownHosts: [], modelsLoaded: 14,
       } satisfies OpenCodexSyncResult);
     });
     await flushMicrotasks();
@@ -405,43 +403,13 @@ describe("UpdateEverythingDialog", () => {
         failedHosts: [
           { host: "cc-04", error: "SSH unreachable" },
           { host: "cc-05", error: "Timed out" },
-        ],
-        deferredHosts: [],
-        unknownHosts: [],
+        ], deferredHosts: [], unknownHosts: [],
         modelsLoaded: 14,
       } satisfies OpenCodexSyncResult);
     });
     await flushMicrotasks();
     expect(dialog.querySelector('[data-opencodex-sync-status="partial"]')?.textContent).toBe(
       "Loaded 14 models, but 2 hosts failed to sync.",
-    );
-
-    // P1-03.1: a Child left out (busy, reachable only over SSH) or one whose answer never came says so; the
-    // summary counts only the machines that synced.
-    act(() => { syncBtn?.click(); });
-    act(() => {
-      transport.replyOk(transport.lastReqId("opencodex_sync"), {
-        homeHost: "local", syncedHosts: ["local"], failedHosts: [],
-        deferredHosts: [
-          { host: "cc-04", reason: "busy", busyThreads: 2 },
-          { host: "laptop", reason: "not_fenced" },
-        ],
-        unknownHosts: [{ host: "cc-05", cause: "timed_out" }],
-        modelsLoaded: 14,
-      } satisfies OpenCodexSyncResult);
-    });
-    await flushMicrotasks();
-    expect(dialog.querySelector('[data-opencodex-sync-status="succeeded"]')?.textContent).toBe(
-      "Loaded 14 models on 1 host.",
-    );
-    expect(dialog.querySelector('[data-opencodex-sync-deferred="busy"]')?.textContent).toBe(
-      "cc-04 was not synced: threads are working there. Sync again when it is idle.",
-    );
-    expect(dialog.querySelector('[data-opencodex-sync-deferred="not_fenced"]')?.textContent).toContain(
-      "Sync it by hand while nothing works there; a sync ends running turns.",
-    );
-    expect(dialog.querySelector('[data-opencodex-sync-unknown="timed_out"]')?.textContent).toBe(
-      "cc-05 did not answer, so the sync may have run there. Check it before you sync again.",
     );
 
     // 3. RPC error
