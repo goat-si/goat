@@ -133,4 +133,3 @@ GOAT 1 parity (review R1): v1 `scripts/install.sh:196-203` also knows a `preview
 ## Status
 
 See the READY / LANDED lines below as they happen.
-
