@@ -2,6 +2,8 @@ import { describe, expect, it } from "@effect/vitest";
 import { COMMAND_OUTPUT_TAIL_UTF16, type LogLine, type ThreadCard, type TurnItem } from "@goat2/contracts-rs";
 import * as DateTime from "effect/DateTime";
 import { derivePendingThreadRequests } from "../state/threadRequests.ts";
+import { presentRunStartHold, presentRunStop } from "../state/threadExecution.ts";
+import { runStopRequested } from "../state/threadWorkflows.ts";
 import { hasMissingPendingRequestCard } from "../state/threadPendingRequestCache.ts";
 import { getGoat2ProjectionFollowUpMode } from "./threadConfirmation.ts";
 import { deriveGoat2PendingQueueIds } from "./threadProjectionQueue.ts";
@@ -2033,6 +2035,401 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
       text: "queued early during long first run",
     });
     expect(deriveGoat2PendingQueueIds(state)).toEqual(["in-early-q1"]);
+  });
+
+  it("projects card.startHold into starting run + presentRunStartHold and clears on run.accepted, finish, or fence", () => {
+    const startLines = [
+      makeLine(1, {
+        type: "thread.created",
+        kind: "human",
+        title: "Hold thread",
+        projectId: null,
+        botId: null,
+        parent: null,
+        engine: {
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-5" },
+          runtimeMode: "full-access",
+          cwd: "/workspace/app",
+        },
+        followUpMode: "followup",
+        v: 1,
+        seq: 1,
+        at: AT,
+      }),
+      makeLine(2, {
+        type: "run.started",
+        runId: "run-hold",
+        inputIds: [],
+        generation: 1,
+        engineRef: null,
+        v: 1,
+        seq: 2,
+        at: AT,
+      }),
+    ];
+    let state = applyThreadEvents(emptyThreadState("t-1"), "t-1", startLines);
+    state = applyThreadCaughtUp(state, {
+      type: "thread_caught_up",
+      subId: "s",
+      threadId: "t-1",
+      cursor: { epoch: "ep-1", seq: 2 },
+      card: makeCard({
+        appliedSeq: 2,
+        status: "running",
+        activeRunId: "run-hold",
+        startHold: {
+          runId: "run-hold",
+          reason: "unowned_turn",
+          nativeTurnId: "native-turn-7",
+        },
+      }),
+    });
+
+    const unownedProj = projectGoat2Thread(state);
+    expect(presentRunStartHold(unownedProj.runs)).toEqual({
+      runId: "run-hold",
+      reason: "unowned_turn",
+      nativeTurnId: "native-turn-7",
+      title: "Waiting for another Codex turn",
+      description:
+        "Codex is working on turn native-turn-7 that no message here started, such as a goal continuation. This message starts when it ends.",
+    });
+
+    // Live card overlay (`restart_survivor`) overrides checkpoint card when newer/present.
+    const survivorProj = projectGoat2Thread(state, {
+      liveCard: makeCard({
+        appliedSeq: 2,
+        cardSeq: 2,
+        status: "running",
+        activeRunId: "run-hold",
+        startHold: {
+          runId: "run-hold",
+          reason: "restart_survivor",
+          nativeTurnId: "native-survivor",
+        },
+      }),
+    });
+    expect(presentRunStartHold(survivorProj.runs)).toEqual({
+      runId: "run-hold",
+      reason: "restart_survivor",
+      nativeTurnId: "native-survivor",
+      title: "Waiting for an earlier Codex turn",
+      description:
+        "Codex is still working on turn native-survivor, which an earlier run of this thread started. This message starts when it ends.",
+    });
+
+    // Stale guard 1: fenced card suppresses startHold.
+    const fencedProj = projectGoat2Thread(state, {
+      liveCard: makeCard({
+        appliedSeq: 2,
+        cardSeq: 3,
+        fenced: { at: AT2, reason: "log_write_failed" },
+        status: "running",
+        activeRunId: "run-hold",
+        startHold: { runId: "run-hold", reason: "unowned_turn" },
+      }),
+    });
+    expect(presentRunStartHold(fencedProj.runs)).toBeNull();
+
+    // Stale guard 2: once `run.accepted` lands, `startHold` is cleared even before refreshed card arrives.
+    const acceptedState = applyThreadEvents(state, "t-1", [
+      makeLine(3, {
+        type: "run.accepted",
+        runId: "run-hold",
+        engineTurnRef: { driver: "codex", id: "native-new" },
+        v: 1,
+        seq: 3,
+        at: AT2,
+      }),
+    ]);
+    const acceptedProj = projectGoat2Thread(acceptedState);
+    expect(presentRunStartHold(acceptedProj.runs)).toBeNull();
+    expect(acceptedProj.runs[0]?.status).toBe("running");
+
+    // Stale guard 3: once `run.finished` lands, `startHold` is cleared even on stale card.
+    const finishedState = applyThreadEvents(state, "t-1", [
+      makeLine(3, {
+        type: "run.finished",
+        runId: "run-hold",
+        outcome: "interrupted",
+        v: 1,
+        seq: 3,
+        at: AT2,
+      }),
+    ]);
+    expect(presentRunStartHold(projectGoat2Thread(finishedState).runs)).toBeNull();
+  });
+
+  it("projects card.runStop into synthetic run_interrupt_request and settles with run_interrupt_result", () => {
+    let state = applyThreadEvents(emptyThreadState("t-1"), "t-1", [
+      makeLine(1, {
+        type: "thread.created",
+        kind: "human",
+        title: "Stop thread",
+        projectId: null,
+        botId: null,
+        parent: null,
+        engine: {
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-5" },
+          runtimeMode: "full-access",
+          cwd: "/workspace/app",
+        },
+        followUpMode: "followup",
+        v: 1,
+        seq: 1,
+        at: AT,
+      }),
+      makeLine(2, {
+        type: "run.started",
+        runId: "run-stop",
+        inputIds: [],
+        generation: 1,
+        engineRef: null,
+        v: 1,
+        seq: 2,
+        at: AT,
+      }),
+    ]);
+    state = applyThreadCaughtUp(state, {
+      type: "thread_caught_up",
+      subId: "s",
+      threadId: "t-1",
+      cursor: { epoch: "ep-1", seq: 2 },
+      card: makeCard({
+        appliedSeq: 2,
+        status: "running",
+        activeRunId: "run-stop",
+        runStop: {
+          runId: "run-stop",
+          requestedAt: AT2,
+          background: false,
+        },
+      }),
+    });
+
+    const stoppingProj = projectGoat2Thread(state);
+    expect(runStopRequested(stoppingProj, "run-stop" as never)).toBe(true);
+    expect(presentRunStop(stoppingProj)).toMatchObject({
+      state: "stopping",
+      runId: "run-stop",
+      requestedAt: DateTime.formatIso(DateTime.makeUnsafe(AT2)),
+      background: false,
+    });
+    expect(stoppingProj.turnItems).toContainEqual(
+      expect.objectContaining({
+        type: "run_interrupt_request",
+        runId: "run-stop",
+        holdsQueue: true,
+      }),
+    );
+
+    // Unresponsive stop sets `unresponsiveAt` -> `state: "unresponsive"`.
+    const unresponsiveProj = projectGoat2Thread(state, {
+      liveCard: makeCard({
+        appliedSeq: 2,
+        cardSeq: 3,
+        status: "running",
+        activeRunId: "run-stop",
+        runStop: {
+          runId: "run-stop",
+          requestedAt: AT2,
+          unresponsiveAt: AT2,
+          background: false,
+        },
+      }),
+    });
+    expect(presentRunStop(unresponsiveProj)).toMatchObject({
+      state: "unresponsive",
+      runId: "run-stop",
+      background: false,
+    });
+
+    // Fenced card clears runStop.
+    const fencedProj = projectGoat2Thread(state, {
+      liveCard: makeCard({
+        appliedSeq: 2,
+        cardSeq: 4,
+        fenced: { at: AT2, reason: "log_write_failed" },
+        status: "running",
+        activeRunId: "run-stop",
+        runStop: { runId: "run-stop", requestedAt: AT2, background: false },
+      }),
+    });
+    expect(presentRunStop(fencedProj)).toBeNull();
+
+    // Settled interrupted run emits `run_interrupt_result` and `presentRunStop` clears.
+    const settledState = applyThreadEvents(state, "t-1", [
+      makeLine(3, {
+        type: "run.finished",
+        runId: "run-stop",
+        outcome: "interrupted",
+        stoppedBy: "person",
+        reason: "stopped",
+        v: 1,
+        seq: 3,
+        at: AT2,
+      }),
+    ]);
+    const settledProj = projectGoat2Thread(settledState);
+    expect(presentRunStop(settledProj)).toBeNull();
+    expect(settledProj.turnItems).toContainEqual(
+      expect.objectContaining({
+        type: "run_interrupt_result",
+        runId: "run-stop",
+        message: "Run interrupted",
+      }),
+    );
+
+    // Unresponsive background stop persists after `run.finished`.
+    const bgStopProj = projectGoat2Thread(
+      applyThreadEvents(
+        emptyThreadState("t-bg"),
+        "t-bg",
+        [
+          makeLine(1, {
+            type: "thread.created",
+            kind: "human",
+            title: "BG Stop",
+            projectId: null,
+            botId: null,
+            parent: null,
+            engine: {
+              providerInstanceId: "codex",
+              modelSelection: { instanceId: "codex", model: "gpt-5" },
+              runtimeMode: "full-access",
+              cwd: "/workspace/app",
+            },
+            followUpMode: "followup",
+            v: 1,
+            seq: 1,
+            at: AT,
+          }),
+          makeLine(2, {
+            type: "run.started",
+            runId: "run-bg",
+            inputIds: [],
+            generation: 1,
+            engineRef: null,
+            v: 1,
+            seq: 2,
+            at: AT,
+          }),
+          makeLine(3, {
+            type: "run.finished",
+            runId: "run-bg",
+            outcome: "interrupted",
+            stoppedBy: "person",
+            v: 1,
+            seq: 3,
+            at: AT2,
+          }),
+        ],
+      ),
+      {
+        liveCard: makeCard({
+          id: "t-bg",
+          appliedSeq: 3,
+          status: "idle",
+          runStop: {
+            runId: "run-bg",
+            requestedAt: AT2,
+            unresponsiveAt: AT2,
+            background: true,
+          },
+        }),
+      },
+    );
+    expect(presentRunStop(bgStopProj)).toMatchObject({
+      state: "unresponsive",
+      runId: "run-bg",
+      background: true,
+    });
+  });
+
+  it("never resurrects a cleared startHold or runStop on same-cursor ThreadCaughtUp replay", () => {
+    const baseState = applyThreadEvents(emptyThreadState("t-replay-clear"), "t-replay-clear", [
+      makeLine(1, {
+        type: "thread.created",
+        kind: "human",
+        title: "Replay clear",
+        projectId: "proj-1",
+        botId: null,
+        parent: null,
+        engine: {
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          cwd: "/workspace/app",
+        },
+        followUpMode: "followup",
+        v: 1,
+        seq: 1,
+        at: AT,
+      }),
+      makeLine(2, {
+        type: "run.started",
+        runId: "run-clear",
+        inputIds: [],
+        generation: 1,
+        engineRef: null,
+        v: 1,
+        seq: 2,
+        at: AT,
+      }),
+    ]);
+
+    const heldCaughtUp = applyThreadCaughtUp(baseState, {
+      type: "thread_caught_up",
+      subId: "sub-1",
+      threadId: "t-replay-clear",
+      cursor: { epoch: "ep-1", seq: 2 },
+      card: makeCard({
+        id: "t-replay-clear",
+        appliedSeq: 2,
+        status: "running",
+        activeRunId: "run-clear",
+        startHold: {
+          runId: "run-clear",
+          reason: "unowned_turn",
+          nativeTurnId: "native-1",
+        },
+        runStop: {
+          runId: "run-clear",
+          requestedAt: AT,
+          background: false,
+        },
+      }),
+    });
+    expect(presentRunStartHold(projectGoat2Thread(heldCaughtUp).runs)).not.toBeNull();
+    expect(presentRunStop(projectGoat2Thread(heldCaughtUp))).not.toBeNull();
+
+    // 1. Fresh host attaches updated card with overlays cleared at the exact same cursor.
+    const clearedWithCard = applyThreadCaughtUp(heldCaughtUp, {
+      type: "thread_caught_up",
+      subId: "sub-2",
+      threadId: "t-replay-clear",
+      cursor: { epoch: "ep-1", seq: 2 },
+      card: makeCard({
+        id: "t-replay-clear",
+        appliedSeq: 2,
+        status: "running",
+        activeRunId: "run-clear",
+      }),
+    });
+    expect(presentRunStartHold(projectGoat2Thread(clearedWithCard).runs)).toBeNull();
+    expect(presentRunStop(projectGoat2Thread(clearedWithCard))).toBeNull();
+
+    // 2. Older host omitting `card` on same-cursor catch-up strips stale overlays from retained checkpointCard.
+    const clearedWithoutCard = applyThreadCaughtUp(heldCaughtUp, {
+      type: "thread_caught_up",
+      subId: "sub-3",
+      threadId: "t-replay-clear",
+      cursor: { epoch: "ep-1", seq: 2 },
+    });
+    expect(presentRunStartHold(projectGoat2Thread(clearedWithoutCard).runs)).toBeNull();
+    expect(presentRunStop(projectGoat2Thread(clearedWithoutCard))).toBeNull();
   });
 });
 

@@ -1077,6 +1077,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     if (sideChatOf && cardId !== null && sideChat.takeComposerFocus(cardId)) inputRef.current?.focus();
   }, [sideChatOf, cardId]);
   const [error, setError] = useState<string | null>(null);
+  const [stoppingHeldTurn, setStoppingHeldTurn] = useState(false);
   const [stoppingBackgroundWork, setStoppingBackgroundWork] = useState(false);
   const [checkoutBranchState, setCheckoutBranchState] = useState<{ readonly cwd: string; readonly branch: string | null } | null>(null);
   const [restoringBranch, setRestoringBranch] = useState(false);
@@ -1742,6 +1743,28 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     fenced,
     onStop: () => (card ? run({ type: "stop_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) }) : Promise.resolve({ ok: false })),
   });
+  const heldNativeTurnId =
+    card && !card.machine && card.startHold?.reason === "unowned_turn"
+      ? (card.startHold.nativeTurnId ?? null)
+      : null;
+  const handleStopHeldTurn = async (nativeTurnId: string) => {
+    if (!card || card.machine || stoppingHeldTurn) return;
+    setStoppingHeldTurn(true);
+    try {
+      const r = await run({ type: "stop_held_turn", threadId: card.id, nativeTurnId });
+      if (!mounted.current) return;
+      if (!r.ok) {
+        setError(r.error?.message || "Could not stop the Codex turn.");
+        return;
+      }
+      const outcome = r.value?.stopHeldTurnOutcome;
+      if (outcome === "none") {
+        setError("That Codex turn no longer holds this thread.");
+      }
+    } finally {
+      if (mounted.current) setStoppingHeldTurn(false);
+    }
+  };
   const handleStopBackgroundWork = async () => {
     if (!card || stoppingBackgroundWork || running || fenced) return;
     setStoppingBackgroundWork(true);
@@ -1778,10 +1801,41 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         if (mounted.current) setRestoringBranch(false);
       });
   };
-  const activeRunStop = stopState.runStop;
+  const hostRunStop =
+    !fenced &&
+    card?.runStop &&
+    ((running && activeRunId !== null && card.runStop.runId === activeRunId) ||
+      (card.runStop.background && card.runStop.unresponsiveAt !== undefined))
+      ? {
+          state: card.runStop.unresponsiveAt !== undefined ? ("unresponsive" as const) : ("stopping" as const),
+          runId: card.runStop.runId,
+          requestedAt: card.runStop.requestedAt,
+          background: card.runStop.background,
+          cloud: false,
+          forceStopSupported: false,
+        }
+      : null;
+  const activeRunStop =
+    hostRunStop !== null
+      ? stopState.runStop?.state === "unresponsive" &&
+        stopState.runStop.runId === hostRunStop.runId &&
+        hostRunStop.state !== "unresponsive"
+        ? { ...hostRunStop, state: "unresponsive" as const }
+        : hostRunStop
+      : stopState.runStop;
+  const effectiveStopButton = {
+    isStopping:
+      activeRunStop?.state === "unresponsive"
+        ? false
+        : stopState.isStopping || hostRunStop?.state === "stopping",
+    requestStop:
+      hostRunStop?.state === "unresponsive" && card
+        ? () => void run({ type: "stop_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) })
+        : stopState.requestStop,
+  };
   // While a turn runs, Stop stays; a draft (or a queued edit) also gets its own send/save button.
   const sendButton = runningPrimary && card
-    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(composer.hasContent || editing || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && send}<P.ComposerStop button={composerStopButtonProps(stopState)} /></div>
+    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(composer.hasContent || editing || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && send}<P.ComposerStop button={composerStopButtonProps(effectiveStopButton)} /></div>
     : toMain ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{send}</div> : send;
   return (
     <div data-thread-main="" style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
@@ -1874,6 +1928,12 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
                 providerDriver={engineProvider?.driver ?? card.engineRef?.driver ?? null}
                 activeRunId={activeRunId}
                 providers={providerEntries}
+                {...(heldNativeTurnId !== null
+                  ? {
+                      stoppingHeldTurn,
+                      onStopHeldTurn: () => void handleStopHeldTurn(heldNativeTurnId),
+                    }
+                  : {})}
                 stoppingBackgroundWork={stoppingBackgroundWork}
                 currentCheckoutBranch={currentCheckoutBranch}
                 restoringBranch={restoringBranch}

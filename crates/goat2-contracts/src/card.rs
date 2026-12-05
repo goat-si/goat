@@ -477,6 +477,52 @@ pub struct ProviderWait {
     pub gives_up_at: Option<crate::IsoDateTime>,
 }
 
+crate::open_enum! {
+    /// [RunStartHold::reason]: why a queued run start waits for an active native turn to clear
+    /// (GOAT 1 `RunStartHoldReactor.ts`).
+    pub enum RunStartHoldReason {
+        UnownedTurn => "unowned_turn",
+        RestartSurvivor => "restart_survivor",
+    }
+}
+
+/// [ThreadCard::start_hold]: a queued start waits behind an active native turn in the engine
+/// (GOAT 1 `RunStartHold.ts`, `RunStartHoldReactor.ts`). In memory only: cleared when the held
+/// turn begins or finishes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RunStartHold {
+    pub run_id: RunId,
+    pub reason: RunStartHoldReason,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub native_turn_id: Option<String>,
+}
+
+/// [ThreadCard::run_stop]: an interrupt/stop was requested for an active run and is waiting for
+/// the engine turn to settle (GOAT 1 `Orchestrator.ts` `run_interrupt_request`). In memory only:
+/// cleared when the run finishes or the session exits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RunStopState {
+    pub run_id: RunId,
+    pub requested_at: crate::IsoDateTime,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::IsoDateTime")]
+    pub unresponsive_at: Option<crate::IsoDateTime>,
+    pub background: bool,
+}
+
 /// [ThreadCard::handoff_pending]: the pending move's handoff id.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -562,6 +608,28 @@ pub struct ThreadCard {
     #[ts(optional)]
     #[schemars(with = "ProviderWait")]
     pub provider_wait: Option<ProviderWait>,
+    /// A queued start waits behind an active native turn ([RunStartHold]). In memory only, as
+    /// `fenced` and `providerWait`: never persisted to disk, overlaid when served, and cleared when
+    /// the run starts or finishes. Absent when none; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "RunStartHold")]
+    pub start_hold: Option<RunStartHold>,
+    /// An interrupt/stop was requested for an active run ([RunStopState]). In memory only, as
+    /// `fenced` and `providerWait`: never persisted to disk, overlaid when served, and cleared when
+    /// the run finishes or the session exits. Absent when none; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "RunStopState")]
+    pub run_stop: Option<RunStopState>,
     /// A provider move whose handoff has not settled (G16): derived from `Fold.pendingHandoff`,
     /// persisted with the card so the host finds every pending handoff at start without reading
     /// folds. Absent when none; null is invalid.

@@ -615,7 +615,19 @@ export function applyThreadEvent(state: Goat2ThreadState, frame: FrameOf<HostFra
 
 export function applyThreadCaughtUp(state: Goat2ThreadState, frame: FrameOf<HostFrame, "thread_caught_up">): Goat2ThreadState {
   if (frame.threadId !== state.threadId) return state;
-  const checkpointCard = frame.card !== undefined ? frame.card : state.checkpointCard;
+  // Ephemeral overlays (`startHold`, `runStop`) are authoritative from the fresh catch-up card.
+  // If an older host omits `card` on a same-cursor reconnect, strip any previously retained
+  // ephemeral overlay so a cleared hold/stop is never resurrected from stale checkpoint state.
+  let checkpointCard = state.checkpointCard;
+  if (frame.card !== undefined) {
+    checkpointCard = frame.card;
+  } else if (
+    state.checkpointCard !== null &&
+    (state.checkpointCard.startHold !== undefined || state.checkpointCard.runStop !== undefined)
+  ) {
+    const { startHold: _sh, runStop: _rs, ...rest } = state.checkpointCard;
+    checkpointCard = rest;
+  }
   const checkpointFold = frame.fold !== undefined ? frame.fold : state.checkpointFold;
   const checkpointFoldSeq =
     frame.fold !== undefined ? frame.cursor.seq : (state.checkpointFoldSeq ?? null);
@@ -770,6 +782,7 @@ export function projectGoat2Thread(
   }
 
   const runs = new Map<string, RunDraft>();
+  const acceptedRuns = new Set<string>();
   const inputs = new Map<string, Goat2InputDraft>();
   const requests = new Map<string, RequestDraft>();
   const completedByKey = new Map<string, { readonly seq: number; readonly runId: string; readonly item: TurnItem }>();
@@ -1059,7 +1072,11 @@ export function projectGoat2Thread(
         }
         break;
       }
-      case "run.accepted": case "user.notified": break;
+      case "run.accepted":
+        acceptedRuns.add(line.runId);
+        break;
+      case "user.notified":
+        break;
     }
     applyQueueTrackerLine(
       queueTracker,
@@ -1184,8 +1201,27 @@ export function projectGoat2Thread(
       .map((entry) => ({ kind: "interrupt_result" as const, ...entry })),
   ].sort((a, b) => a.seq - b.seq);
 
+  const liveCard = options?.liveCard ?? threadCard;
+  const snapCard = state.checkpointCard ?? null;
+  const effectiveCard =
+    liveCard === null
+      ? snapCard
+      : snapCard === null
+        ? liveCard
+        : snapCard.cardSeq > liveCard.cardSeq
+          ? snapCard
+          : liveCard;
+  const cardFenced = effectiveCard?.fenced !== undefined && effectiveCard?.fenced !== null;
+
   for (const entry of timeline) {
     if (entry.kind === "interrupt_result") {
+      const heldBackgroundStop =
+        !fenced &&
+        !cardFenced &&
+        effectiveCard?.runStop?.background === true &&
+        effectiveCard.runStop.runId === entry.runId &&
+        effectiveCard.runStop.unresponsiveAt !== undefined;
+      if (heldBackgroundStop) continue;
       const itemId = allocId(`interrupt-result:${entry.runId}`, entry.runId);
       maxOrdinal += 1;
       const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)({
@@ -1394,6 +1430,65 @@ export function projectGoat2Thread(
     }
   }
 
+  const candidateStartHold = !cardFenced ? effectiveCard?.startHold : undefined;
+  const startHoldRun = candidateStartHold !== undefined ? runs.get(candidateStartHold.runId) : undefined;
+  const activeStartHold =
+    candidateStartHold !== undefined &&
+    startHoldRun !== undefined &&
+    !acceptedRuns.has(candidateStartHold.runId) &&
+    (startHoldRun.status === "running" ||
+      startHoldRun.status === "waiting" ||
+      startHoldRun.status === "starting") &&
+    (effectiveCard?.activeRunId == null || effectiveCard.activeRunId === candidateStartHold.runId)
+      ? candidateStartHold
+      : undefined;
+
+  const candidateRunStop = !cardFenced ? effectiveCard?.runStop : undefined;
+  const stopRun = candidateRunStop !== undefined ? runs.get(candidateRunStop.runId) : undefined;
+  const stopRunActive =
+    stopRun !== undefined &&
+    (stopRun.status === "running" || stopRun.status === "waiting" || stopRun.status === "starting");
+  const activeRunStop =
+    candidateRunStop !== undefined &&
+    stopRun !== undefined &&
+    (stopRunActive || (candidateRunStop.background && candidateRunStop.unresponsiveAt !== undefined))
+      ? candidateRunStop
+      : undefined;
+
+  if (
+    activeRunStop !== undefined &&
+    !projectedItems.some(
+      ({ item }) => item.type === "run_interrupt_request" && item.runId === activeRunStop.runId,
+    )
+  ) {
+    const requestedAt =
+      parseDate(activeRunStop.requestedAt) ?? stopRun?.startedAt ?? effectiveUpdatedAt;
+    const unresponsiveAt = parseDate(activeRunStop.unresponsiveAt);
+    const itemId = allocId(`run-interrupt-request:${activeRunStop.runId}`, activeRunStop.runId);
+    maxOrdinal += 1;
+    const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)(
+      compact({
+        ...makeBaseItem(
+          itemId,
+          threadId,
+          activeRunStop.runId,
+          maxOrdinal,
+          "waiting",
+          requestedAt,
+          null,
+          unresponsiveAt ?? requestedAt,
+        ),
+        type: "run_interrupt_request",
+        message: "Stopped by user",
+        ...(unresponsiveAt !== null ? { unresponsiveAt } : {}),
+        holdsQueue: true,
+      }),
+    );
+    if (Option.isSome(decoded)) {
+      projectedItems.push({ item: decoded.value, synthetic: true });
+    }
+  }
+
   const messages: Array<Record<string, unknown>> = [];
   const seenMsgIds = new Set<string>();
   for (const { item } of projectedItems) {
@@ -1474,11 +1569,36 @@ export function projectGoat2Thread(
     runs: [
       ...[...runs.values()].map((r, i) => {
         const refs = executionEntities.runRefsById.get(r.id);
+        const held = activeStartHold !== undefined && r.id === activeStartHold.runId;
         return {
-          id: nonBlank(r.id, `run-${i + 1}`), threadId, ordinal: i + 1, providerInstanceId: r.providerInstanceId,
-          modelSelection: r.modelSelection, providerThreadId: activeProviderThreadId, userMessageId: nonBlank(r.userMessageId, r.id),
-          rootNodeId: refs?.rootNodeId ?? null, activeAttemptId: refs?.activeAttemptId ?? null, status: r.status, requestedAt: r.requestedAt,
-          startedAt: r.startedAt, completedAt: r.completedAt, checkpointId: runCheckpointIds.get(r.id) ?? null, contextHandoffId: null,
+          id: nonBlank(r.id, `run-${i + 1}`),
+          threadId,
+          ordinal: i + 1,
+          providerInstanceId: r.providerInstanceId,
+          modelSelection: r.modelSelection,
+          providerThreadId: activeProviderThreadId,
+          userMessageId: nonBlank(r.userMessageId, r.id),
+          rootNodeId: refs?.rootNodeId ?? null,
+          activeAttemptId: refs?.activeAttemptId ?? null,
+          status: held ? ("starting" as const) : r.status,
+          ...(held
+            ? {
+                startHold: {
+                  reason:
+                    activeStartHold.reason === "restart_survivor"
+                      ? ("restart_survivor" as const)
+                      : ("unowned_turn" as const),
+                  ...(activeStartHold.nativeTurnId !== undefined
+                    ? { nativeTurnId: activeStartHold.nativeTurnId }
+                    : {}),
+                },
+              }
+            : {}),
+          requestedAt: r.requestedAt,
+          startedAt: r.startedAt,
+          completedAt: r.completedAt,
+          checkpointId: runCheckpointIds.get(r.id) ?? null,
+          contextHandoffId: null,
         };
       }),
       ...pendingQueueIds.flatMap((inputId, queueIdx) => {

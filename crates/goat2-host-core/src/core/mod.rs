@@ -314,7 +314,26 @@ pub struct HostOptions {
     /// Optional explicit override for the GOAT 2 (Dev) source data directory (used in tests;
     /// `None` uses `GOAT2_DEV_DATA_DIR` or `~/.goat2-dev`).
     pub dev_data_dir: Option<PathBuf>,
+    /// How long an active `run_stop` waits before escalating to `unresponsive_at` (GOAT 1
+    /// `EffectWorker.ts` / web 10 s stop grace; tests shorten it).
+    pub stop_unresponsive_after: Duration,
+    /// Test hook awaited inside `begin_run` after `set_start_hold_pending` and before
+    /// `begin_start_dispatch`, letting deterministic barrier tests stop during pre-start prep.
+    #[doc(hidden)]
+    pub before_start_dispatch_hook: Option<StartDispatchHook>,
+    /// Test hook awaited inside `begin_run` right after `begin_start_dispatch` succeeds and
+    /// before `session.start_turn` is first polled, letting deterministic barrier tests cover
+    /// a Stop racing between the dispatch arm and engine channel submission.
+    #[doc(hidden)]
+    pub after_start_dispatch_arm_hook: Option<StartDispatchHook>,
 }
+
+#[doc(hidden)]
+pub type StartDispatchHook = Arc<
+    dyn Fn(&ThreadId, &RunId) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
 
 impl std::fmt::Debug for HostOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -432,6 +451,9 @@ impl HostOptions {
             memory_auto_download: false,
             auto_update_service: None,
             dev_data_dir: None,
+            stop_unresponsive_after: Duration::from_secs(10),
+            before_start_dispatch_hook: None,
+            after_start_dispatch_arm_hook: None,
         }
     }
 
@@ -476,12 +498,63 @@ pub struct Runtime {
     /// The active run waits on its model ([provider_wait]): in memory only, served on the
     /// thread's card as `providerWait`.
     pub provider_wait: Option<goat2_contracts::ProviderWait>,
+    /// A queued start waits behind an active native turn (`startHold`): in memory only, served
+    /// on the thread's card as `startHold`.
+    pub start_hold: Option<goat2_contracts::RunStartHold>,
+    /// Run currently awaiting `start_turn` / `start_continuation`, used to ignore lagging
+    /// `StartHoldChanged(Some)` events after the start settles.
+    pub start_hold_pending_run: Option<RunId>,
+    /// Live engine session while `begin_run` awaits `start_turn` / `start_continuation`, so
+    /// `stop_held_turn` and `stop_thread` reach the engine immediately without queueing behind
+    /// the actor's inline start await.
+    pub(crate) pending_start: Option<PendingStart>,
+    /// An interrupt/stop was requested for an active run (`runStop`): in memory only, served on
+    /// the thread's card as `runStop`.
+    pub run_stop: Option<goat2_contracts::RunStopState>,
     /// A start in flight on an engine that reports TurnStarted: its run is published for the
     /// agent's GOAT calls only once the engine says the turn GOAT started is running.
     pub start_gate: Option<StartGate>,
     /// Server-provided screen binding hints derived from trusted `context_records` in the active
     /// run (and merged from trusted steered inputs). Never populated from untrusted display text.
     pub screen_binding_hints: crate::screen::ScreenBindingHints,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StartDispatchPhase {
+    /// Registered before pre-start awaits (e.g. memory recall); `session.start_turn` has not
+    /// been called yet.
+    Preparing,
+    /// Actor has armed dispatch and is calling / awaiting `session.start_turn` or
+    /// `session.start_continuation`.
+    Dispatching,
+    /// Stop arrived while still `Preparing`; actor must skip `session.start_turn` completely.
+    CancelledBeforeStart,
+    /// Stop arrived while `Dispatching`.
+    StopRequested,
+}
+
+#[derive(Clone)]
+pub(crate) struct PendingStart {
+    pub(crate) run_id: RunId,
+    pub(crate) session: Arc<dyn goat2_engine_api::EngineSession>,
+    pub(crate) stopped_by_person: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) stop_notify: Arc<tokio::sync::Notify>,
+    pub(crate) phase: StartDispatchPhase,
+}
+
+impl std::fmt::Debug for PendingStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingStart")
+            .field("run_id", &self.run_id)
+            .field("phase", &self.phase)
+            .field(
+                "stopped_by_person",
+                &self
+                    .stopped_by_person
+                    .load(std::sync::atomic::Ordering::SeqCst),
+            )
+            .finish()
+    }
 }
 
 /// The binding of a starting run to the agent's GOAT calls, for engines whose
@@ -899,6 +972,8 @@ impl Inner {
         let rt = runtime.get(&card.id);
         card.fenced = rt.and_then(|rt| rt.fenced.clone());
         card.provider_wait = rt.and_then(|rt| rt.provider_wait.clone());
+        card.start_hold = rt.and_then(|rt| rt.start_hold.clone());
+        card.run_stop = rt.and_then(|rt| rt.run_stop.clone());
         card
     }
 
@@ -3442,13 +3517,311 @@ impl Host {
         self.inner.with_fence(card)
     }
 
-    /// Threads fenced since this host started.
-    pub(crate) fn fenced_threads(&self) -> Vec<ThreadId> {
+    /// Threads holding in-memory card overlays (`fenced`, `providerWait`, `startHold`, `runStop`).
+    pub(crate) fn overlaid_threads(&self) -> Vec<ThreadId> {
         let rt = self.inner.runtime.lock().expect("runtime");
         rt.iter()
-            .filter(|(_, rt)| rt.fenced.is_some())
+            .filter(|(_, rt)| {
+                rt.fenced.is_some()
+                    || rt.provider_wait.is_some()
+                    || rt.start_hold.is_some()
+                    || rt.run_stop.is_some()
+            })
             .map(|(id, _)| id.clone())
             .collect()
+    }
+
+    /// Re-publish a thread's card at the same cardSeq with current in-memory overlays and record
+    /// the refresh so resumed card subscriptions receive it.
+    pub(crate) fn refresh_overlay_card(&self, id: &ThreadId) {
+        self.note_read_refreshed(id);
+        if let Some(card) = self.inner.store.card(id) {
+            let _ = self
+                .inner
+                .cards_tx
+                .send(crate::api::CardUpdate::Refreshed(Arc::new(
+                    self.with_fence(card),
+                )));
+        }
+    }
+
+    pub(crate) fn set_start_hold_pending(
+        &self,
+        id: &ThreadId,
+        process_generation: u64,
+        run_id: Option<&RunId>,
+        session: Option<Arc<dyn goat2_engine_api::EngineSession>>,
+    ) -> (Arc<std::sync::atomic::AtomicBool>, Arc<tokio::sync::Notify>) {
+        let stopped_by_person = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_notify = Arc::new(tokio::sync::Notify::new());
+        let mut changed = false;
+        self.runtime_update(id, |rt| {
+            if rt.process_generation != process_generation {
+                return;
+            }
+            rt.start_hold_pending_run = run_id.cloned();
+            rt.pending_start = match (run_id, session) {
+                (Some(run), Some(sess)) => Some(PendingStart {
+                    run_id: run.clone(),
+                    session: sess,
+                    stopped_by_person: stopped_by_person.clone(),
+                    stop_notify: stop_notify.clone(),
+                    phase: StartDispatchPhase::Preparing,
+                }),
+                _ => None,
+            };
+            if run_id.is_none() && rt.start_hold.take().is_some() {
+                changed = true;
+            }
+        });
+        if changed {
+            self.refresh_overlay_card(id);
+        }
+        (stopped_by_person, stop_notify)
+    }
+
+    /// Atomically transitions a pending start from `Preparing` to `Dispatching` right before
+    /// `session.start_turn` / `session.start_continuation`. Returns `false` if Stop already
+    /// cancelled this start before dispatch (so the actor must skip calling the engine).
+    pub(crate) fn begin_start_dispatch(&self, id: &ThreadId, run_id: &RunId) -> bool {
+        let mut allowed = false;
+        self.runtime_update(id, |rt| {
+            if rt.fenced.is_some() {
+                return;
+            }
+            if let Some(pending) = rt.pending_start.as_mut()
+                && pending.run_id == *run_id
+                && pending.phase == StartDispatchPhase::Preparing
+                && !pending
+                    .stopped_by_person
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                pending.phase = StartDispatchPhase::Dispatching;
+                allowed = true;
+            }
+        });
+        allowed
+    }
+
+    pub(crate) fn clear_start_hold_pending(&self, id: &ThreadId, run_id: Option<&RunId>) {
+        let mut changed = false;
+        self.runtime_update(id, |rt| {
+            let clear_pending = match run_id {
+                Some(run) => rt.start_hold_pending_run.as_ref() == Some(run),
+                None => true,
+            };
+            if clear_pending {
+                rt.start_hold_pending_run = None;
+                rt.pending_start = None;
+            }
+            let clear_hold = match run_id {
+                Some(run) => rt.start_hold.as_ref().is_some_and(|h| h.run_id == *run),
+                None => rt.start_hold.is_some(),
+            };
+            if clear_hold && rt.start_hold.take().is_some() {
+                changed = true;
+            }
+        });
+        if changed {
+            self.refresh_overlay_card(id);
+        }
+    }
+
+    /// If the thread's actor is currently inside `begin_run` (preparing or awaiting
+    /// `session.start_turn`), signal cancellation immediately so `start_turn` is skipped (when
+    /// still preparing) or interrupted (when already dispatching), and `Msg::Stop` never
+    /// deadlocks behind it.
+    pub(crate) async fn stop_pending_start(&self, id: &ThreadId) -> Option<RunId> {
+        let mut target: Option<(RunId, Arc<dyn goat2_engine_api::EngineSession>, bool)> = None;
+        self.runtime_update(id, |rt| {
+            if rt.fenced.is_some() {
+                return;
+            }
+            if let Some(pending) = rt.pending_start.as_mut() {
+                pending
+                    .stopped_by_person
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                rt.stopping = true;
+                let should_interrupt = match pending.phase {
+                    StartDispatchPhase::Preparing | StartDispatchPhase::CancelledBeforeStart => {
+                        pending.phase = StartDispatchPhase::CancelledBeforeStart;
+                        false
+                    }
+                    StartDispatchPhase::Dispatching | StartDispatchPhase::StopRequested => {
+                        pending.phase = StartDispatchPhase::StopRequested;
+                        true
+                    }
+                };
+                pending.stop_notify.notify_waiters();
+                target = Some((
+                    pending.run_id.clone(),
+                    pending.session.clone(),
+                    should_interrupt,
+                ));
+            }
+        });
+        let (run_id, session, should_interrupt) = target?;
+        self.set_run_stop(id, &run_id, false);
+        if should_interrupt {
+            let _ = session.interrupt("").await;
+        }
+        Some(run_id)
+    }
+
+    /// Targeted stop for an unowned native turn currently holding this thread's next start
+    /// (GOAT 1 `orchestration.stopHeldTurn`, `CodexHeldTurnStop.ts`). Talks directly to the live
+    /// engine session while `begin_run` waits, never cancels the pending GOAT run, and returns
+    /// `None` unless the active start hold is `unowned_turn` for this exact `native_turn_id`.
+    pub(crate) async fn stop_held_turn(
+        &self,
+        id: &ThreadId,
+        native_turn_id: &str,
+    ) -> Result<goat2_contracts::StopHeldTurnOutcome, actor::Refusal> {
+        if self.inner.store.card(id).is_none() {
+            return Err(actor::Refusal::new(
+                crate::api::Reason::ThreadNotFound,
+                format!("thread {id} not found"),
+            ));
+        }
+        let session = {
+            let guard = self.inner.runtime.lock().expect("runtime");
+            guard.get(id).and_then(|rt| {
+                if rt.fenced.is_some() {
+                    return None;
+                }
+                let hold = rt.start_hold.as_ref()?;
+                if hold.reason != goat2_contracts::RunStartHoldReason::UnownedTurn
+                    || hold.native_turn_id.as_deref() != Some(native_turn_id)
+                {
+                    return None;
+                }
+                let pending = rt.pending_start.as_ref()?;
+                (pending.run_id == hold.run_id).then(|| pending.session.clone())
+            })
+        };
+        let Some(session) = session else {
+            return Ok(goat2_contracts::StopHeldTurnOutcome::None);
+        };
+        session
+            .stop_held_turn(native_turn_id)
+            .await
+            .map_err(|err| actor::Refusal::new(crate::api::Reason::Internal, err.to_string()))
+    }
+
+    pub(crate) fn publish_start_hold(
+        &self,
+        id: &ThreadId,
+        process_generation: u64,
+        event_run_id: &RunId,
+        hold: Option<goat2_contracts::RunStartHold>,
+    ) {
+        let mut changed = false;
+        let mut reinterrupt_session: Option<Arc<dyn goat2_engine_api::EngineSession>> = None;
+        self.runtime_update(id, |rt| {
+            if rt.process_generation != process_generation || !rt.session_alive {
+                return;
+            }
+            match hold {
+                Some(hold) => {
+                    if rt.fenced.is_some()
+                        || rt.start_hold_pending_run.as_ref() != Some(&hold.run_id)
+                    {
+                        return;
+                    }
+                    // If the person already stopped this pending start, do not surface a stale
+                    // start hold; re-issue interrupt to ensure the engine cancels its guard.
+                    if let Some(pending) = rt.pending_start.as_ref()
+                        && pending.run_id == hold.run_id
+                        && pending
+                            .stopped_by_person
+                            .load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        reinterrupt_session = Some(pending.session.clone());
+                        if rt.start_hold.take().is_some() {
+                            changed = true;
+                        }
+                        return;
+                    }
+                    if rt.start_hold.as_ref() != Some(&hold) {
+                        rt.start_hold = Some(hold);
+                        changed = true;
+                    }
+                }
+                None => {
+                    if rt
+                        .start_hold
+                        .as_ref()
+                        .is_some_and(|h| h.run_id == *event_run_id)
+                    {
+                        rt.start_hold = None;
+                        changed = true;
+                    }
+                }
+            }
+        });
+        if let Some(session) = reinterrupt_session {
+            let task = tokio::spawn(async move {
+                let _ = session.interrupt("").await;
+            });
+            self.track(&task);
+        }
+        if changed {
+            self.refresh_overlay_card(id);
+        }
+    }
+
+    pub(crate) fn set_run_stop(&self, id: &ThreadId, run_id: &RunId, background: bool) {
+        let mut changed = false;
+        let requested_at = goat2_contracts::IsoDateTime(crate::util::now_rfc3339());
+        self.runtime_update(id, |rt| {
+            if rt.fenced.is_some() {
+                return;
+            }
+            match &rt.run_stop {
+                Some(existing) if existing.run_id == *run_id => {}
+                _ => {
+                    rt.run_stop = Some(goat2_contracts::RunStopState {
+                        run_id: run_id.clone(),
+                        requested_at: requested_at.clone(),
+                        unresponsive_at: None,
+                        background,
+                    });
+                    changed = true;
+                }
+            }
+        });
+        if changed {
+            self.refresh_overlay_card(id);
+            let host = self.clone();
+            let thread_id = id.clone();
+            let run_id = run_id.clone();
+            let delay = self.inner.opts.stop_unresponsive_after;
+            let task = tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                host.mark_run_stop_unresponsive(&thread_id, &run_id);
+            });
+            self.track(&task);
+        }
+    }
+
+    pub(crate) fn mark_run_stop_unresponsive(&self, id: &ThreadId, run_id: &RunId) {
+        let mut changed = false;
+        let now = goat2_contracts::IsoDateTime(crate::util::now_rfc3339());
+        self.runtime_update(id, |rt| {
+            if rt.fenced.is_some() {
+                return;
+            }
+            if let Some(stop) = rt.run_stop.as_mut()
+                && stop.run_id == *run_id
+                && stop.unresponsive_at.is_none()
+            {
+                stop.unresponsive_at = Some(now.clone());
+                changed = true;
+            }
+        });
+        if changed {
+            self.refresh_overlay_card(id);
+        }
     }
 
     /// Records that `thread`'s read state was served again (mark_read) without a new cardSeq.
@@ -3491,6 +3864,10 @@ impl Host {
             rt.active_run = None;
             rt.screen_turn_id = None;
             rt.stopping = false;
+            rt.start_hold = None;
+            rt.start_hold_pending_run = None;
+            rt.pending_start = None;
+            rt.run_stop = None;
             rt.run_slot = None;
             rt.report = None;
             rt.notified.clear();

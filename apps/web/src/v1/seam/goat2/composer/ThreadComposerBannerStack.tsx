@@ -91,15 +91,16 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
   const [branchMismatchDismissTick, setBranchMismatchDismissTick] = useState(0);
   const [shownBranchMismatchKey, setShownBranchMismatchKey] = useState<string | null>(null);
 
+  const resolvedProviderDriver =
+    props.providerDriver ??
+    props.card.engineRef?.driver ??
+    props.providers?.find((p) => p.instanceId === props.card.engine.providerInstanceId)?.driver ??
+    (props.card.engine.providerInstanceId === "claudeAgent" || props.card.engine.providerInstanceId === "claude"
+      ? "claudeAgent"
+      : props.card.engine.providerInstanceId);
   const tasks = deriveComposerTasksPresentation(props.lines, props.runningItems, props.isRunning, {
     activeRunId: props.activeRunId ?? props.card.activeRunId ?? null,
-    providerDriver:
-      props.providerDriver ??
-      props.card.engineRef?.driver ??
-      props.providers?.find((p) => p.instanceId === props.card.engine.providerInstanceId)?.driver ??
-      (props.card.engine.providerInstanceId === "claudeAgent" || props.card.engine.providerInstanceId === "claude"
-        ? "claudeAgent"
-        : props.card.engine.providerInstanceId),
+    providerDriver: resolvedProviderDriver,
     currentProviderInstanceId: props.card.engine.providerInstanceId,
     currentProviderThreadId: props.card.engineRef?.id ?? null,
     providers: props.providers,
@@ -150,7 +151,7 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
     });
   }
 
-  if (props.runStop) {
+  if (!props.fenced && props.runStop) {
     items.push(
       runStopBannerItem({
         threadId: v1ThreadId,
@@ -161,11 +162,16 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
         canForceStop: Boolean(props.onForceStop),
         forceStopping: props.forceStopping === true,
         onForceStop: props.onForceStop ?? (() => {}),
+        providerDriver: resolvedProviderDriver,
       }),
     );
   }
 
-  const startHold = props.startHold !== undefined ? props.startHold : extractThreadStartHold(props.card);
+  const startHold = props.fenced
+    ? null
+    : props.startHold !== undefined
+      ? props.startHold
+      : extractThreadStartHold(props.card);
   if (startHold) {
     items.push(
       startHoldBannerItem({

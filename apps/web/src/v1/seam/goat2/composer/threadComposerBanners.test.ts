@@ -10,6 +10,7 @@ import {
   deriveStopAgentsTargetsForChildren,
   dismissBranchMismatchForSession,
   extractThreadGoal,
+  extractThreadStartHold,
   isBranchMismatchDismissedForSession,
   shouldShowBranchMismatchBanner,
 } from "./threadComposerBanners.ts";
@@ -208,5 +209,58 @@ describe("threadComposerBanners pure derivations", () => {
         wasShownForCurrentMismatch: true,
       }),
     ).toBe(false);
+  });
+
+  it("maps GOAT 2 ThreadCard.startHold into GOAT 1 copy when unfenced and matching activeRunId", () => {
+    expect(extractThreadStartHold(makeCard("p"))).toBeNull();
+
+    const unowned = makeCard("p", {
+      status: "running",
+      activeRunId: "run-1",
+      startHold: {
+        runId: "run-1",
+        reason: "unowned_turn",
+        nativeTurnId: "native-9",
+      },
+    });
+    expect(extractThreadStartHold(unowned)).toEqual({
+      runId: "run-1",
+      reason: "unowned_turn",
+      nativeTurnId: "native-9",
+      title: "Waiting for another Codex turn",
+      description:
+        "Codex is working on turn native-9 that no message here started, such as a goal continuation. This message starts when it ends.",
+    });
+
+    const survivor = makeCard("p", {
+      status: "running",
+      activeRunId: "run-2",
+      startHold: {
+        runId: "run-2",
+        reason: "restart_survivor",
+      },
+    });
+    expect(extractThreadStartHold(survivor)).toEqual({
+      runId: "run-2",
+      reason: "restart_survivor",
+      nativeTurnId: undefined,
+      title: "Waiting for an earlier Codex turn",
+      description:
+        "Codex is still working on a turn, which an earlier run of this thread started. This message starts when it ends.",
+    });
+
+    // Fenced or mismatched runId is suppressed.
+    expect(
+      extractThreadStartHold({
+        ...unowned,
+        fenced: { at: T, reason: "log_write_failed" },
+      }),
+    ).toBeNull();
+    expect(
+      extractThreadStartHold({
+        ...unowned,
+        activeRunId: "run-other",
+      }),
+    ).toBeNull();
   });
 });

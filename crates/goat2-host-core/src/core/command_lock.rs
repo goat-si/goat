@@ -176,6 +176,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::MergeBack { .. } => "MergeBack",
         crate::api::Command::StartThread { .. } => "StartThread",
         crate::api::Command::StopThread { .. } => "StopThread",
+        crate::api::Command::StopHeldTurn { .. } => "StopHeldTurn",
         crate::api::Command::StopAgents { .. } => "StopAgents",
         crate::api::Command::ResumeQueue { .. } => "ResumeQueue",
         crate::api::Command::ResolveRequest { .. } => "ResolveRequest",

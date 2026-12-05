@@ -3849,6 +3849,24 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
+    /// Stop a specific unowned native Codex turn that holds this thread's next start (GOAT 1
+    /// `orchestration.stopHeldTurn`, `CodexHeldTurnStop.ts`). Names the exact `nativeTurnId`
+    /// shown in `ThreadCard.startHold`, so an owned turn or replacement turn is never stopped;
+    /// the pending start waits for that foreign turn to end and then starts automatically.
+    #[serde(deserialize_with = "closed_stop_held_turn")]
+    #[schemars(extend("additionalProperties" = false))]
+    StopHeldTurn {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        native_turn_id: String,
+    },
     /// Stop chosen agents of `threadId` (the parent): app-owned child threads and provider-native
     /// subagents, each fenced by the run the client saw (P3-A agents view). Closed like the other
     /// closed frames, with 1..=256 `targets`, each agent named once (a repeat refuses the frame).
@@ -5618,6 +5636,9 @@ impl ClientFrame {
             | Self::StopThread {
                 client_request_id, ..
             }
+            | Self::StopHeldTurn {
+                client_request_id, ..
+            }
             | Self::StopAgents {
                 client_request_id, ..
             }
@@ -6020,6 +6041,15 @@ pub struct MachineNewThreadOptions {
     pub providers: Vec<ServerProviderEntry>,
     /// Projects whose folders are inside a Git working tree.
     pub worktree_project_ids: Vec<crate::ProjectId>,
+}
+
+/// Outcome of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StopHeldTurnOutcome {
+    Stopped,
+    Stopping,
+    None,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -6464,6 +6494,15 @@ pub struct CommandValue {
     #[ts(optional, as = "Option<Vec<crate::StopAgentResult>>")]
     #[schemars(with = "Vec<crate::StopAgentResult>", length(max = 256))]
     pub stop_agents: Option<Vec<crate::StopAgentResult>>,
+    /// Result of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "StopHeldTurnOutcome")]
+    pub stop_held_turn_outcome: Option<StopHeldTurnOutcome>,
     /// Result of `memory_list_files`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -8832,6 +8871,9 @@ closed_frame!(closed_restore_bot, (String, String, BotId), {
 closed_frame!(closed_delete_bot, (String, String, BotId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, bot_id: BotId
 }, |r: Raw| (r.req_id, r.client_request_id, r.bot_id));
+closed_frame!(closed_stop_held_turn, (String, String, ThreadId, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(deserialize_with = "client_frame_id")] native_turn_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.native_turn_id));
 closed_frame!(closed_stop_agents, (String, String, ThreadId, Option<crate::MachineRef>, Vec<crate::StopAgentTarget>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     #[serde(deserialize_with = "crate::stop_agents::targets")] targets: Vec<crate::StopAgentTarget>

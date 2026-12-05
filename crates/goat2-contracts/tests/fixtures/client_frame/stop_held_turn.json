@@ -1,0 +1,7 @@
+{
+  "clientRequestId": "example",
+  "nativeTurnId": "turn-1",
+  "reqId": "example",
+  "threadId": "example",
+  "type": "stop_held_turn"
+}

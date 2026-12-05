@@ -8,6 +8,7 @@ import {
   type OrchestrationV2GetThreadProjectionInput,
   type OrchestrationV2GetTurnItemInput,
   type OrchestrationV2ShellStreamItem,
+  type OrchestrationV2StopHeldTurnInput,
   type OrchestrationV2SubscribeShellInput,
   type OrchestrationV2SubscribeThreadInput,
   type OrchestrationV2ThreadForkInput,
@@ -25,7 +26,13 @@ import {
   markGoat2BotsSnapshotReady,
   notifyGoat2BotTaskChange,
 } from "./botMethods.ts";
-import { dispatchGoat2Command, forkGoat2Thread, getGoat2TurnItem, launchGoat2Thread } from "./commandMethod.ts";
+import {
+  dispatchGoat2Command,
+  forkGoat2Thread,
+  getGoat2TurnItem,
+  launchGoat2Thread,
+  stopGoat2HeldTurn,
+} from "./commandMethod.ts";
 import { registerGoat2DecisionMethods } from "./decisionMethod.ts";
 import type { HostFrame } from "./frames.ts";
 import { encodeRemoteMachineThreadId, rememberRemoteMachine, REMOTE_MACHINE_ID_PREFIX } from "./remoteThreadIdentity.ts";
@@ -966,5 +973,7 @@ export const registerGoat2Methods = () => ({
     forkGoat2Thread(wire, input as OrchestrationV2ThreadForkInput),
   [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: (wire: Wire, input: unknown) =>
     getGoat2TurnItem(wire, input as OrchestrationV2GetTurnItemInput),
+  [ORCHESTRATION_V2_WS_METHODS.stopHeldTurn]: (wire: Wire, input: unknown) =>
+    stopGoat2HeldTurn(wire, input as OrchestrationV2StopHeldTurnInput),
   ...registerGoat2DecisionMethods(),
 });

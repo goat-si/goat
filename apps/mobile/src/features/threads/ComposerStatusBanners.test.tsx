@@ -5,6 +5,7 @@ import {
 } from "../../../../../packages/v1/client-runtime/src/goat2/threadProjection";
 import { projectShellSnapshot } from "../../../../../packages/v1/client-runtime/src/goat2/shellProjection";
 import { presentThreadShell } from "@goat/client-runtime/state/shell";
+import { presentRunStartHold, presentRunStop } from "@goat/client-runtime/state/thread-execution";
 import {
   deriveThreadTurnSubagents,
   resolveSubagentPillSegment,
@@ -1080,5 +1081,151 @@ describe("mobile composer status banners", () => {
 
     await view.rerender(makeBanner(false));
     expect(view.container.querySelector("button")?.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("renders host-projected startHold, Stopping..., and unresponsive Force stop in FloatingWorkingControl from GOAT 2 state", async () => {
+    const baseLines = [
+      line(1, {
+        type: "thread.created",
+        kind: "human",
+        title: "Mobile hold & stop",
+        projectId: "proj-1",
+        botId: null,
+        parent: null,
+        engine: {
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          cwd: "/workspace",
+        },
+        followUpMode: "steer",
+      }),
+      line(2, {
+        type: "run.started",
+        runId: "run-mob-1",
+        inputIds: [],
+        generation: 1,
+        engineRef: null,
+      }),
+    ];
+    const baseState = applyThreadEvents(emptyThreadState("mob-1"), "mob-1", baseLines);
+
+    const heldProj = projectGoat2Thread(baseState, {
+      liveCard: makeCard("mob-1", {
+        status: "running",
+        activeRunId: "run-mob-1",
+        startHold: {
+          runId: "run-mob-1",
+          reason: "unowned_turn",
+          nativeTurnId: "native-5",
+        },
+      }),
+    });
+    const hold = presentRunStartHold(heldProj.runs);
+    expect(hold).not.toBeNull();
+
+    await using heldView = await renderIntoDom(
+      <FloatingWorkingControl
+        colorScheme="light"
+        status={{
+          kind: "held",
+          label: hold!.title,
+          accessibilityLabel: `${hold!.title}. ${hold!.description}`,
+          onPress: vi.fn(),
+        }}
+        devicePreview={null}
+        browserPreview={null}
+        showScrollToEnd={false}
+        onScrollToEnd={vi.fn()}
+        agents={null}
+        onOpenAgents={vi.fn()}
+        queuedCount={0}
+        onOpenQueue={vi.fn()}
+      />,
+    );
+    expect(heldView.container.textContent).toContain("Waiting for another Codex turn");
+
+    const stoppingProj = projectGoat2Thread(baseState, {
+      liveCard: makeCard("mob-1", {
+        status: "running",
+        activeRunId: "run-mob-1",
+        runStop: {
+          runId: "run-mob-1",
+          requestedAt: AT1,
+          background: false,
+        },
+      }),
+    });
+    const stopping = presentRunStop(stoppingProj);
+    expect(stopping?.state).toBe("stopping");
+
+    await using stoppingView = await renderIntoDom(
+      <FloatingWorkingControl
+        colorScheme="light"
+        status={{
+          kind: "stop",
+          unresponsive: false,
+          label: "Stopping…",
+          action: null,
+        }}
+        devicePreview={null}
+        browserPreview={null}
+        showScrollToEnd={false}
+        onScrollToEnd={vi.fn()}
+        agents={null}
+        onOpenAgents={vi.fn()}
+        queuedCount={0}
+        onOpenQueue={vi.fn()}
+      />,
+    );
+    expect(stoppingView.container.textContent).toContain("Stopping…");
+
+    const unresponsiveProj = projectGoat2Thread(baseState, {
+      liveCard: makeCard("mob-1", {
+        status: "running",
+        activeRunId: "run-mob-1",
+        runStop: {
+          runId: "run-mob-1",
+          requestedAt: AT1,
+          unresponsiveAt: AT2,
+          background: false,
+        },
+      }),
+    });
+    const unresponsive = presentRunStop(unresponsiveProj);
+    expect(unresponsive?.state).toBe("unresponsive");
+
+    const onForceStop = vi.fn();
+    await using unresponsiveView = await renderIntoDom(
+      <FloatingWorkingControl
+        colorScheme="light"
+        status={{
+          kind: "stop",
+          unresponsive: true,
+          label: "Not responding to Stop",
+          action: {
+            label: "Force stop",
+            accessibilityLabel: "Force stop the agent",
+            disabled: false,
+            onPress: onForceStop,
+          },
+        }}
+        devicePreview={null}
+        browserPreview={null}
+        showScrollToEnd={false}
+        onScrollToEnd={vi.fn()}
+        agents={null}
+        onOpenAgents={vi.fn()}
+        queuedCount={0}
+        onOpenQueue={vi.fn()}
+      />,
+    );
+    expect(unresponsiveView.container.textContent).toContain("Not responding to Stop");
+    const forceBtn = unresponsiveView.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Force stop the agent"]',
+    );
+    expect(forceBtn).not.toBeNull();
+    await act(async () => forceBtn!.click());
+    expect(onForceStop).toHaveBeenCalledOnce();
   });
 });

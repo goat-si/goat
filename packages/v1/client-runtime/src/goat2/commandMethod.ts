@@ -1,6 +1,7 @@
 import {
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetThreadProjectionError,
+  OrchestrationV2StopHeldTurnError,
   OrchestrationV2ThreadForkError,
   OrchestrationV2ThreadLaunchError,
   OrchestrationV2ThreadProjection,
@@ -13,6 +14,8 @@ import {
   type OrchestrationV2DispatchCommandResult,
   type OrchestrationV2GetTurnItemInput,
   type OrchestrationV2GetTurnItemResult,
+  type OrchestrationV2StopHeldTurnInput,
+  type OrchestrationV2StopHeldTurnResult,
   type OrchestrationV2ThreadForkInput,
   type OrchestrationV2ThreadForkRefusal,
   type OrchestrationV2ThreadForkResult,
@@ -1727,4 +1730,47 @@ export function getGoat2TurnItem(
       );
     }),
   );
+}
+
+/**
+ * Stops an unowned native Codex turn holding a thread's next start (GOAT 1
+ * `orchestration.stopHeldTurn`, `CodexHeldTurnStop.ts`).
+ */
+export function stopGoat2HeldTurn(
+  wire: Wire,
+  input: OrchestrationV2StopHeldTurnInput,
+): Effect.Effect<OrchestrationV2StopHeldTurnResult, OrchestrationV2StopHeldTurnError> {
+  if (decodeRemoteMachineThreadId(input.threadId) !== null) {
+    return Effect.fail(
+      new OrchestrationV2StopHeldTurnError({
+        threadId: input.threadId,
+        detail: "Stopping a held Codex turn is only available on the owning machine.",
+      }),
+    );
+  }
+  return wire
+    .command({
+      type: "stop_held_turn",
+      threadId: input.threadId,
+      nativeTurnId: input.nativeTurnId,
+    })
+    .pipe(
+      Effect.map(
+        (value): OrchestrationV2StopHeldTurnResult => ({
+          outcome: value?.stopHeldTurnOutcome ?? "none",
+        }),
+      ),
+      Effect.mapError(
+        (error) =>
+          new OrchestrationV2StopHeldTurnError({
+            threadId: input.threadId,
+            detail: wireErrorMessage(
+              error,
+              "Stop held turn outcome unknown",
+              "GOAT 2 wire closed while stopping held turn",
+            ),
+            cause: error,
+          }),
+      ),
+    );
 }
