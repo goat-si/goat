@@ -75,6 +75,19 @@ fn deserialize_ui_thread_panel_accepts_valid_thread_scoped_frames() {
             "newPath": "src/a.ts",
             "changeType": "change"
         }),
+        json!({
+            "type": "watch_thread_pull_request",
+            "reqId": "r7",
+            "clientRequestId": "c7",
+            "threadId": "thr-1",
+            "pullRequest": {
+                "host": "github.com",
+                "repository": "owner/repo",
+                "number": 42
+            },
+            "watching": true,
+            "url": "https://github.com/owner/repo/pull/42"
+        }),
     ];
     for frame in valid_frames {
         let parsed: PanelEnvelope = serde_json::from_value(json!({ "frame": frame }))

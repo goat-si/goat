@@ -143,7 +143,8 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::PublishRepository { .. }
         | ClientFrame::GitDeleteBranch { .. }
         | ClientFrame::LinkThreadPullRequest { .. }
-        | ClientFrame::UnlinkThreadPullRequest { .. } => {
+        | ClientFrame::UnlinkThreadPullRequest { .. }
+        | ClientFrame::WatchThreadPullRequest { .. } => {
             Box::pin(execute_forge_panel(host, &thread_id, frame)).await
         }
         // A person's composer on another machine: this thread's skills (global and workspace roots).
@@ -929,7 +930,8 @@ async fn execute_forge_panel(
             serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
         frame @ (ClientFrame::LinkThreadPullRequest { .. }
-        | ClientFrame::UnlinkThreadPullRequest { .. }) => {
+        | ClientFrame::UnlinkThreadPullRequest { .. }
+        | ClientFrame::WatchThreadPullRequest { .. }) => {
             validate_peer_thread_cwd(host, thread_id, None, WorkspaceAccess::Write).await?;
             let value = Box::pin(WsHost::command(host, frame)).await?;
             serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))

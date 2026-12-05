@@ -406,6 +406,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         git_text_generation: false,
         forge: false,
         vcs_live_status: false,
+        thread_pr_tracking: false,
         git_pull: false,
         secrets: false,
         slack_channel: false,

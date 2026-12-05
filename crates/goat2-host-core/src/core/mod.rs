@@ -25,6 +25,7 @@ mod mcp_telemetry_tests;
 mod mcp_terminal;
 #[cfg(all(test, unix))]
 mod mcp_terminal_tests;
+pub(crate) mod pr_sync;
 pub(crate) mod pr_watch;
 pub mod production;
 pub mod provider_wait;
@@ -579,6 +580,10 @@ pub struct Runtime {
     /// The active run waits on its model ([provider_wait]): in memory only, served on the
     /// thread's card as `providerWait`.
     pub provider_wait: Option<goat2_contracts::ProviderWait>,
+    /// True when the latest run started solely from a non-terminal PR watch progress wake with no
+    /// human steer (v1 `latestRunBackgroundWake`, `threadShellProjection.ts:528-543`). Served as
+    /// wire-only `ThreadCard.backgroundWake`.
+    pub latest_run_background_wake: bool,
     /// A queued start waits behind an active native turn (`startHold`): in memory only, served
     /// on the thread's card as `startHold`.
     pub start_hold: Option<goat2_contracts::RunStartHold>,
@@ -964,6 +969,7 @@ pub struct Inner {
     /// Forge, PR, and local Git actions coordinator (lane P3-G).
     pub forge: Arc<crate::forge::host::ForgeHost>,
     pub(crate) pr_watch_lock: tokio::sync::Mutex<()>,
+    pub(crate) pr_watch_cache: Mutex<HashMap<ThreadId, Vec<pr_watch::WatchCardState>>>,
     /// Files a thread keeps for its frames and the URLs that serve them (P3-R).
     pub assets: Arc<crate::assets::AssetService>,
     /// Attachment uploads (C5-36): upload records, the PUT and send_input's resolution.
@@ -1049,20 +1055,90 @@ pub struct Inner {
     pub(crate) dev_import_lock: Mutex<()>,
 }
 
+fn project_card_pull_requests(
+    linked: &[crate::forge::host::LinkedPullRequest],
+    watches: &[pr_watch::WatchCardState],
+    limit: Option<usize>,
+) -> Vec<goat2_contracts::ThreadCardPullRequest> {
+    let iter = linked.iter().take(limit.unwrap_or(usize::MAX));
+    iter.map(|entry| {
+        let s = &entry.summary;
+        let watch = watches.iter().find(|w| {
+            w.number == s.number
+                && w.host.eq_ignore_ascii_case(&s.host)
+                && w.repository.eq_ignore_ascii_case(&s.repository)
+        });
+        goat2_contracts::ThreadCardPullRequest {
+            host: s.host.clone(),
+            repository: s.repository.clone(),
+            number: s.number,
+            url: s.url.clone(),
+            state: s.state.clone(),
+            title: goat2_contracts::text::clamp_chars(
+                &s.title,
+                goat2_contracts::limits::CARD_TITLE_MAX_CHARS,
+            ),
+            head_branch: s.head_branch.clone(),
+            base_branch: s.base_branch.clone(),
+            is_draft: s.is_draft,
+            updated_at: s.updated_at.clone(),
+            merged_at: s.merged_at.clone(),
+            closed_at: s.closed_at.clone(),
+            linked_at: entry.linked_at.clone(),
+            review_decision: s.review_decision.clone(),
+            checks_state: s.checks_state.clone(),
+            mergeability: s.mergeability.clone(),
+            watching: watch.is_some(),
+            watch_holding: watch.is_some_and(|w| w.holding),
+            watch_started_at: watch.and_then(|w| w.started_at.clone()),
+        }
+    })
+    .collect()
+}
+
 impl Inner {
-    /// [Host::with_fence]: the stored card with the thread's in-memory fence and provider wait
-    /// overlaid.
+    /// [Host::with_fence]: the stored card with the thread's in-memory fence, provider wait,
+    /// background wake flag, and compact linked pull request / watch state overlaid.
     pub(crate) fn with_fence(
         &self,
         mut card: goat2_contracts::ThreadCard,
     ) -> goat2_contracts::ThreadCard {
-        let runtime = self.runtime.lock().expect("runtime");
-        let rt = runtime.get(&card.id);
-        card.fenced = rt.and_then(|rt| rt.fenced.clone());
-        card.provider_wait = rt.and_then(|rt| rt.provider_wait.clone());
-        card.start_hold = rt.and_then(|rt| rt.start_hold.clone());
-        card.run_stop = rt.and_then(|rt| rt.run_stop.clone());
-        drop(runtime);
+        let (fenced, provider_wait, start_hold, run_stop, background_wake) = {
+            let runtime = self.runtime.lock().expect("runtime");
+            let rt = runtime.get(&card.id);
+            (
+                rt.and_then(|rt| rt.fenced.clone()),
+                rt.and_then(|rt| rt.provider_wait.clone()),
+                rt.and_then(|rt| rt.start_hold.clone()),
+                rt.and_then(|rt| rt.run_stop.clone()),
+                rt.is_some_and(|rt| rt.latest_run_background_wake),
+            )
+        };
+        card.fenced = fenced;
+        card.provider_wait = provider_wait;
+        card.start_hold = start_hold;
+        card.run_stop = run_stop;
+        card.background_wake = background_wake;
+        if card.machine.is_none() {
+            let linked = self.forge.linked_thread_prs(&card.id);
+            if linked.is_empty() {
+                card.pull_requests = None;
+            } else {
+                let watches = self
+                    .pr_watch_cache
+                    .lock()
+                    .expect("pr watch cache")
+                    .get(&card.id)
+                    .cloned()
+                    .unwrap_or_default();
+                let projected = project_card_pull_requests(
+                    &linked,
+                    &watches,
+                    Some(goat2_contracts::limits::CARD_PULL_REQUESTS_MAX),
+                );
+                card.pull_requests = Some(projected);
+            }
+        }
         // The repository key of the card's folder ([repository_keys]), never stored. A card relayed from
         // another machine keeps the key its owner served: its folder is on that machine.
         if card.machine.is_none() {
@@ -1359,6 +1435,7 @@ impl Host {
                 .map(|hold| Box::new(hold) as Box<dyn std::any::Any + Send>)
                 .map_err(str::to_owned)
         }));
+        let pr_watch_cache = pr_watch::load_card_states(&opts.data_dir);
         let forge = crate::forge::host::ForgeHost::open_with_text_generator(
             opts.data_dir.clone(),
             opts.forge.clone(),
@@ -1624,6 +1701,7 @@ impl Host {
                 checkpoints,
                 forge,
                 pr_watch_lock: tokio::sync::Mutex::new(()),
+                pr_watch_cache: Mutex::new(pr_watch_cache),
                 assets,
                 uploads,
                 html_renders: Default::default(),
@@ -2093,6 +2171,7 @@ impl Host {
             crate::runtime_locations::start(self);
         }
         pr_watch::start(self);
+        pr_sync::start(self);
         self.spawn_memory_sync_trigger_loop();
         self.spawn_stray_scan_loop();
         self.spawn_folder_status_watch();
@@ -2841,12 +2920,34 @@ impl Host {
         let Some(card) = self.inner.store.card(id) else {
             return false;
         };
-        let card = crate::bot::attention::serve(self, card);
+        let card = self.with_fence(crate::bot::attention::serve(self, card));
         let _ = self
             .inner
             .cards_tx
             .send(CardUpdate::Refreshed(Arc::new(card)));
         true
+    }
+
+    /// Re-publish a thread's card after its PR links or watch state changed (without advancing
+    /// `cardSeq`), marking read-refresh state so resuming subscribers see the updated card.
+    pub(crate) fn refresh_pr_card(&self, id: &ThreadId) {
+        self.note_read_refreshed(id);
+        self.publish_refreshed(id);
+    }
+
+    /// Synchronize one thread's branch PR discovery and open linked PR snapshots immediately.
+    pub async fn sync_thread_prs(&self, id: &ThreadId, refresh: bool) -> Result<bool, String> {
+        pr_sync::sync_thread_now(self, id, refresh).await
+    }
+
+    /// Run one bounded-concurrency headless PR sync sweep immediately.
+    pub async fn sweep_pr_sync(&self, refresh: bool) -> usize {
+        pr_sync::sweep_once(self, refresh).await
+    }
+
+    /// Run one pull request watch polling sweep immediately.
+    pub async fn sweep_pr_watch(&self) -> Result<(), String> {
+        pr_watch::sweep(self).await
     }
 
     /// Delete a thread from the store under the thread's publish lock, so no write of it is
@@ -3307,6 +3408,48 @@ impl Host {
             events
         };
         let appended = self.inner.store.append_decided(id, &mut safe_build)?;
+        if let Some(appended) = &appended {
+            self.publish(id, appended);
+        }
+        Ok(appended)
+    }
+
+    /// Atomically read all authoritative persisted PR links + active watches + the thread's
+    /// current durable card, build events, and commit to the store before releasing locks.
+    /// Lock order: `pr_watch_lock` -> `publish_order(id)` -> `approval_values` ->
+    /// `forge.thread_prs_save_lock` -> `store` -> `runtime`/`pr_watch_cache` (strict DAG).
+    pub(crate) async fn append_decided_with_pr_state(
+        &self,
+        id: &ThreadId,
+        mut build: impl FnMut(
+            &goat2_contracts::ThreadCard,
+            &[goat2_contracts::ThreadCardPullRequest],
+            bool,
+        ) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        let _watch_guard = self.inner.pr_watch_lock.lock().await;
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let _publication = self.inner.approval_values.publication();
+        let appended = self.inner.forge.with_linked_thread_prs(id, |linked| {
+            let watches = self
+                .inner
+                .pr_watch_cache
+                .lock()
+                .expect("pr watch cache")
+                .get(id)
+                .cloned()
+                .unwrap_or_default();
+            let has_active_watch = !watches.is_empty();
+            let prs = project_card_pull_requests(linked, &watches, None);
+            let mut safe_build = |card: &goat2_contracts::ThreadCard| {
+                let mut events = build(card, &prs, has_active_watch);
+                crate::secrets::redact_tool_outputs(&mut events);
+                self.redact_approval_events(&mut events);
+                events
+            };
+            self.inner.store.append_decided(id, &mut safe_build)
+        })?;
         if let Some(appended) = &appended {
             self.publish(id, appended);
         }

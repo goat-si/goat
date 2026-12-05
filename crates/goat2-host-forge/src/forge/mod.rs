@@ -1288,3 +1288,5 @@ impl Drop for FreshAdmission {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tombstone_tests;

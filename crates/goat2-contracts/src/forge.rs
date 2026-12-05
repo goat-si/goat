@@ -174,6 +174,36 @@ pub struct PullRequestSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub rebase_required: Option<bool>,
+    /// True when the authenticated viewer is requested as a reviewer (v1 `PullRequestListEntry.viewerReviewRequested`,
+    /// `packages/contracts/src/pullRequest.ts:379` @ `064e2b2814d`). Absent when unknown; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub viewer_review_requested: Option<bool>,
+    /// RFC 3339 timestamp when the pull request was merged (v1 `ThreadPullRequestSnapshot.mergedAt`,
+    /// `packages/contracts/src/threadPullRequest.ts:47` @ `064e2b2814d`). Absent when not merged or unknown; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub merged_at: Option<String>,
+    /// RFC 3339 timestamp when the pull request was closed (v1 `ThreadPullRequestSnapshot.closedAt`,
+    /// `packages/contracts/src/threadPullRequest.ts:46` @ `064e2b2814d`). Absent when not closed or unknown; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub closed_at: Option<String>,
 }
 
 crate::open_enum! {
@@ -861,4 +891,136 @@ pub struct ThreadPullRequestStatus {
     #[schemars(with = "Vec<PullRequestSummary>")]
     #[ts(optional)]
     pub pull_requests: Option<Vec<PullRequestSummary>>,
+}
+
+/// Wire-only compact pull request and watch summary projected onto [crate::ThreadCard::pull_requests].
+/// Never written to card.json, checkpoints, goat.jsonl or cards.sqlite (the store strips it).
+/// Derived from GOAT v1 `ThreadPullRequestLink` + `ThreadPullRequestSnapshot` +
+/// `ThreadPullRequestWatch` (`packages/contracts/src/threadPullRequest.ts:38-153` @ `064e2b2814d`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadCardPullRequest {
+    pub host: String,
+    pub repository: String,
+    pub number: NonZeroU32,
+    pub url: String,
+    pub state: PullRequestState,
+    /// At most [crate::limits::CARD_TITLE_MAX_CHARS] characters.
+    pub title: String,
+    pub head_branch: String,
+    pub base_branch: String,
+    pub is_draft: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub updated_at: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub merged_at: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub closed_at: Option<String>,
+    /// When the PR was linked to this thread (RFC 3339). Used by auto-settle rules to ignore
+    /// links attached after merge/close (v1 `ThreadSettlementService.ts:92-100`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub linked_at: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "PullRequestReviewDecision")]
+    pub review_decision: Option<PullRequestReviewDecision>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "PullRequestChecksState")]
+    pub checks_state: Option<PullRequestChecksState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "PullRequestMergeability")]
+    pub mergeability: Option<PullRequestMergeability>,
+    /// True when an explicit PR watch is active for this thread + PR (blocks auto-settlement,
+    /// v1 `ThreadSettlementService.ts:163`). Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub watching: bool,
+    /// True when an active explicit PR watch holds the thread in Working/Waiting while checks
+    /// have not finished (v1 `checksPending !== false`, `orchestrationV2PendingBackgroundWork.ts:347`).
+    /// Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub watch_holding: bool,
+    /// When the active PR watch started (RFC 3339). Absent when not watching; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub watch_started_at: Option<String>,
+}
+
+/// Serde adapter for `ThreadCard.pull_requests`: absent when empty, rejects explicit `null`, and
+/// enforces `CARD_PULL_REQUESTS_MAX` (32) on both serialize and deserialize.
+pub(crate) mod card_pull_requests_serde {
+    use serde::{Deserialize, Deserializer, Serializer, de, ser};
+
+    use crate::{ThreadCardPullRequest, limits::CARD_PULL_REQUESTS_MAX};
+
+    pub fn serialize<S: Serializer>(
+        value: &Option<Vec<ThreadCardPullRequest>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(list) if list.len() > CARD_PULL_REQUESTS_MAX => {
+                Err(<S::Error as ser::Error>::custom(format!(
+                    "pullRequests exceeds max length {CARD_PULL_REQUESTS_MAX}"
+                )))
+            }
+            Some(list) => serializer.serialize_some(list),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Vec<ThreadCardPullRequest>>, D::Error> {
+        let list = Vec::<ThreadCardPullRequest>::deserialize(deserializer)?;
+        if list.len() > CARD_PULL_REQUESTS_MAX {
+            return Err(<D::Error as de::Error>::custom(format!(
+                "pullRequests exceeds max length {CARD_PULL_REQUESTS_MAX}"
+            )));
+        }
+        Ok(Some(list))
+    }
 }

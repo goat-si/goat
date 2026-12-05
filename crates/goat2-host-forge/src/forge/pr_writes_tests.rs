@@ -351,6 +351,9 @@ impl ScopedForgeBackend for AllowedWrites {
                 checks_state: None,
                 mergeability: None,
                 rebase_required: None,
+                viewer_review_requested: None,
+                merged_at: None,
+                closed_at: None,
             })
         }
         .boxed())

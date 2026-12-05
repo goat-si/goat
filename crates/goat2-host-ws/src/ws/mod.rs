@@ -1901,6 +1901,39 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
                             }
+                            ClientFrame::SubscribePullRequestRefreshes { sub_id } => {
+                                subs.remove(&sub_id);
+                                match app.host.forge() {
+                                    Some(forge) => {
+                                        let mut rx = forge.subscribe_refreshes();
+                                        let tx = tx.tagged();
+                                        let live = tx.live.clone();
+                                        let id = sub_id.clone();
+                                        let handle = tokio::spawn(async move {
+                                            let initial = *rx.borrow_and_update();
+                                            send(
+                                                &tx,
+                                                HostFrame::PullRequestRefreshes {
+                                                    sub_id: id.clone(),
+                                                    epoch: initial,
+                                                },
+                                            );
+                                            while rx.changed().await.is_ok() {
+                                                let epoch = *rx.borrow_and_update();
+                                                send(
+                                                    &tx,
+                                                    HostFrame::PullRequestRefreshes {
+                                                        sub_id: id.clone(),
+                                                        epoch,
+                                                    },
+                                                );
+                                            }
+                                        });
+                                        subs.insert(sub_id, Sub::new(handle, None, live));
+                                    }
+                                    None => error(&tx, Some(sub_id), None, "not_available", "forge is not available on this host"),
+                                }
+                            }
                             // P3-G pull request surface lease + check/detail polling subscription.
                             ClientFrame::SubscribePullRequest {
                                 sub_id,
@@ -2877,6 +2910,8 @@ async fn host_status(
                         forge: host.serves_forge(),
                         // Live VCS status/branch subscriptions + isolated upstream refresh.
                         vcs_live_status: host.forge().is_some(),
+                        // PR card state / watch toggle / refresh broadcast capability switch.
+                        thread_pr_tracking: true,
                         git_pull: host.serves_forge(),
                         // CORE-P6-SECRETS-FIX: managed secrets vault capability switch.
                         secrets: host.serves_secrets(),

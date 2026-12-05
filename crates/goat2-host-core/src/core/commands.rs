@@ -2517,6 +2517,7 @@ async fn handle_merge_back_inner(
             | Command::GitDeleteBranch { .. }
             | Command::LinkThreadPullRequest { .. }
             | Command::UnlinkThreadPullRequest { .. }
+            | Command::WatchThreadPullRequest { .. }
             | Command::RunStorageCleanup { .. }
             | Command::RespondWorktreeCleanupPreview { .. }
             // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
@@ -4053,8 +4054,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PullRequestDiffFileContents { .. }
         | Command::PullRequestLinkedThreads { .. }
         | Command::ThreadPullRequest { .. }
-        | Command::LinkThreadPullRequest { .. }
-        | Command::UnlinkThreadPullRequest { .. }
+        | Command::SubscribePullRequestRefreshes { .. }
         | Command::SubscribePullRequest { .. }
         | Command::SubscribeVcsStatus { .. }
         | Command::SubscribeVcsBranch { .. }
@@ -4113,6 +4113,9 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::OpencodexSync { .. }
         | Command::ImportFromDev { .. }
         | Command::DismissDevImportOffer { .. } => 13,
+        Command::LinkThreadPullRequest { .. }
+        | Command::UnlinkThreadPullRequest { .. }
+        | Command::WatchThreadPullRequest { .. } => 16,
     }
 }
 
@@ -4146,6 +4149,7 @@ fn execute_boxed<'a>(
                 .await
                 .map_err(Into::into)
         }),
+        16 => Box::pin(execute_16(host, frame)),
         _ => Box::pin(execute_10(host, frame, arrived)),
     }
 }
@@ -6966,6 +6970,8 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             snooze_presets,
             snooze_limited_threads,
             auto_resume_limited_threads,
+            sidebar_auto_settle_on_merge,
+            sidebar_auto_settle_keep_pull_requests,
             keep_awake_while_agents_work,
             automatic_runtime_updates,
             automatic_server_updates,
@@ -6983,6 +6989,7 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             ..
         } => {
             let mut next_memory_settings = None;
+            let mut prev_auto_settle_on_merge = false;
             // P0-01.8 (v1 #3973): turning memory off waits (bounded) for provider writes that
             // carry memory to finish and holds new ones until the change is stored and the
             // memory policy generation moved, so none gathered before it is written after it.
@@ -7017,6 +7024,7 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             host.inner
                 .settings
                 .update(|s| {
+                    prev_auto_settle_on_merge = s.sidebar_auto_settle_on_merge;
                     if let Some(mode) = goat_bot_alerts {
                         s.goat_bot_alerts = mode.into();
                     }
@@ -7080,6 +7088,12 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     if let Some(on) = auto_resume_limited_threads {
                         s.auto_resume_limited_threads = on;
                     }
+                    if let Some(on) = sidebar_auto_settle_on_merge {
+                        s.sidebar_auto_settle_on_merge = on;
+                    }
+                    if let Some(on) = sidebar_auto_settle_keep_pull_requests {
+                        s.sidebar_auto_settle_keep_pull_requests = on;
+                    }
                     // C5-35: a person's setting; this UI-socket frame is the only way to change it.
                     if let Some(on) = keep_awake_while_agents_work {
                         s.keep_awake_while_agents_work = on;
@@ -7135,6 +7149,17 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     ));
                 })
                 .map_err(|why| command_error(Reason::NotAllowed, why))?;
+            if !prev_auto_settle_on_merge && sidebar_auto_settle_on_merge == Some(true) {
+                let sweep_host = host.clone();
+                let task = tokio::spawn(async move {
+                    let _ = crate::thread_actions::timers::sweep(
+                        &sweep_host,
+                        sweep_host.inner.opts.auto_settle_after,
+                    )
+                    .await;
+                });
+                host.track(&task);
+            }
             if let Some((mem_on, sync_on, retention, dream_on, l1_approval, sem_on)) =
                 next_memory_settings
             {
@@ -7360,6 +7385,11 @@ async fn execute_14(host: &Host, frame: Command) -> Executed {
                         record_git_branch(host, thread_id.as_ref(), record_cwd.as_ref(), branch)
                             .await
                             .map_err(store_error)?;
+                    }
+                    if result.pr.summary.is_some()
+                        && let Some(ref tid) = thread_id
+                    {
+                        host.refresh_pr_card(tid);
                     }
                     Ok(CommandValue {
                         git_action: Some(Box::new(result)),
@@ -7905,6 +7935,14 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 }
             }
         }
+        _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+/// Partition 16: thread PR link / unlink / watch commands, isolated from `execute_10` for Linux
+/// debug stack headroom.
+async fn execute_16(host: &Host, frame: Command) -> Executed {
+    match frame {
         Command::LinkThreadPullRequest {
             thread_id,
             pull_request,
@@ -7931,14 +7969,13 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     "forge is not available on this host",
                 ));
             };
-            let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card)
+            let thread_cwd = Box::pin(crate::forge::ws::thread_cwd_for_card(&card))
                 .await
                 .map_err(Refused::passing_error)?;
             let enriched = if forge.serves_forge()
                 && let Some(cwd) = thread_cwd.clone()
             {
-                forge
-                    .pull_request_get(cwd, pull_request.clone(), false, false)
+                Box::pin(forge.pull_request_get(cwd, pull_request.clone(), false, false))
                     .await
                     .ok()
                     .map(|(summary, _)| summary)
@@ -7977,15 +8014,23 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     checks_state: None,
                     mergeability: None,
                     rebase_required: None,
+                    viewer_review_requested: None,
+                    merged_at: None,
+                    closed_at: None,
                 }
             });
-            forge.link_thread_pr(
-                thread_id.clone(),
-                thread_cwd.clone().unwrap_or_default(),
-                summary,
-            );
-            let status = forge
-                .thread_pull_request(&thread_id, thread_cwd, false)
+            {
+                let _watch_lock = host.inner.pr_watch_lock.lock().await;
+                forge
+                    .try_link_thread_pr(
+                        thread_id.clone(),
+                        thread_cwd.clone().unwrap_or_default(),
+                        summary,
+                    )
+                    .map_err(crate::forge::ws::map_forge_error)?;
+            }
+            host.refresh_pr_card(&thread_id);
+            let status = Box::pin(forge.thread_pull_request(&thread_id, thread_cwd, false))
                 .await
                 .map_err(crate::forge::ws::map_forge_error)?;
             Ok(CommandValue {
@@ -8010,12 +8055,66 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     "forge is not available on this host",
                 ));
             };
-            let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card)
+            let thread_cwd = Box::pin(crate::forge::ws::thread_cwd_for_card(&card))
                 .await
                 .map_err(Refused::passing_error)?;
-            forge.unlink_thread_pr(&thread_id, &pull_request);
-            let status = forge
-                .thread_pull_request(&thread_id, thread_cwd, false)
+            // v1 Orchestrator.ts:3335-3347: atomically stop any active watch and tombstone the
+            // PR link under pr_watch_lock, surfacing persistence errors fail-closed.
+            Box::pin(crate::core::pr_watch::unlink_thread_pr_and_unwatch(
+                host,
+                &thread_id,
+                &pull_request,
+            ))
+            .await?;
+            let status = Box::pin(forge.thread_pull_request(&thread_id, thread_cwd, false))
+                .await
+                .map_err(crate::forge::ws::map_forge_error)?;
+            Ok(CommandValue {
+                thread_pull_request: Some(Box::new(status)),
+                ..Default::default()
+            })
+        }
+        Command::WatchThreadPullRequest {
+            thread_id,
+            pull_request,
+            watching,
+            url,
+            ..
+        } => {
+            let Some(card) = host.inner.store.card(&thread_id) else {
+                return Err(Refused::passing(Reason::ThreadNotFound, "no such thread"));
+            };
+            if card.archived_at.is_some() {
+                return Err(Refused::passing(Reason::NotAllowed, "thread is archived"));
+            }
+            let Some(forge) = crate::api::WsHost::forge(host) else {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "forge is not available on this host",
+                ));
+            };
+            let thread_cwd = Box::pin(crate::forge::ws::thread_cwd_for_card(&card))
+                .await
+                .map_err(Refused::passing_error)?;
+            if watching {
+                let cwd = thread_cwd.clone().unwrap_or_default();
+                Box::pin(crate::core::pr_watch::register_ui(
+                    host,
+                    thread_id.clone(),
+                    cwd,
+                    pull_request,
+                    url,
+                ))
+                .await?;
+            } else {
+                Box::pin(crate::core::pr_watch::unregister_ui(
+                    host,
+                    &thread_id,
+                    &pull_request,
+                ))
+                .await?;
+            }
+            let status = Box::pin(forge.thread_pull_request(&thread_id, thread_cwd, false))
                 .await
                 .map_err(crate::forge::ws::map_forge_error)?;
             Ok(CommandValue {

@@ -854,6 +854,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::SubscribePullRequest { .. }
         | ClientFrame::SubscribeVcsStatus { .. }
         | ClientFrame::SubscribeVcsBranch { .. }
+        | ClientFrame::SubscribePullRequestRefreshes { .. }
         | ClientFrame::SearchThreads { .. }
         | ClientFrame::ListWorktrees { .. }
         | ClientFrame::GetThreadWorkspaceStatus { .. }
@@ -912,6 +913,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::RemoveWorktree { .. }
         | ClientFrame::RestoreThreadWorkspace { .. }
         | ClientFrame::McpAppRequest { .. }
+        | ClientFrame::WatchThreadPullRequest { .. }
         | ClientFrame::RunScheduledTask { .. }
         // Allowed: emergency computer-use stop from a paired phone (resume stays desktop-only)
         | ClientFrame::StopComputerUse { .. } => PhoneFramePolicy::Scope("orchestration:operate"),
