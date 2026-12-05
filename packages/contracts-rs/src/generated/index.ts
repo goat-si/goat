@@ -43,6 +43,7 @@ export type * from "./BotWorkKindKnown.ts";
 export type * from "./BotWorkRow.ts";
 export type * from "./BotWorkState.ts";
 export type * from "./BrowserEngine.ts";
+export type * from "./BrowserTabOwner.ts";
 export type * from "./BuiltInSkillName.ts";
 export type * from "./CardCursor.ts";
 export type * from "./CardFile.ts";

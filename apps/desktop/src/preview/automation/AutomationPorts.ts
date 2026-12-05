@@ -267,6 +267,8 @@ interface AgentTab {
   generation: number;
   surfaceGeneration: number;
   controller: AutomationController;
+  /** Whether the live desktop input indicator is in a human episode. */
+  humanInputActive: boolean;
   webContentsId: number | null;
   url: string | null;
   closed: boolean;
@@ -385,13 +387,14 @@ export function createAutomationPorts(deps: {
   const allLeases = new Set<(reason: AutomationRefusal["reason"]) => void>();
 
   const refOf = (runtimeTabId: string, tab: Pick<AgentTab, "threadKey" | "generation">): AgentTabRef => ({ threadId: tab.threadKey, tabId: runtimeTabId, generation: tab.generation });
-  const emit = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, reset?: SurfaceResetReason) => {
+  const emit = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, reset?: SurfaceResetReason, ownerReport = true) => {
     const nav = state ? toAutomationNavState(state.navStatus, state) : { phase: "idle" as const, canGoBack: false, canGoForward: false };
     const event: AutomationEvent = {
       kind: "state",
       ref: refOf(runtimeTabId, tab),
       surfaceGeneration: tab.surfaceGeneration,
       controller: tab.controller,
+      ...(ownerReport ? {} : { ownerReport: false }),
       nav,
       ...(reset ? { reset } : {}),
     };
@@ -419,6 +422,10 @@ export function createAutomationPorts(deps: {
       }
       return;
     }
+    // The live indicator delimits input episodes; sticky ownership persists after idle.
+    const humanEpisode = state.controller === "human" && (!tab.humanInputActive || tab.controller !== "human");
+    tab.humanInputActive = state.controller === "human";
+    if (state.controller === "human") tab.controller = "human";
     let reset: SurfaceResetReason | undefined;
     if (state.webContentsId !== null && state.webContentsId !== tab.webContentsId) {
       if (tab.webContentsId !== null) {
@@ -443,7 +450,7 @@ export function createAutomationPorts(deps: {
     if ((urlChanged || state.navStatus.kind === "Success") && !tab.closed && fence.hasTabFence(runtimeTabId)) {
       void fence.learnCurrentDoc(runtimeTabId, readDoc);
     }
-    emit(runtimeTabId, tab, state, reset);
+    emit(runtimeTabId, tab, state, reset, tab.controller !== "human" || humanEpisode || reset === "guest_replaced");
     // (Re)start the collector whenever the tab has a guest and none runs: after the first attach and after a
     // reattach (DevTools closed, a recovered session) the next state event restarts it (review P2 on a2706b1).
     if (tab.webContentsId !== null && tab.logs === undefined && !tab.logsStarting) {
@@ -569,7 +576,7 @@ export function createAutomationPorts(deps: {
           threadLedger().settleOpen(requestId, refused);
           return refused;
         }
-        const tab: AgentTab = { threadKey, tabId, seen: false, generation: 1, surfaceGeneration: 0, controller: "agent", webContentsId: null, url: null, closed: false, kept: false };
+        const tab: AgentTab = { threadKey, tabId, seen: false, generation: 1, surfaceGeneration: 0, controller: "agent", humanInputActive: false, webContentsId: null, url: null, closed: false, kept: false };
         agentTabs.set(runtimeTabId, tab);
         const opened = new Promise<AgentTab>((resolve) => pendingOpens.set(runtimeTabId, resolve)).then((settled) => {
           const ref = refOf(runtimeTabId, settled);

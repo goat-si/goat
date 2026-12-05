@@ -1,14 +1,169 @@
 import * as NodeFs from "node:fs";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { REDACTION_REPLACEMENT, finalizeObservation, type Observation } from "../src/observation.ts";
 import type { BrowserContextLike, PageLike } from "../src/pageAdapter.ts";
 import { ThreadReceiptLedger } from "../src/receiptLedger.ts";
-import { TabManager } from "../src/tabManager.ts";
+import { DEFAULT_IDLE_TIMEOUT_MS, TabManager } from "../src/tabManager.ts";
+import { trackTabUploadStaging } from "../src/uploadSecurity.ts";
 import { FakePage, createFakeBrowserHarness, createManager } from "./fakeBrowserFixture.ts";
 
 describe("TabManager", () => {
+  it("cleans staging, context and browser after an external page close", async () => {
+    const harness = createFakeBrowserHarness();
+    let contextCloses = 0;
+    let stagingCloses = 0;
+    const manager = new TabManager({
+      sweepIntervalMs: 0,
+      discoveryOptions: { executablePath: "/fake/chromium", existsSync: () => true, playwrightExecutablePath: () => undefined },
+      browserLauncher: async (options) => {
+        const browser = await harness.launcher(options);
+        return { ...browser, newContext: async (contextOptions) => {
+          const context = await browser.newContext(contextOptions);
+          return { ...context, close: async () => { contextCloses += 1; await context.close(); } };
+        } };
+      },
+    });
+    const opened = await manager.handleTabRequest({ id: "external-open", threadKey: "t", request: { op: "open", url: "https://example.test" } });
+    const ref = opened.outcome.kind === "ok" ? opened.outcome.tabRef : undefined;
+    if (!ref || !harness.pages[0]) throw new Error("missing tab");
+    trackTabUploadStaging(ref.tabId, () => { stagingCloses += 1; });
+    await harness.pages[0].close();
+    await vi.waitFor(() => expect(harness.browserCloses).toBe(1));
+    expect(stagingCloses).toBe(1);
+    expect(contextCloses).toBe(1);
+    await manager.shutdown();
+  });
+  it("bounds history from page events and helper navigation while retaining its cursor", async () => {
+    const { manager, harness } = createManager();
+    const opened = await manager.handleTabRequest({ id: "history-open", threadKey: "t", request: { op: "open", url: "https://example.test/" } });
+    const ref = opened.outcome.kind === "ok" ? opened.outcome.tabRef : undefined;
+    const page = harness.pages[0];
+    if (!page || !ref) throw new Error("missing tab");
+    for (let i = 0; i < 520; i++) page.emitNav(`https://example.test/${i}`);
+    const internals = manager as unknown as { tabs: Map<string, { history: string[]; historyIndex: number }> };
+    const tab = internals.tabs.get(ref.tabId);
+    expect(tab?.history).toHaveLength(512);
+    expect(tab?.historyIndex).toBe(511);
+    const navigate = await manager.handleTabRequest({ id: "history-nav", threadKey: "t", request: { op: "navigate", tabRef: ref, url: "https://example.test/final" } });
+    expect(navigate.outcome.kind).toBe("ok");
+    expect(tab?.history).toHaveLength(512);
+    expect(tab?.historyIndex).toBe(511);
+    expect(tab?.history[511]).toBe("https://example.test/final");
+    await manager.shutdown();
+  });
+  it("evicts a context's old receipts while preserving an in-flight request", () => {
+    const ledger = new ThreadReceiptLedger();
+    ledger.record("t", "old", "old", { kind: "unknown", reason: "lost_channel" });
+    ledger.markInFlight("t", "pending", "fingerprint");
+    ledger.evictThread("t");
+    expect(ledger.getRecorded("t", "old")).toBeUndefined();
+    expect(ledger.getInFlight("t", "pending")).toBe("fingerprint");
+    expect(ledger.lookupReceipt("t", "pending")).toEqual({ kind: "unknown", reason: "lost_channel" });
+    ledger.clearInFlight("t", "pending");
+    ledger.record("t", "pending", "fingerprint", { kind: "unknown", reason: "lost_channel" });
+    expect(ledger.getRecorded("t", "pending")?.fingerprint).toBe("fingerprint");
+  });
+  it("waits for browser shutdown before opening a replacement", async () => {
+    let wall = 1000;
+    const harness = createFakeBrowserHarness();
+    let release: () => void = () => undefined;
+    let signal: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => { signal = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let first = true;
+    const manager = new TabManager({
+      idleTimeoutMs: 10, wallNow: () => wall, sweepIntervalMs: 0,
+      discoveryOptions: { executablePath: "/fake/chromium", existsSync: () => true, playwrightExecutablePath: () => undefined },
+      browserLauncher: async (options) => {
+        const browser = await harness.launcher(options);
+        if (!first) return browser;
+        first = false;
+        return { ...browser, close: async () => { signal(); await gate; await browser.close(); } };
+      },
+    });
+    expect((await manager.handleTabRequest({ id: "first", threadKey: "t", request: { op: "open", url: "https://example.test" } })).outcome.kind).toBe("ok");
+    wall += 20;
+    const sweep = manager.sweepIdle();
+    await started;
+    const opening = manager.handleTabRequest({ id: "second", threadKey: "t", request: { op: "open", url: "https://example.test" } });
+    await Promise.resolve();
+    expect(harness.launches).toBe(1);
+    release();
+    await sweep;
+    expect((await opening).outcome.kind).toBe("ok");
+    expect(harness.launches).toBe(2);
+    await manager.shutdown();
+  });
+  it("reschedules its timer when idle or kept limits change", async () => {
+    const manager = new TabManager();
+    const internal = manager as unknown as { sweepTimer: ReturnType<typeof setInterval> | null };
+    const initial = internal.sweepTimer;
+    manager.configure({ idleTimeoutMs: 2000 });
+    expect(internal.sweepTimer).not.toBe(initial);
+    const changed = internal.sweepTimer;
+    manager.configure({ maxKeptTtlMs: 1000 });
+    expect(internal.sweepTimer).not.toBe(changed);
+    await manager.shutdown();
+  });
+  it("closes its proxy after launch failure and browser disconnect", async () => {
+    const harness = createFakeBrowserHarness();
+    let closes = 0;
+    let fail = true;
+    const manager = new TabManager({
+      sweepIntervalMs: 0,
+      discoveryOptions: { executablePath: "/fake/chromium", existsSync: () => true, playwrightExecutablePath: () => undefined },
+      egressProxyFactory: async () => ({ port: 1, proxyUrl: "socks5://127.0.0.1:1", close: async () => { closes += 1; } }),
+      browserLauncher: async (options) => { if (fail) throw new Error("launch failed"); return harness.launcher(options); },
+    });
+    expect((await manager.handleTabRequest({ id: "fail", threadKey: "t", request: { op: "open", url: "https://example.test" } })).outcome.kind).toBe("refused");
+    expect(closes).toBe(1);
+    fail = false;
+    expect((await manager.handleTabRequest({ id: "success", threadKey: "t", request: { op: "open", url: "https://example.test" } })).outcome.kind).toBe("ok");
+    harness.simulateCrash();
+    await Promise.resolve();
+    expect(closes).toBe(2);
+    await manager.shutdown();
+  });
+  it("does not reap a tab while its operation is in flight", async () => {
+    let wall = 1000;
+    const { manager, harness } = createManager({ idleTimeoutMs: 100, wallNow: () => wall });
+    const opened = await manager.handleTabRequest({ id: "open-race", threadKey: "t", request: { op: "open", url: "https://example.test/" } });
+    const ref = opened.outcome.kind === "ok" ? opened.outcome.tabRef : undefined;
+    const page = harness.pages[0];
+    if (!page) throw new Error("missing page");
+    let release: () => void = () => undefined;
+    let started: () => void = () => undefined;
+    const ready = new Promise<void>((resolve) => { started = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    page.mouseClickHook = async () => { started(); await gate; };
+    const operation = manager.handleTabRequest({ id: "click-race", threadKey: "t", request: { op: "click", tabRef: ref, target: { kind: "point", point: { x: 10, y: 10 } } } });
+    await ready;
+    wall += 200;
+    const sweep = manager.sweepIdle();
+    await Promise.resolve();
+    expect(page.closed).toBe(false);
+    release();
+    expect((await operation).outcome.kind).toBe("ok");
+    expect((await sweep).closedTabs).toBe(0);
+    await manager.shutdown();
+  });
+  it("expires kept tabs at their maximum lifetime and refuses opens after shutdown", async () => {
+    expect(DEFAULT_IDLE_TIMEOUT_MS).toBe(5 * 60_000);
+    let wall = 1000;
+    const { manager } = createManager({ wallNow: () => wall, maxKeptTtlMs: 2000 });
+    const opened = await manager.handleTabRequest({ id: "open", threadKey: "t", request: { op: "open", url: "https://example.test/" } });
+    const tabRef = opened.outcome.kind === "ok" ? opened.outcome.tabRef : undefined;
+    expect(tabRef).toBeDefined();
+    expect((await manager.handleTabRequest({ id: "keep", threadKey: "t", request: { op: "keep", tabRef, reason: "test" } })).outcome.kind).toBe("ok");
+    wall += 1999;
+    expect((await manager.sweepIdle()).closedTabs).toBe(0);
+    wall += 1;
+    expect((await manager.sweepIdle()).closedTabs).toBe(1);
+    await manager.shutdown();
+    expect((await manager.handleTabRequest({ id: "after", threadKey: "t", request: { op: "open", url: "https://example.test/" } })).outcome).toEqual({ kind: "refused", reason: "disconnected" });
+  });
   it("opens, navigates, tracks history truthfully, enforces URL scheme policy, and never emits value:null", async () => {
     const { manager } = createManager();
 

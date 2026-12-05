@@ -551,6 +551,60 @@ describe("PreviewManager artifacts", () => {
     );
   });
 
+  it("resizes before encoding and avoids PNG encoding for JPEG", async () => {
+    const calls: string[] = [];
+    const makeImage = (width: number, height: number): any => ({
+      isEmpty: () => (calls.push("empty"), false),
+      getSize: () => (calls.push("size"), { width, height }),
+      resize: ({ width: w, height: h }: { width: number; height: number }) => {
+        calls.push("resize");
+        return makeImage(w, h);
+      },
+      toPNG: () => (calls.push("png"), Buffer.from("png")),
+      toJPEG: () => (calls.push("jpeg"), Buffer.from("jpeg")),
+    });
+    const kit = makeManager();
+    const guest = makeCaptureGuest({ capturePage: async () => makeImage(2000, 1000) });
+    kit.setFromId(() => guest.wc);
+    await register(kit, "tab_encoding", guest);
+    await kit.manager.screencast.captureRedactedPng("tab_encoding");
+    assert.equal(calls.filter((call) => call === "png").length, 1);
+    assert.ok(calls.includes("empty") && calls.includes("size"));
+    assert.ok(calls.indexOf("resize") < calls.indexOf("png"));
+    calls.length = 0;
+    await kit.manager.screencast.captureRedactedPng("tab_encoding", { format: "jpeg" });
+    assert.equal(calls.filter((call) => call === "png").length, 0);
+    assert.equal(calls.filter((call) => call === "jpeg").length, 1);
+    assert.ok(calls.indexOf("resize") < calls.indexOf("jpeg"));
+  });
+
+  it("uses the encoded image representation size for Retina JPEG resizing", async () => {
+    const calls: string[] = [];
+    const image = (width: number, height: number, retina: boolean): any => ({
+      isEmpty: () => false,
+      getSize: (scale?: number) => {
+        calls.push(`size:${scale ?? "default"}`);
+        return scale === 1 && retina ? { width: width * 2, height: height * 2 } : { width, height };
+      },
+      resize: ({ width: w, height: h }: { width: number; height: number }) => {
+        calls.push(`resize:${w}x${h}`);
+        return image(w, h, false);
+      },
+      toPNG: () => (calls.push("png"), Buffer.from("png")),
+      toJPEG: () => (calls.push("jpeg"), Buffer.from("jpeg")),
+    });
+    const kit = makeManager();
+    const guest = makeCaptureGuest({ capturePage: async () => image(400, 268, true) });
+    kit.setFromId(() => guest.wc);
+    await register(kit, "tab_retina_jpeg", guest);
+    const shot = await kit.manager.screencast.captureRedactedPng("tab_retina_jpeg", { format: "jpeg" });
+    assert.ok(calls.includes("size:1"));
+    assert.ok(calls.includes("resize:400x268"));
+    assert.deepEqual([shot.width, shot.height, shot.cssWidth, shot.cssHeight], [400, 268, 400, 268]);
+    assert.equal(calls.filter((call) => call === "png").length, 0);
+    assert.equal(calls.filter((call) => call === "jpeg").length, 1);
+  });
+
   it("flips TabStore capturing true during frame capture and resets false on completion and error", async () => {
     const kit = makeManager();
     const seenCapturing: boolean[] = [];
