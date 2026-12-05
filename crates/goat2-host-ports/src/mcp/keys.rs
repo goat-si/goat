@@ -2145,19 +2145,14 @@ exit [BlindAcl]::Set($Path, "O:${Sid}D:P(A;OICI;FA;;;${Sid})")
             if owner_rights {
                 icacls(&dir, &["/deny", &format!("*S-1-3-4:{deny}")]);
             }
-            // Does the deny bind this process? An account that bypasses ACL checks (an elevated
-            // CI runner with backup privilege) can still read the folder, and then the store is
-            // refused by its non-exact ACL instead of by the open error.
-            let denied = if owner_rights {
-                !std::process::Command::new("icacls")
-                    .arg(&dir)
-                    .output()
-                    .unwrap()
-                    .status
-                    .success()
-            } else {
-                std::fs::read_dir(&dir).is_err()
-            };
+            // Does the deny bind the store's own open (FILE_FLAG_BACKUP_SEMANTICS)? An account
+            // with backup privilege (an elevated CI runner) still opens the folder, and then
+            // the store is refused by its non-exact ACL instead of by the open error.
+            let denied = goat2_host_kit::owner_acl::Pinned::open_readonly(
+                &dir,
+                goat2_host_kit::owner_acl::Kind::Dir,
+            )
+            .is_err();
             let (handle, reason) = open_handle_explained(Some(data.path().to_path_buf()));
             let reason = reason.unwrap_or_default();
             // Restore an exact ACL before asserting, so a failure leaks no deny entry.
