@@ -1,5 +1,11 @@
 # Provenance
 
+## GOAT 1 import and attribution
+
+GOAT 2 restarted its history at [`3971402e59e`](https://github.com/goat-si/goat/commit/3971402e59ea2e08ffb6be1611f39ff10da85c3a); later lifts include the mobile import [`c8e1ace3556`](https://github.com/goat-si/goat/commit/c8e1ace35560922d3c40a32fd9668f2e47dbc1fb). To trace a carried file, inspect the import and its source pin, then run `git log origin/dev -- <GOAT 1 path>` on the GOAT 1 `dev` branch. Paths can move during a lift; check the recorded provenance for the corresponding source path.
+
+For example, `apps/mobile/src/features/goat-bot/MobileRequiredResults.tsx` matches its version in GOAT 1 [PR #3968](https://github.com/goat-si/goat/pull/3968), merged as [`30ac78a71e5`](https://github.com/goat-si/goat/commit/30ac78a71e5861b50577331858b535b97a59f002), which credits renningg as a co-author. See [CREDITS.md](../CREDITS.md#goat-1-contributors-carried-into-goat-2) for the commit and carried-file inventory.
+
 `apps/mobile/src/state/use-selected-thread-worktree.ts` adapts GOAT 2 web's `apps/web/src/host/threadCwd.ts` at `7c42da712f`: prefer the host's effective cwd and never fall back to the project root for a worktree without a path. The original phone hook was lifted from GOAT 1 `apps/mobile/src/state/use-selected-thread-worktree.ts` @ `064e2b2814d05951c0493410f04582e56ea94243`.
 
 `apps/web/src/v1/components/chat/TimelineUserMessageRow.tsx` adapts GOAT 1 `apps/web/src/components/chat/TimelineUserMessageRow.tsx` @ `916b5ccc1b2`: the GOAT 2 non-git copy-to-composer action uses the existing hover/focus message footer and localized icon tooltip; turn memory is rendered as timeline work instead of below each user message.
