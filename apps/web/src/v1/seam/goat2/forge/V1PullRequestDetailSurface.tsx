@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../../../i18n/hostErrors";
 // GOAT 2 seam: Right panel `Pull Request` detail tab (`surface.kind === "pull-request"`).
 // Bound 1:1 to `@goat2/contracts-rs` `pull_request_get` and live `subscribe_pull_request` /
 // `pull_request_changed`. Renders Summary, Timeline, and Code tabs.
@@ -297,7 +298,7 @@ export function V1PullRequestDetailSurface({
         <div className="space-y-4 p-3 text-sm">
           {error ? (
             <div className="flex flex-col items-center gap-2 py-6 text-center">
-              <p className="text-destructive text-xs">{error}</p>
+              <p className="text-destructive text-xs">{localizeHostError(error)}</p>
               <Button size="xs" variant="outline" onClick={() => setRefreshTick((tick) => tick + 1)}>
                 {webT("status.action.retry")}
               </Button>

@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../../../i18n/hostErrors";
 import { useWebT, webT } from "../../../../i18n/index";
 import { runGitPull } from "./runGitPull";
 import { RemoteSurfaceNotice } from "../remote/RemoteSurfaceNotice";
@@ -357,7 +358,7 @@ function LocalGitActionsControl({
     <div className="flex flex-wrap gap-2"><ThreadDetailsControl part="meta" className="w-auto" size="xs" variant="ghost" onClick={onOpenProjectSettings}>{t("sidebar.projects.menuProjectSettings")}</ThreadDetailsControl><ThreadDetailsControl part="meta" className="w-auto" size="xs" variant="ghost" onClick={() => { setStatusEntry({ scope: currentScope, status: null, error: null }); setReloadTick((tick) => tick + 1); }}>{t("status.action.retry")}</ThreadDetailsControl></div>
   </div>;
   if (isPanel && statusError) return <div role="alert" className="my-2 flex min-w-0 w-full items-center gap-2 px-2 text-xs text-muted-foreground">
-    <span className="min-w-0 flex-1 break-words">{statusError}</span><ThreadDetailsControl part="meta" className="w-auto shrink-0" size="xs" variant="ghost" onClick={() => { setStatusEntry({ scope: currentScope, status: null, error: null }); setReloadTick((tick) => tick + 1); }}>{t("status.action.retry")}</ThreadDetailsControl>
+    <span className="min-w-0 flex-1 break-words">{localizeHostError(statusError)}</span><ThreadDetailsControl part="meta" className="w-auto shrink-0" size="xs" variant="ghost" onClick={() => { setStatusEntry({ scope: currentScope, status: null, error: null }); setReloadTick((tick) => tick + 1); }}>{t("status.action.retry")}</ThreadDetailsControl>
   </div>;
   if (isPanel && !compact && gitStatus === null) return <div role="status" data-git-status-loading="" className="mx-2 my-2 flex items-center gap-2 text-xs text-muted-foreground">
     <Spinner aria-hidden className="size-3.5 shrink-0" />
@@ -733,7 +734,7 @@ function LocalGitActionsControl({
                   </p>
                 ) : null}
                 {statusError ? (
-                  <p className="px-2 py-1.5 text-xs text-destructive">{statusError}</p>
+                  <p className="px-2 py-1.5 text-xs text-destructive">{localizeHostError(statusError)}</p>
                 ) : null}
               </MenuPopup>
             </Menu>
