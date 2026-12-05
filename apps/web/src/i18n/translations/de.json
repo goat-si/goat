@@ -4393,5 +4393,10 @@
   "settings.storage.worktrees.confirmDescription": "Der Ordner {path} wird in den Papierkorbordner von GOAT verschoben. Zuvor wird ein Snapshot aller nicht committeten Änderungen gespeichert, und du kannst einen Worktree über seinen Thread wiederherstellen. Branches und Thread-Verlauf bleiben erhalten.",
   "settings.storage.worktrees.confirmForceAction": "Trotzdem entfernen",
   "settings.search.providerHealthChecks.title": "Integritätsprüfungen der Anbieter",
-  "settings.search.browserRecording.title": "Browser-Aufzeichnung"
+  "settings.search.browserRecording.title": "Browser-Aufzeichnung",
+  "chat.outputLoadError": "Ausgabe konnte nicht geladen werden: {error}",
+  "chat.videoUnavailable": "Video nicht verfügbar",
+  "composer.collapsedPastedText": "Eingeklappter eingefügter Text",
+  "composer.stash": "Ablage",
+  "chat.capabilityLabel": "Funktion, {label}"
 }

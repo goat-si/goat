@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Seam (lane F / Wave 6-W5): replaces v1 apps/web/src/components/chat/UserVideoAttachment.tsx @916b5ccc1b2.
 // Renders a sandboxed HTML5 <video controls playsInline preload="metadata"> attachment card with strict
 // URL scheme sanitization (allowing only blob:, data:video/*, http:, https:, or relative / host asset paths),
@@ -17,6 +18,7 @@ import { sanitizeMediaUrl } from "../../goat2/timeline/assetUrl.ts";
 import { buildAttachmentVideoPreview } from "./ExpandedImagePreview.tsx";
 
 export function UserVideoAttachment({ file }: { readonly file: ChatFileAttachment }) {
+  const t = useWebT();
   const ctx = useContext(TimelineRowCtx) as TimelineRowSharedState | null;
   const environmentId = ctx?.activeThreadEnvironmentId ?? null;
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
@@ -85,7 +87,7 @@ export function UserVideoAttachment({ file }: { readonly file: ChatFileAttachmen
         <span className="max-w-full truncate font-medium text-white/90" title={file.name}>
           {file.name}
         </span>
-        <span className="text-white/60">Video unavailable</span>
+        <span className="text-white/60">{t("chat.videoUnavailable")}</span>
         {resource !== null || loadFailed ? (
           <button
             type="button"

@@ -4393,5 +4393,10 @@
   "settings.storage.worktrees.confirmDescription": "文件夹 {path} 将移到 GOAT 的废纸篓文件夹。任何未提交的更改会先保存为快照，你可以在对应线程中恢复工作树。分支和线程历史会保留。",
   "settings.storage.worktrees.confirmForceAction": "仍要移除",
   "settings.search.providerHealthChecks.title": "提供方健康检查",
-  "settings.search.browserRecording.title": "浏览器录制"
+  "settings.search.browserRecording.title": "浏览器录制",
+  "chat.outputLoadError": "无法加载输出：{error}",
+  "chat.videoUnavailable": "视频不可用",
+  "composer.collapsedPastedText": "已折叠的粘贴文本",
+  "composer.stash": "暂存",
+  "chat.capabilityLabel": "功能，{label}"
 }

@@ -4393,5 +4393,10 @@
   "settings.storage.worktrees.confirmDescription": "The folder {path} moves to GOAT's trash folder. A snapshot of any uncommitted changes is saved first, and you can restore a worktree from its thread. Branches and thread history are kept.",
   "settings.storage.worktrees.confirmForceAction": "Remove anyway",
   "settings.search.providerHealthChecks.title": "Provider health checks",
-  "settings.search.browserRecording.title": "Browser recording"
+  "settings.search.browserRecording.title": "Browser recording",
+  "chat.outputLoadError": "Couldn't load output: {error}",
+  "chat.videoUnavailable": "Video unavailable",
+  "composer.collapsedPastedText": "Collapsed pasted text",
+  "composer.stash": "Stash",
+  "chat.capabilityLabel": "Capability, {label}"
 }

@@ -4393,5 +4393,10 @@
   "settings.storage.worktrees.confirmDescription": "La carpeta {path} se mueve a la carpeta de papelera de GOAT. Antes se guarda una captura de los cambios sin confirmar y puedes restaurar un árbol de trabajo desde su hilo. Se conservan las ramas y el historial de los hilos.",
   "settings.storage.worktrees.confirmForceAction": "Quitar de todos modos",
   "settings.search.providerHealthChecks.title": "Comprobaciones de estado de los proveedores",
-  "settings.search.browserRecording.title": "Grabación del navegador"
+  "settings.search.browserRecording.title": "Grabación del navegador",
+  "chat.outputLoadError": "No se pudo cargar la salida: {error}",
+  "chat.videoUnavailable": "Vídeo no disponible",
+  "composer.collapsedPastedText": "Texto pegado contraído",
+  "composer.stash": "Guardar",
+  "chat.capabilityLabel": "Función, {label}"
 }

@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/components/chat/UserMessageContextChips.tsx @916b5cc. GOAT 2 user messages carry no composer context references yet,
 // except P3-D's line comments: a message the composer sent with Changes tab comments carries them as v1's legacy
 // <review_comment> blocks, which the lifted TimelineUserMessageRow upgrades to review-comment references; those show
@@ -17,6 +18,7 @@ export function UserMessageContextReferenceChip(props: {
   readonly onExpandVideo: (file: never) => void;
   readonly onOpenFile: (file: never) => void;
 } & Record<string, unknown>) {
+  const t = useWebT();
   const record = props.record;
   if (record?.kind === "capability") {
     const isBrowser = record.capability === "browser";
@@ -25,7 +27,7 @@ export function UserMessageContextReferenceChip(props: {
         kind="capability"
         dir="ltr"
         data-capability-reference={record.contextId}
-        aria-label={`Capability, ${record.label}`}
+        aria-label={t("chat.capabilityLabel", { label: record.label })}
       >
         {isBrowser ? (
           <GlobeIcon aria-hidden="true" />

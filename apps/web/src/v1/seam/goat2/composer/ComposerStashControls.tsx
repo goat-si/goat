@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Prompt Stash UI controls (badge, collapsible banner menu, and subtle footer stash button).
 // Adapted from GOAT v1 apps/web/src/components/chat/ComposerStashBadge.tsx and ComposerStashMenu.tsx
 // (@916b5ccc1b2, MIT; docs/PROVENANCE.md) using the lifted v1 ComposerBanner primitives.
@@ -12,6 +13,7 @@ export const ComposerStashBadge = memo(function ComposerStashBadge(props: {
   readonly menuOpen: boolean;
   readonly onToggleMenu: () => void;
 }) {
+  const t = useWebT();
   if (props.count === 0) return null;
   return (
     <ComposerBanner.Root
@@ -35,7 +37,7 @@ export const ComposerStashBadge = memo(function ComposerStashBadge(props: {
         <ComposerBanner.Icon>
           <BookmarkIcon />
         </ComposerBanner.Icon>
-        <ComposerBanner.Content>Stash</ComposerBanner.Content>
+        <ComposerBanner.Content>{t("composer.stash")}</ComposerBanner.Content>
         <ComposerBanner.Actions>
           <ComposerBanner.Count className="text-muted-foreground">{props.count}</ComposerBanner.Count>
         </ComposerBanner.Actions>

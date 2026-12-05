@@ -326,9 +326,6 @@
   "apps/web/src/v1/seam/components/chat/MarkdownThreadLink.tsx": [
     "Open thread: {}"
   ],
-  "apps/web/src/v1/seam/components/chat/OutputLoadError.tsx": [
-    "Couldn&apos;t load output:"
-  ],
   "apps/web/src/v1/seam/components/chat/SkillInlineText.tsx": [
     "View instructions",
     "No description is available for this skill.",
@@ -338,12 +335,10 @@
     "· rev {}"
   ],
   "apps/web/src/v1/seam/components/chat/UserMessageContextChips.tsx": [
-    "Capability, {}",
     "Review comment, {}"
   ],
   "apps/web/src/v1/seam/components/chat/UserVideoAttachment.tsx": [
     "Loading video…",
-    "Video unavailable",
     "Retrying…",
     "Retry",
     "Expand {}",
@@ -633,7 +628,6 @@
   "apps/web/src/v1/seam/goat2/composer/ComposerStashControls.tsx": [
     "Stashed prompts: {}. {} stash.",
     "Stash",
-    "Stash",
     "Stashed prompts",
     "Nothing stashed yet. Press",
     "with a prompt in the composer to stash it.",
@@ -652,7 +646,6 @@
     "Loading more…"
   ],
   "apps/web/src/v1/seam/goat2/composer/LargePasteStrip.tsx": [
-    "Collapsed pasted text",
     "Expand into editor",
     "Expand {} into editor",
     "Inline",

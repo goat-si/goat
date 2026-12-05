@@ -4393,5 +4393,10 @@
   "settings.storage.worktrees.confirmDescription": "Le dossier {path} est déplacé dans le dossier corbeille de GOAT. Un instantané des modifications non commitées est d’abord enregistré, et vous pourrez restaurer un arbre de travail depuis son fil. Les branches et l’historique des fils sont conservés.",
   "settings.storage.worktrees.confirmForceAction": "Supprimer quand même",
   "settings.search.providerHealthChecks.title": "Vérifications d’état des fournisseurs",
-  "settings.search.browserRecording.title": "Enregistrement du navigateur"
+  "settings.search.browserRecording.title": "Enregistrement du navigateur",
+  "chat.outputLoadError": "Impossible de charger la sortie : {error}",
+  "chat.videoUnavailable": "Vidéo indisponible",
+  "composer.collapsedPastedText": "Texte collé réduit",
+  "composer.stash": "Mettre de côté",
+  "chat.capabilityLabel": "Fonctionnalité, {label}"
 }

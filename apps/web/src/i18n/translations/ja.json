@@ -4393,5 +4393,10 @@
   "settings.storage.worktrees.confirmDescription": "フォルダー {path} は GOAT のゴミ箱フォルダーに移動されます。未コミットの変更がある場合は、先にスナップショットを保存するため、スレッドからワークツリーを復元できます。ブランチとスレッド履歴は保持されます。",
   "settings.storage.worktrees.confirmForceAction": "それでも削除",
   "settings.search.providerHealthChecks.title": "プロバイダーのヘルスチェック",
-  "settings.search.browserRecording.title": "ブラウザー録画"
+  "settings.search.browserRecording.title": "ブラウザー録画",
+  "chat.outputLoadError": "出力を読み込めませんでした: {error}",
+  "chat.videoUnavailable": "動画を利用できません",
+  "composer.collapsedPastedText": "折りたたまれた貼り付けテキスト",
+  "composer.stash": "一時保存",
+  "chat.capabilityLabel": "機能、{label}"
 }
