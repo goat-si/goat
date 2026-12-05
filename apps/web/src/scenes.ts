@@ -14,6 +14,8 @@ export function sceneUi(scene: string): Partial<UiState> {
     case "v1-rows": case "v1-interrupted": return { ...base, mode: "threads", threadId: "t-billing" };
     // P3-R verification scenes (not boards): Explored reads in the billing turn; Settings > General (tool calls in chat).
     case "v1-toolcalls": case "v1-minimap": case "v1-inspector": case "v1-live-output": case "v1-html-render": case "v1-html-lost": return { ...base, mode: "threads", threadId: "t-billing" };
+    // goat2_ts_agents_panel_render verification scene (not a board): a thread whose subagent is 46 minutes into a round.
+    case "agents-running": return { ...base, mode: "threads", threadId: "t-coordinator" };
     case "settings-general": return { ...base, mode: "settings", settingsPath: "/settings/general", settingsSearch: {} };
     // Part 2 provider boards (design/paper/part2, GOAT 2 redesign): Providers list + detail, sign-in, catalog, cloud
     // opt-in, repair; the bot's model page.

@@ -1686,6 +1686,7 @@
   "agents.detail.cannotMessageYet": "このエージェントはまだメッセージを受け付けられません",
   "agents.detail.messagingUnavailable": "メッセージを送れません",
   "agents.detail.modelNotReported": "モデルが報告されていません",
+  "agents.detail.position": "エージェント {index}/{count}",
   "agents.status.needsYou": "対応が必要",
   "agents.status.working": "作業中",
   "agents.status.elapsedSeconds": "{seconds}秒",

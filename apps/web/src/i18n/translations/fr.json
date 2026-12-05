@@ -1686,6 +1686,7 @@
   "agents.detail.cannotMessageYet": "Cet agent ne peut pas encore recevoir de messages",
   "agents.detail.messagingUnavailable": "La messagerie est indisponible",
   "agents.detail.modelNotReported": "Modèle non communiqué",
+  "agents.detail.position": "Agent {index} sur {count}",
   "agents.status.needsYou": "À traiter",
   "agents.status.working": "En cours",
   "agents.status.elapsedSeconds": "{seconds} s",

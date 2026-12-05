@@ -1686,6 +1686,7 @@
   "agents.detail.cannotMessageYet": "This agent can't take messages yet",
   "agents.detail.messagingUnavailable": "Messaging is unavailable",
   "agents.detail.modelNotReported": "Model not reported",
+  "agents.detail.position": "Agent {index} of {count}",
   "agents.status.needsYou": "Needs you",
   "agents.status.working": "Working",
   "agents.status.elapsedSeconds": "{seconds}s",

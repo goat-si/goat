@@ -12,6 +12,18 @@ const state = () => ({ ...emptyState(), cardsCaughtUp: true, threads: { p: { ...
 const project = (s: ReturnType<typeof state>, recoveredNative: RecoveredNativeSnapshot, running?: { epoch: string; items: Record<string, ReturnType<typeof item>> }) => projectAgents({ state: s, parentThreadId: 'p', recoveredNative, ...(running ? { running } : {}) })
 
 describe('projectAgents', () => {
+  it('keeps the delegated task when a later round re-registers the child (GOAT 1 subagent prompt), timing from the current round', () => {
+    // The host records child.started again for each thread.send and each message typed into the child (goat2-host-core
+    // mcp_ops.rs thread.send, actor.rs human follow-up), with that message as its task (owner bug 2026-12-05: "ㄱㄱ").
+    const child = blankCard('child', 'worker', '[lane] audit', at, { botId: null, parent: { threadId: 'p', byItemId: 'i' }, model: 'm', cwd: '/' })
+    const s = state()
+    const view = { ...s.threads.p, lines: [
+      { v: 1, seq: 1, at: '2026-11-30T00:00:00Z', type: 'child.started', childThreadId: 'child', task: 'Audit the Agents tab against GOAT 1.', byItemId: 'i' },
+      { v: 1, seq: 2, at: '2026-11-30T01:00:00Z', type: 'child.started', childThreadId: 'child', task: 'ㄱㄱ', byItemId: 'human:child:in-2' },
+    ] } as unknown as typeof s.threads.p
+    const result = project({ ...s, threads: { p: view }, cards: { child } }, snapshot([]))
+    expect(result.entries[0]).toMatchObject({ task: 'Audit the Agents tab against GOAT 1.', createdAt: Date.parse('2026-11-30T01:00:00Z') })
+  })
   it('selects children of a remote parent only from that parent machine', () => {
     const base = blankCard('child', 'worker', 'Child', at, { botId: null, parent: { threadId: 'p', byItemId: 'i' }, model: 'm', cwd: '/' })
     const remote = { ...base, machine: { nodeId: 'peer-a', name: 'Peer A' } }

@@ -844,6 +844,9 @@ export declare const V1ThreadTimeline: ComponentType<{
   locale?: CuaLocale | undefined;
   /** The composer area below the timeline (for ScrollToEndButton clearance and centering parity with GOAT 1). */
   composerArea?: HTMLElement | null | undefined;
+  /** An in-flow strip between the timeline and its composer: the Scroll to end pill shows there, off the timeline's text
+   * (the right panel's agent detail; goat2_ts_agents_panel_render). */
+  scrollToEndDock?: HTMLElement | null | undefined;
 }>;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */

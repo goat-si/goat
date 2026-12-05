@@ -51,7 +51,7 @@ it('renders a child transcript and sends its composer text to the child', async 
   try {
     flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 750, height: 650, display: 'flex' }}><AgentDetail agent={agent} visible loadDetail={load} sendMessage={send} onBack={() => {}} onOpenThread={() => {}} /></V1Boundary></HostProvider>))
     await expect.element(page.getByText('Review complete')).toBeVisible()
-    await expect.element(page.getByText('Review the change')).toBeVisible()
+    await expect.element(page.getByText('Review the change', { exact: true }).last()).toBeVisible()
     const editor = el.querySelector<HTMLElement>(`[data-goat2-composer-editor="true"][aria-label="Message ${agentName(agent)}"]`)!
     expect(editor).not.toBeNull()
     await userEvent.click(editor)

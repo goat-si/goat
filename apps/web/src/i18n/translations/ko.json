@@ -1686,6 +1686,7 @@
   "agents.detail.cannotMessageYet": "이 에이전트에는 아직 메시지를 보낼 수 없어요",
   "agents.detail.messagingUnavailable": "메시지를 보낼 수 없어요",
   "agents.detail.modelNotReported": "모델 정보 없음",
+  "agents.detail.position": "에이전트 {index}/{count}",
   "agents.status.needsYou": "확인 필요",
   "agents.status.working": "작업 중",
   "agents.status.elapsedSeconds": "{seconds}초",

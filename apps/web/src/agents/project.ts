@@ -69,7 +69,10 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
       for (const record of recoveredNative.entries.values()) noteChildDriver(record.childThreadId, record.driver)
     }
     for (const line of view.lines) {
-      if (line.type === 'child.started') details.set(line.childThreadId, { task: line.task, summary: null, at: time(line.at), status: null })
+      // The host records child.started again for every later round (thread.send, a message typed into the child) with
+      // that message as its task. Like GOAT 1's subagent prompt, the task stays the one the child was started with; the
+      // time is the current round's, so elapsed matches the child's timeline ("Working for ...").
+      if (line.type === 'child.started') details.set(line.childThreadId, { task: details.get(line.childThreadId)?.task ?? line.task, summary: null, at: time(line.at), status: null })
       if (line.type === 'child.reported') {
         const old = details.get(line.childThreadId)
         details.set(line.childThreadId, { task: old?.task ?? null, summary: line.summary, at: old?.at ?? null, status: line.status })

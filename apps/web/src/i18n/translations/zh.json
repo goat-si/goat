@@ -1686,6 +1686,7 @@
   "agents.detail.cannotMessageYet": "此智能体暂时无法接收消息",
   "agents.detail.messagingUnavailable": "消息功能不可用",
   "agents.detail.modelNotReported": "未上报模型",
+  "agents.detail.position": "代理 {index}/{count}",
   "agents.status.needsYou": "待你处理",
   "agents.status.working": "正在处理",
   "agents.status.elapsedSeconds": "{seconds} 秒",

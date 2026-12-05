@@ -172,6 +172,8 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionPro
   readonly onResumeComputerUse?: (() => void | Promise<unknown>) | undefined;
   /** The composer area below the timeline (for ScrollToEndButton clearance and centering parity with GOAT 1). */
   readonly composerArea?: HTMLElement | null | undefined;
+  /** A strip between the timeline and its composer where the Scroll to end pill sits, off the text (agent detail). */
+  readonly scrollToEndDock?: HTMLElement | null | undefined;
   /** The provider list of the machine a remote thread runs on (useMachineProviders): drivers for its child rows. */
   readonly threadMachineProviders?: ThreadMachineProviders | undefined;
 }
@@ -189,7 +191,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     botName,
     locale,
     onResumeComputerUse,
-    composerArea = null, threadMachineProviders = null, replyCaptions,
+    composerArea = null, scrollToEndDock = null, threadMachineProviders = null, replyCaptions,
   } = props;
   const webT = useWebT();
   const listRef = useRef<LegendListRef | null>(null);
@@ -929,21 +931,19 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           />
           </ThreadFind>
           {scrollToEndVisible ? (() => {
+            const pillHost = scrollToEndDock ?? scrollToEndPlacement.overlayHost;
             const pill = (
               <ScrollToEndButton
+                docked={scrollToEndDock !== null}
                 bottom={scrollToEndPlacement.bottom}
                 buttonRef={scrollToEndButtonRef}
                 onScrollToEnd={handleScrollToEnd}
               />
             );
-            if (!scrollToEndPlacement.overlayHost) return pill;
+            if (!pillHost) return pill;
             return createPortal(
-              scrollToEndPlacement.needsV1Boundary ? (
-                <V1Boundary style={{ display: "contents" }}>{pill}</V1Boundary>
-              ) : (
-                pill
-              ),
-              scrollToEndPlacement.overlayHost,
+              pillHost.closest("[data-v1]") === null ? <V1Boundary style={{ display: "contents" }}>{pill}</V1Boundary> : pill,
+              pillHost,
             );
           })() : null}
           {expandedImage ? (

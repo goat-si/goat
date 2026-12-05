@@ -446,7 +446,7 @@ describe('AgentDetail stepper and Enter-to-send', () => {
     const nextBtn = () => container.querySelector<HTMLButtonElement>('button[aria-label="Next agent"]')
     const pos = () => container.querySelector('[data-agent-stepper-position]')?.textContent?.trim()
 
-    expect(pos()).toBe('1 / 3')
+    expect(pos()).toBe('1/3')
     expect(prevBtn()?.disabled).toBe(true)
     expect(nextBtn()?.disabled).toBe(false)
     expect(prevBtn()?.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
@@ -461,7 +461,7 @@ describe('AgentDetail stepper and Enter-to-send', () => {
     await vi.waitFor(() => {
       expect(container.querySelector('[aria-label="Agent detail"] h2')?.textContent).toBe('Working second')
     })
-    expect(pos()).toBe('2 / 3')
+    expect(pos()).toBe('2/3')
     expect(prevBtn()?.disabled).toBe(false)
     expect(nextBtn()?.disabled).toBe(false)
 
@@ -472,7 +472,7 @@ describe('AgentDetail stepper and Enter-to-send', () => {
     await vi.waitFor(() => {
       expect(container.querySelector('[aria-label="Agent detail"] h2')?.textContent).toBe('Finished third')
     })
-    expect(pos()).toBe('3 / 3')
+    expect(pos()).toBe('3/3')
     expect(prevBtn()?.disabled).toBe(false)
     expect(nextBtn()?.disabled).toBe(true)
 
@@ -483,7 +483,7 @@ describe('AgentDetail stepper and Enter-to-send', () => {
     await vi.waitFor(() => {
       expect(container.querySelector('[aria-label="Agent detail"] h2')?.textContent).toBe('Working second')
     })
-    expect(pos()).toBe('2 / 3')
+    expect(pos()).toBe('2/3')
   })
 
   it('hides the stepper when there is only one agent', async () => {

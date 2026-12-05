@@ -1686,6 +1686,7 @@
   "agents.detail.cannotMessageYet": "Этому агенту пока нельзя отправлять сообщения",
   "agents.detail.messagingUnavailable": "Сообщения недоступны",
   "agents.detail.modelNotReported": "Модель не указана",
+  "agents.detail.position": "Агент {index} из {count}",
   "agents.status.needsYou": "Требуется ваше участие",
   "agents.status.working": "В работе",
   "agents.status.elapsedSeconds": "{seconds} с",

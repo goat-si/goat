@@ -266,6 +266,69 @@ export function withRefusedProjects(w: FakeWorld): FakeWorld {
   return w;
 }
 
+/** Verification scene "agents-running" (goat2_ts_agents_panel_render, owner bug 2026-12-05): a person's thread with four
+ * delegated child threads, one of them 46 minutes into a second round that a two-character follow-up ("ㄱㄱ") started,
+ * with enough work in it that its timeline scrolls. The right panel's Agents tab and its subagent detail are checked and
+ * photographed on it (e2e/agents-panel-render.spec.ts). Not a Paper board. */
+export const AGENTS_SCENE_PARENT = "t-coordinator";
+export const AGENTS_SCENE_RUNNING_CHILD = "t-sub-audit";
+export function withRunningSubagents(w: FakeWorld): FakeWorld {
+  const ago = (seconds: number) => new Date(DEMO_NOW.getTime() - seconds * 1000).toISOString();
+  const P = AGENTS_SCENE_PARENT;
+  const parentCard = { ...blankCard(P, "user", "Coordinate the landing train", ago(5), { botId: null, parent: null, model: MODEL.model, cwd: "~/Developer/opencodex", projectId: "opencodex" }),
+    status: "running" as const, children: { running: 2, total: 4 }, latestAnswerExcerpt: "Two lanes are still working." };
+  const child = (id: string, title: string, o: Partial<ThreadCard>, events: Array<[string, Ev]>): void => {
+    const card = { ...blankCard(id, "worker", title, o.updatedAt ?? ago(5), { botId: null, parent: { threadId: P, byItemId: `co-${id}` }, model: MODEL.model, cwd: "~/Developer/opencodex", projectId: "opencodex" }), ...o };
+    w.threads[id] = thread(card, [[events[0]?.[0] ?? ago(7200), created(card)], ...events]);
+  };
+  const A = AGENTS_SCENE_RUNNING_CHILD;
+  const auditTask = "Audit the right panel's Agents tab against GOAT 1 and list every visual difference.";
+  const firstRound: Array<[string, Ev]> = [
+    [ago(7200), userIn("in-a1", auditTask)],
+    [ago(7200), { type: "run.started", runId: "run-a1", inputIds: ["in-a1"], generation: 1, engineRef: null }],
+    ...["AgentDetail.tsx", "AgentsSurface.tsx", "ThreadRelationshipsControl.tsx", "SubagentRow.tsx"].map((file, i): [string, Ev] =>
+      [ago(7100 - i * 60), tool(A, "run-a1", `a1-${i}`, ago(7100 - i * 60), "Read", file)]),
+    [ago(5400), say(A, "run-a1", "a1-a", ago(5400), "I compared both panels. The header, the subtitle and the scroll pill differ from GOAT 1; details follow.")],
+    [ago(5400), { type: "run.finished", runId: "run-a1", outcome: "completed" }],
+  ];
+  const secondRound: Array<[string, Ev]> = [
+    [ago(2777), userIn("in-a2", "ㄱㄱ")],
+    [ago(2777), { type: "run.started", runId: "run-a2", inputIds: ["in-a2"], generation: 1, engineRef: null }],
+    ...Array.from({ length: 30 }, (_, i): [string, Ev] => [ago(2700 - i * 80),
+      i % 3 === 2 ? say(A, "run-a2", `a2-s${i}`, ago(2700 - i * 80), `Step ${i + 1}: checked the next GOAT 1 file and noted where GOAT 2 differs.`)
+        : tool(A, "run-a2", `a2-${i}`, ago(2700 - i * 80), i % 3 === 0 ? "Read" : "Ran", i % 3 === 0 ? `apps/web/src/agents/part${i}.tsx` : "pnpm --filter @goat2/web test:browser")]),
+  ];
+  child(A, "[goat2_ts_agents_panel_render] Agents panel audit", { status: "running", updatedAt: ago(5) }, [...firstRound, ...secondRound]);
+  child("t-sub-review", "Review the merge gate output", { updatedAt: ago(1800), latestAnswerExcerpt: "Gate green.", latestRunOutcome: "completed" }, [
+    [ago(3000), userIn("in-r1", "Review the merge gate output and say whether it is green.")],
+    [ago(3000), { type: "run.started", runId: "run-r1", inputIds: ["in-r1"], generation: 1, engineRef: null }],
+    [ago(1800), say("t-sub-review", "run-r1", "r1-a", ago(1800), "Gate green: typecheck, ratchets and the browser suite pass.")],
+    [ago(1800), { type: "run.finished", runId: "run-r1", outcome: "completed" }],
+  ]);
+  child("t-sub-flake", "Rerun the flaky timeline test", { updatedAt: ago(900), latestRunOutcome: "failed" }, [
+    [ago(1500), userIn("in-f1", "Rerun the flaky timeline test three times in isolation.")],
+    [ago(1500), { type: "run.started", runId: "run-fl1", inputIds: ["in-f1"], generation: 1, engineRef: null }],
+    [ago(900), { type: "run.finished", runId: "run-fl1", outcome: "failed" }],
+  ]);
+  child("t-sub-docs", "Update the lane doc", { status: "running", updatedAt: ago(5) }, [
+    [ago(300), userIn("in-d1", "Update the lane doc with the audit table.")],
+    [ago(300), { type: "run.started", runId: "run-d1", inputIds: ["in-d1"], generation: 1, engineRef: null }],
+  ]);
+  w.threads[P] = thread(parentCard, [
+    [ago(7300), created(parentCard)],
+    [ago(7300), userIn("in-co1", "Run the agents panel audit, the gate review, the flaky rerun and the doc update in parallel.")],
+    [ago(7300), { type: "run.started", runId: "run-co1", inputIds: ["in-co1"], generation: 1, engineRef: null }],
+    [ago(7200), { type: "child.started", childThreadId: A, task: auditTask, byItemId: "co-t-sub-audit" }],
+    [ago(3000), { type: "child.started", childThreadId: "t-sub-review", task: "Review the merge gate output and say whether it is green.", byItemId: "co-t-sub-review" }],
+    [ago(2777), { type: "child.started", childThreadId: A, task: "ㄱㄱ", byItemId: "human:t-sub-audit:in-a2" }],
+    [ago(1800), { type: "child.reported", childThreadId: "t-sub-review", childRunId: "run-r1", status: "completed", summary: "Gate green.", childCursor: { epoch: "demo", seq: 5 } }],
+    [ago(1500), { type: "child.started", childThreadId: "t-sub-flake", task: "Rerun the flaky timeline test three times in isolation.", byItemId: "co-t-sub-flake" }],
+    [ago(900), { type: "child.reported", childThreadId: "t-sub-flake", childRunId: "run-fl1", status: "failed", summary: "Failed twice out of three.", childCursor: { epoch: "demo", seq: 4 } }],
+    [ago(300), { type: "child.started", childThreadId: "t-sub-docs", task: "Update the lane doc with the audit table.", byItemId: "co-t-sub-docs" }],
+  ]);
+  return w;
+}
+
 /** Verification scene "v1-inspector" (P3-R 2b): the billing thread's failed test run is logged without its output
  * (outputOmitted, as the host logs tool output) and the demo host answers get_turn_item with the output the engine would
  * read back, so v1's expanded inspector reading through get_turn_item is checked end to end (e2e/inspector.spec.ts). */
