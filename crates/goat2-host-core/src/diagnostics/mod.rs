@@ -11,6 +11,7 @@ pub mod storage_cleanup;
 pub(crate) mod storage_execute;
 pub mod storage_request;
 pub mod storage_resolution;
+pub mod storage_snapshot;
 
 // Tests that need the facade: a whole `Host`.
 #[cfg(test)]

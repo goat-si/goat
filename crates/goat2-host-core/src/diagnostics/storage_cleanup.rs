@@ -184,6 +184,7 @@ async fn resolve_owned_selection(
             path,
             bytes: metadata.logical_bytes,
             mtime_hash: stamp,
+            target: goat2_host_diagnostics::storage_approval::PlanTarget::Worktree,
         });
     }
     Ok((owner.ok_or_else(invalid)?, items))
