@@ -169,6 +169,18 @@ async function pixelAtCenter(element: HTMLElement): Promise<[number, number, num
 
 const near = (actual: readonly number[], expected: readonly number[]) => actual.every((value, index) => Math.abs(value - expected[index]!) <= 12);
 
+it("shows the card after a host owner replay without a cursor action", async () => {
+  const { id, frame, runtimeTabId, fake, client } = await mount({ width: 1600, height: 900 }, 120, { agentActs: false });
+  await expect.poll(article).not.toBeNull();
+  expect(masked()).toBe(true);
+  const subId = client.getSnapshot().state.threads[id]?.subId;
+  expect(subId).toBeTruthy();
+  const send = (value: unknown) => (fake as unknown as { emit: (value: unknown) => void }).emit(value);
+  send({ type: "browser_tab_owner", subId, threadId: id, tabId: runtimeTabId, generation: 1, owner: "agent", sequence: 1 });
+  send({ type: "browser_tab_owners_caught_up", subId, threadId: id });
+  await expect.poll(middleOfPicture).toBe(frame);
+});
+
 /** What is on top at the middle of the card's picture. */
 function middleOfPicture() {
   const well = picture();
