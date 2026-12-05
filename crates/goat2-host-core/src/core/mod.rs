@@ -1292,6 +1292,7 @@ impl Host {
             fleet_peers,
         )
         .with_desktop_app_path(goat2_fleet::desktop_app::installed_path(&opts.data_dir));
+        let fleet_backend = fleet_backend.with_data_dir(Some(opts.data_dir.clone()));
         let default_fleet_updater = Arc::new(crate::service::fleet_updater::FleetUpdater::new(
             Arc::new(fleet_backend),
         ));
@@ -1878,6 +1879,7 @@ impl Host {
         self.inner.scheduled_tasks.start_background(self);
         if let Some(service) = self.inner.opts.auto_update_service {
             crate::auto_update::start(self, service);
+            crate::runtime_locations::start(self);
         }
         pr_watch::start(self);
         self.spawn_memory_sync_trigger_loop();
