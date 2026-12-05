@@ -3,6 +3,7 @@ import { isKnownTurnItem, type ScreenCellImageRef, type ScreenTargetLabel } from
 import { isBrowserTabCursorTargetId } from "../../../../host/agentCursor.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { emptyState, type HostState } from "../../../../host/store.ts";
+import { changedCardKeys, isPublishedReplacement } from "../../../../host/cardRevisions.ts";
 import { threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { screenCellImagesByToolItem } from "../timeline/screenCellThumbnails.tsx";
@@ -18,27 +19,115 @@ const readEmptySnapshot = () => EMPTY_SNAPSHOT;
 
 type HostSnapshotLike = { readonly state: HostState; readonly computerUseState?: { readonly emergencyStopped?: boolean } | undefined };
 
-/** Each local thread with an active run: its card, its thread view, and the view's running items and lines (what
- * collectComputerUseSessions reads), in card order. */
-function activeRunInputs(snapshot: HostSnapshotLike): unknown[] {
-  const out: unknown[] = [];
-  for (const card of Object.values(snapshot.state.cards)) {
-    if (!card.activeRunId || card.archivedAt !== null || card.fenced || card.machine) continue;
-    const view = snapshot.state.threads[card.id];
-    out.push(card, view, view?.running, view?.lines);
-  }
-  return out;
+type Card = HostState["cards"][string];
+type SessionState = Pick<HostState, "cards" | "threads">;
+
+function eligible(card: Card | undefined): card is Card {
+  return !!card?.activeRunId && card.archivedAt === null && !card.fenced && !card.machine;
 }
 
-/** The local threads with an active run, as one stable string (equal strings keep the subscriber quiet). */
-function activeRunThreadIds(state: HostState): string {
-  return Object.values(state.cards).filter((card) => card.activeRunId && card.archivedAt === null && !card.fenced && !card.machine).map((card) => card.id).sort().join("\0");
+interface ActiveProjection {
+  readonly cards: readonly Card[];
+  readonly state: SessionState;
+  readonly ids: string;
+  readonly runs: string;
+}
+
+const NO_ACTIVE: ActiveProjection = { cards: [], state: { cards: {}, threads: {} }, ids: "", runs: "" };
+const readNoActive = () => NO_ACTIVE;
+
+/** A mounted session consumer indexes local keys in store order. Its results hold only active local cards and views. */
+export function createActiveProjection() {
+  let lastSnapshot: WeakRef<HostSnapshotLike> | undefined;
+  let lastCards: HostState["cards"] | undefined;
+  let inputs: unknown[] = [];
+  let result = NO_ACTIVE;
+  const localOrder = new Map<string, number>();
+  const activeOrder = new Map<string, number>();
+  let keys: string[] = [];
+
+  function rebuild(cards: HostState["cards"]) {
+    localOrder.clear();
+    activeOrder.clear();
+    for (const key of Object.keys(cards)) {
+      const card = cards[key];
+      if (!card || card.machine) continue;
+      const order = localOrder.size;
+      localOrder.set(key, order);
+      if (eligible(card)) activeOrder.set(key, order);
+    }
+    keys = [...activeOrder.keys()];
+  }
+
+  function replace(cards: HostState["cards"], changes: readonly string[]) {
+    let membershipChanged = false;
+    for (const key of changes) {
+      const card = cards[key];
+      const order = localOrder.get(key);
+      const wasLocal = order !== undefined;
+      const isLocal = card?.machine == null;
+      if (!card || wasLocal !== isLocal) {
+        rebuild(cards);
+        return;
+      }
+      if (eligible(card)) {
+        if (!activeOrder.has(key) && order !== undefined) {
+          activeOrder.set(key, order);
+          membershipChanged = true;
+        }
+      } else if (activeOrder.delete(key)) {
+        membershipChanged = true;
+      }
+    }
+    if (membershipChanged) keys = [...activeOrder].sort((a, b) => a[1] - b[1]).map(([key]) => key);
+  }
+
+  return (snapshot: HostSnapshotLike): ActiveProjection => {
+    if (lastSnapshot?.deref() === snapshot) return result;
+    const cards = snapshot.state.cards;
+    if (cards !== lastCards) {
+      const changes = lastCards && changedCardKeys(lastCards, cards);
+      if (changes) replace(cards, changes);
+      else rebuild(cards);
+    } else if (!isPublishedReplacement(cards)) {
+      // Standalone stores may mutate an unversioned map when publishing a new snapshot.
+      rebuild(cards);
+    }
+    lastCards = cards;
+    lastSnapshot = new WeakRef(snapshot);
+
+    const nextInputs: unknown[] = [];
+    for (const key of keys) {
+      const card = cards[key];
+      if (!card) continue;
+      const view = snapshot.state.threads[card.id];
+      nextInputs.push(key, card, card.id, card.activeRunId, card.title, view, view?.running, view?.lines);
+    }
+    if (inputs.length === nextInputs.length && nextInputs.every((value, i) => value === inputs[i])) return result;
+    inputs = nextInputs;
+    const active: Card[] = [];
+    const state: SessionState = { cards: {}, threads: {} };
+    for (const key of keys) {
+      const card = cards[key];
+      if (!card) continue;
+      active.push(card);
+      state.cards[key] = card;
+      const view = snapshot.state.threads[card.id];
+      if (view) state.threads[card.id] = view;
+    }
+    result = {
+      cards: active, state,
+      ids: active.map((card) => card.id).sort().join("\0"),
+      runs: active.map((card) => JSON.stringify([card.id, card.activeRunId])).sort().join("\0"),
+    };
+    return result;
+  };
 }
 
 type Cursor = { readonly threadId: string; readonly targetId: string; readonly label?: string; readonly phase: string; readonly runId: string; readonly needsYou?: boolean };
 
 /** A running call remains visible even before target metadata is available. */
-export function collectComputerUseSessions(state: HostState, cursors: readonly Cursor[], now: number): PreviewCard[] {
+export function collectComputerUseSessions(state: SessionState, cursors: readonly Cursor[], now: number): PreviewCard[] {
   const result = new Map<string, PreviewCard>();
   for (const card of Object.values(state.cards)) {
     if (!card.activeRunId || card.archivedAt !== null || card.fenced || card.machine) continue;
@@ -100,7 +189,7 @@ export function collectComputerUseSessions(state: HostState, cursors: readonly C
  * `goat_screen_run` tool call targets an app. Completed desktop cards retained for preview
  * display during `RECENT_MS` do not count as active control.
  */
-export function hasActiveDesktopControl(state: HostState, cursors: readonly Cursor[]): boolean {
+export function hasActiveDesktopControl(state: SessionState, cursors: readonly Cursor[]): boolean {
   for (const cursor of cursors) {
     const card = state.cards[cursor.threadId];
     if (
@@ -135,31 +224,24 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
   const read: () => HostSnapshotLike = client?.getSnapshot ?? readEmptySnapshot;
   // PERF-P0-05: the app-root emergency stop coordinator (trackPreviewExpiry false) reads only the active run ids, the
   // stop state and whether desktop control is live, so it re-renders when one of those changes, not on every host
-  // change (card changes, streamed text). The preview stack reads the whole snapshot.
-  const lastActive = useRef<{ snapshot: HostSnapshotLike; active: unknown[] } | null>(null);
-  // The preview stack draws the local threads with an active run and their thread views: a snapshot whose active cards
-  // and views are the same objects keeps the previous one (other card frames, other threads' streamed text).
-  const readActive = () => {
-    const snapshot = read();
-    const active = activeRunInputs(snapshot);
-    const prev = lastActive.current;
-    if (prev && prev.snapshot.computerUseState === snapshot.computerUseState && prev.active.length === active.length && prev.active.every((item, i) => item === active[i])) return prev.snapshot;
-    lastActive.current = { snapshot, active };
-    return snapshot;
-  };
-  const snapshot = useSyncExternalStore<HostSnapshotLike>(subscribe, trackPreviewExpiry ? readActive : readEmptySnapshot);
+  // change (card changes, streamed text). The preview stack observes active local cards and their views.
+  const projection = useRef<ReturnType<typeof createActiveProjection> | null>(null);
+  if (!projection.current) projection.current = createActiveProjection();
+  const project = projection.current;
+  const readActive = () => project(read());
+  const active = useSyncExternalStore(subscribe, trackPreviewExpiry ? readActive : readNoActive);
   const [cursors, setCursors] = useState<readonly Cursor[]>([]);
   const sessions = useAgentBrowserSessions((state) => (trackPreviewExpiry ? state.sessions : EMPTY_SESSIONS));
   const [, tick] = useReducer((n: number) => n + 1, 0);
-  const activeIds = useSyncExternalStore(subscribe, () => activeRunThreadIds(read().state));
-  const activeRuns = useSyncExternalStore(subscribe, () => Object.values(read().state.cards).filter((card) => card.activeRunId && card.archivedAt === null && !card.fenced && !card.machine).map((card) => JSON.stringify([card.id, card.activeRunId])).sort().join("\0"));
+  const activeIds = useSyncExternalStore(subscribe, () => readActive().ids);
+  const activeRuns = useSyncExternalStore(subscribe, () => readActive().runs);
   const stopped = useSyncExternalStore(subscribe, () => read().computerUseState?.emergencyStopped === true);
-  const desktopControl = useSyncExternalStore(subscribe, () => hasActiveDesktopControl(read().state, cursors));
+  const desktopControl = useSyncExternalStore(subscribe, () => hasActiveDesktopControl(readActive().state, cursors));
   const now = Date.now();
   let expiry = Infinity;
-  if (trackPreviewExpiry) for (const card of Object.values(snapshot.state.cards)) {
+  if (trackPreviewExpiry) for (const card of active.cards) {
     if (!card.activeRunId || card.archivedAt !== null || card.fenced || card.machine) continue;
-    for (const line of snapshot.state.threads[card.id]?.lines ?? []) {
+    for (const line of active.state.threads[card.id]?.lines ?? []) {
       if (line.type !== "item.completed" || line.runId !== card.activeRunId || !isKnownTurnItem(line.item)) continue;
       const item = line.item;
       if (item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;
@@ -197,11 +279,11 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
     const timer = Number.isFinite(expiry) ? window.setTimeout(tick, Math.max(1, expiry - Date.now())) : null;
     return () => { if (timer !== null) window.clearTimeout(timer); };
   }, [client, activeRuns, expiry]);
-  const cards = trackPreviewExpiry ? collectComputerUseSessions(snapshot.state, cursors, now) : [];
+  const cards = trackPreviewExpiry ? collectComputerUseSessions(active.state, cursors, now) : [];
   if (trackPreviewExpiry) {
     for (const session of Object.values(sessions)) {
       if (session.environmentId !== GOAT2_ENVIRONMENT_ID || threadKeyParts(session.threadId)) continue;
-      const thread = snapshot.state.cards[session.threadId];
+      const thread = active.state.cards[session.threadId];
       if (!thread?.activeRunId || thread.archivedAt !== null || thread.fenced || thread.machine) continue;
       let target = session.url || "Browser";
       try {

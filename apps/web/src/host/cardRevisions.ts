@@ -19,6 +19,11 @@ export function publishCardRevision(previous: Cards, next: Cards, ids: ReadonlyS
   revisions.set(next, { token: {}, previous: revision(previous).token, ids: [...ids] });
 }
 
+/** A published replacement map cannot change in place while observed. Unversioned maps carry no such guarantee. */
+export function isPublishedReplacement(cards: Cards): boolean {
+  return revisions.get(cards)?.previous !== undefined;
+}
+
 /** Only direct immutable successors have an authoritative changed-key set. */
 export function changedCardKeys(previous: Cards, next: Cards): readonly string[] | null {
   const old = revisions.get(previous), current = revisions.get(next);

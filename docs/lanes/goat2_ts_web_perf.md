@@ -348,3 +348,16 @@ In Chromium the old inactive find rule still computed the configured highlight c
 | Scroll style ms | 1,559 (1,549–1,590) | 731 (725–734) |
 
 Each revision finished the scroll at offset 161,111 and height 307,670. On lidge the frame median stayed at the display interval and p95 increased 1 ms; style work fell by 828 ms. In the real mesh run, return/focus first interaction was 2.8/0.2 ms, visible long tasks were 1/0/1/0/2, and reset took 809 ms (677 ms to caught-up, 132 ms to paint). The 50 ms reset budget remains open.
+
+### Q21 slice 9 — local computer-use session selection
+
+On the slice 8 squash, the production churn profile attributed 746 ms to the computer-use session selectors. A single unrelated replacement enumerated the card map four times in the hook regression. The selector now maintains ordered local active-run membership across direct replacement publications. Missing history, structural changes and newly eligible keys rebuild the order. The emergency control still observes cursor and thread-view changes. Behavioral tests compare 400 membership steps and 240 session/control steps against full collection, and a forced-GC test checks that previous maps and projections can be collected. Terra xhigh approved fba8000465 against 59fe9a30874.
+
+| Production mesh-scale on lidge, median of three (min–max) | 59fe9a30874 | fba8000465 |
+|---|---:|---:|
+| Churn main-thread ms | 3,646 (3,606–3,666) | 3,014 (3,009–3,039) |
+| Churn React commits | 147 | 147 |
+| Reset main-thread ms | 183 (181–205) | 179 (176–179) |
+| Reset React commits | 12 | 12 |
+
+The replacement test observed zero enumerations after the change. Inclusive profile time fell to 4 ms. The preview-session unit suite passed 51 tests. The targeted Chromium desktop Escape case passed, with two other cases excluded by its name filter. The real mesh run passed 30 of 35 gates. Return/focus interactions took 1.4/5.4 ms, visible long tasks numbered 1/0/1/0/4, hidden CPU measured 6.36%, and all 10,000 cards rendered in 727.8 ms. A separate experimental stream receiver in the real app took 678.4 ms for the reset and also passed 30 of 35 gates. That receiver was confined to the measurement.
