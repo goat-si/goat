@@ -3507,7 +3507,8 @@ export class HostClient {
 
   /** Confirm or change the owner name and this machine's name (identity_set); an absent field keeps its value. */
   async identitySet(input: { readonly ownerName?: string; readonly machineName?: string }): Promise<{ readonly ok: true; readonly value: MachineIdentity } | { readonly ok: false; readonly message: string }> {
-    const result = await this.command({ type: "identity_set", ...input } as CommandBody);
+    // Two Pen writes (up to 30 s each on the host) and a read: wait longer than the default command timeout.
+    const result = await this.command({ type: "identity_set", ...input } as CommandBody, newId(), { timeoutMs: 90_000 });
     const value = (result.value as { identity?: MachineIdentity } | undefined)?.identity;
     if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not answer." };
     return { ok: true, value };
