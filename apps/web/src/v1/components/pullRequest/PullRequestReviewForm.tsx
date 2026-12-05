@@ -28,10 +28,11 @@ export function PullRequestReviewForm({ onSubmitted }: { onSubmitted: () => void
       : "Summarize your review or add line comments";
   return (
     <>
-      <PullRequestMarkdownTextarea completionScope={null} rows={3} value={review.summary} placeholder={placeholder} aria-label="Review summary" onValueChange={review.setSummary} />
+      <PullRequestMarkdownTextarea completionScope={null} rows={3} value={review.summary} readOnly={!review.canSubmitReview} placeholder={placeholder} aria-label="Review summary" onValueChange={review.setSummary} />
+      {!review.canSubmitReview ? <div className="mt-2 text-xs text-muted-foreground" role="status"><p>Review submission is unavailable. Your drafts are kept for recovery.</p>{review.summary && review.revision ? <Button size="xs" variant="ghost" onClick={() => { if (review.revision) review.discardSummary(review.revision); }}>Discard summary</Button> : null}{review.comments.map((comment) => <div key={comment.id} className="flex items-center justify-between gap-2"><span className="min-w-0 whitespace-pre-wrap break-words">{comment.path} · {comment.body}</span><Button size="xs" variant="ghost" onClick={() => review.remove(comment)}>Discard comment</Button></div>)}</div> : null}
       {review.error ? <p role="alert" className="mt-2 text-xs text-destructive">{review.error}</p> : null}
       {!review.draftsAllowed ? <p role="status" className="mt-2 text-xs text-muted-foreground">Review comment permissions changed. Your drafts are still available.</p> : null}
-      {review.working ? <p role="status" className="mt-2 text-xs text-muted-foreground">Finish or discard the inline draft in Code before submitting.</p> : null}
+      {review.working ? <div role="status" className="mt-2 text-xs text-muted-foreground"><p>Finish or discard the inline draft in Code before submitting.</p>{!review.canSubmitReview ? <><p className="whitespace-pre-wrap break-words">{review.working.path} · {review.working.body}</p><Button size="xs" variant="ghost" onClick={() => { if (review.working) review.setWorking(review.working.sourceRevision, null); }}>Discard draft</Button></> : null}</div> : null}
       {review.staleWorking.map((draft) => (
         <div key={`${draft.sourceRevision.headSha}:${draft.path}`} className="mt-2 text-xs text-muted-foreground" role="status">
           <p>The current diff cannot verify this unfinished comment: {draft.path} · {draft.body}</p>

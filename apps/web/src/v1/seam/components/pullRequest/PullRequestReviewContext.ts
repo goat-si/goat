@@ -9,6 +9,8 @@ export type PullRequestReviewControls = {
   readonly pending: boolean;
   readonly blocked: boolean;
   readonly verdicts: ReadonlyArray<PullRequestReviewVerdict>;
+  readonly canRecover: boolean;
+  readonly canSubmitReview: boolean;
   readonly comments: ReadonlyArray<PendingReviewComment>;
   readonly stale: ReadonlyArray<PendingReviewComment>;
   readonly working: WorkingReviewDraft | null;
@@ -18,11 +20,12 @@ export type PullRequestReviewControls = {
   readonly summary: string;
   readonly requestChangesSummaryRequired: boolean;
   readonly error: string | null;
-  readonly add: (draft: PullRequestReviewCommentDraft) => void;
+  readonly add: (draft: PullRequestReviewCommentDraft) => boolean;
   readonly edit: (draft: PendingReviewComment, body: string) => void;
   readonly remove: (draft: PendingReviewComment) => void;
   readonly setSummary: (body: string) => void;
   readonly setWorking: (revision: PullRequestDiffRevision, draft: WorkingReviewDraft | null) => void;
+  readonly move: (draft: WorkingReviewDraft, body: string) => boolean;
   readonly discardSummary: (revision: PullRequestDiffRevision) => void;
   readonly submit: (verdict: PullRequestReviewVerdict) => Promise<boolean>;
 };

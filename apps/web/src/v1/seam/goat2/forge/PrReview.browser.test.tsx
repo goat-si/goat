@@ -93,6 +93,15 @@ it("opens an inline review draft from the diff gutter", async () => {
   finish?.();
   await page.getByRole("button", { name: "Save comment" }).click();
   await expect.element(page.getByText("Changed while submitting")).toBeVisible();
+  await page.getByRole("button", { name: "Review pull request, 1 comment pending" }).click();
+  await page.getByRole("button", { name: "Submit review" }).click();
+  await expect.poll(() => submit.mock.calls.length).toBe(2);
+  await page.getByRole("button", { name: "Close composer" }).click();
+  await page.getByRole("button", { name: "Edit pending comment" }).click();
+  finish?.();
+  await expect.poll(() => Object.values(usePullRequestReviewStore.getState().groups).flatMap((group) => group.comments).length).toBe(0);
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(document.body.textContent).not.toContain("Changed while submitting");
 });
 
 it.each(["success", "unknown"])("submits a multi-line review range with its start and end positions (%s)", async (outcome) => {
@@ -158,10 +167,43 @@ it("refuses a review after the head moves and retains its inline draft", async (
   head = "new-head"; version++; for (const listener of listeners) listener();
   await page.getByRole("button", { name: "Comment on pull request" }).click(); await page.getByRole("button", { name: "Review", exact: true }).click();
   await expect.element(page.getByText(/current diff cannot verify these line comments/i)).toBeVisible();
-  await expect.element(page.getByText(/Keep stale review draft/)).toBeVisible();
+  await expect.element(page.getByLabelText("Pull request composer").getByText(/Keep stale review draft/)).toBeVisible();
   await expect.element(page.getByText("Keep old review summary")).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Submit review" })).toBeDisabled();
   expect(submit).not.toHaveBeenCalled();
+  await page.getByRole("button", { name: "Close composer" }).click();
+  await page.getByRole("button", { name: "Move comment" }).click({ timeout: 3000 });
+  await expect.element(page.getByText("Select a current line to move this comment.")).toBeVisible();
+  const nextGutter = document.querySelector("diffs-container")?.shadowRoot?.querySelector<HTMLElement>('[data-column-number="1"][data-line-type="change-addition"]');
+  if (!nextGutter) throw new Error("missing current gutter");
+  const nextRect = nextGutter.getBoundingClientRect(), nextPointer = { bubbles: true, composed: true, pointerId: 5, pointerType: "mouse", button: 0, clientX: nextRect.x + nextRect.width / 2, clientY: nextRect.y + nextRect.height / 2 };
+  nextGutter.dispatchEvent(new PointerEvent("pointerdown", nextPointer)); document.dispatchEvent(new PointerEvent("pointerup", nextPointer));
+  await expect.element(page.getByRole("textbox", { name: /Comment on lines/ })).toHaveValue("Keep stale review draft");
+  await page.getByRole("button", { name: "Move comment here" }).click();
+  await expect.poll(() => Object.values(usePullRequestReviewStore.getState().groups).flatMap((group) => group.comments).map((comment) => comment.sourceRevision.headSha)).toEqual(["new-head"]);
+});
+
+it("reanchors an unfinished inline draft only after a current line is selected", async () => {
+  await page.viewport(1440, 900);
+  let version = 1, head = "deadbeef1234";
+  const listeners = new Set<() => void>();
+  const permissions = { capabilities: { diff: true, comment: true, actions: [], mergeMethods: [], search: false, review: { inlineComment: true, rangeComment: true, reply: false, resolve: false, verdicts: ["comment"] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: true, resolve: false, verdicts: ["comment"], requestReviewers: false } };
+  installForgePort({ ...createTestForgePort({ enabled: true }), getVersion: () => version, subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, getPullRequest: async () => ({ summary: PR_OPEN, detail: { ...PR_DETAIL, headSha: head } }), supportsPullRequestDiff: () => true, getPullRequestDiff: async () => ({ patch: "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n+new\n", truncated: false, nextCursor: null, revision: { baseSha: "base123", headSha: head } }), supportsPrMethod: () => true, getPrCapabilities: async () => permissions, submitPrReview: vi.fn(async () => {}) } as ReturnType<typeof createTestForgePort>);
+  client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: "integration" });
+  mount = document.createElement("div"); mount.style.cssText = "width:1440px;height:900px"; document.body.append(mount); root = createRoot(mount);
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
+  useRightPanelStore.getState().openPullRequest(rightPanelThreadRef("t-billing"), { projectId: "forge", host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number, url: PR_OPEN.url });
+  await page.getByRole("tab", { name: "Code" }).click(); await expect.element(page.getByRole("treeitem", { name: "a.ts" })).toBeVisible();
+  document.querySelector<HTMLButtonElement>('[aria-label="Expand all files"]')?.click();
+  await expect.poll(() => Boolean(document.querySelector("diffs-container")?.shadowRoot?.querySelector('[data-column-number="1"][data-line-type="change-addition"]'))).toBe(true);
+  const selectLine = () => { const gutter = document.querySelector("diffs-container")?.shadowRoot?.querySelector<HTMLElement>('[data-column-number="1"][data-line-type="change-addition"]'); if (!gutter) throw new Error("missing gutter"); const rect = gutter.getBoundingClientRect(), pointer = { bubbles: true, composed: true, pointerId: 13, pointerType: "mouse", button: 0, clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2 }; gutter.dispatchEvent(new PointerEvent("pointerdown", pointer)); document.dispatchEvent(new PointerEvent("pointerup", pointer)); };
+  selectLine(); await page.getByRole("textbox", { name: /Comment on lines/ }).fill("Unfinished draft");
+  head = "new-head"; version++; for (const listener of listeners) listener();
+  await page.getByRole("button", { name: "Re-anchor draft" }).click({ timeout: 3000 });
+  await expect.element(page.getByText("Select a current line for this draft.")).toBeVisible();
+  selectLine(); await expect.element(page.getByRole("textbox", { name: /Comment on lines/ })).toHaveValue("Unfinished draft");
+  await page.getByRole("button", { name: "Add to review" }).click();
+  await expect.poll(() => Object.values(usePullRequestReviewStore.getState().groups).flatMap((group) => group.comments).map((comment) => comment.sourceRevision.headSha)).toEqual(["new-head"]);
 });
 
 it.each(["unknown_outcome", "failed_precondition"])("keeps a review summary after %s", async (failure) => {
@@ -202,6 +244,46 @@ it("disables review submission when the diff revision is missing", async () => {
   await expect.element(page.getByText(/host did not provide a diff revision/i)).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Submit review" })).toBeDisabled();
   expect(submit).not.toHaveBeenCalled();
+});
+
+it.each(["method", "verdict"])("keeps review recovery reachable after %s permission disappears", async (missing) => {
+  await page.viewport(1440, 900);
+  let version = 1, denied = false;
+  const listeners = new Set<() => void>();
+  const revision = { baseSha: "base123", headSha: "deadbeef1234" };
+  const permissions = () => ({ capabilities: { diff: true, comment: false, actions: [], mergeMethods: [], search: false, review: { inlineComment: false, reply: false, resolve: false, verdicts: ["approve"] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: denied && missing === "verdict" ? [] : ["approve"], requestReviewers: false } });
+  const port = { ...createTestForgePort({ enabled: true }), getVersion: () => version, subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, supportsPullRequestDiff: () => true, getPullRequestDiff: async () => ({ patch: "", truncated: false, nextCursor: null, revision }), supportsPrMethod: (method: string) => !(denied && missing === "method" && method === "pull_request_submit_review"), getPrCapabilities: async () => permissions(), submitPrReview: vi.fn(async () => {}) } as ReturnType<typeof createTestForgePort>;
+  installForgePort(port);
+  client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: "integration" });
+  mount = document.createElement("div"); mount.style.cssText = "width:1440px;height:900px"; document.body.append(mount); root = createRoot(mount);
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
+  useRightPanelStore.getState().openPullRequest(rightPanelThreadRef("t-billing"), { projectId: "forge", host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number, url: PR_OPEN.url });
+  await page.getByRole("button", { name: "Review pull request" }).click();
+  await page.getByLabelText("Review summary").fill("Recover this summary");
+  const group = Object.values(usePullRequestReviewStore.getState().groups)[0];
+  if (!group) throw new Error("missing review draft group");
+  usePullRequestReviewStore.getState().add(group.scope, { id: "recover-comment", path: "src/a.ts", position: { kind: "added", newLine: 1 }, body: "Recover this inline comment", sourceRevision: revision });
+  await page.getByRole("button", { name: "Close composer" }).click();
+  await act(async () => { denied = true; version++; for (const listener of listeners) listener(); });
+  expect(listeners.size).toBeGreaterThan(0);
+  if (missing === "method") expect(port.supportsPrMethod?.("pull_request_submit_review")).toBe(false);
+  await page.getByRole("button", { name: "Review pull request, 1 comment pending" }).click({ timeout: 3000 });
+  await expect.element(page.getByText(/review submission is unavailable/i), { timeout: 3000 }).toBeVisible();
+  await expect.element(page.getByLabelText("Review summary")).toHaveValue("Recover this summary");
+  await expect.element(page.getByText(/Recover this inline comment/)).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Submit review" })).toBeDisabled();
+  if (missing === "method") {
+    await page.getByRole("button", { name: "Close composer" }).click();
+    await page.getByRole("tab", { name: "Code" }).click();
+    root?.unmount();
+    if (!mount || !client) throw new Error("missing mounted host");
+    root = createRoot(mount);
+    root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
+    await page.getByRole("button", { name: "Review pull request" }).click();
+    await expect.element(page.getByRole("dialog", { name: "Review pull request" }).getByText("Recover this summary")).toBeVisible();
+    await expect.element(page.getByRole("dialog", { name: "Review pull request" }).getByText(/Recover this inline comment/)).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Submit review" })).toBeDisabled();
+  }
 });
 
 it("reports revision-pinned reviews unavailable for a non-GitHub provider", async () => {

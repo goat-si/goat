@@ -20,7 +20,7 @@ export function PullRequestComposer({ canComment, followUp, disabled, uncertain,
   const [armed, setArmed] = useState(false);
   const busy = useRef(false);
   const commentRef = useRef<HTMLTextAreaElement>(null);
-  const canReview = (review?.verdicts.length ?? 0) > 0;
+  const canReview = (review?.verdicts.length ?? 0) > 0 || review?.canRecover === true;
   const pendingComments = review?.comments.length ?? 0;
   const mode = canComment ? canReview ? requestedMode : "comment" : "review";
   if (!canComment && !canReview && !open && !body) return null;
