@@ -189,17 +189,20 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// The reply a bot thread's turn runs: `Ok(None)` its own model; `Ok(Some(..))` an approved
-/// backup, with why; `Err` why nothing may run (the cause of its own model). `own` is the
-/// thread's selection, `bot_default` the bot's own model whose provider consent is from.
+/// The reply a bot thread's turn runs: `Ok(None)` its own model as it is; `Ok(Some((s, None)))`
+/// its own model as the catalog runs it (an alias or a same-or-newer family version, every option
+/// kept), so the driver gets the verified slug; `Ok(Some((s, Some(why))))` an approved backup;
+/// `Err` why nothing may run (the cause of its own model). `own` is the thread's selection,
+/// `bot_default` the bot's own model whose provider consent is from.
 pub(crate) fn plan_bot_turn(
     own: &ModelSelection,
     bot_default: &ModelSelection,
     fallbacks: &[ApprovedFallback],
     mut check: impl FnMut(&ModelSelection) -> Result<ModelSelection, Box<ModelUnavailable>>,
-) -> Result<Option<(ModelSelection, FallbackReason)>, Box<ModelUnavailable>> {
+) -> Result<Option<(ModelSelection, Option<FallbackReason>)>, Box<ModelUnavailable>> {
     let cause = match check(own) {
-        Ok(_) => return Ok(None),
+        Ok(resolved) if resolved == *own => return Ok(None),
+        Ok(resolved) => return Ok(Some((resolved, None))),
         Err(cause) => cause,
     };
     for entry in fallbacks {
@@ -224,11 +227,11 @@ pub(crate) fn plan_bot_turn(
         if let Ok(next) = check(selection) {
             return Ok(Some((
                 next,
-                FallbackReason {
+                Some(FallbackReason {
                     kind: FallbackKind::ApprovedFallback,
                     default_selection: own.clone(),
                     unavailable: Some(*cause),
-                },
+                }),
             )));
         }
     }

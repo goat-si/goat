@@ -220,6 +220,18 @@ fn no_approved_fallbacks_means_no_switch() {
 }
 
 #[test]
+fn the_own_model_is_sent_as_the_catalog_verified_it() {
+    // Review r1 P1: the check verified the newer family version; that slug is what is sent, and
+    // it is not a fallback.
+    let own = sel("codex", "gpt-6-astra");
+    let list = [entry("codex", &[m("gpt-6.2-astra")])];
+    assert_eq!(
+        plan_bot_turn(&own, &own, &[], catalog_check(&list)),
+        Ok(Some((sel("codex", "gpt-6.2-astra"), None)))
+    );
+}
+
+#[test]
 fn an_approved_backup_runs_only_when_its_check_passes() {
     let own = sel("codex", "gpt-6.2-astra");
     let backup = ApprovedFallback {
@@ -235,6 +247,7 @@ fn an_approved_backup_runs_only_when_its_check_passes() {
     )
     .unwrap()
     .expect("the backup runs");
+    let why = why.expect("a fallback says why");
     assert_eq!(next, backup.selection);
     assert_eq!(why.kind, FallbackKind::ApprovedFallback);
     assert_eq!(why.default_selection, own);

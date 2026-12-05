@@ -578,6 +578,36 @@ async fn a_bot_falls_back_only_to_an_approved_backup_whose_check_passes() {
     host.shutdown().await;
 }
 
+/// Review r1 P1: the send-time check verifies the bot's own model as the catalog runs it (here a
+/// newer version of its family); that verified slug is what reaches the driver, not the saved one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_sends_its_own_model_as_the_check_verified_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let codex = FakeEngine::new(Default::default());
+    codex.set_probe(Ok(probe(&[
+        m("gpt-6.1-terra", true),
+        m("gpt-6.2-astra", false),
+    ])));
+    let host = started(dir.path(), &[("codex", codex.clone())]).await;
+    catalog(&host, "rp-1", "codex", 2).await;
+    super::set_enabled(&host, true);
+    // Saved before the catalog had it: the catalog runs this family's newer version.
+    let saved = sel("codex", "gpt-6-astra");
+    let bot = member(&host, "Scout", saved.clone());
+    let tid = bot.session_thread_id.clone();
+    command(&host, send(&tid, "k", "hi", None)).await.unwrap();
+    eventually("the turn ran", || finished_runs(&host, &tid).len() == 1).await;
+    assert_eq!(turn_models(&codex, &tid)[0].1, "gpt-6.2-astra");
+    let accepted = accepted_runs(&host, &tid);
+    let actual = accepted[0].actual_execution.as_deref().expect("recorded");
+    assert_eq!(actual.requested, sel("codex", "gpt-6.2-astra"));
+    assert_eq!(
+        actual.fallback_reason, None,
+        "its own model, not a fallback"
+    );
+    host.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_provider_needs_consent_and_is_not_run_here() {
     let dir = tempfile::tempdir().unwrap();
@@ -625,6 +655,72 @@ async fn another_provider_needs_consent_and_is_not_run_here() {
     .await
     .unwrap();
     assert_eq!(host.bot(&bot.bot_id).unwrap().approved_fallbacks.len(), 1);
+
+    // Review r1 P2: a model change alone is checked against the kept backups too. Moving the bot
+    // to claude makes its consented claude backup the bot's own model, and a same-provider codex
+    // backup would cross providers without consent: both refused before anything is written.
+    let terra = json!({"selection": {"instanceId": "codex", "model": "gpt-6.1-terra"}});
+    let other = member(&host, "Other", sel("codex", "gpt-6.2-astra"));
+    command(
+        &host,
+        json!({"type": "update_bot", "reqId": "ob1", "clientRequestId": "ob1", "botId": other.bot_id,
+               "approvedFallbacks": [terra]}),
+    )
+    .await
+    .unwrap();
+    let to_claude = |key: &str, bot: &goat2_contracts::BotProfile| {
+        json!({"type": "update_bot", "reqId": key, "clientRequestId": key, "botId": bot.bot_id,
+               "defaultModelSelection": opus})
+    };
+    for (key, target) in [("d1", &bot), ("d2", &other)] {
+        let refused = refusal(command(&host, to_claude(key, target)).await);
+        assert_eq!(refused.reason, "invalid_request", "{refused:?}");
+        let kept = host.bot(&target.bot_id).unwrap();
+        assert_eq!(kept.default_model_selection.instance_id.as_str(), "codex");
+        assert_eq!(
+            host.store()
+                .card(&target.session_thread_id)
+                .unwrap()
+                .engine
+                .provider_instance_id
+                .as_str(),
+            "codex"
+        );
+    }
+    // The same through the bot's own thread (change_thread).
+    let refused = refusal(
+        command(
+            &host,
+            json!({"type": "change_thread", "reqId": "c1", "clientRequestId": "c1",
+                   "threadId": other.session_thread_id, "modelSelection": opus}),
+        )
+        .await,
+    );
+    assert_eq!(refused.reason, "invalid_request", "{refused:?}");
+    assert_eq!(
+        host.bot(&other.bot_id)
+            .unwrap()
+            .default_model_selection
+            .instance_id
+            .as_str(),
+        "codex"
+    );
+    // With the backups replaced in the same edit, the move is accepted.
+    command(
+        &host,
+        json!({"type": "update_bot", "reqId": "d3", "clientRequestId": "d3", "botId": other.bot_id,
+               "defaultModelSelection": opus, "approvedFallbacks": []}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        host.bot(&other.bot_id)
+            .unwrap()
+            .default_model_selection
+            .instance_id
+            .as_str(),
+        "claudeAgent"
+    );
 
     // A one-reply override on another provider: consent first, then refused as not run here.
     let refused = refusal(

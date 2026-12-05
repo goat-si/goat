@@ -332,15 +332,20 @@ pub(crate) async fn update_bot_with_memory_isolation(
             "this bot is archived; restore it before editing",
         ));
     }
-    // Backup models are checked against the bot's model after this change, before anything is
-    // written.
-    if let Some(list) = &change.approved_fallbacks {
+    // Backup models (the new list, or the kept one when only the model changes) are checked
+    // against the bot's model after this change, before anything is written: a backup on the old
+    // provider becomes one on another provider and needs the person's consent again.
+    if change.approved_fallbacks.is_some() || change.default_model_selection.is_some() {
         let default = change
             .default_model_selection
             .as_ref()
             .unwrap_or(&bot.default_model_selection);
+        let list = change
+            .approved_fallbacks
+            .as_deref()
+            .unwrap_or(&bot.approved_fallbacks);
         goat2_contracts::validate_approved_fallbacks(default, list)
-            .map_err(|why| command_error(Reason::InvalidRequest, why))?;
+            .map_err(|why| command_error(Reason::InvalidRequest, backups_refused(&why)))?;
     }
     // A new default model moves the bot's own thread first (supporting seamless cross-provider
     // switches on both unstarted and started bot threads); the profile follows only once the
@@ -384,6 +389,11 @@ pub(crate) async fn update_bot_with_memory_isolation(
         bot: Some(updated),
         ..Default::default()
     })
+}
+
+/// Why a bot's backup models refuse a change, for a person.
+pub(crate) fn backups_refused(why: &str) -> String {
+    format!("the bot's backup models do not fit this model: {why}; change or remove them first")
 }
 
 #[allow(clippy::result_large_err)] // the contracts CommandError, as core/commands.rs change()

@@ -6202,16 +6202,18 @@ impl Actor {
     /// request (resend or drop), visible and kept across a restart, so they are not retried in a
     /// loop. Resend is safe: nothing reached the engine.
     /// The bot model policy for the run starting now ([crate::bot::model_policy]): None runs the
-    /// thread's own model; Some runs this one reply on a one-reply override or an approved
-    /// backup, after the Pool brain fence confirmed this machine answers for the thread. Err is
-    /// why nothing may be sent, with the model refusal when it is one.
+    /// thread's own model as it is; Some((selection, None)) runs the thread's own model as the
+    /// catalog verified it (its resolved slug); Some((selection, Some(why))) runs this one reply on
+    /// a one-reply override or an approved backup, after the Pool brain fence confirmed this
+    /// machine answers for the thread. Err is why nothing may be sent, with the model refusal
+    /// when it is one.
     async fn turn_model(
         &self,
         card: &ThreadCard,
     ) -> Result<
         Option<(
             goat2_contracts::ModelSelection,
-            goat2_contracts::FallbackReason,
+            Option<goat2_contracts::FallbackReason>,
         )>,
         (String, Option<Box<goat2_contracts::ModelUnavailable>>),
     > {
@@ -6235,7 +6237,7 @@ impl Actor {
         let plan = match model_override {
             Some(model_override) => {
                 model_policy::plan_override(own, model_override, |s| model_policy::check(host, s))
-                    .map(Some)
+                    .map(|(selection, why)| Some((selection, Some(why))))
             }
             None => match (card.kind == ThreadKind::Bot)
                 .then(|| crate::bot::registry::bot_of_thread(host, &self.id))
@@ -6251,6 +6253,7 @@ impl Actor {
             },
         };
         match plan {
+            Ok(Some((selection, None))) => Ok(Some((selection, None))),
             Ok(Some(plan)) => {
                 // The Pool's quorum fence (pool_brain): a reply on another model is still this
                 // thread's reply, sent only while this machine answers for it.
@@ -6668,7 +6671,7 @@ impl Actor {
             }
         }
         let (turn_selection, fallback_reason) = match turn_model {
-            Some((selection, reason)) => (selection, Some(reason)),
+            Some((selection, reason)) => (selection, reason),
             None => (card.engine.model_selection.clone(), None),
         };
         let settings = TurnSettings {

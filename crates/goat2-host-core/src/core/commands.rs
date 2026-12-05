@@ -6691,6 +6691,19 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     )
                     .into());
                 }
+                // The bot's backup models must still fit its new model (consent is per provider),
+                // checked before anything is written.
+                if let Some(selection) = &model_selection
+                    && let Err(why) = goat2_contracts::validate_approved_fallbacks(
+                        selection,
+                        &bot.approved_fallbacks,
+                    )
+                {
+                    return Err(Refused::passing_error(command_error(
+                        Reason::InvalidRequest,
+                        crate::bot::commands::backups_refused(&why),
+                    )));
+                }
                 if interaction_mode.is_some() {
                     change(
                         host,
