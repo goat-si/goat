@@ -2653,3 +2653,33 @@ async fn a_working_remote_machine_is_linked_without_any_ui_interest() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+/// Fleet scale F1 end to end (review P2 of 4628a0da0971): no direct reconcile call and no UI interest. The unlinked
+/// probe (here every 200 ms instead of 15 s) reads the remote's status, its running thread marks it working, the work
+/// wake re-reconciles, the card link comes up, and the remote's running card reaches a desktop subscribe_cards
+/// subscriber.
+#[tokio::test]
+async fn the_unlinked_probe_links_a_working_machine_and_its_running_card_reaches_the_desktop() {
+    let fx = setup_two_hosts_with(PenLinksConfig::default()).await;
+    let mut ws = connect_ui(&fx.local_ws_url).await;
+    send_json(
+        &mut ws,
+        json!({"type": "subscribe_cards", "subId": "cards-f1", "includeRemote": true}),
+    )
+    .await;
+    assert!(!fx.remote_links.has_link(REMOTE_DEVICE_ID));
+    fx.pen_links
+        .set_unlinked_probe_interval(Duration::from_millis(200));
+    let remote_card = recv_until(&mut ws, |f| {
+        f["type"] == "card_changed"
+            && f["subId"] == "cards-f1"
+            && f["card"]["id"] == "remote-thread-1"
+    })
+    .await;
+    assert_eq!(remote_card["card"]["machine"]["nodeId"], REMOTE_DEVICE_ID);
+    assert!(fx.remote_links.has_link(REMOTE_DEVICE_ID));
+    assert_eq!(
+        fx.pen_links.interest_level(REMOTE_DEVICE_ID),
+        MachineInterest::Visible
+    );
+}
