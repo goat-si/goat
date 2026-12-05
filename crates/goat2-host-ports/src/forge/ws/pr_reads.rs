@@ -1,0 +1,173 @@
+//! PR read dispatch, adapted from v1 apps/server/src/ws.ts:2564-2600.
+use super::*;
+
+pub enum PrRead {
+    Timeline(goat2_contracts::PullRequestRef),
+    Diff(goat2_contracts::PullRequestDiffArgs),
+    Contents(goat2_contracts::PullRequestDiffFileContentsArgs),
+    LinkedThreads(goat2_contracts::PullRequestRef),
+}
+
+#[allow(clippy::result_large_err)]
+pub fn take(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
+    let (req_id, key, cwd, thread_id, read) = match frame {
+        ClientFrame::PullRequestTimeline {
+            req_id,
+            client_request_id,
+            cwd,
+            pull_request,
+            thread_id,
+            ..
+        } => (
+            req_id,
+            client_request_id,
+            cwd,
+            thread_id,
+            PrRead::Timeline(pull_request),
+        ),
+        ClientFrame::PullRequestLinkedThreads {
+            req_id,
+            client_request_id,
+            cwd,
+            pull_request,
+            thread_id,
+            ..
+        } => (
+            req_id,
+            client_request_id,
+            cwd,
+            thread_id,
+            PrRead::LinkedThreads(pull_request),
+        ),
+        ClientFrame::PullRequestDiff {
+            req_id,
+            client_request_id,
+            cwd,
+            pull_request,
+            thread_id,
+            cursor,
+            commit,
+            path,
+            revision,
+            ..
+        } => (
+            req_id,
+            client_request_id,
+            cwd,
+            thread_id,
+            PrRead::Diff(goat2_contracts::PullRequestDiffArgs {
+                reference: pull_request,
+                cursor,
+                commit,
+                path,
+                revision,
+            }),
+        ),
+        ClientFrame::PullRequestDiffFileContents {
+            req_id,
+            client_request_id,
+            cwd,
+            pull_request,
+            thread_id,
+            commit,
+            change_type,
+            old_path,
+            new_path,
+            ..
+        } => (
+            req_id,
+            client_request_id,
+            cwd,
+            thread_id,
+            PrRead::Contents(goat2_contracts::PullRequestDiffFileContentsArgs {
+                reference: pull_request,
+                commit,
+                change_type,
+                old_path,
+                new_path,
+            }),
+        ),
+        other => return Err(other),
+    };
+    Ok(TakenRead {
+        req_id,
+        key,
+        args,
+        request: ForgeReadRequest::PrRead {
+            cwd: PathBuf::from(cwd.as_str()),
+            thread_id,
+            read,
+        },
+    })
+}
+
+pub async fn execute(
+    host: &dyn WsHost,
+    forge: &ForgeHost,
+    cwd: PathBuf,
+    thread_id: Option<ThreadId>,
+    read: PrRead,
+    visible_thread: Option<&ThreadId>,
+) -> Result<CommandValue, CommandError> {
+    validate_cwd_and_thread(host, cwd.clone(), thread_id.as_ref()).await?;
+    let mut result = CommandValue::default();
+    match read {
+        PrRead::Timeline(reference) => {
+            result.pull_request_timeline = Some(Box::new(
+                forge
+                    .pull_request_timeline(cwd, reference)
+                    .await
+                    .map_err(map_forge_error)?,
+            ))
+        }
+        PrRead::Diff(args) => {
+            result.pull_request_diff = Some(Box::new(
+                forge
+                    .pull_request_diff(cwd, args)
+                    .await
+                    .map_err(map_forge_error)?,
+            ))
+        }
+        PrRead::Contents(args) => {
+            result.pull_request_diff_file_contents = Some(Box::new(
+                forge
+                    .pull_request_diff_file_contents(cwd, args)
+                    .await
+                    .map_err(map_forge_error)?,
+            ))
+        }
+        PrRead::LinkedThreads(reference) => {
+            let mut threads: Vec<_> = forge
+                .pull_request_linked_threads(&reference)
+                .into_iter()
+                .filter(|id| visible_thread.is_none_or(|visible| visible == id))
+                .filter_map(|id| {
+                    let card = host.store().card(&id)?;
+                    let updated_at = card.updated_at.clone();
+                    Some((
+                        updated_at,
+                        goat2_contracts::PullRequestLinkedThread {
+                            id,
+                            project_id: card.project_id,
+                            title: card.title,
+                            archived_at: card.archived_at,
+                            // v1 apps/server/src/pullRequest/linkedThreads.ts:40-41.
+                            settled: Some(
+                                card.settled_at.is_some()
+                                    || card.settled_override
+                                        == Some(goat2_contracts::SettledOverride::Settled),
+                            ),
+                        },
+                    ))
+                })
+                .collect();
+            // v1 linkedThreads.ts:47-56 sorts newest first; the host's id ordering breaks ties.
+            threads.sort_by(|a, b| b.0.cmp(&a.0));
+            result.pull_request_linked_threads =
+                Some(Box::new(goat2_contracts::PullRequestLinkedThreads {
+                    threads: threads.into_iter().map(|(_, thread)| thread).collect(),
+                }));
+        }
+    }
+    Ok(result)
+}

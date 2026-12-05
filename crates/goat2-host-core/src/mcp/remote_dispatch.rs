@@ -1133,6 +1133,8 @@ pub(crate) struct PeerRpcClient {
     supports_interaction_mode: bool,
     supports_send_mode: bool,
     supports_remote_stop: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DECISIONS].
+    supports_remote_decisions: bool,
     supports_ui_start: bool,
     supports_ui_start_interaction: bool,
     supports_ui_new_thread_options: bool,
@@ -1154,6 +1156,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_assets: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS].
     supports_ui_remote_skills: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC].
+    supports_opencodex_child_sync: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -1340,12 +1344,22 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == MESH_CAP_REMOTE_STOP),
+        supports_remote_decisions: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_DECISIONS),
         supports_ui_start,
         supports_ui_start_interaction: hello
             .hello
             .capabilities
             .iter()
             .any(|c| c == MESH_CAP_UI_START_INTERACTION),
+        supports_opencodex_child_sync: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC),
         supports_ui_new_thread_options,
         supports_ui_list_refs,
         supports_ui_thread_control,
@@ -1851,6 +1865,9 @@ pub(crate) async fn ui_start_remote(
         ));
     }
     let peer_name = client.peer_name.clone();
+    if let Some(ended) = caller_authority_ended() {
+        return Err(ended.into());
+    }
     let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiStartThread { request })
         .await
         .map_err(|_| {
@@ -4457,6 +4474,404 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
     )
 }
 
+// ------------------------------------------------------------------ Remote decisions
+
+/// What a remote `decision.list` read on other machines: their items (each naming its machine),
+/// their damaged threads, and the machines that could not be read (v1
+/// `DecisionListResult.unavailableHosts`).
+#[derive(Debug, Default)]
+pub(crate) struct RemoteDecisions {
+    pub items: Vec<goat2_contracts::DecisionItem>,
+    pub unreadable: Vec<ThreadId>,
+    pub unavailable_hosts: Vec<Value>,
+    /// A machine has more items after its page.
+    pub truncated: bool,
+}
+
+/// A machine where a thread launched workers (`thread.launch` / `task.create` with `host`).
+#[derive(Debug, Clone)]
+struct LaunchMachine {
+    node_id: String,
+    name: String,
+    threads: Vec<ThreadId>,
+}
+
+impl RemoteDispatchService {
+    /// The machines where `caller` launched threads, from this host's dispatched ledger.
+    fn launch_machines(&self, caller: &ThreadId) -> Vec<LaunchMachine> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut out: Vec<LaunchMachine> = Vec::new();
+        for d in guard.persisted.dispatched.values() {
+            if &d.origin_thread_id != caller {
+                continue;
+            }
+            let Some(thread) = &d.remote_thread_id else {
+                continue;
+            };
+            match out.iter_mut().find(|m| m.node_id == d.remote_peer_node_id) {
+                Some(m) if m.threads.contains(thread) => {}
+                Some(m) => m.threads.push(thread.clone()),
+                None => out.push(LaunchMachine {
+                    node_id: d.remote_peer_node_id.clone(),
+                    name: d.remote_peer_name.clone(),
+                    threads: vec![thread.clone()],
+                }),
+            }
+        }
+        out.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+        out
+    }
+}
+
+/// The machine that holds decision `id` for `caller`: None = this host. An explicit `host` wins
+/// (this host's name or node id means here); otherwise the caller's launch on another machine
+/// that owns the item's thread, else here (where an unknown id is not found).
+#[allow(clippy::result_large_err)]
+pub(crate) fn decision_machine(
+    host: &Host,
+    caller: &Caller,
+    id: &str,
+    requested: Option<&str>,
+) -> Result<Option<String>, SurfaceResult> {
+    if requested.is_some() {
+        return resolve_target_host(host, requested);
+    }
+    let Some((thread, _)) = crate::bot::decisions::parse_id(id) else {
+        return Ok(None);
+    };
+    Ok(host
+        .inner
+        .remote_dispatch
+        .launch_machines(&caller.thread_id)
+        .into_iter()
+        .find(|m| m.threads.contains(&thread))
+        .map(|m| m.node_id))
+}
+
+/// One decision RPC to `machine` for `caller`: its run must be live (checked before the network,
+/// no fence held across it), and the machine must serve [MESH_CAP_REMOTE_DECISIONS]. Answers the
+/// result value and the machine as the handshake proved it.
+async fn decision_rpc(
+    host: &Host,
+    caller: &Caller,
+    machine: &str,
+    body: PeerRpcBody,
+) -> Result<(Value, MachineRef), SurfaceResult> {
+    verify_caller_active(host, caller).await?;
+    let client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, machine).await?;
+    if !client.supports_remote_decisions {
+        // An older peer would refuse the operation as a bad frame; nothing was sent.
+        return Err(SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "remote_outdated",
+            format!(
+                "Update GOAT 2 on {} to read and answer its threads' decisions from another machine; the person can answer them in its inbox",
+                client.peer_name
+            ),
+            false,
+        ));
+    }
+    let proved = client.peer_machine.clone();
+    let (resp, _, _) = send_peer_rpc(client, body).await?;
+    if resp.ok {
+        Ok((resp.value.unwrap_or_else(|| json!({})), proved))
+    } else {
+        Err(resp.into_surface())
+    }
+}
+
+/// The decision items of a peer's answer, each naming that machine (never what the peer says).
+fn remote_items(
+    value: &Value,
+    key: &str,
+    machine: &MachineRef,
+) -> Option<Vec<goat2_contracts::DecisionItem>> {
+    let raw = value.get(key)?.clone();
+    let mut items: Vec<goat2_contracts::DecisionItem> = match key {
+        "item" => vec![serde_json::from_value(raw).ok()?],
+        _ => serde_json::from_value(raw).ok()?,
+    };
+    for item in &mut items {
+        item.machine = Some(machine.clone());
+    }
+    Some(items)
+}
+
+fn remote_decision_error(machine: &str) -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::Internal,
+        "remote_error",
+        format!("{machine} answered with decisions this host cannot read"),
+        true,
+    )
+}
+
+/// `decision.list` on the machines where `caller` launched workers (all of them, or only `only`).
+pub(crate) async fn decision_list_launched(
+    host: &Host,
+    caller: &Caller,
+    only: Option<&str>,
+    status: Option<goat2_contracts::DecisionStatus>,
+    cursor: Option<&str>,
+    limit: u32,
+) -> RemoteDecisions {
+    let mut machines = host
+        .inner
+        .remote_dispatch
+        .launch_machines(&caller.thread_id);
+    if let Some(only) = only {
+        machines.retain(|m| m.node_id == only || m.name == only);
+        if machines.is_empty() {
+            machines.push(LaunchMachine {
+                node_id: only.to_owned(),
+                name: only.to_owned(),
+                threads: Vec::new(),
+            });
+        }
+    }
+    let mut out = RemoteDecisions::default();
+    if machines.is_empty() {
+        return out;
+    }
+    let mode = match remote_send_ceiling(host, caller) {
+        Ok(mode) => mode,
+        Err(e) => {
+            for m in &machines {
+                out.unavailable_hosts.push(unavailable_host(&m.name, &e));
+            }
+            return out;
+        }
+    };
+    let calls = machines.iter().map(|m| {
+        // Each machine answers the same page (after the cursor, at most limit), so the first
+        // limit items of all of them together are the page, and none is skipped.
+        let body = PeerRpcBody::DecisionList {
+            caller_thread_id: caller.thread_id.clone(),
+            caller_runtime_mode: mode.clone(),
+            status,
+            cursor: cursor.map(str::to_owned),
+            limit: Some(limit),
+        };
+        async move { (m, decision_rpc(host, caller, &m.node_id, body).await) }
+    });
+    for (m, result) in futures_util::future::join_all(calls).await {
+        match result {
+            Ok((value, machine)) => match remote_items(&value, "items", &machine) {
+                Some(items) => {
+                    out.items.extend(items);
+                    out.truncated |= value.get("truncated") == Some(&Value::Bool(true));
+                    if let Some(unreadable) = value
+                        .get("unreadable")
+                        .and_then(|u| serde_json::from_value::<Vec<ThreadId>>(u.clone()).ok())
+                    {
+                        out.unreadable.extend(unreadable);
+                    }
+                }
+                None => out
+                    .unavailable_hosts
+                    .push(unavailable_host(&m.name, &remote_decision_error(&m.name))),
+            },
+            Err(e) => out.unavailable_hosts.push(unavailable_host(&m.name, &e)),
+        }
+    }
+    out
+}
+
+/// v1 `DecisionListResult.unavailableHosts` row.
+fn unavailable_host(name: &str, e: &SurfaceResult) -> Value {
+    match e {
+        SurfaceResult::Error { error } => {
+            json!({"host": name, "code": error.reason, "message": error.message})
+        }
+        _ => json!({"host": name, "code": "host_unavailable", "message": "not read"}),
+    }
+}
+
+/// `decision.read` of an item of a thread `caller` launched on `machine`.
+pub(crate) async fn decision_read_remote(
+    host: &Host,
+    caller: &Caller,
+    machine: &str,
+    id: String,
+) -> SurfaceResult {
+    let mode = match remote_send_ceiling(host, caller) {
+        Ok(mode) => mode,
+        Err(e) => return e,
+    };
+    let body = PeerRpcBody::DecisionRead {
+        caller_thread_id: caller.thread_id.clone(),
+        caller_runtime_mode: mode,
+        id,
+    };
+    match decision_rpc(host, caller, machine, body).await {
+        Ok((value, proved)) => match remote_items(&value, "item", &proved) {
+            Some(mut items) if items.len() == 1 => {
+                SurfaceResult::ok(json!({ "item": items.remove(0), "host": proved.name }))
+            }
+            _ => remote_decision_error(machine),
+        },
+        Err(e) => e,
+    }
+}
+
+/// `decision.answer` of an item of a thread `caller` launched on `machine`: that machine checks
+/// it against its full stored request with a local parent's rules and records it.
+pub(crate) async fn decision_answer_remote(
+    host: &Host,
+    caller: &Caller,
+    machine: &str,
+    mut input: goat2_contracts::DecisionAnswerInput,
+) -> SurfaceResult {
+    let mode = match remote_send_ceiling(host, caller) {
+        Ok(mode) => mode,
+        Err(e) => return e,
+    };
+    input.host = None;
+    let body = PeerRpcBody::DecisionAnswer {
+        caller_thread_id: caller.thread_id.clone(),
+        caller_runtime_mode: mode,
+        caller_thread_title: host
+            .inner
+            .store
+            .card(&caller.thread_id)
+            .map(|c| clamp_chars(&c.title, CARD_TITLE_MAX_CHARS)),
+        input,
+    };
+    match decision_rpc(host, caller, machine, body).await {
+        Ok((mut value, proved)) => {
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("host".to_owned(), json!(proved.name));
+            }
+            SurfaceResult::ok(value)
+        }
+        Err(e) => e,
+    }
+}
+
+/// The threads `caller_thread_id` on `peer` launched here, each with the mode its decisions may
+/// be answered up to: the launch's ceiling and the caller's mode now, the stricter (a local
+/// parent's limit is its own mode, [crate::bot::decisions] `caller_limit`).
+fn launched_here(
+    host: &Host,
+    peer: &Peer,
+    caller_thread_id: &ThreadId,
+    caller_mode: &RuntimeMode,
+) -> Vec<crate::bot::decisions::Launched> {
+    let bindings: Vec<RemoteOriginBinding> = {
+        let guard = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guard
+            .persisted
+            .origin_bindings
+            .values()
+            .filter(|b| {
+                b.origin_peer_node_id == peer.node_id && &b.origin_thread_id == caller_thread_id
+            })
+            .cloned()
+            .collect()
+    };
+    bindings
+        .into_iter()
+        .filter_map(|b| {
+            let card = host.inner.store.card(&b.thread_id)?;
+            Some(crate::bot::decisions::Launched {
+                card,
+                limit: strictest_runtime_mode(b.runtime_mode_ceiling, Some(caller_mode.clone())),
+                launcher_title: b.origin_thread_title,
+            })
+        })
+        .collect()
+}
+
+/// Peer side of a remote `decision.list`: only the launcher's own launches here.
+async fn handle_remote_decision_list(
+    host: &Host,
+    peer: &Peer,
+    caller_thread_id: ThreadId,
+    caller_runtime_mode: RuntimeMode,
+    status: Option<goat2_contracts::DecisionStatus>,
+    cursor: Option<String>,
+    limit: Option<u32>,
+) -> SurfaceResult {
+    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
+        return e;
+    }
+    let launched = launched_here(host, peer, &caller_thread_id, &caller_runtime_mode);
+    let host2 = host.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        crate::bot::decisions::launched_items(
+            &host2,
+            &launched,
+            &caller_thread_id,
+            status,
+            cursor.as_deref(),
+            limit,
+        )
+    })
+    .await;
+    match read {
+        Ok(Ok((read, truncated))) => SurfaceResult::ok(json!({
+            "items": read.items,
+            "truncated": truncated,
+            "unreadable": read.unreadable,
+        })),
+        Ok(Err(e)) => *e,
+        Err(e) => SurfaceResult::err(ErrorCode::Internal, "internal", e.to_string(), false),
+    }
+}
+
+/// Peer side of a remote `decision.read`.
+fn handle_remote_decision_read(
+    host: &Host,
+    peer: &Peer,
+    caller_thread_id: ThreadId,
+    caller_runtime_mode: RuntimeMode,
+    id: String,
+) -> SurfaceResult {
+    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
+        return e;
+    }
+    let launched = launched_here(host, peer, &caller_thread_id, &caller_runtime_mode);
+    match crate::bot::decisions::find_launched(host, &launched, &id) {
+        Ok(item) => SurfaceResult::ok(json!({
+            "item": crate::bot::decisions::wire_item(item),
+        })),
+        Err(e) => *e,
+    }
+}
+
+/// Peer side of a remote `decision.answer`: the launcher answers as a local parent would (never
+/// an approval or sign-in, never a question above its mode), recorded with its title and machine.
+async fn handle_remote_decision_answer(
+    host: &Host,
+    peer: &Peer,
+    caller_thread_id: ThreadId,
+    caller_runtime_mode: RuntimeMode,
+    caller_thread_title: Option<String>,
+    input: goat2_contracts::DecisionAnswerInput,
+) -> SurfaceResult {
+    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
+        return e;
+    }
+    let launched = launched_here(host, peer, &caller_thread_id, &caller_runtime_mode);
+    let item = match crate::bot::decisions::find_launched(host, &launched, &input.id) {
+        Ok(item) => item,
+        Err(e) => return *e,
+    };
+    let title = launched
+        .iter()
+        .find_map(|l| l.launcher_title.clone())
+        .or(caller_thread_title)
+        .map(|t| clamp_chars(&t, CARD_TITLE_MAX_CHARS))
+        .unwrap_or_else(|| caller_thread_id.to_string());
+    let answerer = format!("{title} on {}", peer.name);
+    crate::bot::decisions::answer_item(host, item, &input, answerer).await
+}
+
 // ------------------------------------------------------------------ Peer RPC Server Handlers
 
 /// Dispatch one authenticated Pen 2 peer RPC request arriving on `ws/peer.rs` `/mesh/rpc`.
@@ -4690,6 +5105,28 @@ pub async fn handle_peer_rpc_with_access(
                 );
             }
             return ui_asset_read(host, req_id, token, offset, len).await;
+        }
+        PeerRpcBody::OpencodexChildSync { link_id } => {
+            // Fleet maintenance from this machine's OpenCodex Home: full peers only (checked again here for
+            // callers without the stream gate).
+            if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::RemoteUpdate)) {
+                return PeerRpcResponse::from_surface(
+                    req_id,
+                    SurfaceResult::err(
+                        ErrorCode::PermissionDenied,
+                        "not_allowed",
+                        "Only a full peer may ask this machine to sync OpenCodex",
+                        false,
+                    ),
+                );
+            }
+            let outcome = crate::opencodex_child_sync::serve(host, &link_id).await;
+            match serde_json::to_value(&outcome) {
+                Ok(value) => SurfaceResult::ok(value),
+                Err(err) => {
+                    SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false)
+                }
+            }
         }
         PeerRpcBody::UiAttachmentOffer {
             thread_id,
@@ -4983,6 +5420,45 @@ pub async fn handle_peer_rpc_with_access(
             )
             .await
         }
+        PeerRpcBody::DecisionList {
+            caller_thread_id,
+            caller_runtime_mode,
+            status,
+            cursor,
+            limit,
+        } => {
+            handle_remote_decision_list(
+                host,
+                peer,
+                caller_thread_id,
+                caller_runtime_mode,
+                status,
+                cursor,
+                limit,
+            )
+            .await
+        }
+        PeerRpcBody::DecisionRead {
+            caller_thread_id,
+            caller_runtime_mode,
+            id,
+        } => handle_remote_decision_read(host, peer, caller_thread_id, caller_runtime_mode, id),
+        PeerRpcBody::DecisionAnswer {
+            caller_thread_id,
+            caller_runtime_mode,
+            caller_thread_title,
+            input,
+        } => {
+            handle_remote_decision_answer(
+                host,
+                peer,
+                caller_thread_id,
+                caller_runtime_mode,
+                caller_thread_title,
+                input,
+            )
+            .await
+        }
         PeerRpcBody::DeliverOriginReport {
             correlation_id,
             remote_thread_id,
@@ -5231,6 +5707,79 @@ fn selects_plan(
         })
 }
 
+/// The Home asks one Child (by its Pen device id) for a fenced sync bound to `link_id` (P1-03.1). Anything after the
+/// request went out, including an answer this build cannot read, is an unknown outcome: the sync may have run.
+pub(crate) async fn opencodex_child_sync_rpc(
+    host: &Host,
+    device_id: &str,
+    link_id: &str,
+    deadline: Duration,
+) -> goat2_host_service::service::opencodex_child_sync::ChildSyncAnswer {
+    use goat2_contracts::OpenCodexSyncUnknownCauseKnown;
+    use goat2_host_service::service::opencodex_child_sync::{
+        ChildSyncAnswer, RPC_MARGIN, one_line,
+    };
+    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, device_id).await
+    {
+        Ok(client) => client,
+        Err(SurfaceResult::Error { error }) => {
+            return ChildSyncAnswer::Unreachable(one_line(&error.message));
+        }
+        Err(_) => return ChildSyncAnswer::Unreachable("no answer to the handshake".to_owned()),
+    };
+    if client.peer_device_id != device_id {
+        return ChildSyncAnswer::Unreachable("the machine's identity changed".to_owned());
+    }
+    if !client.supports_opencodex_child_sync {
+        return ChildSyncAnswer::TooOld;
+    }
+    client.deadline = tokio::time::Instant::now() + deadline + RPC_MARGIN;
+    let lost = || ChildSyncAnswer::Lost(OpenCodexSyncUnknownCauseKnown::StreamLost.into());
+    let response = match send_peer_rpc(
+        client,
+        PeerRpcBody::OpencodexChildSync {
+            link_id: link_id.to_owned(),
+        },
+    )
+    .await
+    {
+        Ok((response, _, _)) => response,
+        Err(SurfaceResult::Error { error }) if error.code == ErrorCode::Timeout => {
+            return ChildSyncAnswer::Lost(OpenCodexSyncUnknownCauseKnown::TimedOut.into());
+        }
+        Err(_) => return lost(),
+    };
+    if !response.ok {
+        // Refused before anything ran (no access, a malformed request): nothing changed there.
+        let message = response
+            .error
+            .map_or_else(|| "refused".to_owned(), |e| e.message);
+        return ChildSyncAnswer::Answered(goat2_contracts::OpenCodexChildSyncOutcome::Failed {
+            error: one_line(&format!("the machine refused: {message}")),
+        });
+    }
+    match response
+        .value
+        .map(serde_json::from_value::<goat2_contracts::OpenCodexChildSyncOutcome>)
+    {
+        Some(Ok(outcome)) => ChildSyncAnswer::Answered(outcome),
+        _ => lost(),
+    }
+}
+
+/// GOAT 1 #3148 (P1-03.4): a phone's command is checked when its frame arrives, but a write to another machine leaves
+/// only after the peer dial (and an upload) that take time. Read the caller's authority again right before the request
+/// goes out; a phone removed (or whose Pen session ended) meanwhile sends nothing. Outside a phone's command it always
+/// allows ([goat2_host_mesh::caller_authority::still_allowed]).
+fn caller_authority_ended() -> Option<goat2_contracts::CommandError> {
+    (!goat2_host_mesh::caller_authority::still_allowed()).then(|| {
+        crate::api::command_error(
+            crate::api::Reason::NotAllowed,
+            "This device's access to this machine ended before the request was sent; nothing was sent",
+        )
+    })
+}
+
 pub(crate) async fn ui_thread_control(
     host: &Host,
     machine: &MachineRef,
@@ -5340,7 +5889,35 @@ pub(crate) async fn ui_thread_control(
             }
         )));
     }
+    // A typed decision answer (outcome answered with text, no answers or option) is new with
+    // remote_dispatch.decisions/1: an older machine's actor refuses it, so say so before sending.
+    if let goat2_contracts::ClientFrame::ResolveRequest {
+        outcome,
+        text,
+        answers,
+        option_id,
+        ..
+    } = &frame
+        && *outcome == goat2_contracts::RequestOutcome::Answered
+        && text.is_some()
+        && answers.is_none()
+        && option_id.is_none()
+        && !client.supports_remote_decisions
+    {
+        return Err(outdated(&format!(
+            "Update GOAT 2 on {} to answer its decisions in your own words; pick an option instead",
+            if machine.name.trim().is_empty() {
+                &machine.node_id
+            } else {
+                &machine.name
+            }
+        )));
+    }
     let is_delete = matches!(frame, goat2_contracts::ClientFrame::DeleteThread { .. });
+    // GOAT 1 #3148: read the caller's authority again before the bytes go and before the message goes.
+    if let Some(ended) = caller_authority_ended() {
+        return Err(ended);
+    }
     // The person's files are this host's draft uploads: the thread's machine gets the bytes first, on
     // this stream, and the message names its own uploads (ui_thread_control.attachments/1).
     if let goat2_contracts::ClientFrame::SendInput {
@@ -5372,6 +5949,9 @@ pub(crate) async fn ui_thread_control(
         client.deadline = tokio::time::Instant::now() + host.inner.remote_dispatch.rpc_timeout();
     }
     clear_thread_command_machine(&mut frame);
+    if let Some(ended) = caller_authority_ended() {
+        return Err(ended);
+    }
     // A secret answer has no replay (the owner keeps no receipt for it): after a lost reply the
     // person checks the request, which says whether the answer arrived.
     let retry_hint = if matches!(
@@ -5767,6 +6347,13 @@ pub(crate) async fn ui_thread_panel(
     }
     let actual_machine = client.peer_machine.clone();
     let mutating = crate::ws::remote_panel::is_mutating_panel_frame(&frame);
+    let forge_write = crate::ws::remote_panel::is_forge_write_panel_frame(&frame);
+    let unknown_forge = || {
+        crate::api::command_error(
+            crate::api::Reason::UnknownOutcome,
+            "The change may have been applied. Check the pull request or repository before trying again.",
+        )
+    };
     if !crate::ws::remote_panel::clear_panel_machine(&mut frame)
         || crate::ws::remote_panel::panel_thread_id(&frame).is_none()
     {
@@ -5774,6 +6361,9 @@ pub(crate) async fn ui_thread_panel(
             crate::api::Reason::InvalidRequest,
             "Unsupported remote panel request",
         ));
+    }
+    if let Some(ended) = caller_authority_ended() {
+        return Err(ended);
     }
     let (response, _, _) = Box::pin(send_peer_rpc(
         client,
@@ -5786,6 +6376,7 @@ pub(crate) async fn ui_thread_panel(
             if matches!(&result, SurfaceResult::Error { error } if error.reason == "payload_too_large" || (error.code == ErrorCode::Internal && error.reason == "internal")) {
                 return surface_error(result);
             }
+            if forge_write { return unknown_forge(); }
             if mutating {
                 let mut error = crate::api::command_error(
                     crate::api::Reason::UnknownOutcome,
@@ -5803,13 +6394,27 @@ pub(crate) async fn ui_thread_panel(
                 }
             }
         })?;
+    if forge_write
+        && ((response.ok && response.error.is_some()) || (!response.ok && response.value.is_some()))
+    {
+        return Err(unknown_forge());
+    }
     if !response.ok {
         let error = response.error.ok_or_else(|| {
-            crate::api::command_error(
-                crate::api::Reason::Internal,
-                format!("{label} returned no result"),
-            )
+            if forge_write {
+                unknown_forge()
+            } else {
+                crate::api::command_error(
+                    crate::api::Reason::Internal,
+                    format!("{label} returned no result"),
+                )
+            }
         })?;
+        if forge_write
+            && (error.reason == "unknown_outcome" || error.code == ErrorCode::UnknownOutcome)
+        {
+            return Err(unknown_forge());
+        }
         return Err(goat2_contracts::CommandError {
             code: error.code,
             reason: error.reason,
@@ -5820,12 +6425,30 @@ pub(crate) async fn ui_thread_panel(
     }
     let inner: Result<Value, goat2_contracts::CommandError> =
         serde_json::from_value(response.value.unwrap_or(Value::Null)).map_err(|_| {
-            crate::api::command_error(
-                crate::api::Reason::Internal,
-                format!("{label} returned an invalid panel result"),
-            )
+            if forge_write {
+                unknown_forge()
+            } else {
+                crate::api::command_error(
+                    crate::api::Reason::Internal,
+                    format!("{label} returned an invalid panel result"),
+                )
+            }
         })?;
-    inner.map(|value| (value, actual_machine))
+    if forge_write
+        && let Ok(value) = &inner
+        && serde_json::from_value::<crate::api::CommandValue>(value.clone()).is_err()
+    {
+        return Err(unknown_forge());
+    }
+    inner.map(|value| (value, actual_machine)).map_err(|error| {
+        if forge_write
+            && (error.reason == "unknown_outcome" || error.code == ErrorCode::UnknownOutcome)
+        {
+            unknown_forge()
+        } else {
+            error
+        }
+    })
 }
 
 /// Route a machine-scoped settings or provider frame (`update_settings`, `set_provider_instance`,
@@ -5934,6 +6557,9 @@ async fn ui_remote_settings_rpc(
         });
     }
     let actual_machine = client.peer_machine.clone();
+    if let Some(ended) = caller_authority_ended() {
+        return Err(ended);
+    }
     let (response, _, _) = Box::pin(send_peer_rpc(client, body))
         .await
         .map_err(|result| {

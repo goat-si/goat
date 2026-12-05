@@ -96,6 +96,28 @@ impl std::fmt::Display for PromptNotSent {
         }
     }
 }
+
+/// A gated prompt whose answer failed before the writer's verdict: what the writer said by
+/// then (`try_recv` on its verdict). None when it was written (the failed answer settles it).
+/// Only a writer that ended without writing it (its verdict dropped) or refused it proves that
+/// nothing reached the agent; with no verdict yet the writer may be mid-write, and a write that
+/// failed part way may have reached the agent: both are Unknown.
+fn failed_before_verdict(
+    verdict: Result<crate::send_gate::Sent, tokio::sync::oneshot::error::TryRecvError>,
+) -> Option<PromptNotSent> {
+    use tokio::sync::oneshot::error::TryRecvError;
+    match verdict {
+        Ok(crate::send_gate::Sent::Written) => None,
+        Ok(crate::send_gate::Sent::Refused) => Some(PromptNotSent::Refused),
+        Err(TryRecvError::Closed) => Some(PromptNotSent::NotWritten),
+        Ok(crate::send_gate::Sent::WriteFailed) => Some(PromptNotSent::Failed(
+            "the session/prompt write to the agent failed".into(),
+        )),
+        Err(TryRecvError::Empty) => Some(PromptNotSent::Failed(
+            "the agent connection failed while the session/prompt was being written".into(),
+        )),
+    }
+}
 type ValueResponder = Responder<Value>;
 
 /// Finds the saved file of an attachment (the host knows the thread folder; v1
@@ -691,8 +713,10 @@ impl State {
 
 struct Shared {
     flavor: Arc<dyn AcpFlavor>,
-    provider_instance_id: String,
+    provider_instance_key: String,
     thread_id: ThreadId,
+    provider_instance_id: goat2_contracts::ProviderInstanceId,
+    provider_catalog_epoch: u64,
     events: mpsc::UnboundedSender<EngineEvent>,
     state: Mutex<State>,
     wake_gate: Mutex<()>,
@@ -811,6 +835,23 @@ fn probe_url_auth_action(
 
 fn emit(shared: &Shared, event: EngineEvent) {
     let _ = shared.events.send(event);
+}
+
+fn provider_catalog_event(
+    instance_id: &goat2_contracts::ProviderInstanceId,
+    session_id: &str,
+    config_epoch: u64,
+    commands: &[Value],
+) -> EngineEvent {
+    let (slash_commands, skills) =
+        crate::probe::registry::normalize_registry_commands(commands).to_wire();
+    EngineEvent::ProviderCatalog {
+        instance_id: instance_id.clone(),
+        session_id: session_id.to_owned(),
+        config_epoch,
+        slash_commands,
+        skills,
+    }
 }
 
 fn json_or_null<T: serde::Serialize>(value: &T) -> Value {
@@ -1572,9 +1613,17 @@ impl Shared {
                                     .unwrap_or_default(),
                             );
                             flavor.available_commands_updated(
-                                &self.provider_instance_id,
+                                &self.provider_instance_key,
                                 state.available_commands.as_deref().unwrap_or_default(),
                             );
+                            if let Some(session_id) = session.as_ref() {
+                                out.push(provider_catalog_event(
+                                    &self.provider_instance_id,
+                                    session_id,
+                                    self.provider_catalog_epoch,
+                                    state.available_commands.as_deref().unwrap_or_default(),
+                                ));
+                            }
                             self.advertised.send_modify(|n| *n += 1);
                             // The turn still shows the commands (v1 projects them too).
                             if let Some(turn) = turn.as_mut() {
@@ -3444,12 +3493,8 @@ impl Shared {
                 answer = &mut response => {
                     if answer.is_err() {
                         self.gated.forget(&id);
-                        match verdict.try_recv() {
-                            Ok(crate::send_gate::Sent::Written) => {}
-                            Ok(crate::send_gate::Sent::Refused) => {
-                                return Err(PromptNotSent::Refused);
-                            }
-                            _ => return Err(PromptNotSent::NotWritten),
+                        if let Some(not_sent) = failed_before_verdict(verdict.try_recv()) {
+                            return Err(not_sent);
                         }
                     }
                     answered = Some(answer);
@@ -5794,8 +5839,10 @@ impl AcpEngineFactory {
         let skill_read_roots = collect_skill_read_roots(&spec.skills);
         let shared = Arc::new(Shared {
             flavor: Arc::clone(&flavor),
-            provider_instance_id: spec.engine.provider_instance_id.to_string(),
+            provider_instance_key: spec.engine.provider_instance_id.to_string(),
             thread_id: spec.thread_id.clone(),
+            provider_instance_id: spec.engine.provider_instance_id.clone(),
+            provider_catalog_epoch: spec.provider_catalog_epoch,
             events: events_tx,
             state: Mutex::new(state),
             wake_gate: Mutex::new(()),
@@ -6617,7 +6664,7 @@ impl AcpEngineFactory {
             .available_commands
             .clone();
         if let Some(commands) = commands {
-            flavor.available_commands_updated(&shared.provider_instance_id, &commands);
+            flavor.available_commands_updated(&shared.provider_instance_key, &commands);
         }
         let settings = TurnSettings {
             interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
@@ -6788,6 +6835,7 @@ mod external_mcp_redaction_tests {
         }
         let flavor = SkillEnvFlavor;
         let mut spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::new("th-acp-skills"),
             engine: goat2_contracts::EngineConfig {
                 interaction_mode: None,
@@ -6968,14 +7016,84 @@ mod external_mcp_redaction_tests {
 mod protocol_v2_tests {
     use super::*;
 
+    #[test]
+    fn provider_catalog_event_preserves_session_instance_epoch_and_empty_updates() {
+        let instance = goat2_contracts::ProviderInstanceId::new("acp-one");
+        let event = provider_catalog_event(
+            &instance,
+            "session-one",
+            7,
+            &[json!({"name":"$review"}), json!({"name":"compact"})],
+        );
+        let EngineEvent::ProviderCatalog {
+            instance_id,
+            session_id,
+            config_epoch,
+            slash_commands,
+            skills,
+        } = event
+        else {
+            panic!("wrong event")
+        };
+        assert_eq!(instance_id, instance);
+        assert_eq!(session_id, "session-one");
+        assert_eq!(config_epoch, 7);
+        assert_eq!(slash_commands[0].name, "compact");
+        assert_eq!(skills[0].path, "acp://skill/review");
+        let EngineEvent::ProviderCatalog {
+            slash_commands,
+            skills,
+            ..
+        } = provider_catalog_event(&instance, "session-two", 7, &[])
+        else {
+            panic!("wrong event")
+        };
+        assert!(slash_commands.is_empty() && skills.is_empty());
+    }
+
+    /// Review R1 P3: an answer that fails before the writer's verdict leaves the prompt unknown
+    /// unless the writer already said it was never written. With no verdict yet the writer may be
+    /// mid-write (the agent may read the prompt), and a write that failed part way may have
+    /// reached it: both are Unknown (`Failed`), never a decline that resends.
+    #[test]
+    fn a_prompt_whose_answer_fails_before_the_verdict_is_unknown_unless_never_written() {
+        use crate::send_gate::Sent;
+        use tokio::sync::oneshot::error::TryRecvError;
+        assert!(failed_before_verdict(Ok(Sent::Written)).is_none());
+        assert!(matches!(
+            failed_before_verdict(Ok(Sent::Refused)),
+            Some(PromptNotSent::Refused)
+        ));
+        assert!(matches!(
+            failed_before_verdict(Err(TryRecvError::Closed)),
+            Some(PromptNotSent::NotWritten)
+        ));
+        assert!(
+            matches!(
+                failed_before_verdict(Err(TryRecvError::Empty)),
+                Some(PromptNotSent::Failed(_))
+            ),
+            "no verdict yet: the writer may be mid-write, so the turn is Unknown"
+        );
+        assert!(
+            matches!(
+                failed_before_verdict(Ok(Sent::WriteFailed)),
+                Some(PromptNotSent::Failed(_))
+            ),
+            "a write that failed part way may have reached the agent"
+        );
+    }
+
     fn test_shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<EngineEvent>) {
         let (events, rx) = mpsc::unbounded_channel();
         let session_id = OnceLock::new();
         session_id.set("sess-1".into()).unwrap();
         let shared = Arc::new(Shared {
             flavor: Arc::new(crate::agents::grok::Grok::default()),
-            provider_instance_id: "test".into(),
+            provider_instance_key: "test".into(),
             thread_id: "thread-1".into(),
+            provider_instance_id: goat2_contracts::ProviderInstanceId::new("test"),
+            provider_catalog_epoch: 0,
             events,
             state: Mutex::new(State::default()),
             wake_gate: Mutex::new(()),

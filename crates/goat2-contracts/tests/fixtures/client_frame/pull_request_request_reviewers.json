@@ -1,0 +1,1 @@
+{"type":"pull_request_request_reviewers","reqId":"r","clientRequestId":"c","cwd":"/work/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":42},"input":{"reviewers":[],"requested":true}}

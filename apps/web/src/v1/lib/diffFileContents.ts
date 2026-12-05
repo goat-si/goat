@@ -118,7 +118,7 @@ function reproducesPatch(fileDiff: FileDiffMetadata, oldContents: string, newCon
   );
 }
 
-function createDiffFileContentsLoader(
+export function createDiffFileContentsLoader(
   load: (input: {
     readonly changeType: PullRequestDiffFileContentsInput["changeType"];
     readonly oldPath: string;

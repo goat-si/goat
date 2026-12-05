@@ -42,6 +42,8 @@ else if (args[0] === "config") {
   else if (!args[1].includes("merge_requests/")) console.log(JSON.stringify({ id: config.projectId ?? 123, merge_method: "merge", squash_option: "always" }));
   else {
     const record = { iid: 7, title: `Title ${process.env.GITLAB_TOKEN === "synthetic-A" ? "A" : "B"}`, web_url: "https://git.example.test:8443/team/repo/-/merge_requests/7", description: "A description", author: { username: "author", name: "Author", avatar_url: null }, source_branch: "feature", target_branch: "main", state: "opened", draft: false, sha: "abc123", created_at: "2026-07-01T00:00:00Z", updated_at: "2026-07-02T00:00:00Z", reviewers: [{ id: 1, username: "reviewer", name: null, avatar_url: null }], labels: [] };
+    if (typeof config.autoMerge === "boolean") { record.auto_merge_enabled = config.autoMerge; record.squash_on_merge = true; }
+    if (typeof config.canMerge === "boolean") record.user = { can_merge: config.canMerge };
     if (config.pipeline) record.head_pipeline = { id: 11, project_id: 123, status: "running", web_url: "https://git.example.test:8443/team/repo/-/pipelines/11" };
     if (config.mismatch === "host") record.web_url = "https://other.test/team/repo/-/merge_requests/7";
     if (config.mismatch === "repository") record.web_url = "https://git.example.test:8443/team/other/-/merge_requests/7";

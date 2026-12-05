@@ -272,11 +272,12 @@ fn settle(
 /// running, snoozed, a bot's thread: [rules::is_auto_settlement_candidate]). A candidate has
 /// nothing to withdraw, so the change is v1's settle transition and nothing else; the caller
 /// commits it with a write conditional on `snapshot` (no actor, no fold, no other write first).
-pub(crate) fn decide_auto_settle(
+pub(crate) fn decide_auto_settle_with_watches(
     card: &ThreadCard,
     snapshot: &goat2_contracts::ThreadCursor,
     settled_at: i64,
     now_ms: i64,
+    has_active_watch: bool,
 ) -> Result<ThreadChanged, Refusal> {
     let id = &card.id;
     if card.archived_at.is_some() {
@@ -285,7 +286,12 @@ pub(crate) fn decide_auto_settle(
     if card.settled_override.is_some() || crate::store::card_cursor(card) != *snapshot {
         return Err(changed_before_auto_settle(id));
     }
-    if !rules::is_auto_settlement_candidate(card, &CardTimes::of(card), now_ms) {
+    if !rules::is_auto_settlement_candidate_with_watches(
+        card,
+        &CardTimes::of(card),
+        now_ms,
+        has_active_watch,
+    ) {
         return Err(refuse(format!(
             "Thread {id} is not a candidate for automatic settlement."
         )));
@@ -303,6 +309,20 @@ pub(crate) fn decide_auto_settle(
     )?;
     debug_assert!(plan.cancel_requests.is_empty() && plan.cancel_inputs.is_empty());
     Ok(change)
+}
+
+#[cfg(test)]
+pub(crate) fn decide_auto_settle(
+    card: &ThreadCard,
+    snapshot: &goat2_contracts::ThreadCursor,
+    settled_at: i64,
+    now_ms: i64,
+) -> Result<ThreadChanged, Refusal> {
+    let has_watch = card
+        .pull_requests
+        .as_deref()
+        .is_some_and(|prs| prs.iter().any(|pr| pr.watching));
+    decide_auto_settle_with_watches(card, snapshot, settled_at, now_ms, has_watch)
 }
 
 /// v1 `dispatchMessage` (Orchestrator.ts:5211-5258): a message the thread accepts takes it out of

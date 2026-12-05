@@ -4,4 +4,4 @@ pub mod mcp;
 pub mod sanitizer;
 pub mod store;
 
-pub use store::AppearanceStore;
+pub use store::{AppearanceStore, KeybindingsSaveError};

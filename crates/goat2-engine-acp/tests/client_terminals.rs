@@ -40,6 +40,7 @@ fn selection() -> ModelSelection {
 
 fn spec(cwd: &Path, mode: RuntimeMode) -> SessionSpec {
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::new("thread-1"),
         engine: EngineConfig {
             interaction_mode: None,
@@ -113,6 +114,11 @@ async fn turn(
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: goat2_contracts::InputId::new("in-1"),
                 text: "go".into(),
                 attachments: vec![],
@@ -403,6 +409,11 @@ async fn an_agent_that_exits_takes_its_terminals_along() {
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: goat2_contracts::InputId::new("in-1"),
                 text: "go".into(),
                 attachments: vec![],

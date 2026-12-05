@@ -1,0 +1,1 @@
+{"host":"github.com","repository":"owner/repo","number":42,"url":"https://github.com/owner/repo/pull/42","state":"open","title":"Add PR card state","headBranch":"feat/pr-card","baseBranch":"goat2","isDraft":false,"updatedAt":"2026-12-04T09:00:00Z","linkedAt":"2026-12-04T08:00:00Z","checksState":"passing","watching":true,"watchHolding":true,"watchStartedAt":"2026-12-04T08:30:00Z"}

@@ -38,6 +38,7 @@ async fn launch(stored: Option<&'static str>) -> (Value, Option<String>) {
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
     .collect();
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: "t".into(),
         engine: EngineConfig {
             interaction_mode: None,

@@ -135,6 +135,10 @@
         }
       ]
     },
+    "closedAt": {
+      "description": "RFC 3339 timestamp when the pull request was closed (v1 `ThreadPullRequestSnapshot.closedAt`,\n`packages/contracts/src/threadPullRequest.ts:46` @ `064e2b2814d`). Absent when not closed or unknown; null is invalid.",
+      "type": "string"
+    },
     "deletions": {
       "format": "uint32",
       "maximum": 4294967295,
@@ -163,6 +167,10 @@
           "type": "null"
         }
       ]
+    },
+    "mergedAt": {
+      "description": "RFC 3339 timestamp when the pull request was merged (v1 `ThreadPullRequestSnapshot.mergedAt`,\n`packages/contracts/src/threadPullRequest.ts:47` @ `064e2b2814d`). Absent when not merged or unknown; null is invalid.",
+      "type": "string"
     },
     "number": {
       "format": "uint32",
@@ -207,6 +215,10 @@
     },
     "url": {
       "type": "string"
+    },
+    "viewerReviewRequested": {
+      "description": "True when the authenticated viewer is requested as a reviewer (v1 `PullRequestListEntry.viewerReviewRequested`,\n`packages/contracts/src/pullRequest.ts:379` @ `064e2b2814d`). Absent when unknown; null is invalid.",
+      "type": "boolean"
     }
   },
   "required": [

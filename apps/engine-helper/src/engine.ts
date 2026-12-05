@@ -7,6 +7,7 @@ import type {
   EngineEvent,
   EngineInput,
   GenerateTextParams,
+  Instructions,
   GenerateTextResult,
   InitializeParams,
   LogLevel,
@@ -56,6 +57,15 @@ export interface EngineSession {
    * that no longer hold the key, answer declined; the host then drops the input.
    */
   startContinuation?(key: string, inputs: ReadonlyArray<EngineInput>, settings: TurnSettings): Promise<TurnStartResult>;
+  /**
+   * session.withdraw_memory (P0-01.8, GOAT 1 #3973): replace every copy of GOAT's instructions this
+   * session keeps for later provider calls (held for the next prompt, or server state the provider
+   * reads on its own) with `instructions`, built without GOAT memory; null means none. Resolve
+   * once the replacement is in place; reject when it could not be (the host then stops the
+   * session). Instructions already sent stay in the provider's history: the host restarts the
+   * session before its next turn.
+   */
+  withdrawMemory(instructions: Instructions | null): Promise<void>;
   shutdown(): Promise<void>;
 }
 

@@ -42,6 +42,7 @@ async fn one_turn(factory: &dyn EngineFactory, driver: &str, model: String) {
         options: None,
     };
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: format!("real-{driver}").into(),
         engine: EngineConfig {
             interaction_mode: None,
@@ -75,6 +76,11 @@ async fn one_turn(factory: &dyn EngineFactory, driver: &str, model: String) {
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: "smoke-1".into(),
                 text: "Reply with exactly: GOAT2-ACP-OK".into(),
                 attachments: vec![],

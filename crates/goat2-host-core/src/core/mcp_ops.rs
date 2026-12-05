@@ -8192,6 +8192,24 @@ impl McpHost for Host {
         caller: &Caller,
         args: goat2_contracts::DecisionAnswerInput,
     ) -> SurfaceResult {
+        // A worker this thread launched on another machine is answered there; no fence is held
+        // across the network (the caller's run is checked live before the call, as for a remote
+        // send).
+        match crate::mcp::remote_dispatch::decision_machine(
+            self,
+            caller,
+            &args.id,
+            args.host.as_deref(),
+        ) {
+            Err(e) => return e,
+            Ok(Some(machine)) => {
+                return crate::mcp::remote_dispatch::decision_answer_remote(
+                    self, caller, &machine, args,
+                )
+                .await;
+            }
+            Ok(None) => {}
+        }
         // Fenced like every MCP write: an answer from a run that has already ended is refused,
         // and the run cannot end while the answer is being committed.
         let _fenced = match self.fence(caller).await {
@@ -12008,6 +12026,7 @@ mod paging_tests {
 
     fn card(id: &str, updated_at: &str) -> ThreadCard {
         ThreadCard {
+            has_delivered_conversation: None,
             goal: None,
             interaction_mode: Default::default(),
             id: ThreadId::from(id),
@@ -12066,6 +12085,8 @@ mod paging_tests {
             woke_at: None,
             context_usage: None,
             open_resends: None,
+            pull_requests: None,
+            background_wake: false,
             title_regeneration: None,
             last_title_regeneration: None,
             machine: None,
@@ -12856,6 +12877,7 @@ mod mcp3b_contract_tests {
                 &caller,
                 crate::bot::decisions::DecisionReadArgs {
                     id: decision_id.to_owned(),
+                    host: None,
                 },
             )
             .await;

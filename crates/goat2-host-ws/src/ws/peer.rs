@@ -2148,9 +2148,18 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                             // its own timeouts) so the transfer it belongs to ends with its PUT, never
                             // left waiting for its idle timeout by a stream that closed under it.
                             crate::mcp::remote_dispatch::PeerRpcBody::UiAttachmentChunk { .. } => true,
+                            // Holds this machine's admission until OpenCodex ends: never cut by a closing stream.
+                            crate::mcp::remote_dispatch::PeerRpcBody::OpencodexChildSync { .. } => true,
                             _ => false,
                         };
-                        let capability = if is_ui_settings {
+                        // A Home's fenced OpenCodex Child sync (P1-03.1) is fleet maintenance: full peers only.
+                        let is_child_sync = matches!(
+                            &req.body,
+                            crate::mcp::remote_dispatch::PeerRpcBody::OpencodexChildSync { .. }
+                        );
+                        let capability = if is_child_sync {
+                            PeerCapability::RemoteUpdate
+                        } else if is_ui_settings {
                             PeerCapability::ManageSettings
                         } else if is_ui_control {
                             PeerCapability::ControlThreads

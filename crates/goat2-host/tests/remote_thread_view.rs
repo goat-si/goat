@@ -2417,3 +2417,39 @@ async fn cold_card_refill(locate_first: bool) {
     drop(ws);
     mesh.close().await;
 }
+
+/// GOAT 1 #3148 (P1-03.4): a phone's message to a thread on another machine is checked when it arrives, then sent
+/// after the peer dial (and any attachment upload). A phone removed meanwhile must not get it through: the send
+/// reads the caller's authority again and nothing reaches the owner.
+#[tokio::test]
+async fn a_message_from_a_caller_whose_authority_ended_never_reaches_the_owner() {
+    use goat2_host_mesh::caller_authority::CallerAuthority;
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let frame: Command = serde_json::from_value(json!({"type":"send_input","reqId":"q","clientRequestId":"revoked-key","threadId":id,"machine":remote(),"text":"from a removed phone","mode":"followup"})).unwrap();
+
+    let reply = CallerAuthority::new(|| false)
+        .scope(mesh.a.host.command(frame.clone()))
+        .await;
+    let error = reply.expect_err("a caller whose authority ended is refused");
+    assert_eq!(
+        error.code,
+        goat2_contracts::AgentSurfaceErrorCode::PermissionDenied,
+        "{error:?}"
+    );
+    assert!(!error.retryable, "{error:?}");
+    assert!(b_queue(&mesh, &id).is_empty(), "{:?}", b_queue(&mesh, &id));
+    assert!(b_steers(&mesh, &id).is_empty());
+
+    // The same message from a caller still allowed arrives.
+    let frame: Command = serde_json::from_value(json!({"type":"send_input","reqId":"q2","clientRequestId":"allowed-key","threadId":id,"machine":remote(),"text":"from a listed phone","mode":"followup"})).unwrap();
+    CallerAuthority::new(|| true)
+        .scope(mesh.a.host.command(frame))
+        .await
+        .expect("a listed caller's message is sent");
+    until("the allowed message on the owner", || {
+        (!b_queue(&mesh, &id).is_empty() || !b_steers(&mesh, &id).is_empty()).then_some(())
+    })
+    .await;
+    mesh.close().await;
+}

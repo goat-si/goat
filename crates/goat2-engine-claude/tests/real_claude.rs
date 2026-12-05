@@ -32,6 +32,11 @@ async fn real_claude_answers_one_turn() {
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: "i".into(),
                 text: "Reply with exactly: goat2 claude ok".into(),
                 attachments: Vec::new(),

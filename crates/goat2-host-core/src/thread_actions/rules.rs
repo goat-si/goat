@@ -4,8 +4,8 @@
 //! open a thread's log (PRD part5/thread-actions.md section 6).
 
 use goat2_contracts::{
-    InputId, InputSource, QueuedInput, RequestId, RequestKind, RequestOpened, ThreadCard,
-    ThreadKind, ThreadStatus,
+    InputId, InputSource, PullRequestState, QueuedInput, RequestId, RequestKind, RequestOpened,
+    ThreadCard, ThreadCardPullRequest, ThreadKind, ThreadStatus,
 };
 
 /// v1 `DAY_MS` (ThreadSettlementService.ts:62).
@@ -106,8 +106,96 @@ pub fn is_snoozed(card: &ThreadCard, times: &CardTimes, now_ms: i64) -> bool {
     !woke_on_error
 }
 
-/// v1 `isAutoSettlementCandidate` (ThreadSettlementService.ts:162-179) over card fields.
-pub fn is_auto_settlement_candidate(card: &ThreadCard, times: &CardTimes, now_ms: i64) -> bool {
+/// Auto-settlement policy inputs read from `HostSettings` + `HostOptions`
+/// (v1 `ThreadSettlementService.ts:215-271` @ `064e2b2814d`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutoSettlePolicy {
+    /// Inactivity window in milliseconds (`None` = inactivity auto-settlement disabled).
+    pub after_ms: Option<i64>,
+    /// Settle idle threads once all non-post-terminal linked PRs are merged (default `true`).
+    pub on_merge: bool,
+    /// Skip inactivity auto-settlement on threads that have linked pull requests (default `false`).
+    pub keep_pull_requests: bool,
+}
+
+impl Default for AutoSettlePolicy {
+    fn default() -> Self {
+        Self {
+            after_ms: Some(DEFAULT_AUTO_SETTLE_AFTER_DAYS * DAY_MS),
+            on_merge: true,
+            keep_pull_requests: false,
+        }
+    }
+}
+
+/// Terminal timestamp in ms for a merged/closed card PR, or `None` if open / unknown
+/// (v1 `linkTerminalAtMs`, `ThreadSettlementService.ts:84-89` @ `064e2b2814d`).
+fn link_terminal_at_ms(link: &ThreadCardPullRequest) -> Option<i64> {
+    let raw = match &link.state {
+        PullRequestState::Merged => link.merged_at.as_deref(),
+        PullRequestState::Closed => link.closed_at.as_deref(),
+        PullRequestState::Open | PullRequestState::Unknown(_) => None,
+    };
+    raw.and_then(parse_ms)
+}
+
+/// Exclude non-open PR links attached *after* merge/close: they record completed work rather than
+/// outcomes this thread awaits (v1 `settlementPullRequestLinks`, `ThreadSettlementService.ts:92-100`).
+fn settlement_pull_request_links(links: &[ThreadCardPullRequest]) -> Vec<&ThreadCardPullRequest> {
+    links
+        .iter()
+        .filter(|link| {
+            if link.state == PullRequestState::Open {
+                return true;
+            }
+            let Some(linked_at_ms) = link.linked_at.as_deref().and_then(parse_ms) else {
+                return true;
+            };
+            link_terminal_at_ms(link).is_some_and(|terminal_ms| terminal_ms >= linked_at_ms)
+        })
+        .collect()
+}
+
+/// True when a terminal linked PR settles the thread (v1 `pullRequestSettles`,
+/// `ThreadSettlementService.ts:144-160` @ `064e2b2814d`).
+fn pull_request_settles(
+    card: &ThreadCard,
+    times: &CardTimes,
+    pr: &ThreadCardPullRequest,
+    on_merge: bool,
+) -> bool {
+    match pr.state {
+        PullRequestState::Closed => {}
+        PullRequestState::Merged if on_merge => {}
+        _ => return false,
+    }
+    let Some(terminal_ms) = link_terminal_at_ms(pr) else {
+        return false;
+    };
+    let user_anchor_ms = [
+        card.created_at.as_ref().and_then(|t| parse_ms(&t.0)),
+        card.latest_user_message_at
+            .as_ref()
+            .and_then(|t| parse_ms(&t.0)),
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+    .or(times.last_activity_at);
+    let Some(user_anchor_ms) = user_anchor_ms else {
+        return false;
+    };
+    terminal_ms >= user_anchor_ms
+}
+
+/// v1 `isAutoSettlementCandidate` (ThreadSettlementService.ts:162-179) over card fields, taking
+/// an authoritative `has_active_watch` flag so watches beyond the 32-item wire cap still block.
+pub fn is_auto_settlement_candidate_with_watches(
+    card: &ThreadCard,
+    times: &CardTimes,
+    now_ms: i64,
+    has_active_watch: bool,
+) -> bool {
     if card.archived_at.is_some() || card.settled_override.is_some() {
         return false;
     }
@@ -127,6 +215,16 @@ pub fn is_auto_settlement_candidate(card: &ThreadCard, times: &CardTimes, now_ms
     if card.children.running > 0 {
         return false;
     }
+    // v1 ThreadSettlementService.ts:163: settling ends an active PR watch, which would silently
+    // drop a reviewer's later comments or check results.
+    if has_active_watch
+        || card
+            .pull_requests
+            .as_deref()
+            .is_some_and(|prs| prs.iter().any(|pr| pr.watching))
+    {
+        return false;
+    }
     // GOAT 2: a bot's thread is its home, one per bot, forever; it is never settled.
     if card.kind == ThreadKind::Bot {
         return false;
@@ -134,27 +232,60 @@ pub fn is_auto_settlement_candidate(card: &ThreadCard, times: &CardTimes, now_ms
     !is_snoozed(card, times, now_ms)
 }
 
-/// v1 `resolveAutoSettlementAt` (ThreadSettlementService.ts:215-271): when the thread settles by
-/// inactivity, or `None`. `after_ms` is v1 `autoSettleAfterDays * DAY_MS` (`None` = off).
-/// Pull request settlement (`autoSettleOnMerge`, `autoSettleKeepPullRequests`) waits for the
-/// Part 3 forge link: no card carries a pull request yet.
-///
-/// Activity: v1 takes the latest user message or run time, else `createdAt`: the card's
-/// `lastActivityAt`. When it is unknown (a card cached before C5-2c) the host uses `updatedAt`,
-/// which is never earlier, so such a thread settles no sooner than in v1.
-pub fn resolve_auto_settlement_at(
+/// v1 `isAutoSettlementCandidate` (ThreadSettlementService.ts:162-179) over card fields.
+pub fn is_auto_settlement_candidate(card: &ThreadCard, times: &CardTimes, now_ms: i64) -> bool {
+    let has_watch = card
+        .pull_requests
+        .as_deref()
+        .is_some_and(|prs| prs.iter().any(|pr| pr.watching));
+    is_auto_settlement_candidate_with_watches(card, times, now_ms, has_watch)
+}
+
+/// v1 `resolveAutoSettlementAt` (ThreadSettlementService.ts:215-271 @ `064e2b2814d`): when the
+/// thread settles by PR merge/close or inactivity, or `None`, evaluated against an authoritative
+/// (untruncated) list of linked PRs and active-watch status.
+pub fn resolve_auto_settlement_at_with_prs(
     card: &ThreadCard,
     times: &CardTimes,
     now_ms: i64,
-    after_ms: Option<i64>,
+    policy: AutoSettlePolicy,
+    all_prs: &[ThreadCardPullRequest],
+    has_active_watch: bool,
 ) -> Option<i64> {
-    if !is_auto_settlement_candidate(card, times, now_ms) {
+    if !is_auto_settlement_candidate_with_watches(
+        card,
+        times,
+        now_ms,
+        has_active_watch || all_prs.iter().any(|pr| pr.watching),
+    ) {
         return None;
     }
-    let after_ms = after_ms?;
     let activity = times
         .last_activity_at
         .or_else(|| parse_ms(&card.updated_at))?;
+
+    let links = settlement_pull_request_links(all_prs);
+    let has_open_link = links
+        .iter()
+        .any(|link| link.state == PullRequestState::Open);
+    let latest_terminal = if has_open_link || links.is_empty() {
+        None
+    } else {
+        links
+            .into_iter()
+            .filter_map(|link| link_terminal_at_ms(link).map(|ms| (ms, link)))
+            .max_by_key(|(ms, _)| *ms)
+            .map(|(_, link)| link)
+    };
+    if let Some(pr) = latest_terminal
+        && pull_request_settles(card, times, pr, policy.on_merge)
+    {
+        return Some(activity);
+    }
+    if policy.keep_pull_requests && !all_prs.is_empty() {
+        return None;
+    }
+    let after_ms = policy.after_ms?;
     let timer_wake = card
         .snoozed_until
         .as_deref()
@@ -166,6 +297,39 @@ pub fn resolve_auto_settlement_at(
         .max()
         .unwrap_or(activity);
     (inactivity < now_ms - after_ms).then_some(inactivity)
+}
+
+/// v1 `resolveAutoSettlementAt` (ThreadSettlementService.ts:215-271 @ `064e2b2814d`): when the
+/// thread settles by PR merge/close or inactivity, or `None`.
+pub fn resolve_auto_settlement_at_with_policy(
+    card: &ThreadCard,
+    times: &CardTimes,
+    now_ms: i64,
+    policy: AutoSettlePolicy,
+) -> Option<i64> {
+    let all_prs = card.pull_requests.as_deref().unwrap_or(&[]);
+    let has_watch = all_prs.iter().any(|pr| pr.watching);
+    resolve_auto_settlement_at_with_prs(card, times, now_ms, policy, all_prs, has_watch)
+}
+
+/// Convenience wrapper for [resolve_auto_settlement_at_with_policy] using the default PR policy
+/// (`on_merge = true`, `keep_pull_requests = false`).
+pub fn resolve_auto_settlement_at(
+    card: &ThreadCard,
+    times: &CardTimes,
+    now_ms: i64,
+    after_ms: Option<i64>,
+) -> Option<i64> {
+    resolve_auto_settlement_at_with_policy(
+        card,
+        times,
+        now_ms,
+        AutoSettlePolicy {
+            after_ms,
+            on_merge: true,
+            keep_pull_requests: false,
+        },
+    )
 }
 
 /// What settling needs first, v1 `settlementAdmission` (goat/ThreadSettlementAdmission.ts:3-37).

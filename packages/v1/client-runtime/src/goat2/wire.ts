@@ -2,6 +2,7 @@ import { Cause, Data, Effect, Queue, Stream } from "effect";
 import type * as Socket from "effect/socket/Socket";
 import { HOST_FRAME_MAX_BYTES, type UsageLedgerSnapshot } from "@goat2/contracts-rs";
 import { decodePhoneHello } from "./frames.ts";
+import { ConnectionTransientError } from "../connection/model.ts";
 import { utf8ByteLength } from "./utf8.ts";
 import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
 import { hostStatusBotModelPolicy, remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
@@ -16,6 +17,12 @@ export class Goat2CommandError extends Data.TaggedError("Goat2CommandError")<{ c
 export class Goat2ResultUnknownError extends Data.TaggedError("Goat2ResultUnknownError")<{ code: number; reason: string }> {}
 export class Goat2SubscriptionError extends Data.TaggedError("Goat2SubscriptionError")<{ code: string; message: string }> {}
 export class Goat2ReadError extends Data.TaggedError("Goat2ReadError")<{ code: string; message: string }> {}
+export class Goat2HostStatusTimeoutError extends ConnectionTransientError {
+  readonly retryable = true;
+  constructor() {
+    super({ reason: "session-pending", detail: "Host status has not arrived yet. Try again." });
+  }
+}
 
 // Recognized host variants; unknown types are counted but never dispatched.
 // Every HostFrame variant must be listed: a missing key is a type error (an unlisted frame type is
@@ -38,10 +45,13 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   fleet: true,
   fleet_delta: true,
   fleet_summary: true,
+  fleet_usage: true,
+  fleet_usage_delta: true,
   git_action_progress: true,
   host_status: true,
   inbox: true,
   item_started: true,
+  keybindings_updated: true,
   launch_fold: true,
   memory_status: true,
   mesh_hello: true,
@@ -55,6 +65,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   projects: true,
   providers: true,
   pull_request_changed: true,
+  pull_request_refreshes: true,
   screen_tab_cancel: true,
   screen_tab_request: true,
   settings: true,
@@ -108,9 +119,12 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   const pendingSubscriptions = new Set<string>();
   const helloWaiters = new Set<(value: PhoneHello | Failure) => void>();
   const closeWaiters = new Set<(value: Goat2WireClosedError) => void>();
+  const statusWaiters = new Set<() => void>();
   let greeting: PhoneHello | undefined;
   let latestComputerUseState: ComputerUseStateFrame | undefined;
   let remoteMarkReadSupported: boolean | null = null;
+  let pullRequestMethods = new Set<string>();
+  let receivedHostStatus = false;
   /** Host status remoteThreadCommands: the paired host forwards change_thread, queue edits, rename, settle... */
   let remoteThreadCommandsSupported: boolean | null = null;
   let remoteDeleteArchiveSupported: boolean | null = null;
@@ -154,6 +168,9 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     }
     closedError = error;
     remoteMarkReadSupported = null;
+    pullRequestMethods.clear();
+    for (const waiter of statusWaiters) waiter();
+    statusWaiters.clear();
     remoteThreadCommandsSupported = null;
     remoteDeleteArchiveSupported = null;
     remotePanelsSupported = null;
@@ -205,6 +222,10 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     const frame = raw as HostFrame;
     if (frame.type === "host_status") {
       remoteMarkReadSupported = frame.remoteMarkRead === true;
+      pullRequestMethods = new Set(Array.isArray(frame.pullRequestMethods) ? frame.pullRequestMethods.filter((method): method is string => typeof method === "string") : []);
+      receivedHostStatus = true;
+      for (const waiter of statusWaiters) waiter();
+      statusWaiters.clear();
       remoteThreadCommandsSupported = frame.remoteThreadCommands === true;
       remoteDeleteArchiveSupported = frame.remoteDeleteArchive === true;
       remotePanelsSupported = frame.remotePanels === true;
@@ -390,7 +411,23 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       () => Effect.sync(() => { computerUseStateWatchers.delete(watcher); }),
     );
   }), { bufferSize: Infinity });
-  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, botModelPolicy: () => botModelPolicySupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, vcsLiveStatus: () => vcsLiveStatusSupported, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
+  const awaitPullRequestMethod = (method: string) => Effect.callback<boolean, Failure | Goat2HostStatusTimeoutError>(resume => {
+    if (closedError) return resume(Effect.fail(closedError));
+    if (receivedHostStatus) return resume(Effect.succeed(pullRequestMethods.has(method)));
+    // An unanswered status is unknown, not an unsupported method; retry on this session after
+    // the bounded wait. A received old-host status without the list proves non-support.
+    const finishWait = () => {
+      clearTimeout(deadline);
+      statusWaiters.delete(finishWait);
+      resume(closedError ? Effect.fail(closedError) : receivedHostStatus
+        ? Effect.succeed(pullRequestMethods.has(method))
+        : Effect.fail(new Goat2HostStatusTimeoutError()));
+    };
+    const deadline = setTimeout(finishWait, 2_000);
+    statusWaiters.add(finishWait);
+    return Effect.sync(() => { clearTimeout(deadline); statusWaiters.delete(finishWait); });
+  });
+  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, botModelPolicy: () => botModelPolicySupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, vcsLiveStatus: () => vcsLiveStatusSupported, supportsPullRequestMethod: (method: string) => pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };
@@ -410,6 +447,19 @@ const REMOTE_PANEL_TYPES = new Set([
   "terminal_list", "terminal_close", "terminal_clear", "terminal_restart", "terminal_input", "terminal_resize",
   "subscribe_terminal", "vcs_diff", "vcs_patch", "list_refs", "git_status", "git_run_action", "git_pull",
   "git_create_branch", "git_checkout_branch", "git_delete_branch", "forge_providers", "pull_request_list",
+  "pull_request_run_action",
+  "pull_request_update",
+  "pull_request_comment",
+  "pull_request_update_comment",
+  "pull_request_submit_review",
+  "pull_request_reply_thread",
+  "pull_request_set_thread_resolution",
+  "pull_request_set_reaction",
+  "pull_request_request_reviewers",
+  "pull_request_set_labels",
+  "pull_request_capabilities",
+  "pull_request_reviewer_candidates",
+  "pull_request_label_candidates",
   "pull_request_get", "thread_pull_request", "subscribe_pull_request",
 ]);
 

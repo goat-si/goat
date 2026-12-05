@@ -10,6 +10,14 @@ const key = { cwd: "/repo", host: "example.test", repository: "owner/repo", numb
 const credential = { provider: "github", origin: "https://example.test", account: null, sourceFingerprint: "fixture", value: "fixture-secret" } as CredentialSnapshot;
 const signal = new AbortController().signal;
 
+test("checkout reports unsupported provider head refs explicitly", async () => {
+  const api = {} as PullRequestProviderApi;
+  const readers = prReaders(api, () => { throw new Error("provider must not be called"); });
+  for (const provider of ["bitbucket", "gitcafe", "cursor-origin"]) {
+    await assert.rejects(readers.checkout(key, { ...credential, provider }, signal), { code: "checkout_unsupported" });
+  }
+});
+
 test("provider PR reads scope commits and file contents to the requested change", async () => {
   const seen: string[] = [];
   const api = {

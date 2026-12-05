@@ -28,7 +28,21 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 227] = [
+pub const ROOTS: [&str; 244] = [
+    "PullRequestPermissionsResult",
+    "PullRequestActionInput",
+    "PullRequestUpdateInput",
+    "PullRequestCommentInput",
+    "PullRequestCommentUpdateInput",
+    "PullRequestSubmitReviewInput",
+    "PullRequestThreadReplyInput",
+    "PullRequestThreadResolutionInput",
+    "PullRequestReactionInput",
+    "PullRequestReviewerCandidatesInput",
+    "PullRequestReviewerRequestInput",
+    "PullRequestLabelChangeInput",
+    "PullRequestReviewerCandidateList",
+    "PullRequestLabelCandidateList",
     "OwnerProfile",
     "AccountState",
     "EntitlementSnapshot",
@@ -154,10 +168,12 @@ pub const ROOTS: [&str; 227] = [
     "PullRequestDiffRevision",
     "PullRequestReadArgs",
     "PullRequestDiffArgs",
+    "GitPreparePullRequestThreadArgs",
     "PullRequestOmittedFileStat",
     "PullRequestDiffResult",
     "PullRequestDiffFileContentsArgs",
     "PullRequestDiffFileContentsResult",
+    "PullRequestLinkedThread",
     "PullRequestLinkedThreads",
     "MergeCapabilities",
     "ForgeProviderStatus",
@@ -256,6 +272,7 @@ pub const ROOTS: [&str; 227] = [
     "DevImportReport",
     "GitPullRequest",
     "GitPullResult",
+    "ThreadCardPullRequest",
 ];
 
 const HEADER: &str =
@@ -432,6 +449,20 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<PullRequestSummary>(&cfg)?;
         export::<PullRequestRef>(&cfg)?;
         export::<PullRequestDetail>(&cfg)?;
+        export::<PullRequestPermissionsResult>(&cfg)?;
+        export::<PullRequestActionInput>(&cfg)?;
+        export::<PullRequestUpdateInput>(&cfg)?;
+        export::<PullRequestCommentInput>(&cfg)?;
+        export::<PullRequestCommentUpdateInput>(&cfg)?;
+        export::<PullRequestSubmitReviewInput>(&cfg)?;
+        export::<PullRequestThreadReplyInput>(&cfg)?;
+        export::<PullRequestThreadResolutionInput>(&cfg)?;
+        export::<PullRequestReactionInput>(&cfg)?;
+        export::<PullRequestReviewerCandidatesInput>(&cfg)?;
+        export::<PullRequestReviewerRequestInput>(&cfg)?;
+        export::<PullRequestLabelChangeInput>(&cfg)?;
+        export::<PullRequestReviewerCandidateList>(&cfg)?;
+        export::<PullRequestLabelCandidateList>(&cfg)?;
         export::<PullRequestCheck>(&cfg)?;
         export::<PullRequestReactionContent>(&cfg)?;
         export::<PullRequestCommentKind>(&cfg)?;
@@ -447,10 +478,12 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<PullRequestDiffRevision>(&cfg)?;
         export::<PullRequestReadArgs>(&cfg)?;
         export::<PullRequestDiffArgs>(&cfg)?;
+        export::<GitPreparePullRequestThreadArgs>(&cfg)?;
         export::<PullRequestOmittedFileStat>(&cfg)?;
         export::<PullRequestDiffResult>(&cfg)?;
         export::<PullRequestDiffFileContentsArgs>(&cfg)?;
         export::<PullRequestDiffFileContentsResult>(&cfg)?;
+        export::<PullRequestLinkedThread>(&cfg)?;
         export::<PullRequestLinkedThreads>(&cfg)?;
         export::<MergeCapabilities>(&cfg)?;
         export::<ForgeProviderStatus>(&cfg)?;
@@ -583,6 +616,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<GitPullRequest>(&cfg)?;
         export::<GitPullResult>(&cfg)?;
         export::<WidgetDisplayMode>(&cfg)?;
+        export::<ThreadCardPullRequest>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -633,6 +667,7 @@ pub fn render_limits() -> String {
         CARD_TITLE_MAX_CHARS,
         NEEDS_YOU_SUMMARY_MAX_CHARS,
         CARD_EXCERPT_MAX_CHARS,
+        CARD_PULL_REQUESTS_MAX,
         CHILD_SUMMARY_MAX_BYTES,
         BLOB_THRESHOLD_BYTES,
         MAX_CONCURRENT_RUNS,
@@ -907,6 +942,23 @@ pub fn render_json_schemas() -> Files {
     schema_file::<PullRequestSummary>(&mut files, "PullRequestSummary");
     schema_file::<PullRequestRef>(&mut files, "PullRequestRef");
     schema_file::<PullRequestDetail>(&mut files, "PullRequestDetail");
+    schema_file::<PullRequestPermissionsResult>(&mut files, "PullRequestPermissionsResult");
+    schema_file::<PullRequestActionInput>(&mut files, "PullRequestActionInput");
+    schema_file::<PullRequestUpdateInput>(&mut files, "PullRequestUpdateInput");
+    schema_file::<PullRequestCommentInput>(&mut files, "PullRequestCommentInput");
+    schema_file::<PullRequestCommentUpdateInput>(&mut files, "PullRequestCommentUpdateInput");
+    schema_file::<PullRequestSubmitReviewInput>(&mut files, "PullRequestSubmitReviewInput");
+    schema_file::<PullRequestThreadReplyInput>(&mut files, "PullRequestThreadReplyInput");
+    schema_file::<PullRequestThreadResolutionInput>(&mut files, "PullRequestThreadResolutionInput");
+    schema_file::<PullRequestReactionInput>(&mut files, "PullRequestReactionInput");
+    schema_file::<PullRequestReviewerCandidatesInput>(
+        &mut files,
+        "PullRequestReviewerCandidatesInput",
+    );
+    schema_file::<PullRequestReviewerRequestInput>(&mut files, "PullRequestReviewerRequestInput");
+    schema_file::<PullRequestLabelChangeInput>(&mut files, "PullRequestLabelChangeInput");
+    schema_file::<PullRequestReviewerCandidateList>(&mut files, "PullRequestReviewerCandidateList");
+    schema_file::<PullRequestLabelCandidateList>(&mut files, "PullRequestLabelCandidateList");
     schema_file::<PullRequestCheck>(&mut files, "PullRequestCheck");
     schema_file::<PullRequestReactionContent>(&mut files, "PullRequestReactionContent");
     schema_file::<PullRequestCommentKind>(&mut files, "PullRequestCommentKind");
@@ -922,6 +974,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<PullRequestDiffRevision>(&mut files, "PullRequestDiffRevision");
     schema_file::<PullRequestReadArgs>(&mut files, "PullRequestReadArgs");
     schema_file::<PullRequestDiffArgs>(&mut files, "PullRequestDiffArgs");
+    schema_file::<GitPreparePullRequestThreadArgs>(&mut files, "GitPreparePullRequestThreadArgs");
     schema_file::<PullRequestOmittedFileStat>(&mut files, "PullRequestOmittedFileStat");
     schema_file::<PullRequestDiffResult>(&mut files, "PullRequestDiffResult");
     schema_file::<PullRequestDiffFileContentsArgs>(&mut files, "PullRequestDiffFileContentsArgs");
@@ -929,6 +982,7 @@ pub fn render_json_schemas() -> Files {
         &mut files,
         "PullRequestDiffFileContentsResult",
     );
+    schema_file::<PullRequestLinkedThread>(&mut files, "PullRequestLinkedThread");
     schema_file::<PullRequestLinkedThreads>(&mut files, "PullRequestLinkedThreads");
     schema_file::<MergeCapabilities>(&mut files, "MergeCapabilities");
     schema_file::<ForgeProviderStatus>(&mut files, "ForgeProviderStatus");
@@ -1033,6 +1087,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<DevImportReport>(&mut files, "DevImportReport");
     schema_file::<GitPullRequest>(&mut files, "GitPullRequest");
     schema_file::<GitPullResult>(&mut files, "GitPullResult");
+    schema_file::<ThreadCardPullRequest>(&mut files, "ThreadCardPullRequest");
     files
 }
 
@@ -1179,6 +1234,20 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "engine_diagnosis",
         "provider_usage_snapshot",
         "usage_ledger_snapshot",
+        "pull_request_permissions_result",
+        "pull_request_action_input",
+        "pull_request_update_input",
+        "pull_request_comment_input",
+        "pull_request_comment_update_input",
+        "pull_request_submit_review_input",
+        "pull_request_thread_reply_input",
+        "pull_request_thread_resolution_input",
+        "pull_request_reaction_input",
+        "pull_request_reviewer_candidates_input",
+        "pull_request_reviewer_request_input",
+        "pull_request_label_change_input",
+        "pull_request_reviewer_candidate_list",
+        "pull_request_label_candidate_list",
         "pull_request_detail_tab",
         "pull_request_list_state",
         "pull_request_involvement",
@@ -1202,10 +1271,12 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "pull_request_diff_revision",
         "pull_request_read_args",
         "pull_request_diff_args",
+        "git_prepare_pull_request_thread_args",
         "pull_request_omitted_file_stat",
         "pull_request_diff_result",
         "pull_request_diff_file_contents_args",
         "pull_request_diff_file_contents_result",
+        "pull_request_linked_thread",
         "pull_request_linked_threads",
         "merge_capabilities",
         "forge_provider_status",
@@ -1306,6 +1377,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "dev_import_report",
         "git_pull_request",
         "git_pull_result",
+        "thread_card_pull_request",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

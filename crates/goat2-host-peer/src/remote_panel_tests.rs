@@ -75,6 +75,19 @@ fn deserialize_ui_thread_panel_accepts_valid_thread_scoped_frames() {
             "newPath": "src/a.ts",
             "changeType": "change"
         }),
+        json!({
+            "type": "watch_thread_pull_request",
+            "reqId": "r7",
+            "clientRequestId": "c7",
+            "threadId": "thr-1",
+            "pullRequest": {
+                "host": "github.com",
+                "repository": "owner/repo",
+                "number": 42
+            },
+            "watching": true,
+            "url": "https://github.com/owner/repo/pull/42"
+        }),
     ];
     for frame in valid_frames {
         let parsed: PanelEnvelope = serde_json::from_value(json!({ "frame": frame }))
@@ -84,6 +97,28 @@ fn deserialize_ui_thread_panel_accepts_valid_thread_scoped_frames() {
             Some("thr-1")
         );
         assert!(panel_machine(&parsed.frame).is_none());
+    }
+}
+
+#[test]
+fn pr_reads_are_accepted_as_thread_scoped_peer_frames() {
+    for kind in [
+        "pull_request_timeline",
+        "pull_request_diff",
+        "pull_request_diff_file_contents",
+        "pull_request_linked_threads",
+    ] {
+        let mut frame = json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"thr-1","pullRequest":{"host":"github.com","repository":"a/b","number":1}});
+        if kind == "pull_request_diff_file_contents" {
+            frame["changeType"] = "change".into();
+            frame["oldPath"] = "a".into();
+            frame["newPath"] = "a".into();
+        }
+        let parsed: PanelEnvelope = serde_json::from_value(json!({"frame": frame})).unwrap();
+        assert_eq!(
+            panel_thread_id(&parsed.frame).map(ThreadId::as_str),
+            Some("thr-1")
+        );
     }
 }
 
@@ -225,4 +260,14 @@ fn deserialize_ui_thread_panel_rejects_missing_thread_id() {
             "unexpected error for {frame}: {msg}"
         );
     }
+}
+
+#[test]
+fn pr_write_is_accepted_as_thread_scoped_peer_frame() {
+    let frame = json!({"type":"pull_request_comment","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"thr-1","pullRequest":{"host":"github.com","repository":"a/b","number":1},"input":{"body":"hello"}});
+    let parsed: PanelEnvelope = serde_json::from_value(json!({"frame":frame})).unwrap();
+    assert_eq!(
+        panel_thread_id(&parsed.frame).map(ThreadId::as_str),
+        Some("thr-1")
+    );
 }

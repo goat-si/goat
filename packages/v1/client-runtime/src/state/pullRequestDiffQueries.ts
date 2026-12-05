@@ -14,6 +14,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { environmentConnectionAtoms } from "./environmentConnections.ts";
 import * as PullRequestDiffLoader from "./pullRequestDiffHttp.ts";
+import { loadPullRequestDiffForConnection } from "./pullRequestDiffRoute.ts";
 import { persistQuery } from "./queryPersistence.ts";
 import { createEnvironmentQueryAtomFamily } from "./runtime.ts";
 
@@ -137,7 +138,7 @@ export function createPullRequestDiffQueries<R, E>(
         });
       }
     }
-    const page = yield* loader.load(prepared.value, input);
+    const page = yield* loadPullRequestDiffForConnection(prepared.value, session, loader, input);
     if (
       session !== null &&
       input.cursor === undefined &&

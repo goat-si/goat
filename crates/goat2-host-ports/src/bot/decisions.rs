@@ -15,6 +15,10 @@ pub struct DecisionListArgs {
     pub limit: Option<u32>,
     #[serde(default)]
     pub cursor: Option<String>,
+    /// Only this machine's items: this host's name or node id, or a machine the caller launched
+    /// a worker on (v1 `DecisionListInput.host`). Absent: this host and every such machine.
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// `decision.read`.
@@ -22,6 +26,10 @@ pub struct DecisionListArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DecisionReadArgs {
     pub id: String,
+    /// The asking thread's machine (v1 `DecisionGetInput.host`); absent: this host, else the
+    /// caller's launch on another machine that owns the thread.
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// Why the decisions could not be read (fixed text, never a path or a value). A thread deleted

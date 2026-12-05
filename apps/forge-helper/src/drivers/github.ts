@@ -1,3 +1,4 @@
+import { capabilityMetadata } from "./provider-writes.ts";
 import { createHash } from "node:crypto";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
@@ -10,7 +11,7 @@ import { withOwnServices } from "../../v1/packages/source-control-core/src/serve
 import * as GitHubPullRequestApi from "../../v1/packages/source-control-github/src/server/GitHubPullRequestApi.ts";
 import * as GitHubPullRequestProvider from "../../v1/packages/source-control-github/src/server/GitHubPullRequestProvider.ts";
 import * as GitHubRest from "../../v1/packages/source-control-github/src/server/GitHubRest.ts";
-import * as GitHubHttpClient from "../../v1/packages/source-control-github/src/server/GitHubHttpClient.ts";
+import { noReplayGitHubHttpLayer } from "./github-http.ts";
 import * as GitHubQuota from "../../v1/packages/source-control-github/src/server/GitHubQuota.ts";
 import type { GitHubQuotaState } from "../../v1/packages/source-control-github/src/server/GitHubQuota.ts";
 import { PinnedGitHubCredential } from "../../v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts";
@@ -19,6 +20,7 @@ import { ForgeError, type CredentialSnapshot, type Pause, type PullRequestActivi
 import { toDetail, toSummary } from "./mapping.ts";
 import { excludeSeenAtBoundary, listCursorAt } from "../list-cursor.ts";
 import { requestCredential } from "./runtime.ts";
+import { failClosedPermissions, pullRequestHoldReason } from "../pr-writes.ts";
 import type { ProviderAdapter } from "./types.ts";
 import { prReaders } from "./pr-reads.ts";
 import type { ProviderRuntime } from "./runtime.ts";
@@ -132,7 +134,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
   // issue/review pages from review-thread tails without bypassing the pinned quota scope.
   const services = GitHubPullRequestApi.layer.pipe(
     Layer.provideMerge(GitHubRest.layerWithDependencies),
-    Layer.provideMerge(GitHubHttpClient.layer),
+    Layer.provideMerge(noReplayGitHubHttpLayer),
   );
   const instance = await runtime.build(withOwnServices(Effect.all({
     pullRequests: GitHubPullRequestProvider.make,
@@ -145,14 +147,14 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
   const summary = pr.getChangeRequestSummary;
 
   async function read<A, E>(effect: Effect.Effect<A, E>, key: Pick<PullRequestKey, "host">, snapshot: CredentialSnapshot, signal: AbortSignal,
-    mapFailure: (error: { readonly reason?: string; readonly retryAt?: number }) => ForgeError = fixedFailure): Promise<A> {
+    mapFailure: (error: { readonly reason?: string; readonly retryAt?: number }) => ForgeError = fixedFailure, noWriteReplay = false): Promise<A> {
     const pinned = bind(snapshot, key.host);
     try {
       return await runtime.run(effect.pipe(
         Effect.provideService(PinnedGitHubCredential, pinned),
         Effect.provideService(SourceControlRateLimit.CredentialScope, pinned.credentialFingerprint),
         Effect.mapError((error) => mapFailure(error as { reason?: string; retryAt?: number })),
-      ), { signal, credential: requestCredential(snapshot) });
+      ), { signal, credential: requestCredential(snapshot), noWriteReplay });
     } catch (error) {
       if (signal.aborted) throw new ForgeError("cancelled");
       if (error instanceof ForgeError) throw error;
@@ -179,8 +181,52 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
     catch { throw new ForgeError(signal.aborted ? "cancelled" : "transport"); }
   }
   return {
+    async writePullRequest(method, key, input, credential, signal) {
+      const args = { ...key, ...input };
+      if (method === "pr.capabilities") {
+        const viewerPermissions = await read(pr.getViewerPermissions({ ...key, includeUpdateBranch: true }), key, credential, signal);
+        const detail = await read(pr.getChangeRequest(key), key, credential, signal);
+        verifyUrl(key, detail.url);
+        const identity = pr.getRoutingIdentity ? await read(pr.getRoutingIdentity(key), key, credential, signal) : undefined;
+        // v1's gitHubViewerPermissions grants ready/draft exactly when viewerAccess.canUpdate.
+        return { capabilities: pr.capabilities, viewerPermissions: failClosedPermissions({ ...viewerPermissions,
+          editChangeRequest: viewerPermissions.actions.includes("ready"),
+          maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), ...capabilityMetadata(detail, identity) };
+      }
+      if (method === "pr.routing_identity") {
+        if (!pr.getRoutingIdentity) throw new ForgeError("unavailable");
+        return read(pr.getRoutingIdentity(key), key, credential, signal);
+      }
+      if (method === "pr.merge_hold") {
+        const detail = await read(pr.getChangeRequest(key), key, credential, signal);
+        verifyUrl(key, detail.url);
+        return { reason: await pullRequestHoldReason(detail) };
+      }
+      const invoke = <A>(effect: Effect.Effect<A, unknown>) => read(effect, key, credential, signal, fixedFailure, true);
+      switch (method) {
+        case "pr.run_action": {
+          const result = await invoke(pr.runAction(args as Parameters<typeof pr.runAction>[0]));
+          if (result === undefined) return {};
+          verifyUrl(key, result.url);
+          return { summary: toSummary(key, result, new Date().toISOString()) };
+        }
+        case "pr.update": if (!pr.updateChangeRequest) throw new ForgeError("unavailable"); await invoke(pr.updateChangeRequest(args as Parameters<NonNullable<typeof pr.updateChangeRequest>>[0])); break;
+        case "pr.comment": await invoke(pr.comment(args as Parameters<typeof pr.comment>[0])); break;
+        case "pr.update_comment": if (!pr.updateComment) throw new ForgeError("unavailable"); await invoke(pr.updateComment(args as Parameters<NonNullable<typeof pr.updateComment>>[0])); break;
+        case "pr.submit_review": await invoke(pr.submitReview(args as Parameters<typeof pr.submitReview>[0])); break;
+        case "pr.reply_thread": await invoke(pr.replyToThread(args as Parameters<typeof pr.replyToThread>[0])); break;
+        case "pr.set_thread_resolution": await invoke(pr.setThreadResolution(args as Parameters<typeof pr.setThreadResolution>[0])); break;
+        case "pr.set_reaction": await invoke(pr.setReaction(args as Parameters<typeof pr.setReaction>[0])); break;
+        case "pr.reviewer_candidates": return await invoke(pr.listReviewerCandidates(args as Parameters<typeof pr.listReviewerCandidates>[0]));
+        case "pr.request_reviewers": await invoke(pr.setReviewerRequest(args as Parameters<typeof pr.setReviewerRequest>[0])); break;
+        case "pr.label_candidates": if (!pr.listLabelCandidates) throw new ForgeError("unavailable"); return await invoke(pr.listLabelCandidates(args as Parameters<NonNullable<typeof pr.listLabelCandidates>>[0]));
+        case "pr.set_labels": if (!pr.setLabels) throw new ForgeError("unavailable"); await invoke(pr.setLabels(args as Parameters<NonNullable<typeof pr.setLabels>>[0])); break;
+      }
+      return {};
+    },
     kind: "github",
-    getPullRequestTimeline: reads.timeline as NonNullable<ProviderAdapter["getPullRequestTimeline"]>,
+    getCheckoutInfo: reads.checkout,
+      getPullRequestTimeline: reads.timeline as NonNullable<ProviderAdapter["getPullRequestTimeline"]>,
     getPullRequestDiff: reads.diff as NonNullable<ProviderAdapter["getPullRequestDiff"]>,
     getPullRequestDiffFileContents: reads.contents as NonNullable<ProviderAdapter["getPullRequestDiffFileContents"]>,
     quotaState,

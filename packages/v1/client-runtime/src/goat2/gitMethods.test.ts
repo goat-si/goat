@@ -87,15 +87,16 @@ describe("GOAT 2 git, vcs, and diff methods", () => {
     const host = makeHostDouble({ command: (frame) => frame.type === "git_status"
       ? { type: "command_result", ok: true, value: { gitStatus: SAMPLE_STATUS } }
       : { type: "command_result", ok: true, value: { listRefs: { refs: [], isRepo: true, hasPrimaryRemote: true, nextCursor: null, totalCount: 0 } } } });
-    const threadId = "goat2-remote:node:thread";
+    const threadId = ThreadId.make("goat2-remote:node:thread");
     await run(scoped((_h, wire) => Effect.gen(function* () {
       yield* wire.hello;
       host.push({ type: "host_status", remotePanels: true });
       yield* refreshGoat2VcsStatus(wire, { cwd: "/repo", threadId });
       yield* listGoat2VcsRefs(wire, { cwd: "/repo", threadId });
       yield* switchGoat2VcsRef(wire, { cwd: "/repo", refName: "branch", threadId });
+      yield* createGoat2VcsRef(wire, { cwd: "/repo", refName: "new", threadId });
     }), host));
-    for (const type of ["git_status", "list_refs", "git_checkout_branch"]) expect(host.sent.find((frame) => frame.type === type)).toMatchObject({ threadId: "thread", machine: { nodeId: "node", name: "node" } });
+    for (const type of ["git_status", "list_refs", "git_checkout_branch", "git_create_branch"]) expect(host.sent.find((frame) => frame.type === type)).toMatchObject({ threadId: "thread", machine: { nodeId: "node", name: "node" } });
   });
 
   it("ends a remote thread's Git status the host never answers with an error (lane goat2_remote_workspace_identity)", async () => {

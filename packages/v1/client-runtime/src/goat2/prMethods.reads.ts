@@ -47,7 +47,12 @@ export function getGoat2PullRequestDiffFileContents(wire: Goat2Wire, input: Pull
 }
 export function getGoat2PullRequestLinkedThreads(wire: Goat2Wire, input: PullRequestRef & { readonly threadId?: string }) {
   return read(wire, input, "linkedThreads", "pull_request_linked_threads", "pullRequestLinkedThreads").pipe(
-    Effect.flatMap((value) => Effect.try({ try: () => Schema.decodeUnknownSync(PullRequestLinkedThreadsResult)(value), catch: (error) => decodeError("linkedThreads", error) })),
+    Effect.flatMap((value) => Effect.try({ try: () => {
+      if (value && typeof value === "object" && "threads" in value && Array.isArray(value.threads)) {
+        value = { ...value, threads: value.threads.filter((thread: unknown) => !(thread && typeof thread === "object" && "projectId" in thread && thread.projectId === null)) };
+      }
+      return Schema.decodeUnknownSync(PullRequestLinkedThreadsResult)(value);
+    }, catch: (error) => decodeError("linkedThreads", error) })),
   );
 }
 function withThread<T extends object>(value: T, original: unknown): T & { readonly threadId?: string } {

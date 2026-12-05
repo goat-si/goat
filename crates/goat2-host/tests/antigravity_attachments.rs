@@ -44,6 +44,7 @@ fn spec(thread: &str, cwd: &Path, read: &Path) -> SessionSpec {
         ),
     ]);
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: thread.into(),
         engine: EngineConfig {
             interaction_mode: None,
@@ -113,6 +114,11 @@ async fn read_in_thread(
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: "i".into(),
                 text: "go".into(),
                 attachments,

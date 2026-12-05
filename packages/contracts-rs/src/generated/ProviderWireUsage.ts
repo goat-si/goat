@@ -4,7 +4,9 @@ import type { ProviderUsageStatus } from "./ProviderUsageStatus.ts";
 import type { ProviderUsageWindow } from "./ProviderUsageWindow.ts";
 
 /**
- * Provider usage safe for a providers frame. Account identifiers never cross the wire.
+ * Provider usage safe for a providers frame. Account identifiers never cross the wire: the
+ * account appears only as [Self::account_key] (an opaque hash) and [Self::account_label] (a
+ * masked email), both computed by the host that runs the provider ([usage_account_identity]).
  */
 export type ProviderWireUsage = { providerInstanceId: ProviderInstanceId, checkedAt: string, windows: Array<ProviderUsageWindow>,
 /**
@@ -15,4 +17,21 @@ status?: ProviderUsageStatus,
  * Concise, secret-free diagnostic detail (for example why `status` is `unavailable`);
  * absent-only (null invalid); older snapshots read as absent.
  */
-statusDetail?: string, };
+statusDetail?: string,
+/**
+ * Which provider account these limits belong to (lane goat2_p6_fleet_usage): an opaque key the
+ * host running the provider computes with [usage_account_identity] from its own sign-in data
+ * only. Readings from several machines are one account exactly when their keys are equal; a
+ * UI or another host never derives, guesses or rewrites one. Absent when the account is not
+ * known (no signed-in email, a custom endpoint, a driver that reports no account): such a
+ * reading is never merged with another. A key this build cannot read (wrong shape, not a
+ * string) reads as absent, never dropping the reading. Older hosts omit it.
+ */
+accountKey?: string,
+/**
+ * The account as people may see it on every machine: the masked email
+ * (`b•••@example.com`), never the address. Present only with [Self::account_key]; a label
+ * not of that masked shape ([is_usage_account_label]: a raw email, empty, too long, control
+ * or space characters) or not a string reads as absent.
+ */
+accountLabel?: string, };

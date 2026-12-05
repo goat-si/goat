@@ -10,6 +10,7 @@ pub mod env;
 pub mod fleet_latest;
 pub mod fleet_updater;
 pub mod launchd;
+pub mod opencodex_child_sync;
 pub mod runtime_install;
 #[cfg(unix)]
 pub mod stable_install;

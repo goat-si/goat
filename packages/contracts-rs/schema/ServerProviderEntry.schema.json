@@ -1100,8 +1100,19 @@
       "type": "object"
     },
     "ProviderWireUsage": {
-      "description": "Provider usage safe for a providers frame. Account identifiers never cross the wire.",
+      "description": "Provider usage safe for a providers frame. Account identifiers never cross the wire: the\naccount appears only as [Self::account_key] (an opaque hash) and [Self::account_label] (a\nmasked email), both computed by the host that runs the provider ([usage_account_identity]).",
       "properties": {
+        "accountKey": {
+          "description": "Which provider account these limits belong to (lane goat2_p6_fleet_usage): an opaque key the\nhost running the provider computes with [usage_account_identity] from its own sign-in data\nonly. Readings from several machines are one account exactly when their keys are equal; a\nUI or another host never derives, guesses or rewrites one. Absent when the account is not\nknown (no signed-in email, a custom endpoint, a driver that reports no account): such a\nreading is never merged with another. A key this build cannot read (wrong shape, not a\nstring) reads as absent, never dropping the reading. Older hosts omit it.",
+          "pattern": "^acct[1-9][0-9]{0,2}_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "accountLabel": {
+          "description": "The account as people may see it on every machine: the masked email\n(`b•••@example.com`), never the address. Present only with [Self::account_key]; a label\nnot of that masked shape ([is_usage_account_label]: a raw email, empty, too long, control\nor space characters) or not a string reads as absent.",
+          "maxLength": 96,
+          "minLength": 1,
+          "type": "string"
+        },
         "checkedAt": {
           "type": "string"
         },

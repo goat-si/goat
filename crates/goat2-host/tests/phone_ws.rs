@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{HostFrame, MachineRef};
+use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::pen_service::{SERVICE, dispatch_delivery};
@@ -2004,6 +2005,137 @@ async fn phone_orchestration_read_allows_live_vcs_subscriptions_and_refresh_upst
 }
 
 #[tokio::test]
+async fn phone_workspace_rebind_requires_known_sibling() {
+    let h = setup_harness_with_phones(
+        &[StoredPhone {
+            id: PHONE_ID.into(),
+            noise_pub: PHONE_KEY.into(),
+            name: "Test phone".into(),
+            platform: "ios".into(),
+            paired_at: "2026-12-01T00:00:00Z".into(),
+            last_seen_at: None,
+            trust_level: goat2_contracts::PhoneTrustLevel::Owner,
+            scopes: vec!["source-control:write".into()],
+        }],
+        FakeScript::default(),
+    )
+    .await;
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("repo");
+    let sibling = root.path().join("sibling");
+    std::fs::create_dir(&repo).unwrap();
+    let subdir = repo.join("subdir");
+    std::fs::create_dir(&subdir).unwrap();
+    let git = |args: &[&str]| {
+        let out = goat2_host_testkit::git()
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-b", "main"]);
+    std::fs::write(repo.join("README"), "base\n").unwrap();
+    git(&["add", "README"]);
+    git(&["commit", "-m", "initial"]);
+    git(&[
+        "worktree",
+        "add",
+        "-b",
+        "feature",
+        sibling.to_str().unwrap(),
+    ]);
+    let start = |id: &str, cwd: &std::path::Path| {
+        serde_json::from_value(json!({"type":"start_thread", "reqId":id, "clientRequestId":id, "kind":"user", "title":"test", "modelSelection":{"instanceId":"codex", "model":"test-model"}, "cwd":cwd})).unwrap()
+    };
+    let thread = h
+        .host
+        .command(start("known-source", &repo))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let local_thread = h
+        .host
+        .command(start("local-source", &repo))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    ws.send(Message::text(json!({"type":"change_thread_workspace", "reqId":"unlisted", "clientRequestId":"unlisted", "threadId":thread.as_str(), "workspaceStrategy":{"type":"existing_worktree", "worktreePath":subdir, "branch":"main"}}).to_string())).await.unwrap();
+    let (unlisted, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "unlisted"
+    })
+    .await;
+    assert_eq!(unlisted["ok"], false, "{unlisted}");
+    assert_eq!(unlisted["error"]["reason"], "invalid_request", "{unlisted}");
+    let frame = |req: &str| json!({"type":"change_thread_workspace", "reqId":req, "clientRequestId":req, "threadId":thread.as_str(), "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"feature"}});
+    ws.send(Message::text(frame("unknown").to_string()))
+        .await
+        .unwrap();
+    let (unknown, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "unknown"
+    })
+    .await;
+    assert_eq!(unknown["ok"], false, "{unknown}");
+    assert_eq!(unknown["error"]["reason"], "not_allowed", "{unknown}");
+    assert_eq!(
+        h.host.store().card(&thread).unwrap().resolved_cwd(),
+        repo.to_str().unwrap()
+    );
+    // The very same checkout is available to the local UI, and its move makes it a known workspace.
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = goat2_host::ws::router(h.host.clone());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let (mut ui, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-token"))
+        .await
+        .unwrap();
+    ui.send(Message::text(json!({"type":"change_thread_workspace", "reqId":"local-move", "clientRequestId":"local-move", "threadId":local_thread.as_str(), "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"feature"}}).to_string())).await.unwrap();
+    let local = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(Ok(Message::Text(text))) = ui.next().await {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                if value["type"] == "command_result" && value["reqId"] == "local-move" {
+                    break value;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(local["ok"], true, "{local}");
+    assert_eq!(
+        h.host.store().card(&local_thread).unwrap().resolved_cwd(),
+        sibling.canonicalize().unwrap().to_str().unwrap()
+    );
+    ws.send(Message::text(frame("known").to_string()))
+        .await
+        .unwrap();
+    let (known, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "known"
+    })
+    .await;
+    assert_eq!(known["ok"], true, "{known}");
+    assert_eq!(
+        h.host.store().card(&thread).unwrap().resolved_cwd(),
+        sibling.canonicalize().unwrap().to_str().unwrap()
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn owner_phone_can_initialize_git_with_source_control_write_scope() {
     let h = setup_harness().await;
     let work = tempfile::tempdir().unwrap();
@@ -2024,4 +2156,111 @@ async fn owner_phone_can_initialize_git_with_source_control_write_scope() {
     .await;
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(work.path().join(".git").exists());
+}
+
+#[tokio::test]
+async fn phone_branch_operations_require_source_control_write() {
+    let h = setup_harness().await;
+    let work = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["init", "-b", "main"],
+        vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(work.path())
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    ws.send(Message::text(json!({"type":"start_thread", "reqId":"branch-start", "clientRequestId":"branch-start", "kind":"user", "title":"Branch operations", "modelSelection":{"instanceId":"codex","model":"test-model"}, "cwd":work.path().to_string_lossy()}).to_string())).await.unwrap();
+    let (started, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "branch-start"
+    })
+    .await;
+    assert_eq!(started["ok"], true, "{started}");
+    let thread = started["value"]["threadId"].as_str().unwrap();
+    let id = goat2_contracts::ThreadId::new(thread.to_owned());
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":work.path(), "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null})).unwrap();
+    h.host
+        .append(
+            &id,
+            vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
+        )
+        .unwrap();
+    for (op, branch) in [
+        ("git_create_branch", "phone-feature"),
+        ("git_checkout_branch", "main"),
+    ] {
+        ws.send(Message::text(json!({"type":op, "reqId":op, "clientRequestId":op, "cwd":work.path(), "threadId":thread, "branch":branch}).to_string())).await.unwrap();
+        let (reply, _) = until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == op
+        })
+        .await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        let head = std::process::Command::new("git")
+            .current_dir(work.path())
+            .args(["branch", "--show-current"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(head.stdout).unwrap().trim(), branch);
+        assert_eq!(
+            h.host
+                .store()
+                .card(&id)
+                .unwrap()
+                .workspace
+                .unwrap()
+                .branch
+                .as_deref(),
+            Some(branch)
+        );
+    }
+    ws.send(Message::text(json!({"type":"git_delete_branch", "reqId":"delete", "clientRequestId":"delete", "cwd":work.path(), "threadId":thread, "branch":"phone-feature"}).to_string())).await.unwrap();
+    let (reply, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "delete"
+    })
+    .await;
+    assert_eq!(reply["error"]["reason"], "not_authorized", "{reply}");
+
+    let ro = setup_harness_with_phones(
+        &[StoredPhone {
+            id: PHONE_ID.into(),
+            noise_pub: PHONE_KEY.into(),
+            name: "Read only".into(),
+            platform: "ios".into(),
+            paired_at: "2026-12-01T00:00:00Z".into(),
+            last_seen_at: None,
+            trust_level: goat2_contracts::PhoneTrustLevel::Owner,
+            scopes: vec!["orchestration:read".into()],
+        }],
+        FakeScript::default(),
+    )
+    .await;
+    let mut ws = dial_phone_ws(ro.port, &ro.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    for op in ["git_create_branch", "git_checkout_branch"] {
+        ws.send(Message::text(json!({"type":op, "reqId":op, "clientRequestId":op, "cwd":work.path(), "threadId":thread, "branch":"main"}).to_string())).await.unwrap();
+        let (reply, _) = until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == op
+        })
+        .await;
+        assert_eq!(reply["error"]["reason"], "not_authorized", "{reply}");
+    }
 }

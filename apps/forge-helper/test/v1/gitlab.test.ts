@@ -32,6 +32,84 @@ const key = (cwd: string) => ({ cwd, host: "git.example.test:8443", repository: 
 const credential = (value: string): CredentialSnapshot => ({ provider: "gitlab", origin: "https://git.example.test:8443", account: value, sourceFingerprint: `configured-${value}`, value });
 const code = (expected: string) => (error: unknown) => error instanceof ForgeError && error.code === expected && !error.message.includes("synthetic");
 
+test("comment write uses the admitted GitLab destination with a fake HTTP transport", async (t) => {
+  const f = await setup(t);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+  t.after(() => runtime.dispose());
+  const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+  assert.ok(adapter.writePullRequest);
+  const permissions = await adapter.writePullRequest("pr.capabilities", key(f.repo), {}, credential("synthetic-A"), signal());
+  assert.ok(permissions && typeof permissions === "object" && "viewerPermissions" in permissions);
+  assert.ok(!(permissions as { viewerPermissions: { actions: string[] } }).viewerPermissions.actions.includes("merge"));
+  await f.configure({ mode: "pass", canMerge: true });
+  const allowed = await adapter.writePullRequest("pr.capabilities", key(f.repo), {}, credential("synthetic-A"), signal());
+  assert.ok((allowed as { viewerPermissions: { actions: string[] } }).viewerPermissions.actions.includes("merge"));
+  const requests: Array<{ url: string; method: string; redirect: RequestRedirect | undefined; authorization: string | null }> = [];
+  t.mock.method(globalThis, "fetch", async (url: RequestInfo | URL, init?: RequestInit) => {
+    requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect, authorization: new Headers(init?.headers).get("authorization") });
+    return new Response("{}", { status: 200 });
+  });
+  await adapter.writePullRequest("pr.comment", key(f.repo), { body: "hello" }, credential("synthetic-A"), signal());
+  const calls = (await f.calls()).filter((c) => c.args[1]?.includes("merge_requests/7/notes"));
+  assert.equal(calls.length, 0);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]?.url, "https://git.example.test:8443/api/v4/projects/team%2Frepo/merge_requests/7/notes");
+  assert.equal(requests[0]?.method, "POST");
+  assert.equal(requests[0]?.redirect, "manual");
+  assert.equal(requests[0]?.authorization, "Bearer synthetic-A");
+});
+
+test("GitLab actions never invoke an unproven CLI write", async (t) => {
+  const f = await setup(t);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+  t.after(() => runtime.dispose());
+  const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+  const before = (await f.calls()).length;
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async (_url: RequestInfo | URL, init?: RequestInit) => { requests++; assert.equal(init?.redirect, "manual"); return new Response("{}", { status: 200 }); });
+  await adapter.writePullRequest!("pr.run_action", key(f.repo), { action: "close" }, credential("synthetic-A"), signal());
+  assert.equal(requests, 1);
+  assert.equal((await f.calls()).length, before);
+  const result = await adapter.writePullRequest!("pr.capabilities", key(f.repo), {}, credential("synthetic-A"), signal()) as { capabilities: { actions: string[]; comment: boolean } };
+  assert.ok(result.capabilities.actions.includes("close"));
+  assert.equal(result.capabilities.comment, true);
+});
+
+test("GitLab disable auto merge uses one non-redirecting admitted API request", async (t) => {
+  const f = await setup(t);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+  t.after(() => runtime.dispose());
+  const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+  const requests: Array<{ url: string; method: string; redirect: RequestRedirect | undefined }> = [];
+  t.mock.method(globalThis, "fetch", async (url: RequestInfo | URL, init?: RequestInit) => {
+    requests.push({ url: String(url), method: init?.method ?? "GET", redirect: init?.redirect });
+    return new Response("{}", { status: 200 });
+  });
+  await adapter.writePullRequest!("pr.run_action", key(f.repo), { action: "disable-auto-merge" }, credential("synthetic-A"), signal());
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]?.url, "https://git.example.test:8443/api/v4/projects/team%2Frepo/merge_requests/7/cancel_merge_when_pipeline_succeeds");
+  assert.equal(requests[0]?.method, "POST");
+  assert.equal(requests[0]?.redirect, "manual");
+});
+
+test("GitLab pinned merge never invokes the CLI and sends the expected SHA once", async (t) => {
+  const f = await setup(t);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+  t.after(() => runtime.dispose());
+  const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+  const requests: Array<{ url: string; body: string | null; redirect: RequestRedirect | undefined }> = [];
+  t.mock.method(globalThis, "fetch", async (url: RequestInfo | URL, init?: RequestInit) => {
+    requests.push({ url: String(url), body: typeof init?.body === "string" ? init.body : null, redirect: init?.redirect });
+    return new Response("{}", { status: 200 });
+  });
+  await adapter.writePullRequest!("pr.run_action", key(f.repo), { action: "merge", mergeMethod: "squash", headSha: "abcdef123" }, credential("synthetic-A"), signal());
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]?.url, "https://git.example.test:8443/api/v4/projects/team%2Frepo/merge_requests/7/merge");
+  assert.equal(requests[0]?.redirect, "manual");
+  assert.deepEqual(JSON.parse(requests[0]!.body!), { sha: "abcdef123", squash: true, auto_merge: false });
+  assert.ok(!(await f.calls()).some((entry) => entry.args[0] === "mr"));
+});
+
 test("redirect gate covers GET and POST, refuses any cross-origin request and inconclusive or failed probes", async (t) => {
   const f = await setup(t);
   const binary = await resolveGitLabBinary(f.bin); assert.ok(binary);
@@ -190,3 +268,33 @@ test("missing CLI and failed activation remain unavailable", async (t) => {
   assert.match((await bound.status({}, signal())).detail ?? "", /unavailable/);
   await assert.rejects(bound.getPullRequest(key(f.repo), credential("synthetic-A"), signal()), code("unavailable"));
 });
+
+
+test("GitLab capabilities preserve reported and omitted auto-merge metadata", async (t) => {
+  const f = await setup(t);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+  t.after(() => runtime.dispose());
+  const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+  await f.configure({ mode: "pass", cliToken: "synthetic-cli", autoMerge: true });
+  const result = await adapter.writePullRequest!("pr.capabilities", key(f.repo), {}, credential("synthetic-A"), signal()) as Record<string, unknown>;
+  assert.equal(result.autoMergeEnabled, true);
+  assert.equal(result.autoMergeMethod, "squash");
+  assert.equal(Object.hasOwn(result, "workflowApprovalsRequired"), false);
+  assert.equal(Object.hasOwn(result, "accountId"), false);
+  await f.configure({ mode: "pass", cliToken: "synthetic-cli" });
+  const absent = await adapter.writePullRequest!("pr.capabilities", key(f.repo), {}, credential("synthetic-A"), signal()) as Record<string, unknown>;
+  assert.equal(Object.hasOwn(absent, "autoMergeEnabled"), false);
+  assert.equal(Object.hasOwn(absent, "autoMergeMethod"), false);
+});
+
+for (const [field, expected] of [["autoMergeEnabled", true], ["autoMergeMethod", "squash"]] as const) {
+  test(`GitLab capability field ${field}`, async (t) => {
+    const f = await setup(t);
+    const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+    t.after(() => runtime.dispose());
+    const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+    await f.configure({ mode: "pass", cliToken: "synthetic-cli", autoMerge: true });
+    const result = await adapter.writePullRequest!("pr.capabilities", key(f.repo), {}, credential("synthetic-A"), signal()) as Record<string, unknown>;
+    assert.equal(result[field], expected);
+  });
+}

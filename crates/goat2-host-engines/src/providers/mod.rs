@@ -149,6 +149,7 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
 
 pub mod routes;
 pub mod settings;
+mod usage_account;
 pub mod usage_ledger;
 pub mod workspace;
 use workspace::{WorkspaceInventory, merge_workspace};
@@ -266,6 +267,10 @@ pub struct State {
     workspaces: HashMap<String, Vec<WorkspaceInventory>>,
     workspace_generations: HashMap<(String, String), u64>,
     workspace_epochs: HashMap<String, u64>,
+    probe_catalog_epochs: HashMap<String, u64>,
+    /// Per (instance, cwd), the catalog a live session reported last (tests read it).
+    #[doc(hidden)]
+    pub live_catalogs: HashMap<(String, String), LiveCatalog>,
     workspace_sequence: u64,
     /// Latest sign-in state per instance (memory only: a flow does not survive a restart).
     auth: HashMap<String, ProviderAuthState>,
@@ -289,6 +294,11 @@ pub struct State {
     /// (launch arguments, say), so the row shows no limits until a session started after it
     /// reports.
     usage_epochs: HashMap<String, u64>,
+    /// Per instance, the account scope its limits are keyed with for the current usage epoch
+    /// (lane goat2_p6_fleet_usage): the signed-in email and the workspace id of the first probe
+    /// that named that email, kept until the account may change ([forget_usage]) or a probe names
+    /// another email, so a later probe that omits or adds the workspace never re-keys the row.
+    usage_scopes: HashMap<String, usage_account::Scope>,
     /// Per-instance generation, bumped by a settings change and by the start of each refresh: a
     /// probe result is applied only if its instance's generation did not move meanwhile.
     #[doc(hidden)]
@@ -307,6 +317,15 @@ pub struct State {
     /// Per instance, the host's machine-wide skill scan, kept apart from the driver's own list so
     /// a cwd snapshot inheriting the machine list never revives an older scan.
     host_skills: HashMap<String, Vec<goat2_contracts::ServerProviderSkill>>,
+}
+
+#[derive(Clone)]
+pub struct LiveCatalog {
+    producer: UsageProducer,
+    session_id: String,
+    checked_at: String,
+    commands: Vec<goat2_contracts::ServerProviderSlashCommand>,
+    skills: Vec<goat2_contracts::ServerProviderSkill>,
 }
 
 pub struct Providers {
@@ -416,12 +435,15 @@ impl Providers {
                 workspaces: HashMap::new(),
                 workspace_generations: HashMap::new(),
                 workspace_epochs: HashMap::new(),
+                probe_catalog_epochs: HashMap::new(),
+                live_catalogs: HashMap::new(),
                 workspace_sequence: 0,
                 auth: HashMap::new(),
                 installs: HashMap::new(),
                 usage: HashMap::new(),
                 usage_seq: 0,
                 usage_epochs: HashMap::new(),
+                usage_scopes: HashMap::new(),
                 gens: HashMap::new(),
                 row_gens: HashMap::new(),
                 ready: false,
@@ -857,7 +879,10 @@ impl Providers {
                 let Some(machine) = state.probes.get(&instance.instance_id).cloned() else {
                     return Ok(());
                 };
-                let inventories = state.workspaces.entry(instance.instance_id).or_default();
+                let inventories = state
+                    .workspaces
+                    .entry(instance.instance_id.clone())
+                    .or_default();
                 let previous = inventories
                     .iter()
                     .position(|item| item.snapshot.cwd == cwd)
@@ -865,8 +890,9 @@ impl Providers {
                 let mut inventory = merge_workspace(cwd, result, previous, &machine);
                 inventory.host_skills = cwd_skills;
                 inventories.push(inventory);
-                if inventories.len() > 16 {
-                    inventories.remove(0);
+                let evicted = (inventories.len() > 16).then(|| inventories.remove(0).snapshot.cwd);
+                if let Some(evicted) = evicted {
+                    state.live_catalogs.remove(&(instance.instance_id, evicted));
                 }
                 providers.publish_locked(&*host, &state);
                 Ok(())
@@ -955,7 +981,7 @@ impl Providers {
                 // never probed (it would fall back to the shared home's credentials).
                 // `route`: the model route the probe read (None: turned off, not probed or no
                 // route), recorded only when this probe's result is applied below.
-                let (probe, usage_update, target, machine_skills, route) = if !i.enabled {
+                let (mut probe, usage_update, target, machine_skills, route) = if !i.enabled {
                     (
                         status_only(ServerProviderState::Disabled, "Turned off in settings."),
                         ProbeUsageUpdate::Unchanged,
@@ -986,7 +1012,7 @@ impl Providers {
                 // The result is written and published as soon as it is in; sign-in methods
                 // come after (a slow methods call must not keep a finished check hidden: item 3
                 // review r5 P2).
-                let applied = {
+                let (applied, renewed_epoch) = {
                     let mut state = self.state.lock().expect("providers");
                     if let Some(pending) = pending {
                         pending.lock().expect("pending").remove(&id);
@@ -1004,8 +1030,32 @@ impl Providers {
                     let marker = state.probes.get(&id).is_some_and(holds_no_result);
                     let applied = state.gens.get(&id) == Some(&generation)
                         || (marker && row_gen < generation);
+                    let mut renewed_epoch = None;
                     if applied {
-                        state.probes.insert(id.clone(), sanitize_probe(probe));
+                        let epoch = state.workspace_epochs.get(&id).copied().unwrap_or(0);
+                        if i.enabled
+                            && state.probe_catalog_epochs.get(&id) == Some(&epoch)
+                            && let Some(previous) = state.probes.get(&id)
+                        {
+                            retain_missing_inventory(&mut probe, previous);
+                        }
+                        if probe.slash_commands.is_some() || probe.skills.is_some() {
+                            state.probe_catalog_epochs.insert(id.clone(), epoch);
+                        }
+                        let probe = sanitize_probe(probe);
+                        if usage_account::note_scope(&mut state.usage_scopes, &id, &probe) {
+                            // Signed in as someone else outside GOAT (a CLI sign-in): the limits
+                            // held are the previous account's, and so are a running session's
+                            // reports. A new epoch drops them; this probe read the new login, so
+                            // its own reading lands in the new epoch (when no other change raced).
+                            let before = state.usage_epochs.get(&id).copied().unwrap_or(0);
+                            forget_usage(&mut state, &id);
+                            let _ = usage_account::note_scope(&mut state.usage_scopes, &id, &probe);
+                            if before == usage_epoch {
+                                renewed_epoch = state.usage_epochs.get(&id).copied();
+                            }
+                        }
+                        state.probes.insert(id.clone(), probe);
                         state.host_skills.insert(id.clone(), machine_skills);
                         state.row_gens.insert(id.clone(), generation);
                         if turned_off {
@@ -1013,8 +1063,9 @@ impl Providers {
                         }
                     }
                     self.update_ready(&mut state);
-                    applied
+                    (applied, renewed_epoch)
                 };
+                let usage_epoch = renewed_epoch.unwrap_or(usage_epoch);
                 if applied {
                     match usage_update {
                         ProbeUsageUpdate::Snapshot(mut snap) => {
@@ -1158,10 +1209,14 @@ impl Providers {
             for (id, generation) in &generations {
                 let row_gen = state.row_gens.get(id).copied().unwrap_or(0);
                 if late.contains(id) && row_gen < *generation {
-                    state.probes.insert(
-                        id.clone(),
-                        status_only(ServerProviderState::Warning, CHECK_TIMED_OUT),
-                    );
+                    let mut marker = status_only(ServerProviderState::Warning, CHECK_TIMED_OUT);
+                    let epoch = state.workspace_epochs.get(id).copied().unwrap_or(0);
+                    if state.probe_catalog_epochs.get(id) == Some(&epoch)
+                        && let Some(previous) = state.probes.get(id)
+                    {
+                        retain_missing_inventory(&mut marker, previous);
+                    }
+                    state.probes.insert(id.clone(), marker);
                 }
             }
             // A refresh of one instance while another one's first probe is still running: that
@@ -1382,7 +1437,7 @@ impl Providers {
             .map_err(ProviderRefusal::Internal)?;
         // The signed-out account's rate limits are not this instance's any more (lane E read
         // of 9514279a23d, P2); dropped also if the agent's own sign-out fails.
-        forget_usage(&mut self.state.lock().expect("providers"), instance_id);
+        invalidate_probes(&mut self.state.lock().expect("providers"), instance_id);
         self.publish(host);
         let result = bounded(factory.auth_logout(&target)).await;
         // Re-probed in a task, also when the agent's own sign-out failed (the driver may have
@@ -2310,6 +2365,106 @@ impl Providers {
             .unwrap_or(0)
     }
 
+    pub fn workspace_epoch(&self, instance_id: &str) -> u64 {
+        self.state
+            .lock()
+            .expect("providers")
+            .workspace_epochs
+            .get(instance_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Records the catalog a live session reported for its host-resolved cwd (see
+    /// docs/part2/provider-wire.md): dropped when the settings epoch moved or an older process
+    /// or another session of the same thread wrote last.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_live_catalog(
+        &self,
+        host: &dyn ProvidersHost,
+        instance_id: &str,
+        cwd: &str,
+        epoch: u64,
+        producer: UsageProducer,
+        session_id: String,
+        commands: Vec<goat2_contracts::ServerProviderSlashCommand>,
+        skills: Vec<goat2_contracts::ServerProviderSkill>,
+    ) {
+        let mut state = self.state.lock().expect("providers");
+        if state
+            .workspace_epochs
+            .get(instance_id)
+            .copied()
+            .unwrap_or(0)
+            != epoch
+            || !state
+                .instances
+                .iter()
+                .any(|instance| instance.instance_id == instance_id && self.listed(instance))
+        {
+            return;
+        }
+        if cwd.is_empty() {
+            return;
+        }
+        let key = (instance_id.to_owned(), cwd.to_owned());
+        if state.live_catalogs.get(&key).is_some_and(|previous| {
+            previous.producer.thread == producer.thread
+                && (previous.producer.process_generation > producer.process_generation
+                    || (previous.producer.process_generation == producer.process_generation
+                        && previous.session_id != session_id))
+        }) {
+            return;
+        }
+        let checked_at = goat2_engine_api::now_rfc3339();
+        state.live_catalogs.insert(
+            key,
+            LiveCatalog {
+                producer,
+                session_id,
+                checked_at: checked_at.clone(),
+                commands: commands.clone(),
+                skills: skills.clone(),
+            },
+        );
+        // A cwd no workspace probe has scanned yet gets the host's machine-wide skills.
+        let machine_host_skills = state
+            .host_skills
+            .get(instance_id)
+            .cloned()
+            .unwrap_or_default();
+        let inventories = state.workspaces.entry(instance_id.to_owned()).or_default();
+        if let Some(index) = inventories.iter().position(|item| item.snapshot.cwd == cwd) {
+            let mut item = inventories.remove(index);
+            item.snapshot.checked_at = checked_at.clone();
+            inventories.push(item);
+        } else {
+            inventories.push(WorkspaceInventory {
+                snapshot: goat2_contracts::ServerProviderWorkspaceSnapshot {
+                    cwd: cwd.to_owned(),
+                    checked_at,
+                    slash_commands: commands,
+                    skills,
+                    slash_commands_pending: None,
+                },
+                commands_inherited: false,
+                skills_inherited: false,
+                host_skills: machine_host_skills,
+            });
+        }
+        let evicted = if inventories.len() > 16 {
+            Some(inventories.remove(0).snapshot.cwd)
+        } else {
+            None
+        };
+        if let Some(evicted) = evicted {
+            state
+                .live_catalogs
+                .remove(&(instance_id.to_owned(), evicted));
+        }
+        self.publish_locked(host, &state);
+    }
+
     /// The rate limits recorded last for this instance (any account), account id cleared: what
     /// the providers list shows.
     pub fn latest_usage(
@@ -2341,7 +2496,8 @@ impl Providers {
             let mut probe = sanitize_probe(probe.clone());
             let own_skills = probe.skills.take();
             let machine_skills = state.host_skills.get(&instance.instance_id);
-            probe.skills = merge_provider_skills(
+            probe.skills = row_skills(
+                &instance.driver,
                 machine_skills.cloned().unwrap_or_default(),
                 own_skills.clone(),
             );
@@ -2388,23 +2544,44 @@ impl Providers {
                                     snapshot.slash_commands =
                                         probe.slash_commands.clone().unwrap_or_default();
                                 }
-                                let own = if inventory.skills_inherited {
+                                let live = state
+                                    .live_catalogs
+                                    .get(&(instance.instance_id.clone(), snapshot.cwd.clone()));
+                                // A live session catalog is the driver's own list for its cwd;
+                                // the host's skills still come first (they win a name).
+                                let own = if let Some(live) = live {
+                                    snapshot.checked_at = live.checked_at.clone();
+                                    snapshot.slash_commands = live.commands.clone();
+                                    snapshot.slash_commands_pending = None;
+                                    Some(live.skills.clone())
+                                } else if inventory.skills_inherited {
                                     own_skills.clone()
                                 } else {
                                     Some(snapshot.skills)
                                 };
-                                snapshot.skills =
-                                    merge_provider_skills(inventory.host_skills.clone(), own)
-                                        .unwrap_or_default();
+                                snapshot.skills = row_skills(
+                                    &instance.driver,
+                                    inventory.host_skills.clone(),
+                                    own,
+                                )
+                                .unwrap_or_default();
                                 snapshot
                             })
                             .collect()
                     });
             let catalog_digest = {
                 use sha2::{Digest, Sha256};
+                let mut live: Vec<_> = state
+                    .live_catalogs
+                    .iter()
+                    .filter(|((id, _), _)| id == &instance.instance_id)
+                    .map(|((_, cwd), catalog)| (cwd, &catalog.commands, &catalog.skills))
+                    .collect();
+                live.sort_by(|a, b| a.0.cmp(b.0));
                 let inventory = serde_json::to_vec(&(
                     probe.slash_commands.as_deref().unwrap_or_default(),
                     probe.skills.as_deref().unwrap_or_default(),
+                    live,
                 ))
                 .expect("provider inventories serialize");
                 Some(format!("{:x}", Sha256::digest(inventory)))
@@ -2415,6 +2592,7 @@ impl Providers {
                 &probe,
                 host.plan_mode_enabled(),
             );
+            let usage = wire_usage_in(state, &instance.instance_id, &instance.driver, &probe);
             out.push(ServerProviderEntry {
                 show_interaction_mode_toggle: plan_mode.supported,
                 plan_mode,
@@ -2430,7 +2608,7 @@ impl Providers {
                 probe,
                 auth_flow: state.auth.get(&instance.instance_id).cloned(),
                 install: state.installs.get(&instance.driver).cloned(),
-                usage: latest_usage_in(state, &instance.instance_id).map(Into::into),
+                usage,
                 // Names only: values (paths, secrets) never go on the frame.
                 // `readMiniMaxCodeQuota` is exposed iff enabled (`"true"`), so the UI toggle
                 // matches host polling behavior 1:1 even if `"false"` was stored.
@@ -2595,6 +2773,8 @@ pub fn invalidate_probes(state: &mut State, instance_id: &str) {
         .workspace_epochs
         .entry(instance_id.to_owned())
         .or_default() += 1;
+    state.live_catalogs.retain(|(id, _), _| id != instance_id);
+    state.probe_catalog_epochs.remove(instance_id);
     state.workspaces.remove(instance_id);
     state
         .workspace_generations
@@ -2621,6 +2801,101 @@ pub fn invalidate_probes(state: &mut State, instance_id: &str) {
     forget_usage(state, instance_id);
 }
 
+/// Drivers whose engine runs a `$name` from its own list natively (Claude, v1
+/// ClaudeSkillDispatch.ts:23-35 over the provider's skills), so their own skills win a name on
+/// the row as on the send path; for every other driver the host's skills win, as on theirs.
+const NATIVE_SKILL_DRIVERS: &[&str] = &["claudeAgent"];
+
+/// A row's (or workspace snapshot's) skills: the host's and the driver's own, with the side that
+/// owns a name on this driver's send path first.
+fn row_skills(
+    driver: &str,
+    host: Vec<goat2_contracts::ServerProviderSkill>,
+    own: Option<Vec<goat2_contracts::ServerProviderSkill>>,
+) -> Option<Vec<goat2_contracts::ServerProviderSkill>> {
+    match own {
+        Some(own) if NATIVE_SKILL_DRIVERS.contains(&driver) => {
+            merge_provider_skills(own, Some(host))
+        }
+        own => merge_provider_skills(host, own),
+    }
+}
+
+fn retain_missing_inventory(next: &mut ProviderProbeResult, previous: &ProviderProbeResult) {
+    if next.slash_commands.is_none() {
+        next.slash_commands.clone_from(&previous.slash_commands);
+    }
+    if next.skills.is_none() {
+        next.skills.clone_from(&previous.skills);
+    }
+}
+
+#[cfg(test)]
+mod retain_inventory_tests {
+    use super::*;
+    use goat2_contracts::{ServerProviderSkill, ServerProviderSlashCommand};
+
+    fn command(name: &str) -> ServerProviderSlashCommand {
+        ServerProviderSlashCommand {
+            name: name.into(),
+            description: None,
+            input: None,
+        }
+    }
+    fn skill(name: &str) -> ServerProviderSkill {
+        ServerProviderSkill {
+            name: name.into(),
+            description: None,
+            path: format!("/{name}"),
+            scope: None,
+            enabled: true,
+            display_name: None,
+            short_description: None,
+            user_invocation_only: None,
+            user_invocable: None,
+        }
+    }
+
+    #[test]
+    fn claude_rows_let_their_own_skill_win_a_name_and_others_let_the_host_win() {
+        let mut host = skill("review");
+        host.path = "/host/review".into();
+        let mut own = skill("review");
+        own.path = "/claude/review".into();
+        let claude = row_skills(
+            "claudeAgent",
+            vec![host.clone(), skill("host-only")],
+            Some(vec![own.clone()]),
+        )
+        .unwrap();
+        assert_eq!(claude, vec![own.clone(), skill("host-only")]);
+        let codex = row_skills("codex", vec![host.clone()], Some(vec![own.clone()])).unwrap();
+        assert_eq!(codex, vec![host.clone()]);
+        // No list of its own (a failed or unsupported discovery): the host's skills only.
+        assert_eq!(
+            row_skills("claudeAgent", vec![host.clone()], None),
+            Some(vec![host])
+        );
+        assert_eq!(row_skills("claudeAgent", vec![], None), None);
+    }
+
+    #[test]
+    fn machine_probe_missing_inventory_preserves_previous_but_empty_clears() {
+        let mut previous = status_only(ServerProviderState::Ready, "");
+        previous.slash_commands = Some(vec![command("compact")]);
+        previous.skills = Some(vec![skill("review")]);
+        let mut failed = status_only(ServerProviderState::Warning, "discovery failed");
+        retain_missing_inventory(&mut failed, &previous);
+        assert_eq!(failed.slash_commands, previous.slash_commands);
+        assert_eq!(failed.skills, previous.skills);
+        let mut empty = status_only(ServerProviderState::Ready, "");
+        empty.slash_commands = Some(vec![]);
+        empty.skills = Some(vec![]);
+        retain_missing_inventory(&mut empty, &previous);
+        assert_eq!(empty.slash_commands, Some(vec![]));
+        assert_eq!(empty.skills, Some(vec![]));
+    }
+}
 /// The engine session that reported rate limits: its thread and engine process generation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageProducer {
@@ -2642,6 +2917,7 @@ fn forget_usage(state: &mut State, instance_id: &str) {
     state
         .usage
         .retain(|(instance, _), _| instance != instance_id);
+    state.usage_scopes.remove(instance_id);
     *state
         .usage_epochs
         .entry(instance_id.to_owned())
@@ -2668,6 +2944,30 @@ fn latest_usage_in(
             account_id: None,
             ..usage.clone()
         })
+}
+
+/// The providers-list usage of an instance: the latest limits, account id cleared, with the
+/// account key and masked label of lane goat2_p6_fleet_usage's identity rule
+/// ([usage_account::identity]).
+fn wire_usage_in(
+    state: &State,
+    instance_id: &str,
+    driver: &str,
+    probe: &goat2_contracts::ProviderProbeResult,
+) -> Option<goat2_contracts::ProviderWireUsage> {
+    let mut wire: goat2_contracts::ProviderWireUsage = latest_usage_in(state, instance_id)?.into();
+    // Every account id the driver reported with this instance's limits, with its arrival order.
+    let reported = state
+        .usage
+        .iter()
+        .filter(|((instance, _), _)| instance == instance_id)
+        .map(|((_, account), (seq, _, _))| (*seq, account.as_deref()));
+    let workspace = usage_account::workspace(state.usage_scopes.get(instance_id), probe);
+    if let Some(id) = usage_account::identity(reported, driver, probe, workspace) {
+        wire.account_key = Some(id.key);
+        wire.account_label = Some(id.label);
+    }
+    Some(wire)
 }
 
 fn save(path: &Path, instances: &[ProviderInstance]) -> std::io::Result<()> {

@@ -1128,7 +1128,7 @@ it("streams computer_use_state pushes and routes stop/resume computer-use RPCs",
     },
     { type: "computer_use_state", emergencyStopped: false },
   ]);
-  expect(host.sent.map((f) => f.type)).toEqual(["stop_computer_use", "resume_computer_use"]);
+  expect(host.sent.map((f) => f.type).filter((type) => type !== "subscribe_host_status" && type !== "unsubscribe")).toEqual(["stop_computer_use", "resume_computer_use"]);
 });
 
 it("advertises threadSnapshotPagination + threadResumeCompletionMarker on initialConfig and exposes awaitingReply", async () => {

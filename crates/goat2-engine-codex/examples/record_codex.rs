@@ -38,6 +38,7 @@ fn spec(
     resume: Option<goat2_contracts::EngineRef>,
 ) -> SessionSpec {
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::new("goat-thread-1"),
         engine: EngineConfig {
             interaction_mode: None,
@@ -81,6 +82,11 @@ fn settings(model: &str, mode: RuntimeMode) -> TurnSettings {
 
 fn input(id: &str, text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
+        kind: goat2_engine_api::EngineInputKind::Prompt,
         input_id: InputId::new(id),
         text: text.into(),
         attachments: Vec::new(),

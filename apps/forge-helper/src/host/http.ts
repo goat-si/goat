@@ -1,7 +1,9 @@
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Context from "effect/Context";
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { HostRequestContext } from "./settings.ts";
 
 // The fetch layer alone follows redirects by default. Force manual mode on every hop,
 // and never let a caller's RequestInit or Fetch reference override this boundary.
@@ -37,7 +39,16 @@ export function makeHttpClient(): HttpClient.HttpClient {
           return Effect.andThen(discard, loop(HttpClientRequest.setUrl(request, next), next, hops + 1));
         }),
       );
-    return loop(HttpClientRequest.setUrl(original, initialUrl), initialUrl, 0);
+    return Effect.withFiber((fiber) => {
+      const noWriteReplay = Context.getOrUndefined(fiber.context, HostRequestContext)?.noWriteReplay === true;
+      if (!noWriteReplay) return loop(HttpClientRequest.setUrl(original, initialUrl), initialUrl, 0);
+      return base.execute(HttpClientRequest.setUrl(original, initialUrl)).pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+        Effect.provideService(FetchHttpClient.Fetch, fetch),
+        Effect.mapError(() => refused()),
+        Effect.flatMap((response) => redirectCodes.has(response.status) ? Effect.fail(refused()) : Effect.succeed(response)),
+      );
+    });
   });
 }
 export const httpLayer = () => Layer.succeed(HttpClient.HttpClient, makeHttpClient());

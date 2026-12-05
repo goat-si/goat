@@ -855,6 +855,37 @@ async fn h2_declined_or_unknown_start_preserves_pending_handoff_and_retries_on_f
 }
 
 #[tokio::test]
+async fn pi_and_omo_leading_space_compact_defers_handoff() {
+    for driver in [EngineDriver::Pi, EngineDriver::Omo] {
+        let (host, fake, _dir) = setup(FakeScript::default()).await;
+        let id = started_thread(&host).await;
+        eventually("run 1 done", || idle_after(&host, &id, 1)).await;
+        fake.set_driver(driver);
+        host.command(change(&id, "switch", "codex-2"))
+            .await
+            .unwrap();
+        host.command(send_text(&id, "compact", "  /compact"))
+            .await
+            .unwrap();
+        eventually("compact done", || idle_after(&host, &id, 2)).await;
+        assert_eq!(fake.turn_texts(&id).last().unwrap(), "  /compact");
+        assert!(host.store().card(&id).unwrap().handoff_pending.is_some());
+        assert!(handoff_items(&host, &id).is_empty());
+        host.command(send_text(&id, "next", "actual question"))
+            .await
+            .unwrap();
+        eventually("next done", || idle_after(&host, &id, 3)).await;
+        assert!(
+            fake.turn_texts(&id)
+                .last()
+                .unwrap()
+                .contains("Context handoff (full_thread_summary):")
+        );
+        assert!(host.store().card(&id).unwrap().handoff_pending.is_none());
+    }
+}
+
+#[tokio::test]
 async fn h2_defers_inline_handoff_for_compact_slash_command_until_next_regular_turn() {
     let (host, fake, _dir) = setup(FakeScript::default()).await;
     let id = started_thread(&host).await;

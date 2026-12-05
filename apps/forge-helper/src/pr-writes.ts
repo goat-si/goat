@@ -1,0 +1,144 @@
+// Request shapes and limits adapted from v1 packages/contracts/src/pullRequest.ts:838-969.
+import { ForgeError, hasOnlyKeys, isObject } from "./protocol.ts";
+import { isSummary, parsePullRequestRequest } from "./validation.ts";
+import type { PullRequestViewerPermissions } from "../../web/src/v1/packages/contracts/src/pullRequest.ts";
+
+/** Explicitly narrow unreported write permissions so the client and host agree. */
+export function failClosedPermissions(viewer: PullRequestViewerPermissions): PullRequestViewerPermissions {
+  return { ...viewer, labels: viewer.labels === true, editChangeRequest: viewer.editChangeRequest === true,
+    maintainerEdits: viewer.maintainerEdits === true };
+}
+
+// Adapted from v1 apps/server/src/pullRequest/pullRequestHold.ts:1-40.
+export async function pullRequestHoldReason(detail: { isDraft: boolean; labels: ReadonlyArray<{ name: string }>; body: string }): Promise<"draft" | "label" | "description" | null> {
+  if (detail.isDraft) return "draft";
+  const holds = new Set(["hold", "on-hold", "do-not-merge", "dont-merge"]);
+  if (detail.labels.some(({ name }) => holds.has(name.trim().toLowerCase().replaceAll(/['’]/g, "").replaceAll(/[^a-z0-9]+/g, "-").replaceAll(/^-|-$/g, "")))) return "label";
+  const { markdownTextLines } = await import("./markdown-text-lines.ts");
+  return markdownTextLines(detail.body).some((line) => /^HOLD\b/u.test(line)) ? "description" : null;
+}
+
+const fields = {
+  "pr.capabilities": [],
+  "pr.routing_identity": [],
+  "pr.merge_hold": [],
+  "pr.run_action": ["action", "headSha", "mergeMethod", "updateMethod", "stackNumber", "expectedStackHeads", "replyWithSummary"],
+  "pr.update": ["title", "body", "maintainerCanModify"],
+  "pr.comment": ["body"],
+  "pr.update_comment": ["commentId", "kind", "body"],
+  "pr.submit_review": ["expectedHeadSha", "verdict", "body", "comments", "revision"],
+  "pr.reply_thread": ["threadId", "body"],
+  "pr.set_thread_resolution": ["threadId", "resolved"],
+  "pr.set_reaction": ["subjectId", "content", "reacted"],
+  "pr.reviewer_candidates": ["query"],
+  "pr.request_reviewers": ["reviewers", "requested"],
+  "pr.label_candidates": [],
+  "pr.set_labels": ["labels", "applied"],
+} as const;
+export type WriteMethod = keyof typeof fields;
+/** Refusal proved before a provider mutation is invoked. */
+export class WritePreconditionError extends Error {}
+export function isWriteMethod(method: string): method is WriteMethod { return Object.hasOwn(fields, method); }
+export function isMutationMethod(method: string): boolean {
+  return isWriteMethod(method) && !["pr.capabilities", "pr.routing_identity", "pr.merge_hold", "pr.reviewer_candidates", "pr.label_candidates"].includes(method);
+}
+// Exact mutations lifted from v1 source-control-gitlab/src/server/gitLabRequestChanges.ts:8-16.
+export function isAdmittedGitLabReviewMutation(query: string, variables: unknown, key: { repository: string; number: number }): boolean {
+  if (!isObject(variables) || variables.projectPath !== key.repository || variables.iid !== String(key.number)) return false;
+  const compact = query.replace(/\s+/gu, "");
+  const request = "mutation($projectPath:ID!,$iid:String!){mergeRequestRequestChanges(input:{projectPath:$projectPath,iid:$iid}){errors}}";
+  const reviewer = "mutation($projectPath:ID!,$iid:String!,$reviewers:[String!]!){mergeRequestSetReviewers(input:{projectPath:$projectPath,iid:$iid,reviewerUsernames:$reviewers,operationMode:APPEND}){errors}}";
+  if (compact === request) return hasOnlyKeys(variables, ["projectPath", "iid"]);
+  return compact === reviewer && hasOnlyKeys(variables, ["projectPath", "iid", "reviewers"]) && Array.isArray(variables.reviewers) && variables.reviewers.length === 1 && nonempty(variables.reviewers[0]);
+}
+export function isWriteResult(method: WriteMethod, result: unknown): boolean {
+  if (!isObject(result)) return false;
+  if (method === "pr.routing_identity") return hasOnlyKeys(result, ["accountId", "viewer"]) && nonempty(result.accountId) && nonempty(result.viewer);
+  if (method === "pr.merge_hold") return hasOnlyKeys(result, ["reason"]) && (result.reason === null || oneOf(result.reason, ["draft", "label", "description"]));
+  if (method === "pr.capabilities") return hasOnlyKeys(result, ["capabilities", "viewerPermissions", "accountId", "autoMergeEnabled", "autoMergeMethod", "workflowApprovalsRequired"]) && capabilities(result.capabilities) && permissions(result.viewerPermissions) && optional(result, "accountId", (v) => nonempty(v, 512)) && optional(result, "autoMergeEnabled", bool) && optional(result, "autoMergeMethod", (v) => oneOf(v, ["merge", "squash", "rebase", "fast-forward"])) && optional(result, "workflowApprovalsRequired", (v) => Number.isInteger(v) && typeof v === "number" && v >= 0 && v <= 4294967295);
+  if (method === "pr.reviewer_candidates" || method === "pr.label_candidates") return hasOnlyKeys(result, ["candidates", "truncated"]) && Array.isArray(result.candidates) && result.candidates.every(method === "pr.reviewer_candidates" ? reviewer : label) && typeof result.truncated === "boolean";
+  if (method === "pr.run_action") return hasOnlyKeys(result, ["summary"]) && (!Object.hasOwn(result, "summary") || isSummary(result.summary));
+  return hasOnlyKeys(result, []);
+}
+const text = (value: unknown, max = Infinity): value is string => typeof value === "string" && value.length <= max;
+const nonempty = (value: unknown, max = Infinity): value is string => text(value, max) && value.length > 0 && value === value.trim();
+const comment = (value: unknown): value is string => text(value, 65_536) && value.length > 0;
+const oneOf = (value: unknown, values: readonly string[]) => typeof value === "string" && values.includes(value);
+const positive = (value: unknown) => Number.isSafeInteger(value) && (value as number) > 0;
+const optional = (input: Record<string, unknown>, key: string, check: (value: unknown) => boolean) => !Object.hasOwn(input, key) || check(input[key]);
+const bool = (value: unknown) => typeof value === "boolean";
+const strings = (value: unknown) => Array.isArray(value) && value.every((v) => typeof v === "string");
+const nullableString = (value: unknown) => value === null || typeof value === "string";
+function capabilities(v: unknown): boolean {
+  if (!isObject(v) || !hasOnlyKeys(v, ["diff", "comment", "actions", "mergeMethods", "expectedHeadMergeMethods", "deleteBranch", "updateMethods", "search", "reactions", "viewedFiles", "review", "reviewers", "edit", "stacks", "stackActions", "labels", "mentions", "referenceSigils", "checksAlwaysReport", "withheldFileDiff"])) return false;
+  if (!bool(v.diff) || !bool(v.comment) || !strings(v.actions) || !strings(v.mergeMethods) || !bool(v.search) || !isObject(v.review) || !isObject(v.reviewers)) return false;
+  const r = v.review, reviewers = v.reviewers;
+  return hasOnlyKeys(r, ["inlineComment", "rangeComment", "reply", "resolve", "verdicts"]) && bool(r.inlineComment) && optional(r, "rangeComment", bool) && bool(r.reply) && bool(r.resolve) && strings(r.verdicts) &&
+    hasOnlyKeys(reviewers, ["request", "listCandidates", "searchCandidates"]) && bool(reviewers.request) && bool(reviewers.listCandidates) && optional(reviewers, "searchCandidates", bool) &&
+    ["expectedHeadMergeMethods", "updateMethods", "referenceSigils"].every((k) => optional(v, k, strings)) &&
+    ["deleteBranch", "reactions", "stacks", "stackActions", "labels", "mentions", "checksAlwaysReport", "withheldFileDiff"].every((k) => optional(v, k, bool)) &&
+    optional(v, "viewedFiles", (x) => oneOf(x, ["host", "environment"])) && optional(v, "edit", (x) => isObject(x) && hasOnlyKeys(x, ["changeRequest", "comment", "maintainerEdits"]) && bool(x.changeRequest) && bool(x.comment) && optional(x, "maintainerEdits", bool));
+}
+function permissions(v: unknown): boolean {
+  return isObject(v) && hasOnlyKeys(v, ["stackRebase", "actions", "comment", "resolve", "verdicts", "requestReviewers", "updateMethods", "labels", "editChangeRequest", "maintainerEdits"]) &&
+    strings(v.actions) && bool(v.comment) && bool(v.resolve) && strings(v.verdicts) && bool(v.requestReviewers) &&
+    ["stackRebase", "labels", "editChangeRequest", "maintainerEdits"].every((k) => optional(v, k, bool)) && optional(v, "updateMethods", strings);
+}
+function reviewer(v: unknown): boolean {
+  return isObject(v) && hasOnlyKeys(v, ["id", "kind", "isRequested", "login", "name", "avatarUrl", "isBot"]) && nonempty(v.id) && oneOf(v.kind, ["user", "team"]) && bool(v.isRequested) && nonempty(v.login) && Object.hasOwn(v, "name") && nullableString(v.name) && Object.hasOwn(v, "avatarUrl") && nullableString(v.avatarUrl) && optional(v, "isBot", bool);
+}
+function label(v: unknown): boolean {
+  return isObject(v) && hasOnlyKeys(v, ["name", "color", "description", "isApplied"]) && nonempty(v.name) && Object.hasOwn(v, "color") && nullableString(v.color) && Object.hasOwn(v, "description") && nullableString(v.description) && bool(v.isApplied);
+}
+
+function position(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  if (value.kind === "added") return hasOnlyKeys(value, ["kind", "newLine"]) && positive(value.newLine);
+  if (value.kind === "deleted") return hasOnlyKeys(value, ["kind", "oldLine"]) && positive(value.oldLine);
+  return value.kind === "context" && hasOnlyKeys(value, ["kind", "oldLine", "newLine", "side"]) &&
+    positive(value.oldLine) && positive(value.newLine) && oneOf(value.side, ["left", "right"]);
+}
+function draft(value: unknown): boolean {
+  return isObject(value) && hasOnlyKeys(value, ["path", "oldPath", "position", "startPosition", "body"]) &&
+    nonempty(value.path) && optional(value, "oldPath", nonempty) && position(value.position) &&
+    optional(value, "startPosition", position) && comment(value.body);
+}
+
+export function parseWriteRequest(method: WriteMethod, value: unknown) {
+  if (!isObject(value) || !hasOnlyKeys(value, ["cwd", "host", "repository", "number", "credential", "pauses", ...fields[method]])) throw new ForgeError("bad_request");
+  const { cwd, host, repository, number, credential, pauses } = value;
+  const parsed = parsePullRequestRequest({ cwd, host, repository, number, ...(Object.hasOwn(value, "credential") ? { credential } : {}), ...(Object.hasOwn(value, "pauses") ? { pauses } : {}) });
+  if (!parsed.context.credential) throw new ForgeError("unauthenticated");
+  const input: Record<string, unknown> = {};
+  for (const field of fields[method]) if (Object.hasOwn(value, field)) input[field] = value[field];
+  let valid = true;
+  switch (method) {
+    case "pr.run_action":
+      valid = oneOf(input.action, ["merge", "ready", "draft", "close", "reopen", "delete-branch", "update-branch", "enable-auto-merge", "disable-auto-merge", "revert", "approve-workflows"]) &&
+        optional(input, "headSha", nonempty) && optional(input, "mergeMethod", (v) => oneOf(v, ["merge", "squash", "rebase", "fast-forward"])) &&
+        optional(input, "updateMethod", (v) => oneOf(v, ["merge", "rebase"])) && optional(input, "stackNumber", positive) &&
+        optional(input, "expectedStackHeads", (v) => Array.isArray(v) && v.every((item) => isObject(item) && hasOnlyKeys(item, ["number", "headSha"]) && positive(item.number) && nonempty(item.headSha))) &&
+        optional(input, "replyWithSummary", (v) => v === true); break;
+    case "pr.update": valid = optional(input, "title", (v) => nonempty(v, 1024)) && optional(input, "body", (v) => text(v, 65_536)) && optional(input, "maintainerCanModify", bool) && Object.keys(input).length > 0; break;
+    case "pr.comment": valid = comment(input.body); break;
+    case "pr.update_comment": valid = nonempty(input.commentId) && oneOf(input.kind, ["issue-comment", "review-comment"]) && comment(input.body); break;
+    case "pr.submit_review": valid = optional(input, "expectedHeadSha", nonempty) && oneOf(input.verdict, ["comment", "approve", "request-changes"]) && text(input.body, 65_536) && Array.isArray(input.comments) && input.comments.every(draft) && optional(input, "revision", (v) => isObject(v) && hasOnlyKeys(v, ["baseSha", "headSha"]) && nonempty(v.headSha) && optional(v, "baseSha", nonempty)); break;
+    case "pr.reply_thread": valid = nonempty(input.threadId) && comment(input.body); break;
+    case "pr.set_thread_resolution": valid = nonempty(input.threadId) && bool(input.resolved); break;
+    case "pr.set_reaction": valid = optional(input, "subjectId", nonempty) && oneOf(input.content, ["thumbs-up", "thumbs-down", "laugh", "hooray", "confused", "heart", "rocket", "eyes"]) && bool(input.reacted); break;
+    case "pr.reviewer_candidates": valid = optional(input, "query", (v) => nonempty(v, 100)); break;
+    case "pr.request_reviewers": valid = Array.isArray(input.reviewers) && input.reviewers.length >= 1 && input.reviewers.length <= 25 && input.reviewers.every((v) => isObject(v) && hasOnlyKeys(v, ["id", "kind"]) && nonempty(v.id) && oneOf(v.kind, ["user", "team"])) && bool(input.requested); break;
+    case "pr.set_labels": valid = Array.isArray(input.labels) && input.labels.length >= 1 && input.labels.length <= 25 && input.labels.every((v) => nonempty(v)) && bool(input.applied); break;
+  }
+  if (!valid) throw new ForgeError("bad_request");
+  // v1 PullRequestService.ts:1667-1681 refuses head guards on other actions or stacks.
+  if (method === "pr.run_action" && Object.hasOwn(input, "headSha") &&
+      (!oneOf(input.action, ["merge", "enable-auto-merge"]) || Object.hasOwn(input, "stackNumber"))) {
+    throw new ForgeError("write_precondition");
+  }
+  // v1 PullRequestService.ts:2019 refuses revision-specific reviews outside GitHub.
+  if (method === "pr.submit_review" && Object.hasOwn(input, "revision") && parsed.context.credential.provider !== "github") {
+    throw new ForgeError("write_precondition");
+  }
+  return { ...parsed, input };
+}

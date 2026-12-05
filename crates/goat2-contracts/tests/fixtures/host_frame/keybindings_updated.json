@@ -1,0 +1,9 @@
+{
+  "type": "keybindings_updated",
+  "rules": [
+    {
+      "command": "sidebar.toggle",
+      "key": "mod+shift+l"
+    }
+  ]
+}

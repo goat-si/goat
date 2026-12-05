@@ -5,9 +5,11 @@
 //!
 //! Every GOAT 2 host updates only itself, so the update runs where the files are, on macOS,
 //! Linux and Windows alike, and never over another machine's running work. A machine updates
-//! only while it has no busy thread. An OpenCodex Child follows its Home: it takes the Home's
-//! on/off settings and moves OpenCodex and its GOAT 2 server only to the version the Home
-//! already runs, which also keeps the Child's protocol inside what its Home serves.
+//! only while it has no busy thread. An OpenCodex Child follows its Home for OpenCodex and the
+//! provider CLIs: it takes the Home's runtime switch and moves OpenCodex only to the version the
+//! Home already runs. The GOAT 2 server is not an OpenCodex matter: like GOAT 1's server loop
+//! (autoUpdate.ts:104-216, which reads only `automaticServerUpdates`), it follows this machine's
+//! own server switch whatever its OpenCodex role, and a failing runtime never holds it back.
 //!
 //! Pure: no clock, no I/O. The host feeds it what it observed and executes what it returns.
 
@@ -96,9 +98,12 @@ pub enum Held {
     /// A Home waits to restart OpenCodex until none of its Children is working (GOAT 1 moves a
     /// Home only in a window where every Child is idle, opencodexUpdatePlan.ts:90-99).
     WaitingForChildren,
-    /// OpenCodex is installed but its Home/Child role could not be read: OpenCodex and the server
-    /// are never updated on a guess (this could be a Child running ahead of its Home).
+    /// OpenCodex is installed but its Home/Child role could not be read: OpenCodex is never
+    /// updated on a guess (this could be a Child running ahead of its Home).
     RoleUnknown,
+    /// This target failed recently and waits until then before it is tried again; other targets
+    /// of the same machine go on.
+    BackingOff { until_ms: u64 },
 }
 
 /// Why nothing runs this round.
@@ -124,15 +129,19 @@ pub struct Plan {
     pub wait: Option<Wait>,
 }
 
-/// The switches a machine follows: a Child takes its Home's; a Child that cannot read them
-/// updates nothing (fail closed: its Home may have turned updates off).
+/// The switches a machine follows: a Child takes its Home's runtime switch, and a Child that
+/// cannot read it updates no runtime (fail closed: its Home may have turned them off). The server
+/// switch is always the machine's own (GOAT 1 `automaticServerUpdates` is per server).
 #[must_use]
 pub fn effective_switches(own: Switches, role: Option<Role>, home: Option<Switches>) -> Switches {
     match (role, home) {
-        (Some(Role::Child), Some(home)) => home,
+        (Some(Role::Child), Some(home)) => Switches {
+            runtimes: home.runtimes,
+            servers: own.servers,
+        },
         (Some(Role::Child), None) => Switches {
             runtimes: false,
-            servers: false,
+            servers: own.servers,
         },
         _ => own,
     }
@@ -149,9 +158,6 @@ pub struct Context<'a> {
     /// For a Home: threads working on all its Children together; None when any Child's activity
     /// is unknown.
     pub children_busy: Option<u32>,
-    /// OpenCodex is installed here: with an unreadable role this machine may be a Child, so its
-    /// Home-ordered updates (OpenCodex and the server) wait.
-    pub opencodex_installed: bool,
 }
 
 /// Decides one round for this machine.
@@ -168,7 +174,6 @@ pub fn plan_round(
         role,
         home,
         children_busy,
-        opencodex_installed,
     } = *context;
     let mut plan = Plan {
         apply: Vec::new(),
@@ -179,6 +184,7 @@ pub fn plan_round(
         plan.wait = Some(Wait::Off);
         return plan;
     }
+    let mut backing_off: Vec<(Candidate, Held)> = Vec::new();
     for candidate in candidates {
         let on = match candidate.kind {
             ItemKind::Server => switches.servers,
@@ -193,10 +199,7 @@ pub fn plan_round(
             Some(Held::SwitchedOff)
         } else if attempts >= MAX_ATTEMPTS_PER_TARGET {
             Some(Held::GaveUp { attempts })
-        } else if role.is_none()
-            && (candidate.kind == ItemKind::OpenCodex
-                || (candidate.kind == ItemKind::Server && opencodex_installed))
-        {
+        } else if role.is_none() && candidate.kind == ItemKind::OpenCodex {
             Some(Held::RoleUnknown)
         } else if role == Some(Role::Child) && !home_runs(home, candidate) {
             Some(Held::WaitingForHome)
@@ -205,6 +208,14 @@ pub fn plan_round(
             && children_busy != Some(0)
         {
             Some(Held::WaitingForChildren)
+        } else if attempts > 0 && now_ms < memory.not_before_ms {
+            backing_off.push((
+                candidate.clone(),
+                Held::BackingOff {
+                    until_ms: memory.not_before_ms,
+                },
+            ));
+            continue;
         } else {
             None
         };
@@ -213,13 +224,15 @@ pub fn plan_round(
             None => plan.apply.push(candidate.clone()),
         }
     }
-    if plan.apply.is_empty() {
+    if plan.apply.is_empty() && backing_off.is_empty() {
         return plan;
     }
+    let only_backing_off = plan.apply.is_empty();
+    plan.held.extend(backing_off);
     let wait = match busy_threads {
         None => Some(Wait::ActivityUnknown),
         Some(threads) if threads > 0 => Some(Wait::Busy { threads }),
-        Some(_) if now_ms < memory.not_before_ms => Some(Wait::BackingOff {
+        Some(_) if only_backing_off => Some(Wait::BackingOff {
             until_ms: memory.not_before_ms,
         }),
         Some(_) => None,
@@ -231,12 +244,12 @@ pub fn plan_round(
     plan
 }
 
-/// A Child moves OpenCodex and its server only to the version its Home already runs.
+/// A Child moves OpenCodex only to the version its Home already runs.
 fn home_runs(home: Option<&HomeView>, candidate: &Candidate) -> bool {
     let home_version = match candidate.kind {
-        ItemKind::ProviderCli => return true,
+        // The server is not ordered by OpenCodex roles (module docs).
+        ItemKind::ProviderCli | ItemKind::Server => return true,
         ItemKind::OpenCodex => home.and_then(|h| h.opencodex_version.as_deref()),
-        ItemKind::Server => home.and_then(|h| h.server_version.as_deref()),
     };
     home_version.is_some_and(|v| same_version(v, &candidate.to_version))
 }
@@ -257,7 +270,9 @@ pub fn backoff_ms(attempts: u32) -> u64 {
 }
 
 /// Records the outcome of one round's updates: a success clears its target's failures, a failure
-/// counts against its target and backs the whole machine off.
+/// counts against its target and sets when failed targets may run again. A round without a new
+/// failure keeps that time while other targets still have failures (a server success never cuts a
+/// failing runtime's backoff short).
 pub fn record_round(memory: &mut Memory, outcomes: &[(Candidate, bool)], now_ms: u64) {
     let mut worst = 0;
     for (candidate, ok) in outcomes {
@@ -276,10 +291,12 @@ pub fn record_round(memory: &mut Memory, outcomes: &[(Candidate, bool)], now_ms:
         let id = key.rsplit_once('@').map_or(key.as_str(), |(id, _)| id);
         !live.contains(&id.to_owned()) || outcomes.iter().any(|(c, _)| &target_key(c) == key)
     });
-    memory.not_before_ms = if worst == 0 {
+    memory.not_before_ms = if worst > 0 {
+        now_ms.saturating_add(backoff_ms(worst))
+    } else if memory.failures.is_empty() {
         0
     } else {
-        now_ms.saturating_add(backoff_ms(worst))
+        memory.not_before_ms
     };
 }
 

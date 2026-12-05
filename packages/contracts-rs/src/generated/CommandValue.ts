@@ -21,10 +21,12 @@ import type { GitCheckoutBranchResult } from "./GitCheckoutBranchResult.ts";
 import type { GitCreateBranchResult } from "./GitCreateBranchResult.ts";
 import type { GitDeleteBranchResult } from "./GitDeleteBranchResult.ts";
 import type { GitInitResult } from "./GitInitResult.ts";
+import type { GitPreparePullRequestThreadResult } from "./GitPreparePullRequestThreadResult.ts";
 import type { GitPullResult } from "./GitPullResult.ts";
 import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { InputId } from "./InputId.ts";
+import type { KeybindingEntry } from "./KeybindingEntry.ts";
 import type { MachineIdentity } from "./MachineIdentity.ts";
 import type { MachineNewThreadOptions } from "./MachineNewThreadOptions.ts";
 import type { ManagedSecretEntry } from "./ManagedSecretEntry.ts";
@@ -60,8 +62,16 @@ import type { ProjectSearchEntriesResult } from "./ProjectSearchEntriesResult.ts
 import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
 import type { PublishRepositoryResult } from "./PublishRepositoryResult.ts";
+import type { PullRequestActionResult } from "./PullRequestActionResult.ts";
+import type { PullRequestActivity } from "./PullRequestActivity.ts";
 import type { PullRequestDetail } from "./PullRequestDetail.ts";
+import type { PullRequestDiffFileContentsResult } from "./PullRequestDiffFileContentsResult.ts";
+import type { PullRequestDiffResult } from "./PullRequestDiffResult.ts";
+import type { PullRequestLabelCandidateList } from "./PullRequestLabelCandidateList.ts";
+import type { PullRequestLinkedThreads } from "./PullRequestLinkedThreads.ts";
 import type { PullRequestListResult } from "./PullRequestListResult.ts";
+import type { PullRequestPermissionsResult } from "./PullRequestPermissionsResult.ts";
+import type { PullRequestReviewerCandidateList } from "./PullRequestReviewerCandidateList.ts";
 import type { PullRequestSummary } from "./PullRequestSummary.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
@@ -173,7 +183,7 @@ gitCheckoutBranch?: GitCheckoutBranchResult,
 /**
  * Result of `git_init`. Absent-only; null is invalid.
  */
-gitInit?: GitInitResult,
+gitPreparePullRequestThread?: GitPreparePullRequestThreadResult, gitInit?: GitInitResult,
 /**
  * Result of `publish_repository`. Absent-only; null is invalid.
  */
@@ -357,6 +367,16 @@ memoryEffectivePrompt?: MemoryEffectivePromptPreview,
  */
 usageLedger?: UsageLedgerSnapshot,
 /**
+ * Result of `keybindings_get` and `keybindings_save`: this machine's custom keyboard shortcuts,
+ * in file order. Absent-only; null is invalid.
+ */
+keybindings?: Array<KeybindingEntry>,
+/**
+ * With `keybindings`: the file that holds them on this machine (`<dataDir>/keybindings.json`),
+ * shown in Settings > Shortcuts. Absent-only; null is invalid.
+ */
+keybindingsConfigPath?: string,
+/**
  * Result of `list_scheduled_tasks`.
  */
 scheduledTasks?: Array<ScheduledTaskView>,
@@ -435,4 +455,4 @@ purgedDeleteReceiptId?: string,
 /**
  * Result of `import_from_dev` (owner sessions: local UI or owner-paired Pen device; refused for MCP agents). Absent-only.
  */
-devImport?: DevImportReport, };
+devImport?: DevImportReport, pullRequestTimeline?: PullRequestActivity, pullRequestAction?: PullRequestActionResult, pullRequestCapabilities?: PullRequestPermissionsResult, pullRequestReviewerCandidates?: PullRequestReviewerCandidateList, pullRequestLabelCandidates?: PullRequestLabelCandidateList, pullRequestDiff?: PullRequestDiffResult, pullRequestDiffFileContents?: PullRequestDiffFileContentsResult, pullRequestLinkedThreads?: PullRequestLinkedThreads, };

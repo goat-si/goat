@@ -1,0 +1,44 @@
+{
+  "type": "fleet_usage",
+  "subId": "fu-1",
+  "seq": 1,
+  "machines": [
+    {
+      "machine": { "nodeId": "mac-a", "name": "Mac A" },
+      "state": "online",
+      "providers": [
+        {
+          "instanceId": "codex",
+          "driver": "codex",
+          "usage": {
+            "providerInstanceId": "codex",
+            "checkedAt": "2026-12-05T10:00:00Z",
+            "windows": [
+              { "id": "weekly", "kind": "weekly", "label": "Weekly", "usedPercent": 42.0, "resetsAt": "2026-12-09T00:00:00Z" }
+            ],
+            "accountKey": "acct1_209ea5a025a585fb35f58fc2277231cf",
+            "accountLabel": "d•••@example.com"
+          }
+        }
+      ]
+    },
+    {
+      "machine": { "nodeId": "mac-b", "name": "Mac B" },
+      "state": "offline",
+      "lastSeenAt": "2026-12-05T09:40:00Z",
+      "providers": [
+        {
+          "instanceId": "claude",
+          "driver": "claudeAgent",
+          "displayName": "Claude",
+          "usage": {
+            "providerInstanceId": "claude",
+            "checkedAt": "2026-12-05T09:39:00Z",
+            "windows": [],
+            "status": "stale"
+          }
+        }
+      ]
+    }
+  ]
+}

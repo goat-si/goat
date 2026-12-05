@@ -1,0 +1,51 @@
+{
+  "$defs": {
+    "PullRequestLabelCandidate": {
+      "properties": {
+        "color": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isApplied": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "color",
+        "description",
+        "isApplied"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "candidates": {
+      "items": {
+        "$ref": "#/$defs/PullRequestLabelCandidate"
+      },
+      "type": "array"
+    },
+    "truncated": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "candidates",
+    "truncated"
+  ],
+  "title": "PullRequestLabelCandidateList",
+  "type": "object"
+}

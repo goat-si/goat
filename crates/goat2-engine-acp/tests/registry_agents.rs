@@ -48,6 +48,7 @@ fn selection(model: &str) -> ModelSelection {
 
 fn spec_with(cwd: &Path, mode: RuntimeMode, model: &str) -> SessionSpec {
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::new("thread-1"),
         engine: EngineConfig {
             interaction_mode: None,
@@ -114,6 +115,11 @@ async fn turn(handle: &mut EngineHandle, mode: RuntimeMode) -> (Vec<EngineEvent>
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: goat2_contracts::InputId::new("in-1"),
                 text: "go".into(),
                 attachments: vec![],
@@ -543,6 +549,11 @@ async fn agent_question_forms_round_trip() {
             .session
             .start_turn(
                 vec![EngineInput {
+                    authored_text: None,
+                    authored_range: None,
+                    source_range: None,
+                    native_skills: None,
+                    kind: goat2_engine_api::EngineInputKind::Prompt,
                     input_id: goat2_contracts::InputId::new("in-1"),
                     text: "ask".into(),
                     attachments: vec![],

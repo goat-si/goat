@@ -1,0 +1,27 @@
+{
+  "type": "fleet_usage_delta",
+  "subId": "fu-1",
+  "seq": 2,
+  "updated": [
+    {
+      "machine": { "nodeId": "mac-a", "name": "Mac A" },
+      "state": "online",
+      "providers": [
+        {
+          "instanceId": "codex",
+          "driver": "codex",
+          "usage": {
+            "providerInstanceId": "codex",
+            "checkedAt": "2026-12-05T10:01:00Z",
+            "windows": [
+              { "id": "weekly", "kind": "weekly", "label": "Weekly", "usedPercent": 43.0 }
+            ],
+            "accountKey": "acct1_209ea5a025a585fb35f58fc2277231cf",
+            "accountLabel": "d•••@example.com"
+          }
+        }
+      ]
+    }
+  ],
+  "removed": ["mac-b"]
+}

@@ -728,6 +728,9 @@ fn strip_wire_only(card: &mut ThreadCard) {
     card.run_stop = None;
     // Derived from the local children in memory (Shared::counts_for), never persisted.
     card.children = ChildCounts::default();
+    // Projected by Host::serve_card from ForgeHost/pr_watch and actor runtime, never persisted.
+    card.pull_requests = None;
+    card.background_wake = false;
 }
 
 fn card_doc(card: &ThreadCard, fold: &Fold) -> Result<String> {
@@ -793,6 +796,50 @@ mod rc2_machine_tests {
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert!(value["card"].get("machine").is_none());
         assert_eq!(file.card.machine.unwrap().node_id, "remote");
+    }
+
+    #[test]
+    fn card_document_strips_wire_only_pull_requests_and_background_wake() {
+        let mut file: CardFile = serde_json::from_str(include_str!(
+            "../../goat2-contracts/tests/fixtures/card_file/example.json"
+        ))
+        .unwrap();
+        file.card.pull_requests = Some(vec![goat2_contracts::ThreadCardPullRequest {
+            host: "github.com".into(),
+            repository: "owner/repo".into(),
+            number: std::num::NonZeroU32::new(7).unwrap(),
+            url: "https://github.com/owner/repo/pull/7".into(),
+            state: goat2_contracts::PullRequestState::Open,
+            title: "Wire PR".into(),
+            head_branch: "feat/wire".into(),
+            base_branch: "main".into(),
+            is_draft: false,
+            updated_at: Some("2026-12-04T09:00:00Z".into()),
+            merged_at: None,
+            closed_at: None,
+            linked_at: Some("2026-12-04T08:00:00Z".into()),
+            review_decision: None,
+            checks_state: None,
+            mergeability: None,
+            watching: true,
+            watch_holding: true,
+            watch_started_at: Some("2026-12-04T08:30:00Z".into()),
+        }]);
+        file.card.background_wake = true;
+        for doc in [
+            card_doc(&file.card, &file.fold).unwrap(),
+            index_doc(&file.card, &file.fold).unwrap(),
+        ] {
+            let value: serde_json::Value = serde_json::from_str(&doc).unwrap();
+            assert!(
+                value["card"].get("pullRequests").is_none(),
+                "wire-only pullRequests must not be persisted: {doc}"
+            );
+            assert!(
+                value["card"].get("backgroundWake").is_none(),
+                "wire-only backgroundWake must not be persisted: {doc}"
+            );
+        }
     }
 
     #[test]
@@ -2004,7 +2051,13 @@ impl Store {
             // The cache does not belong to this log, or its native agent history is not at hand:
             // replay the whole log.
             match self.replay_folder(&slot.id)? {
-                Some((card, fold, health)) => {
+                Some((mut card, fold, health)) => {
+                    if card.epoch == slot.card.epoch
+                        && card.applied_seq >= slot.card.applied_seq
+                        && slot.card.has_delivered_conversation == Some(true)
+                    {
+                        card.has_delivered_conversation = Some(true);
+                    }
                     let card_seq = slot.card.card_seq;
                     slot.card = card;
                     slot.card.card_seq = card_seq;
@@ -2073,7 +2126,12 @@ impl Store {
             };
             if let LogEvent::Checkpoint(cp) = &line.event {
                 let card_seq = slot.card.card_seq;
+                let known_conversation = slot.card.epoch == cp.card.epoch
+                    && slot.card.has_delivered_conversation == Some(true);
                 slot.card = cp.card.clone();
+                if known_conversation {
+                    slot.card.has_delivered_conversation = Some(true);
+                }
                 strip_wire_only(&mut slot.card);
                 slot.card.card_seq = card_seq;
                 slot.fold = cp.fold.clone();

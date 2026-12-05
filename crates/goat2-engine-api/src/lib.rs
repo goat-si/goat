@@ -256,6 +256,8 @@ impl std::fmt::Debug for ResolvedExternalMcpServer {
 /// Everything a driver needs to start or resume one thread's engine process.
 #[derive(Debug, Clone)]
 pub struct SessionSpec {
+    /// Provider settings epoch captured before resolving the session's launch settings.
+    pub provider_catalog_epoch: u64,
     pub thread_id: ThreadId,
     pub engine: EngineConfig,
     /// Last seen engine session pointer; resume it when present.
@@ -442,10 +444,137 @@ pub struct TerminalLaunch {
 
 /// One input handed to the engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineInputKind {
+    Prompt,
+    Compact { instructions: String },
+}
+
+/// Classify the unaugmented input before attachments, context, and host instructions are rendered.
+pub fn classify_input(
+    driver: &goat2_contracts::EngineDriver,
+    text: &str,
+    structured: bool,
+) -> EngineInputKind {
+    if structured {
+        return EngineInputKind::Prompt;
+    }
+    let args = match driver {
+        goat2_contracts::EngineDriver::Codex => codex_compact_arguments(text),
+        goat2_contracts::EngineDriver::Pi | goat2_contracts::EngineDriver::Omo => {
+            let rest = text.trim().strip_prefix("/compact");
+            rest.filter(|s| s.is_empty() || s.starts_with(char::is_whitespace))
+                .map(str::trim)
+        }
+        _ => None,
+    };
+    match args {
+        Some(instructions) => EngineInputKind::Compact {
+            instructions: instructions.to_owned(),
+        },
+        None => EngineInputKind::Prompt,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineInput {
+    pub kind: EngineInputKind,
     pub input_id: InputId,
     pub text: String,
+    /// Original trusted user/agent-authored text, captured before host-generated context,
+    /// handoff and skill injection. `None` means no text is authorized for skill dispatch;
+    /// it must not be inferred from `text`. This is in-process metadata, never a wire field.
+    pub authored_text: Option<String>,
+    /// Byte range in `text` belonging to `authored_text`, established during composition.
+    /// Consumers must validate UTF-8 boundaries and exact equality before using it.
+    pub authored_range: Option<std::ops::Range<usize>>,
+    /// Host-composed range of the queued input, including untrusted inputs; never grants trust.
+    pub source_range: Option<std::ops::Range<usize>>,
+    /// Opaque, per-delivery provider inventory; never serialized or logged.
+    pub native_skills: Option<std::sync::Arc<NativeSkillSnapshot>>,
     pub attachments: Vec<ChatAttachment>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct NativeSkillSnapshot(pub Vec<NativeSkill>);
+#[derive(Clone, PartialEq, Eq)]
+pub struct NativeSkill {
+    pub name: String,
+    pub path: std::path::PathBuf,
+    pub user_invocation_only: bool,
+}
+
+/// Exact v1 composer skill tokens: a currency sign, invocable name, then whitespace or EOF.
+pub fn native_skill_mentions(text: &str) -> Vec<(std::ops::Range<usize>, &str)> {
+    use unicode_general_category::{GeneralCategory, get_general_category};
+    let mut out = Vec::new();
+    let mut offset = 0;
+    for part in text.split_inclusive(char::is_whitespace) {
+        let word = part.trim_end_matches(char::is_whitespace);
+        if let Some(sigil) = word.chars().next()
+            && get_general_category(sigil) == GeneralCategory::CurrencySymbol
+        {
+            let name = &word[sigil.len_utf8()..];
+            if name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+                && name.chars().any(|c| c.is_ascii_alphabetic())
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-'))
+            {
+                out.push((offset..offset + word.len(), name));
+            }
+        }
+        offset += part.len();
+    }
+    out
+}
+
+#[cfg(test)]
+mod native_skill_grammar_tests {
+    #[test]
+    fn v1_currency_and_punctuation_boundaries() {
+        let names: Vec<_> =
+            super::native_skill_mentions("$review. €review $review $100 foo$review")
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect();
+        assert_eq!(names, ["review", "review"]);
+    }
+}
+impl std::fmt::Debug for NativeSkillSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeSkillSnapshot")
+            .field("count", &self.0.len())
+            .finish()
+    }
+}
+
+impl EngineInput {
+    /// Prepend host context without changing the authenticated authored span.
+    pub fn prepend_context(&mut self, prefix: &str) {
+        if let Some(range) = &mut self.authored_range {
+            range.start += prefix.len();
+            range.end += prefix.len();
+        }
+        if let Some(range) = &mut self.source_range {
+            range.start += prefix.len();
+            range.end += prefix.len();
+        }
+        self.text.insert_str(0, prefix);
+    }
+
+    /// Return the authored span only if it still matches the captured original exactly.
+    pub fn verified_authored_range(&self) -> Result<Option<std::ops::Range<usize>>, &'static str> {
+        match (&self.authored_text, &self.authored_range) {
+            (None, None) => Ok(None),
+            (Some(text), Some(range)) if self.text.get(range.clone()) == Some(text.as_str()) => {
+                Ok(Some(range.clone()))
+            }
+            _ => Err("Authored input boundary is invalid"),
+        }
+    }
 }
 
 /// Per-turn engine settings, read from the card when the run starts.
@@ -524,6 +653,14 @@ pub struct RequestAnswer {
 /// Events from a running engine process, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineEvent {
+    /// ACP's complete replacement of a live provider command and skill inventory.
+    ProviderCatalog {
+        instance_id: ProviderInstanceId,
+        session_id: String,
+        config_epoch: u64,
+        slash_commands: Vec<goat2_contracts::ServerProviderSlashCommand>,
+        skills: Vec<goat2_contracts::ServerProviderSkill>,
+    },
     /// The provider's session-level goal changed, independently of any turn. None clears it.
     GoalUpdated {
         goal: Option<goat2_contracts::ProviderGoal>,
@@ -1242,6 +1379,13 @@ impl ProbeOptions {
 /// work is idle, and reports a failed send as `TurnFinished` failed).
 #[async_trait]
 pub trait EngineSession: Send + Sync {
+    /// Provider-owned invocable skills that must not be expanded by the host's skill injector.
+    /// Paths remain in the driver. Other drivers retain their existing behavior.
+    async fn native_skill_snapshot(
+        &self,
+    ) -> Result<Option<std::sync::Arc<NativeSkillSnapshot>>, EngineError> {
+        Ok(None)
+    }
     /// A goal event was durably recorded, already matched the card, or failed to record. A
     /// driver may use the result to suppress only confirmed changes and retry a failed one.
     /// The host must call this after handling each session-level GoalUpdated event.
@@ -1309,6 +1453,21 @@ pub trait EngineSession: Send + Sync {
         Ok(goat2_contracts::StopHeldTurnOutcome::None)
     }
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError>;
+    /// P0-01.8 (GOAT 1 #3973): memory was turned off, or this thread's memory ceiling changed,
+    /// after the session started with GOAT memory in its instructions. Replace any session
+    /// instructions the engine keeps outside its own writes (state a provider or server reads
+    /// on its own, e.g. OpenCode 2's server-side instructions entry; instructions the driver
+    /// holds to send with later prompts) with `replacement`: the session's instructions
+    /// recomposed without `<goat_memory>` (None: no instructions at all). Instructions the
+    /// engine already sent stay in its history; the host still restarts the session before its
+    /// next turn. The host calls it once per session, outside the memory send fence, bounded
+    /// (it stops the session when this fails or does not answer in time), possibly while a turn
+    /// or another call runs. Default Ok(()): the engine keeps no such copy (its instructions go
+    /// out only with writes the send gate fences, or only at its start).
+    async fn withdraw_memory(&self, replacement: Option<Instructions>) -> Result<(), EngineError> {
+        let _ = replacement;
+        Ok(())
+    }
     /// Change model or runtime mode inside the running session (Claude `set_model` /
     /// `set_permission_mode`, ACP `session/set_mode` / `set_model`). The host calls it only when
     /// the capabilities allow a switch in session; otherwise settings apply from the next turn.

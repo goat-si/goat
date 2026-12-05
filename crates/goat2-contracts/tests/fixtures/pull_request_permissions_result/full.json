@@ -1,0 +1,36 @@
+{
+  "capabilities": {
+    "diff": true,
+    "comment": true,
+    "actions": [
+      "merge"
+    ],
+    "mergeMethods": [
+      "squash"
+    ],
+    "search": false,
+    "review": {
+      "inlineComment": true,
+      "reply": true,
+      "resolve": false,
+      "verdicts": [
+        "approve"
+      ]
+    },
+    "reviewers": {
+      "request": true,
+      "listCandidates": true
+    }
+  },
+  "viewerPermissions": {
+    "actions": [
+      "merge"
+    ],
+    "comment": true,
+    "resolve": false,
+    "verdicts": [
+      "approve"
+    ],
+    "requestReviewers": true
+  }
+}

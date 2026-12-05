@@ -15,6 +15,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 # rt and time: fs_gate's bounded probes (spawn_blocking, deadlines).
 tokio = { version = "1", features = ["sync", "process", "rt", "time"] }
+unicode-general-category = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

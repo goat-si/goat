@@ -1,0 +1,8 @@
+{
+  "projectId": "p",
+  "repository": "a/b",
+  "number": 1,
+  "commentId": "c",
+  "kind": "issue-comment",
+  "body": "hello"
+}

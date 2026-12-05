@@ -104,7 +104,7 @@ unicode-normalization = "0.1"
 unicode-segmentation = "1"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security", "Win32_System_SystemInformation", "Win32_System_Registry"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 # Code moved out of goat2-host turns pub(crate) items pub (PART_HOT section 6); these lints would then flag
@@ -131,3 +131,10 @@ incremental = false
 
 [profile.dev.package."*"]
 debug = false
+
+# goat2-screen-cell caps the JS stack at 256 KiB (STACK_BYTES) and QuickJS measures it on the C stack. Unoptimized
+# MSVC frames of the QuickJS interpreter are so large that a cell calling one tab method already hit "Maximum call
+# stack size exceeded" in Windows dev/test builds (release builds were fine). Optimizing only the QuickJS C code keeps
+# dev and test cells within the same cap as the shipped build on every OS.
+[profile.dev.package.rquickjs-sys]
+opt-level = 2

@@ -75,6 +75,7 @@ impl Run {
 
     pub fn spec(&self, model: &str, mode: RuntimeMode, resume: Option<&str>) -> SessionSpec {
         SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::from("thread-1"),
             engine: EngineConfig {
                 interaction_mode: None,

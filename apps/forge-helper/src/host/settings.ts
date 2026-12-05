@@ -12,7 +12,7 @@ export interface RequestCredential {
   /** Bitbucket has two scalar slots; omitted means accessToken. */
   readonly field?: "accessToken" | "apiToken";
 }
-export interface RequestContext { readonly credential?: RequestCredential }
+export interface RequestContext { readonly credential?: RequestCredential; readonly noWriteReplay?: boolean }
 export class HostRequestContext extends Context.Service<HostRequestContext, RequestContext>()("goat2/forge/HostRequestContext") {}
 export interface SettingsProvider {
   readonly get: () => Promise<ServerSettings> | ServerSettings;

@@ -1,0 +1,7 @@
+{
+  "projectId": "p",
+  "repository": "a/b",
+  "number": 1,
+  "action": "merge",
+  "mergeMethod": "squash"
+}

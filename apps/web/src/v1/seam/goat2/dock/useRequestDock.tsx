@@ -104,6 +104,9 @@ export interface V1RequestDockInput {
   readonly disabled?: boolean;
   /** The composer holds something else for now (a queued message being edited): the dock leaves the text alone. */
   readonly suspended?: boolean;
+  /** The host takes a typed answer to a durable decision (host_status decisionFreeText): a decision then takes the
+   * person's own words in the composer as well as an option. */
+  readonly decisionFreeText?: boolean;
   /** Whether the thread currently has an active run that can be interrupted. */
   readonly isRunning?: boolean;
   /** Interrupts the active run (typically sends stop_thread). */
@@ -214,7 +217,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const hostClient = useOptionalHostClient();
   const t = useWebT();
   const suspended = input.suspended === true;
-  const dock = dockRequests(input.openRequests, input.requestItems);
+  const dock = dockRequests(input.openRequests, input.requestItems, { decisionFreeText: input.decisionFreeText === true });
   const queue = buildUnifiedDockQueue(dock);
   const [drafts, setDrafts] = useState<Drafts>(() => kept?.drafts ?? {});
   const draftsRef = useRef<Drafts>(drafts);
@@ -412,7 +415,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     );
     if (latestProgress.isLastQuestion) {
       const built = buildPendingUserInputAnswers(userInput.questions, latestAnswers);
-      const body = built ? resolveBody(userInput.requestId, built, dock) : null;
+      const body = built ? resolveBody(userInput.requestId, built, dock, latestAnswers) : null;
       if (body) void send({ requestId: userInput.requestId, ...body });
       return;
     }

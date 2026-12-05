@@ -4,8 +4,12 @@
   "private": true,
   "type": "module",
   "description": "Machine-wide forge adapter behind a stdio JSONL protocol.",
-  "exports": { ".": "./src/main.ts" },
-  "engines": { "node": ">=22.19" },
+  "exports": {
+    ".": "./src/main.ts"
+  },
+  "engines": {
+    "node": ">=22.19"
+  },
   "scripts": {
     "start": "node dist/main.js",
     "test": "node --import ../../packages/v1/shared/src/testing/gitEnv.setup.ts --test test/*.test.ts && node --import ../../packages/v1/shared/src/testing/gitEnv.setup.ts --import ./test/support/v1Hooks.ts --test test/host/*.test.ts test/v1/*.test.ts",
@@ -17,7 +21,10 @@
   "dependencies": {
     "@effect/platform-node": "4.1.2",
     "diff": "8.0.3",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "remark-gfm": "catalog:",
+    "remark-parse": "catalog:",
+    "unified": "catalog:"
   },
   "devDependencies": {
     "@goat2/contracts-rs": "workspace:*",

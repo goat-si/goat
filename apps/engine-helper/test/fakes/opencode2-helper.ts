@@ -25,6 +25,7 @@ export const startFakeServer: OpenCode2FakeModule["startFakeServer"] = async ({ 
       if (url.pathname === "/api/provider") return json({ location: { directory: "/tmp" }, data: [{ id: "test", name: "Test" }] });
       if (url.pathname === "/api/session/active") return json({ data: {} });
       if (url.pathname === "/api/session" && method === "POST") return json({ data: { id: "session-v2", model: body.model, location: { directory: "/tmp" } } });
+      if (url.pathname === "/api/experimental/session/session-v2/instructions/entries/goat" && method === "PUT") return new Response(null, { status: 204 });
       if (url.pathname === "/api/session/session-v2/prompt" && method === "POST") {
         const id = body.id;
         setImmediate(() => {

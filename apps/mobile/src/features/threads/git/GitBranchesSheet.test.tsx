@@ -20,6 +20,7 @@ const state = vi.hoisted(() => ({
   checkout: null as null | (() => void),
   checkoutDisabled: undefined as boolean | undefined,
   canManageBranchRefs: true,
+  canCreateWorktree: true,
 }));
 
 vi.mock("@react-navigation/native", () => ({
@@ -85,6 +86,7 @@ vi.mock("../../../state/use-selected-thread-git-actions", () => ({
   useSelectedThreadGitActions: () => ({
     canChangeThreadBranch: true,
     canManageBranchRefs: state.canManageBranchRefs,
+    canCreateWorktree: state.canCreateWorktree,
     onCreateSelectedThreadBranch: () => state.gitResult,
     onCheckoutSelectedThreadBranch: () => state.gitResult,
     onCreateSelectedThreadWorktree: (input: { baseBranch: string; newBranch: string }) => {
@@ -117,6 +119,7 @@ function setup(branch: string | null = null) {
   state.checkout = null;
   state.checkoutDisabled = undefined;
   state.canManageBranchRefs = true;
+  state.canCreateWorktree = true;
   const root = createRoot(document.createElement("div"));
   const render = () =>
     act(() => {
@@ -196,9 +199,24 @@ it("disables branch creation, branch switching, and worktree creation when canMa
   screen.edit("Worktree branch name", "feature/new-worktree");
   state.refName = "main";
   state.canManageBranchRefs = false;
+  state.canCreateWorktree = false;
   screen.render();
 
   expect(state.actions.get("Create & checkout")!.disabled).toBe(true);
   expect(state.actions.get("Create worktree")!.disabled).toBe(true);
   expect(state.checkoutDisabled).toBe(true);
+});
+
+
+it("enables phone branch actions while worktree creation remains disabled", () => {
+  using screen = setup();
+  screen.edit("New branch name", "feature/new");
+  screen.edit("Worktree branch name", "feature/worktree");
+  state.refName = "main";
+  state.canManageBranchRefs = true;
+  state.canCreateWorktree = false;
+  screen.render();
+  expect(state.actions.get("Create & checkout")!.disabled).toBe(false);
+  expect(state.checkoutDisabled).toBe(false);
+  expect(state.actions.get("Create worktree")!.disabled).toBe(true);
 });

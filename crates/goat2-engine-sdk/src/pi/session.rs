@@ -12,8 +12,8 @@ use goat2_contracts::{
 };
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
-    ProviderTarget, RequestAnswer, SessionSpec, SteerResult, SteerStatus, TurnSettings,
-    TurnStartResult,
+    ProviderTarget, RequestAnswer, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SendPermit,
+    SendRefused, SessionSpec, SteerResult, SteerStatus, TurnSettings, TurnStartResult,
 };
 use serde_json::{Value, json};
 use std::{
@@ -221,6 +221,18 @@ impl Client {
         record["id"] = json!(id);
         self.conn.call(id, &record, TIMEOUT).await
     }
+    /// Write `record`; under `permit` when there is one (P0-01.8: the writer holds it across
+    /// the write and its flush, [Connection::send_with_permit]).
+    async fn send_under(
+        &self,
+        record: &Value,
+        permit: Option<SendPermit>,
+    ) -> Result<(), CallError> {
+        match permit {
+            Some(permit) => self.conn.send_with_permit(record, permit).await,
+            None => self.conn.send(record).await,
+        }
+    }
 }
 enum PendingPrompt {
     Start,
@@ -373,14 +385,25 @@ impl Shared {
         }
     }
 }
-fn compact_command(message: &str) -> Option<Option<String>> {
-    let text = message.trim();
-    let rest = text.strip_prefix("/compact")?;
-    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
-        return None;
+fn compact_command(inputs: &[EngineInput]) -> Option<Option<String>> {
+    match inputs {
+        [
+            EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Compact { instructions },
+                ..
+            },
+        ] => Some((!instructions.is_empty()).then(|| instructions.clone())),
+        _ => None,
     }
-    let instructions = rest.trim();
-    Some((!instructions.is_empty()).then(|| instructions.to_owned()))
+}
+fn mixed_compact(inputs: &[EngineInput]) -> bool {
+    inputs.len() != 1
+        && inputs.iter().any(|input| {
+            matches!(
+                input.kind,
+                goat2_engine_api::EngineInputKind::Compact { .. }
+            )
+        })
 }
 fn compact_record(id: &str, instructions: Option<String>) -> Value {
     let mut record = json!({"id":id,"type":"compact"});
@@ -481,6 +504,9 @@ struct PiSession {
     turn_prefix: String,
     runtime_mode: RuntimeMode,
     preamble: Mutex<Option<String>>,
+    /// P0-01.8: the gate the session was started with (its instructions carry GOAT memory);
+    /// a turn start the host passes no gate for goes through it ([PiSession::start_turn_gated]).
+    gate: Option<Arc<dyn SendGate>>,
     command_lock: Mutex<()>,
     baseline_model: Option<(String, String)>,
     baseline_thinking: Option<String>,
@@ -1331,6 +1357,23 @@ pub(super) fn base_launch(binary: PathBuf, profile: PiProfile) -> Launch {
 #[async_trait]
 impl EngineFactory for PiFactory {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+        self.start_gated(spec, None).await
+    }
+
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    /// P0-01.8: the session's instructions reach Pi only as `--append-system-prompt` in its
+    /// launch arguments (and the first prompt's preamble, [PiSession::start_turn_gated]). The
+    /// spawn takes a permit right before it and drops it right after: refused, nothing is
+    /// spawned and the start is `NotAllowed(SEND_REFUSED_MEMORY_WITHDRAWN)`. Pi starts only
+    /// here (no respawn or restart inside a session). The session keeps the gate.
+    async fn start_gated(
+        &self,
+        spec: SessionSpec,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> Result<EngineHandle, EngineError> {
         let args = resolve_launch_args(
             spec.launch().map(|l| l.args.as_slice()).unwrap_or(&[]),
             self.profile.name(),
@@ -1458,7 +1501,15 @@ impl EngineFactory for PiFactory {
                 external_mcp.path().as_os_str().to_owned(),
             ));
         }
-        let (mut process, client, mut inbound) = spawn(&launch)?;
+        let permit = match &gate {
+            Some(gate) => Some(gate.acquire().await.map_err(|SendRefused| {
+                EngineError::NotAllowed(SEND_REFUSED_MEMORY_WITHDRAWN.into())
+            })?),
+            None => None,
+        };
+        let spawned = spawn(&launch);
+        drop(permit);
+        let (mut process, client, mut inbound) = spawned?;
         if self.profile == PiProfile::Omo
             && let Err(error) = client
                 .call(json!({"type":"prompt","message":"/computer off"}))
@@ -1572,6 +1623,7 @@ impl EngineFactory for PiFactory {
             } else {
                 None
             }),
+            gate,
             command_lock: Mutex::new(()),
             baseline_model,
             baseline_thinking,
@@ -1649,13 +1701,40 @@ impl EngineSession for PiSession {
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
     ) -> TurnStartResult {
+        self.start_turn_gated(inputs, settings, None).await
+    }
+
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    /// P0-01.8: the prompt that starts a turn goes out under the turn's gate, or without one
+    /// under the session's own ([PiSession::gate]: Pi sends the system prompt it was launched
+    /// with, `--append-system-prompt`, with every model call a turn makes, and the first prompt
+    /// carries the preamble). The permit is taken after the command lock, the configuration and
+    /// the idle barrier, never while waiting for the state lock, and held across the prompt's
+    /// state change and its write (the writer task writes and flushes it whole). Refused, the
+    /// turn is `Declined` with nothing written or changed (a held wake stays held) and no retry;
+    /// a stop while it waits declines it. Steers go through the session's gate too
+    /// ([Self::steer]), and a continuation writes nothing to Pi.
+    async fn start_turn_gated(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
         let _guard = self.command_lock.lock().await;
+        if mixed_compact(&inputs) {
+            return TurnStartResult::Declined {
+                reason: "Context compaction must run as a separate turn.".into(),
+            };
+        }
         let raw_message = inputs
             .iter()
             .map(|i| i.text.as_str())
             .collect::<Vec<_>>()
             .join("\n\n");
-        let compact = compact_command(&raw_message);
+        let compact = compact_command(&inputs);
         let payload = if compact.is_some() {
             Ok((raw_message, Vec::new()))
         } else {
@@ -1710,8 +1789,12 @@ impl EngineSession for PiSession {
             self.next_turn.fetch_add(1, Ordering::Relaxed)
         );
         let id = self.client.next_id();
+        let gate = gate.or_else(|| self.gate.clone());
+        let (permit, mut state) = match self.permitted_state(gate.as_ref()).await {
+            Ok(permitted) => permitted,
+            Err(reason) => return TurnStartResult::Declined { reason },
+        };
         {
-            let mut state = self.shared.lock().await;
             if state.exited {
                 return TurnStartResult::Declined {
                     reason: "Pi exited; the session is over".into(),
@@ -1755,7 +1838,9 @@ impl EngineSession for PiSession {
                     json!({"id": id, "type":"prompt","message":message,"images":images,"streamingBehavior":"steer"})
                 }
             };
-            if let Err(error) = self.client.conn.send(&request).await {
+            // The writer holds the permit across the prompt's write and flush.
+            let sent = self.client.send_under(&request, permit).await;
+            if let Err(error) = sent {
                 return TurnStartResult::Unknown {
                     reason: error.to_string(),
                 };
@@ -1775,6 +1860,7 @@ impl EngineSession for PiSession {
                 }
             }
         }
+        drop(state);
         watch_start_ack(self.shared.clone(), self.events.clone(), id);
         if compact.is_none() {
             *preamble = None;
@@ -1835,14 +1921,27 @@ impl EngineSession for PiSession {
         }
         TurnStartResult::Accepted { turn_id: turn }
     }
+    /// P0-01.8: a steer is a `prompt` (streamingBehavior 'steer'), and Pi sends the system
+    /// prompt it was launched with (`--append-system-prompt`) with every model call: a steer
+    /// accepted after the agent went idle (before the driver settled the turn) starts a new call
+    /// with the session's memory. So it goes out under the session's gate ([PiSession::gate]),
+    /// taken like a turn start's (never while waiting for the state lock) and held by the writer
+    /// across the write and its flush. Refused (or Pi gone while it waits), the steer is
+    /// `Declined` with nothing written or recorded; the host queues the input again as a
+    /// followup, and the next turn start restarts a withdrawn session.
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
         let _guard = self.command_lock.lock().await;
+        if mixed_compact(&inputs) {
+            return SteerResult::Declined {
+                reason: "Context compaction must run as a separate turn.".into(),
+            };
+        }
         let raw_message = inputs
             .iter()
             .map(|i| i.text.as_str())
             .collect::<Vec<_>>()
             .join("\n\n");
-        let compact = compact_command(&raw_message);
+        let compact = compact_command(&inputs);
         let payload = if compact.is_some() {
             Ok((raw_message, Vec::new()))
         } else {
@@ -1858,7 +1957,10 @@ impl EngineSession for PiSession {
             Ok(v) => v,
             Err(reason) => return SteerResult::Declined { reason },
         };
-        let mut state = self.shared.lock().await;
+        let (permit, mut state) = match self.permitted_state(self.gate.as_ref()).await {
+            Ok(permitted) => permitted,
+            Err(reason) => return SteerResult::Declined { reason },
+        };
         if state.exited
             || state.turn.as_deref() != Some(turn_id)
             || state.deferred_failure.is_some()
@@ -1889,7 +1991,7 @@ impl EngineSession for PiSession {
                 json!({"id":id,"type":"prompt","message":message,"images":images,"streamingBehavior":"steer"})
             }
         };
-        let sent = self.client.conn.send(&request).await;
+        let sent = self.client.send_under(&request, permit).await;
         drop(state);
         drop(_guard);
         if let Err(e) = sent {
@@ -2121,6 +2223,34 @@ async fn wait_steer(
     }
 }
 impl PiSession {
+    /// P0-01.8: the state lock, with a permit of `gate` when there is one. The permit is taken
+    /// first and never held while waiting for the lock (the pump holds it up to 2 s around a
+    /// stats call when a turn settles): a busy lock drops the permit, waits and asks again.
+    /// `Err` is the reason to decline with: the gate refused, or Pi's input closed while it
+    /// waited. Nothing was written.
+    async fn permitted_state(
+        &self,
+        gate: Option<&Arc<dyn SendGate>>,
+    ) -> Result<(Option<SendPermit>, tokio::sync::MutexGuard<'_, Shared>), String> {
+        let Some(gate) = gate else {
+            return Ok((None, self.shared.lock().await));
+        };
+        loop {
+            let permit = match self.client.conn.permit(gate).await {
+                Ok(permit) => permit,
+                Err(CallError::SendRefused) => return Err(SEND_REFUSED_MEMORY_WITHDRAWN.into()),
+                Err(_) => return Err("Pi exited; the session is over".into()),
+            };
+            match self.shared.try_lock() {
+                Ok(state) => return Ok((Some(permit), state)),
+                Err(_) => {
+                    drop(permit);
+                    drop(self.shared.lock().await);
+                }
+            }
+        }
+    }
+
     /// Pi's state, read behind every earlier native event (the reply is routed through the
     /// pump). None when Pi is idle and the turn may start.
     async fn idle_barrier(&self) -> Option<TurnStartResult> {
@@ -2646,6 +2776,7 @@ mod dialog_lifecycle_tests {
                 turn_prefix: "test".into(),
                 runtime_mode: RuntimeMode::FullAccess,
                 preamble: Mutex::new(None),
+                gate: None,
                 command_lock: Mutex::new(()),
                 baseline_model: None,
                 baseline_thinking: None,
@@ -2680,10 +2811,34 @@ mod dialog_lifecycle_tests {
 
     fn compact_input(id: &str) -> Vec<EngineInput> {
         vec![EngineInput {
+            authored_text: None,
+            authored_range: None,
+            source_range: None,
+            native_skills: None,
+            kind: goat2_engine_api::EngineInputKind::Compact {
+                instructions: String::new(),
+            },
             input_id: InputId::from(id),
             text: "/compact".into(),
             attachments: vec![],
         }]
+    }
+
+    #[test]
+    fn compact_must_not_be_folded_into_a_prompt_batch() {
+        let mut batch = compact_input("compact");
+        batch.push(EngineInput {
+            kind: goat2_engine_api::EngineInputKind::Prompt,
+            authored_text: None,
+            authored_range: None,
+            source_range: None,
+            native_skills: None,
+            input_id: InputId::from("other"),
+            text: "other".into(),
+            attachments: vec![],
+        });
+        assert!(mixed_compact(&batch));
+        assert!(!mixed_compact(&batch[..1]));
     }
 
     // A manual compaction runs as long as the model takes; Pi replies to compact only when it
@@ -3406,6 +3561,11 @@ mod dialog_lifecycle_tests {
 
     fn input_text(text: &str) -> Vec<EngineInput> {
         vec![EngineInput {
+            authored_text: None,
+            authored_range: None,
+            source_range: None,
+            native_skills: None,
+            kind: goat2_engine_api::EngineInputKind::Prompt,
             input_id: InputId::from("late"),
             text: text.into(),
             attachments: vec![],

@@ -275,6 +275,46 @@ impl PendingBrief {
         }
         true
     }
+
+    /// [Self::withhold_notes] on the first engine input: its authored and source spans move with
+    /// the text after the notes, and a span the swap overlaps is dropped (no native dispatch).
+    pub(crate) fn withhold_notes_in(&mut self, input: &mut EngineInput) -> bool {
+        let Some((with, _, at)) = self.notes.clone() else {
+            return false;
+        };
+        let start = match at {
+            NotesAt::First => input.text.find(&with),
+            NotesAt::Last => input.text.rfind(&with),
+        };
+        let before = input.text.len();
+        if !self.withhold_notes(&mut input.text) {
+            return false;
+        }
+        if let Some(start) = start {
+            move_spans(input, start..start + with.len(), before);
+        }
+        true
+    }
+}
+
+/// After the text in `replaced` (of an input `before` bytes long) was swapped: spans wholly before
+/// it stay, spans after it move by the length change, a span it overlaps is dropped.
+fn move_spans(input: &mut EngineInput, replaced: std::ops::Range<usize>, before: usize) {
+    let after = input.text.len();
+    let moved = |range: std::ops::Range<usize>| {
+        if range.end <= replaced.start {
+            Some(range)
+        } else if range.start >= replaced.end {
+            Some(range.start + after - before..range.end + after - before)
+        } else {
+            None
+        }
+    };
+    input.source_range = input.source_range.take().and_then(moved);
+    input.authored_range = input.authored_range.take().and_then(moved);
+    if input.authored_range.is_none() {
+        input.authored_text = None;
+    }
 }
 
 /// Hook (first turn of a new engine session): a bot thread's first message carries the frozen
@@ -295,8 +335,8 @@ pub(crate) fn apply_brief(
             let ids: Vec<InputId> = inputs.iter().map(|i| i.input_id.clone()).collect();
             let first = inputs.first_mut()?;
             let query = raw_query.unwrap_or(&first.text);
-            let (prefix, mut record) =
-                brief::build_with_handoff(host, &bot, &first.text, query, &ids, handoff);
+            let (prefix, mut record, message_range) =
+                brief::build_with_handoff_and_range(host, &bot, &first.text, query, &ids, handoff);
             record.engine_ref = Some(engine_ref.clone());
             let notes = record.notes_section.clone().map(|with| {
                 (
@@ -305,7 +345,7 @@ pub(crate) fn apply_brief(
                     NotesAt::First,
                 )
             });
-            first.text = prefix;
+            apply_bot_message_mapping(first, prefix, message_range);
             Some(PendingBrief {
                 bot,
                 record: Some(record),
@@ -317,8 +357,12 @@ pub(crate) fn apply_brief(
             let parent = card.parent.as_ref()?;
             let bot = registry::bot_of_thread(host, &parent.thread_id)?;
             let first = inputs.first_mut()?;
-            let (prefix, notes) =
+            let (prefix, notes, task_range) =
                 brief::worker_prefix_with_notes(host, &bot, &first.text, &card.id);
+            first.authored_range = first
+                .authored_range
+                .take()
+                .map(|range| range.start + task_range.start..range.end + task_range.start);
             first.text = prefix;
             Some(PendingBrief {
                 bot,
@@ -329,6 +373,26 @@ pub(crate) fn apply_brief(
         }
         ThreadKind::User | ThreadKind::Unknown(_) => None,
     }
+}
+
+fn apply_bot_message_mapping(
+    input: &mut EngineInput,
+    formatted: String,
+    message_range: std::ops::Range<usize>,
+) {
+    input.authored_range = input
+        .authored_range
+        .take()
+        .and_then(|range| brief::map_message_range(&input.text, message_range, range));
+    input.authored_text = input
+        .authored_range
+        .as_ref()
+        .and_then(|range| formatted.get(range.clone()))
+        .map(str::to_owned);
+    if input.authored_text.is_none() {
+        input.authored_range = None;
+    }
+    input.text = formatted;
 }
 
 /// How a person's message steered into a running bot turn reaches the session (engine text
@@ -344,7 +408,7 @@ pub(crate) fn frame_steer(host: &Host, thread: &ThreadId, inputs: &mut [EngineIn
         return;
     }
     for input in inputs {
-        input.text = format!("{STEERED_MESSAGE}\n\n{}", input.text);
+        input.prepend_context(&format!("{STEERED_MESSAGE}\n\n"));
     }
 }
 
@@ -396,7 +460,55 @@ pub(crate) fn run_finished(
 
 #[cfg(test)]
 mod withhold_notes_tests {
-    use super::{NotesAt, swap_notes};
+    use super::{EngineInput, NotesAt, move_spans, swap_notes};
+
+    /// Merge with P0-01.8: a bot brief's notes come before the message, so withholding them
+    /// moves the person's authored span with the text; native dispatch still sees "$review".
+    #[test]
+    fn withholding_bot_notes_moves_the_authored_span() {
+        let with = "## Standing notes
+- ship on Fridays";
+        let without = "## Standing notes
+(none)";
+        let text = format!(
+            "## Identity
+x
+
+{with}
+
+## Current message
+check $review"
+        );
+        let at = text.len() - "check $review".len();
+        let mut input = EngineInput {
+            kind: goat2_engine_api::EngineInputKind::Prompt,
+            input_id: "first".into(),
+            text: text.clone(),
+            authored_text: Some("check $review".into()),
+            authored_range: Some(at..at + "check $review".len()),
+            source_range: Some(at..at + "check $review".len()),
+            native_skills: None,
+            attachments: vec![],
+        };
+        let start = text.find(with).unwrap();
+        input.text = swap_notes(&text, with, without, NotesAt::First).unwrap();
+        move_spans(&mut input, start..start + with.len(), text.len());
+        let range = input.verified_authored_range().unwrap().unwrap();
+        assert_eq!(&input.text[range], "check $review");
+        assert_eq!(
+            &input.text[input.source_range.clone().unwrap()],
+            "check $review"
+        );
+        // A span the swap overlaps cannot be trusted any more.
+        let mut overlapped = EngineInput {
+            authored_range: Some(start..start + 4),
+            authored_text: Some(text[start..start + 4].to_owned()),
+            ..input.clone()
+        };
+        overlapped.text = text.clone();
+        move_spans(&mut overlapped, start..start + with.len(), text.len());
+        assert!(overlapped.authored_range.is_none() && overlapped.authored_text.is_none());
+    }
 
     /// Final review P2 (P0-01.8): a worker's task that quotes its notes line word for word keeps
     /// it; the notes line the prefix appended after the task is the one taken out.
@@ -432,5 +544,27 @@ mod withhold_notes_tests {
             swap_notes("no notes here", with, without, NotesAt::First),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod authored_mapping_tests {
+    use super::*;
+
+    #[test]
+    fn invalid_mapping_preserves_prompt_and_disables_authored_dispatch() {
+        let mut input = EngineInput {
+            kind: goat2_engine_api::EngineInputKind::Prompt,
+            input_id: "test".into(),
+            text: "ordinary message".into(),
+            authored_text: Some("ordinary message".into()),
+            authored_range: Some(0..100),
+            source_range: None,
+            native_skills: None,
+            attachments: vec![],
+        };
+        apply_bot_message_mapping(&mut input, "brief\nordinary message".into(), 6..22);
+        assert_eq!(input.text, "brief\nordinary message");
+        assert_eq!(input.verified_authored_range(), Ok(None));
     }
 }

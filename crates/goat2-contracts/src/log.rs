@@ -1020,7 +1020,8 @@ crate::open_enum! {
     /// Approval cancelled, or a question/decision withdrawn.
     Cancel => "cancel",
     Answered => "answered",
-    /// `decision` request: the person picked `optionId`.
+    /// `decision` request: the person picked `optionId`. A typed answer to a decision is
+    /// `answered` with `text` and no `optionId`.
     Decided => "decided",
     /// `resend` request: send the unknown run again.
     Resend => "resend",
@@ -1058,7 +1059,8 @@ crate::open_enum! {
 pub struct RequestResolved {
     pub request_id: RequestId,
     pub outcome: RequestOutcome,
-    /// `decision` request: the chosen option id.
+    /// `decision` request: the chosen option id; absent when the decision was answered in the
+    /// answerer's own words (outcome `answered`, the words in `text`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub option_id: Option<String>,

@@ -4,9 +4,25 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
 
 /**
  * v1 `DecisionAnswerInput` (MCP `decision.answer`): `optionId` for a durable decision,
- * `answers` or `decision` for a projected request; `reason` is required.
+ * `answers` or `decision` for a projected request; `reason` is required. A durable decision
+ * may instead take a typed answer in `text` (GOAT 2; v1 `DecisionDurableForm.tsx` offers only
+ * the options, its question form `DecisionUserInputForm.tsx` "Or write your own answer").
  */
-export type DecisionAnswerInput = { id: string, optionId?: string, answers?: { [key in string]: JsonValue }, decision?: DecisionApprovalAnswer,
+export type DecisionAnswerInput = { id: string,
+/**
+ * The machine of the asking thread (v1 `DecisionAnswerInput.host`, an item's `from.host`):
+ * a decision raised by a thread the caller launched on another machine is answered there.
+ * Absent: this host, else the caller's launch on another machine that owns the thread.
+ */
+host?: string, optionId?: string,
+/**
+ * A durable decision only: the answer in the answerer's own words instead of an option. Sent
+ * without `optionId` (or with `optionId: "other"` when no option has that id); the request
+ * is recorded as `answered` with this text and no `optionId`, and the asking thread is told
+ * it as the answer. Trimmed (JavaScript `trim`), then 1 to
+ * [crate::limits::DECISION_ANSWER_MAX_CHARS] characters.
+ */
+text?: string, answers?: { [key in string]: JsonValue }, decision?: DecisionApprovalAnswer,
 /**
  * v1 `TrimmedNonEmptyString.check(isMaxLength(2000))`: trimmed of ECMAScript whitespace
  * (JavaScript `trim`), then 1 to 2000 UTF-16 code units (JavaScript `length`). Serde trims and

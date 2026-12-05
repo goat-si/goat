@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "allowStale": {
+      "type": "boolean"
+    },
+    "body": {
+      "type": "string"
+    },
+    "expectedAccountId": {
+      "type": "string"
+    },
+    "host": {
+      "type": "string"
+    },
+    "maintainerCanModify": {
+      "type": "boolean"
+    },
+    "number": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "projectId": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "projectId",
+    "repository",
+    "number"
+  ],
+  "title": "PullRequestUpdateInput",
+  "type": "object"
+}

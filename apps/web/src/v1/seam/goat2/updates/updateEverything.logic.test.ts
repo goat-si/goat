@@ -611,7 +611,35 @@ describe("defensive fleet update RPC parsers", () => {
         { host: "cc-09", error: "SSH handshake timed out" },
         { host: "cc-10", error: "Auth rejected" },
       ],
+      deferredHosts: [],
+      unknownHosts: [],
       modelsLoaded: 12,
+    });
+    // P1-03.1: Children not synced this time are kept with their reason; malformed rows are dropped.
+    expect(
+      parseOpenCodexSyncResult({
+        homeHost: "home",
+        syncedHosts: ["home"],
+        failedHosts: [{ host: "linked-elsewhere", error: "not on this Home's link", linkMismatch: "other_link" }],
+        deferredHosts: [
+          { host: "busy-child", reason: "busy", busyThreads: 2 },
+          { host: "ssh-only", reason: "not_fenced" },
+          { host: "", reason: "busy" },
+          { host: "x" },
+        ],
+        unknownHosts: [{ host: "slow-child", cause: "timed_out" }, { host: "y" }],
+        modelsLoaded: 3,
+      }),
+    ).toEqual({
+      homeHost: "home",
+      syncedHosts: ["home"],
+      failedHosts: [{ host: "linked-elsewhere", error: "not on this Home's link", linkMismatch: "other_link" }],
+      deferredHosts: [
+        { host: "busy-child", reason: "busy", busyThreads: 2 },
+        { host: "ssh-only", reason: "not_fenced" },
+      ],
+      unknownHosts: [{ host: "slow-child", cause: "timed_out" }],
+      modelsLoaded: 3,
     });
     expect(parseOpenCodexSyncResult(null)).toBeNull();
     expect(parseOpenCodexSyncResult({})).toBeNull();

@@ -10,7 +10,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "v1 `DecisionAnswerInput` (MCP `decision.answer`): `optionId` for a durable decision,\n`answers` or `decision` for a projected request; `reason` is required.",
+  "description": "v1 `DecisionAnswerInput` (MCP `decision.answer`): `optionId` for a durable decision,\n`answers` or `decision` for a projected request; `reason` is required. A durable decision\nmay instead take a typed answer in `text` (GOAT 2; v1 `DecisionDurableForm.tsx` offers only\nthe options, its question form `DecisionUserInputForm.tsx` \"Or write your own answer\").",
   "properties": {
     "answers": {
       "additionalProperties": true,
@@ -29,6 +29,13 @@
         }
       ]
     },
+    "host": {
+      "description": "The machine of the asking thread (v1 `DecisionAnswerInput.host`, an item's `from.host`):\na decision raised by a thread the caller launched on another machine is answered there.\nAbsent: this host, else the caller's launch on another machine that owns the thread.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "id": {
       "type": "string"
     },
@@ -44,6 +51,16 @@
       "minLength": 1,
       "pattern": "\\S",
       "type": "string"
+    },
+    "text": {
+      "description": "A durable decision only: the answer in the answerer's own words instead of an option. Sent\nwithout `optionId` (or with `optionId: \"other\"` when no option has that id); the request\nis recorded as `answered` with this text and no `optionId`, and the asking thread is told\nit as the answer. Trimmed (JavaScript `trim`), then 1 to\n[crate::limits::DECISION_ANSWER_MAX_CHARS] characters.",
+      "maxLength": 4000,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

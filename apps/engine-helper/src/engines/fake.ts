@@ -18,6 +18,9 @@
 // session.set_config is supported unless launch.env GOAT2_FAKE_NO_SET_CONFIG=1; after it, echoes
 // end with " [model: <model>, mode: <runtimeMode>]".
 // "inspect-mode" answers "mode: <runtimeMode>" with the runtime mode initialize received.
+// "inspect-instructions" answers "instructions: <appendSystemPrompt>" ("none" without one): the
+// instructions initialize sent, or the last session.withdraw_memory replacement. That request
+// fails when the helper runs with GOAT2_FAKE_WITHDRAW=fail.
 import type { ProviderUsageSnapshot } from "@goat2/contracts-rs";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import type { EngineHost, EngineModule, EngineSession } from "../engine.ts";
@@ -28,6 +31,7 @@ import {
   type ExternalMcpServer,
   type InitializeParams,
   type InitializeSkills,
+  type Instructions,
   type RequestAnswer,
   type SteerResult,
   type TurnSettings,
@@ -62,6 +66,7 @@ class FakeSession implements EngineSession {
   readonly #initialMode: string;
   readonly #externalMcpServers: ReadonlyArray<ExternalMcpServer>;
   readonly #skills: InitializeSkills | null;
+  #instructions: Instructions | null;
 
   constructor(
     engineRef: string,
@@ -71,7 +76,9 @@ class FakeSession implements EngineSession {
     initialMode = "",
     externalMcpServers: ReadonlyArray<ExternalMcpServer> = [],
     skills: InitializeSkills | null = null,
+    instructions: Instructions | null = null,
   ) {
+    this.#instructions = instructions;
     this.engineRef = engineRef;
     this.#initialMode = initialMode;
     this.#externalMcpServers = externalMcpServers;
@@ -104,6 +111,11 @@ class FakeSession implements EngineSession {
       void this.#run(turn, text).catch((cause) => this.#host.fail(String(cause)));
     });
     return { status: "accepted", turnId: turn.turnId };
+  }
+
+  async withdrawMemory(instructions: Instructions | null): Promise<void> {
+    if (process.env["GOAT2_FAKE_WITHDRAW"] === "fail") throw new HelperError("transport", "fake withdrawal failure");
+    this.#instructions = instructions;
   }
 
   async steer(turnId: string, inputs: ReadonlyArray<EngineInput>): Promise<SteerResult> {
@@ -283,6 +295,7 @@ class FakeSession implements EngineSession {
         reply = text === "inspect-mode" ? `mode: ${this.#initialMode}` :
           text === "inspect-external-mcp" ? `external-mcp: ${JSON.stringify(this.#externalMcpServers)}` :
           text === "inspect-skills" ? `skills: ${JSON.stringify(this.#skills)}` :
+          text === "inspect-instructions" ? `instructions: ${this.#instructions?.appendSystemPrompt ?? "none"}` :
           `echo: ${text}` +
           (config === undefined ? "" : ` [model: ${config.modelSelection.model}, mode: ${config.runtimeMode}]`);
         const half = Math.ceil(reply.length / 2);
@@ -352,7 +365,7 @@ export const fakeEngine: EngineModule = {
     }
     const allowSetConfig = params.launch?.env?.["GOAT2_FAKE_NO_SET_CONFIG"] !== "1";
     const cancelledOnExit = params.launch?.env?.["GOAT2_FAKE_STEERS_CANCELLED_ON_EXIT"] === "1";
-    return new FakeSession(params.resume ?? `fake-${params.threadId}`, host, allowSetConfig, cancelledOnExit, params.runtimeMode, params.externalMcpServers ?? [], params.skills ?? null);
+    return new FakeSession(params.resume ?? `fake-${params.threadId}`, host, allowSetConfig, cancelledOnExit, params.runtimeMode, params.externalMcpServers ?? [], params.skills ?? null, params.instructions ?? null);
   },
   async generateText(params, _host, signal) {
     const pidFile = params.launch?.env?.["GOAT2_FAKE_TEXT_PID_FILE"];

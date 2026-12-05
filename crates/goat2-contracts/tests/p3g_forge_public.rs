@@ -128,3 +128,40 @@ fn forge_and_git_client_frames_are_closed_and_never_echo_rejected_inputs() {
         json!(true)
     );
 }
+#[test]
+fn pr_read_frames_accept_valid_and_reject_invalid_references() {
+    for kind in [
+        "pull_request_timeline",
+        "pull_request_diff",
+        "pull_request_linked_threads",
+    ] {
+        let frame = serde_json::json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":1}});
+        let parsed: goat2_contracts::ClientFrame = serde_json::from_value(frame.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), frame);
+        let mut invalid = frame;
+        invalid["pullRequest"]["repository"] = "invalid".into();
+        assert!(serde_json::from_value::<goat2_contracts::ClientFrame>(invalid).is_err());
+    }
+}
+
+#[test]
+fn pull_request_list_refresh_roundtrips() {
+    let frame = serde_json::json!({"type":"pull_request_list","reqId":"r","clientRequestId":"c","cwd":"/repo","state":"open","involvement":"all","limit":10,"refresh":true});
+    let parsed: goat2_contracts::ClientFrame = serde_json::from_value(frame.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), frame);
+}
+
+#[test]
+fn pr_read_schema_rejects_empty_diff_arguments() {
+    let validator = jsonschema::validator_for(&goat2_contracts::codegen::schema_value::<
+        goat2_contracts::ClientFrame,
+    >())
+    .unwrap();
+    for frame in [
+        serde_json::json!({"type":"pull_request_diff","reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"a/b","number":1},"cursor":""}),
+        serde_json::json!({"type":"pull_request_diff_file_contents","reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"a/b","number":1},"changeType":"change","oldPath":"","newPath":"a"}),
+    ] {
+        assert!(!validator.is_valid(&frame), "{frame}");
+        assert!(serde_json::from_value::<goat2_contracts::ClientFrame>(frame).is_err());
+    }
+}

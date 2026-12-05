@@ -13,7 +13,13 @@
 //! across the write and its flush only, never across a queue or a reply. A refused line is never
 //! written ([Sent::Refused]); a line whose caller stopped waiting (its deadline passed or it was
 //! dropped) is never written either, even once permitted. The library's `$/cancel_request` for a
-//! gated request that was never written is dropped too: the agent never saw that id.
+//! gated request that was never written is dropped too: the agent never saw that id. Once the
+//! writer begins a gated line the agent may read it, so a cancel for it goes out from then on.
+//!
+//! A permitted gated line is written before the next plain one (the acquiring branch is polled
+//! first): tokio's `RwLock` hands a read permit to a queued waiter when the lock frees, so a
+//! gated line whose permit was granted while plain lines were being drained would otherwise hold
+//! the memory send fence across those writes.
 //!
 //! Order invariant: an ungated line queued after a gated one can be written before it. No ungated
 //! line refers to an unwritten gated request: the turn id of a prompt is only handed out once its
@@ -123,7 +129,8 @@ impl GatedRequests {
         }
     }
 
-    fn written(&self, id: &str) {
+    /// The writer begins writing gated request `id`: from now on the agent may read it.
+    fn writing(&self, id: &str) {
         self.lock().unwritten.remove(id);
     }
 }
@@ -210,6 +217,47 @@ pub(crate) async fn write_lines<W: AsyncWrite + Unpin>(
         }
         tokio::select! {
             biased;
+            (id, line, next, permit) = async {
+                match acquiring.as_mut() {
+                    Some(acquire) => acquire.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                acquiring = None;
+                match permit {
+                    // The caller stopped waiting: never written.
+                    None => {}
+                    Some(Err(SendRefused)) => {
+                        let _ = next.verdict.send(Sent::Refused);
+                    }
+                    Some(Ok(permit)) => {
+                        // Forgotten as unwritten before the caller's check: a caller whose
+                        // deadline passes after the check keeps its cancel, since the line is
+                        // then written (the agent may read it from the first byte). A cancel for
+                        // a line skipped here goes out for an id the agent never saw; the agent
+                        // ignores it.
+                        gated.writing(&id);
+                        if next.verdict.is_closed() {
+                            // Its deadline passed while it waited: never written.
+                            drop(permit);
+                            continue;
+                        }
+                        let result = write_line(&mut stdin, &line).await;
+                        if result.is_ok() && let Some(hook) = &hook {
+                            hook(&line);
+                        }
+                        // Across the write and its flush only: the reply is awaited by the
+                        // caller, never under the permit.
+                        drop(permit);
+                        if result.is_ok() {
+                            let _ = next.verdict.send(Sent::Written);
+                        } else {
+                            let _ = next.verdict.send(Sent::WriteFailed);
+                            break;
+                        }
+                    }
+                }
+            }
             out = lines.recv() => match out {
                 Some(Out::Plain { line, ack }) => {
                     let result = write_line(&mut stdin, &line).await;
@@ -225,42 +273,6 @@ pub(crate) async fn write_lines<W: AsyncWrite + Unpin>(
                 Some(Out::Gated { id, line, waiting: next }) => waiting.push_back((id, line, next)),
                 None => break,
             },
-            (id, line, next, permit) = async {
-                match acquiring.as_mut() {
-                    Some(acquire) => acquire.await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                acquiring = None;
-                match permit {
-                    // The caller stopped waiting: never written.
-                    None => {}
-                    Some(Err(SendRefused)) => {
-                        let _ = next.verdict.send(Sent::Refused);
-                    }
-                    Some(Ok(permit)) => {
-                        if next.verdict.is_closed() {
-                            // Its deadline passed while it waited: never written.
-                            drop(permit);
-                            continue;
-                        }
-                        let result = write_line(&mut stdin, &line).await;
-                        if result.is_ok() && let Some(hook) = &hook {
-                            hook(&line);
-                        }
-                        // Across the write and its flush only: the reply is awaited by the
-                        // caller, never under the permit.
-                        drop(permit);
-                        if result.is_ok() {
-                            gated.written(&id);
-                            let _ = next.verdict.send(Sent::Written);
-                        } else {
-                            let _ = next.verdict.send(Sent::WriteFailed);
-                            break;
-                        }
-                    }
-                }
-            }
         }
     }
     drop(acquiring);
@@ -396,14 +408,22 @@ mod tests {
             .await
             .unwrap();
         let mut read = pipe.end();
-        assert_eq!(
-            read_line(&mut read).await.unwrap(),
-            request("u", "session/set_mode")
+        let mut written = Vec::new();
+        while let Some(line) = read_line(&mut read).await {
+            written.push(line);
+        }
+        // The gated line is never written. Its cancel is dropped when the writer saw the caller
+        // gone first; when the permit came first the id was already forgotten as unwritten
+        // (review R1 P3) and the cancel goes out for an id the agent never saw, which it ignores.
+        assert!(
+            written
+                .iter()
+                .all(|line| *line == request("u", "session/set_mode") || *line == cancel("g")),
+            "{written:?}"
         );
-        assert_eq!(
-            read_line(&mut read).await,
-            None,
-            "only the ungated line was written"
+        assert!(
+            written.contains(&request("u", "session/set_mode")),
+            "{written:?}"
         );
     }
 
@@ -440,5 +460,39 @@ mod tests {
             "never written: the caller's verdict is dropped"
         );
         assert_eq!(read_line(&mut read).await, None);
+    }
+
+    /// Review R1 P3: once the writer begins a gated line the agent may read it, so a caller
+    /// whose deadline passes mid-write keeps its `$/cancel_request` (the agent saw that id).
+    #[tokio::test]
+    async fn a_cancel_for_a_gated_line_already_being_written_goes_out() {
+        use tokio::io::AsyncReadExt;
+        // A pipe shorter than the line: its write is still under way while the agent reads
+        // the first bytes.
+        let (stdin, mut agent) = tokio::io::duplex(64);
+        let gated = Arc::new(GatedRequests::default());
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(write_lines(stdin, rx, Arc::clone(&gated), None));
+        let mut sink = Box::pin(sink(tx, Arc::clone(&gated)));
+        let allow = Arc::new(Semaphore::new(1));
+        let verdict = gated.register("\"g\"".into(), gate(&allow, false));
+        let long = serde_json::json!({
+            "jsonrpc": "2.0", "id": "g", "method": "session/prompt",
+            "params": {"text": "x".repeat(4096)}
+        })
+        .to_string();
+        sink.send(long).await.unwrap();
+        let mut first = [0u8; 16];
+        let read = tokio::time::timeout(std::time::Duration::from_secs(10), agent.read(&mut first))
+            .await
+            .expect("the writer began the gated line in time")
+            .unwrap();
+        assert!(read > 0, "the writer began the gated line");
+        // The caller's deadline passes mid-write and the library cancels the request.
+        drop(verdict);
+        assert!(
+            matches!(gated.classify(&cancel("g")), Line::Plain),
+            "the agent is reading the request: its cancel must go out"
+        );
     }
 }

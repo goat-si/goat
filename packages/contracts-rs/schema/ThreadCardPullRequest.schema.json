@@ -1,0 +1,146 @@
+{
+  "$defs": {
+    "PullRequestChecksState": {
+      "anyOf": [
+        {
+          "enum": [
+            "passing",
+            "failing",
+            "pending"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestMergeability": {
+      "anyOf": [
+        {
+          "enum": [
+            "mergeable",
+            "conflicting",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestReviewDecision": {
+      "anyOf": [
+        {
+          "enum": [
+            "approved",
+            "changes-requested",
+            "review-required"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestState": {
+      "anyOf": [
+        {
+          "enum": [
+            "open",
+            "closed",
+            "merged"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Wire-only compact pull request and watch summary projected onto [crate::ThreadCard::pull_requests].\nNever written to card.json, checkpoints, goat.jsonl or cards.sqlite (the store strips it).\nDerived from GOAT v1 `ThreadPullRequestLink` + `ThreadPullRequestSnapshot` +\n`ThreadPullRequestWatch` (`packages/contracts/src/threadPullRequest.ts:38-153` @ `064e2b2814d`).",
+  "properties": {
+    "baseBranch": {
+      "type": "string"
+    },
+    "checksState": {
+      "$ref": "#/$defs/PullRequestChecksState"
+    },
+    "closedAt": {
+      "type": "string"
+    },
+    "headBranch": {
+      "type": "string"
+    },
+    "host": {
+      "type": "string"
+    },
+    "isDraft": {
+      "type": "boolean"
+    },
+    "linkedAt": {
+      "description": "When the PR was linked to this thread (RFC 3339). Used by auto-settle rules to ignore\nlinks attached after merge/close (v1 `ThreadSettlementService.ts:92-100`).",
+      "type": "string"
+    },
+    "mergeability": {
+      "$ref": "#/$defs/PullRequestMergeability"
+    },
+    "mergedAt": {
+      "type": "string"
+    },
+    "number": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "reviewDecision": {
+      "$ref": "#/$defs/PullRequestReviewDecision"
+    },
+    "state": {
+      "$ref": "#/$defs/PullRequestState"
+    },
+    "title": {
+      "description": "At most [crate::limits::CARD_TITLE_MAX_CHARS] characters.",
+      "type": "string"
+    },
+    "updatedAt": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    },
+    "watchHolding": {
+      "description": "True when an active explicit PR watch holds the thread in Working/Waiting while checks\nhave not finished (v1 `checksPending !== false`, `orchestrationV2PendingBackgroundWork.ts:347`).\nOmitted when false.",
+      "type": "boolean"
+    },
+    "watchStartedAt": {
+      "description": "When the active PR watch started (RFC 3339). Absent when not watching; null is invalid.",
+      "type": "string"
+    },
+    "watching": {
+      "description": "True when an explicit PR watch is active for this thread + PR (blocks auto-settlement,\nv1 `ThreadSettlementService.ts:163`). Omitted when false.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "host",
+    "repository",
+    "number",
+    "url",
+    "state",
+    "title",
+    "headBranch",
+    "baseBranch",
+    "isDraft"
+  ],
+  "title": "ThreadCardPullRequest",
+  "type": "object"
+}

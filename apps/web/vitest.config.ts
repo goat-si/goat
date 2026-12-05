@@ -13,6 +13,7 @@ const playwrightProvider = playwright(
 export default defineConfig({
   plugins: [v1Aliases(fileURLToPath(new URL(".", import.meta.url)))],
   assetsInclude: ["**/*.wasm"],
+  optimizeDeps: { include: ["@noble/hashes/legacy.js", "@noble/hashes/sha2.js", "@noble/hashes/utils.js"] },
   resolve: {
     alias: [
       { find: "vite-plus/test", replacement: "vitest" },

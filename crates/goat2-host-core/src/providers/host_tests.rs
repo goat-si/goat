@@ -56,6 +56,7 @@ mod workspace_inventory_tests {
     struct WorkspaceFactory {
         calls: std::sync::atomic::AtomicUsize,
         fail: std::sync::atomic::AtomicBool,
+        machine_block: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
         machine: Mutex<(Vec<ServerProviderSlashCommand>, Vec<ServerProviderSkill>)>,
         entered: tokio::sync::Notify,
         release: tokio::sync::Notify,
@@ -76,6 +77,11 @@ mod workspace_inventory_tests {
             &self,
             _: &ProviderTarget,
         ) -> Result<ProviderProbeResult, EngineError> {
+            let gate = self.machine_block.lock().unwrap().take();
+            if let Some((entered, release)) = gate {
+                entered.notify_one();
+                release.notified().await;
+            }
             let mut machine = status_only(ServerProviderState::Ready, "");
             let values = self.machine.lock().unwrap();
             machine.slash_commands = Some(values.0.clone());
@@ -121,6 +127,7 @@ mod workspace_inventory_tests {
         let factory = Arc::new(WorkspaceFactory {
             calls: AtomicUsize::new(0),
             fail: std::sync::atomic::AtomicBool::new(false),
+            machine_block: Mutex::new(None),
             machine: Mutex::new((vec![command("machine")], vec![skill("machine")])),
             entered: tokio::sync::Notify::new(),
             release: tokio::sync::Notify::new(),
@@ -299,6 +306,23 @@ mod workspace_inventory_tests {
         assert_eq!(snapshots.first().unwrap().cwd, "/dir1");
         assert_eq!(snapshots.last().unwrap().cwd, "/dir16");
 
+        // A held machine probe and a held workspace probe both complete after live updates.
+        // They must not overwrite either workspace's session catalog.
+        let machine_entered = Arc::new(tokio::sync::Notify::new());
+        let machine_release = Arc::new(tokio::sync::Notify::new());
+        *factory.machine_block.lock().unwrap() =
+            Some((machine_entered.clone(), machine_release.clone()));
+        let probing_host = host.clone();
+        let machine_probe = tokio::spawn(async move {
+            probing_host
+                .inner
+                .providers
+                .refresh(&probing_host, Some("codex"))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), machine_entered.notified())
+            .await
+            .expect("machine probe entered");
         factory.calls.store(0, std::sync::atomic::Ordering::SeqCst);
         let old_host = host.clone();
         let old_probe = tokio::spawn(async move {
@@ -317,15 +341,139 @@ mod workspace_inventory_tests {
         });
         tokio::time::timeout(Duration::from_secs(10), factory.entered.notified())
             .await
-            .expect("old-settings probe entered");
-        {
-            let providers = &host.inner.providers;
-            let mut state = providers.state.lock().unwrap();
-            invalidate_probes(&mut state, "codex");
-            providers.publish_locked(&host, &state);
-        }
+            .expect("workspace probe entered");
+        let epoch = host.inner.providers.workspace_epoch("codex");
+        let one = UsageProducer::new("thread-one".into(), 1);
+        let two = UsageProducer::new("thread-two".into(), 1);
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/race",
+            epoch,
+            one.clone(),
+            "session-one".into(),
+            vec![command("one")],
+            vec![skill("skill-one")],
+        );
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/work-b",
+            epoch,
+            two.clone(),
+            "session-two".into(),
+            vec![command("two")],
+            vec![skill("skill-two")],
+        );
+        let find = |cwd: &str| {
+            host.current_providers()
+                .unwrap()
+                .into_iter()
+                .find(|p| p.instance_id.as_str() == "codex")
+                .unwrap()
+                .workspace_snapshots
+                .unwrap()
+                .into_iter()
+                .find(|s| s.cwd == cwd)
+                .unwrap()
+        };
+        assert_eq!(find("/race").skills, vec![skill("skill-one")]);
+        assert_eq!(find("/work-b").skills, vec![skill("skill-two")]);
+        let machine = host
+            .current_providers()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.instance_id.as_str() == "codex")
+            .unwrap()
+            .probe;
+        assert_eq!(machine.skills, Some(vec![]));
+        // Empty updates clear only the session's cwd, not the other worktree or machine base.
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/race",
+            epoch,
+            one.clone(),
+            "session-one".into(),
+            vec![],
+            vec![],
+        );
+        assert!(find("/race").skills.is_empty());
+        assert_eq!(find("/work-b").skills, vec![skill("skill-two")]);
+        machine_release.notify_one();
         factory.release.notify_one();
+        machine_probe.await.unwrap().unwrap();
         old_probe.await.unwrap().unwrap();
+        assert!(find("/race").skills.is_empty());
+        assert!(find("/race").slash_commands.is_empty());
+        assert_eq!(find("/work-b").skills, vec![skill("skill-two")]);
+        // A restarted session wins; an older process and a mismatched session cannot revert it.
+        let newer = UsageProducer::new("thread-one".into(), 2);
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/race",
+            epoch,
+            newer,
+            "session-new".into(),
+            vec![command("new")],
+            vec![],
+        );
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/race",
+            epoch,
+            one.clone(),
+            "session-one".into(),
+            vec![command("old")],
+            vec![],
+        );
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/race",
+            epoch,
+            UsageProducer::new("thread-one".into(), 2),
+            "wrong-session".into(),
+            vec![command("wrong")],
+            vec![],
+        );
+        assert_eq!(find("/race").slash_commands, vec![command("new")]);
+        // Sign-out invalidates both scopes even when the driver's logout fails.
+        let _ = host.inner.providers.auth_logout(&host, "codex").await;
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/race",
+            epoch,
+            one,
+            "session-one".into(),
+            vec![command("stale")],
+            vec![],
+        );
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/work-b",
+            epoch,
+            two,
+            "session-two".into(),
+            vec![command("stale")],
+            vec![],
+        );
+        assert!(
+            !host
+                .inner
+                .providers
+                .state
+                .lock()
+                .unwrap()
+                .live_catalogs
+                .keys()
+                .any(|(id, _)| id == "codex")
+        );
+        assert_ne!(host.inner.providers.workspace_epoch("codex"), epoch);
         let entries = host.current_providers().unwrap();
         assert!(
             entries
@@ -1603,6 +1751,8 @@ mod probe_full_usage_tests {
     struct ScriptedUsageFactory {
         next_usage: Mutex<ProbeUsageUpdate>,
         hold: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+        /// The signed-in email the probe reports (None: none).
+        email: Mutex<Option<String>>,
     }
 
     impl ScriptedUsageFactory {
@@ -1610,6 +1760,7 @@ mod probe_full_usage_tests {
             Self {
                 next_usage: Mutex::new(initial),
                 hold: Mutex::new(None),
+                email: Mutex::new(None),
             }
         }
 
@@ -1646,11 +1797,15 @@ mod probe_full_usage_tests {
                 release.notified().await;
             }
             let usage = self.next_usage.lock().unwrap().clone();
+            let auth = match self.email.lock().unwrap().clone() {
+                Some(email) => serde_json::json!({ "status": "authenticated", "email": email }),
+                None => serde_json::json!({ "status": "authenticated" }),
+            };
             let probe: ProviderProbeResult = serde_json::from_value(serde_json::json!({
                 "installed": true,
                 "version": "1.0.0",
                 "status": "ready",
-                "auth": { "status": "authenticated" },
+                "auth": auth,
                 "models": [],
                 "checkedAt": "2026-11-30T00:00:00Z"
             }))
@@ -1710,6 +1865,126 @@ mod probe_full_usage_tests {
         assert!(list.iter().any(|e| e.instance_id.as_str() == "codex"));
         // A second caller gets the published list at once.
         assert!(host.providers_ready(Duration::ZERO).await.is_some());
+    }
+
+    /// Lane goat2_p6_fleet_usage review r2 P1: a probe naming another email (a CLI sign-in outside
+    /// GOAT) drops the previous account's limits; the probe's own reading lands keyed with the new
+    /// account, and a session of the old login can no longer report into it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_login_changed_outside_goat_drops_the_previous_accounts_limits() {
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let factory = Arc::new(ScriptedUsageFactory::new(ProbeUsageUpdate::Unchanged));
+        *factory.email.lock().unwrap() = Some("dev@example.com".into());
+        let host = Host::open(opts, Arc::new(store), factory.clone(), stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let _rx = host.watch_providers();
+        let start = Instant::now();
+        while host.current_providers().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let providers = &host.inner.providers;
+        let codex = ProviderInstanceId::new("codex");
+        let old_epoch = providers.usage_epoch("codex");
+        let live = |at: &str, percent: f64| ProviderUsageSnapshot {
+            provider_instance_id: codex.clone(),
+            account_id: Some("acct-dev".into()),
+            ..usage_snap(at, percent)
+        };
+        providers.record_usage(
+            &host,
+            Some(&codex),
+            old_epoch,
+            super::UsageProducer::new("thread_old".into(), 1),
+            live("2026-11-30T01:00:00Z", 67.0),
+        );
+        let wire = |host: &Host| {
+            host.current_providers()
+                .unwrap()
+                .into_iter()
+                .find(|e| e.instance_id.as_str() == "codex")
+                .unwrap()
+                .usage
+        };
+        let dev = goat2_contracts::usage_account_identity(
+            "codex",
+            Some("dev@example.com"),
+            Some("acct-dev"),
+        )
+        .unwrap();
+        assert_eq!(
+            wire(&host).unwrap().account_key.as_deref(),
+            Some(dev.key.as_str())
+        );
+
+        // Signed in as ops@ in the CLI; the next probe says so and brings the new login's reading.
+        *factory.email.lock().unwrap() = Some("ops@example.com".into());
+        factory.set_usage(ProbeUsageUpdate::Snapshot(ProviderUsageSnapshot {
+            account_id: Some("acct-ops".into()),
+            ..usage_snap("2026-11-30T02:00:00Z", 5.0)
+        }));
+        providers.refresh(&host, Some("codex")).await.unwrap();
+        let after = wire(&host).expect("the new login's own reading");
+        let ops = goat2_contracts::usage_account_identity(
+            "codex",
+            Some("ops@example.com"),
+            Some("acct-ops"),
+        )
+        .unwrap();
+        assert_eq!(after.account_key.as_deref(), Some(ops.key.as_str()));
+        assert_eq!(after.windows[0].used_percent, 5.0);
+        assert_ne!(providers.usage_epoch("codex"), old_epoch);
+
+        // A session of the old login reporting late is dropped.
+        providers.record_usage(
+            &host,
+            Some(&codex),
+            old_epoch,
+            super::UsageProducer::new("thread_old".into(), 1),
+            live("2026-11-30T02:30:00Z", 90.0),
+        );
+        let still = wire(&host).unwrap();
+        assert_eq!(still.windows[0].used_percent, 5.0);
+        assert_eq!(still.account_key.as_deref(), Some(ops.key.as_str()));
+
+        // The same email again (another probe) changes nothing.
+        providers.refresh(&host, Some("codex")).await.unwrap();
+        assert_eq!(
+            wire(&host).unwrap().account_key.as_deref(),
+            Some(ops.key.as_str())
+        );
+
+        // Signed in as a third login whose first read failed: nothing of ops@ is kept or keyed
+        // with the new email (review r2: an unavailable read must not keep the old good one).
+        *factory.email.lock().unwrap() = Some("third@example.com".into());
+        factory.set_usage(ProbeUsageUpdate::Snapshot(ProviderUsageSnapshot {
+            provider_instance_id: codex.clone(),
+            account_id: None,
+            checked_at: "2026-11-30T03:00:00Z".into(),
+            windows: Vec::new(),
+            status: Some(goat2_contracts::ProviderUsageStatus::Unavailable),
+            status_detail: None,
+        }));
+        providers.refresh(&host, Some("codex")).await.unwrap();
+        let third = wire(&host).expect("the unavailable read of the new login");
+        assert_eq!(
+            third.status,
+            Some(goat2_contracts::ProviderUsageStatus::Unavailable)
+        );
+        assert!(third.windows.is_empty());
+        assert_eq!(
+            third.account_key, None,
+            "no account id yet for this Codex login"
+        );
+        host.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

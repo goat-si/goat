@@ -676,6 +676,7 @@ describe("GOAT 2 mobile RPC methods", () => {
           });
           const wire = yield* makeGoat2Wire(host.socket);
           yield* wire.hello;
+          host.push({ type: "host_status", subId: "status" });
 
           recordGoat2ProjectRoot(wire, "proj-1", "/repo");
           recordGoat2ThreadCardMeta(wire, { threadId: "t-1", appliedSeq: 1, cwd: "/repo", projectId: "proj-1" });
@@ -1060,6 +1061,8 @@ describe("GOAT 2 mobile RPC methods", () => {
               snoozePresets: [],
               snoozeLimitedThreads: false,
               autoResumeLimitedThreads: false,
+              sidebarAutoSettleOnMerge: true,
+              sidebarAutoSettleKeepPullRequests: false,
               keepAwakeWhileAgentsWork: true,
               computerUseEnabled: false,
             },

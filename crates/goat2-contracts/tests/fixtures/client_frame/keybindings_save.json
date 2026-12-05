@@ -1,0 +1,17 @@
+{
+  "type": "keybindings_save",
+  "reqId": "req-kb-2",
+  "clientRequestId": "kb-save-1",
+  "rules": [
+    {
+      "command": "sidebar.toggle",
+      "key": "mod+shift+l"
+    },
+    {
+      "command": "commandPalette.toggle",
+      "key": "mod+k",
+      "when": "!terminalFocus"
+    }
+  ],
+  "ifAbsent": true
+}

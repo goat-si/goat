@@ -63,7 +63,9 @@ export const threadEnvironment: {
   respondToUserInput: respond("environment-data:commands:thread:respond-to-user-input", (input) => {
     const thread = currentGoat2InboxSource().threads[input.threadId];
     if (!thread) return openTheThread;
-    const body = resolveBody(input.requestId, { ...input.answers }, dockRequests(thread.open, thread.items));
+    // A decision takes typed words only when the host does (host_status decisionFreeText).
+    const decisionFreeText = appAtomRegistry.get(timelineHostAtom)?.decisionFreeText() === true;
+    const body = resolveBody(input.requestId, { ...input.answers }, dockRequests(thread.open, thread.items, { decisionFreeText }));
     return body ? { threadId: input.threadId, requestId: input.requestId, ...body } : openTheThread;
   }),
   stopSession: {
@@ -108,6 +110,17 @@ export const threadEnvironment: {
           if (card?.workspace?.branch === metadata.branch &&
               (metadata.worktreePath === undefined || metadata.worktreePath === card.workspace.worktreePath)) {
             return AsyncResult.success(undefined);
+          }
+          if (card && (typeof metadata.worktreePath === "string" || metadata.worktreePath === null) &&
+              metadata.worktreePath !== (card.workspace?.worktreePath ?? null)) {
+            const workspaceStrategy = metadata.worktreePath === null
+              ? { type: "root" as const, branch: metadata.branch }
+              : { type: "existing_worktree" as const, worktreePath: metadata.worktreePath, branch: metadata.branch };
+            const result = await client.command({ type: "change_thread_workspace", threadId: metadata.threadId,
+              workspaceStrategy, expectedWorktreePath: card.workspace?.worktreePath ?? null, expectedBranch: card.workspace?.branch ?? null,
+              ...(card.machine ? { machine: card.machine } : {}) });
+            return result.ok ? AsyncResult.success(undefined)
+              : AsyncResult.failure(Cause.fail(new Error(result.error?.message ?? "Failed to change worktree.")));
           }
         }
       }

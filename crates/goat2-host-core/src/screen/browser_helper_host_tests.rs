@@ -13,19 +13,11 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 fn resolve_node_in_path(path_var: Option<&OsStr>) -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        for name in ["node.exe", "node.cmd", "node"] {
-            if let Some(found) = resolve_in_path(OsStr::new(name), path_var) {
-                return Some(found);
-            }
-        }
-        None
-    }
-    #[cfg(not(windows))]
-    {
-        resolve_in_path(OsStr::new("node"), path_var)
-    }
+    // On Windows only node.exe: a node.cmd shim would run through cmd.exe.
+    resolve_in_path(
+        OsStr::new(if cfg!(windows) { "node.exe" } else { "node" }),
+        path_var,
+    )
 }
 
 fn resolve_in_path(program: &OsStr, path_var: Option<&OsStr>) -> Option<PathBuf> {

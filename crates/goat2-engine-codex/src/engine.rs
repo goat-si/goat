@@ -270,6 +270,14 @@ impl EngineFactory for CodexEngineFactory {
         Ok(result)
     }
 
+    async fn probe_workspace(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        cwd: &str,
+    ) -> Result<goat2_engine_api::WorkspaceProbeResult, EngineError> {
+        crate::probe::probe_workspace(&self.options, target, cwd).await
+    }
+
     async fn probe_instance_full(
         &self,
         target: &goat2_engine_api::ProviderTarget,
@@ -627,6 +635,7 @@ fn turn_scoped(event: &EngineEvent) -> Option<&str> {
         | EngineEvent::TurnFinished { .. }
         | EngineEvent::TokenUsage { .. }
         | EngineEvent::ProviderUsage { .. }
+        | EngineEvent::ProviderCatalog { .. }
         | EngineEvent::GoalUpdated { .. }
         | EngineEvent::AuthRequired { .. }
         | EngineEvent::SessionRequestOpened { .. }
@@ -680,6 +689,7 @@ fn retarget_turn(event: &mut EngineEvent, host_turn: &dyn Fn(&str) -> Option<Str
         }
         EngineEvent::TurnStarted { turn, .. } => fix(&mut turn.id),
         EngineEvent::ProviderUsage { .. }
+        | EngineEvent::ProviderCatalog { .. }
         | EngineEvent::GoalUpdated { .. }
         | EngineEvent::SessionRequestOpened { .. }
         | EngineEvent::RequestClosed { .. }
@@ -698,6 +708,19 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
     let diagnostic = |t: String| redact.diagnostic(&t);
     let item = |i: Box<goat2_contracts::TurnItem>| Box::new(redact.value(*i));
     match event {
+        EngineEvent::ProviderCatalog {
+            instance_id,
+            session_id,
+            config_epoch,
+            slash_commands,
+            skills,
+        } => EngineEvent::ProviderCatalog {
+            instance_id,
+            session_id: text(session_id),
+            config_epoch,
+            slash_commands: redact.value(slash_commands),
+            skills: redact.value(skills),
+        },
         EngineEvent::TextDelta {
             turn_id,
             item_id,
@@ -2404,9 +2427,28 @@ impl Actor {
         }
         self.runtime_mode = settings.runtime_mode.clone();
         self.next_attempt += 1;
-        let compact_args = (inputs.len() == 1 && inputs[0].attachments.is_empty())
-            .then(|| goat2_engine_api::codex_compact_arguments(&inputs[0].text))
-            .flatten();
+        if inputs.len() != 1
+            && inputs.iter().any(|input| {
+                matches!(
+                    input.kind,
+                    goat2_engine_api::EngineInputKind::Compact { .. }
+                )
+            })
+        {
+            let _ = reply.send(TurnStartResult::Declined {
+                reason: "Context compaction must run as a separate turn.".into(),
+            });
+            return;
+        }
+        let compact_args = match inputs.as_slice() {
+            [input] => match &input.kind {
+                goat2_engine_api::EngineInputKind::Compact { instructions } => {
+                    Some(instructions.as_str())
+                }
+                goat2_engine_api::EngineInputKind::Prompt => None,
+            },
+            _ => None,
+        };
         if compact_args.is_some_and(|args| !args.is_empty()) {
             let _ = reply.send(TurnStartResult::Declined {
                 reason: "Codex compaction does not support additional instructions.".into(),
@@ -2932,6 +2974,17 @@ impl Actor {
         inputs: Vec<EngineInput>,
         reply: oneshot::Sender<SteerResult>,
     ) {
+        if inputs.iter().any(|input| {
+            matches!(
+                input.kind,
+                goat2_engine_api::EngineInputKind::Compact { .. }
+            )
+        }) {
+            let _ = reply.send(SteerResult::Declined {
+                reason: "Context compaction must run as a separate turn.".into(),
+            });
+            return;
+        }
         match &self.owned {
             // The run's turn id reaches its current Codex turn (a goal continuation included).
             Some(owned) if owned.turn_id == turn_id || owned.host_turn == turn_id => {}
@@ -5598,6 +5651,7 @@ mod external_mcp_tests {
         resume: Option<EngineRef>,
     ) -> SessionSpec {
         SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::from("thr-mcp-1"),
             engine: EngineConfig {
                 interaction_mode: None,
@@ -6081,6 +6135,7 @@ mod external_mcp_tests {
     #[test]
     fn launch_for_propagates_safe_skill_env_and_drops_secrets() {
         let mut spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::new("th-skills"),
             engine: EngineConfig {
                 interaction_mode: None,

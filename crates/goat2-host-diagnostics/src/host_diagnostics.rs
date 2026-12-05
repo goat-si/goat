@@ -31,6 +31,16 @@ pub struct StallSummary {
     pub log_path: String,
 }
 
+/// P0-01.8 (GOAT 1 #3973): live engine sessions whose GOAT memory withdrawal (after memory was
+/// turned off or a thread's memory ceiling changed) is still in flight, or failed or timed out
+/// (that session was stopped; counted until its thread's next session replaces it).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryWithdrawalCounts {
+    pub pending: usize,
+    pub failed: usize,
+}
+
 /// Options controlling what [`HostDiagnostics::collect_snapshot`] includes and rescans.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,6 +94,9 @@ pub struct HostDiagnosticsSnapshot {
     /// the host's hint (on macOS: the privacy prompt or Full Disk Access); empty when none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders_not_responding: Vec<goat2_contracts::HostFolderNotResponding>,
+    /// Filled by the host after [HostDiagnostics::collect_snapshot] (it owns the sessions).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_withdrawals: Option<MemoryWithdrawalCounts>,
     pub host_log: HostLogStats,
     pub recent_logs: Vec<HostLogEntry>,
     /// Per-server MCP telemetry (PERF-P0-09). The host fills it; [HostDiagnostics::collect_snapshot]
@@ -233,6 +246,7 @@ impl HostDiagnostics {
             strays,
             storage,
             folders_not_responding: Vec::new(),
+            memory_withdrawals: None,
             host_log: host_log_stats,
             recent_logs,
             mcp_servers: None,

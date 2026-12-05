@@ -31,5 +31,85 @@
   ],
   "apps/web/src/threads/ThreadMode.tsx": [
     "Working for {}"
+  ],
+  "apps/web/src/v1/seam/components/pullRequest/PullRequestGhosts.tsx": [
+    "Loading people"
+  ],
+  "apps/web/src/v1/seam/goat2/forge/V1PullRequestActions.tsx": [
+    "Ready for review",
+    "Merge method",
+    "Merge method",
+    "Confirm auto-merge?",
+    "Auto-merge ({})",
+    "Enabling...",
+    "Confirm auto-merge?",
+    "Auto-merge ({})",
+    "Confirm merge?",
+    "Merge pull request",
+    "Merge unavailable until mergeability, checks, head and merge methods are known and ready.",
+    "Working...",
+    "Confirm merge?",
+    "Merge pull request",
+    "Merge pull request",
+    "Merge unavailable until mergeability, checks, head and merge methods are known and ready.",
+    "Auto-merge",
+    "workflow",
+    "workflows",
+    "awaiting approval",
+    "Confirm approve?",
+    "Approve workflows to run",
+    "Confirm auto-merge?",
+    "Confirm {}?",
+    "Delete branch",
+    "Delete branch",
+    "This deletes the remote branch. Local branches and worktrees are not changed.",
+    "Cancel",
+    "Delete branch",
+    "Edit description",
+    "Edit",
+    "Pull request description",
+    "Cancel",
+    "Save description",
+    "Working...",
+    "Save"
+  ],
+  "apps/web/src/v1/seam/goat2/forge/V1PullRequestCode.tsx": [
+    "Retry",
+    "Could not load commits:",
+    "Retry commits"
+  ],
+  "apps/web/src/v1/seam/goat2/forge/V1PullRequestDescriptionReactions.tsx": [
+    "Retry reactions"
+  ],
+  "apps/web/src/v1/seam/goat2/forge/V1PullRequestDetailHeader.tsx": [
+    "Unavailable"
+  ],
+  "apps/web/src/v1/seam/goat2/forge/V1PullRequestDetailSurface.tsx": [
+    "Check out",
+    "Check out",
+    "Pull request checkout is unavailable on this host.",
+    "The current thread's model is unavailable.",
+    "Check out this pull request",
+    "I've checked the PR",
+    "Retry labels",
+    "Retry permissions",
+    "Pull request permissions unavailable on this host.",
+    "Pull request actions unavailable on this host.",
+    "Pull request editing unavailable on this host.",
+    "Labels",
+    "· outcome uncertain",
+    "Unavailable",
+    "Labels partially loaded",
+    "None"
+  ],
+  "apps/web/src/v1/seam/goat2/forge/V1PullRequestTimeline.tsx": [
+    "Retry",
+    "Loading timeline…",
+    "Retry"
+  ],
+  "apps/web/src/v1/seam/goat2/forge/usePrCheckout.ts": [
+    "Thread started",
+    "Checked out, but not confirmed on the latest commit",
+    "This checkout could not be confirmed at the pull request's latest commit, so its code may differ. Local commits or uncommitted work keep a checkout where it is."
   ]
 }

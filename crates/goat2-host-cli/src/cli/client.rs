@@ -1572,6 +1572,8 @@ fn update_settings_frame(
         snooze_presets: None,
         snooze_limited_threads: None,
         auto_resume_limited_threads: None,
+        sidebar_auto_settle_on_merge: None,
+        sidebar_auto_settle_keep_pull_requests: None,
         keep_awake_while_agents_work: None,
         automatic_runtime_updates: None,
         automatic_server_updates: None,

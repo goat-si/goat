@@ -52,8 +52,26 @@ fn diff_args_reject_oversize_path() {
 fn linked_threads_reject_empty_ids() {
     assert!(
         serde_json::from_value::<goat2_contracts::PullRequestLinkedThreads>(
-            json!({"threads":[""]})
+            json!({"threads":[{"id":"","projectId":"p","title":"Thread","archivedAt":null}]})
         )
         .is_err()
     );
+}
+#[test]
+fn linked_threads_carry_thread_metadata() {
+    let value = serde_json::json!({"threads":[{"id":"t1","projectId":"p1","title":"Thread","archivedAt":null,"settled":false}]});
+    let result: goat2_contracts::PullRequestLinkedThreads =
+        serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(result).unwrap(), value);
+}
+
+#[test]
+fn linked_thread_allows_null_project_id_but_requires_the_field() {
+    let value =
+        json!({"threads":[{"id":"t1","projectId":null,"title":"Thread","archivedAt":null}]});
+    let parsed: goat2_contracts::PullRequestLinkedThreads =
+        serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+    let missing = json!({"threads":[{"id":"t1","title":"Thread","archivedAt":null}]});
+    assert!(serde_json::from_value::<goat2_contracts::PullRequestLinkedThreads>(missing).is_err());
 }

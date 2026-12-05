@@ -270,7 +270,7 @@ impl BrowserHelperConfig {
         let program_ok = if self.program.is_absolute() || self.program.components().count() > 1 {
             self.program.is_file()
         } else {
-            resolve_in_path(
+            resolve_program_in_path(
                 self.program.as_os_str(),
                 std::env::var_os("PATH").as_deref(),
             )
@@ -306,28 +306,45 @@ fn resolve_node_program(
 ) -> Option<PathBuf> {
     if let Some(val) = override_node.filter(|v| !v.is_empty()) {
         let path = PathBuf::from(val);
+        if is_windows_batch_file(&path) {
+            // std runs .cmd/.bat through cmd.exe; the helper is always started as node.exe itself.
+            return None;
+        }
         if path.is_absolute() || path.components().count() > 1 {
             return path.is_file().then_some(path);
         }
-        return resolve_in_path(val, path_var);
+        return resolve_program_in_path(val, path_var);
     }
     resolve_node_in_path(path_var)
 }
 
-fn resolve_node_in_path(path_var: Option<&OsStr>) -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        for name in ["node.exe", "node.cmd", "node"] {
-            if let Some(found) = resolve_in_path(OsStr::new(name), path_var) {
-                return Some(found);
-            }
+/// `true` for a `.cmd` or `.bat` file on Windows, which only cmd.exe can start.
+fn is_windows_batch_file(path: &Path) -> bool {
+    cfg!(windows)
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+}
+
+/// A bare program name in PATH. On Windows a name without an extension is looked up as
+/// `<name>.exe` (what a shell would run), never as a `.cmd` shim.
+fn resolve_program_in_path(program: &OsStr, path_var: Option<&OsStr>) -> Option<PathBuf> {
+    if cfg!(windows) && Path::new(program).extension().is_none() {
+        let mut exe = program.to_os_string();
+        exe.push(".exe");
+        if let Some(found) = resolve_in_path(&exe, path_var) {
+            return Some(found);
         }
-        None
     }
-    #[cfg(not(windows))]
-    {
-        resolve_in_path(OsStr::new("node"), path_var)
-    }
+    resolve_in_path(program, path_var)
+}
+
+fn resolve_node_in_path(path_var: Option<&OsStr>) -> Option<PathBuf> {
+    // On Windows only node.exe: a node.cmd shim would run through cmd.exe.
+    resolve_in_path(
+        OsStr::new(if cfg!(windows) { "node.exe" } else { "node" }),
+        path_var,
+    )
 }
 
 fn resolve_in_path(program: &OsStr, path_var: Option<&OsStr>) -> Option<PathBuf> {
@@ -3015,6 +3032,28 @@ rl.on("line", (line) => {
         assert!(!cfg.helper_files_present(), "a missing entry is not ready");
     }
 
+    /// Windows starts the helper as node.exe itself: a PATH with only a node.cmd shim (which std would
+    /// run through cmd.exe) has no usable Node, a bare `node` override means node.exe, and an explicit
+    /// .cmd override is refused.
+    #[cfg(windows)]
+    #[test]
+    fn windows_node_lookup_takes_node_exe_and_never_a_cmd_shim() {
+        let dir = TempDir::new().unwrap();
+        let shim = dir.path().join("node.cmd");
+        fs::write(&shim, "@echo off").unwrap();
+        let path = Some(dir.path().as_os_str());
+        assert_eq!(resolve_node_in_path(path), None);
+        assert_eq!(resolve_node_program(Some(OsStr::new("node")), path), None);
+        assert_eq!(resolve_node_program(Some(shim.as_os_str()), path), None);
+        let exe = dir.path().join("node.exe");
+        fs::write(&exe, "MZ").unwrap();
+        assert_eq!(resolve_node_in_path(path), Some(exe.clone()));
+        assert_eq!(
+            resolve_node_program(Some(OsStr::new("node")), path),
+            Some(exe)
+        );
+    }
+
     #[test]
     fn a_headless_install_runs_the_browser_helper_on_the_node_beside_the_host() {
         let dir = TempDir::new().unwrap();
@@ -3283,7 +3322,7 @@ rl.on("line", (line) => {
 
             // When GOAT2_BROWSER_HELPER_RUN_AS_NODE=0, packaged Electron is skipped and PATH node is used.
             let fake_path_dir = dir.path().join("path-bin");
-            let path_node = fake_path_dir.join("node");
+            let path_node = fake_path_dir.join(format!("node{}", std::env::consts::EXE_SUFFIX));
             fs::create_dir_all(&fake_path_dir).unwrap();
             fs::write(&path_node, "#!/bin/sh\n").unwrap();
             #[cfg(unix)]

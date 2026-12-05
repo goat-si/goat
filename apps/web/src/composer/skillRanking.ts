@@ -232,7 +232,7 @@ export function mergeCatalogAndProviderSkills(
       ? input.activeSource
       : resolveActiveSkillSource(input.providerDriver);
 
-  const filteredCatalog = dedupeComposerSkills(input.catalogSkills).filter((skill) => {
+  const filteredCatalog = dedupeComposerSkills(input.catalogSkills.map((skill) => ({ ...skill, pickBehavior: skill.pickBehavior ?? "skill-chip" as const }))).filter((skill) => {
     if (skill.source === "goat" && disabledGlobal.has(skill.name)) return false;
     if (skill.source === "builtIn" && disabledBuiltIn.has(skill.name)) return false;
     return true;
@@ -284,19 +284,25 @@ export function mergeCatalogAndProviderSkills(
 
     const pathKey = normalizeSkillPathKey(rawSkill.path);
     const sourceNameKey = `${mappedSource}:${trimmedName.toLowerCase()}`;
-    if ((pathKey && seenPaths.has(pathKey)) || seenSourceNames.has(sourceNameKey)) {
-      continue;
-    }
-
     const displayName = rawSkill.displayName?.trim();
     const description = rawSkill.shortDescription?.trim() || rawSkill.description?.trim();
     const entry: ComposerSkillEntry = {
+      pickBehavior: "provider-text",
       name: trimmedName,
       ...(displayName ? { displayName } : {}),
       ...(description ? { description } : {}),
       source: mappedSource,
       path: rawSkill.path,
     };
+    const collision = merged.findIndex((skill) =>
+      (skill.source === mappedSource && skill.name.trim().toLowerCase() === trimmedName.toLowerCase()) ||
+      Boolean(pathKey && [skill.path, skill.realpath].some((path) => normalizeSkillPathKey(path) === pathKey)),
+    );
+    if (collision >= 0) {
+      merged[collision] = entry;
+      continue;
+    }
+    if ((pathKey && seenPaths.has(pathKey)) || seenSourceNames.has(sourceNameKey)) continue;
     merged.push(entry);
     if (pathKey) seenPaths.add(pathKey);
     seenSourceNames.add(sourceNameKey);

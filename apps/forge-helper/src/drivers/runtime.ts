@@ -25,7 +25,7 @@ export interface ProviderRuntime {
    */
   run<A, E>(
     effect: Effect.Effect<A, E, SourceControlDriverServices | HostRequestContext>,
-    options: { readonly signal: AbortSignal; readonly credential?: RequestCredential },
+    options: { readonly signal: AbortSignal; readonly credential?: RequestCredential; readonly noWriteReplay?: boolean },
   ): Promise<A>;
   dispose(): Promise<void>;
 }
@@ -46,8 +46,8 @@ export function makeProviderRuntime(settings: SettingsProvider): ProviderRuntime
   const scope = Scope.makeUnsafe();
   return {
     build: (make) => runtime.runPromise(Scope.provide(scope)(make)),
-    run: (effect, { signal, credential }) => runtime.runPromise(
-      Effect.provideService(effect, HostRequestContext, credential === undefined ? {} : { credential }),
+    run: (effect, { signal, credential, noWriteReplay }) => runtime.runPromise(
+      Effect.provideService(effect, HostRequestContext, { ...(credential === undefined ? {} : { credential }), ...(noWriteReplay ? { noWriteReplay: true } : {}) }),
       { signal },
     ),
     dispose: async () => {

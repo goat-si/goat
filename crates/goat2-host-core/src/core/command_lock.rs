@@ -63,6 +63,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::SetMachineInterest { .. } => "SetMachineInterest",
         crate::api::Command::SubscribeFleet { .. } => "SubscribeFleet",
         crate::api::Command::SubscribeFleetSummary { .. } => "SubscribeFleetSummary",
+        crate::api::Command::SubscribeFleetUsage { .. } => "SubscribeFleetUsage",
         crate::api::Command::SubscribePhones { .. } => "SubscribePhones",
         crate::api::Command::SubscribeStorageCleanup { .. } => "SubscribeStorageCleanup",
         crate::api::Command::RunStorageCleanup { .. } => "RunStorageCleanup",
@@ -81,6 +82,8 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::SubscribeUsage { .. } => "SubscribeUsage",
         crate::api::Command::SubscribePreviewFrames { .. } => "SubscribePreviewFrames",
         crate::api::Command::QueryUsage { .. } => "QueryUsage",
+        crate::api::Command::KeybindingsGet { .. } => "KeybindingsGet",
+        crate::api::Command::KeybindingsSave { .. } => "KeybindingsSave",
         crate::api::Command::SubscribeProjects { .. } => "SubscribeProjects",
         crate::api::Command::SubscribeProjectClones { .. } => "SubscribeProjectClones",
         crate::api::Command::CloneProject { .. } => "CloneProject",
@@ -146,15 +149,41 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::GitPull { .. } => "GitPull",
         crate::api::Command::GitCreateBranch { .. } => "GitCreateBranch",
         crate::api::Command::GitCheckoutBranch { .. } => "GitCheckoutBranch",
+        crate::api::Command::GitPreparePullRequestThread { .. } => "GitPreparePullRequestThread",
         crate::api::Command::GitInit { .. } => "GitInit",
         crate::api::Command::PublishRepository { .. } => "PublishRepository",
         crate::api::Command::GitDeleteBranch { .. } => "GitDeleteBranch",
         crate::api::Command::ForgeProviders { .. } => "ForgeProviders",
         crate::api::Command::PullRequestList { .. } => "PullRequestList",
         crate::api::Command::PullRequestGet { .. } => "PullRequestGet",
+        crate::api::Command::PullRequestRunAction { .. } => "PullRequestRunAction",
+        crate::api::Command::PullRequestUpdate { .. } => "PullRequestUpdate",
+        crate::api::Command::PullRequestComment { .. } => "PullRequestComment",
+        crate::api::Command::PullRequestUpdateComment { .. } => "PullRequestUpdateComment",
+        crate::api::Command::PullRequestSubmitReview { .. } => "PullRequestSubmitReview",
+        crate::api::Command::PullRequestReplyThread { .. } => "PullRequestReplyThread",
+        crate::api::Command::PullRequestSetThreadResolution { .. } => {
+            "PullRequestSetThreadResolution"
+        }
+        crate::api::Command::PullRequestSetReaction { .. } => "PullRequestSetReaction",
+        crate::api::Command::PullRequestRequestReviewers { .. } => "PullRequestRequestReviewers",
+        crate::api::Command::PullRequestSetLabels { .. } => "PullRequestSetLabels",
+        crate::api::Command::PullRequestReviewerCandidates { .. } => {
+            "PullRequestReviewerCandidates"
+        }
+        crate::api::Command::PullRequestLabelCandidates { .. } => "PullRequestLabelCandidates",
+        crate::api::Command::PullRequestCapabilities { .. } => "PullRequestCapabilities",
+        crate::api::Command::PullRequestTimeline { .. } => "PullRequestTimeline",
+        crate::api::Command::PullRequestDiff { .. } => "PullRequestDiff",
+        crate::api::Command::PullRequestDiffFileContents { .. } => "PullRequestDiffFileContents",
+        crate::api::Command::PullRequestLinkedThreads { .. } => "PullRequestLinkedThreads",
         crate::api::Command::ThreadPullRequest { .. } => "ThreadPullRequest",
         crate::api::Command::LinkThreadPullRequest { .. } => "LinkThreadPullRequest",
         crate::api::Command::UnlinkThreadPullRequest { .. } => "UnlinkThreadPullRequest",
+        crate::api::Command::WatchThreadPullRequest { .. } => "WatchThreadPullRequest",
+        crate::api::Command::SubscribePullRequestRefreshes { .. } => {
+            "SubscribePullRequestRefreshes"
+        }
         crate::api::Command::SubscribePullRequest { .. } => "SubscribePullRequest",
         crate::api::Command::SubscribeVcsStatus { .. } => "SubscribeVcsStatus",
         crate::api::Command::SubscribeVcsBranch { .. } => "SubscribeVcsBranch",

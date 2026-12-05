@@ -335,6 +335,11 @@ pub(super) struct PhoneSession {
     _guard: PhoneConnectionGuard,
 }
 
+/// The phone is still listed in [Phones] and its Pen service session is still up.
+fn still_active(gate: &watch::Receiver<bool>, phones: &Phones, client: &ServiceClient) -> bool {
+    !*gate.borrow() && phones.lists(&client.id, &client.noise_pub)
+}
+
 impl PhoneSession {
     /// Live membership, gate, and host-authoritative scope check.
     pub(super) fn frame_allowed(&self, frame: &ClientFrame) -> bool {
@@ -353,7 +358,18 @@ impl PhoneSession {
     /// Synchronous membership and gate check so a frame racing with revocation or Pen session end
     /// can never execute (even if the socket arm wins a `tokio::select!` poll).
     pub(super) fn is_still_active(&self) -> bool {
-        !*self.gate.borrow() && self.phones.lists(&self.client.id, &self.client.noise_pub)
+        still_active(&self.gate, &self.phones, &self.client)
+    }
+
+    /// The same check as [Self::is_still_active], readable by the command this phone sent while it runs (GOAT 1
+    /// #3148): a message to another machine reads it again right before it leaves this host.
+    pub(super) fn authority(&self) -> goat2_host_mesh::caller_authority::CallerAuthority {
+        let gate = self.gate.clone();
+        let phones = self.phones.clone();
+        let client = self.client.clone();
+        goat2_host_mesh::caller_authority::CallerAuthority::new(move || {
+            still_active(&gate, &phones, &client)
+        })
     }
 
     /// Resolves immediately when the Pen service session ends or this phone is removed/replaced
@@ -796,6 +812,8 @@ pub enum PhoneFramePolicy {
     SessionControl,
     /// Requires this GOAT 1 scope (`AuthEnvironmentScope`) in the pairing record's scopes.
     Scope(&'static str),
+    /// Requires every listed scope.
+    Scopes(&'static [&'static str]),
     /// Strictly local-UI-only by explicit product or security decision (never allowed over Pen).
     LocalUiOnly,
 }
@@ -825,6 +843,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::SubscribeHostStatus { .. }
         | ClientFrame::SubscribeFleet { .. }
         | ClientFrame::SubscribeFleetSummary { .. }
+        | ClientFrame::SubscribeFleetUsage { .. }
         | ClientFrame::OpenMachine { .. }
         | ClientFrame::GetMachineNewThreadOptions { .. }
         | ClientFrame::SetMachineInterest { .. }
@@ -841,10 +860,18 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ForgeProviders { .. }
         | ClientFrame::PullRequestList { .. }
         | ClientFrame::PullRequestGet { .. }
+        | ClientFrame::PullRequestCapabilities { .. }
+        | ClientFrame::PullRequestReviewerCandidates { .. }
+        | ClientFrame::PullRequestLabelCandidates { .. }
+        | ClientFrame::PullRequestTimeline { .. }
+        | ClientFrame::PullRequestDiff { .. }
+        | ClientFrame::PullRequestDiffFileContents { .. }
+        | ClientFrame::PullRequestLinkedThreads { .. }
         | ClientFrame::ThreadPullRequest { .. }
         | ClientFrame::SubscribePullRequest { .. }
         | ClientFrame::SubscribeVcsStatus { .. }
         | ClientFrame::SubscribeVcsBranch { .. }
+        | ClientFrame::SubscribePullRequestRefreshes { .. }
         | ClientFrame::SearchThreads { .. }
         | ClientFrame::ListWorktrees { .. }
         | ClientFrame::GetThreadWorkspaceStatus { .. }
@@ -865,7 +892,6 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::RenameThread { .. }
         | ClientFrame::RegenerateThreadTitle { .. }
         | ClientFrame::ChangeThread { .. }
-        | ClientFrame::ChangeThreadWorkspace { .. }
         | ClientFrame::HandoffWorktree { .. }
         | ClientFrame::HandoffTakeOver { .. }
         | ClientFrame::SettleThread { .. }
@@ -903,6 +929,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::RemoveWorktree { .. }
         | ClientFrame::RestoreThreadWorkspace { .. }
         | ClientFrame::McpAppRequest { .. }
+        | ClientFrame::WatchThreadPullRequest { .. }
         | ClientFrame::RunScheduledTask { .. }
         // Allowed: emergency computer-use stop from a paired phone (resume stays desktop-only)
         | ClientFrame::StopComputerUse { .. } => PhoneFramePolicy::Scope("orchestration:operate"),
@@ -965,7 +992,25 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::TerminalResize { .. } => PhoneFramePolicy::Scope("terminal:operate"),
 
         // source-control:write
-        ClientFrame::GitRunAction { .. } | ClientFrame::GitPull { .. } | ClientFrame::GitInit { .. } | ClientFrame::PublishRepository { .. } => PhoneFramePolicy::Scope("source-control:write"),
+        ClientFrame::GitPreparePullRequestThread { mode: goat2_contracts::GitPreparePullRequestThreadMode::Worktree, thread_id: Some(_), .. } => PhoneFramePolicy::Scopes(&["source-control:write", "orchestration:operate"]),
+        ClientFrame::GitPreparePullRequestThread { .. }
+        | ClientFrame::GitRunAction { .. }
+        | ClientFrame::GitPull { .. }
+        | ClientFrame::GitInit { .. }
+        | ClientFrame::PublishRepository { .. }
+        | ClientFrame::GitCreateBranch { .. }
+        | ClientFrame::GitCheckoutBranch { .. }
+        | ClientFrame::ChangeThreadWorkspace { .. }
+        | ClientFrame::PullRequestRunAction { .. }
+        | ClientFrame::PullRequestUpdate { .. }
+        | ClientFrame::PullRequestComment { .. }
+        | ClientFrame::PullRequestUpdateComment { .. }
+        | ClientFrame::PullRequestSubmitReview { .. }
+        | ClientFrame::PullRequestReplyThread { .. }
+        | ClientFrame::PullRequestSetThreadResolution { .. }
+        | ClientFrame::PullRequestSetReaction { .. }
+        | ClientFrame::PullRequestRequestReviewers { .. }
+        | ClientFrame::PullRequestSetLabels { .. } => PhoneFramePolicy::Scope("source-control:write"),
 
         // memory:read / memory:write
         ClientFrame::SubscribeMemory { .. }
@@ -1014,6 +1059,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::NativeAppIconUrl { .. }
         // - Host-local settings, MCP, global skill deletion, and raw secret vault CRUD
         | ClientFrame::UpdateSettings { .. }
+        // - This machine's keyboard shortcuts (desktop Settings > Shortcuts; phones have none, PRD part9)
+        | ClientFrame::KeybindingsGet { .. }
+        | ClientFrame::KeybindingsSave { .. }
         | ClientFrame::UpsertMcpServer { .. }
         | ClientFrame::RemoveMcpServer { .. }
         | ClientFrame::RemoveGlobalSkill { .. }
@@ -1056,9 +1104,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::MemoryRejectPendingL1 { .. }
         | ClientFrame::MemoryRevertRun { .. }
         | ClientFrame::MemorySemanticAction { .. }
-        // - Git branch create/checkout/delete & checkpoint file revert
-        | ClientFrame::GitCreateBranch { .. }
-        | ClientFrame::GitCheckoutBranch { .. }
+        // - Git branch delete & checkpoint file revert
         | ClientFrame::GitDeleteBranch { .. }
         | ClientFrame::RevertCheckpoint { .. }
         // - Verdict 49: scheduled task creation and permanent deletion stay desktop-only
@@ -1094,6 +1140,9 @@ pub fn phone_frame_allowed_for_scopes<S: AsRef<str>>(frame: &ClientFrame, scopes
     match phone_frame_policy(frame) {
         PhoneFramePolicy::SessionControl => true,
         PhoneFramePolicy::Scope(required) => scopes.iter().any(|s| s.as_ref() == required),
+        PhoneFramePolicy::Scopes(required) => required
+            .iter()
+            .all(|scope| scopes.iter().any(|s| s.as_ref() == *scope)),
         PhoneFramePolicy::LocalUiOnly => false,
     }
 }
@@ -1224,6 +1273,123 @@ mod tests {
 
     #[test]
     fn phone_frame_policy_enforces_required_scopes_for_narrowed_pairings() {
+        let checkout: ClientFrame = serde_json::from_value(json!({"type":"git_prepare_pull_request_thread", "reqId":"r", "clientRequestId":"c", "cwd":"/repo", "reference":"7", "mode":"local"})).unwrap();
+        assert!(phone_frame_allowed_for_scopes(
+            &checkout,
+            &["source-control:write"]
+        ));
+        assert!(!phone_frame_allowed_for_scopes(
+            &checkout,
+            &["orchestration:read"]
+        ));
+        let with_thread: ClientFrame = serde_json::from_value(json!({"type":"git_prepare_pull_request_thread", "reqId":"r", "clientRequestId":"c", "cwd":"/repo", "reference":"7", "mode":"worktree", "threadId":"t"})).unwrap();
+        assert!(!phone_frame_allowed_for_scopes(
+            &with_thread,
+            &["source-control:write"]
+        ));
+        assert!(!phone_frame_allowed_for_scopes(
+            &with_thread,
+            &["orchestration:operate"]
+        ));
+        assert!(phone_frame_allowed_for_scopes(
+            &with_thread,
+            &["source-control:write", "orchestration:operate"]
+        ));
+        for (mode, thread) in [("local", Some("t")), ("worktree", None)] {
+            let mut value = json!({"type":"git_prepare_pull_request_thread", "reqId":"r", "clientRequestId":"c", "cwd":"/repo", "reference":"7", "mode":mode});
+            if let Some(id) = thread {
+                value["threadId"] = id.into();
+            }
+            let frame: ClientFrame = serde_json::from_value(value).unwrap();
+            assert!(phone_frame_allowed_for_scopes(
+                &frame,
+                &["source-control:write"]
+            ));
+        }
+        for kind in [
+            "pull_request_timeline",
+            "pull_request_diff",
+            "pull_request_diff_file_contents",
+            "pull_request_linked_threads",
+        ] {
+            let mut value = json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":1}});
+            if kind == "pull_request_diff_file_contents" {
+                value["changeType"] = "change".into();
+                value["oldPath"] = "a".into();
+                value["newPath"] = "a".into();
+            }
+            let frame: ClientFrame = serde_json::from_value(value).unwrap();
+            assert!(phone_frame_allowed_for_scopes(
+                &frame,
+                &["orchestration:read"]
+            ));
+            assert!(!phone_frame_allowed_for_scopes(
+                &frame,
+                &["orchestration:operate"]
+            ));
+        }
+        for (kind, input) in [
+            ("pull_request_run_action", json!({"action":"close"})),
+            ("pull_request_update", json!({"title":"new"})),
+            ("pull_request_comment", json!({"body":"hello"})),
+            (
+                "pull_request_update_comment",
+                json!({"commentId":"c","kind":"issue-comment","body":"hello"}),
+            ),
+            (
+                "pull_request_submit_review",
+                json!({"verdict":"comment","body":"hello","comments":[]}),
+            ),
+            (
+                "pull_request_reply_thread",
+                json!({"threadId":"t","body":"hello"}),
+            ),
+            (
+                "pull_request_set_thread_resolution",
+                json!({"threadId":"t","resolved":true}),
+            ),
+            (
+                "pull_request_set_reaction",
+                json!({"content":"thumbs-up","reacted":true}),
+            ),
+            (
+                "pull_request_request_reviewers",
+                json!({"reviewers":[],"requested":true}),
+            ),
+            (
+                "pull_request_set_labels",
+                json!({"labels":[],"applied":true}),
+            ),
+        ] {
+            let frame:ClientFrame=serde_json::from_value(json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":input})).unwrap();
+            assert!(
+                phone_frame_allowed_for_scopes(&frame, &["source-control:write"]),
+                "{kind}"
+            );
+            assert!(
+                !phone_frame_allowed_for_scopes(&frame, &["orchestration:read"]),
+                "{kind}"
+            );
+        }
+        for (kind, input) in [
+            ("pull_request_reviewer_candidates", Some(json!({}))),
+            ("pull_request_label_candidates", Some(json!({}))),
+            ("pull_request_capabilities", None),
+        ] {
+            let mut raw = json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":1}});
+            if let Some(input) = input {
+                raw["input"] = input;
+            }
+            let frame: ClientFrame = serde_json::from_value(raw).unwrap();
+            assert!(
+                phone_frame_allowed_for_scopes(&frame, &["orchestration:read"]),
+                "{kind}"
+            );
+            assert!(
+                !phone_frame_allowed_for_scopes(&frame, &["source-control:write"]),
+                "{kind}"
+            );
+        }
         let pull: ClientFrame = serde_json::from_value(json!({
             "type": "git_pull", "reqId": "pull", "clientRequestId": "pull",
             "cwd": "/repo", "cwdOnlyIntent": "project"
@@ -1254,6 +1420,15 @@ mod tests {
         .unwrap();
         let pong: ClientFrame =
             serde_json::from_value(json!({"type": "pong", "at": "2026-12-03T00:00:00Z"})).unwrap();
+        let rebind: ClientFrame = serde_json::from_value(json!({"type":"change_thread_workspace", "reqId":"r3", "clientRequestId":"c3", "threadId":"t", "workspaceStrategy":{"type":"existing_worktree", "worktreePath":"/sibling", "branch":"feature"}})).unwrap();
+        assert!(!phone_frame_allowed_for_scopes(
+            &rebind,
+            &["orchestration:operate"]
+        ));
+        assert!(phone_frame_allowed_for_scopes(
+            &rebind,
+            &["source-control:write"]
+        ));
         let stop_held: ClientFrame = serde_json::from_value(json!({
             "type": "stop_held_turn",
             "reqId": "r3",
@@ -1445,6 +1620,8 @@ mod tests {
             json!({"type": "list_desktop_apps", "reqId": "r28", "clientRequestId": "c28"}),
             json!({"type": "list_computer_use_apps", "reqId": "r29", "clientRequestId": "c29", "threadId": "th-1"}),
             json!({"type": "pull_request_list", "reqId": "r30", "clientRequestId": "c30", "cwd": "/repo", "state": "all", "involvement": "all", "limit": 20}),
+            json!({"type":"git_create_branch", "reqId":"create", "clientRequestId":"create", "cwd":"/tmp", "branch":"feature"}),
+            json!({"type":"git_checkout_branch", "reqId":"checkout", "clientRequestId":"checkout", "cwd":"/tmp", "branch":"main"}),
         ];
         for sample in allowed_samples {
             let frame: ClientFrame = serde_json::from_value(sample.clone())
@@ -1503,8 +1680,6 @@ mod tests {
             json!({"type": "update_settings", "reqId": "r12", "clientRequestId": "c12"}),
             json!({"type": "delete_provider_instance", "reqId": "r5", "clientRequestId": "c5", "instanceId": "codex"}),
             json!({"type": "resume_computer_use", "reqId": "r9", "clientRequestId": "c9"}),
-            json!({"type": "git_create_branch", "reqId": "r10", "clientRequestId": "c10", "cwd": "/tmp", "branch": "feat/x"}),
-            json!({"type": "git_checkout_branch", "reqId": "r11", "clientRequestId": "c11", "cwd": "/tmp", "branch": "main"}),
             json!({"type": "git_delete_branch", "reqId": "r12", "clientRequestId": "c12", "cwd": "/tmp", "branch": "feat/x"}),
             json!({"type": "revert_checkpoint", "reqId": "r13", "clientRequestId": "c13", "threadId": "th-1", "restoreFiles": true}),
             json!({"type": "delete_bot", "reqId": "r11", "clientRequestId": "c11", "botId": "bot-1"}),

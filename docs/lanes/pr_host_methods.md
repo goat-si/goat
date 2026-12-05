@@ -33,3 +33,21 @@ Gate per slice: `scripts/disk-preflight.sh`; `cargo fmt --check`; `cargo check -
 clippy `-D warnings` on touched crates; `cargo test -p goat2-host-forge -p goat2-contracts`; forge-helper tests +
 typecheck; client-runtime tests; `pnpm -r typecheck`; `pnpm check:ratchets`; red-first evidence per behaviour.
 Review: independent terra xhigh per slice (forge writes and contracts are C4).
+
+The forge-enabled host advertises `host_status.pullRequestMethods`: `pull_request_list`,
+`pull_request_get`, `thread_pull_request`, `link_thread_pull_request`, `unlink_thread_pull_request`,
+`subscribe_pull_request`, `pull_request_timeline`, `pull_request_diff`,
+`pull_request_diff_file_contents`, `pull_request_linked_threads`, and `git_prepare_pull_request_thread`. It omits the list when the
+forge service is not configured. Clients enable each new read only when its command is listed.
+
+`git_prepare_pull_request_thread` prepares a checkout and returns its branch and worktree path;
+it does not start or move a thread. A client opening a new worktree thread can follow it with
+`start_thread` using `workspaceStrategy: { type: "existing_worktree", worktreePath: result.worktreePath }`.
+For local mode on an existing thread, its workspace metadata still needs the change-workspace
+operation tracked in P1 “Branch switching, worktree handoff and checkpoint revert”; this checkout
+does not claim to update that metadata. This follows v1's prepare-then-open flow in
+`apps/web/src/state/sourceControlActions.ts:307-352`.
+GOAT 1 also runs the project's setup for a worktree checkout with a `threadId`
+(`apps/server/src/git/pullRequestSetup.ts:5-23`). GOAT 2's `existing_worktree` start currently
+attaches without that setup step; the thread-workspace lane needs to decide how to run approved
+setup for this handoff. This command does not run a setup script under the phone's Git-write scope.

@@ -1,11 +1,47 @@
 {
+  "$defs": {
+    "PullRequestLinkedThread": {
+      "additionalProperties": false,
+      "properties": {
+        "archivedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "projectId": {
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settled": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "title",
+        "archivedAt"
+      ],
+      "type": "object"
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
     "threads": {
       "items": {
-        "minLength": 1,
-        "type": "string"
+        "$ref": "#/$defs/PullRequestLinkedThread"
       },
       "type": "array"
     }

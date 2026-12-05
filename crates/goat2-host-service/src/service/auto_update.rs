@@ -40,8 +40,11 @@ pub trait AutoUpdateHost: Send + Sync + 'static {
     /// Whether this host may replace its own server: it runs as the background service. A
     /// desktop app's host is updated by the app.
     fn replaces_own_server(&self) -> bool;
-    /// Starts replacing this machine's server with `version`, detached from this process.
-    fn start_server_replacement(&self, version: &str) -> Result<(), String>;
+    /// Starts replacing this machine's server with `version`, detached from this process, with
+    /// [UPDATER_DEADLINE] as its deadline, and returns how to watch and end that updater.
+    fn start_server_replacement(&self, version: &str) -> Result<UpdaterWatch, String>;
+    /// True once this host is stopping (a stop was accepted): it refuses new runs and will exit.
+    fn stopping(&self) -> bool;
     fn now_ms(&self) -> u64;
     /// Closes admission of new runs, then answers the hold only when no thread works under it
     /// (GOAT 1 closes admission and rechecks idle before a replacement,
@@ -52,9 +55,21 @@ pub trait AutoUpdateHost: Send + Sync + 'static {
     async fn machine_busy(&self, target_id: &str) -> Option<u32>;
 }
 
-/// How long a server replacement keeps admission closed while this host is still alive (it
-/// normally ends with the restart; this bounds a replacement that failed before restarting).
-pub const SERVER_HOLD: Duration = Duration::from_secs(10 * 60);
+/// A detached server updater this host started.
+pub struct UpdaterWatch {
+    /// Resolves (Ok) once the updater has ended, confirmed: its process exited, or its systemd
+    /// unit is no longer active. It may never resolve when the replacement restarts this host
+    /// first; a lost watcher drops its sender (Err), which never counts as an end.
+    pub done: tokio::sync::oneshot::Receiver<()>,
+}
+
+/// After this long the detached updater never begins stopping or restarting a server
+/// (`goat2-host update --not-after-ms`); it may still stage and switch launchers. GOAT 1 bounds its
+/// detached replacement script too (sshRuntimeAutoUpdate.ts:51-53). It is the updater's own
+/// bound: the host never ends the updater by force (a forced end after the updater stopped this
+/// server could leave the machine with none, GOAT 1 kills only before its drain,
+/// sshRuntimeAutoUpdate.ts:286-288,322-325).
+pub const UPDATER_DEADLINE: Duration = Duration::from_secs(45 * 60);
 /// How long a round waits for this machine's own check to finish (FleetUpdater answers after a
 /// 15 s soft budget with `checkingMore`; the probe goes on and a later call joins it).
 pub const LOCAL_CHECK_PATIENCE: Duration = Duration::from_secs(60);
@@ -89,6 +104,10 @@ struct Record {
     /// This Child's OpenCodex Home, as the last whole-fleet check found it.
     #[serde(default)]
     home: Option<HomeRef>,
+    /// The GOAT 2 server release the last full check saw in this machine's release feed. A quiet
+    /// round reads only the feed and ends the quiet when it names another release.
+    #[serde(default)]
+    server_feed: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,7 +248,7 @@ impl AutoUpdateRunner {
     pub async fn run_round(&self) -> FleetAutoUpdateState {
         let now = self.host.now_ms();
         let own = self.host.switches();
-        if let Some(quiet) = self.quiet_until_next_check(own, now) {
+        if let Some(quiet) = self.quiet_until_next_check(own, now).await {
             return quiet;
         }
         let mut check = match self.local_check().await {
@@ -246,7 +265,11 @@ impl AutoUpdateRunner {
                 ));
             }
         };
-        self.lock().last_check_ms = now;
+        {
+            let mut record = self.lock();
+            record.last_check_ms = now;
+            record.server_feed = local_server_feed(&check);
+        }
         let role = local_role(&check);
         let mut follows_home = None;
         let mut home_view = None;
@@ -258,7 +281,8 @@ impl AutoUpdateRunner {
         // it before it restarts OpenCodex, to see that every Child is idle.
         let local = self.local_candidates(&check);
         if role == Some(Role::Child) {
-            let gated = local.iter().any(|c| c.kind != ItemKind::ProviderCli);
+            // Only OpenCodex is ordered after the Home; the server follows this machine's switch.
+            let gated = local.iter().any(|c| c.kind == ItemKind::OpenCodex);
             let cached = self
                 .lock()
                 .home
@@ -310,19 +334,12 @@ impl AutoUpdateRunner {
             }
         }
         let switches = policy::effective_switches(own, role, home_switches);
-        if role == Some(Role::Child) && home_switches.is_none() {
+        // A Child that cannot read its Home's switches updates no runtime; its server still follows
+        // this machine's own switch (GOAT 1 never ties the server to OpenCodex).
+        let home_unread = (role == Some(Role::Child) && home_switches.is_none()).then(|| {
             let home = home_label.unwrap_or_else(|| "its OpenCodex Home".to_owned());
-            return self.finish(state(
-                switches,
-                None,
-                FleetAutoUpdateOutcome::Waiting,
-                Some(format!(
-                    "Waiting to read {home}'s automatic-update settings"
-                )),
-                now,
-                Some(now + policy::ACTIVATION_INTERVAL_MS),
-            ));
-        }
+            format!("Waiting to read {home}'s automatic-update settings")
+        });
 
         if let Some(done) = self.settle_pending_server(&check, switches, &follows_home, now) {
             return done;
@@ -341,10 +358,6 @@ impl AutoUpdateRunner {
             role,
             home: home_view.as_ref(),
             children_busy,
-            opencodex_installed: check
-                .runtimes
-                .iter()
-                .any(|e| e.host == "local" && e.kind == FleetRuntimeKind::Opencodex),
         };
         let plan = policy::plan_round(switches, &context, &candidates, &memory, now);
         if let Some(wait) = plan.wait {
@@ -375,6 +388,16 @@ impl AutoUpdateRunner {
             return self.finish(state(switches, follows_home, outcome, detail, now, next));
         }
         if plan.apply.is_empty() {
+            if let Some(detail) = home_unread {
+                return self.finish(state(
+                    switches,
+                    None,
+                    FleetAutoUpdateOutcome::Waiting,
+                    Some(detail),
+                    now,
+                    Some(now + policy::ACTIVATION_INTERVAL_MS),
+                ));
+            }
             return self.finish(held_state(switches, follows_home, &plan.held, now));
         }
 
@@ -468,10 +491,10 @@ impl AutoUpdateRunner {
         }
 
         // The server goes last: its replacement restarts this host. Admission stays closed until
-        // the restart (or [SERVER_HOLD], if the replacement fails before restarting).
-        if let Some(server) = servers.into_iter().next()
-            && failed.is_empty()
-        {
+        // the restart, or until the updater has ended ([hold_until_updater_ends]). A runtime
+        // that failed this round never holds it back (GOAT 1 updates its server on its own loop,
+        // autoUpdate.ts:104-216); that failure stays in the record and the state's detail.
+        if let Some(server) = servers.into_iter().next() {
             let pending = PendingServer {
                 id: server.id.clone(),
                 from: server.from_version.clone(),
@@ -484,11 +507,17 @@ impl AutoUpdateRunner {
                 record.pending_server = Some(pending);
                 let mut summary = done.clone();
                 summary.push(delta(&server));
+                let mut summary = summary.join(", ");
+                if !failed.is_empty() {
+                    let failure = failed.join("; ");
+                    record.last_failure = Some(failure.clone());
+                    summary = format!("{summary}; {failure}");
+                }
                 record.last = Some(state(
                     switches,
                     follows_home.clone(),
                     FleetAutoUpdateOutcome::Updating,
-                    Some(summary.join(", ")),
+                    Some(summary),
                     now,
                     None,
                 ));
@@ -497,27 +526,27 @@ impl AutoUpdateRunner {
                 self.save(&snapshot);
             }
             outcomes.clear();
-            if let Err(error) = self.host.start_server_replacement(&server.to_version) {
-                let mut record = self.lock();
-                record.pending_server = None;
-                drop(record);
-                failed.push(format!("{SERVER_LABEL}: {error}"));
-                outcomes.push((server, false));
-            } else {
-                tokio::spawn(async move {
-                    tokio::time::sleep(SERVER_HOLD).await;
-                    drop(hold);
-                });
-                return self.state().unwrap_or_else(|| {
-                    state(
-                        switches,
-                        follows_home,
-                        FleetAutoUpdateOutcome::Updating,
-                        None,
-                        now,
-                        None,
-                    )
-                });
+            match self.host.start_server_replacement(&server.to_version) {
+                Err(error) => {
+                    let mut record = self.lock();
+                    record.pending_server = None;
+                    drop(record);
+                    failed.push(format!("{SERVER_LABEL}: {error}"));
+                    outcomes.push((server, false));
+                }
+                Ok(watch) => {
+                    tokio::spawn(hold_until_updater_ends(watch, Arc::clone(&self.host), hold));
+                    return self.state().unwrap_or_else(|| {
+                        state(
+                            switches,
+                            follows_home,
+                            FleetAutoUpdateOutcome::Updating,
+                            None,
+                            now,
+                            None,
+                        )
+                    });
+                }
             }
         }
 
@@ -547,20 +576,39 @@ impl AutoUpdateRunner {
     }
 
     /// GOAT 1 reads the release feed every 6 h (autoUpdate.ts:29): when the last round found
-    /// nothing to do (or its switches were off) and they have not changed, the next feed read
+    /// nothing to do (or its switches were off) and they have not changed, the next runtime probe
     /// waits for [policy::CHECK_INTERVAL_MS]. Busy, failed and updating rounds keep the 10 min pace.
-    fn quiet_until_next_check(&self, own: Switches, now: u64) -> Option<FleetAutoUpdateState> {
-        let record = self.lock();
-        let last = record.last.clone()?;
-        let quiet = matches!(
-            last.outcome,
-            FleetAutoUpdateOutcome::UpToDate | FleetAutoUpdateOutcome::Off
-        ) && record.pending_server.is_none()
-            && last.follows_home.is_none()
-            && last.runtimes == own.runtimes
-            && last.servers == own.servers
-            && now.saturating_sub(record.last_check_ms) < policy::CHECK_INTERVAL_MS;
-        quiet.then_some(last)
+    /// A host that replaces its own server still reads the server feed alone every round (one small
+    /// cached HTTP read): a new release ends the quiet at once, so an idle machine takes it within
+    /// [policy::ACTIVATION_INTERVAL_MS] (owner 2026-12-05: idle machines update first).
+    async fn quiet_until_next_check(
+        &self,
+        own: Switches,
+        now: u64,
+    ) -> Option<FleetAutoUpdateState> {
+        let (last, seen) = {
+            let record = self.lock();
+            let last = record.last.clone()?;
+            let quiet = matches!(
+                last.outcome,
+                FleetAutoUpdateOutcome::UpToDate | FleetAutoUpdateOutcome::Off
+            ) && record.pending_server.is_none()
+                && last.follows_home.is_none()
+                && last.runtimes == own.runtimes
+                && last.servers == own.servers
+                && now.saturating_sub(record.last_check_ms) < policy::CHECK_INTERVAL_MS;
+            if !quiet {
+                return None;
+            }
+            (last, record.server_feed.clone())
+        };
+        if own.servers && self.host.replaces_own_server() {
+            let feed = self.updater.latest_server_release().await;
+            if feed.is_some_and(|feed| seen.as_deref().map(str::trim) != Some(feed.trim())) {
+                return None;
+            }
+        }
+        Some(last)
     }
 
     /// This machine's rows, fresh (forced past the 60 s probe cache) and complete: a check that is
@@ -722,6 +770,15 @@ fn target_id_of<'a>(id: &'a str, runtime: &str) -> &'a str {
         .unwrap_or(id)
 }
 
+/// The server release this machine's own row saw in the release feed.
+fn local_server_feed(check: &FleetUpdateCheckResult) -> Option<String> {
+    check
+        .app_and_servers
+        .iter()
+        .find(|e| e.host == "local" && e.kind == FleetServerKind::HostServer)
+        .and_then(|e| e.available_version.clone())
+}
+
 fn local_role(check: &FleetUpdateCheckResult) -> Option<Role> {
     check
         .runtimes
@@ -863,18 +920,47 @@ fn held_state(
     )
 }
 
+/// Keeps admission closed (`hold`) while a detached server updater may still stop this server: it
+/// reopens only once the updater's end is confirmed and this host is not stopping (a stop the
+/// updater got accepted keeps it closed until this process exits). No timer reopens it and the
+/// updater is never ended by force; an end that cannot be confirmed (a lost watcher) keeps
+/// admission closed until this host restarts. GOAT 1 never lets its replacement stop a server with
+/// work either (sshRuntimeAutoUpdate.ts:667-700).
+pub async fn hold_until_updater_ends(
+    watch: UpdaterWatch,
+    host: Arc<dyn AutoUpdateHost>,
+    hold: Box<dyn Send + Sync>,
+) {
+    if watch.done.await.is_ok() && !host.stopping() {
+        drop(hold);
+        return;
+    }
+    tracing::warn!(
+        "auto-update: the server updater's end is not confirmed or this host is stopping; new runs stay held"
+    );
+    std::future::pending::<()>().await;
+    drop(hold);
+}
+
 /// The command that replaces this machine's server: the running `goat2-host` binary's own
 /// `update --yes` (the path `goat2-host update` documents), on this build's release source.
+/// `--restart-unmanaged` lets it restart a server no service manager runs (a cloud VM's keepalive
+/// loop or a plain `serve`), which would otherwise only get its launcher switched;
+/// `--not-after-ms` is its [UPDATER_DEADLINE].
 #[must_use]
 pub fn server_update_argv(
     exe: &std::path::Path,
     data_dir: &std::path::Path,
     version: &str,
+    not_after_ms: u64,
 ) -> Vec<String> {
     vec![
         exe.to_string_lossy().into_owned(),
         "update".to_owned(),
         "--yes".to_owned(),
+        "--restart-unmanaged".to_owned(),
+        "--not-after-ms".to_owned(),
+        not_after_ms.to_string(),
         "--version".to_owned(),
         version.to_owned(),
         "--data-dir".to_owned(),
@@ -885,15 +971,18 @@ pub fn server_update_argv(
 /// Starts [server_update_argv] so it outlives the service restart it triggers: on Linux in its
 /// own transient systemd user unit when `systemd-run` is there (the host's unit uses
 /// `KillMode=mixed`, which would end a child left in its cgroup), else in its own process group; on
-/// Windows as a detached process outside the scheduled task's job. Output goes to `log`.
+/// Windows as a detached process outside the scheduled task's job. Output goes to `log`. The
+/// receiver resolves when the updater has ended: the process itself, or its systemd unit (read with
+/// `systemctl --user show`; a read that fails never counts as ended).
 pub fn start_detached_server_update(
     exe: &std::path::Path,
     data_dir: &std::path::Path,
     version: &str,
     log: &std::path::Path,
-) -> Result<(), String> {
+    not_after_ms: u64,
+) -> Result<UpdaterWatch, String> {
     use std::process::{Command, Stdio};
-    let argv = server_update_argv(exe, data_dir, version);
+    let argv = server_update_argv(exe, data_dir, version, not_after_ms);
     let out = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -903,10 +992,19 @@ pub fn start_detached_server_update(
     // `systemd-run --user` needs a running user manager: its session bus under XDG_RUNTIME_DIR.
     let user_manager = std::env::var_os("XDG_RUNTIME_DIR")
         .is_some_and(|dir| std::path::Path::new(&dir).join("bus").exists());
-    let mut cmd = if cfg!(target_os = "linux") && user_manager && which("systemd-run").is_some() {
+    let in_unit = cfg!(target_os = "linux") && user_manager && which("systemd-run").is_some();
+    // A new name per start: a unit from an earlier attempt is never mistaken for this one.
+    let unit = format!(
+        "goat2-auto-update-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis())
+    );
+    let mut cmd = if in_unit {
         let mut c = Command::new("systemd-run");
         c.args(["--user", "--collect", "--quiet", "--unit"])
-            .arg(format!("goat2-auto-update-{}", std::process::id()))
+            .arg(&unit)
             .arg("--")
             .args(&argv);
         c
@@ -933,12 +1031,75 @@ pub fn start_detached_server_update(
     // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
     let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
         .map_err(|e| format!("could not start the server update: {e}"))?;
-    // Reap it if this host is still alive when it ends; never wait on it here.
+    // Watch it from a thread (never wait on it here). Under systemd-run the client returns at once
+    // while the update runs on in its own unit: then the unit is what is watched and ended.
+    let (ended, done) = tokio::sync::oneshot::channel();
+    let watched = std::sync::Mutex::new(Some(child));
+    let watched_unit = unit.clone();
     std::thread::spawn(move || {
-        let mut child = child;
-        let _ = child.wait();
+        if wait_for_child_exit(&watched) && (!in_unit || wait_for_unit_end(&watched_unit)) {
+            let _ = ended.send(());
+        }
     });
-    Ok(())
+    Ok(UpdaterWatch { done })
+}
+
+/// Polls the child until it has exited (then reaps it). Errors are retried, never read as an end.
+fn wait_for_child_exit(child: &std::sync::Mutex<Option<std::process::Child>>) -> bool {
+    loop {
+        {
+            let mut slot = child.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(running) = slot.as_mut() else {
+                return true;
+            };
+            if let Ok(Some(_)) = running.try_wait() {
+                *slot = None;
+                return true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Runs a short `systemctl` command under the spawn lock and gives it 10 s; a hung one is killed
+/// and counts as no answer.
+fn bounded_output(mut cmd: std::process::Command) -> Option<std::process::Output> {
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).ok()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// Polls a transient user unit until it is no longer active (a collected unit reads `inactive`).
+/// A failed or hung read is never an end; the host's forced end stops the unit, which then reads
+/// inactive.
+fn wait_for_unit_end(unit: &str) -> bool {
+    use std::process::{Command, Stdio};
+    loop {
+        let mut cmd = Command::new("systemctl");
+        cmd.args(["--user", "show", "-p", "ActiveState", "--value", unit])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let state = bounded_output(cmd)
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+        if matches!(state.as_deref(), Some("inactive" | "failed")) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    }
 }
 
 fn which(program: &str) -> Option<std::path::PathBuf> {

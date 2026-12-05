@@ -3193,6 +3193,47 @@ impl PenLinks {
         machines
     }
 
+    /// Every bound machine's provider limits from its last status (lane goat2_p6_fleet_usage):
+    /// the readings the unlinked probe and the status monitor already fetch every 15 s, so this
+    /// opens no connection. State and last-seen as [Self::fleet_machines] shows them; a machine
+    /// whose last status has no provider reading is left out. Sorted by node id.
+    pub fn fleet_usage_machines(&self) -> Vec<goat2_contracts::FleetMachineUsage> {
+        let mut providers: HashMap<String, Vec<goat2_contracts::FleetProviderUsage>> = {
+            let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+            held.iter()
+                .filter_map(|(node_id, m)| {
+                    let device_id = self.bindings.device_of(node_id)?;
+                    let status = m.last_status.as_ref()?;
+                    let readings = status
+                        .providers
+                        .iter()
+                        .filter_map(|p| {
+                            Some(goat2_contracts::FleetProviderUsage {
+                                instance_id: p.instance_id.clone(),
+                                driver: p.driver.clone(),
+                                display_name: p.display_name.clone(),
+                                usage: p.usage.clone()?,
+                            })
+                        })
+                        .collect();
+                    Some((device_id, readings))
+                })
+                .collect()
+        };
+        self.fleet_machines()
+            .into_iter()
+            .filter_map(|machine| {
+                let readings = providers.remove(&machine.status.machine.node_id)?;
+                goat2_fleet::usage::machine_usage(
+                    machine.status.machine,
+                    machine.status.state,
+                    machine.status.last_seen_at,
+                    readings,
+                )
+            })
+            .collect()
+    }
+
     /// forget_machine: a bound device id drops its binding and link (its cards go with one scoped reset); only its own
     /// node may bind it again for [FORGET_HOLD], which its next hello does. Never moves a device id to another node.
     /// False when no such device id is bound.

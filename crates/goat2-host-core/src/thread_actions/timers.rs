@@ -8,9 +8,9 @@
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
-use goat2_contracts::{LogEvent, ThreadCard};
+use goat2_contracts::{LogEvent, ThreadCard, ThreadId};
 
-use super::rules::{self, CardTimes, now_ms};
+use super::rules::{self, AutoSettlePolicy, CardTimes, now_ms};
 use crate::core::{Host, Inner};
 
 /// Start the sweep. Called from [Host::start].
@@ -59,24 +59,35 @@ pub(crate) async fn sweep(host: &Host, after: Option<std::time::Duration>) -> us
         }
     }
 
-    let Some(after) = after else {
-        return 0;
+    let settings = host.inner.settings.get();
+    let policy = AutoSettlePolicy {
+        after_ms: after.map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX)),
+        on_merge: settings.sidebar_auto_settle_on_merge,
+        keep_pull_requests: settings.sidebar_auto_settle_keep_pull_requests,
     };
     let started = Instant::now();
-    let after_ms = i64::try_from(after.as_millis()).unwrap_or(i64::MAX);
-    let due: Vec<(ThreadCard, i64)> = host
+    // Fast unlocked pre-filter to skip obviously ineligible cards (already settled, archived,
+    // pinned, busy, bot); every candidate is then re-read and committed atomically under
+    // pr_watch_lock + forge.thread_prs_save_lock + store.append_decided.
+    let candidates: Vec<ThreadId> = host
         .inner
         .store
         .cards()
         .into_iter()
-        .filter_map(|card| {
-            rules::resolve_auto_settlement_at(&card, &CardTimes::of(&card), now, Some(after_ms))
-                .map(|at| (card, at))
+        .filter(|card| {
+            card.settled_at.is_none()
+                && rules::is_auto_settlement_candidate_with_watches(
+                    card,
+                    &CardTimes::of(card),
+                    now,
+                    false,
+                )
         })
+        .map(|card| card.id)
         .collect();
     let mut settled = 0;
-    for (card, at) in due {
-        if settle_quiet(host, &card, at, now) {
+    for id in candidates {
+        if try_settle_thread(host, &id, policy, now).await {
             settled += 1;
         }
     }
@@ -91,64 +102,95 @@ pub(crate) async fn sweep(host: &Host, after: Option<std::time::Duration>) -> us
     settled
 }
 
-/// Settle one quiet thread from its index card alone (v1 `thread.auto-settle`).
-///
-/// The card the sweep read says the thread is idle with nothing open or queued
-/// ([rules::is_auto_settlement_candidate]); every input, run start or request is a log line,
-/// so a write conditional on that same card (epoch and `appliedSeq`) commits only while that
-/// is still true. Nothing is read before the write: no actor is started and no fold is loaded.
-/// The write itself passes through lane A's readiness check on a thread's first touch.
-fn settle_quiet(host: &Host, card: &ThreadCard, at: i64, now: i64) -> bool {
-    let id = &card.id;
-    let fenced = host
-        .inner
-        .runtime
-        .lock()
-        .expect("runtime")
-        .get(id)
-        .is_some_and(|rt| rt.fenced.is_some());
-    if fenced {
-        return false;
-    }
-    let snapshot = crate::store::card_cursor(card);
-    let change = match super::decide_auto_settle(card, &snapshot, at, now) {
-        Ok(change) => change,
-        Err(refusal) => {
-            tracing::debug!(thread = %id, reason = %refusal.message, "automatic thread settlement skipped");
-            return false;
-        }
+/// Check a single thread immediately for PR merge/close or inactivity auto-settlement (called when
+/// PR state updates to merged/closed or an explicit watch ends).
+pub(crate) async fn settle_thread_if_due(host: &Host, thread_id: &ThreadId) -> bool {
+    let settings = host.inner.settings.get();
+    let policy = AutoSettlePolicy {
+        after_ms: host
+            .inner
+            .opts
+            .auto_settle_after
+            .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX)),
+        on_merge: settings.sidebar_auto_settle_on_merge,
+        keep_pull_requests: settings.sidebar_auto_settle_keep_pull_requests,
     };
-    if change == goat2_contracts::ThreadChanged::default() {
-        return false;
-    }
-    match host.append_if(
-        id,
-        &snapshot,
-        vec![LogEvent::ThreadChanged(Box::new(change))],
-    ) {
-        Ok(Some(_)) => {
-            // A live engine session stops as on a manual settle. Only a thread whose actor is
-            // already running can hold one; no actor is started for this.
-            host.send_if_live(id, crate::core::actor::Msg::Settled);
-            crate::projects::scripts::on_thread_settled(host, id.clone());
-            let devices = host.devices().clone();
-            let tid = id.clone();
-            let device_cleanup = tokio::spawn(async move {
-                devices.release_thread(tid.as_str()).await;
-            });
-            host.track(&device_cleanup);
-            true
-        }
-        // v1 logs and skips (ThreadSettlementService.ts:515-525); the next sweep looks again.
-        Ok(None) => {
-            tracing::debug!(thread = %id, "automatic thread settlement skipped: the thread changed");
-            false
-        }
+    try_settle_thread(host, thread_id, policy, now_ms()).await
+}
+
+/// Atomically evaluate and commit auto-settlement for one thread against its authoritative
+/// durable card, full persisted PR link set (not truncated to the 32-item wire cap), and live
+/// PR watch state. Holding `pr_watch_lock` + `forge.thread_prs_save_lock` across
+/// `store.append_decided` ensures concurrent watch registration, PR link/unlink, or PR discovery
+/// can never race settlement commit.
+async fn try_settle_thread(host: &Host, id: &ThreadId, policy: AutoSettlePolicy, now: i64) -> bool {
+    let appended = match host
+        .append_decided_with_pr_state(id, |card, prs, has_active_watch| {
+            let fenced = host
+                .inner
+                .runtime
+                .lock()
+                .expect("runtime")
+                .get(id)
+                .is_some_and(|rt| rt.fenced.is_some());
+            if fenced {
+                return Vec::new();
+            }
+            let Some(at) = rules::resolve_auto_settlement_at_with_prs(
+                card,
+                &CardTimes::of(card),
+                now,
+                policy,
+                prs,
+                has_active_watch,
+            ) else {
+                return Vec::new();
+            };
+            let snapshot = crate::store::card_cursor(card);
+            let change = match super::decide_auto_settle_with_watches(
+                card,
+                &snapshot,
+                at,
+                now,
+                has_active_watch,
+            ) {
+                Ok(change) => change,
+                Err(refusal) => {
+                    tracing::debug!(
+                        thread = %id,
+                        reason = %refusal.message,
+                        "automatic thread settlement skipped"
+                    );
+                    return Vec::new();
+                }
+            };
+            if change == goat2_contracts::ThreadChanged::default() {
+                return Vec::new();
+            }
+            vec![LogEvent::ThreadChanged(Box::new(change))]
+        })
+        .await
+    {
+        Ok(Some(_)) => true,
+        Ok(None) => false,
         Err(err) => {
             tracing::warn!(thread = %id, %err, "automatic thread settlement could not be written");
             false
         }
+    };
+    if appended {
+        // A live engine session stops as on a manual settle. Only a thread whose actor is
+        // already running can hold one; no actor is started for this.
+        host.send_if_live(id, crate::core::actor::Msg::Settled);
+        crate::projects::scripts::on_thread_settled(host, id.clone());
+        let devices = host.devices().clone();
+        let tid = id.clone();
+        let device_cleanup = tokio::spawn(async move {
+            devices.release_thread(tid.as_str()).await;
+        });
+        host.track(&device_cleanup);
     }
+    appended
 }
 
 // ---------------------------------------------------------------------------- snooze wake timer

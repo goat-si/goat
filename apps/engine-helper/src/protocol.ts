@@ -183,6 +183,15 @@ export interface EngineInput {
   readonly attachments: ReadonlyArray<ChatAttachment & { readonly path?: string | null }>;
 }
 
+/**
+ * session.withdraw_memory (P0-01.8, GOAT 1 #3973): memory went off, or the thread's memory ceiling
+ * changed, after the session started with GOAT memory in its instructions. instructions: the
+ * session's instructions built without memory; null (or absent) means none at all.
+ */
+export interface WithdrawMemoryParams {
+  readonly instructions?: Instructions | null;
+}
+
 export interface TurnSettings {
   readonly modelSelection: ModelSelection;
   readonly runtimeMode: RuntimeMode;

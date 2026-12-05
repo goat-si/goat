@@ -74,23 +74,27 @@ impl AutoUpdateHost for HostAdapter {
         self.service
     }
 
-    fn start_server_replacement(&self, version: &str) -> Result<(), String> {
+    fn start_server_replacement(
+        &self,
+        version: &str,
+    ) -> Result<crate::service::auto_update::UpdaterWatch, String> {
         let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))?;
         let log = self.data_dir.join("auto-update.log");
+        let deadline = crate::service::auto_update::UPDATER_DEADLINE;
+        let not_after_ms = self
+            .now_ms()
+            .saturating_add(u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX));
         crate::service::auto_update::start_detached_server_update(
             &exe,
             &self.data_dir,
             version,
             &log,
+            not_after_ms,
         )
     }
 
     fn hold_new_work(&self) -> Option<Box<dyn Send + Sync>> {
-        let host = self.host()?;
-        let hold = host.inner.sched.hold_new_runs();
-        // Under the hold no new run starts; anything admitted or queued before it still counts.
-        let idle = host.busy_threads() == 0 && host.inner.sched.running() == 0;
-        idle.then(|| Box::new(hold) as Box<dyn Send + Sync>)
+        hold_new_work(&self.host()?)
     }
 
     async fn machine_busy(&self, target_id: &str) -> Option<u32> {
@@ -112,6 +116,20 @@ impl AutoUpdateHost for HostAdapter {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
     }
+
+    fn stopping(&self) -> bool {
+        // A host already gone counts as stopping: nothing may reopen its admission.
+        self.host().is_none_or(|host| host.is_shutting_down())
+    }
+}
+
+/// Closes admission of new runs on this host and answers the hold only when no thread works under it (automatic
+/// updates, and the fenced OpenCodex Child sync, P1-03.1). Dropping the hold reopens admission.
+pub(crate) fn hold_new_work(host: &Host) -> Option<Box<dyn Send + Sync>> {
+    let hold = host.inner.sched.hold_new_runs();
+    // Under the hold no new run starts; anything admitted or queued before it still counts.
+    let idle = host.busy_threads() == 0 && host.inner.sched.running() == 0;
+    idle.then(|| Box::new(hold) as Box<dyn Send + Sync>)
 }
 
 /// Creates this host's runner (once) and returns it; `service` is true when the host runs as

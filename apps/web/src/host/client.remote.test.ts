@@ -23,6 +23,42 @@ class ScriptedTransport implements Transport {
 const subscribes = (t: ScriptedTransport) => t.sent.filter((f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread");
 
 describe("remote machines' cards and thread views", () => {
+  it("sends the typed PR checkout command with its idempotency key", async () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
+    transport.open();
+    const result = client.gitPreparePullRequestThread({ cwd: "/repo", reference: "7", mode: "worktree" }, "checkout-key");
+    const frame = transport.sent.at(-1);
+    expect(frame).toMatchObject({ type: "git_prepare_pull_request_thread", cwd: "/repo", reference: "7", mode: "worktree", clientRequestId: "checkout-key" });
+    if (!frame || !("reqId" in frame)) throw new Error("missing request id");
+    transport.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} });
+    expect((await result).ok).toBe(true);
+  });
+  it("sends typed PR read commands as reads", async () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
+    transport.open();
+    const base = { cwd: "/repo", pullRequest: { host: "github.com", repository: "a/b", number: 1 } };
+    for (const [method, type, extra] of [["pullRequestTimeline", "pull_request_timeline", {}], ["pullRequestDiff", "pull_request_diff", {}], ["pullRequestDiffFileContents", "pull_request_diff_file_contents", { changeType: "change", oldPath: "a", newPath: "a" }], ["pullRequestLinkedThreads", "pull_request_linked_threads", {}]] as const) {
+      const read = (client as unknown as Record<string, (input: unknown) => Promise<unknown>>)[method]!({ ...base, ...extra });
+      const frame = transport.sent.at(-1)!;
+      expect(frame).toMatchObject({ type, ...base, ...extra });
+      if (!("reqId" in frame)) throw new Error("missing request id");
+      transport.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} });
+      await read;
+    }
+  });
+  it("sends typed pull request writes with their request key", async () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
+    transport.open();
+    const call = client.pullRequestComment({ cwd: "/repo", pullRequest: { host: "github.com", repository: "a/b", number: 1 }, input: { body: "hello" } }, "key");
+    const frame = transport.sent.at(-1)!;
+    expect(frame).toMatchObject({ type: "pull_request_comment", clientRequestId: "key", input: { body: "hello" } });
+    if (!("reqId" in frame)) throw new Error("missing request id");
+    transport.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} });
+    await call;
+  });
   it("keeps same-id cards and subscriptions on different machines separate", () => {
     const transport = new ScriptedTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });

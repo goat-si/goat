@@ -4,7 +4,7 @@ import type { EngineHost, EngineModule, EngineSession } from "../../engine.ts";
 import { errorItem, item } from "../../items.ts";
 import { detectGoatScreenCall, extractGoatCallTarget, extractGoatToolName, formatGoatScreenApproval, isNonCacheableGoatApproval, sanitizeApprovalPart, type FormattedApproval } from "../../screenApproval.ts";
 import { failureCategory, safeFailure } from "../../failures.ts";
-import { HelperError, type EngineEvent, type EngineInput, type InitializeParams, type RequestAnswer, type TurnSettings, type TurnStartResult, type SteerResult, type ProbeParams, type ProbeResult } from "../../protocol.ts";
+import { HelperError, type EngineEvent, type EngineInput, type InitializeParams, type Instructions, type RequestAnswer, type TurnSettings, type TurnStartResult, type SteerResult, type ProbeParams, type ProbeResult } from "../../protocol.ts";
 import { createSafeHost, type SafeEngineHost } from "../../redact.ts";
 import { clampPercent, isRecord } from "../../usageLimitsCommon.ts";
 import type { ProviderUsageSnapshot, ThreadTokenUsageSnapshot } from "@goat2/contracts-rs";
@@ -192,6 +192,8 @@ class MuseSession implements EngineSession {
   /** The thread's latest usage snapshot (v1 thread.contextUsage, merged as adapter.ts:1268-1289, 1461-1480 do). */
   private usage: ThreadTokenUsageSnapshot | undefined;
   private preamble: string;
+  /** The first accepted turn carried the preamble; withdrawMemory never adds it back. */
+  private preambleSent = false;
   private model: string;
   private readonly deltaKinds = new Map<string, "assistant_text" | "reasoning_text" | "command_output">();
   private readonly native: Host;
@@ -208,10 +210,7 @@ class MuseSession implements EngineSession {
     this.engineRef = id;
     // Muse has no separate system-prompt slot on session/start or session/resume, so preserve
     // appendSystemPrompt on the first turn after resume while gating firstMessagePreamble to new sessions.
-    this.preamble = (params.resume !== null
-      ? [params.instructions?.appendSystemPrompt]
-      : [params.instructions?.appendSystemPrompt, params.instructions?.firstMessagePreamble]
-    ).filter(Boolean).join("\n\n");
+    this.preamble = this.composePreamble(params.instructions ?? null);
     this.model = params.modelSelection.model;
     const connection = native.host.connection;
     connection.onNotification(({ method, params }) => this.notify(method, params ?? {}));
@@ -222,6 +221,16 @@ class MuseSession implements EngineSession {
     });
     void connection.closed.then(() => this.fail("Muse connection closed"), () => this.fail("Muse connection closed"));
     void native.host.exited.then(() => this.fail("Muse process exited"), () => this.fail("Muse process exited"));
+  }
+  private composePreamble(instructions: Instructions | null) {
+    return (this.params.resume !== null
+      ? [instructions?.appendSystemPrompt]
+      : [instructions?.appendSystemPrompt, instructions?.firstMessagePreamble]
+    ).filter(Boolean).join("\n\n");
+  }
+  /** P0-01.8: the next first prompt carries the replacement; nothing to call. */
+  async withdrawMemory(instructions: Instructions | null) {
+    if (!this.preambleSent) this.preamble = this.composePreamble(instructions);
   }
   private delta(turn: Active, id: string, text: string, final = false, kind: "assistant_text" | "reasoning_text" | "command_output" = "assistant_text") {
     const key = `${turn.id}:${id}`;
@@ -517,7 +526,7 @@ class MuseSession implements EngineSession {
       const result = await this.command("turn/start", { input: built.parts, displayText: textInput(inputs) || "Image attachment", workspaceRoots: [this.params.cwd], ifBusy: "queue", ...(typeof effort === "string" ? { reasoningEffort: effort } : {}) }, id);
       if (result.turnId !== id) { this.fail("Muse admitted an unowned turn"); return { status: "unknown", reason: "Muse admitted an unowned turn" }; }
       if (this.closed || this.active !== turn) return { status: "unknown", reason: "Muse host exited during turn admission" };
-      this.preamble = "";
+      this.preamble = ""; this.preambleSent = true;
       turn.admitted = true;
       setImmediate(() => { if (this.active !== turn) return; turn.draining = false; for (const [method, params] of turn.queue.splice(0)) this.notify(method, params); });
       return { status: "accepted", turnId: id };

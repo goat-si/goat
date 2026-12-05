@@ -38,6 +38,7 @@ fn the_frozen_v1_sample_thread_loads_and_folds_to_its_card_file() {
         old_shape.last_snooze_wake_at = None;
         old_shape.created_at = None;
         old_shape.latest_user_message_at = None;
+        old_shape.has_delivered_conversation = None;
         // Child counts are derived from local child threads now (none in this sample), never
         // read from the stored card or the parent's child.* lines.
         assert_eq!(card.children, ChildCounts::default());
@@ -67,6 +68,7 @@ fn the_frozen_v1_sample_thread_loads_and_folds_to_its_card_file() {
     assert!(card.created_at.is_some() && card.latest_user_message_at.is_some());
     old_shape.created_at = None;
     old_shape.latest_user_message_at = None;
+    old_shape.has_delivered_conversation = None;
     old_shape.children = file.card.children;
     assert!(same_card(&old_shape, &file.card));
     assert!(card.last_activity_at.is_some());

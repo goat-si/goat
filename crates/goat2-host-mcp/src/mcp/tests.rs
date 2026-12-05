@@ -2346,6 +2346,8 @@ fn registry_schema_fields_match_structs() {
                 let mut full = e.clone();
                 full["examples"][0]["args"]["answers"] = json!({"question": "answer"});
                 full["examples"][0]["args"]["decision"] = json!("accept");
+                full["examples"][0]["args"]["text"] = json!("In my own words");
+                full["examples"][0]["args"]["host"] = json!("cc-13");
                 fields::<goat2_contracts::DecisionAnswerInput>(&full);
             }
             "decision.escalate" => fields::<goat2_contracts::DecisionEscalateInput>(e),

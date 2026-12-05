@@ -168,6 +168,16 @@
           "description": "Whether the agent cursor overlay is shown during screen automation (default true).",
           "type": "boolean"
         },
+        "sidebarAutoSettleKeepPullRequests": {
+          "default": false,
+          "description": "Keep threads with a linked pull request out of inactivity auto-settlement (v1\n`sidebarAutoSettleKeepPullRequests`, `packages/contracts/src/settings.ts:1274` @\n`064e2b2814d`). Default false.",
+          "type": "boolean"
+        },
+        "sidebarAutoSettleOnMerge": {
+          "default": true,
+          "description": "Auto-settle a thread once its linked pull request merges (v1 `sidebarAutoSettleOnMerge`,\n`packages/contracts/src/settings.ts:1277` @ `064e2b2814d`). Default true.",
+          "type": "boolean"
+        },
         "snoozeLimitedThreads": {
           "default": false,
           "description": "Snooze a thread that hit a provider usage limit until the limit resets (C5-32; v1\n`snoozeLimitedThreads`, snoozePresets.ts:44, used by UsageLimitRecoveryWorker.ts:102). Default\nfalse.",

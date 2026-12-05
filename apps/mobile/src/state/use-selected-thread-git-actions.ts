@@ -92,11 +92,9 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
     AuthOrchestrationOperateScope,
   );
   const isGoat2Pen = useEnvironmentIsGoat2Pen(selectedThread?.environmentId ?? null);
-  // Creating a feature branch during `git_run_action` works over Pen sockets; standalone
-  // branch creation/checkout (`git_create_branch` / `git_checkout_branch`) and worktree
-  // creation stay `LocalUiOnly`.
-  const canChangeThreadBranch = canWriteSourceControl && canOperateThread;
-  const canManageBranchRefs = canChangeThreadBranch && !isGoat2Pen;
+  const canChangeThreadBranch = canWriteSourceControl && (isGoat2Pen || canOperateThread);
+  const canManageBranchRefs = canChangeThreadBranch;
+  const canCreateWorktree = canWriteSourceControl && canOperateThread && !isGoat2Pen;
   const { selectedThreadCwd, selectedThreadWorktreePath } = useSelectedThreadWorktree();
   const runStackedAction = useAtomCommand(
     vcsActionManager.runStackedAction({
@@ -214,6 +212,7 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
         !selectedThreadCwd ||
         !readEnvironmentScope(selectedThread.environmentId, AuthSourceControlWriteScope) ||
         (options?.changesThreadBranch === true &&
+          !isGoat2Pen &&
           !readEnvironmentScope(selectedThread.environmentId, AuthOrchestrationOperateScope))
       ) {
         return null;
@@ -248,7 +247,7 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
       }
       return result.value;
     },
-    [selectedThread, selectedThreadCwd, selectedThreadProject],
+    [selectedThread, selectedThreadCwd, selectedThreadProject, isGoat2Pen],
   );
 
   const refreshSelectedThreadBranches =
@@ -289,7 +288,7 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
       };
     }): Promise<AtomCommandResult<void, unknown>> => {
       // Git already changed; refresh even if metadata updates fail so the sheet shows the current branch.
-      const updateResult = input.nextThreadState
+      const updateResult = input.nextThreadState && !isGoat2Pen
         ? await updateThreadGitContext(input.thread, input.nextThreadState)
         : AsyncResult.success(undefined);
       branchState.refresh();
@@ -298,7 +297,7 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
         ? AsyncResult.failure(updateResult.cause)
         : AsyncResult.success(undefined);
     },
-    [branchState, refreshSelectedThreadGitStatus, updateThreadGitContext],
+    [branchState, refreshSelectedThreadGitStatus, updateThreadGitContext, isGoat2Pen],
   );
 
   const onCheckoutSelectedThreadBranch = useCallback(
@@ -309,7 +308,7 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
         async ({ thread, cwd }) => {
           const result = await switchRef({
             environmentId: thread.environmentId,
-            input: { cwd, refName: branch, ...(thread.id?.startsWith("goat2-remote:") ? { threadId: thread.id } : {}) },
+            input: { cwd, refName: branch, ...((isGoat2Pen || thread.id?.startsWith("goat2-remote:")) ? { threadId: thread.id } : {}) },
           });
           if (AsyncResult.isFailure(result)) {
             return result;
@@ -332,6 +331,7 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
       selectedThreadWorktreePath,
       syncSelectedThreadBranchState,
       switchRef,
+      isGoat2Pen,
     ],
   );
 
@@ -343,7 +343,7 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
         async ({ thread, cwd }) => {
           const result = await createRef({
             environmentId: thread.environmentId,
-            input: { cwd, refName: branch, switchRef: true, ...(thread.id?.startsWith("goat2-remote:") ? { threadId: thread.id } : {}) },
+            input: { cwd, refName: branch, switchRef: true, ...((isGoat2Pen || thread.id?.startsWith("goat2-remote:")) ? { threadId: thread.id } : {}) },
           });
           if (AsyncResult.isFailure(result)) {
             return result;
@@ -366,11 +366,13 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
       selectedThreadWorktreePath,
       syncSelectedThreadBranchState,
       createRef,
+      isGoat2Pen,
     ],
   );
 
   const onCreateSelectedThreadWorktree = useCallback(
     async (nextWorktree: { readonly baseBranch: string; readonly newBranch: string }) => {
+      if (isGoat2Pen) return null;
       return runSelectedThreadGitMutation(
         "create_worktree",
         "Creating worktree",
@@ -402,7 +404,7 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
         { changesThreadBranch: true },
       );
     },
-    [createWorktree, runSelectedThreadGitMutation, syncSelectedThreadBranchState],
+    [createWorktree, isGoat2Pen, runSelectedThreadGitMutation, syncSelectedThreadBranchState],
   );
 
   const onPullSelectedThreadBranch = useCallback(async () => {
@@ -495,6 +497,7 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
     canWriteSourceControl,
     canChangeThreadBranch,
     canManageBranchRefs,
+    canCreateWorktree,
     refreshSelectedThreadGitStatus,
     refreshSelectedThreadBranches,
     onCheckoutSelectedThreadBranch,

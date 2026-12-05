@@ -25,6 +25,10 @@ mod mcp_telemetry_tests;
 mod mcp_terminal;
 #[cfg(all(test, unix))]
 mod mcp_terminal_tests;
+pub mod memory_withdraw;
+#[cfg(test)]
+mod memory_withdraw_tests;
+pub(crate) mod pr_sync;
 pub(crate) mod pr_watch;
 pub mod production;
 pub mod provider_wait;
@@ -205,6 +209,42 @@ use crate::store::{Appended, StoreResult, ThreadStore};
 use actor::Msg;
 use sched::Scheduler;
 
+/// Runs one code-mode sandbox probe for [Host::start] with the host's probe state and helper path,
+/// and returns its outcome (the runner records it in the state).
+pub type SandboxProbeRunner = Arc<
+    dyn Fn(
+            Arc<crate::screen::win_sandbox::SandboxProbeState>,
+            PathBuf,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// The platform start-time probe: Windows sweeps cell profiles left by a crashed host, then runs
+/// the AppContainer first-run probe (once per helper
+/// SHA-256 and OS build, bounded by [crate::screen::win_sandbox::FIRST_RUN_PROBE_DEADLINE]);
+/// Linux and macOS apply their sandbox inside the helper and start no probe.
+fn platform_sandbox_probe() -> Option<SandboxProbeRunner> {
+    #[cfg(windows)]
+    {
+        Some(Arc::new(|state, helper| {
+            Box::pin(async move {
+                crate::screen::win_sandbox::platform::start_time_probe(
+                    &state,
+                    &helper,
+                    crate::screen::win_sandbox::FIRST_RUN_PROBE_DEADLINE,
+                )
+                .await
+            })
+        }))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Tunables; [HostOptions::new] uses the Part 1 values, tests shrink the timers.
 #[derive(Clone)]
 pub struct HostOptions {
@@ -305,6 +345,9 @@ pub struct HostOptions {
     /// `~/.codex/skills`, `~/.claude/skills`, `~/.agents/skills`) and `~/Applications`. Defaults
     /// to [crate::skills::default_home_dir]. Tests may override to isolate from the host user's `$HOME`.
     pub skills_home_dir: Option<PathBuf>,
+    /// Runs the code-mode sandbox probe at [Host::start]; `None` uses the platform probe (the
+    /// Windows AppContainer first-run probe; other platforms start none). Tests inject one.
+    pub sandbox_probe_runner: Option<SandboxProbeRunner>,
     /// Optional pluggable desktop-apps discovery provider for `list_desktop_apps` (tests inject a
     /// deterministic snapshot without touching the live OS desktop or TCC).
     pub desktop_apps_provider: Option<Arc<dyn crate::cua::desktop_apps::DesktopAppsProvider>>,
@@ -476,6 +519,7 @@ impl HostOptions {
             cua_desk: None,
             preview_frames: None,
             skills_home_dir: crate::skills::default_home_dir(),
+            sandbox_probe_runner: None,
             desktop_apps_provider: None,
             serves_desktop_apps: None,
             soft_delete_receipts: None,
@@ -539,6 +583,10 @@ pub struct Runtime {
     /// The active run waits on its model ([provider_wait]): in memory only, served on the
     /// thread's card as `providerWait`.
     pub provider_wait: Option<goat2_contracts::ProviderWait>,
+    /// True when the latest run started solely from a non-terminal PR watch progress wake with no
+    /// human steer (v1 `latestRunBackgroundWake`, `threadShellProjection.ts:528-543`). Served as
+    /// wire-only `ThreadCard.backgroundWake`.
+    pub latest_run_background_wake: bool,
     /// A queued start waits behind an active native turn (`startHold`): in memory only, served
     /// on the thread's card as `startHold`.
     pub start_hold: Option<goat2_contracts::RunStartHold>,
@@ -881,6 +929,8 @@ pub struct Inner {
     /// a write either lands inside its run or is refused.
     fences: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     pub sessions: Mutex<HashMap<ThreadId, LiveSession>>,
+    /// P0-01.8: live sessions whose memory withdrawal is pending or failed ([memory_withdraw]).
+    pub memory_withdrawals: memory_withdraw::MemoryWithdrawals,
     /// Set (under the `sessions` lock) when the host shuts down: an engine that finishes starting
     /// after that is shut down instead of registered.
     pub shutting_down: std::sync::atomic::AtomicBool,
@@ -924,6 +974,7 @@ pub struct Inner {
     /// Forge, PR, and local Git actions coordinator (lane P3-G).
     pub forge: Arc<crate::forge::host::ForgeHost>,
     pub(crate) pr_watch_lock: tokio::sync::Mutex<()>,
+    pub(crate) pr_watch_cache: Mutex<HashMap<ThreadId, Vec<pr_watch::WatchCardState>>>,
     /// Files a thread keeps for its frames and the URLs that serve them (P3-R).
     pub assets: Arc<crate::assets::AssetService>,
     /// Attachment uploads (C5-36): upload records, the PUT and send_input's resolution.
@@ -1011,20 +1062,90 @@ pub struct Inner {
     pub(crate) dev_import_lock: Mutex<()>,
 }
 
+fn project_card_pull_requests(
+    linked: &[crate::forge::host::LinkedPullRequest],
+    watches: &[pr_watch::WatchCardState],
+    limit: Option<usize>,
+) -> Vec<goat2_contracts::ThreadCardPullRequest> {
+    let iter = linked.iter().take(limit.unwrap_or(usize::MAX));
+    iter.map(|entry| {
+        let s = &entry.summary;
+        let watch = watches.iter().find(|w| {
+            w.number == s.number
+                && w.host.eq_ignore_ascii_case(&s.host)
+                && w.repository.eq_ignore_ascii_case(&s.repository)
+        });
+        goat2_contracts::ThreadCardPullRequest {
+            host: s.host.clone(),
+            repository: s.repository.clone(),
+            number: s.number,
+            url: s.url.clone(),
+            state: s.state.clone(),
+            title: goat2_contracts::text::clamp_chars(
+                &s.title,
+                goat2_contracts::limits::CARD_TITLE_MAX_CHARS,
+            ),
+            head_branch: s.head_branch.clone(),
+            base_branch: s.base_branch.clone(),
+            is_draft: s.is_draft,
+            updated_at: s.updated_at.clone(),
+            merged_at: s.merged_at.clone(),
+            closed_at: s.closed_at.clone(),
+            linked_at: entry.linked_at.clone(),
+            review_decision: s.review_decision.clone(),
+            checks_state: s.checks_state.clone(),
+            mergeability: s.mergeability.clone(),
+            watching: watch.is_some(),
+            watch_holding: watch.is_some_and(|w| w.holding),
+            watch_started_at: watch.and_then(|w| w.started_at.clone()),
+        }
+    })
+    .collect()
+}
+
 impl Inner {
-    /// [Host::with_fence]: the stored card with the thread's in-memory fence and provider wait
-    /// overlaid.
+    /// [Host::with_fence]: the stored card with the thread's in-memory fence, provider wait,
+    /// background wake flag, and compact linked pull request / watch state overlaid.
     pub(crate) fn with_fence(
         &self,
         mut card: goat2_contracts::ThreadCard,
     ) -> goat2_contracts::ThreadCard {
-        let runtime = self.runtime.lock().expect("runtime");
-        let rt = runtime.get(&card.id);
-        card.fenced = rt.and_then(|rt| rt.fenced.clone());
-        card.provider_wait = rt.and_then(|rt| rt.provider_wait.clone());
-        card.start_hold = rt.and_then(|rt| rt.start_hold.clone());
-        card.run_stop = rt.and_then(|rt| rt.run_stop.clone());
-        drop(runtime);
+        let (fenced, provider_wait, start_hold, run_stop, background_wake) = {
+            let runtime = self.runtime.lock().expect("runtime");
+            let rt = runtime.get(&card.id);
+            (
+                rt.and_then(|rt| rt.fenced.clone()),
+                rt.and_then(|rt| rt.provider_wait.clone()),
+                rt.and_then(|rt| rt.start_hold.clone()),
+                rt.and_then(|rt| rt.run_stop.clone()),
+                rt.is_some_and(|rt| rt.latest_run_background_wake),
+            )
+        };
+        card.fenced = fenced;
+        card.provider_wait = provider_wait;
+        card.start_hold = start_hold;
+        card.run_stop = run_stop;
+        card.background_wake = background_wake;
+        if card.machine.is_none() {
+            let linked = self.forge.linked_thread_prs(&card.id);
+            if linked.is_empty() {
+                card.pull_requests = None;
+            } else {
+                let watches = self
+                    .pr_watch_cache
+                    .lock()
+                    .expect("pr watch cache")
+                    .get(&card.id)
+                    .cloned()
+                    .unwrap_or_default();
+                let projected = project_card_pull_requests(
+                    &linked,
+                    &watches,
+                    Some(goat2_contracts::limits::CARD_PULL_REQUESTS_MAX),
+                );
+                card.pull_requests = Some(projected);
+            }
+        }
         // The repository key of the card's folder ([repository_keys]), never stored. A card relayed from
         // another machine keeps the key its owner served: its folder is on that machine.
         if card.machine.is_none() {
@@ -1321,6 +1442,7 @@ impl Host {
                 .map(|hold| Box::new(hold) as Box<dyn std::any::Any + Send>)
                 .map_err(str::to_owned)
         }));
+        let pr_watch_cache = pr_watch::load_card_states(&opts.data_dir);
         let forge = crate::forge::host::ForgeHost::open_with_text_generator(
             opts.data_dir.clone(),
             opts.forge.clone(),
@@ -1398,6 +1520,18 @@ impl Host {
                 ))
             }
         };
+        // The sandbox probe outcome lives in memory only; a file an earlier build wrote to
+        // remember a pass is deleted and never read.
+        let legacy_probe_file = opts
+            .data_dir
+            .join(crate::screen::win_sandbox::LEGACY_PROBE_CACHE_FILE);
+        match std::fs::remove_file(&legacy_probe_file) {
+            Ok(()) => tracing::info!("deleted the old sandbox probe cache file"),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                tracing::warn!(error = %err, "could not delete the old sandbox probe cache file")
+            }
+        }
         let sandbox_probe = Arc::new(crate::screen::win_sandbox::SandboxProbeState::new());
         let held_queues = load_held_queues(&opts.data_dir);
         let pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>> =
@@ -1551,6 +1685,7 @@ impl Host {
                 child_registrations: Mutex::new(()),
                 fences: Mutex::new(HashMap::new()),
                 sessions: Mutex::new(HashMap::new()),
+                memory_withdrawals: Default::default(),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 starting: Mutex::new(HashMap::new()),
                 start_seq: std::sync::atomic::AtomicU64::new(0),
@@ -1574,6 +1709,7 @@ impl Host {
                 checkpoints,
                 forge,
                 pr_watch_lock: tokio::sync::Mutex::new(()),
+                pr_watch_cache: Mutex::new(pr_watch_cache),
                 assets,
                 uploads,
                 html_renders: Default::default(),
@@ -1785,8 +1921,10 @@ impl Host {
             .clone()
     }
 
-    /// Overrides the fleet auto-updater coordinator (useful for deterministic tests).
+    /// Overrides the fleet auto-updater coordinator (useful for deterministic tests). It asks OpenCodex Children
+    /// for their fenced sync over this host's Pen links (P1-03.1).
     pub fn set_fleet_updater(&self, updater: Arc<crate::service::fleet_updater::FleetUpdater>) {
+        updater.set_child_syncer(crate::opencodex_child_sync::PeerChildSyncer::new(self));
         *self
             .inner
             .fleet_updater
@@ -1989,6 +2127,10 @@ impl Host {
         // the built-in bot thread on a brand-new host, so a fresh host never performs unnecessary
         // terminal-daemon IPC while every restarted host runs startup orphan terminal reaping.
         let had_prior_threads = !self.inner.store.cards().is_empty();
+        // opencodex_sync reaches each OpenCodex Child's own host over Pen for its fenced sync (P1-03.1). Here, not in
+        // open: its weak reference to the host would end Arc::get_mut(&mut host.inner) right after Host::open.
+        self.fleet_updater()
+            .set_child_syncer(crate::opencodex_child_sync::PeerChildSyncer::new(self));
         // Restore completion watchers BEFORE settle_and_resume resumes queued runs (P1-NEW-2).
         self.inner.remote_dispatch.restore_watchers(self);
         settle::settle_and_resume(self, settled).await?;
@@ -2013,6 +2155,7 @@ impl Host {
         self.spawn_pressure_monitor();
         self.spawn_route_monitor();
         self.spawn_fleet_work();
+        self.spawn_sandbox_probe();
         self.spawn_upload_sweep();
         if let Some(secrets) = self.secret_requests() {
             self.inner.screen.set_secret_requests(secrets.clone());
@@ -2043,6 +2186,7 @@ impl Host {
             crate::runtime_locations::start(self);
         }
         pr_watch::start(self);
+        pr_sync::start(self);
         self.spawn_memory_sync_trigger_loop();
         self.spawn_stray_scan_loop();
         self.spawn_folder_status_watch();
@@ -2815,12 +2959,34 @@ impl Host {
         let Some(card) = self.inner.store.card(id) else {
             return false;
         };
-        let card = crate::bot::attention::serve(self, card);
+        let card = self.with_fence(crate::bot::attention::serve(self, card));
         let _ = self
             .inner
             .cards_tx
             .send(CardUpdate::Refreshed(Arc::new(card)));
         true
+    }
+
+    /// Re-publish a thread's card after its PR links or watch state changed (without advancing
+    /// `cardSeq`), marking read-refresh state so resuming subscribers see the updated card.
+    pub(crate) fn refresh_pr_card(&self, id: &ThreadId) {
+        self.note_read_refreshed(id);
+        self.publish_refreshed(id);
+    }
+
+    /// Synchronize one thread's branch PR discovery and open linked PR snapshots immediately.
+    pub async fn sync_thread_prs(&self, id: &ThreadId, refresh: bool) -> Result<bool, String> {
+        pr_sync::sync_thread_now(self, id, refresh).await
+    }
+
+    /// Run one bounded-concurrency headless PR sync sweep immediately.
+    pub async fn sweep_pr_sync(&self, refresh: bool) -> usize {
+        pr_sync::sweep_once(self, refresh).await
+    }
+
+    /// Run one pull request watch polling sweep immediately.
+    pub async fn sweep_pr_watch(&self) -> Result<(), String> {
+        pr_watch::sweep(self).await
     }
 
     /// Delete a thread from the store under the thread's publish lock, so no write of it is
@@ -3281,6 +3447,48 @@ impl Host {
             events
         };
         let appended = self.inner.store.append_decided(id, &mut safe_build)?;
+        if let Some(appended) = &appended {
+            self.publish(id, appended);
+        }
+        Ok(appended)
+    }
+
+    /// Atomically read all authoritative persisted PR links + active watches + the thread's
+    /// current durable card, build events, and commit to the store before releasing locks.
+    /// Lock order: `pr_watch_lock` -> `publish_order(id)` -> `approval_values` ->
+    /// `forge.thread_prs_save_lock` -> `store` -> `runtime`/`pr_watch_cache` (strict DAG).
+    pub(crate) async fn append_decided_with_pr_state(
+        &self,
+        id: &ThreadId,
+        mut build: impl FnMut(
+            &goat2_contracts::ThreadCard,
+            &[goat2_contracts::ThreadCardPullRequest],
+            bool,
+        ) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        let _watch_guard = self.inner.pr_watch_lock.lock().await;
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let _publication = self.inner.approval_values.publication();
+        let appended = self.inner.forge.with_linked_thread_prs(id, |linked| {
+            let watches = self
+                .inner
+                .pr_watch_cache
+                .lock()
+                .expect("pr watch cache")
+                .get(id)
+                .cloned()
+                .unwrap_or_default();
+            let has_active_watch = !watches.is_empty();
+            let prs = project_card_pull_requests(linked, &watches, None);
+            let mut safe_build = |card: &goat2_contracts::ThreadCard| {
+                let mut events = build(card, &prs, has_active_watch);
+                crate::secrets::redact_tool_outputs(&mut events);
+                self.redact_approval_events(&mut events);
+                events
+            };
+            self.inner.store.append_decided(id, &mut safe_build)
+        })?;
         if let Some(appended) = &appended {
             self.publish(id, appended);
         }
@@ -4700,6 +4908,66 @@ impl Host {
     /// Read this machine every pressure interval (v1 HostPressureMonitor: 30 s) and hand the
     /// level to run admission. The first reading is taken at once; a level only rises after
     /// the sustain time, so a fresh host admits runs as before.
+    /// Keep the fleet's work counters (R-E slice F): seeded from the stored cards, then updated per card change; a
+    /// Start the code-mode sandbox probe off the request path. Code mode stays off while it runs
+    /// (gate reason `windows_sandbox_probe_pending`); its outcome is logged to the host log and the
+    /// providers list is republished, so a failure shows as the Auto code-mode note.
+    fn spawn_sandbox_probe(&self) {
+        let runner = self
+            .inner
+            .opts
+            .sandbox_probe_runner
+            .clone()
+            .or_else(platform_sandbox_probe);
+        let Some(runner) = runner else {
+            return;
+        };
+        let state = self.inner.sandbox_probe.clone();
+        state.mark_pending();
+        let probe = runner(state, self.inner.screen.helper_path().to_path_buf());
+        let weak = Arc::downgrade(&self.inner);
+        let task = tokio::spawn(async move {
+            let result = probe.await;
+            let Some(inner) = weak.upgrade() else { return };
+            let host = Host { inner };
+            host.note_sandbox_probe(result);
+        });
+        self.track(&task);
+    }
+
+    fn note_sandbox_probe(&self, result: Result<(), String>) {
+        let tag = crate::screen::win_sandbox::sandbox_tag();
+        match &result {
+            Ok(()) => tracing::info!(sandbox = tag, "code mode sandbox probe passed"),
+            Err(reason) => tracing::warn!(
+                sandbox = tag,
+                %reason,
+                "code mode is off: the sandbox probe failed"
+            ),
+        }
+        if let Some(diag) = self.inner.diagnostics.as_ref() {
+            let (level, message, reason) = match &result {
+                Ok(()) => (
+                    crate::diagnostics::HostLogLevel::Info,
+                    "code mode sandbox probe passed",
+                    None,
+                ),
+                Err(reason) => (
+                    crate::diagnostics::HostLogLevel::Warn,
+                    "code mode is off: the sandbox probe failed",
+                    Some(reason.clone()),
+                ),
+            };
+            diag.host_log().record(
+                level,
+                "sandbox",
+                message,
+                Some(serde_json::json!({ "sandbox": tag, "reason": reason })),
+            );
+        }
+        self.inner.providers.publish(self);
+    }
+
     /// Keep the fleet's work counters (R-E slice F): seeded from the stored cards, then updated per card change; a
     /// lagged card feed starts over from the store (as the snooze wake loop does). Fleet subscribers wake only when
     /// a count changes.

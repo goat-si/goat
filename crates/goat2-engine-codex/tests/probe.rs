@@ -1177,6 +1177,194 @@ fn default_target(instance_id: &str) -> goat2_engine_api::ProviderTarget {
     }
 }
 
+#[tokio::test]
+async fn workspace_probe_reads_skills_without_a_prompt() {
+    struct Markers(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf);
+    impl Drop for Markers {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_file(&self.1);
+            let _ = std::fs::remove_dir_all(&self.2);
+        }
+    }
+    let suffix = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let scratch = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/pc-codex")
+        .join(suffix);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let markers = Markers(
+        scratch.join("ready"),
+        scratch.join("release"),
+        scratch.clone(),
+    );
+    let private = scratch.join("private");
+    let shared = scratch.join("shared");
+    let cwd = std::env::current_dir().unwrap().display().to_string();
+    let transcript = load("codex-0.167.0/basic.json");
+    let mut entries = transcript.entries[..3].to_vec();
+    entries.push(expect(
+        json!({"id":90,"method":"skills/list","params":{"cwds":[cwd],"forceReload":true}}),
+    ));
+    entries.push(emit(json!({"id":90,"result":{"data":[
+        {"cwd":"/another-worktree","skills":[{"name":"other","path":"/other/SKILL.md","enabled":true}]},
+        {"cwd":cwd,"skills":[{"name":"review","path":private.join("skills/review/SKILL.md"),"enabled":true}]}
+    ]}})));
+    let mut f = factory(entries);
+    f.options
+        .env_set
+        .push(("GOAT2_FAKE_CODEX_READY_METHOD".into(), "skills/list".into()));
+    f.options.env_set.push((
+        "GOAT2_FAKE_CODEX_READY_PATH".into(),
+        markers.0.clone().into_os_string(),
+    ));
+    f.options.env_set.push((
+        "GOAT2_FAKE_CODEX_RELEASE_PATH".into(),
+        markers.1.clone().into_os_string(),
+    ));
+    #[cfg(unix)]
+    f.options.env_set.push((
+        "GOAT2_FAKE_CODEX_EXPECT_HOME".into(),
+        private.clone().into_os_string(),
+    ));
+    let mut target = default_target("codex");
+    #[cfg(unix)]
+    {
+        target.home = Some(private.clone());
+        target.shared_home = Some(shared);
+    }
+    #[cfg(not(unix))]
+    let _ = shared;
+    tokio::time::pause();
+    let probe = goat2_engine_codex::probe::probe_workspace(&f.options, &target, &cwd);
+    tokio::pin!(probe);
+    let ready_by = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        tokio::select! { result = &mut probe => panic!("workspace probe ended before readiness: {result:?}"), _ = tokio::task::yield_now() => {} }
+        if std::fs::read_to_string(&markers.0).is_ok_and(|s| s == "ready\n") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < ready_by,
+            "fake did not receive skills/list"
+        );
+    }
+    std::fs::write(&markers.1, b"continue").unwrap();
+    tokio::time::resume();
+    let result = probe.await.unwrap();
+    assert!(result.slash_commands.is_none());
+    let skills = result.skills.unwrap();
+    assert_eq!(skills.len(), 1);
+    assert_eq!(skills[0].name, "review");
+    #[cfg(unix)]
+    {
+        assert_eq!(skills[0].path, "codex://skill/review");
+        assert!(
+            !serde_json::to_string(&skills)
+                .unwrap()
+                .contains(&private.to_string_lossy().to_string())
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn workspace_probe_fallback_flattens_and_redacts_private_home() {
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = Scratch(
+        std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".cache/goat2/scratch/pc-codex")
+            .join(format!("fallback-{}", std::process::id())),
+    );
+    std::fs::create_dir_all(&root.0).unwrap();
+    let private = root.0.join("private");
+    let ready = root.0.join("ready");
+    let release = root.0.join("release");
+    let cwd = std::env::current_dir().unwrap().display().to_string();
+    let mut entries = load("codex-0.167.0/basic.json").entries[..3].to_vec();
+    entries.push(expect(
+        json!({"id":90,"method":"skills/list","params":{"cwds":[cwd],"forceReload":true}}),
+    ));
+    entries.push(emit(json!({"id":90,"result":{"data":[
+        {"cwd":"/other-a","skills":[{"name":"private","path":private.join("skills/private/SKILL.md"),"enabled":true}]},
+        {"cwd":"/other-b","skills":[{"name":"shared","path":"/shared/SKILL.md","enabled":true}]}
+    ]}})));
+    let mut f = factory(entries);
+    for (key, value) in [
+        (
+            "GOAT2_FAKE_CODEX_READY_METHOD",
+            std::ffi::OsString::from("skills/list"),
+        ),
+        (
+            "GOAT2_FAKE_CODEX_READY_PATH",
+            ready.clone().into_os_string(),
+        ),
+        (
+            "GOAT2_FAKE_CODEX_RELEASE_PATH",
+            release.clone().into_os_string(),
+        ),
+        (
+            "GOAT2_FAKE_CODEX_EXPECT_HOME",
+            private.clone().into_os_string(),
+        ),
+    ] {
+        f.options.env_set.push((key.into(), value));
+    }
+    let mut target = default_target("codex");
+    target.home = Some(private.clone());
+    target.shared_home = Some(root.0.join("shared"));
+    tokio::time::pause();
+    let probe = goat2_engine_codex::probe::probe_workspace(&f.options, &target, &cwd);
+    tokio::pin!(probe);
+    let ready_by = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        tokio::select! { result = &mut probe => panic!("workspace probe ended before readiness: {result:?}"), _ = tokio::task::yield_now() => {} }
+        if std::fs::read_to_string(&ready).is_ok_and(|s| s == "ready\n") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < ready_by,
+            "fake did not receive skills/list"
+        );
+    }
+    std::fs::write(release, b"continue").unwrap();
+    tokio::time::resume();
+    let skills = probe.await.unwrap().skills.unwrap();
+    assert_eq!(
+        skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        ["private", "shared"]
+    );
+    assert_eq!(skills[0].path, "codex://skill/private");
+    assert_eq!(skills[1].path, "/shared/SKILL.md");
+    assert!(
+        !serde_json::to_string(&skills)
+            .unwrap()
+            .contains(&private.to_string_lossy().to_string())
+    );
+}
+
+#[tokio::test]
+async fn workspace_probe_start_failure_is_reported() {
+    let options = CodexEngineOptions {
+        program: "/definitely-missing-codex".into(),
+        ..Default::default()
+    };
+    let result =
+        goat2_engine_codex::probe::probe_workspace(&options, &default_target("codex"), "/").await;
+    assert!(result.is_err());
+}
+
 /// The fake codex behind a wrapper that tees every outbound JSON-RPC line GOAT sends to `record`.
 #[cfg(unix)]
 fn stdin_recording_codex(name: &str, record: &std::path::Path) -> std::path::PathBuf {
@@ -1197,26 +1385,32 @@ async fn probe_instance_full_after_ready(
     method: &str,
     budget: Duration,
 ) -> (goat2_engine_api::ProbeOutcome, Duration) {
-    struct ReadyMarker(std::path::PathBuf);
+    struct ReadyMarker(std::path::PathBuf, std::path::PathBuf);
     impl Drop for ReadyMarker {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_file(&self.1);
         }
     }
-    let marker = ReadyMarker(std::env::temp_dir().join(format!(
+    let ready = std::env::temp_dir().join(format!(
         "goat2-probe-full-ready-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
-    )));
+    ));
+    let marker = ReadyMarker(ready.clone(), ready.with_extension("release"));
     f.options
         .env_set
         .push(("GOAT2_FAKE_CODEX_READY_METHOD".into(), method.into()));
     f.options.env_set.push((
         "GOAT2_FAKE_CODEX_READY_PATH".into(),
         marker.0.clone().into_os_string(),
+    ));
+    f.options.env_set.push((
+        "GOAT2_FAKE_CODEX_RELEASE_PATH".into(),
+        marker.1.clone().into_os_string(),
     ));
     tokio::time::pause();
     let probe = goat2_engine_codex::probe::probe_instance_full_with(&f.options, target, budget);
@@ -1236,6 +1430,7 @@ async fn probe_instance_full_after_ready(
         );
     }
     let started = std::time::Instant::now();
+    std::fs::write(&marker.1, b"continue").unwrap();
     tokio::time::resume();
     let result = probe.await;
     (result, started.elapsed())
@@ -1283,6 +1478,34 @@ fn chatgpt_probe_entries(home: &str, rate_limits_reply: Option<Value>) -> Vec<En
         "result": {"data": [model("gpt-6.1-terra", true, json!({}))]}
     })));
     e
+}
+
+#[tokio::test]
+async fn machine_probe_publishes_skills_list_metadata() {
+    let home = FreshCodexHome::new("machine-skills");
+    let cwd = std::env::current_dir().unwrap().display().to_string();
+    let mut entries = chatgpt_probe_entries(
+        home.as_str(),
+        Some(
+            json!({"id":5,"result":{"rateLimits":{"limitId":"codex","primary":null,"secondary":null}}}),
+        ),
+    );
+    entries.push(expect(
+        json!({"id": 70, "method":"skills/list", "params":{"cwds":[cwd],"forceReload":true}}),
+    ));
+    entries.push(emit(json!({"id":70,"result":{"data":[{"cwd":cwd,"skills":[{"name":"audit","path":"/shared/audit/SKILL.md","enabled":true,"interface":{"displayName":"Audit","shortDescription":"Inspect"}}]}]}})));
+    let (outcome, _) = probe_instance_full_after_ready(
+        factory(entries),
+        &default_target("codex"),
+        "skills/list",
+        Duration::from_secs(20),
+    )
+    .await;
+    let skills = outcome.probe.skills.unwrap();
+    assert_eq!(skills.len(), 1);
+    assert_eq!(skills[0].name, "audit");
+    assert_eq!(skills[0].display_name.as_deref(), Some("Audit"));
+    assert_eq!(skills[0].short_description.as_deref(), Some("Inspect"));
 }
 
 #[tokio::test]

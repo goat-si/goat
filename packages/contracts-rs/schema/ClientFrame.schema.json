@@ -736,6 +736,29 @@
       ],
       "type": "string"
     },
+    "GitPreparePullRequestThreadMode": {
+      "enum": [
+        "local",
+        "worktree"
+      ],
+      "type": "string"
+    },
+    "GitPullRequestReference": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "$ref": "#/$defs/PullRequestRef"
+        }
+      ]
+    },
     "GitRefName": {
       "minLength": 1,
       "pattern": "[^\\u0009-\\u000d\\u0020]",
@@ -821,6 +844,28 @@
     "ItemId": {
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
+    },
+    "KeybindingEntry": {
+      "description": "One custom keyboard shortcut entry in `<dataDir>/keybindings.json` (GOAT 1 `KeybindingRule`:\n`key` like `mod+shift+k`, a command id, an optional `when` condition). The UI owns the grammar\nof `key` and `when`; the host keeps rules in order and checks only the bounds\n([keybindings_bounds_error]).",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "when": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "key"
+      ],
+      "type": "object"
     },
     "KnownCard": {
       "additionalProperties": false,
@@ -1730,6 +1775,142 @@
       ],
       "type": "string"
     },
+    "PullRequestAction": {
+      "enum": [
+        "merge",
+        "ready",
+        "draft",
+        "close",
+        "reopen",
+        "delete-branch",
+        "update-branch",
+        "enable-auto-merge",
+        "disable-auto-merge",
+        "revert",
+        "approve-workflows"
+      ],
+      "type": "string"
+    },
+    "PullRequestActionWireInput": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/PullRequestAction"
+        },
+        "expectedAccountId": {
+          "type": "string"
+        },
+        "expectedStackHeads": {
+          "items": {
+            "$ref": "#/$defs/PullRequestStackHead"
+          },
+          "type": "array"
+        },
+        "headSha": {
+          "type": "string"
+        },
+        "mergeMethod": {
+          "$ref": "#/$defs/PullRequestMergeMethod"
+        },
+        "replyWithSummary": {
+          "const": true
+        },
+        "stackNumber": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "updateMethod": {
+          "$ref": "#/$defs/PullRequestUpdateMethod"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "PullRequestChangeType": {
+      "enum": [
+        "change",
+        "rename-pure",
+        "rename-changed",
+        "new",
+        "deleted"
+      ],
+      "type": "string"
+    },
+    "PullRequestCommentUpdateKind": {
+      "description": "v1 `packages/contracts/src/pullRequest.ts:873`: comment-update kinds exclude reviews.",
+      "enum": [
+        "issue-comment",
+        "review-comment"
+      ],
+      "type": "string"
+    },
+    "PullRequestCommentUpdateWireInput": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "commentId": {
+          "type": "string"
+        },
+        "expectedAccountId": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/PullRequestCommentUpdateKind"
+        }
+      },
+      "required": [
+        "commentId",
+        "kind",
+        "body"
+      ],
+      "type": "object"
+    },
+    "PullRequestCommentWireInput": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "expectedAccountId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "type": "object"
+    },
+    "PullRequestDiffRevision": {
+      "additionalProperties": false,
+      "properties": {
+        "baseSha": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "headSha": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "baseSha",
+        "headSha"
+      ],
+      "type": "object"
+    },
+    "PullRequestDiffSide": {
+      "enum": [
+        "left",
+        "right"
+      ],
+      "type": "string"
+    },
     "PullRequestInvolvement": {
       "enum": [
         "all",
@@ -1737,6 +1918,37 @@
         "authored"
       ],
       "type": "string"
+    },
+    "PullRequestLabelCandidatesWireInput": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedAccountId": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "PullRequestLabelChangeWireInput": {
+      "additionalProperties": false,
+      "properties": {
+        "applied": {
+          "type": "boolean"
+        },
+        "expectedAccountId": {
+          "type": "string"
+        },
+        "labels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "labels",
+        "applied"
+      ],
+      "type": "object"
     },
     "PullRequestListCursor": {
       "additionalProperties": false,
@@ -1787,6 +1999,50 @@
       ],
       "type": "string"
     },
+    "PullRequestMergeMethod": {
+      "enum": [
+        "merge",
+        "squash",
+        "rebase",
+        "fast-forward"
+      ],
+      "type": "string"
+    },
+    "PullRequestReactionContent": {
+      "enum": [
+        "thumbs-up",
+        "thumbs-down",
+        "laugh",
+        "hooray",
+        "confused",
+        "heart",
+        "rocket",
+        "eyes"
+      ],
+      "type": "string"
+    },
+    "PullRequestReactionWireInput": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "$ref": "#/$defs/PullRequestReactionContent"
+        },
+        "expectedAccountId": {
+          "type": "string"
+        },
+        "reacted": {
+          "type": "boolean"
+        },
+        "subjectId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "content",
+        "reacted"
+      ],
+      "type": "object"
+    },
     "PullRequestRef": {
       "additionalProperties": false,
       "description": "Public identity; the host resolves the working directory from an authorized project.",
@@ -1809,6 +2065,301 @@
         "repository",
         "number"
       ],
+      "type": "object"
+    },
+    "PullRequestReviewCommentDraft": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "oldPath": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "position": {
+          "$ref": "#/$defs/PullRequestReviewPosition"
+        },
+        "startPosition": {
+          "$ref": "#/$defs/PullRequestReviewPosition"
+        }
+      },
+      "required": [
+        "path",
+        "position",
+        "body"
+      ],
+      "type": "object"
+    },
+    "PullRequestReviewPosition": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "added",
+              "type": "string"
+            },
+            "newLine": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "newLine"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "deleted",
+              "type": "string"
+            },
+            "oldLine": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "oldLine"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "context",
+              "type": "string"
+            },
+            "newLine": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "oldLine": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "side": {
+              "$ref": "#/$defs/PullRequestDiffSide"
+            }
+          },
+          "required": [
+            "kind",
+            "oldLine",
+            "newLine",
+            "side"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PullRequestReviewRevision": {
+      "additionalProperties": false,
+      "properties": {
+        "baseSha": {
+          "type": "string"
+        },
+        "headSha": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "headSha"
+      ],
+      "type": "object"
+    },
+    "PullRequestReviewVerdict": {
+      "enum": [
+        "comment",
+        "approve",
+        "request-changes"
+      ],
+      "type": "string"
+    },
+    "PullRequestReviewerCandidatesWireInput": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedAccountId": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "PullRequestReviewerKind": {
+      "enum": [
+        "user",
+        "team"
+      ],
+      "type": "string"
+    },
+    "PullRequestReviewerRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/PullRequestReviewerKind"
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "PullRequestReviewerRequestWireInput": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedAccountId": {
+          "type": "string"
+        },
+        "requested": {
+          "type": "boolean"
+        },
+        "reviewers": {
+          "items": {
+            "$ref": "#/$defs/PullRequestReviewerRequest"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "reviewers",
+        "requested"
+      ],
+      "type": "object"
+    },
+    "PullRequestStackHead": {
+      "additionalProperties": false,
+      "properties": {
+        "headSha": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "number",
+        "headSha"
+      ],
+      "type": "object"
+    },
+    "PullRequestSubmitReviewWireInput": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "comments": {
+          "items": {
+            "$ref": "#/$defs/PullRequestReviewCommentDraft"
+          },
+          "type": "array"
+        },
+        "expectedAccountId": {
+          "type": "string"
+        },
+        "expectedHeadSha": {
+          "type": "string"
+        },
+        "revision": {
+          "$ref": "#/$defs/PullRequestReviewRevision"
+        },
+        "verdict": {
+          "$ref": "#/$defs/PullRequestReviewVerdict"
+        }
+      },
+      "required": [
+        "verdict",
+        "body",
+        "comments"
+      ],
+      "type": "object"
+    },
+    "PullRequestThreadReplyWireInput": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "expectedAccountId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "body"
+      ],
+      "type": "object"
+    },
+    "PullRequestThreadResolutionWireInput": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedAccountId": {
+          "type": "string"
+        },
+        "resolved": {
+          "type": "boolean"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "resolved"
+      ],
+      "type": "object"
+    },
+    "PullRequestUpdateMethod": {
+      "enum": [
+        "merge",
+        "rebase"
+      ],
+      "type": "string"
+    },
+    "PullRequestUpdateWireInput": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "expectedAccountId": {
+          "type": "string"
+        },
+        "maintainerCanModify": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
       "type": "object"
     },
     "RemoteCardCursor": {
@@ -3559,6 +4110,26 @@
     },
     {
       "additionalProperties": false,
+      "description": "Subscribe to every machine's provider limits (lane goat2_p6_fleet_usage): `fleet_usage` with\nevery machine that has a reading, then `fleet_usage_delta` with only the machines whose\nreadings changed or that left. Served when `host_status.fleetUsage` is true.",
+      "properties": {
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_fleet_usage",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Subscribe to this machine's paired phones (R-D, docs/design/mesh-phones.md): `phones` with the whole list on\nsubscribe and on every change, `phone_pairing` when a phone is waiting for the person, `phone_pairing_ended`\nfor every pairing's outcome (answered here, answered in another window, expired, full). On every subscribe\n(a reconnect included) the host sends the whole list, then one phone_pairing for each pairing still waiting, so\na client that drops its pending pairings when it subscribes and shows what follows neither loses nor repeats a\ncode; a pairing that ended while the client was away is simply not replayed. Local UI socket\nonly: refused on a Pen-delivered stream (peer or phone). A host that serves no phones answers\n`not_available`; host_status.phones says whether it does.",
       "properties": {
         "subId": {
@@ -4059,6 +4630,69 @@
     },
     {
       "additionalProperties": false,
+      "description": "Read this machine's custom keyboard shortcuts (Settings > Shortcuts; `<dataDir>/keybindings.json`).\nAnswered by `command_result` with `value.keybindings` (the custom rules in file order; `[]` when\nthere are none) and `value.keybindingsConfigPath`. Local UI connections only; clients send it only\nwhen `host_status.keybindings` is true.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "keybindings_get",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Replace this machine's custom keyboard shortcuts with `rules`, in order (GOAT 1\n`server.upsertKeybinding` / `removeKeybinding` both end in one whole-file write). The host\nwrites the file atomically, answers `command_result` with the saved `value.keybindings` and\n`value.keybindingsConfigPath`, and sends `keybindings_updated` to every local UI connection.\nRules outside [crate::keybindings_bounds_error]'s bounds are refused `invalid_params`, and a\nfile the host cannot safely overwrite (newer schema, unreadable) `not_available`; nothing is\nwritten then. With `ifAbsent: true` the host writes only when the file does not exist yet (a\nbrowser profile moving the shortcuts it kept before the host did) and otherwise answers the rules\nalready in the file, unchanged. Local UI connections only, sent only when\n`host_status.keybindings` is true.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "ifAbsent": {
+          "type": "boolean"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/KeybindingEntry"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "type": {
+          "const": "keybindings_save",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "rules"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Subscribe to the whole list of live projects in stored order. Sent on subscribe and change.",
       "properties": {
         "subId": {
@@ -4527,6 +5161,14 @@
         },
         "showAgentCursor": {
           "description": "Sets [crate::HostSettings::show_agent_cursor]. Absent leaves it; null is invalid.",
+          "type": "boolean"
+        },
+        "sidebarAutoSettleKeepPullRequests": {
+          "description": "Sets [crate::HostSettings::sidebar_auto_settle_keep_pull_requests]. Absent leaves it; null is invalid.",
+          "type": "boolean"
+        },
+        "sidebarAutoSettleOnMerge": {
+          "description": "Sets [crate::HostSettings::sidebar_auto_settle_on_merge]. Absent leaves it; null is invalid.",
           "type": "boolean"
         },
         "snoozeLimitedThreads": {
@@ -7022,6 +7664,9 @@
           "pattern": "^\\s*(?:\\S(?:[\\s\\S]{0,198}\\S)?)?\\s*$",
           "type": "string"
         },
+        "refresh": {
+          "type": "boolean"
+        },
         "repository": {
           "maxLength": 2048,
           "pattern": "^[^/]+/[^/]+$",
@@ -7214,6 +7859,72 @@
         "clientRequestId",
         "threadId",
         "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Toggle explicit host watch on a pull request for a thread (v1 `thread.pull-request.watch`,\n`apps/server/src/pullRequest/PullRequestWatchService.ts:105-178` @ `064e2b2814d`).\nAnswer: `command_result` with `threadPullRequest`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "watch_thread_pull_request",
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "type": "string"
+        },
+        "watching": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "pullRequest",
+        "watching"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Subscribe to host-wide pull request refresh epochs (`HostFrame::PullRequestRefreshes`),\nemitted on subscribe and whenever PR links, watches, or forge caches invalidate.",
+      "properties": {
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_pull_request_refreshes",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
       ],
       "type": "object"
     },
@@ -8454,7 +9165,7 @@
           "$ref": "#/$defs/ClosedMachineRef"
         },
         "optionId": {
-          "description": "Kind `decision`: the chosen option id (with outcome `decided`).",
+          "description": "Kind `decision`: the chosen option id (with outcome `decided`). A typed answer is\noutcome `answered` with `text` and no `optionId` (host status `decisionFreeText`).",
           "type": [
             "string",
             "null"
@@ -9563,6 +10274,9 @@
               "type": "null"
             }
           ]
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
         },
         "reqId": {
           "maxLength": 256,
@@ -11403,6 +12117,840 @@
         "type",
         "reqId",
         "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/PullRequestActionWireInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_run_action",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/PullRequestUpdateWireInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_update",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/PullRequestCommentWireInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_comment",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/PullRequestCommentUpdateWireInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_update_comment",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/PullRequestSubmitReviewWireInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_submit_review",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/PullRequestThreadReplyWireInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_reply_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/PullRequestThreadResolutionWireInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_set_thread_resolution",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/PullRequestReactionWireInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_set_reaction",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/PullRequestReviewerRequestWireInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_request_reviewers",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/PullRequestLabelChangeWireInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_set_labels",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/PullRequestReviewerCandidatesWireInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_reviewer_candidates",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/PullRequestLabelCandidatesWireInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_label_candidates",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "expectedAccountId": {
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_capabilities",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_timeline",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "commit": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "cursor": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "path": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "revision": {
+          "$ref": "#/$defs/PullRequestDiffRevision"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_diff",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "changeType": {
+          "$ref": "#/$defs/PullRequestChangeType"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "commit": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "newPath": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "oldPath": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_diff_file_contents",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "changeType",
+        "oldPath",
+        "newPath"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_linked_threads",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "mode": {
+          "$ref": "#/$defs/GitPreparePullRequestThreadMode"
+        },
+        "reference": {
+          "$ref": "#/$defs/GitPullRequestReference"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "git_prepare_pull_request_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "reference",
+        "mode"
       ],
       "type": "object"
     }

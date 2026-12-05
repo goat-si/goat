@@ -87,6 +87,12 @@ pub enum PeerRpcBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code_mode: Option<goat2_contracts::ProviderCodeMode>,
     },
+    /// The Home asks this machine, an OpenCodex Child, for a fenced sync bound to the Home's link to it
+    /// ([crate::peer::MESH_CAP_OPENCODEX_CHILD_SYNC], P1-03.1). Needs [crate::peer::PeerCapability::RemoteUpdate] (full
+    /// peers only). The answer is a [goat2_contracts::OpenCodexChildSyncOutcome].
+    OpencodexChildSync {
+        link_id: String,
+    },
     /// A person's attachment for one of the receiving host's threads ([crate::peer::MESH_CAP_UI_ATTACHMENTS]):
     /// the receiver makes (or finds) its own upload for these bytes and answers
     /// [UiAttachmentOffered]. Needs the same peer capability as [PeerRpcBody::UiThreadControl].
@@ -214,6 +220,36 @@ pub enum PeerRpcBody {
         /// thread's actor) when the thread's current mode is above it, as the local interrupt does.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ceiling: Option<RuntimeMode>,
+    },
+    /// Agent-origin `decision.list` of the threads the caller launched on this peer
+    /// ([crate::peer::MESH_CAP_REMOTE_DECISIONS]): their open items, or with `status` their
+    /// history. Items above `callerRuntimeMode` (or the launch's ceiling) need the person.
+    DecisionList {
+        caller_thread_id: ThreadId,
+        caller_runtime_mode: RuntimeMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<goat2_contracts::DecisionStatus>,
+        /// The launcher's page: items after this `decision.list` cursor, at most `limit`
+        /// (1 to 100), with `truncated` when more follow.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
+    /// Agent-origin `decision.read` of one open item of a thread the caller launched on this peer.
+    DecisionRead {
+        caller_thread_id: ThreadId,
+        caller_runtime_mode: RuntimeMode,
+        id: String,
+    },
+    /// Agent-origin `decision.answer` of one open item of a thread the caller launched on this
+    /// peer, checked against the full stored request there (`input.host` is not sent).
+    DecisionAnswer {
+        caller_thread_id: ThreadId,
+        caller_runtime_mode: RuntimeMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller_thread_title: Option<String>,
+        input: goat2_contracts::DecisionAnswerInput,
     },
     DeliverOriginReport {
         correlation_id: String,

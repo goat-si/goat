@@ -2053,3 +2053,59 @@ async fn a_ninth_machine_that_starts_work_while_eight_are_linked_is_linked_by_th
     assert_eq!(linked_of(&remote_links, 20), (1..=9).collect());
     pen.stop();
 }
+
+/// Lane goat2_p6_fleet_usage: every machine's provider limits come from the status the probe and
+/// the status monitor already hold (no new connection); machines without a reading are left out,
+/// and a reading keeps its account key as the machine's host sent it.
+#[tokio::test]
+async fn fleet_usage_machines_project_last_statuses_with_readings_only() {
+    let (bindings, alerts) = (
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    bindings.check_and_bind("device-b", B, T).unwrap();
+    let pen = links(bindings, alerts);
+    pen.sync(&[member(A), member(B)]);
+    assert!(pen.fleet_usage_machines().is_empty(), "no status read yet");
+
+    let key =
+        goat2_contracts::usage_account_identity("codex", Some("dev@example.com"), Some("acct-1"))
+            .unwrap();
+    let mut with_usage = sample_peer_status("device-a", "2026-12-05T10:00:00Z");
+    with_usage.providers = serde_json::from_value(serde_json::json!([
+        {"instanceId": "codex", "driver": "codex", "enabled": true, "status": "ready", "installed": true,
+         "usage": {"providerInstanceId": "codex", "checkedAt": "2026-12-05T09:59:00Z",
+                   "windows": [{"id": "weekly", "kind": "weekly", "label": "Weekly", "usedPercent": 40}],
+                   "accountKey": key.key, "accountLabel": key.label}},
+        {"instanceId": "claude", "driver": "claudeAgent", "enabled": true, "status": "ready", "installed": true}
+    ]))
+    .unwrap();
+    {
+        let mut held = pen.members.lock().unwrap();
+        held.get_mut(A).unwrap().last_status = Some(with_usage);
+        held.get_mut(B).unwrap().last_status =
+            Some(sample_peer_status("device-b", "2026-12-05T10:00:00Z"));
+    }
+
+    let machines = pen.fleet_usage_machines();
+    assert_eq!(machines.len(), 1, "device-b has no reading: {machines:?}");
+    let a = &machines[0];
+    assert_eq!(a.machine.node_id, "device-a");
+    let fleet_state = pen
+        .fleet_machines()
+        .into_iter()
+        .find(|m| m.status.machine.node_id == "device-a")
+        .unwrap()
+        .status
+        .state;
+    assert_eq!(a.state, fleet_state);
+    assert_eq!(a.providers.len(), 1);
+    assert_eq!(a.providers[0].instance_id, "codex");
+    assert_eq!(
+        a.providers[0].usage.account_key.as_deref(),
+        Some(key.key.as_str())
+    );
+    assert_eq!(a.providers[0].usage.windows[0].used_percent, 40.0);
+    pen.stop();
+}

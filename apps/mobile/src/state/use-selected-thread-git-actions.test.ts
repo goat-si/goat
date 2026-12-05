@@ -24,6 +24,7 @@ const state = vi.hoisted(() => ({
   results: [] as { type: string; description?: string }[],
   afterGitAction: undefined as (() => void) | undefined,
   statusRefreshes: 0,
+  refInputs: [] as Array<{refName: string; threadId?: string}>,
   readRefs: vi.fn(),
   cachedRefs: [] as VcsListRefsResult["refs"],
 }));
@@ -92,12 +93,14 @@ vi.mock("./vcs", () => ({
       state.statusRefreshes += 1;
       return AsyncResult.success({ refName: state.branch });
     },
-    switchRef: async ({ input }: { input: { refName: string } }) => {
+    switchRef: async ({ input }: { input: { refName: string; threadId?: string } }) => {
+      state.refInputs.push(input);
       state.branch = input.refName;
       state.afterGitAction?.();
       return AsyncResult.success({ refName: state.branch });
     },
-    createRef: async ({ input }: { input: { refName: string } }) => {
+    createRef: async ({ input }: { input: { refName: string; threadId?: string } }) => {
+      state.refInputs.push(input);
       state.branch = input.refName;
       state.afterGitAction?.();
       return AsyncResult.success({ refName: state.branch });
@@ -146,6 +149,7 @@ describe("thread Git mutation permissions", () => {
     state.results = [];
     state.afterGitAction = undefined;
     state.statusRefreshes = 0;
+    state.refInputs = [];
   });
 
   it.each([false, true])(
@@ -350,7 +354,23 @@ describe("automatic feature branch refs", () => {
     ]);
   });
 
-  it("hides local-only branch/worktree ref management on GOAT 2 Pen while keeping commit feature-branch capability", () => {
+  it("sends the selected thread for phone create and checkout with only source control write", async () => {
+    state.isGoat2Pen = true;
+    state.scopes = new Set([AuthSourceControlWriteScope]);
+    state.refInputs = [];
+    state.metadataRequests = [];
+    state.afterGitAction = undefined;
+    const actions = useSelectedThreadGitActions();
+    expect(await actions.onCreateSelectedThreadBranch("feature")).not.toBeNull();
+    expect(await actions.onCheckoutSelectedThreadBranch("main")).not.toBeNull();
+    expect(state.refInputs).toEqual([
+      expect.objectContaining({ refName: "feature", threadId: "thread" }),
+      expect.objectContaining({ refName: "main", threadId: "thread" }),
+    ]);
+    expect(state.metadataRequests).toEqual([]);
+  });
+
+  it("enables branch management on GOAT 2 Pen but keeps worktree creation local-only", () => {
     state.scopes = new Set([AuthSourceControlWriteScope, AuthOrchestrationOperateScope]);
     state.isGoat2Pen = false;
     expect(useSelectedThreadGitActions()).toMatchObject({
@@ -363,7 +383,12 @@ describe("automatic feature branch refs", () => {
     expect(useSelectedThreadGitActions()).toMatchObject({
       canWriteSourceControl: true,
       canChangeThreadBranch: true,
-      canManageBranchRefs: false,
+      canManageBranchRefs: true,
+      canCreateWorktree: false,
     });
+    state.scopes.delete(AuthOrchestrationOperateScope);
+    expect(useSelectedThreadGitActions()).toMatchObject({ canManageBranchRefs: true, canCreateWorktree: false });
+    state.scopes.delete(AuthSourceControlWriteScope);
+    expect(useSelectedThreadGitActions()).toMatchObject({ canManageBranchRefs: false, canCreateWorktree: false });
   });
 });

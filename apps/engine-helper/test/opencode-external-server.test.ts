@@ -311,6 +311,7 @@ test("OpenCode v2 external server mode: probe, optional auth, session redaction,
   const basicToken = Buffer.from(`opencode:${password}`, "utf8").toString("base64");
   let requireAuth = true;
   const seenAuth: Array<string | undefined> = [];
+  const goatEntryWrites: string[] = [];
   const sseStreams = new Set<ServerResponse>();
   let eventSeq = 0;
 
@@ -460,6 +461,11 @@ test("OpenCode v2 external server mode: probe, optional auth, session redaction,
       res.writeHead(204).end();
       return;
     }
+    if (req.method === "PUT" && url.pathname === "/api/experimental/session/ses_ext_v2/instructions/entries/goat") {
+      goatEntryWrites.push((JSON.parse(await readBody(req)) as { value: string }).value);
+      res.writeHead(204).end();
+      return;
+    }
     res.writeHead(404).end();
   });
 
@@ -509,6 +515,8 @@ test("OpenCode v2 external server mode: probe, optional auth, session redaction,
     };
     const session = await opencodeEngine.start(initParams, h.host);
     assert.equal(session.engineRef, "ses_ext_v2");
+    // P0-01.8 (review R1 P2-1): the session overwrites the external server's goat entry at start ("" without instructions).
+    assert.deepEqual(goatEntryWrites, [""]);
     const started = await session.startTurn(
       [{ inputId: "in-2", text: "hello", attachments: [] }],
       { modelSelection: initParams.modelSelection, runtimeMode: "full-access" },

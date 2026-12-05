@@ -1014,6 +1014,21 @@ async fn start_session(
         .flat_map(ResolvedExternalMcpServer::redactable_secret_values)
         .map(str::to_owned)
         .collect();
+    // Native skill paths may be sent to Claude for earlier user-only skills. Treat the
+    // instance home as sensitive in all diagnostic and tool-output redaction paths.
+    if home_from_instance
+        && let Some((_, home)) = launch
+            .env
+            .iter()
+            .rev()
+            .find(|(name, _)| name == "CLAUDE_CONFIG_DIR")
+        && !home.is_empty()
+    {
+        extra_secret_needles.push(home.clone());
+        if let Ok(real) = std::fs::canonicalize(home) {
+            extra_secret_needles.push(real.to_string_lossy().into_owned());
+        }
+    }
     extra_secret_needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     extra_secret_needles.dedup();
     let tool_redaction = ToolRedaction::new(&spec.mcp.bearer_token, None)
@@ -3546,19 +3561,35 @@ impl Inner {
     /// The user frame content for these inputs: text with attachment paths, then images
     /// (v1 `providerMessageTextWithAttachmentPaths` and the Claude image blocks,
     /// `ClaudeAdapterV2.attachments`).
-    fn content(&self, inputs: &[EngineInput]) -> Result<Value, String> {
+    async fn content(&self, inputs: &[EngineInput]) -> Result<Value, String> {
+        let snapshot = inputs.iter().find_map(|input| input.native_skills.clone());
+        let skills = snapshot.as_ref().map(|s| s.0.as_slice()).unwrap_or(&[]);
+        let dispatch = if snapshot.is_some() {
+            crate::skill_dispatch::dispatch(inputs, skills)?
+        } else {
+            None
+        };
         let mut text = inputs
             .iter()
             .map(|input| input.text.as_str())
             .collect::<Vec<_>>()
             .join("\n\n");
+        // Claude runs `/goal` only when it opens the prompt, so a goal stays one block with
+        // its mentions inline and no trailing skill command (v1 ClaudeUserMessage.ts:21-35).
+        let dispatch = match dispatch {
+            Some((leading, _)) if goat2_engine_api::codex_goal_command(&text).is_some() => {
+                Some((Some(leading.unwrap_or_else(|| text.clone())), None))
+            }
+            Some((leading, command)) => Some((leading, Some(command))),
+            None => None,
+        };
         let prompt_effort = self.state.lock().ok().and_then(|s| s.prompt_effort.clone());
         if prompt_effort.is_some() {
             text = crate::catalog::apply_prompt_effort(&text, prompt_effort.as_deref());
         }
         let attachments: Vec<&ChatAttachment> =
             inputs.iter().flat_map(|i| i.attachments.iter()).collect();
-        if attachments.is_empty() {
+        if attachments.is_empty() && dispatch.is_none() {
             return Ok(json!(text));
         }
         let resolve = |a: &ChatAttachment| {
@@ -3592,7 +3623,41 @@ impl Inner {
                 format!("{text}\n\n{context}")
             };
         }
-        let mut blocks = vec![json!({"type": "text", "text": text})];
+        let mut blocks = if let Some((leading, _)) = &dispatch {
+            let mut leading = leading.clone().unwrap_or_default();
+            if prompt_effort.as_deref() == Some("ultrathink") {
+                leading = crate::catalog::apply_prompt_effort(&leading, prompt_effort.as_deref());
+            }
+            for attachment in &attachments {
+                let kind = if attachment.kind == ChatAttachmentType::Image {
+                    "image"
+                } else {
+                    "file"
+                };
+                let context = match resolve(attachment) {
+                    Some(path) => format!(
+                        "[Attached {kind} \"{}\" is saved at: {}]",
+                        attachment.name,
+                        path.display()
+                    ),
+                    None => format!(
+                        "[Attached {kind} \"{}\" is unavailable: could not resolve a saved path for attachment '{}'.]",
+                        attachment.name, attachment.id
+                    ),
+                };
+                if !leading.is_empty() {
+                    leading.push_str("\n\n");
+                }
+                leading.push_str(&context);
+            }
+            if leading.is_empty() {
+                vec![]
+            } else {
+                vec![json!({"type": "text", "text": leading})]
+            }
+        } else {
+            vec![json!({"type": "text", "text": text})]
+        };
         for attachment in attachments {
             if attachment.kind != ChatAttachmentType::Image
                 || !["image/gif", "image/jpeg", "image/png", "image/webp"]
@@ -3617,6 +3682,9 @@ impl Inner {
                 "media_type": attachment.mime_type,
                 "data": util::base64(&bytes),
             }}));
+        }
+        if let Some((_, Some(command))) = dispatch {
+            blocks.push(json!({"type":"text", "text":command}));
         }
         Ok(Value::Array(blocks))
     }
@@ -3950,7 +4018,7 @@ impl ClaudeSession {
         if let Ok(mut state) = inner.state.lock() {
             state.prompt_effort = CompiledModel::compile(&settings.model_selection).prompt_effort;
         }
-        let content = match inner.content(&inputs) {
+        let content = match inner.content(&inputs).await {
             Ok(content) => content,
             Err(reason) => return TurnStartResult::Declined { reason },
         };
@@ -4057,6 +4125,30 @@ impl ClaudeSession {
 
 #[async_trait]
 impl EngineSession for ClaudeSession {
+    async fn native_skill_snapshot(
+        &self,
+    ) -> Result<Option<std::sync::Arc<goat2_engine_api::NativeSkillSnapshot>>, EngineError> {
+        let options = crate::probe::skill_discovery_options(
+            &self.inner.launch,
+            Some(std::path::Path::new(&self.inner.cwd)),
+        )
+        .ok_or_else(|| EngineError::Unavailable("Claude skill discovery is unavailable".into()))?;
+        tokio::task::spawn_blocking(move || {
+            Some(std::sync::Arc::new(goat2_engine_api::NativeSkillSnapshot(
+                crate::skills::discover(&options)
+                    .into_iter()
+                    .filter(|s| s.enabled && s.user_invocable && !s.name.starts_with("goat:"))
+                    .map(|s| goat2_engine_api::NativeSkill {
+                        name: s.name,
+                        path: s.path,
+                        user_invocation_only: s.user_invocation_only,
+                    })
+                    .collect(),
+            )))
+        })
+        .await
+        .map_err(|_| EngineError::Unavailable("Claude skill discovery failed".into()))
+    }
     async fn start_turn(
         &self,
         inputs: Vec<EngineInput>,
@@ -4135,7 +4227,7 @@ impl EngineSession for ClaudeSession {
 
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
         let inner = &self.inner;
-        let content = match inner.content(&inputs) {
+        let content = match inner.content(&inputs).await {
             Ok(content) => content,
             Err(reason) => return SteerResult::Declined { reason },
         };
@@ -4750,6 +4842,7 @@ for line in sys.stdin:
         let factory = ClaudeEngineFactory::new(options);
 
         let spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::from("thr-claude-mcp"),
             engine: goat2_contracts::EngineConfig {
                 interaction_mode: None,
@@ -4922,6 +5015,7 @@ for line in sys.stdin:
         assert!(matches!(probe_out.usage, ProbeUsageUpdate::Snapshot(_)));
 
         let spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::from("thr-claude-usage"),
             engine: goat2_contracts::EngineConfig {
                 interaction_mode: None,
@@ -5048,6 +5142,7 @@ for line in sys.stdin:
             server_password: None,
         };
         let spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::from("thr-claude-pre-probe"),
             engine: goat2_contracts::EngineConfig {
                 interaction_mode: None,
@@ -5099,6 +5194,11 @@ for line in sys.stdin:
             .session
             .start_turn(
                 vec![EngineInput {
+                    authored_text: None,
+                    authored_range: None,
+                    source_range: None,
+                    native_skills: None,
+                    kind: goat2_engine_api::EngineInputKind::Prompt,
                     input_id: InputId::from("in-1"),
                     text: "ping".into(),
                     attachments: Vec::new(),
@@ -5220,6 +5320,7 @@ for line in sys.stdin:
         assert_eq!(probe_out.probe.auth.can_logout, Some(false));
 
         let spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::from("thr-claude-bedrock-route"),
             engine: goat2_contracts::EngineConfig {
                 interaction_mode: None,
@@ -5505,6 +5606,7 @@ for line in sys.stdin:
             server_password: None,
         };
         let spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::from("thr-claude-p2-1"),
             engine: goat2_contracts::EngineConfig {
                 interaction_mode: None,
@@ -5558,6 +5660,11 @@ for line in sys.stdin:
             .session
             .start_turn(
                 vec![EngineInput {
+                    authored_text: None,
+                    authored_range: None,
+                    source_range: None,
+                    native_skills: None,
+                    kind: goat2_engine_api::EngineInputKind::Prompt,
                     input_id: InputId::from("in-live"),
                     text: "ping".into(),
                     attachments: Vec::new(),
@@ -5694,6 +5801,28 @@ for line in sys.stdin:
 #[cfg(test)]
 mod tool_redaction_tests {
     use super::*;
+
+    #[test]
+    fn private_home_is_redacted_from_diagnostics_and_tool_payloads() {
+        let home = "/fixture/private-account";
+        let (inner, mut events) = test_inner_with_events("token", &[home]);
+        let path = format!("{home}/skills/review/SKILL.md");
+        assert!(
+            !inner
+                .redact_secrets(&format!("failed: {path}"))
+                .contains(home)
+        );
+        assert!(
+            !inner
+                .redact_value(json!({"message":path}))
+                .to_string()
+                .contains(home)
+        );
+        inner.emit(EngineEvent::Exited {
+            reason: format!("error at {path}"),
+        });
+        assert!(!format!("{:?}", events.try_recv().unwrap()).contains(home));
+    }
 
     fn test_inner_with_events(
         mcp_token: &str,

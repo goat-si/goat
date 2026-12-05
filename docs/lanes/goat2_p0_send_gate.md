@@ -56,17 +56,106 @@ would keep sending memory after the person turned it off. That rule is replaced 
   (`run.finished` failed, reason "memory was turned off: ..."), its inputs are declined in their send window (back to
   the front of the queue, no resend request), the session stops, and the inputs run on the fresh session. A refusal
   for the turn's own memory only (recall, brief notes) still resends without it on the same session.
-- Steers carry no session memory in any engine (Codex `turn/steer` has no additionalContext; Claude, ACP, SDK and Pi
-  write instructions once at start), so a running turn finishes on its session; the Codex adopting steer is part of
-  `start_turn` and is covered by the Codex slice's gate.
+- Steers carry no session memory in Codex, Claude and ACP (Codex `turn/steer` has no additionalContext; Claude and
+  ACP write instructions once at start), so a running turn finishes on its session; the Codex adopting steer is part
+  of `start_turn` and is covered by the Codex slice's gate. The SDK helper and Pi steers do reach the provider with
+  the session's memory (OpenCode 1.x `system` with every prompt, Pi's system prompt with every model call) and go
+  through the session's gate (sections below); a refused steer is `Declined` and the host queues it again as a
+  followup.
 - Policy generations are per thread (`MemoryService::policy_generation_for` = the host-wide turn-off counter plus that
   thread's ceiling version), so a child launch recording its own ceiling never restarts another thread's session or
   drops its recall.
 
 ## Engines still ungated (actor-side check only)
 
-pi, omo, cursor, opencode, muse: until their slices below land. The fake engine (tests) was the only gated one in
-the contract slice.
+None since branch `goat2_p0_send_gate_opencode`. Every production driver declares `send_gate_support`
+(`production_engines_declare_their_send_gate_support`): codex, claudeAgent, the ACP drivers, pi, omo, cursor, muse
+and opencode. OpenCode was the last (coordinator decision 2026-12-04, review R1 of `goat2_p0_send_gate_sdk`): a
+restarted OpenCode 2 session overwrites the server-side `goat` instructions entry only before its first prompt
+(`apps/engine-helper/src/engines/opencode2/session.ts` `startTurn`), and work the OpenCode 2 server runs between a
+memory pause and that restart can still read the old entry, so gating the helper's stdin alone did not fence it. The
+host now withdraws that entry when memory goes off ("Withdrawing memory an engine keeps" below), and OpenCode flipped
+to true together with it (`HelperFactory::send_gate_support` is true for every helper driver; pinned by
+`every_helper_engine_declares_send_gate_support`).
+
+## Withdrawing memory an engine keeps (branch `goat2_p0_send_gate_opencode`, coordinator-approved contract)
+
+The send gate fences every write that carries memory; the restart before the next turn drops what the engine holds
+in its own history. What neither covers is memory an engine keeps between the two in a place its provider or
+server reads on its own: OpenCode 2's server-side `goat` instructions entry (the server's background work for the
+session reads it), and the instructions OpenCode 1.x, Cursor and Muse hold for their next prompt (a racing steer or
+turn start would carry them). No `goat2-contracts` change.
+
+- Contract (`goat2-engine-api`): `EngineSession::withdraw_memory(&self, replacement: Option<Instructions>) ->
+  Result<(), EngineError>`, default `Ok(())` (an engine that keeps no such copy). It replaces the session
+  instructions the engine keeps outside its writes with `replacement`: the session's instructions recomposed
+  without `<goat_memory>`; None means none. The registry agent wrapper (`OnLaunch`) forwards it.
+- Helper protocol: request `session.withdraw_memory {instructions: {appendSystemPrompt, firstMessagePreamble} or
+  null}`, answered `{}` or an error (`apps/engine-helper/PROTOCOL.md`; `EngineSession.withdrawMemory` in
+  `engine.ts`, required for every engine). OpenCode 2 rewrites the `goat` entry with the replacement's
+  `appendSystemPrompt` or `""` when there is none, bounded at 10 s (the session's injectable timer; `opencode2/goatEntry.ts`), after any
+  entry write already in flight (writes of the entry go one at a time, in call order, so the replacement lands
+  last), and later turns write the replacement. That order is the helper's: a write the helper abandoned (aborted at
+  its bound, as a turn start's write can be) may still reach the server after a later one, so a withdrawal that
+  follows an abandoned write waits 1 s (`GOAT_ENTRY_SETTLE_MS`) and writes the replacement again, all inside its 10 s
+  bound (review R1 P2-2; best effort: a request held longer than that by the network can still land later). Every
+  OpenCode 2 session also writes the entry when it starts or resumes (`""` without instructions; bounded 10 s, a
+  failed write fails the start), so a fresh session overwrites what an earlier one left there (a host restart, a
+  withdrawal that failed) before anything else (review R1 P2-1). OpenCode 1.x replaces the instructions it sends as `system` with
+  every prompt and steer; Cursor and Muse replace the preamble they would prepend to the first prompt (nothing once
+  the first prompt carried it), with no remote call. The SDK helper session sends the request through the JSONL
+  writer as a plain record (no permit: memory is already off, the gate refuses), bounded at 10 s; any failure is
+  `EngineError::Transport`.
+- Host (`goat2-host-core` `core/memory_withdraw.rs`): the session start task also builds the memory-free
+  instructions when `frozen_l1` is present (`compose_session_instructions` with `memory_block` None, as the
+  refusal path does) and carries them through `Msg::Started` / `StartedPayload` into `Session`. After a
+  memory-off or ceiling change has committed (the policy moved; after the settings change drops the send fence; the
+  Dev import sends messages only while it holds the fence), `Host::withdraw_live_memory` sends
+  `Msg::WithdrawMemory` to the actor of each thread with a live session (one thread for a ceiling change). An actor
+  whose session is withdrawn (`session_memory_withdrawn()`) and not asked before calls `withdraw_memory` once per
+  session on its own task, bounded by `MEMORY_WITHDRAW_BOUND` (10 s), so one slow helper never delays another and the
+  actor keeps handling messages. The 10 s run from when the actor handles `Msg::WithdrawMemory` (or the stop below
+  starts the call), not from the commit: the message waits behind whatever the actor is awaiting then. On an error or
+  timeout it logs and sends itself `Msg::MemoryWithdrawalFailed`,
+  which stops that session (and fails a run on it, as the memory limit does). A session that finishes starting
+  across the change withdraws on its own after its first run begins. The session is still restarted before its next
+  turn, as before. The memory-off command answers once the policy is stored and never waits for a withdrawal.
+- Stop after withdrawal (review R1 P2-1): any stop of a session whose memory is withdrawn (`stop_session`: the
+  restart before the next turn, a refused turn, idle, delete, a provider switch, ...) can reach the actor before
+  `Msg::WithdrawMemory`, and the engine's shutdown would cancel a withdrawal still in flight (OpenCode 2 aborts its
+  entry write with the session). So `stop_session` first starts the session's withdrawal if none was asked, or
+  takes the one in flight, and awaits its verdict before it sends the shutdown; the call keeps its 10 s bound (the
+  stop waits at most 1 s more, for a call task that never ran) and an error or timeout is counted failed while the
+  stop goes on. A withdrawal that already ended (done or failed) is not run again. A failure that comes after the
+  host itself sent the shutdown (only when that extra second ran out) is the stop's doing and is not counted.
+- Committed paths: the settings change (`commands.rs`), the Dev import (`dev_import.rs`), and ceiling changes
+  through `Host::set_thread_ceiling` (it wraps `MemoryService::set_thread_ceiling`). Pinned by
+  `every_memory_turn_off_and_ceiling_path_withdraws_live_memory`: both turn-off paths call
+  `withdraw_live_memory(None)`, and no production code but the wrapper calls `set_thread_ceiling` on the memory
+  service (`memory.`, `memory().` or `MemoryService::`; no production caller exists today, so a new one fails the
+  pin until it uses the wrapper).
+- Visibility: `MemoryWithdrawals` counts live sessions whose withdrawal is pending (in flight) or failed (error or
+  timeout; counted until that thread's next session replaces it, or the thread is deleted, since an engine copy
+  outside this process, like an external OpenCode 2 server's entry, may hold the memory until that session rewrites
+  it). `Host::memory_withdrawals()` reads it, and the `host.diagnostics` snapshot carries it as
+  `memoryWithdrawals {pending, failed}` (`HostDiagnosticsSnapshot` in `goat2-host-diagnostics`, a serde struct
+  outside `goat2-contracts`). `HostFrame::HostStatus` does not show it: that needs the contracts train.
+- GOAT 1 (`916b5ccc1b2` `packages/provider-opencode/src/server/v2/adapter.ts:3287-3306`, re-read on this machine):
+  `prepareMemory` writes the memory part to its own entry key at each turn start, rechecks the snapshot right after
+  the remote write and clears it to "" only then (callers `:3359`, `:3400`); memory turned off between turns stays
+  in that entry until the next turn start. GOAT 2 rewrites the entry when the change commits. The parity gap at the
+  provider call (no recheck after the helper's own write inside `turn.start`) stays the tracked follow-up under
+  "Limit".
+- Tests: `apps/engine-helper/test/withdraw-memory.test.ts` (OpenCode 2 entry rewrite and clear, order after a write
+  in flight, the 10 s bound, the entry written at start and resume, the replacement written again after an abandoned
+  write lands late; OpenCode 1.x, Muse and Cursor over the helper protocol; malformed params and params that are not
+  an object; `opencode-external-server.test.ts` checks the external server's entry is overwritten at start),
+  `goat2-engine-sdk` `tests/helper_withdraw_memory.rs` (a plain record written while the session gate refuses, null
+  for None, an engine error), `goat2-host-core` `core/memory_withdraw_tests.rs` (once per live session with
+  memory, memory-free replacement, the command does not wait; a held withdrawal does not delay another and stops
+  its session at a short test bound; an error counts as failed, stops the session and shows on the diagnostics
+  snapshot; a ceiling change; a memory-off Dev import; a restart that reaches the actor before `Msg::WithdrawMemory`
+  withdraws once before its shutdown; a restart waits for a withdrawal in flight before the shutdown).
 
 Codex is gated (branch `goat2_p0_send_gate_codex_v2`): the transport's writer task takes the permit right before it
 writes a gated frame (`Connection::request_value_gated`, the gate rides on the outbox frame), holds it across
@@ -134,7 +223,10 @@ arguments. A turn's memory (recall, brief notes) goes only in its user frame.
 - A gated write stuck in `write_all` (a CLI that stops reading its stdin) keeps its permit, so it holds the host's
   send fence until that write ends or the child exits; a memory-off or ceiling change waits for it up to
   `SEND_FENCE_PAUSE_BOUND` (5 s) and is then refused (`SendFenceBusy`, nothing changed) until that child exits.
-  The same holds for the Codex writer. GOAT 1 recalls a steer Claude has not read yet
+  The same holds for the Codex writer, the ACP writer and the JSONL writer of the SDK helper and Pi (a gated
+  `initialize`, `turn.start` or `turn.steer`, a Pi prompt). A stop of a helper or Pi session does not wait for
+  such a write: `close_input` waits for the writer at most `CLOSE_INPUT_BOUND` (2 s), then the stop goes on to
+  the kill, which ends the write and drops its permit. GOAT 1 recalls a steer Claude has not read yet
   (`ClaudeAdapterV2.ts:10047-10056`, cited from the review, not re-read on this machine); porting that recall would
   re-send steer text, so steers would then need the gate as well.
 
@@ -168,11 +260,116 @@ flavor's session meta: Antigravity `systemPrompt.append`), otherwise as a preamb
   agent already ran and writes nothing. No flavor writes to the agent outside this sink (Antigravity's
   background-command handling only reads the agent's updates and its transcript files).
 
+ACP review R1 fix-forward (branch `goat2_p0_send_gate_sdk`):
+
+- The writer forgets a gated id as unwritten right before it writes the line (`GatedRequests::writing`), so a caller
+  whose deadline passes mid-write keeps its `$/cancel_request` (the agent may read the request from its first byte).
+  Fix forward of the SDK review R1 (P3): it does so as soon as the permit is granted, before it checks that the
+  caller still waits, so a cancel that arrives between that check and the write is not dropped for a line that is
+  then written. A cancel for a line skipped by that check now goes out for an id the agent never saw (harmless).
+- An answer that fails before the writer's verdict (`failed_before_verdict`) is `Unknown` unless the writer refused
+  the prompt or ended without writing it: with no verdict yet the writer may be mid-write, and a write that failed
+  part way may have reached the agent.
+- The actor rechecks `session_memory_withdrawn()` on the result of the ungated resend that follows a refusal for the
+  turn's own memory: an engine passes such a turn through the session's own gate (ACP's first prompt with the
+  preamble, the SDK helper's and Pi's turn starts), and a refusal there goes to the withdraw arm (fresh session,
+  inputs back to the queue), never the declined-resend hold.
+- tokio's `RwLock` hands a read permit to a queued waiter as soon as the lock frees, so a gated line whose permit was
+  granted while the writer drained plain lines held the send fence across those writes. Both the ACP writer and the
+  JSONL writer (helper, Pi) now poll the acquiring branch first: a granted permit is used for its own line at once.
+- Known edge left (Claude): a wake that lands between a gated turn's `wake_pending` read and its take is folded into
+  the turn without the turn's first gate check; a pause before the frame's own permit then drops the turn after the
+  wake was withdrawn, and the wake is not offered again (the same edge as the one written in the Claude section).
+- GOAT's memory tools reached by the agent (MCP over ACP, the HTTP MCP server) are checked by the MCP server when the
+  tool is called, not by this send gate: a tool result is an answer to the agent's own call, written after the
+  pause like any other tool result only if the server allows it then.
+
+The SDK helper (cursor and muse, and opencode since branch `goat2_p0_send_gate_opencode`; omo goes through Pi)
+is gated (branch `goat2_p0_send_gate_sdk`). Where memory
+goes: the session's instructions reach the helper only in the `initialize` request on stdin (`helper.rs`
+`initialize_params`; launch arguments and environment carry none); a turn's memory only in its `turn.start`
+inputs. The helper keeps the instructions and hands them to the provider with turn starts (audit of
+`apps/engine-helper/src/engines/*` below), so a turn start carries the session's memory to the provider too.
+
+- One writer task owns the child's stdin (`jsonl.rs` `write_records`, shared with Pi): plain records are written
+  in order and acked; a gated record (`Connection::call_gated`) waits for its permit, one at a time, while plain
+  records keep going; the permit is taken right before the write and dropped after its flush. A refused record is
+  never written (`CallError::SendRefused`). A record whose caller stopped waiting (deadline, dropped call, the
+  engine's output ended) is never written: caller and writer settle that with one compare-and-swap (waiting ->
+  abandoned / waiting -> writing), so the answer is exact: `NotSent` (Declined) when it was never written, Unknown
+  once its write began. A write, once begun, always finishes in the task (no half record on stdin when a caller
+  goes away). A caller that takes its permit itself (Pi) hands it to the writer with the record
+  (`Connection::send_with_permit`); the writer drops it after that record's write and flush, also when the caller
+  goes away first.
+- `start_gated`: a gate that already refuses starts no helper (`NotAllowed(SEND_REFUSED)`, the permit of that
+  check is dropped before the spawn); `initialize` goes out gated; refused there, the helper is stopped and the start
+  is `NotAllowed(SEND_REFUSED)`, never retried. The session keeps the gate.
+- `start_turn_gated`: `turn.start` goes out under the turn's gate or, without one, the session's own (the ungated
+  resend above included). Refused or never written: `Declined` with nothing written, no retry; a stop while it waits
+  (`close_input` ends the writer) declines it without waiting for the permit.
+- `turn.steer` goes out under the session's gate (review R1 P2-1): OpenCode 1.x sends `system: appendSystemPrompt`
+  with every `promptAsync`, steers included (`opencode/session.ts:636`, steer path `:761-772`), and a steer the
+  helper accepts after the agent went idle, before the driver settled the turn, starts a new memory-bearing
+  provider call. Refused or never written: `SteerResult::Declined` with nothing written; the host queues the input
+  again as a followup, and the withdraw/restart path takes the next turn. `turn.continue` ignores its gate: Muse
+  and both OpenCode generations replay a wake
+  they already ran (no prompt, no instructions; OpenCode 1.x accepts only its "OpenCode background work" input),
+  Cursor offers none.
+
+Pi and OmO are gated (same branch). Where memory goes: the session's instructions reach Pi only as
+`--append-system-prompt` in its launch arguments (`pi/session.rs` start; the only spawn of a session, no respawn or
+restart inside one), the first-message preamble in front of the first prompt; a turn's memory only in its prompt.
+Pi sends its system prompt with every model call, so every turn start carries the session's memory.
+
+- `start_gated`: a permit is taken right before `ChildProcess::spawn` and dropped right after; refused, nothing is
+  spawned and the start is `NotAllowed(SEND_REFUSED)`. OmO's `/computer off` and the `get_state` after the spawn
+  carry no memory.
+- `start_turn_gated`: the prompt that starts a turn (a `/compact` too) goes out under the turn's gate or, without
+  one, the session's own. The permit is taken after the command lock, the configuration and the idle barrier, and
+  never held while waiting for the state lock (the pump holds it up to 2 s around a stats call when a turn settles:
+  a busy lock drops the permit, waits and asks again); it is held across the prompt's state change and its write.
+  Refused: `Declined(SEND_REFUSED)` with nothing written or changed (a held wake stays held and offered, the preamble
+  stays for the next prompt), no retry. A stop while it waits (`close_input`) declines it; the pump (dialog answers,
+  probes) and `answer_request` keep writing while it waits.
+- A steer is a `prompt` with streamingBehavior `steer`, so it carries the system prompt to every model call it
+  starts (review R1 P2-1): it goes out under the session's gate, the permit taken like a turn start's (never while
+  waiting for the state lock). Refused (or Pi gone while it waits): `SteerResult::Declined` with nothing written or
+  recorded. Both the turn start and the steer hand their permit to the JSONL writer with the record
+  (`send_with_permit`), which holds it across the write and flush only. A continuation writes nothing to Pi.
+
 ## Limit
 
 For engines that hand the write to a child process (the Cursor/OpenCode/Muse helper, the Claude and Pi CLIs) the
 fence covers the host-to-child handoff (stdin record, launch arguments), not the child's own network send to the
 provider. A child that buffers a prompt it already received may still send it after a pause.
+
+GOAT 1 parity gap (tracked follow-up: a helper-to-host `canDeliverMemory` check). GOAT 1 rechecks at the real
+provider call inside its adapter: Cursor `packages/provider-cursor/src/server/adapter.ts:1285-1303`, OpenCode 1.x
+`packages/provider-opencode/src/server/adapter.ts:2714`, OpenCode 2 `packages/provider-opencode/src/server/v2/adapter.ts:3287-3307`
+(cited from the review R1, not re-read on this machine). GOAT 2 fences the stdin handoff to the helper, so a pause
+that lands after the helper read a `turn.start` or `turn.steer` and before it calls the provider does not stop
+that call. Closing it needs the helper to ask the host right before each provider call that carries memory (a
+protocol change, its own slice).
+
+Audit of the helper engines (`apps/engine-helper/src/engines/*`, 2026-12-04): none sends memory to the provider on
+its own; each sends the instructions it got in `initialize` only while handling a `turn.start` (or a steer into a
+running turn), so gating `turn.start` with the session's gate fences them:
+
+- Cursor (`cursor/index.ts:228-232,269,322`) and Muse (`muse/index.ts:209-213,500-520`): `appendSystemPrompt` (and
+  on a new session `firstMessagePreamble`) are prepended to the first accepted turn's prompt, then cleared.
+- OpenCode 1.x (`opencode/session.ts:628-636`): `appendSystemPrompt` goes as `system` with every `promptAsync`,
+  steers included; the preamble with the first prompt.
+- OpenCode 2 (`opencode2/session.ts:823-826`): `appendSystemPrompt` is written to the server session's
+  `instructions` entry `goat` before every turn, the preamble with the first prompt. That entry is server state:
+  like Codex's thread history it stays on the OpenCode server after a pause (background work the server runs for the
+  session uses it) until the restarted session's next turn overwrites it with instructions built without memory.
+  GOAT 1 writes the memory part to its own entry, rechecks after the remote write and clears it when paused
+  (`packages/provider-opencode/src/server/v2/adapter.ts:3287-3306`); GOAT 2 has no host recheck after the helper's
+  remote write, so a pause landing between the `turn.start` handoff and that write still lets this turn's write
+  through (the limit above); closing that needs a helper-to-host recheck (protocol change). Since branch
+  `goat2_p0_send_gate_opencode` the host rewrites the entry without memory as soon as a memory-off or ceiling change
+  commits (`session.withdraw_memory`, before any stop of that session), so the server no longer reads it until the
+  restart, and every OpenCode 2 session writes the entry when it starts or resumes (review R1 P2-1).
 
 ## Slices
 
@@ -184,5 +381,6 @@ provider. A child that buffers a prompt it already received may still send it af
 | Codex | `goat2_p0_send_gate_codex_v2` | `turn/start` transport writer, adopting steer, actor listing | A |
 | Claude | `goat2_p0_send_gate_claude` | stdin writer, `initialize` and spawn | B |
 | ACP | `goat2_p0_send_gate_acp` | stdin writer task: `session/prompt`, `session/new` / `load` / `resume`; registry wrapper | B |
-| SDK helper | next | `jsonl.rs` after the stdin lock | B |
-| Pi | next | spawn and JSONL prompt | B |
+| SDK helper | `goat2_p0_send_gate_sdk` | `jsonl.rs` writer task, gated `initialize` and `turn.start`; ACP review R1 fix-forward | B |
+| Pi | `goat2_p0_send_gate_sdk` | spawn and the prompt that starts a turn | B |
+| Memory withdrawal, OpenCode gated | `goat2_p0_send_gate_opencode` | engine-api `withdraw_memory`, helper `session.withdraw_memory`, host-core withdrawal and count, diagnostics field | A |

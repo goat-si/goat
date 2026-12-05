@@ -24,6 +24,17 @@ pub struct Options {
     /// Download/verify/unpack/publish to `<prefix>/versions/<version>` without switching launchers
     /// or restarting any running service.
     pub stage_only: bool,
+    /// With `--yes`: when no service manager runs this data dir's server but a service-owned
+    /// server answers for it (a keepalive loop or a plain `serve` on a cloud VM), stop it and start
+    /// the new version in its place. The automatic server update passes it
+    /// (crate::service::auto_update::server_update_argv); GOAT 1 replaced its client-launched SSH
+    /// runtime the same way (apps/server/src/cloud/sshRuntimeAutoUpdate.ts:604-665).
+    pub restart_unmanaged: bool,
+    /// `--not-after-ms <unix ms>`: past this time the update never starts stopping or restarting
+    /// a server (it still stages and switches launchers). The automatic update passes it so the
+    /// host's admission hold, which outlasts this deadline, never lapses while this process may
+    /// still stop the server.
+    pub not_after_ms: Option<u64>,
 }
 
 impl Options {
@@ -52,6 +63,8 @@ impl Options {
             data_dir: crate::config::HostConfig::from_env_and_args(Vec::<String>::new())?.data_dir,
             yes: false,
             stage_only: false,
+            restart_unmanaged: false,
+            not_after_ms: None,
         };
         let mut explicit_base = false;
         let mut args = args.into_iter();
@@ -59,6 +72,14 @@ impl Options {
             match arg.as_str() {
                 "--yes" => o.yes = true,
                 "--stage-only" => o.stage_only = true,
+                "--restart-unmanaged" => o.restart_unmanaged = true,
+                "--not-after-ms" => {
+                    let raw = args.next().ok_or("--not-after-ms needs a value")?;
+                    o.not_after_ms = Some(
+                        raw.parse()
+                            .map_err(|_| format!("--not-after-ms: not a time: {raw}"))?,
+                    );
+                }
                 "--archive" => {
                     o.archive = Some(args.next().ok_or("--archive needs a value")?.into())
                 }
@@ -81,6 +102,9 @@ impl Options {
         }
         if o.stage_only && o.yes {
             return Err("cannot combine --stage-only with --yes".into());
+        }
+        if o.restart_unmanaged && !o.yes {
+            return Err("--restart-unmanaged needs --yes".into());
         }
         if o.archive.is_some() && explicit_base {
             return Err("choose --archive or --base-url".into());
@@ -1476,6 +1500,44 @@ pub fn run(options: &Options) -> Result<String, String> {
         .map_err(|(_, e)| format!("{installed} Service status failed: {e}"))?;
     if status["installed"] != true {
         switch()?;
+        let server = &status["server"];
+        if options.restart_unmanaged && server["running"] == true && server["owner"] == "service" {
+            refuse_past_deadline(options.not_after_ms, now_unix_ms())
+                .map_err(|e| format!("{installed} {e}"))?;
+            let pid = server["pid"]
+                .as_u64()
+                .and_then(|pid| u32::try_from(pid).ok())
+                .ok_or_else(|| format!("{installed} The running server has no pid."))?;
+            let exe = target.join(if cfg!(windows) {
+                "goat2-host.exe"
+            } else {
+                "goat2-host"
+            });
+            let live = LiveUnmanaged {
+                data_dir: options.data_dir.clone(),
+                port: crate::host_process::read_host_json(&options.data_dir.join("host.json"))
+                    .map(|record| record.port),
+            };
+            let previous = std::env::current_exe().ok();
+            restart_unmanaged(
+                &live,
+                pid,
+                &exe,
+                previous.as_deref(),
+                &version,
+                UNMANAGED_COME_BACK,
+            )
+            .map_err(|e| {
+                format!(
+                    "Installed {version} at {}; launchers updated. {e}",
+                    target.display()
+                )
+            })?;
+            return Ok(format!(
+                "Installed {version} at {}; launchers updated; restarted the running server (no service manager).",
+                target.display()
+            ));
+        }
         return Ok(format!(
             "Installed {version} at {}; launchers updated. No service is installed for this data directory.",
             target.display()
@@ -1511,6 +1573,10 @@ pub fn run(options: &Options) -> Result<String, String> {
     } else {
         "goat2-host"
     });
+    if options.yes {
+        refuse_past_deadline(options.not_after_ms, now_unix_ms())
+            .map_err(|e| format!("{pending} {e}"))?;
+    }
     // Warnings the service update reports (a replaced copy not kept, an earlier interrupted
     // update settled) reach the caller with the result.
     let mut warnings = String::new();
@@ -1604,6 +1670,405 @@ fn restart_if_approved(
         Ok(true)
     } else {
         Ok(false)
+    }
+}
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Past `not_after_ms` an update never begins stopping or restarting a server.
+fn refuse_past_deadline(not_after_ms: Option<u64>, now_ms: u64) -> Result<(), String> {
+    match not_after_ms {
+        Some(deadline) if now_ms > deadline => Err(
+            "The automatic update ran past its deadline; the server was not restarted.".to_owned(),
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// How long a restarted server without a service manager has to answer on its new version.
+pub const UNMANAGED_COME_BACK: std::time::Duration = std::time::Duration::from_secs(90);
+
+#[cfg(test)]
+mod unmanaged_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// A server record that a fake stop/start moves between versions; nothing real runs.
+    struct Fake {
+        running: RefCell<Option<String>>,
+        events: RefCell<Vec<String>>,
+        stop_fails: bool,
+        busy: u64,
+        /// Binaries whose start fails outright (spawn error).
+        start_fails: Vec<&'static str>,
+        /// What a start of this binary brings up (None: it never answers).
+        starts: Vec<(&'static str, Option<&'static str>)>,
+        /// A keepalive loop brings this version up as soon as the old server stops.
+        keepalive: Option<&'static str>,
+    }
+
+    impl Fake {
+        fn new(starts: Vec<(&'static str, Option<&'static str>)>) -> Self {
+            Self {
+                running: RefCell::new(Some("goat2-v0.4.0".into())),
+                events: RefCell::new(Vec::new()),
+                stop_fails: false,
+                busy: 0,
+                start_fails: Vec::new(),
+                starts,
+                keepalive: None,
+            }
+        }
+    }
+
+    impl UnmanagedHost for Fake {
+        fn busy_threads(&self) -> Result<u64, String> {
+            Ok(self.busy)
+        }
+        fn stop(&self, pid: u32) -> Result<(), String> {
+            self.events.borrow_mut().push(format!("stop {pid}"));
+            if self.stop_fails {
+                return Err("pid 7 named in host.json does not answer as that server".into());
+            }
+            *self.running.borrow_mut() = self.keepalive.map(str::to_owned);
+            Ok(())
+        }
+        fn start(&self, exe: &Path) -> Result<(), String> {
+            let exe = exe.to_string_lossy().into_owned();
+            self.events.borrow_mut().push(format!("start {exe}"));
+            if self.start_fails.contains(&exe.as_str()) {
+                return Err("No such file or directory (os error 2)".into());
+            }
+            if let Some((_, version)) = self.starts.iter().find(|(path, _)| *path == exe)
+                && self.running.borrow().is_none()
+            {
+                *self.running.borrow_mut() = version.map(str::to_owned);
+            }
+            Ok(())
+        }
+        fn running_version(&self) -> Option<String> {
+            self.running.borrow().clone()
+        }
+        fn pause(&self, _wait: std::time::Duration) {}
+    }
+
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    #[test]
+    fn the_old_server_is_stopped_and_the_new_version_started_in_its_place() {
+        let fake = Fake::new(vec![("/v/0.5.0/goat2-host", Some("goat2-v0.5.0"))]);
+        let done = restart_unmanaged(
+            &fake,
+            7,
+            Path::new("/v/0.5.0/goat2-host"),
+            Some(Path::new("/v/0.4.0/goat2-host")),
+            "goat2-v0.5.0",
+            WAIT,
+        );
+        assert_eq!(done, Ok(()));
+        assert_eq!(
+            *fake.events.borrow(),
+            ["stop 7", "start /v/0.5.0/goat2-host"]
+        );
+    }
+
+    #[test]
+    fn a_keepalive_that_starts_the_new_version_first_is_enough() {
+        let mut fake = Fake::new(Vec::new());
+        fake.keepalive = Some("goat2-v0.5.0");
+        let done = restart_unmanaged(
+            &fake,
+            7,
+            Path::new("/v/0.5.0/goat2-host"),
+            None,
+            "goat2-v0.5.0",
+            WAIT,
+        );
+        assert_eq!(done, Ok(()));
+        assert_eq!(*fake.events.borrow(), ["stop 7"]);
+    }
+
+    #[test]
+    fn a_new_version_that_never_answers_gets_the_previous_binary_started_again() {
+        let fake = Fake::new(vec![
+            ("/v/0.5.0/goat2-host", None),
+            ("/v/0.4.0/goat2-host", Some("goat2-v0.4.0")),
+        ]);
+        let failed = restart_unmanaged(
+            &fake,
+            7,
+            Path::new("/v/0.5.0/goat2-host"),
+            Some(Path::new("/v/0.4.0/goat2-host")),
+            "goat2-v0.5.0",
+            WAIT,
+        )
+        .unwrap_err();
+        assert!(
+            failed.contains("did not answer on goat2-v0.5.0"),
+            "{failed}"
+        );
+        assert!(
+            failed.contains("previous binary was started again"),
+            "{failed}"
+        );
+        assert_eq!(fake.running_version().as_deref(), Some("goat2-v0.4.0"));
+    }
+
+    #[test]
+    fn a_new_binary_that_cannot_start_gets_the_previous_binary_started_again() {
+        let mut fake = Fake::new(vec![("/v/0.4.0/goat2-host", Some("goat2-v0.4.0"))]);
+        fake.start_fails = vec!["/v/0.5.0/goat2-host"];
+        let failed = restart_unmanaged(
+            &fake,
+            7,
+            Path::new("/v/0.5.0/goat2-host"),
+            Some(Path::new("/v/0.4.0/goat2-host")),
+            "goat2-v0.5.0",
+            WAIT,
+        )
+        .unwrap_err();
+        assert!(failed.contains("could not start goat2-v0.5.0"), "{failed}");
+        assert!(
+            failed.contains("previous binary was started again."),
+            "{failed}"
+        );
+        assert_eq!(fake.running_version().as_deref(), Some("goat2-v0.4.0"));
+    }
+
+    #[test]
+    fn a_server_with_working_threads_is_never_stopped() {
+        let mut fake = Fake::new(vec![("/v/0.5.0/goat2-host", Some("goat2-v0.5.0"))]);
+        fake.busy = 2;
+        let failed = restart_unmanaged(
+            &fake,
+            7,
+            Path::new("/v/0.5.0/goat2-host"),
+            None,
+            "goat2-v0.5.0",
+            WAIT,
+        )
+        .unwrap_err();
+        assert!(failed.contains("2 threads are working"), "{failed}");
+        assert!(
+            fake.events.borrow().is_empty(),
+            "nothing stopped or started"
+        );
+    }
+
+    #[test]
+    fn a_server_that_cannot_be_stopped_is_left_running() {
+        let mut fake = Fake::new(vec![("/v/0.5.0/goat2-host", Some("goat2-v0.5.0"))]);
+        fake.stop_fails = true;
+        let failed = restart_unmanaged(
+            &fake,
+            7,
+            Path::new("/v/0.5.0/goat2-host"),
+            None,
+            "goat2-v0.5.0",
+            WAIT,
+        )
+        .unwrap_err();
+        assert!(
+            failed.starts_with("Could not stop the running server"),
+            "{failed}"
+        );
+        assert_eq!(*fake.events.borrow(), ["stop 7"]);
+        assert_eq!(fake.running_version().as_deref(), Some("goat2-v0.4.0"));
+    }
+
+    #[test]
+    fn restart_unmanaged_needs_yes() {
+        let err = Options::parse(vec![
+            "--restart-unmanaged".into(),
+            "--base-url".into(),
+            "https://example.com/releases/".into(),
+        ])
+        .unwrap_err();
+        assert!(err.contains("needs --yes"), "{err}");
+    }
+
+    #[test]
+    fn an_update_past_its_deadline_never_restarts_a_server() {
+        assert!(refuse_past_deadline(None, u64::MAX).is_ok());
+        assert!(refuse_past_deadline(Some(1_000), 1_000).is_ok());
+        let late = refuse_past_deadline(Some(1_000), 1_001).unwrap_err();
+        assert!(late.contains("past its deadline"), "{late}");
+        let parsed = Options::parse(vec![
+            "--yes".into(),
+            "--not-after-ms".into(),
+            "1796452286577".into(),
+            "--base-url".into(),
+            "https://example.com/releases/".into(),
+        ])
+        .unwrap();
+        assert_eq!(parsed.not_after_ms, Some(1_796_452_286_577));
+    }
+}
+
+/// What restarting a service-owned server that no service manager runs needs; tests fake it.
+pub trait UnmanagedHost {
+    /// Threads with work on the running server, from its own authenticated lifecycle answer.
+    fn busy_threads(&self) -> Result<u64, String>;
+    /// Stops the server this data dir records as `pid`, through its authenticated stop path.
+    fn stop(&self, pid: u32) -> Result<(), String>;
+    /// Starts `exe serve` for this data dir, detached from this process.
+    fn start(&self, exe: &Path) -> Result<(), String>;
+    /// The version of the service-owned server answering for this data dir now, if one does.
+    fn running_version(&self) -> Option<String>;
+    fn pause(&self, wait: std::time::Duration);
+}
+
+/// Stops the running server and starts `exe` (already published at `version`) in its place, then
+/// waits until a server answers on `version`. The server is stopped only while it reports no
+/// working thread (the automatic round also holds admission until this updater ends; GOAT 1
+/// rechecks idle under its drain, sshRuntimeAutoUpdate.ts:667-700). A keepalive loop that starts
+/// the switched launcher first is fine: one server holds a data dir, and the other start exits. A
+/// new version that cannot start or never answers gets the previous binary started again, so the
+/// machine is not left without a server.
+pub fn restart_unmanaged(
+    host: &dyn UnmanagedHost,
+    pid: u32,
+    exe: &Path,
+    previous: Option<&Path>,
+    version: &str,
+    wait: std::time::Duration,
+) -> Result<(), String> {
+    let on = |host: &dyn UnmanagedHost, version: &str| {
+        host.running_version().as_deref().map(str::trim) == Some(version.trim())
+    };
+    let wait_for = |host: &dyn UnmanagedHost, version: &str, wait: std::time::Duration| {
+        let step = std::time::Duration::from_millis(500);
+        let mut waited = std::time::Duration::ZERO;
+        loop {
+            if on(host, version) {
+                return true;
+            }
+            if waited >= wait {
+                return false;
+            }
+            host.pause(step);
+            waited += step;
+        }
+    };
+    match host.busy_threads() {
+        Ok(0) => {}
+        Ok(n) => {
+            return Err(format!(
+                "Not restarting the running server: {n} thread{} working.",
+                if n == 1 { " is" } else { "s are" }
+            ));
+        }
+        Err(e) => return Err(format!("Not restarting the running server: {e}.")),
+    }
+    host.stop(pid)
+        .map_err(|e| format!("Could not stop the running server: {e}"))?;
+    let started = if on(host, version) {
+        Ok(())
+    } else {
+        host.start(exe)
+    };
+    if started.is_ok() && wait_for(host, version, wait) {
+        return Ok(());
+    }
+    let why = match started {
+        Err(e) => format!("could not start {version}: {e}"),
+        Ok(()) => format!(
+            "the server did not answer on {version} within {} s",
+            wait.as_secs()
+        ),
+    };
+    let fallback = match previous {
+        Some(previous) if host.running_version().is_none() => match host.start(previous) {
+            Ok(()) => {
+                let step = std::time::Duration::from_millis(500);
+                let mut waited = std::time::Duration::ZERO;
+                while host.running_version().is_none() && waited < wait {
+                    host.pause(step);
+                    waited += step;
+                }
+                if host.running_version().is_some() {
+                    " The previous binary was started again."
+                } else {
+                    " The previous binary was started again but does not answer either."
+                }
+            }
+            Err(_) => " Starting the previous binary failed too.",
+        },
+        _ => "",
+    };
+    Err(format!("Stopped the old server but {why}.{fallback}"))
+}
+
+struct LiveUnmanaged {
+    data_dir: PathBuf,
+    port: Option<u16>,
+}
+
+impl UnmanagedHost for LiveUnmanaged {
+    fn busy_threads(&self) -> Result<u64, String> {
+        crate::host_process::service_busy_threads(&self.data_dir)
+    }
+
+    fn stop(&self, pid: u32) -> Result<(), String> {
+        crate::host_process::request_stop_expecting(
+            &self.data_dir,
+            pid,
+            std::time::Duration::from_secs(30),
+        )
+        .map(|_| ())
+    }
+
+    fn start(&self, exe: &Path) -> Result<(), String> {
+        use std::process::{Command, Stdio};
+        let log = self.data_dir.join("service.log");
+        let out = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .map_err(|e| format!("cannot open {}: {e}", log.display()))?;
+        let err = out.try_clone().map_err(|e| e.to_string())?;
+        let mut cmd = Command::new(exe);
+        cmd.arg("serve").arg("--data-dir").arg(&self.data_dir);
+        if let Some(port) = self.port {
+            cmd.arg("--port").arg(port.to_string());
+        }
+        cmd.stdin(Stdio::null()).stdout(out).stderr(err);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // Its own session: it outlives this updater and any group the old server left behind.
+            cmd.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+            cmd.creation_flags(
+                DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
+            );
+        }
+        // Only the spawn runs under the spawn lock (goat2_engine_api::spawn_guard).
+        goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+            .map(|_| ())
+            .map_err(|e| format!("could not start {}: {e}", exe.display()))
+    }
+
+    fn running_version(&self) -> Option<String> {
+        let host =
+            crate::host_process::service_host(&self.data_dir, std::time::Duration::from_secs(2));
+        (host["running"] == true && host["owner"] == "service")
+            .then(|| host["version"].as_str().map(str::to_owned))
+            .flatten()
+    }
+
+    fn pause(&self, wait: std::time::Duration) {
+        std::thread::sleep(wait);
     }
 }
 
@@ -2141,6 +2606,8 @@ mod tests {
             data_dir: data_dir.clone(),
             yes: false,
             stage_only: true,
+            restart_unmanaged: false,
+            not_after_ms: None,
         };
 
         let staged = stage_and_publish(&opts).unwrap();
@@ -2168,6 +2635,8 @@ mod tests {
             data_dir,
             yes: false,
             stage_only: true,
+            restart_unmanaged: false,
+            not_after_ms: None,
         };
         let err = stage_and_publish(&bad_opts).unwrap_err();
         assert!(err.contains("checksum mismatch"), "{err}");
@@ -2243,6 +2712,8 @@ mod tests {
             data_dir: data_dir.clone(),
             yes: false,
             stage_only: true,
+            restart_unmanaged: false,
+            not_after_ms: None,
         };
         assert!(stage_and_publish(&missing_key).is_err());
         assert!(
@@ -2295,6 +2766,8 @@ mod tests {
             data_dir: data_dir.clone(),
             yes: false,
             stage_only: true,
+            restart_unmanaged: false,
+            not_after_ms: None,
         };
         assert!(stage_and_publish(&unsigned_opts).is_err());
         assert!(
@@ -2323,6 +2796,8 @@ mod tests {
             data_dir: data_dir.clone(),
             yes: false,
             stage_only: true,
+            restart_unmanaged: false,
+            not_after_ms: None,
         };
         let err = stage_and_publish(&tampered_archive_opts).unwrap_err();
         assert!(err.contains("checksum mismatch"), "{err}");
@@ -2352,6 +2827,8 @@ mod tests {
             data_dir: data_dir.clone(),
             yes: false,
             stage_only: true,
+            restart_unmanaged: false,
+            not_after_ms: None,
         };
         assert!(stage_and_publish(&tampered_sums_opts).is_err());
         assert!(
@@ -2371,6 +2848,8 @@ mod tests {
             data_dir,
             yes: false,
             stage_only: true,
+            restart_unmanaged: false,
+            not_after_ms: None,
         };
         let staged = stage_and_publish(&valid_opts).unwrap();
         assert_eq!(staged.version, "9.9.9");
@@ -2565,6 +3044,8 @@ mod tests {
             data_dir: data_dir.clone(),
             yes: false,
             stage_only: true,
+            restart_unmanaged: false,
+            not_after_ms: None,
         })
         .unwrap();
         assert_eq!(staged.version, "1");
@@ -2597,6 +3078,8 @@ mod tests {
                 data_dir,
                 yes: false,
                 stage_only: true,
+                restart_unmanaged: false,
+                not_after_ms: None,
             })
             .is_err()
         );
@@ -2778,6 +3261,8 @@ mod tests {
             data_dir: data_dir.clone(),
             yes: false,
             stage_only: true,
+            restart_unmanaged: false,
+            not_after_ms: None,
         })
         .unwrap();
         assert_eq!(staged.version, release_tag);
@@ -2829,6 +3314,8 @@ mod tests {
             data_dir: data_dir.clone(),
             yes: false,
             stage_only: true,
+            restart_unmanaged: false,
+            not_after_ms: None,
         })
         .unwrap_err();
         assert!(err.contains("goat2-acp-mcp-bridge"), "{err}");
@@ -2845,6 +3332,8 @@ mod tests {
             data_dir,
             yes: false,
             stage_only: true,
+            restart_unmanaged: false,
+            not_after_ms: None,
         })
         .unwrap_err();
         assert!(

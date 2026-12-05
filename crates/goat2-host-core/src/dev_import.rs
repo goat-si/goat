@@ -911,6 +911,12 @@ pub fn run_import(
                 host.inner.memory.update_settings_v2(
                     mem_cfg.0, mem_cfg.1, mem_cfg.2, mem_cfg.3, mem_cfg.4, mem_cfg.5,
                 );
+                // P0-01.8: the policy moved; each live session that carries the withdrawn
+                // memory drops the engine's own copy of it. Messages only: the engine calls run on
+                // the actors' tasks, never under the memory send fence this import holds.
+                if !mem_cfg.0 {
+                    host.withdraw_live_memory(None);
+                }
                 DevImportSectionStatus::Imported
             } else {
                 DevImportSectionStatus::SkippedExisting

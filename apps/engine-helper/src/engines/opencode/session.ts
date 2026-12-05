@@ -3,7 +3,7 @@ import type { Event, Part, PermissionRequest, PermissionRuleset, QuestionRequest
 import type { EngineHost, EngineSession } from "../../engine.ts";
 import { assistantMessage, item, reasoning, errorItem } from "../../items.ts";
 import { failureCategory, safeFailure } from "../../failures.ts";
-import { HelperError, type EngineInput, type InitializeParams, type RequestAnswer, type TurnSettings, type TurnOutcome } from "../../protocol.ts";
+import { HelperError, type EngineInput, type InitializeParams, type Instructions, type RequestAnswer, type TurnSettings, type TurnOutcome } from "../../protocol.ts";
 import { externalOpenCodeMcpConfig, goatRemoteMcpConfig, isReservedOpenCodeMcpName } from "./goatMcpConfig.ts";
 import { childPermissionRules, ownsSubagentDeny, parentPermissionBases, permissionRules, permissionUpdateNeeded, questionId, resumePermissionRules } from "./permissions.ts";
 import { projectTool } from "./project.ts";
@@ -90,10 +90,12 @@ export class OpenCodeSession implements EngineSession {
   private readonly api: Client;
   private readonly server: Server;
   private readonly params: InitializeParams;
+  /** GOAT's instructions sent with every prompt; session.withdraw_memory replaces them. */
+  private instructions: Instructions | null | undefined;
   private readonly host: EngineHost;
   private config: TurnSettings;
   private constructor(api: Client, server: Server, params: InitializeParams, host: EngineHost, ref: string, abortEvents: AbortController) {
-    this.api = api; this.server = server; this.params = params; this.host = host; this.abortEvents = abortEvents;
+    this.api = api; this.server = server; this.params = params; this.instructions = params.instructions; this.host = host; this.abortEvents = abortEvents;
     this.engineRef = ref; this.first = params.resume === null;
     this.config = { modelSelection: params.modelSelection, runtimeMode: params.runtimeMode };
   }
@@ -627,13 +629,13 @@ export class OpenCodeSession implements EngineSession {
   }
   private async submit(turn: Turn, inputs: ReadonlyArray<EngineInput>, preamble: boolean) {
     const model = parsedModel(turn.settings.modelSelection.model); if (!model) throw new HelperError("bad_request", "OpenCode model must use provider/model format");
-    const parts = promptParts(inputs, preamble ? this.params.instructions?.firstMessagePreamble : null);
+    const parts = promptParts(inputs, preamble ? this.instructions?.firstMessagePreamble : null);
     if (!parts.length) throw new HelperError("bad_request", "OpenCode prompt requires text or an attachment");
     const options = turn.settings.modelSelection.options ?? [];
     const agent = options.find((o) => o.id === "agent")?.value;
     const variant = options.find((o) => o.id === "variant")?.value;
     const result = await this.api.session.promptAsync({ sessionID: this.engineRef, messageID: turn.admission.id, model, parts,
-      ...(this.params.instructions?.appendSystemPrompt ? { system: this.params.instructions.appendSystemPrompt } : {}),
+      ...(this.instructions?.appendSystemPrompt ? { system: this.instructions.appendSystemPrompt } : {}),
       ...(typeof agent === "string" ? { agent } : {}), ...(typeof variant === "string" && variant !== "goat:default" ? { variant } : {}) }, { throwOnError: false, signal: turn.controller.signal });
     if (result.error !== undefined) {
       if (result.response) throw new Error("OpenCode rejected the request", { cause: { status: result.response.status } });
@@ -751,6 +753,8 @@ export class OpenCodeSession implements EngineSession {
     turn.queuedBytes -= entry.bytes;
     await this.route(entry.event, true);
   }
+  /** P0-01.8: every later prompt (a racing steer too) carries the replacement; nothing to call. */
+  async withdrawMemory(instructions: Instructions | null) { this.instructions = instructions; }
   async setConfig(settings: TurnSettings) {
     if (settings.runtimeMode !== this.config.runtimeMode) throw new HelperError("unsupported", "OpenCode 1.x cannot change runtime mode in a session");
     if (settings.modelSelection.instanceId !== this.params.modelSelection.instanceId || !parsedModel(settings.modelSelection.model)) {

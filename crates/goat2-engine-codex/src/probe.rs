@@ -13,7 +13,7 @@
 //!
 //! Usage limits are read via `account/rateLimits/read` during discovery for native-OpenAI ChatGPT
 //! accounts and returned alongside the probe result in [ProbeOutcome].
-//! Not carried: skills, the OpenCodex route and custom models (host settings).
+//! Not carried: the OpenCodex route and custom models (host settings).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -48,6 +48,165 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// v1 `PREFERRED_DEFAULT_CODEX_MODELS`: the first present in model/list is the default.
 const PREFERRED_DEFAULT_MODELS: [&str; 3] = ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra"];
+
+fn parse_skills_list(
+    value: &Value,
+    cwd: &str,
+) -> Result<Vec<goat2_contracts::ServerProviderSkill>, String> {
+    let entries = value
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or("invalid skills/list response")?;
+    let selected: Vec<&Value> = if let Some(entry) = entries
+        .iter()
+        .find(|entry| entry.get("cwd").and_then(Value::as_str) == Some(cwd))
+    {
+        vec![entry]
+    } else {
+        entries.iter().collect()
+    };
+    let mut skills = Vec::new();
+    for entry in selected {
+        for skill in entry
+            .get("skills")
+            .and_then(Value::as_array)
+            .ok_or("invalid skills/list entry")?
+        {
+            let required = |field: &str| {
+                skill
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+                    .ok_or("invalid skill")
+            };
+            let optional = |value: Option<&Value>| {
+                value
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_owned)
+            };
+            let interface = skill.get("interface");
+            skills.push(goat2_contracts::ServerProviderSkill {
+                name: required("name")?,
+                path: required("path")?,
+                enabled: skill
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .ok_or("invalid skill enabled")?,
+                description: optional(skill.get("description")),
+                scope: optional(skill.get("scope")),
+                display_name: optional(interface.and_then(|v| v.get("displayName"))),
+                short_description: optional(skill.get("shortDescription"))
+                    .or_else(|| optional(interface.and_then(|v| v.get("shortDescription")))),
+                user_invocation_only: None,
+                user_invocable: None,
+            });
+        }
+    }
+    Ok(skills)
+}
+
+/// Read workspace skills from the instance's own app-server without sending a prompt.
+pub async fn probe_workspace(
+    options: &CodexEngineOptions,
+    target: &ProviderTarget,
+    cwd: &str,
+) -> Result<goat2_engine_api::WorkspaceProbeResult, goat2_engine_api::EngineError> {
+    use goat2_engine_api::EngineError;
+    let layout = instance_layout(options, Some(target));
+    if let Some(layout) = layout.as_ref() {
+        materialize(layout)
+            .map_err(|_| EngineError::Unavailable("Could not prepare provider home.".into()))?;
+    }
+    let options = instance_options(options, target.launch.as_ref());
+    let redactor = Redactor::for_layout(layout.as_ref());
+    let mut launch = base_launch(
+        &options,
+        &options.program,
+        PathBuf::from(cwd),
+        layout.as_ref(),
+    );
+    launch.kill_grace = FORCE_KILL_AFTER;
+    let mut child = ChildProcess::spawn(&launch)
+        .map_err(|_| EngineError::Unavailable("Could not start Codex workspace probe.".into()))?;
+    let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
+        child.terminate_group().await;
+        return Err(EngineError::Unavailable(
+            "Codex workspace probe has no stdio.".into(),
+        ));
+    };
+    let (conn, mut inbound) =
+        Connection::start_with(stdin, stdout, None, options.transport.clone());
+    let drain = tokio::spawn(async move { while inbound.recv().await.is_some() {} });
+    let exchange = async {
+        let _: Value = conn
+            .request_value(
+                methods::INITIALIZE,
+                &InitializeParams::goat(&options.client_version),
+            )
+            .await
+            .map_err(|_| ())?;
+        conn.notify(methods::INITIALIZED, &Value::Null)
+            .map_err(|_| ())?;
+        conn.request_value("skills/list", &json!({"cwds": [cwd], "forceReload": true}))
+            .await
+            .map_err(|_| ())
+    };
+    let answer = tokio::time::timeout(PROBE_TIMEOUT, exchange).await;
+    conn.close_input();
+    child.terminate_group().await;
+    drain.abort();
+    let response = answer
+        .map_err(|_| EngineError::Unavailable("Codex workspace discovery timed out.".into()))?
+        .map_err(|_| EngineError::Unavailable("Codex workspace discovery failed.".into()))?;
+    let mut skills = parse_skills_list(&response, cwd)
+        .map_err(|_| EngineError::Unavailable("Codex returned invalid skills.".into()))?;
+    sanitize_skill_paths(&mut skills, &redactor)?;
+    Ok(goat2_engine_api::WorkspaceProbeResult {
+        slash_commands: None,
+        slash_commands_pending: false,
+        skills: Some(skills),
+        checked_at: rfc3339_now(),
+    })
+}
+
+fn sanitize_skill_paths(
+    skills: &mut [goat2_contracts::ServerProviderSkill],
+    redactor: &Redactor,
+) -> Result<(), goat2_engine_api::EngineError> {
+    use goat2_engine_api::EngineError;
+    for skill in skills {
+        if redactor.mentions(&skill.name) {
+            return Err(EngineError::Unavailable(
+                "Codex returned an invalid skill name.".into(),
+            ));
+        }
+        if redactor.mentions(&skill.path) {
+            let plugin = skill.path.contains("/plugins/");
+            skill.path = format!(
+                "codex://skill/{}",
+                url::form_urlencoded::byte_serialize(skill.name.as_bytes()).collect::<String>()
+            );
+            if skill.scope.is_none() || plugin {
+                skill.scope = Some(if plugin { "plugin" } else { "user" }.into());
+            }
+        }
+        skill.description = skill.description.take().map(|value| redactor.apply(&value));
+        skill.scope = skill.scope.take().map(|value| redactor.apply(&value));
+        skill.display_name = skill
+            .display_name
+            .take()
+            .map(|value| redactor.apply(&value));
+        skill.short_description = skill
+            .short_description
+            .take()
+            .map(|value| redactor.apply(&value));
+    }
+    Ok(())
+}
 
 fn codex_commands(_managed: bool) -> Vec<goat2_contracts::ServerProviderSlashCommand> {
     use goat2_contracts::ServerProviderSlashCommand as Command;
@@ -472,6 +631,8 @@ struct Snapshot {
     non_openai_route: bool,
     /// None when the catalog did not arrive within the discovery deadline.
     models: Option<Vec<ServerProviderModel>>,
+    skills: Option<Vec<goat2_contracts::ServerProviderSkill>>,
+    skills_failed: bool,
     /// `config/read` `config` (no cwd); None when unread.
     config: Option<Value>,
     /// `account/rateLimits/read` answer and answer timestamp (ms) for native-OpenAI ChatGPT
@@ -695,12 +856,15 @@ async fn discover(
         && account.requires_openai_auth
         && !routes_away_from_openai(effective_base_url.as_deref())
     {
+        let (skills, skills_failed) = machine_skills(conn, cwd, discovery_deadline, redact).await;
         return Ok(Snapshot {
             version,
             account,
             effective_base_url,
             non_openai_route,
             models: Some(Vec::new()),
+            skills,
+            skills_failed,
             config: None,
             rate_limits: None,
         });
@@ -754,16 +918,49 @@ async fn discover(
             deadline_models(conn, discovery_deadline, redact).await
         }
     };
-    let ((config, rate_limits), models) = tokio::join!(config_and_rate_limits, model_list);
+    let ((config, rate_limits), models, (skills, skills_failed)) = tokio::join!(
+        config_and_rate_limits,
+        model_list,
+        machine_skills(conn, cwd, discovery_deadline, redact),
+    );
     Ok(Snapshot {
         version,
         account,
         effective_base_url,
         non_openai_route,
         models: models?,
+        skills,
+        skills_failed,
         config,
         rate_limits,
     })
+}
+
+async fn machine_skills(
+    conn: &Connection,
+    cwd: &Path,
+    deadline: Instant,
+    redact: &Redactor,
+) -> (Option<Vec<goat2_contracts::ServerProviderSkill>>, bool) {
+    let result = timeout_at(
+        deadline,
+        conn.request_value("skills/list", &json!({"cwds": [cwd], "forceReload": true})),
+    )
+    .await;
+    let skills = match result {
+        Ok(Ok(value)) => parse_skills_list(&value, &cwd.to_string_lossy()).ok(),
+        _ => None,
+    };
+    match skills {
+        Some(mut skills) => {
+            if sanitize_skill_paths(&mut skills, redact).is_ok() {
+                (Some(skills), false)
+            } else {
+                (None, true)
+            }
+        }
+        _ => (None, true),
+    }
 }
 
 /// The factory's OPENAI_BASE_URL for Codex, else the host's (Codex inherits it).
@@ -1011,7 +1208,7 @@ fn from_snapshot(
         );
         configured_cyber_access(models, &snapshot.account, config)
     });
-    let (status, message) = match (&models, message) {
+    let (mut status, mut message) = match (&models, message) {
         (_, Some(message)) => (status, Some(message)),
         (None, None) => (
             ServerProviderState::Warning,
@@ -1019,10 +1216,21 @@ fn from_snapshot(
         ),
         (Some(_), None) => (status, None),
     };
+    if snapshot.skills_failed {
+        if status == ServerProviderState::Ready {
+            status = ServerProviderState::Warning;
+        }
+        let note = "Could not discover Codex skills.";
+        message = Some(
+            message
+                .map(|old| format!("{old} {note}"))
+                .unwrap_or_else(|| note.to_owned()),
+        );
+    }
     ProviderProbeResult {
         // Advertise only commands that have native execution paths in GOAT 2.
         slash_commands: Some(codex_commands(false)),
-        skills: None,
+        skills: snapshot.skills,
         installed: true,
         version: snapshot.version,
         installed_version: None,
@@ -1933,6 +2141,48 @@ pub use goat2_engine_api::rfc3339_ms as format_rfc3339_ms;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skills_list_prefers_exact_cwd_and_flattens_when_absent() {
+        let value = json!({"data": [
+            {"cwd":"/one", "skills":[{"name":"first", "path":"/one/SKILL.md", "enabled":true}]},
+            {"cwd":"/two", "skills":[{"name":"second", "path":"/two/SKILL.md", "enabled":true, "interface":{"displayName":"Second", "shortDescription":"Short"}}]}
+        ]});
+        let exact = parse_skills_list(&value, "/two").unwrap();
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0].name, "second");
+        assert_eq!(exact[0].display_name.as_deref(), Some("Second"));
+        assert_eq!(exact[0].short_description.as_deref(), Some("Short"));
+        assert_eq!(parse_skills_list(&value, "/other").unwrap().len(), 2);
+        assert!(
+            parse_skills_list(&json!({"data": []}), "/other")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(parse_skills_list(&json!({"data": "invalid"}), "/two").is_err());
+    }
+
+    #[test]
+    fn private_home_skill_paths_use_distinct_stable_scoped_uris() {
+        let layout = HomeLayout::AuthOverlay {
+            shared: "/shared".into(),
+            effective: "/private".into(),
+        };
+        let redactor = Redactor::for_layout(Some(&layout));
+        let value = json!({"data":[{"cwd":"/work","skills":[
+            {"name":"first","path":"/private/skills/first/SKILL.md","enabled":true},
+            {"name":"second","path":"/private/plugins/p/second/SKILL.md","enabled":true},
+            {"name":"shared","path":"/shared/skills/shared/SKILL.md","enabled":true}
+        ]}]});
+        let mut skills = parse_skills_list(&value, "/work").unwrap();
+        sanitize_skill_paths(&mut skills, &redactor).unwrap();
+        assert_eq!(skills[0].path, "codex://skill/first");
+        assert_eq!(skills[0].scope.as_deref(), Some("user"));
+        assert_eq!(skills[1].path, "codex://skill/second");
+        assert_eq!(skills[1].scope.as_deref(), Some("plugin"));
+        assert_eq!(skills[2].path, "/shared/skills/shared/SKILL.md");
+        assert!(!serde_json::to_string(&skills).unwrap().contains("/private"));
+    }
 
     #[test]
     fn codex_advertises_only_implemented_commands() {

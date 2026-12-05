@@ -864,6 +864,7 @@ async fn start_turn_on(f: &CodexEngineFactory) -> goat2_engine_api::EngineHandle
         "model": "gpt-6-luna", "options": [{"id": "reasoningEffort", "value": "low"}]}))
     .unwrap();
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::new("goat-thread-1"),
         engine: EngineConfig {
             interaction_mode: None,
@@ -890,6 +891,11 @@ async fn start_turn_on(f: &CodexEngineFactory) -> goat2_engine_api::EngineHandle
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::new("goat-input-1"),
                 text: "Reply with exactly: GOAT2-OK".into(),
                 attachments: Vec::new(),
