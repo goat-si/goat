@@ -5534,5 +5534,15 @@
   "hostError.machineConnectFailed": "Could not connect to this machine.",
   "hostError.wrongFrame": "The host answered with the wrong frame.",
   "chart.groupedBar": "grouped-bar chart",
-  "chart.stackedBar": "stacked-bar chart"
+  "chart.stackedBar": "stacked-bar chart",
+  "hostError.historyBounds": "Invalid history page bounds.",
+  "hostError.historyCancelled": "Agent history request cancelled.",
+  "hostError.terminalQueueFull": "Too much terminal input is queued.",
+  "hostError.terminalInterrupted": "Terminal input was interrupted.",
+  "hostError.missingRefs": "The host answered list_refs without refs.",
+  "hostError.missingSearch": "The host answered search_threads without results.",
+  "hostError.missingLocation": "The host answered locate_thread without a location.",
+  "hostError.unexpectedResponse": "Host returned an unexpected {operation} response.",
+  "hostError.machineTimeoutOne": "{machine} did not answer in {seconds} s.",
+  "hostError.machineTimeoutOther": "{machine} did not answer in {seconds} s."
 }

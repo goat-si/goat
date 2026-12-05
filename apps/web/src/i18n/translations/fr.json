@@ -5534,5 +5534,15 @@
   "hostError.machineConnectFailed": "Impossible de se connecter à cette machine.",
   "hostError.wrongFrame": "L’hôte a répondu avec une trame incorrecte.",
   "chart.groupedBar": "graphique à barres groupées",
-  "chart.stackedBar": "graphique à barres empilées"
+  "chart.stackedBar": "graphique à barres empilées",
+  "hostError.historyBounds": "Limites de page d’historique invalides.",
+  "hostError.historyCancelled": "Demande d’historique de l’agent annulée.",
+  "hostError.terminalQueueFull": "Trop de saisies de terminal sont en attente.",
+  "hostError.terminalInterrupted": "La saisie du terminal a été interrompue.",
+  "hostError.missingRefs": "L’hôte a répondu à list_refs sans références.",
+  "hostError.missingSearch": "L’hôte a répondu à search_threads sans résultats.",
+  "hostError.missingLocation": "L’hôte a répondu à locate_thread sans emplacement.",
+  "hostError.unexpectedResponse": "L’hôte a renvoyé une réponse {operation} inattendue.",
+  "hostError.machineTimeoutOne": "{machine} n’a pas répondu en {seconds} s.",
+  "hostError.machineTimeoutOther": "{machine} n’a pas répondu en {seconds} s."
 }

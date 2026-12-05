@@ -13,6 +13,13 @@ const EXACT: Readonly<Record<string, WebTranslationKey>> = {
   "Remote machine is unavailable.": "hostError.remoteUnavailable",
   "Could not connect to this machine.": "hostError.machineConnectFailed",
   "The host answered with the wrong frame.": "hostError.wrongFrame",
+  "Invalid history page bounds.": "hostError.historyBounds",
+  "Agent history request cancelled.": "hostError.historyCancelled",
+  "Too much terminal input is queued.": "hostError.terminalQueueFull",
+  "Terminal input was interrupted.": "hostError.terminalInterrupted",
+  "The host answered list_refs without refs.": "hostError.missingRefs",
+  "The host answered search_threads without results.": "hostError.missingSearch",
+  "The host answered locate_thread without a location.": "hostError.missingLocation",
 };
 
 const PATTERNS: ReadonlyArray<{ readonly pattern: RegExp; readonly key: WebTranslationKey; readonly variable: "request" | "machine" }> = [
@@ -23,6 +30,10 @@ const PATTERNS: ReadonlyArray<{ readonly pattern: RegExp; readonly key: WebTrans
 ];
 
 export function localizeHostError(message: string, locale?: WebLocale): string {
+  const unexpected = /^Host returned an unexpected (fleet_update_check|fleet_update_apply|opencodex_sync|ssh_host_prepare) response\.$/.exec(message);
+  if (unexpected?.[1]) return webT("hostError.unexpectedResponse", { operation: unexpected[1] }, locale);
+  const machineTimeout = /^([\s\S]+) did not answer in (\d+) s\.$/.exec(message);
+  if (machineTimeout?.[1] && machineTimeout[2]) return webT(Number(machineTimeout[2]) === 1 ? "hostError.machineTimeoutOne" : "hostError.machineTimeoutOther", { machine: machineTimeout[1], seconds: machineTimeout[2] }, locale);
   const key = EXACT[message];
   if (key) return webT(key, undefined, locale);
   for (const entry of PATTERNS) {

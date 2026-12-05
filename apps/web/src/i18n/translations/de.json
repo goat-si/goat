@@ -5534,5 +5534,15 @@
   "hostError.machineConnectFailed": "Verbindung zu diesem Rechner fehlgeschlagen.",
   "hostError.wrongFrame": "Der Host antwortete mit einem falschen Frame.",
   "chart.groupedBar": "gruppiertes Balkendiagramm",
-  "chart.stackedBar": "gestapeltes Balkendiagramm"
+  "chart.stackedBar": "gestapeltes Balkendiagramm",
+  "hostError.historyBounds": "Ungültige Grenzen für die Verlaufsseite.",
+  "hostError.historyCancelled": "Agentenverlaufsanfrage abgebrochen.",
+  "hostError.terminalQueueFull": "Zu viele Terminaleingaben warten in der Warteschlange.",
+  "hostError.terminalInterrupted": "Terminaleingabe wurde unterbrochen.",
+  "hostError.missingRefs": "Der Host antwortete auf list_refs ohne Refs.",
+  "hostError.missingSearch": "Der Host antwortete auf search_threads ohne Ergebnisse.",
+  "hostError.missingLocation": "Der Host antwortete auf locate_thread ohne Position.",
+  "hostError.unexpectedResponse": "Der Host gab eine unerwartete {operation}-Antwort zurück.",
+  "hostError.machineTimeoutOne": "{machine} hat innerhalb von {seconds} s nicht geantwortet.",
+  "hostError.machineTimeoutOther": "{machine} hat innerhalb von {seconds} s nicht geantwortet."
 }

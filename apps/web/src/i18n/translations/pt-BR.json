@@ -5534,5 +5534,15 @@
   "hostError.machineConnectFailed": "Não foi possível conectar a esta máquina.",
   "hostError.wrongFrame": "O host respondeu com um quadro incorreto.",
   "chart.groupedBar": "gráfico de barras agrupadas",
-  "chart.stackedBar": "gráfico de barras empilhadas"
+  "chart.stackedBar": "gráfico de barras empilhadas",
+  "hostError.historyBounds": "Limites da página de histórico inválidos.",
+  "hostError.historyCancelled": "Solicitação do histórico do agente cancelada.",
+  "hostError.terminalQueueFull": "Há muitas entradas do terminal na fila.",
+  "hostError.terminalInterrupted": "A entrada do terminal foi interrompida.",
+  "hostError.missingRefs": "O host respondeu a list_refs sem referências.",
+  "hostError.missingSearch": "O host respondeu a search_threads sem resultados.",
+  "hostError.missingLocation": "O host respondeu a locate_thread sem localização.",
+  "hostError.unexpectedResponse": "O host retornou uma resposta inesperada de {operation}.",
+  "hostError.machineTimeoutOne": "{machine} não respondeu em {seconds} s.",
+  "hostError.machineTimeoutOther": "{machine} não respondeu em {seconds} s."
 }

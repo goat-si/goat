@@ -5534,5 +5534,15 @@
   "hostError.machineConnectFailed": "このマシンに接続できませんでした。",
   "hostError.wrongFrame": "ホストが不正なフレームで応答しました。",
   "chart.groupedBar": "グループ化棒グラフ",
-  "chart.stackedBar": "積み上げ棒グラフ"
+  "chart.stackedBar": "積み上げ棒グラフ",
+  "hostError.historyBounds": "履歴ページの範囲が無効です。",
+  "hostError.historyCancelled": "エージェント履歴のリクエストがキャンセルされました。",
+  "hostError.terminalQueueFull": "ターミナル入力のキューが多すぎます。",
+  "hostError.terminalInterrupted": "ターミナル入力が中断されました。",
+  "hostError.missingRefs": "ホストは list_refs に参照なしで応答しました。",
+  "hostError.missingSearch": "ホストは search_threads に結果なしで応答しました。",
+  "hostError.missingLocation": "ホストは locate_thread に場所なしで応答しました。",
+  "hostError.unexpectedResponse": "ホストが予期しない {operation} 応答を返しました。",
+  "hostError.machineTimeoutOne": "{machine} は {seconds} 秒以内に応答しませんでした。",
+  "hostError.machineTimeoutOther": "{machine} は {seconds} 秒以内に応答しませんでした。"
 }

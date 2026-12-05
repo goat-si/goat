@@ -5534,5 +5534,15 @@
   "hostError.machineConnectFailed": "无法连接到此计算机。",
   "hostError.wrongFrame": "主机返回了错误的帧。",
   "chart.groupedBar": "分组条形图",
-  "chart.stackedBar": "堆叠条形图"
+  "chart.stackedBar": "堆叠条形图",
+  "hostError.historyBounds": "历史记录分页范围无效。",
+  "hostError.historyCancelled": "代理历史记录请求已取消。",
+  "hostError.terminalQueueFull": "终端输入队列过长。",
+  "hostError.terminalInterrupted": "终端输入已中断。",
+  "hostError.missingRefs": "主机的 list_refs 响应中没有引用。",
+  "hostError.missingSearch": "主机的 search_threads 响应中没有结果。",
+  "hostError.missingLocation": "主机的 locate_thread 响应中没有位置。",
+  "hostError.unexpectedResponse": "主机返回了意外的 {operation} 响应。",
+  "hostError.machineTimeoutOne": "{machine} 在 {seconds} 秒内没有响应。",
+  "hostError.machineTimeoutOther": "{machine} 在 {seconds} 秒内没有响应。"
 }
