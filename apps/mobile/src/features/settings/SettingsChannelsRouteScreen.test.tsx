@@ -1,0 +1,173 @@
+// @vitest-environment jsdom
+// Settings › Channels (Slack) on the phone: the honest desktop-only state with the manifest tools, token entry with
+// the prefix check and one-tap move on a live host, and the live panel's link code with Copy "link CODE".
+import { slackManifestBundle } from "@goat/client-runtime/goat2/slack-channel";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+
+const mocks = vi.hoisted(() => ({
+  openURL: vi.fn<(url: string) => Promise<void>>(),
+  copy: vi.fn<(value: string, options?: object) => Promise<boolean>>(),
+}));
+
+vi.mock("react-native", () => ({
+  View: (props: { children?: ReactNode; testID?: string }) => <div data-testid={props.testID}>{props.children}</div>,
+  Text: (props: { children?: ReactNode; testID?: string; accessibilityRole?: string }) => (
+    <span data-testid={props.testID} data-error={props.accessibilityRole === "alert" ? "true" : undefined}>{props.children}</span>
+  ),
+  Pressable: (props: { children?: ReactNode; onPress?: () => void; disabled?: boolean; accessibilityLabel?: string; testID?: string; accessibilityState?: { selected?: boolean } }) => (
+    <button
+      type="button" data-testid={props.testID} aria-label={props.accessibilityLabel} disabled={props.disabled}
+      aria-pressed={props.accessibilityState?.selected} onClick={props.onPress}
+    >
+      {props.children}
+    </button>
+  ),
+  TextInput: (props: { accessibilityLabel: string; value: string; testID?: string; onChangeText: (text: string) => void }) => (
+    <input aria-label={props.accessibilityLabel} data-testid={props.testID} value={props.value} onChange={(e) => props.onChangeText(e.target.value)} />
+  ),
+  Linking: { openURL: mocks.openURL },
+}));
+vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: mocks.copy }));
+vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: (p: { children?: ReactNode }) => <div>{p.children}</div> }));
+vi.mock("./components/SettingsScreen", () => ({ SettingsScreen: (p: { children?: ReactNode }) => <div>{p.children}</div> }));
+vi.mock("../goat-bot/useMobileGoatBotHomeMode", () => ({ useMobileGoatBotHomeMode: () => ({ environments: [], botRef: null }) }));
+vi.mock("../goat-bot/goatBotHomeMode", () => ({ pickMobileGoatBotHomeEnvironment: () => null }));
+vi.mock("./useMobileSlackChannel", () => ({ useMobileSlackChannel: () => ({ state: null, refresh: () => {}, run: async () => ({ ok: false }) }) }));
+
+import { MobileSlackChannelBody } from "./SettingsChannelsRouteScreen";
+import type { MobileSlackChannel } from "./useMobileSlackChannel";
+
+Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+
+const mounted: Array<{ root: ReturnType<typeof createRoot>; el: HTMLDivElement }> = [];
+async function mount(node: ReactNode) {
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  await act(async () => root.render(node));
+  mounted.push({ root, el });
+  return el;
+}
+afterEach(async () => {
+  for (const { root, el } of mounted.splice(0)) {
+    await act(async () => root.unmount());
+    el.remove();
+  }
+  mocks.openURL.mockReset();
+  mocks.copy.mockReset();
+});
+const byTestId = (el: HTMLElement, id: string) => el.querySelector<HTMLElement>('[data-testid="' + id + '"]');
+const press = async (node: HTMLElement | null) => {
+  expect(node).not.toBeNull();
+  await act(async () => node?.click());
+};
+const type = async (input: HTMLElement | null, value: string) => {
+  const el = input as HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+};
+const tok = (prefix: string) => [prefix, "1111", "2222", "abcdef"].join("-");
+const CONFIG = {
+  connectionId: "slack-main", enabled: true, hasAppToken: true, hasBotToken: true, hasSigningSecret: false,
+  teamId: "T01WORK", botUserId: "U01BOT", authMode: "linked" as const, unlinkedRuntimeModeCeiling: "approval-required" as const,
+  channelScope: "all" as const, allowedChannelIds: [], botBindings: [], status: "connected" as const,
+};
+const slack = (state: MobileSlackChannel["state"], run: MobileSlackChannel["run"] = vi.fn()): MobileSlackChannel => ({ state, refresh: vi.fn(), run });
+
+describe("Settings › Channels (Slack) on the phone", () => {
+  it("on a host that keeps Slack on its desktop app: says so, offers the manifest tools, and no token fields", async () => {
+    mocks.openURL.mockResolvedValue(undefined);
+    mocks.copy.mockResolvedValue(true);
+    const el = await mount(<MobileSlackChannelBody slack={slack({ kind: "desktop_only", computer: "Studio" })} />);
+    expect(byTestId(el, "slack-status-text")?.textContent).toBe("Studio: Set up in the desktop app");
+    expect(byTestId(el, "slack-notice-desktop_only")?.textContent).toContain("Settings › Channels › Slack");
+    expect(byTestId(el, "slack-token-entry")).toBeNull();
+    expect(byTestId(el, "slack-setup-steps")?.textContent).toContain("connections:write");
+
+    await press(byTestId(el, "slack-create-app"));
+    expect(mocks.openURL).toHaveBeenCalledWith(slackManifestBundle("recommended").createUrl);
+    await press(byTestId(el, "slack-preset-minimal"));
+    await press(byTestId(el, "slack-copy-yaml"));
+    expect(mocks.copy.mock.calls[0]?.[0]).toBe(slackManifestBundle("minimal").yaml);
+    expect(byTestId(el, "slack-manifest-feedback")?.textContent).toBe("Copied the manifest YAML.");
+  });
+
+  it("says plainly when the computer is offline or has no Slack", async () => {
+    const offline = await mount(<MobileSlackChannelBody slack={slack({ kind: "offline", computer: "Studio" })} />);
+    expect(byTestId(offline, "slack-notice-offline")?.textContent).toContain("Studio is offline");
+    expect(byTestId(offline, "slack-manifest-card")).toBeNull();
+    const none = await mount(<MobileSlackChannelBody slack={slack({ kind: "unsupported", computer: "Old" })} />);
+    expect(byTestId(none, "slack-notice-unsupported")?.textContent).toContain("Update GOAT");
+  });
+
+  it("on a live host before setup: moves a misplaced token with one tap and connects with both", async () => {
+    const run = vi.fn<MobileSlackChannel["run"]>().mockResolvedValue({ ok: true, result: { config: CONFIG, linkedUsers: [] } });
+    const el = await mount(<MobileSlackChannelBody slack={slack({ kind: "ready", computer: "Studio", config: null, linkedUsers: [] }, run)} />);
+    expect(byTestId(el, "slack-manifest-card")).not.toBeNull();
+    await type(byTestId(el, "slack-token-appToken"), tok("xoxb"));
+    expect(byTestId(el, "slack-token-check-appToken")?.textContent).toContain("Bot Token (xoxb-)");
+    expect(byTestId(el, "slack-token-check-appToken")?.textContent).not.toContain(tok("xoxb"));
+    await press(byTestId(el, "slack-token-swap-appToken"));
+    expect((byTestId(el, "slack-token-botToken") as HTMLInputElement).value).toBe(tok("xoxb"));
+    expect((byTestId(el, "slack-token-appToken") as HTMLInputElement).value).toBe("");
+
+    await press(byTestId(el, "slack-connect"));
+    expect(run).not.toHaveBeenCalled();
+    expect(byTestId(el, "slack-token-message")?.textContent).toContain("Add both");
+
+    await type(byTestId(el, "slack-token-appToken"), tok("xapp"));
+    await press(byTestId(el, "slack-connect"));
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({
+      op: "configure", enabled: true, authMode: "linked", credentials: { appToken: tok("xapp"), botToken: tok("xoxb"), clearCredentials: false },
+    }));
+  });
+
+  it("on a live configured host: link code with Copy \"link CODE\", ping, and unlink", async () => {
+    mocks.copy.mockResolvedValue(true);
+    const run = vi.fn<MobileSlackChannel["run"]>().mockImplementation(async (op) =>
+      op.op === "issue_link_code"
+        ? { ok: true, result: { config: CONFIG, linkedUsers: [], linkCode: { code: "GOAT-7X9K", expiresAt: "2026-12-05T12:15:00Z" } } }
+        : op.op === "test_ping"
+          ? { ok: true, result: { config: CONFIG, linkedUsers: [], ping: { ok: true, ready: true, status: "connected", message: "", latencyMs: 42 } } }
+          : { ok: true, result: { config: CONFIG, linkedUsers: [] } },
+    );
+    const users = [{ slackUserId: "U01ALICE", teamId: "T01WORK", goatAccountId: "acct-alice", linkedAt: "2026-12-01T00:00:00Z" }];
+    const el = await mount(<MobileSlackChannelBody slack={slack({ kind: "ready", computer: "Studio", config: CONFIG, linkedUsers: users }, run)} />);
+    expect(byTestId(el, "slack-status-text")?.textContent).toBe("Studio: Connected");
+    expect(byTestId(el, "slack-status")?.textContent).toContain("T01WORK");
+    expect(byTestId(el, "slack-manifest-card")).toBeNull();
+
+    await press(byTestId(el, "slack-generate"));
+    expect(run).toHaveBeenCalledWith({ op: "issue_link_code", connectionId: "slack-main" });
+    expect(byTestId(el, "slack-link-code")?.textContent).toContain("link GOAT-7X9K");
+    await press(byTestId(el, "slack-copy-link"));
+    expect(mocks.copy.mock.calls.at(-1)?.[0]).toBe("link GOAT-7X9K");
+    expect(byTestId(el, "slack-copy-feedback")?.textContent).toContain("Copied");
+
+    await press(byTestId(el, "slack-ping"));
+    expect(byTestId(el, "slack-action-feedback")?.textContent).toBe("Slack answered in 42 ms.");
+
+    await press(byTestId(el, "slack-unlink-U01ALICE"));
+    expect(run).toHaveBeenCalledWith({ op: "unlink_user", connectionId: "slack-main", slackUserId: "U01ALICE" });
+  });
+
+  it("shows a failed ping as an error and never shows token-shaped text from the computer", async () => {
+    const leaked = "bad auth " + tok("xoxb");
+    const run = vi.fn<MobileSlackChannel["run"]>()
+      .mockResolvedValueOnce({ ok: true, result: { config: CONFIG, linkedUsers: [], ping: { ok: false, ready: false, status: "error", message: leaked } } })
+      .mockResolvedValueOnce({ ok: false, reason: "failed", message: leaked });
+    const el = await mount(<MobileSlackChannelBody slack={slack({ kind: "ready", computer: "Studio", config: CONFIG, linkedUsers: [] }, run)} />);
+    await press(byTestId(el, "slack-ping"));
+    expect(byTestId(el, "slack-action-feedback")?.getAttribute("data-error")).toBe("true");
+    expect(byTestId(el, "slack-action-feedback")?.textContent).toBe("bad auth [redacted]");
+    expect(el.textContent).not.toContain(tok("xoxb"));
+    await press(byTestId(el, "slack-reconnect"));
+    expect(byTestId(el, "slack-action-feedback")?.textContent).toBe("bad auth [redacted]");
+    expect(el.textContent).not.toContain(tok("xoxb"));
+  });
+});
+

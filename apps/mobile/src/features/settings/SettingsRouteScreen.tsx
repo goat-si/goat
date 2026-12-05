@@ -341,6 +341,7 @@ function useSettingsIndexSections(
       title: gt("Automations"),
       rows: [
         ...(goatBotHomeSupported ? [page("SettingsGoatBot", "text.bubble", "GOAT Bot")] : []),
+        ...(goatBotHomeSupported ? [page("SettingsChannels", "bubble.left.and.bubble.right", "Channels")] : []),
         page("SettingsDecisionInbox", "questionmark.bubble", gt("Decision inbox")),
         ...(visibility.showScheduledTasksRow
           ? [page("SettingsScheduledTasks", "clock", gt("Scheduled tasks"))]

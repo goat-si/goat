@@ -4,6 +4,7 @@ import {
 } from "@react-navigation/native-stack";
 
 import { SettingsDecisionInboxRouteScreen } from "./SettingsDecisionInboxRouteScreen";
+import { SettingsChannelsRouteScreen } from "./SettingsChannelsRouteScreen";
 import { SettingsGoatBotRouteScreen } from "./SettingsGoatBotRouteScreen";
 import { SettingsHubNodesRouteScreen } from "./SettingsHubNodesRouteScreen";
 import { SettingsMemoryRouteScreen } from "./SettingsMemoryRouteScreen";
@@ -22,6 +23,11 @@ export function goatSettingsScreens<Options extends NativeStackNavigationOptions
       screen: SettingsGoatBotRouteScreen,
       linking: "settings/goat-bot",
       options: { ...pageOptions, title: "GOAT Bot" },
+    }),
+    SettingsChannels: createNativeStackScreen({
+      screen: SettingsChannelsRouteScreen,
+      linking: "settings/channels",
+      options: { ...pageOptions, title: "Channels" },
     }),
     SettingsHubNodes: createNativeStackScreen({
       screen: SettingsHubNodesRouteScreen,

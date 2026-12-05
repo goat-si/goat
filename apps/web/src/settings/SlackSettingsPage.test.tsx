@@ -313,32 +313,31 @@ describe("SlackSettingsPage", () => {
     });
   });
 
-  it("validates token prefixes and prevents enabling without stored or typed tokens", async () => {
+  it("validates token prefixes and prevents connecting without both tokens (setup Step 2)", async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     const { container } = await mount(<SlackSettingsPage config={null} onSave={onSave} />);
 
-    // Try enabling without tokens
-    const toggle = container.querySelector<HTMLButtonElement>('button[role="switch"]');
+    // Connect without tokens
     await act(async () => {
-      toggle?.click();
+      container.querySelector<HTMLButtonElement>("button[data-slack-setup-skip]")?.click();
     });
-    const saveBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Save Slack settings"]');
+    const connectBtn = container.querySelector<HTMLButtonElement>("button[data-slack-setup-connect]");
     await act(async () => {
-      saveBtn?.click();
+      connectBtn?.click();
     });
     expect(onSave).not.toHaveBeenCalled();
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Add both an App-Level Token");
 
     // Enter invalid app token prefix
-    const passwordInputs = [...container.querySelectorAll<HTMLInputElement>('input[type="password"]')];
+    const appInput = container.querySelector<HTMLInputElement>('input[data-credential-input="appToken"]');
     await act(async () => {
-      if (passwordInputs[0]) setInputValue(passwordInputs[0], "bad-prefix");
+      if (appInput) setInputValue(appInput, "bad-prefix");
     });
     await act(async () => {
-      saveBtn?.click();
+      connectBtn?.click();
     });
     expect(onSave).not.toHaveBeenCalled();
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain("xapp-");
+    expect(container.querySelector("[data-slack-setup-error]")?.textContent).toContain("xapp-");
   });
 
   it("manages channel allowlist and channel-to-bot bindings with validation and duplicate guard", async () => {
@@ -751,15 +750,23 @@ describe("SlackSettingsPage", () => {
   });
 });
 
+function withoutLease(config: SlackConnectionConfig): SlackConnectionConfig {
+  const copy = { ...config };
+  delete copy.lease;
+  return copy;
+}
+
 describe("SlackSettingsPage in Korean", () => {
   it("switches the page and its model messages to the ko catalog while mounted", async () => {
     const { container } = await mount(<SlackSettingsPage config={null} />);
-    expect(container.textContent).toContain("Connect a Slack app with Socket Mode");
+    expect(container.textContent).toContain("Set up Slack");
+    const configured = await mount(<SlackSettingsPage config={withoutLease(connectedConfig({ enabled: false, status: "disabled" }))} />);
     try {
       await act(async () => { setWebLocaleForTest("ko"); await loadWebLocale("ko"); });
-      expect(container.textContent).toContain("Socket Mode로 Slack 앱 연결하기");
-      expect(container.textContent).toContain("연결 상태");
-      expect(container.querySelector("[data-slack-status-label]")?.textContent).toBe("꺼짐");
+      expect(container.textContent).toContain("Slack 설정하기");
+      expect(container.textContent).toContain("Slack 앱 만들기");
+      expect(configured.container.textContent).toContain("연결 상태");
+      expect(configured.container.querySelector("[data-slack-status-label]")?.textContent).toBe("꺼짐");
       expect(container.querySelector('[role="radiogroup"][aria-label="Slack 채널 범위"]')).not.toBeNull();
       expect(container.textContent).toContain("연결된 계정만 (기본값)");
       expect(formatSlackDeliveryError({ code: "not_in_channel", at: "2026-12-01T00:00:00Z", channelId: "C0123456789" }))

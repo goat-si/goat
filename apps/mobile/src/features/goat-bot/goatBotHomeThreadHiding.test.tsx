@@ -291,6 +291,7 @@ vi.mock("./GoatBotFace", () => ({ GoatBotFaceAvatar: () => null }));
 vi.mock("./GoatBotTaskRow", () => ({ GoatBotTaskRow: () => null }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("./MobileBotStatusCard", () => ({ MobileBotStatusCard: () => null }));
+vi.mock("./MobileBotChannelsRow", () => ({ MobileBotChannelsRow: () => null }));
 vi.mock("./MobileBotComputer", () => ({ MobileBotComputer: () => null }));
 vi.mock("./MobileBotLibrary", () => ({ MobileBotLibrary: () => null }));
 vi.mock("./MobileBotMemory", () => ({ MobileBotMemory: () => null }));

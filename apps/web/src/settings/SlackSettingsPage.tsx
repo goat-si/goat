@@ -1,15 +1,23 @@
 import { HostErrorText } from "../i18n/HostErrorText";
-import { useId, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
-import { Button, Chevron, DotMark, ErrorLine, FAINT, FONT, INK, LINE, MUTED, Section, Toggle, text } from "../providers/ui.tsx";
+import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LINE, MUTED, Section, Toggle, text } from "../providers/ui.tsx";
 import {
   AUTH_MODE_OPTIONS, EMPTY_CREDS, EMPTY_REVEALED, SCOPE_OPTIONS, SLACK_BOT_BINDING_LIMIT, STATUS_META, UNLINKED_MODE_OPTIONS,
   appendBotBinding, baselineFromConfig, buildCredentialsPatch, errorMessageOf, formatSlackConnectionError,
-  formatSlackDeliveryError, formatSlackPingFeedback, hasTypedCredentials, isKnownRuntimeMode, liveStatusFromConfig,
-  mergeAllowedChannelIds, sameEditableSettings, settingsKeyFromConfig, validateSlackSettingsDraft,
+  formatSlackDeliveryError, formatSlackPingFeedback, hasTypedCredentials, initialSlackSetupStep, isKnownRuntimeMode,
+  liveStatusFromConfig, mergeAllowedChannelIds, sameEditableSettings, settingsKeyFromConfig, slackChannelLabel,
+  slackNeedsSetup, slackSetupChecks, validateSlackSettingsDraft,
   type EditableSettings, type RevealState, type SlackAuthMode, type SlackCredentialsDraft,
-  type SlackLinkCodeResult, type SlackLinkedUser, type SlackSettingsPageProps, type TypedCredentials,
+  type SlackLinkCodeResult, type SlackLinkedUser, type SlackSettingsPageProps, type SlackSetupStep, type TypedCredentials,
 } from "./slackSettingsModel.ts";
+import { slackLinkCommand, swapSlackTokens, type SlackTokenField } from "./slackManifest.ts";
+import { CredentialField, LinkCommandCopy, SlackChannelPicker, SlackManifestPanel, TokenCheckNotice, withNode } from "./SlackSetupParts.tsx";
+import { SlackSetupWizard } from "./SlackSetupWizard.tsx";
+import {
+  BORDER, BORDER_STRONG, DANGER, DANGER_BORDER, MONO, SURFACE, SURFACE_MUTED, WARN, boxStyle, cardStyle, choicePillStyle,
+  codeChipStyle, colGap, disclosureBtnStyle, inputStyle, pillStyle, rowBetween, rowCenter,
+} from "./slackSettingsStyles.ts";
 
 export {
   DEFAULT_SLACK_AUTH_MODE, DEFAULT_SLACK_UNLINKED_RUNTIME_MODE, SETTINGS_SLACK_PATH, SLACK_BOT_BINDING_LIMIT,
@@ -17,56 +25,19 @@ export {
 } from "./slackSettingsModel.ts";
 
 export type {
-  RuntimeMode, SlackAuthMode, SlackBotBinding, SlackBotOption, SlackChannelScope, SlackConnectionConfig,
+  RuntimeMode, SlackAuthMode, SlackBotBinding, SlackBotOption, SlackChannelOption, SlackChannelScope, SlackConnectionConfig,
   SlackConnectionStatus, SlackCredentialsDraft, SlackDeliveryError, SlackLeaseState, SlackLinkCodeResult,
   SlackLinkedUser, SlackPingResult, SlackSettingsPageProps, SlackSettingsSavePayload, SlackUnlinkedRuntimeMode,
 } from "./slackSettingsModel.ts";
 
-const MONO = '"SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
-const SURFACE = "var(--goat2-surface, #FFFFFF)";
-const SURFACE_SUBTLE = "var(--goat2-surface-subtle, #FAFAFA)";
-const SURFACE_MUTED = "var(--goat2-surface-muted, #F3F3F3)";
-const BORDER = "var(--goat2-border, #ECECEC)";
-const BORDER_STRONG = "var(--goat2-border-strong, #DFDFDF)";
-const DANGER = "var(--goat2-danger, #D83A3A)";
-const DANGER_BORDER = "var(--goat2-danger-border, #F2C9C9)";
-const WARN = "var(--goat2-status-warn, #C27A0E)";
-
 const SCOPED_STYLES = `
-[data-settings-page="slack"] :is(button, input, select, [role="switch"], [role="radio"]):focus-visible {
+[data-settings-page="slack"] :is(button, input, select, a, pre, [role="switch"], [role="radio"]):focus-visible {
   outline: 2px solid var(--goat2-focus-ring, #2F6FED) !important; outline-offset: 2px !important;
 }
 [data-settings-page="slack"] button:hover:not(:disabled) { filter: brightness(0.97); }
 [data-settings-page="slack"] [data-danger-button]:hover:not(:disabled) {
   background-color: color-mix(in srgb, var(--goat2-danger, #D83A3A) 8%, transparent);
 }`;
-
-const rowBetween: CSSProperties = { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" };
-const rowCenter: CSSProperties = { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" };
-const colGap = (gap: number): CSSProperties => ({ display: "flex", flexDirection: "column", gap });
-const cardStyle: CSSProperties = { backgroundColor: SURFACE_SUBTLE, border: `1px solid ${BORDER}`, borderRadius: 12, padding: 16, ...colGap(12) };
-const boxStyle = (borderColor = BORDER): CSSProperties => ({ padding: "10px 12px", borderRadius: 8, border: `1px solid ${borderColor}`, backgroundColor: SURFACE });
-const inputStyle = (disabled?: boolean): CSSProperties => ({
-  boxSizing: "border-box", width: "100%", height: 34, paddingInline: 10, borderRadius: 8,
-  border: `1px solid ${BORDER_STRONG}`, backgroundColor: disabled ? SURFACE_SUBTLE : SURFACE, ...text(13, INK), opacity: disabled ? 0.65 : 1,
-});
-const pillStyle = (tone: "neutral" | "subtle" = "neutral"): CSSProperties => ({
-  display: "inline-flex", alignItems: "center", height: 20, paddingInline: 8, borderRadius: 6,
-  backgroundColor: tone === "neutral" ? SURFACE_MUTED : SURFACE, border: `1px solid ${BORDER}`, ...text(11, MUTED, 500), whiteSpace: "nowrap",
-});
-const codeChipStyle: CSSProperties = {
-  fontFamily: MONO, fontSize: 12, color: INK, backgroundColor: SURFACE_MUTED,
-  border: `1px solid ${BORDER}`, borderRadius: 5, padding: "1px 6px",
-};
-const disclosureBtnStyle: CSSProperties = { all: "unset", display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", ...text(13, INK, 500) };
-
-/** Puts a node (a code chip, a mono span) where a catalog template has {name}, so word order stays the translator's. */
-function withNode(template: string, name: string, node: ReactNode): ReactNode {
-  const marker = "{" + name + "}";
-  const at = template.indexOf(marker);
-  if (at < 0) return template;
-  return <>{template.slice(0, at)}{node}{template.slice(at + marker.length)}</>;
-}
 
 function SkeletonBlock({ width, height }: { readonly width: string | number; readonly height: number }) {
   return <div aria-hidden="true" style={{ width, height, borderRadius: 6, backgroundColor: SURFACE_MUTED }} />;
@@ -84,56 +55,6 @@ function SlackLoadingSkeleton() {
       </div>
       <div style={cardStyle}><SkeletonBlock width={180} height={16} /><SkeletonBlock width="100%" height={56} /><SkeletonBlock width="100%" height={56} /></div>
       <div style={cardStyle}><SkeletonBlock width={150} height={16} /><SkeletonBlock width="100%" height={34} /><SkeletonBlock width="100%" height={34} /></div>
-    </div>
-  );
-}
-
-interface CredentialFieldProps {
-  readonly id: string;
-  readonly fieldKey: keyof TypedCredentials;
-  readonly label: string;
-  readonly description: string;
-  readonly stored: boolean;
-  readonly placeholder: string;
-  readonly value: string;
-  readonly revealed: boolean;
-  readonly disabled: boolean;
-  readonly onChange: (value: string) => void;
-  readonly onToggleReveal: () => void;
-}
-
-function CredentialField({ id, fieldKey, label, description, stored, placeholder, value, revealed, disabled, onChange, onToggleReveal }: CredentialFieldProps) {
-  const t = useWebT();
-  const canReveal = value.length > 0;
-  return (
-    <div style={colGap(6)}>
-      <div style={rowBetween}>
-        <label htmlFor={id} style={text(13, INK, 500)}>{label}</label>
-        {stored ? <span data-credential-stored={fieldKey} style={pillStyle("neutral")}>{t("settings.slack.credential.stored")}</span> : null}
-      </div>
-      <div style={text(12, MUTED)}>{description}</div>
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <input
-          id={id}
-          type={canReveal && revealed ? "text" : "password"}
-          autoComplete="off"
-          spellCheck={false}
-          disabled={disabled}
-          value={value}
-          placeholder={stored ? t("settings.slack.credential.storedPlaceholder") : placeholder}
-          onChange={(e) => onChange(e.target.value)}
-          style={{ ...inputStyle(disabled), flex: "1 1 0%", fontFamily: canReveal ? MONO : FONT }}
-        />
-        {canReveal ? (
-          <Button
-            onClick={onToggleReveal}
-            disabled={disabled}
-            label={t(revealed ? "settings.slack.credential.hideAria" : "settings.slack.credential.showAria", { field: label })}
-          >
-            {revealed ? t("settings.slack.credential.hide") : t("settings.slack.credential.show")}
-          </Button>
-        ) : null}
-      </div>
     </div>
   );
 }
@@ -197,6 +118,7 @@ function AccountLinkingPanel(p: AccountLinkingPanelProps) {
               )}
             </span>
           </div>
+          <LinkCommandCopy command={slackLinkCommand(p.linkCode.code)} />
         </div>
       ) : null}
 
@@ -260,6 +182,7 @@ export function SlackSettingsPage({
   loading = false,
   loadError = null,
   availableBots,
+  availableChannels,
   linkedUsers,
   onSave,
   onTestPing,
@@ -295,6 +218,11 @@ export function SlackSettingsPage({
   const [linkCodeError, setLinkCodeError] = useState<string | null>(null);
   const [unlinkingUserId, setUnlinkingUserId] = useState<string | null>(null);
   const [unlinkError, setUnlinkError] = useState<string | null>(null);
+  const [setupStep, setSetupStep] = useState<SlackSetupStep>(() => initialSlackSetupStep(config));
+  // Tokens were saved from the wizard on this visit: Step 3 (checks, link code) stays until Finish.
+  const [setupConnected, setSetupConnected] = useState<boolean>(false);
+  const [tokenMoved, setTokenMoved] = useState<string | null>(null);
+  const [setupManifestOpen, setSetupManifestOpen] = useState<boolean>(false);
 
   const nextConnectionId = config?.connectionId ?? null;
   const nextSettingsKey = settingsKeyFromConfig(config);
@@ -314,6 +242,8 @@ export function SlackSettingsPage({
     setLinkCode(null);
     setLinkCodeError(null);
     setUnlinkError(null);
+    setTokenMoved(null);
+    if (slackNeedsSetup(config)) setSetupStep(initialSlackSetupStep(config));
     if (config?.hasSigningSecret) setSigningSecretOpen(true);
     if ((config?.botBindings.length ?? 0) > 0) setBindingsOpen(true);
   } else if (nextSettingsKey !== trackedSettingsKey) {
@@ -329,7 +259,8 @@ export function SlackSettingsPage({
   const liveStatus = liveStatusFromConfig(config);
   const isDirty = !sameEditableSettings(draft, savedBaseline) || hasTypedCredentials(creds);
   const hasStoredCredentials = config !== null && (config.hasAppToken || config.hasBotToken || config.hasSigningSecret);
-  const isUnconfigured = config === null || (!config.hasAppToken && !config.hasBotToken);
+  const needsSetup = slackNeedsSetup(config);
+  const showWizard = needsSetup || setupConnected;
   const statusInfo = STATUS_META[liveStatus.status];
   const connectionError = formatSlackConnectionError(liveStatus.lastError);
   const deliveryError = formatSlackDeliveryError(liveStatus.lastDeliveryError);
@@ -344,8 +275,24 @@ export function SlackSettingsPage({
   const updateCred = (key: keyof TypedCredentials, value: string) => {
     setSaveError(null);
     setSaveStatus(null);
+    setTokenMoved(null);
     setCreds((current) => ({ ...current, [key]: value }));
     if (value.length === 0) setRevealed((current) => (current[key] ? { ...current, [key]: false } : current));
+  };
+
+  // One click puts a token pasted into the wrong field where it belongs (both, when they were crossed).
+  const swapToken = (from: SlackTokenField) => {
+    const next = swapSlackTokens(creds, from);
+    if (!next) return;
+    const crossed = next[from].length > 0;
+    setCreds(next);
+    setRevealed(EMPTY_REVEALED);
+    setSaveError(null);
+    setTokenMoved(
+      crossed
+        ? t("settings.slack.token.swapped")
+        : t(from === "appToken" ? "settings.slack.token.movedToBot" : "settings.slack.token.movedToApp"),
+    );
   };
 
   const addAllowedChannels = () => {
@@ -370,8 +317,11 @@ export function SlackSettingsPage({
     successText: string,
     failureFallback: string,
     syncDraft: boolean,
-  ) => {
-    if (!onSave) return setSaveError(t("settings.slack.save.notConnected"));
+  ): Promise<boolean> => {
+    if (!onSave) {
+      setSaveError(t("settings.slack.save.notConnected"));
+      return false;
+    }
     setSaveError(null);
     setSaveStatus(null);
     setSaving(true);
@@ -393,8 +343,10 @@ export function SlackSettingsPage({
       setRevealed(EMPTY_REVEALED);
       setConfirmClear(false);
       setSaveStatus(successText);
+      return true;
     } catch (error) {
       setSaveError(errorMessageOf(error, failureFallback));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -407,6 +359,28 @@ export function SlackSettingsPage({
       return setSaveError(validationError);
     }
     await persistSettings(draft, buildCredentialsPatch(creds), t("settings.slack.save.saved"), t("settings.slack.save.failed"), true);
+  };
+
+  // Step 2's Connect: both tokens (typed or stored), Slack turned on, with the access and channel policy shown below.
+  const handleSetupConnect = async () => {
+    const next = { ...draft, enabled: true };
+    const validationError = validateSlackSettingsDraft(next, creds, config);
+    if (validationError) {
+      setSaveStatus(null);
+      return setSaveError(validationError);
+    }
+    const saved = await persistSettings(next, buildCredentialsPatch(creds), t("settings.slack.save.saved"), t("settings.slack.setup.connectFailed"), true);
+    if (saved) {
+      setSetupConnected(true);
+      setSetupStep(3);
+      setTokenMoved(null);
+    }
+  };
+
+  const finishSetup = () => {
+    setSetupConnected(false);
+    setActionFeedback(null);
+    setSaveStatus(null);
   };
 
   const handleConfirmClearCredentials = async () => {
@@ -522,15 +496,40 @@ export function SlackSettingsPage({
           </section>
         ) : (
           <>
-            {isUnconfigured ? (
-              <section aria-label={t("settings.slack.onboarding.aria")} data-slack-empty-onboarding="" style={{ ...cardStyle, marginBottom: 14 }}>
-                <div style={text(14, INK, 600)}>{t("settings.slack.onboarding.title")}</div>
-                <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>
-                  {t("settings.slack.onboarding.body")}
-                </p>
-              </section>
+            {showWizard ? (
+              <SlackSetupWizard
+                idPrefix={idPrefix}
+                step={setupStep}
+                connected={setupConnected && !needsSetup}
+                config={config}
+                onStep={(next) => { setSaveError(null); setSetupStep(next); }}
+                creds={creds}
+                revealed={revealed}
+                busy={busy}
+                saving={saving}
+                onCred={updateCred}
+                onToggleReveal={(field) => setRevealed((p) => ({ ...p, [field]: !p[field] }))}
+                onSwap={swapToken}
+                tokenMoved={tokenMoved}
+                advancedOpen={signingSecretOpen}
+                onToggleAdvanced={() => setSigningSecretOpen((o) => !o)}
+                connectError={saveError}
+                onConnect={() => void handleSetupConnect()}
+                checks={slackSetupChecks(config)}
+                canCheckAgain={config !== null && onTestPing !== undefined}
+                checking={actionBusy === "ping"}
+                checkFeedback={actionFeedback}
+                onCheckAgain={() => void runAction("ping")}
+                linkCode={linkCode}
+                canGenerateLinkCode={onGenerateLinkCode !== undefined}
+                generatingLinkCode={generatingLinkCode}
+                linkCodeError={linkCodeError}
+                onGenerateLinkCode={() => void handleGenerateLinkCode()}
+                onFinish={finishSetup}
+              />
             ) : null}
 
+            {showWizard ? null : (
             <Section title={t("settings.slack.section.status")}>
               <div style={cardStyle} data-slack-status-card="">
                 <div style={rowBetween}>
@@ -539,6 +538,9 @@ export function SlackSettingsPage({
                     <span data-slack-status-label="" style={text(14, INK, 600)}>{t(statusInfo.labelKey)}</span>
                     {liveStatus.teamId ? <span data-slack-team-id="" style={pillStyle("subtle")}>{t("settings.slack.status.workspace", { id: liveStatus.teamId })}</span> : null}
                     {liveStatus.botUserId ? <span data-slack-bot-user-id="" style={pillStyle("subtle")}>{t("settings.slack.status.bot", { id: liveStatus.botUserId })}</span> : null}
+                    <span data-slack-status-linked-count="" style={{ ...pillStyle("subtle"), fontVariantNumeric: "tabular-nums" }}>
+                      {t((linkedUsers?.length ?? 0) === 1 ? "settings.slack.linking.countOne" : "settings.slack.linking.countOther", { count: linkedUsers?.length ?? 0 })}
+                    </span>
                   </div>
                   <div style={rowCenter}>
                     <span style={text(12, MUTED)}>{draft.enabled ? t("settings.slack.toggle.enabled") : t("settings.slack.toggle.disabled")}</span>
@@ -599,6 +601,10 @@ export function SlackSettingsPage({
               </div>
             </Section>
 
+            )}
+
+            {setupConnected && !needsSetup ? null : (
+            <>
             <Section title={t("settings.slack.section.access")}>
               <div role="radiogroup" aria-label={t("settings.slack.section.access")} style={colGap(8)}>
                 {AUTH_MODE_OPTIONS.map((option) => {
@@ -672,6 +678,7 @@ export function SlackSettingsPage({
               />
             </Section>
 
+            {showWizard ? null : (
             <Section title={t("settings.slack.section.credentials")}>
               <div style={text(12, MUTED)}>
                 {t("settings.slack.credentials.intro")}
@@ -684,6 +691,7 @@ export function SlackSettingsPage({
                   revealed={revealed.appToken} disabled={busy}
                   onChange={(v) => updateCred("appToken", v)} onToggleReveal={() => setRevealed((p) => ({ ...p, appToken: !p.appToken }))}
                 />
+                <TokenCheckNotice field="appToken" value={creds.appToken} disabled={busy} onSwap={() => swapToken("appToken")} />
                 <CredentialField
                   id={`${idPrefix}-bot-token`} fieldKey="botToken" label={t("settings.slack.credentials.botToken.label")}
                   description={t("settings.slack.credentials.botToken.description")}
@@ -691,6 +699,8 @@ export function SlackSettingsPage({
                   revealed={revealed.botToken} disabled={busy}
                   onChange={(v) => updateCred("botToken", v)} onToggleReveal={() => setRevealed((p) => ({ ...p, botToken: !p.botToken }))}
                 />
+                <TokenCheckNotice field="botToken" value={creds.botToken} disabled={busy} onSwap={() => swapToken("botToken")} />
+                {tokenMoved ? <div role="status" data-slack-token-moved="" style={text(12, MUTED)}>{tokenMoved}</div> : null}
                 <div style={{ borderTop: `1px solid ${LINE}`, paddingTop: 10, ...colGap(10) }}>
                   <div style={rowBetween}>
                     <button type="button" aria-expanded={signingSecretOpen} onClick={() => setSigningSecretOpen((o) => !o)} style={disclosureBtnStyle}>
@@ -734,6 +744,7 @@ export function SlackSettingsPage({
                 ) : null}
               </div>
             </Section>
+            )}
 
             <Section title={t("settings.slack.section.channels")}>
               <div style={cardStyle}>
@@ -763,6 +774,18 @@ export function SlackSettingsPage({
                 {draft.channelScope === "listed" ? (
                   <div data-channel-allowlist="" style={{ borderTop: `1px solid ${LINE}`, paddingTop: 12, ...colGap(10) }}>
                     <label htmlFor={`${idPrefix}-allow-channel`} style={text(13, INK, 500)}>{t("settings.slack.allowlist.label")}</label>
+                    {availableChannels && availableChannels.length > 0 ? (
+                      <>
+                        <SlackChannelPicker
+                          kind="allowlist" channels={availableChannels} excludeIds={draft.allowedChannelIds} disabled={busy}
+                          onPick={(channelId) => {
+                            setChannelInputError(null);
+                            if (!draft.allowedChannelIds.includes(channelId)) updateDraft({ allowedChannelIds: [...draft.allowedChannelIds, channelId] });
+                          }}
+                        />
+                        <div style={text(12, MUTED)}>{t("settings.slack.channelPicker.manualLabel")}</div>
+                      </>
+                    ) : null}
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <input
                         id={`${idPrefix}-allow-channel`} type="text" aria-label={t("settings.slack.allowlist.inputAria")}
@@ -778,6 +801,7 @@ export function SlackSettingsPage({
                       <ul aria-label={t("settings.slack.allowlist.listAria")} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexWrap: "wrap", gap: 6 }}>
                         {draft.allowedChannelIds.map((channelId) => (
                           <li key={channelId} style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "3px 8px", borderRadius: 6, border: `1px solid ${BORDER_STRONG}`, backgroundColor: SURFACE }}>
+                            {slackChannelLabel(availableChannels, channelId) ? <span style={text(12, INK, 500)}>{slackChannelLabel(availableChannels, channelId)}</span> : null}
                             <span style={{ ...text(12, INK, 500), fontFamily: MONO }}>{channelId}</span>
                             <button
                               type="button" disabled={busy} aria-label={t("settings.slack.allowlist.removeAria", { id: channelId })}
@@ -810,6 +834,12 @@ export function SlackSettingsPage({
                   ) : (
                     <div data-bot-bindings-panel="" style={colGap(10)}>
                       <div style={text(12, MUTED)}>{t("settings.slack.bindings.description")}</div>
+                      {availableChannels && availableChannels.length > 0 && draft.botBindings.length < SLACK_BOT_BINDING_LIMIT ? (
+                        <SlackChannelPicker
+                          kind="binding" channels={availableChannels} excludeIds={draft.botBindings.map((b) => b.channelId)} disabled={busy}
+                          onPick={(channelId) => { setBindingError(null); setBindingChannelInput(channelId); }}
+                        />
+                      ) : null}
                       <div style={rowCenter}>
                         <input
                           type="text" aria-label={t("settings.slack.bindings.channelAria")} placeholder="C0123456789"
@@ -849,6 +879,7 @@ export function SlackSettingsPage({
                           {draft.botBindings.map((binding, index) => (
                             <div key={binding.channelId} role="listitem" style={{ ...rowBetween, padding: "8px 12px", borderBottom: index < draft.botBindings.length - 1 ? `1px solid ${LINE}` : undefined }}>
                               <div style={{ ...rowCenter, minWidth: 0 }}>
+                                {slackChannelLabel(availableChannels, binding.channelId) ? <span style={text(12, INK, 500)}>{slackChannelLabel(availableChannels, binding.channelId)}</span> : null}
                                 <span style={{ ...text(12, INK, 500), fontFamily: MONO }}>{binding.channelId}</span>
                                 <span style={text(12, FAINT)}>→</span>
                                 <span style={text(12, MUTED)}>{botNameById(binding.botId)}</span>
@@ -871,6 +902,30 @@ export function SlackSettingsPage({
               </div>
             </Section>
 
+            {showWizard ? null : (
+              <div data-slack-setup-manifest="" style={{ ...cardStyle, marginBottom: 14 }}>
+                <div style={rowBetween}>
+                  <button
+                    type="button" aria-expanded={setupManifestOpen} data-slack-setup-manifest-disclosure=""
+                    onClick={() => setSetupManifestOpen((o) => !o)} style={disclosureBtnStyle}
+                  >
+                    <Chevron open={setupManifestOpen} />
+                    <span>{t("settings.slack.setupManifest.title")}</span>
+                  </button>
+                  {setupManifestOpen ? null : <span style={text(12, MUTED)}>{t("settings.slack.setupManifest.hint")}</span>}
+                </div>
+                {setupManifestOpen ? (
+                  <div data-slack-setup-manifest-panel="" style={colGap(10)}>
+                    <div data-slack-agent-view-note="" role="note" style={{ ...boxStyle(BORDER_STRONG), ...text(12, INK) }}>
+                      {t("settings.slack.setupManifest.agentViewNote")}
+                    </div>
+                    <SlackManifestPanel idPrefix={idPrefix + "-configured"} />
+                  </div>
+                ) : null}
+              </div>
+            )}
+
+            {showWizard ? null : (
             <Section title={t("settings.slack.section.save")} last>
               <div data-slack-save-bar="" style={rowBetween}>
                 <div style={{ ...colGap(4), minWidth: 0 }}>
@@ -890,6 +945,9 @@ export function SlackSettingsPage({
                 </div>
               </div>
             </Section>
+            )}
+            </>
+            )}
           </>
         )}
       </div>
