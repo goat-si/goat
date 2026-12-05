@@ -6364,5 +6364,14 @@
   "chat.mediaSelectIndex": "{total}件中{index}件目を表示: {name}",
   "chat.mediaZoomableAria": "{name}、拡大可能な画像",
   "chat.mediaZoomableDesc": "クリックで拡大または画面合わせを切り替えます。ピンチまたはCtrl+スクロールで拡大・縮小し、スクロールまたはドラッグで移動できます。Enterで切替、+/-で倍率変更、0でリセットします。",
-  "chat.playVideo": "{name} を再生"
+  "chat.playVideo": "{name} を再生",
+  "fleet.machineConnection.enabled": "{name}を有効にする",
+  "fleet.machineConnection.on": "オン",
+  "fleet.machineConnection.off": "オフ",
+  "fleet.machineConnection.unreachable": "到達不能",
+  "fleet.machineConnection.timeout": "タイムアウト",
+  "fleet.machineConnection.refused": "拒否",
+  "fleet.machineConnection.disconnected": "切断",
+  "fleet.machineConnection.retryAt": "{time}に再試行",
+  "fleet.machineConnection.retryNow": "今すぐ再試行"
 }

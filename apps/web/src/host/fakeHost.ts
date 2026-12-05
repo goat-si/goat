@@ -2130,8 +2130,20 @@ export class FakeHost implements Transport {
           ? this.ok()
           : this.fail("not_available", "This machine is not available in the demo.");
       case "set_machine_enabled":
-      case "retry_machine":
-        return this.fail("not_available", "This machine setting is not available in the demo.");
+      case "retry_machine": {
+        const snapshot = this.fleetOverride;
+        const index = snapshot?.machines.findIndex((m) => m.status.machine.nodeId === frame.machine.nodeId) ?? -1;
+        const machine = index > 0 ? snapshot?.machines[index] : undefined;
+        const status = machine?.status;
+        const blocked = snapshot?.alerts?.some((a) => a.kind === "identity" && a.machine.nodeId === frame.machine.nodeId);
+        if (!snapshot || !machine || !status || blocked || (frame.type === "set_machine_enabled" ? status.enabled === undefined : status.link === undefined || status.enabled === false)) {
+          return this.fail("not_available", "This machine setting is not available in the demo.");
+        }
+        const link = status.link === undefined ? undefined : { phase: frame.type === "set_machine_enabled" && !frame.enabled ? "idle" : "reconnecting" };
+        const nextStatus = { ...status, ...(frame.type === "set_machine_enabled" ? { enabled: frame.enabled } : {}), ...(link === undefined ? {} : { link }) };
+        this.showFleetSnapshot({ ...snapshot, machines: snapshot.machines.map((m, i) => i === index ? { ...m, status: nextStatus } : m) });
+        return this.ok();
+      }
       case "terminal_open_tui":
         return this.openTui(frame);
       case "terminal_list":

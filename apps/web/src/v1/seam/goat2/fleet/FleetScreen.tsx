@@ -430,6 +430,7 @@ export function FleetScreen(props: FleetScreenProps) {
         boxSizing: "border-box",
         flex: "1 1 0%",
         minHeight: 0,
+        minWidth: 0,
         overflowY: "auto",
         width: "100%",
       }}

@@ -24,16 +24,16 @@ export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore
   const fleetControl = useFleetControlSync(feed.snapshot, feed.live);
   const [selected, setSelected] = useState<string | null>(null);
   const machines = feed.snapshot?.machines ?? [];
+  const alerts = identityAlerts(feed.snapshot);
   const selectedRemoteMachine =
     selected === null
       ? null
-      : (machines.slice(1).find((m) => m.status.machine.nodeId === selected)?.status.machine ?? null);
+      : (machines.slice(1).find((m) => m.status.machine.nodeId === selected && m.status.enabled !== false && !alerts.some((a) => a.machine.nodeId === selected))?.status.machine ?? null);
   useMachineInterest(selectedRemoteMachine, "focus", { open: true });
   const openState = useMachineOpenState(selectedRemoteMachine?.nodeId ?? null);
   const actions = useMachineActions();
   const webT = useWebT();
   const addMachine = useAddMachine();
-  const alerts = identityAlerts(feed.snapshot);
   // Kept while the alerts, open-machine error and action state are unchanged, so a snapshot tick does not redraw the alert area.
   const alertsNode = useMemo(() => {
     const openErrorMessage =
@@ -122,7 +122,7 @@ export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore
   const sidebar = rawSidebar && props.wrapSidebar ? props.wrapSidebar(rawSidebar) : rawSidebar;
   return (
     <P.Frame top={props.top} rail={props.rail} sidebar={sidebar}
-      main={<V1Boundary data-fleet-main="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, height: "100%" }}>
+      main={<V1Boundary data-fleet-main="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%" }}>
         <V1FleetScreen snapshot={fleetControl.snapshot} unavailable={feed.unavailable} live={feed.live}
           tab={ui.fleetTab ?? "table"} onTab={(tab) => setUi({ fleetTab: tab })}
           selectedMachineId={selected} onSelectMachine={setSelected} onOpenSettings={(machineId) => openSettings(machineId)}

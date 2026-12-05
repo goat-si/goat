@@ -295,3 +295,13 @@ describe("GOAT 2 fleet adapter: host-reported Home and relay metadata (zero fabr
     });
   });
 });
+
+it("blocks the refused identity, not the holder of its claimed device", () => {
+  const input: FleetSnapshot = {
+    ...snapshot(10),
+    alerts: [{ kind: "identity", tone: "destructive", key: "suspect:identity", label: "Unknown", detail: "Refused", machine: { nodeId: "suspect", name: "Unknown" }, holder: { nodeId: "dev-1", name: "Box" } }],
+  };
+  const blocked = createGoat2FleetAdapter(() => 1)(input, true).identityBlockedIds;
+  expect(blocked.has("suspect")).toBe(true);
+  expect(blocked.has("dev-1")).toBe(false);
+});

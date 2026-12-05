@@ -6364,5 +6364,14 @@
   "chat.mediaSelectIndex": "查看第 {index}/{total} 项：{name}",
   "chat.mediaZoomableAria": "{name}，可缩放图片",
   "chat.mediaZoomableDesc": "点击可放大或恢复适应窗口。双指捏合或按住 Ctrl 滚动缩放，滚动或拖动平移。按 Enter 切换缩放，按 +/- 调整倍率，按 0 恢复默认。",
-  "chat.playVideo": "播放 {name}"
+  "chat.playVideo": "播放 {name}",
+  "fleet.machineConnection.enabled": "启用{name}",
+  "fleet.machineConnection.on": "开启",
+  "fleet.machineConnection.off": "关闭",
+  "fleet.machineConnection.unreachable": "无法连接",
+  "fleet.machineConnection.timeout": "连接超时",
+  "fleet.machineConnection.refused": "已拒绝",
+  "fleet.machineConnection.disconnected": "已断开",
+  "fleet.machineConnection.retryAt": "在 {time} 重试",
+  "fleet.machineConnection.retryNow": "立即重试"
 }

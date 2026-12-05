@@ -110,9 +110,10 @@ export function FleetVirtualList<T>(props: FleetVirtualListProps<T>) {
       data-fleet-total-count={items.length}
       data-fleet-rendered-count={visible.length}
       onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
-      style={scrollStyle}
+      role={listRole === "rowgroup" ? listRole : undefined}
+      style={listRole === "rowgroup" ? { ...scrollStyle, overflowX: "hidden", scrollbarGutter: "stable" } : scrollStyle}
     >
-      <div role={listRole} style={listStyle}>{content}</div>
+      <div role={listRole === "rowgroup" ? undefined : listRole} style={listStyle}>{content}</div>
     </div>
   );
 }

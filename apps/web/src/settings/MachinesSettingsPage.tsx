@@ -1,3 +1,4 @@
+import { HostMachineConnection } from "../fleet/MachineConnection.tsx";
 import { localizeHostError } from "../i18n/hostErrors";
 // Settings › Machines: fleet machine list, Home & Relay summary rows with breadcrumb detail subpages,
 // host-wired machine controls, capability-gated device pairing, and live diagnostics disclosure.
@@ -229,7 +230,7 @@ function Detail({
   const totalGiB = sample === null ? null : Math.round(sample.memoryTotalBytes / GIB);
   const waitingOnYou = machine.work === undefined ? "—" : String(machine.work.attention);
   const showPeerConnect =
-    !current && machine.status.state === "online" && (machine.sample == null || machine.cached === true);
+    !current && live && machine.status.enabled !== false && machine.status.state === "online" && (machine.sample == null || machine.cached === true);
   const openState = useMachineOpenState(current ? null : machine.status.machine.nodeId);
   const openError =
     !current && openState.status === "error"
@@ -267,6 +268,7 @@ function Detail({
             </div>
           </div>
         </div>
+        {!current && live && !alerts.some((alert) => alert.machine.nodeId === machine.status.machine.nodeId) ? <HostMachineConnection key={machine.status.machine.nodeId} status={machine.status} live={live} /> : null}
         {showPeerConnect ? <PeerConnectButton key={machine.status.machine.nodeId} machine={machine} /> : null}
       </div>
 
@@ -746,7 +748,7 @@ export function MachinesSettingsMain({
     ? null
     : alerts.find((a) => a.machine.nodeId === machineId) ?? null;
   const picked = machines.find((m) => m.status.machine.nodeId === machineId) ?? machines[0] ?? null;
-  const pickedRemoteMachine = pickedAlert === null && picked !== null && picked !== machines[0] ? picked.status.machine : null;
+  const pickedRemoteMachine = pickedAlert === null && picked !== null && picked !== machines[0] && picked.status.enabled !== false && !alerts.some((alert) => alert.machine.nodeId === picked.status.machine.nodeId) ? picked.status.machine : null;
   useMachineInterest(pickedRemoteMachine, "focus", { open: true });
 
   return (

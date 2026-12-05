@@ -6364,5 +6364,14 @@
   "chat.mediaSelectIndex": "Показать {index} из {total}: {name}",
   "chat.mediaZoomableAria": "{name}, масштабируемое изображение",
   "chat.mediaZoomableDesc": "Нажмите, чтобы увеличить или вернуть исходный размер. Сводите пальцы или используйте Ctrl+колесо для масштабирования, прокручивайте или перетаскивайте для панорамирования. Enter переключает масштаб, +/- меняет его, 0 сбрасывает.",
-  "chat.playVideo": "Воспроизвести {name}"
+  "chat.playVideo": "Воспроизвести {name}",
+  "fleet.machineConnection.enabled": "Включить {name}",
+  "fleet.machineConnection.on": "Вкл.",
+  "fleet.machineConnection.off": "Выкл.",
+  "fleet.machineConnection.unreachable": "Недоступно",
+  "fleet.machineConnection.timeout": "Время ожидания истекло",
+  "fleet.machineConnection.refused": "Отклонено",
+  "fleet.machineConnection.disconnected": "Отключено",
+  "fleet.machineConnection.retryAt": "Повтор в {time}",
+  "fleet.machineConnection.retryNow": "Повторить сейчас"
 }
