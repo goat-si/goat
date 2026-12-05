@@ -235,7 +235,7 @@ pub struct CheckpointService {
     /// v1 `reserveTurnStart`). Locked only while `restoring` is held, never across an await.
     /// Run starts under way by folder key; `None`: a folder that did not answer, which overlaps
     /// every folder (fail closed).
-    starting: Mutex<Vec<(u64, Option<PathBuf>, tokio::sync::watch::Receiver<bool>)>>,
+    starting: Mutex<Vec<StartMark>>,
     next_start: std::sync::atomic::AtomicU64,
     /// Threads whose unreadable revert markers were already reported (one warning each).
     reverts_warned: Mutex<std::collections::HashSet<ThreadId>>,
@@ -288,6 +288,9 @@ async fn folder_key(cwd: &Path) -> Option<PathBuf> {
     .await
     .ok()
 }
+
+/// A run start under way: its id, its folder key (`None`: did not answer) and its end.
+type StartMark = (u64, Option<PathBuf>, tokio::sync::watch::Receiver<bool>);
 
 /// A key overlaps another unless both are known and neither holds the other (an unknown folder
 /// may be any folder).
