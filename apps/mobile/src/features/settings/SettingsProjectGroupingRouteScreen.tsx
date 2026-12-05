@@ -5,6 +5,7 @@ import { AsyncResult } from "effect/reactivity";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SettingsScreen } from "./components/SettingsScreen";
+import { useGT } from "../../i18n/I18nProvider";
 import {
   mobileProjectGroupingModePatch,
   resolveMobileProjectGroupingSettings,
@@ -13,29 +14,32 @@ import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/
 import { SettingsChoiceRow } from "./components/SettingsChoiceRow";
 import { SettingsSection } from "./components/SettingsSection";
 
-const GROUPING_OPTIONS: ReadonlyArray<{
+function groupingOptions(gt: ReturnType<typeof useGT>): ReadonlyArray<{
   readonly mode: SidebarProjectGroupingMode;
   readonly label: string;
   readonly description: string;
-}> = [
-  {
-    mode: "repository",
-    label: "Group by repository",
-    description: "Matching repositories appear as one project.",
-  },
-  {
-    mode: "repository_path",
-    label: "Group by repository path",
-    description: "Keep monorepo paths separate.",
-  },
-  {
-    mode: "separate",
-    label: "Keep separate",
-    description: "Show every workspace as its own project.",
-  },
-];
+}> {
+  return [
+    {
+      mode: "repository",
+      label: gt("Group by repository"),
+      description: gt("Matching repositories appear as one project."),
+    },
+    {
+      mode: "repository_path",
+      label: gt("Group by repository path"),
+      description: gt("Keep monorepo paths separate."),
+    },
+    {
+      mode: "separate",
+      label: gt("Keep separate"),
+      description: gt("Show every workspace as its own project."),
+    },
+  ];
+}
 
 export function SettingsProjectGroupingRouteScreen() {
+  const gt = useGT();
   const insets = useSafeAreaInsets();
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomSet(updateMobilePreferencesAtom);
@@ -45,7 +49,7 @@ export function SettingsProjectGroupingRouteScreen() {
     : null;
 
   return (
-    <SettingsScreen title="Organization">
+    <SettingsScreen title={gt("Project grouping")}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
@@ -53,8 +57,8 @@ export function SettingsProjectGroupingRouteScreen() {
         contentContainerClassName="gap-3 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
-        <SettingsSection title="Project grouping">
-          {GROUPING_OPTIONS.map((option, index) => (
+        <SettingsSection>
+          {groupingOptions(gt).map((option, index) => (
             <SettingsChoiceRow
               key={option.mode}
               label={option.label}

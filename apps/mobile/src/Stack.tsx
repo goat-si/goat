@@ -325,7 +325,7 @@ const SETTINGS_SCREENS = {
   SettingsAbout: createNativeStackScreen({
     screen: SettingsAboutRouteScreen,
     linking: "settings/about",
-    options: { ...SETTINGS_PAGE_OPTIONS, title: "About GOAT" },
+    options: { ...SETTINGS_PAGE_OPTIONS, title: "About GOAT 2" },
   }),
   SettingsEnvironmentNew: createNativeStackScreen({
     screen: ConnectionsNewRouteScreen,
@@ -340,7 +340,7 @@ const SETTINGS_SCREENS = {
     linking: "settings/archive",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
-      title: "Archived Threads",
+      title: "Archived threads",
     },
   }),
   SettingsNavigation: createNativeStackScreen({
@@ -361,7 +361,7 @@ const SETTINGS_SCREENS = {
     linking: "settings/project-grouping",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
-      title: "Organization",
+      title: "Project grouping",
     },
   }),
   SettingsOrganization: createNativeStackScreen({
@@ -369,7 +369,7 @@ const SETTINGS_SCREENS = {
     linking: "settings/organization",
     options: {
       ...SETTINGS_PAGE_OPTIONS,
-      title: "Organization",
+      title: "Project grouping",
     },
   }),
   SettingsLanguage: createNativeStackScreen({
