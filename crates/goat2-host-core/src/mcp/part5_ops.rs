@@ -45,13 +45,14 @@ use crate::projects::{
     frames::{HostThreads, project_error},
     infer_project_title_from_path,
 };
+use crate::worktree::handoff_receipt::{Phase as HandoffPhase, Receipt as HandoffReceipt};
+use crate::worktree::wiring::WorkspaceChangeGuard;
 use crate::worktree::{
     directory::{is_managed_worktree_path, managed_worktrees_directories},
     git::{Git as WorktreeGit, GitOptions},
     prepare::{PrepareExtras, PrepareRequest, prepare},
     setup_script::default_shell,
     space::disk_space,
-    wiring::workspace_changed,
 };
 
 const DEFAULT_MAX_PATCH_BYTES: usize = 65_536;
@@ -744,6 +745,14 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
         Err(err) => return (*err).into(),
     };
 
+    let Some(_change) = WorkspaceChangeGuard::acquire(host, &card.id) else {
+        return SurfaceResult::err(
+            ErrorCode::Conflict,
+            "handoff_in_progress",
+            "A workspace change is in progress",
+            true,
+        );
+    };
     let bound = match bind_worktree(
         host,
         Some(caller),
@@ -751,6 +760,7 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
         args.branch,
         args.base_ref,
         args.start_from_origin,
+        None,
     )
     .await
     {
@@ -772,7 +782,6 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
 
 struct BoundWorktree {
     // Keep a rebind, cleanup or restore from moving the target during setup and continuation.
-    _change: crate::worktree::wiring::WorkspaceChangeGuard,
     _checkout: crate::worktree::lease::SharedHold,
     workspace: goat2_contracts::ThreadWorkspace,
     card: ThreadCard,
@@ -780,15 +789,61 @@ struct BoundWorktree {
     started_from_origin: bool,
 }
 
-pub(crate) async fn person_worktree_handoff(
+fn receipt_error(error: std::io::Error) -> goat2_contracts::CommandError {
+    let reason = if error.kind() == std::io::ErrorKind::AlreadyExists {
+        crate::api::Reason::IdempotencyConflict
+    } else {
+        crate::api::Reason::UnknownOutcome
+    };
+    crate::api::command_error(reason, error.to_string())
+}
+
+fn managed_handoff_digest(
     host: &Host,
     thread_id: &ThreadId,
-    branch: goat2_contracts::GitRefName,
-    base_ref: Option<goat2_contracts::GitRefName>,
-    start_from_origin: Option<bool>,
-    run_setup_script: Option<bool>,
-    continuation_prompt: Option<goat2_contracts::ContinuationPrompt>,
-) -> crate::api::CommandReply {
+    path: &Path,
+) -> std::io::Result<String> {
+    let records = crate::worktree::managed_record::load(&host.options().data_dir)?;
+    let record = records
+        .iter()
+        .find(|r| {
+            r.thread_id == thread_id.as_str() && crate::worktree::managed_record::owns(r, path)
+        })
+        .ok_or_else(|| std::io::Error::other("The managed worktree identity has changed"))?;
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(record)?)))
+}
+
+#[inline(never)]
+pub(crate) fn box_person_worktree_handoff(
+    host: &Host,
+    frame: Command,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::api::CommandReply> + Send + '_>> {
+    Box::pin(person_worktree_handoff(host, frame))
+}
+
+async fn person_worktree_handoff(host: &Host, frame: Command) -> crate::api::CommandReply {
+    let arguments = serde_json::to_value(&frame).map_err(|_| {
+        crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            "Invalid worktree handoff",
+        )
+    })?;
+    let Command::HandoffWorktree {
+        thread_id,
+        branch,
+        base_ref,
+        start_from_origin,
+        run_setup_script,
+        continuation_prompt,
+        client_request_id,
+        ..
+    } = frame
+    else {
+        return Err(crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            "Expected worktree handoff",
+        ));
+    };
     if continuation_prompt
         .as_ref()
         .is_some_and(|prompt| prompt.as_str().len() > goat2_contracts::limits::BLOB_THRESHOLD_BYTES)
@@ -798,41 +853,181 @@ pub(crate) async fn person_worktree_handoff(
             "Continuation prompt is larger than 64 KB",
         ));
     }
-    let bound = bind_worktree(
-        host,
-        None,
-        thread_id,
-        Some(branch.as_str().to_owned()),
-        base_ref.map(|v| v.as_str().to_owned()),
-        start_from_origin,
-    )
-    .await
-    .map_err(|err| match *err {
-        SurfaceResult::Error { error } => goat2_contracts::CommandError {
-            code: error.code,
-            reason: error.reason,
-            message: error.message,
-            retryable: error.retryable,
-            details: error.details,
-        },
-        _ => crate::api::command_error(
-            crate::api::Reason::Internal,
-            "Unexpected worktree handoff result",
-        ),
+    let _change = WorkspaceChangeGuard::acquire(host, &thread_id).ok_or_else(|| {
+        crate::api::command_error(
+            crate::api::Reason::ThreadRunning,
+            "Another workspace change is in progress",
+        )
     })?;
-    let result = Box::pin(crate::worktree::handoff_person::finish(
-        host,
-        &bound.card,
-        &bound.workspace,
-        bound.started_from_origin,
-        run_setup_script,
-        continuation_prompt,
-    ))
-    .await?;
+    let mut receipt =
+        HandoffReceipt::load_or_reserve(&host.options().data_dir, &client_request_id, &arguments)
+            .map_err(receipt_error)?;
+    let marker = format!("{:x}", Sha256::digest(client_request_id.as_bytes()));
+    let bound = match receipt.phase().clone() {
+        HandoffPhase::Finished { result } => {
+            return Ok(goat2_contracts::CommandValue {
+                worktree_handoff: Some(result),
+                ..Default::default()
+            });
+        }
+        HandoffPhase::Planned => Box::pin(bind_worktree(
+            host,
+            None,
+            &thread_id,
+            Some(branch.as_str().to_owned()),
+            base_ref.map(|v| v.as_str().to_owned()),
+            start_from_origin,
+            Some((&mut receipt, &marker)),
+        ))
+        .await
+        .map_err(|err| match *err {
+            SurfaceResult::Error { error } => goat2_contracts::CommandError {
+                code: error.code,
+                reason: error.reason,
+                message: error.message,
+                retryable: error.retryable,
+                details: error.details,
+            },
+            _ => crate::api::command_error(
+                crate::api::Reason::Internal,
+                "Unexpected worktree handoff result",
+            ),
+        })?,
+        HandoffPhase::Prepared {
+            workspace,
+            started_from_origin,
+            ..
+        }
+        | HandoffPhase::Bound {
+            workspace,
+            started_from_origin,
+        }
+        | HandoffPhase::SetupRunning {
+            workspace,
+            started_from_origin,
+        }
+        | HandoffPhase::SetupFinished {
+            workspace,
+            started_from_origin,
+            ..
+        } => {
+            let unknown = || {
+                crate::api::command_error(
+                    crate::api::Reason::UnknownOutcome,
+                    "Could not verify the original worktree binding; no setup or continuation was repeated",
+                )
+            };
+            let path = Path::new(workspace.worktree_path.as_deref().ok_or_else(unknown)?);
+            let checkout = crate::worktree::lease::try_share(path).map_err(|_| unknown())?;
+            let card = host.store().card(&thread_id).ok_or_else(unknown)?;
+            crate::mcp::remote_dispatch::check_peer_workspace_binding(&card)?;
+            if card.archived_at.is_some()
+                || receipt.managed_record_digest()
+                    != Some(
+                        managed_handoff_digest(host, &thread_id, path)
+                            .map_err(receipt_error)?
+                            .as_str(),
+                    )
+            {
+                return Err(unknown());
+            }
+            if let HandoffPhase::Prepared {
+                source_seq,
+                source_created_at,
+                ..
+            } = receipt.phase()
+            {
+                let _fence = host.fence_lock(&thread_id).lock_owned().await;
+                let lines = host
+                    .store()
+                    .read_after(&thread_id, 0)
+                    .map_err(|_| unknown())?;
+                let committed = lines.iter().any(|line| {
+                    matches!(&line.event, LogEvent::ThreadChanged(change)
+                    if change.workspace_handoff_id.as_deref() == Some(marker.as_str())
+                    && change.workspace.as_ref().and_then(Option::as_ref) == Some(&workspace))
+                });
+                if !committed {
+                    // Preparation was durable before acquiring the lease. Only finish that
+                    // original bind when the source thread has not advanced in the meantime.
+                    if crate::worktree::restore::card_is_busy(host, &card) {
+                        return Err(unknown());
+                    }
+                    let appended = host
+                        .append_decided(&thread_id, |current| {
+                            if current.applied_seq != *source_seq
+                                || current.created_at != *source_created_at
+                                || current
+                                    .workspace
+                                    .as_ref()
+                                    .is_some_and(|w| w.worktree_path.is_some())
+                            {
+                                return vec![];
+                            }
+                            vec![handoff_binding_event(workspace.clone(), Some(&marker))]
+                        })
+                        .map_err(|_| unknown())?;
+                    if appended.is_none() {
+                        return Err(unknown());
+                    }
+                } else if card.workspace.as_ref() != Some(&workspace) {
+                    return Err(unknown());
+                }
+                receipt.bind(&marker).map_err(receipt_error)?;
+            } else if card.workspace.as_ref() != Some(&workspace) {
+                return Err(unknown());
+            }
+            BoundWorktree {
+                _checkout: checkout,
+                workspace,
+                card,
+                session_detached: false,
+                started_from_origin,
+            }
+        }
+    };
+    crate::worktree::handoff_person::check_interrupt(&host.options().data_dir, "after_bind")?;
+    // After the durable bind, finish independently of the socket: cancellation cannot
+    // release the workspace guards while a continuation is still entering the mailbox.
+    // A separate task also keeps SendInput off the outer command's stack.
+    let owner = host.clone();
+    let result = tokio::spawn(async move {
+        let _guard = _change;
+        let bound = bound;
+        crate::worktree::handoff_person::finish(
+            &owner,
+            &bound.card,
+            &bound.workspace,
+            bound.started_from_origin,
+            run_setup_script,
+            continuation_prompt,
+            &mut receipt,
+            &marker,
+        )
+        .await
+    })
+    .await
+    .map_err(|_| {
+        crate::api::command_error(
+            crate::api::Reason::UnknownOutcome,
+            "Handoff completion was interrupted; retry with the same request key",
+        )
+    })??;
     Ok(goat2_contracts::CommandValue {
         worktree_handoff: Some(result),
         ..Default::default()
     })
+}
+
+fn handoff_binding_event(
+    workspace: goat2_contracts::ThreadWorkspace,
+    marker: Option<&str>,
+) -> LogEvent {
+    LogEvent::ThreadChanged(Box::new(goat2_contracts::ThreadChanged {
+        workspace: Some(Some(workspace)),
+        workspace_handoff_id: marker.map(str::to_owned),
+        ..Default::default()
+    }))
 }
 
 async fn bind_worktree(
@@ -842,20 +1037,8 @@ async fn bind_worktree(
     branch: Option<String>,
     base_ref: Option<String>,
     start_from_origin: Option<bool>,
+    mut receipt: Option<(&mut HandoffReceipt, &str)>,
 ) -> Result<BoundWorktree, Box<SurfaceResult>> {
-    // Acquire per-target-thread RAII fence BEFORE checking `already_bound` and BEFORE calling
-    // `prepare(...)` so concurrent handoffs on the same thread (e.g. parent + child) cannot race
-    // or double-bind.
-    let change = crate::worktree::wiring::WorkspaceChangeGuard::acquire(host, thread_id)
-        .ok_or_else(|| {
-            Box::new(SurfaceResult::err(
-                ErrorCode::Conflict,
-                "handoff_in_progress",
-                format!("A workspace change is in progress for thread '{thread_id}'."),
-                true,
-            ))
-        })?;
-
     // Re-read card under the per-target-thread fence.
     let card = match host.store().card(thread_id) {
         Some(c) => c,
@@ -868,6 +1051,14 @@ async fn bind_worktree(
             )));
         }
     };
+    crate::mcp::remote_dispatch::check_peer_workspace_binding(&card).map_err(|error| {
+        Box::new(SurfaceResult::err(
+            error.code,
+            error.reason,
+            error.message,
+            error.retryable,
+        ))
+    })?;
     if caller.is_none()
         && (card.archived_at.is_some() || crate::worktree::restore::card_is_busy(host, &card))
     {
@@ -1063,6 +1254,32 @@ async fn bind_worktree(
         .clone()
         .unwrap_or_else(|| prepared.workspace.root.clone());
     let prepared_branch = prepared.workspace.branch.clone();
+    let data_dir = &host.options().data_dir;
+    let path = Path::new(&worktree_path);
+    if let Some((receipt, marker)) = receipt.as_mut() {
+        // The receipt and managed record precede lease acquisition. If cleanup already holds the
+        // lease, keep that record for recovery instead of deleting a folder in use.
+        crate::worktree::managed_record::insert(data_dir, path, &repo_root, thread_id.as_str())
+            .and_then(|()| managed_handoff_digest(host, thread_id, path))
+            .and_then(|digest| {
+                receipt.transition(HandoffPhase::Prepared {
+                    source_seq: card.applied_seq,
+                    source_created_at: card.created_at.clone(),
+                    workspace: prepared.workspace.clone(),
+                    started_from_origin: prepared.started_from_origin,
+                    bind_marker: marker.to_string(),
+                    managed_record_digest: digest,
+                })
+            })
+            .map_err(|error| {
+                Box::new(SurfaceResult::err(
+                    ErrorCode::UnknownOutcome,
+                    "unknown_outcome",
+                    format!("Could not record the prepared checkout: {error}"),
+                    false,
+                ))
+            })?;
+    }
     let checkout =
         crate::worktree::lease::try_share(Path::new(&worktree_path)).map_err(|reason| {
             Box::new(SurfaceResult::err(
@@ -1120,7 +1337,7 @@ async fn bind_worktree(
     let data_dir = &host.options().data_dir;
     let path = Path::new(&worktree_path);
     let busy = caller.is_none() && crate::worktree::restore::card_is_busy(host, &card);
-    let mut recorded = false;
+    let mut recorded = receipt.is_some();
     let mut refused = None;
     let appended = host.append_decided(thread_id, |current| {
         if current.workspace != card.workspace
@@ -1137,7 +1354,13 @@ async fn bind_worktree(
             ));
             return vec![];
         }
-        if crate::worktree::managed_record::insert(data_dir, path, &repo_root, thread_id.as_str())
+        if receipt.is_none()
+            && crate::worktree::managed_record::insert(
+                data_dir,
+                path,
+                &repo_root,
+                thread_id.as_str(),
+            )
             .is_err()
         {
             refused = Some(SurfaceResult::err(
@@ -1149,7 +1372,10 @@ async fn bind_worktree(
             return vec![];
         }
         recorded = true;
-        vec![workspace_changed(prepared.workspace.clone())]
+        vec![handoff_binding_event(
+            prepared.workspace.clone(),
+            receipt.as_ref().map(|(_, m)| *m),
+        )]
     });
     if appended.is_err() || refused.is_some() {
         if recorded {
@@ -1181,6 +1407,16 @@ async fn bind_worktree(
         })));
     }
 
+    if let Some((receipt, marker)) = receipt {
+        receipt.bind(marker).map_err(|_| {
+            Box::new(SurfaceResult::err(
+                ErrorCode::UnknownOutcome,
+                "unknown_outcome",
+                "The binding was committed; retry with the same request key",
+                true,
+            ))
+        })?;
+    }
     // Release caller run fence BEFORE asking the target actor to detach any idle session (avoids
     // ABBA deadlock when target == caller).
     drop(fenced);
@@ -1192,7 +1428,6 @@ async fn bind_worktree(
     let session_detached = host.stop_idle_session_for_workspace(&card.id).await.is_ok();
 
     Ok(BoundWorktree {
-        _change: change,
         _checkout: checkout,
         workspace: prepared.workspace,
         card,

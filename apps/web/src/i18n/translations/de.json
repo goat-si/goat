@@ -4785,6 +4785,8 @@
   "handoff.newBranch": "Neuer Branch",
   "handoff.create": "Worktree erstellen",
   "handoff.creating": "Wird erstellt…",
+  "handoff.setupFailed": "Das Einrichtungsskript ist fehlgeschlagen.",
+  "handoff.setupExit": "Exitcode: {code}",
   "handoff.worktreeCreated": "Worktree erstellt.",
   "handoff.worktreeFailed": "Der Worktree konnte nicht erstellt werden.",
   "details.recoveryCleaned": "Die Wiederherstellung stellt ihre Dateien aus dem vor der Bereinigung erstellten Schnappschuss wieder her oder startet in einem neuen Arbeitsbaum.",

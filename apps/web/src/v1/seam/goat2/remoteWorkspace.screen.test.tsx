@@ -24,7 +24,7 @@ class RecordingTransport implements Transport {
     this.sent.push(frame);
     if (!("reqId" in frame) || !["get_thread_workspace_status", "restore_thread_workspace", "handoff_worktree"].includes(frame.type)) return;
     queueMicrotask(() => {
-      const value = frame.type === "get_thread_workspace_status" ? { threadWorkspaceStatus: { threadId: "same", state: "missing", worktreePath: "/repo/missing", branch: "topic", snapshot: null, recreatable: true } } : frame.type === "restore_thread_workspace" ? { threadWorkspaceRestore: { threadId: "same", worktreePath: "/repo/missing", branch: "topic", headSha: "abc", restoredFrom: "branch", setupScript: "none" } } : {};
+      const value = frame.type === "get_thread_workspace_status" ? { threadWorkspaceStatus: { threadId: "same", state: "missing", worktreePath: "/repo/missing", branch: "topic", snapshot: null, recreatable: true } } : frame.type === "restore_thread_workspace" ? { threadWorkspaceRestore: { threadId: "same", worktreePath: "/repo/missing", branch: "topic", headSha: "abc", restoredFrom: "branch", setupScript: "none" } } : { worktreeHandoff: { worktreePath: "/repo/feature", branch: "feature", baseRef: "main", startedFromOrigin: false, setupScript: { status: "no-script" }, continuation: { status: "not-requested" }, note: null } };
       this.emit({ type: "command_result", reqId: frame.reqId, ...(this.refuseOwner ? { ok: false, error: { code: "failed_precondition", reason: "remote_outdated", message: "Update GOAT 2 on Studio", retryable: false } } : { ok: true, value }) } as HostFrame);
     });
   }
@@ -48,13 +48,14 @@ function actions(transport: RecordingTransport) { return transport.sent.filter(f
 it("reads and restores the remote worktree and hands it off despite a colliding local id", async () => {
   const { client, transport } = connected(true); const node = document.createElement("div"); document.body.append(node); const root = createRoot(node);
   try {
-    await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><WorkspaceRestoreBanner threadId={key} worktreePath="/repo/missing" runKey="idle" /><WorktreeHandoff threadId={key} command={body => client.command(body)} /></HostProvider>));
+    const complete = vi.fn();
+    await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><WorkspaceRestoreBanner threadId={key} worktreePath="/repo/missing" runKey="idle" /><WorktreeHandoff threadId={key} command={body => client.command(body)} onComplete={complete} /></HostProvider>));
     await vi.waitFor(() => expect(node.textContent).toContain("Recreate"));
     await act(async () => [...node.querySelectorAll("button")].find(b => b.textContent === "Recreate")!.click());
     await vi.waitFor(() => expect(actions(transport).some(f => f.type === "restore_thread_workspace")).toBe(true));
     await act(async () => inputValue(node.querySelector("input")!, "feature"));
     await act(async () => { node.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
-    await vi.waitFor(() => expect(node.textContent).toContain("Worktree created"));
+    await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce());
     for (const type of ["get_thread_workspace_status", "restore_thread_workspace", "handoff_worktree"]) expect(actions(transport).find(f => f.type === type)).toMatchObject({ threadId: "same", machine });
     expect(actions(transport).find(f => f.type === "handoff_worktree")).toMatchObject({ branch: "feature" });
   } finally { await act(async () => root.unmount()); node.remove(); client.close(); }
@@ -62,7 +63,7 @@ it("reads and restores the remote worktree and hands it off despite a colliding 
 it("sends nothing to an old connected host and shows refusal, then shows the old owner's refusal", async () => {
   const { client, transport } = connected(false); const node = document.createElement("div"); document.body.append(node); const root = createRoot(node);
   try {
-    await act(async () => root.render(<WorktreeHandoff threadId={key} command={body => client.command(body)} />));
+    await act(async () => root.render(<WorktreeHandoff threadId={key} command={body => client.command(body)} onComplete={() => {}} />));
     await act(async () => inputValue(node.querySelector("input")!, "feature"));
     const submit = () => node.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await act(async () => { submit(); }); expect(node.querySelector('[role="alert"]')?.textContent).toContain("Studio"); expect(actions(transport)).toHaveLength(0);

@@ -4785,6 +4785,8 @@
   "handoff.newBranch": "新分支",
   "handoff.create": "创建工作树",
   "handoff.creating": "正在创建…",
+  "handoff.setupFailed": "设置脚本执行失败。",
+  "handoff.setupExit": "退出代码：{code}",
   "handoff.worktreeCreated": "工作树已创建。",
   "handoff.worktreeFailed": "无法创建工作树。",
   "details.recoveryCleaned": "恢复会从清理之前拍摄的快照中恢复其文件，或在新的工作树中启动。",

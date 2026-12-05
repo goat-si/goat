@@ -20467,6 +20467,11 @@
               "type": "null"
             }
           ]
+        },
+        "workspaceHandoffId": {
+          "description": "Durable correlation for the handoff that wrote this workspace, absent on ordinary changes.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
         }
       },
       "type": "object"

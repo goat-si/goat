@@ -1297,20 +1297,26 @@ async fn workspace_controls_apply_and_replay_on_the_owner() {
         node_id: "node-c".into(),
         name: "C".into(),
     };
+    // C's incoming requests run in their own task, as B's real peer connection does.
+    let call_as_c = |request| {
+        let host = mesh.b.host.clone();
+        let access = Arc::clone(&mesh.access);
+        let peer = peer_c.clone();
+        tokio::spawn(async move {
+            WsHost::handle_peer_rpc_with_access(&host, &peer, request, &access).await
+        })
+    };
     let forged: PeerRpcRequest = serde_json::from_value(json!({"reqId":"forged","body":{"op":"ui_thread_control","fromPhone":true,"frame":{"type":"rename_thread","reqId":"f","clientRequestId":"f","threadId":id,"title":"forged"}}})).unwrap();
-    let refused =
-        WsHost::handle_peer_rpc_with_access(&mesh.b.host, &peer_c, forged, &mesh.access).await;
+    let refused = call_as_c(forged).await.unwrap();
     assert!(!refused.ok);
     assert_eq!(refused.error.unwrap().reason, "invalid_request");
     let request = || {
         PeerRpcRequest { req_id: "peer-c".into(), body: serde_json::from_value(json!({"op":"ui_thread_control", "frame":{"type":"change_thread_workspace","reqId":"c","clientRequestId":"cached-key","threadId":id,"workspaceStrategy":{"type":"root"}}})).unwrap() }
     };
-    let answer =
-        WsHost::handle_peer_rpc_with_access(&mesh.b.host, &peer_c, request(), &mesh.access).await;
+    let answer = call_as_c(request()).await.unwrap();
     let first_c: CommandReply = serde_json::from_value(answer.value.unwrap()).unwrap();
     assert!(first_c.is_ok(), "{first_c:?}");
-    let answer =
-        WsHost::handle_peer_rpc_with_access(&mesh.b.host, &peer_c, request(), &mesh.access).await;
+    let answer = call_as_c(request()).await.unwrap();
     let retry_c: CommandReply = serde_json::from_value(answer.value.unwrap()).unwrap();
     assert_eq!(retry_c.unwrap().deduped, Some(true));
     assert_eq!(

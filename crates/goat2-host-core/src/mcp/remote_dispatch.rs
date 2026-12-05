@@ -5386,6 +5386,11 @@ pub async fn handle_peer_rpc_with_access(
                     false,
                 );
             }
+            let workspace_binding =
+                match Box::pin(validate_peer_workspace_control(host, &frame)).await {
+                    Ok(binding) => binding,
+                    Err(error) => return encode_ui_reply(req_id, Err(error)),
+                };
             // Keep each owner's receipts and fresh-read reservations separate from its local UI
             // and from every other authenticated peer. Inputs are length framed before hashing.
             match &mut frame {
@@ -5465,13 +5470,21 @@ pub async fn handle_peer_rpc_with_access(
                 },
                 other => other,
             };
-            let reply = if from_phone {
-                Box::pin(crate::core::commands::handle_remote_phone_workspace(
-                    host, frame,
-                ))
-                .await
-            } else {
-                Box::pin(WsHost::command(host, frame)).await
+            let run = Box::pin(async {
+                if from_phone {
+                    Box::pin(crate::core::commands::handle_remote_phone_workspace(
+                        host, frame,
+                    ))
+                    .await
+                } else {
+                    Box::pin(WsHost::command(host, frame)).await
+                }
+            });
+            let reply = match workspace_binding {
+                Some(binding) => {
+                    Box::pin(PEER_WORKSPACE_BINDING.scope(Box::new(binding), run)).await
+                }
+                None => run.await,
             };
             return encode_ui_reply(req_id, reply);
         }
@@ -6176,6 +6189,105 @@ fn peer_workspace_request_id(peer_node_id: &str, request_id: &str) -> String {
     hash.update(peer_node_id.as_bytes());
     hash.update(request_id.as_bytes());
     format!("peer-workspace:{:x}", hash.finalize())
+}
+
+tokio::task_local! {
+    static PEER_WORKSPACE_BINDING: Box<PeerWorkspaceBinding>;
+}
+
+struct PeerWorkspaceBinding {
+    card: goat2_contracts::ThreadCard,
+    restore_project: Option<std::path::PathBuf>,
+}
+
+/// Fail closed if the thread changed after its peer workspace boundary was checked.
+pub(crate) fn check_peer_workspace_binding(
+    card: &goat2_contracts::ThreadCard,
+) -> Result<(), goat2_contracts::CommandError> {
+    PEER_WORKSPACE_BINDING
+        .try_with(|binding| {
+            let expected = &binding.card;
+            if expected.id != card.id
+                || expected.workspace != card.workspace
+                || expected.resolved_cwd() != card.resolved_cwd()
+                || expected.project_id != card.project_id
+            {
+                Err(crate::api::command_error(
+                    crate::api::Reason::NotAllowed,
+                    "Thread workspace changed during peer authorization",
+                ))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_or(Ok(()))
+}
+
+pub(crate) fn check_peer_restore_project(
+    project: &std::path::Path,
+) -> Result<(), goat2_contracts::CommandError> {
+    PEER_WORKSPACE_BINDING
+        .try_with(|binding| {
+            if binding.restore_project.as_deref() == Some(project) {
+                Ok(())
+            } else {
+                Err(crate::api::command_error(
+                    crate::api::Reason::NotAllowed,
+                    "Project workspace changed during peer authorization",
+                ))
+            }
+        })
+        .unwrap_or(Ok(()))
+}
+
+async fn validate_peer_workspace_control(
+    host: &Host,
+    frame: &goat2_contracts::ClientFrame,
+) -> Result<Option<PeerWorkspaceBinding>, goat2_contracts::CommandError> {
+    use goat2_contracts::ClientFrame;
+    let (thread_id, restore) = match frame {
+        ClientFrame::ChangeThreadWorkspace { thread_id, .. }
+        | ClientFrame::HandoffWorktree { thread_id, .. } => (thread_id, false),
+        ClientFrame::RestoreThreadWorkspace { thread_id, .. } => (thread_id, true),
+        _ => return Ok(None),
+    };
+    let card = host.store().card(thread_id).ok_or_else(|| {
+        crate::api::command_error(crate::api::Reason::ThreadNotFound, "no such thread")
+    })?;
+    let restore_project = if restore {
+        Some(crate::worktree::restore::validate_peer_restore_workspace(host, &card).await?)
+    } else {
+        let ws = goat2_host_ports::ws::remote_panel::validate::validate_peer_card_cwd(
+            &card,
+            None,
+            crate::ws::remote_panel::WorkspaceAccess::Write,
+        )
+        .await?
+        .ok_or_else(|| {
+            crate::api::command_error(
+                crate::api::Reason::NotAvailable,
+                "Thread has no workspace folder.",
+            )
+        })?;
+        crate::ws::remote_panel::validate_peer_git_repo_boundary(&ws).await?;
+        None
+    };
+    let current = host.store().card(thread_id).ok_or_else(|| {
+        crate::api::command_error(crate::api::Reason::ThreadNotFound, "no such thread")
+    })?;
+    if current.workspace != card.workspace
+        || current.resolved_cwd() != card.resolved_cwd()
+        || current.project_id != card.project_id
+    {
+        return Err(crate::api::command_error(
+            crate::api::Reason::NotAllowed,
+            "Thread workspace changed during peer authorization",
+        ));
+    }
+    Ok(Some(PeerWorkspaceBinding {
+        card,
+        restore_project,
+    }))
 }
 
 pub(crate) async fn ui_thread_control(

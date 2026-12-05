@@ -4785,6 +4785,8 @@
   "handoff.newBranch": "Nova branch",
   "handoff.create": "Criar worktree",
   "handoff.creating": "Criando…",
+  "handoff.setupFailed": "O script de configuração falhou.",
+  "handoff.setupExit": "Código de saída: {code}",
   "handoff.worktreeCreated": "Worktree criado.",
   "handoff.worktreeFailed": "Não foi possível criar o worktree.",
   "details.recoveryCleaned": "A restauração traz de volta seus arquivos do instantâneo obtido antes da limpeza ou inicia em uma nova árvore de trabalho.",

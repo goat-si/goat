@@ -812,6 +812,7 @@ async fn change_thread_workspace(
         .store
         .card(thread_id)
         .ok_or_else(|| Refused::passing(Reason::ThreadNotFound, "no such thread"))?;
+    crate::mcp::remote_dispatch::check_peer_workspace_binding(&card).map_err(Refused::from)?;
     if card.archived_at.is_some() {
         return Err(Refused::passing(Reason::NotAllowed, "thread is archived"));
     }
@@ -1695,6 +1696,20 @@ fn box_handle_merge_back_inner<'a>(
     if let Some(err) = reject_unrouted_remote_settings(host, &frame) {
         return Box::pin(std::future::ready(Err(err)));
     }
+    // Workspace operations belong to the target host, including their read reservations,
+    // idempotency receipts and phone authorization. Never consult a colliding local thread.
+    if caller_run.is_none()
+        && matches!(
+            frame,
+            Command::GetThreadWorkspaceStatus { .. }
+                | Command::RestoreThreadWorkspace { .. }
+                | Command::ChangeThreadWorkspace { .. }
+                | Command::HandoffWorktree { .. }
+        )
+        && is_remote_control(host, &frame)
+    {
+        return Box::pin(forward_workspace_command(host, frame, restrict_workspace));
+    }
     Box::pin(handle_merge_back_inner(
         host,
         frame,
@@ -1915,6 +1930,18 @@ fn is_remote_control(host: &Host, frame: &Command) -> bool {
 }
 
 /// Forwards a person's command to the machine it names (see [is_remote_control]).
+async fn forward_workspace_command(host: &Host, frame: Command, from_phone: bool) -> CommandReply {
+    if frame.client_request_id().is_none_or(str::is_empty) {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "clientRequestId is empty",
+        ));
+    }
+    remote_control_command(host, frame, from_phone)
+        .await
+        .map_err(|refusal| refusal.error)
+}
+
 async fn remote_control_command(
     host: &Host,
     frame: Command,
@@ -2005,28 +2032,6 @@ async fn handle_merge_back_inner(
     restrict_workspace: bool,
 ) -> CommandReply {
     let command_label = super::command_lock::command_label(&frame);
-    // Workspace operations belong to the target host, including their read reservations,
-    // idempotency receipts and phone authorization. Never consult a colliding local thread.
-    if caller_run.is_none()
-        && matches!(
-            frame,
-            Command::GetThreadWorkspaceStatus { .. }
-                | Command::RestoreThreadWorkspace { .. }
-                | Command::ChangeThreadWorkspace { .. }
-                | Command::HandoffWorktree { .. }
-        )
-        && is_remote_control(host, &frame)
-    {
-        if frame.client_request_id().is_none_or(str::is_empty) {
-            return Err(command_error(
-                Reason::InvalidRequest,
-                "clientRequestId is empty",
-            ));
-        }
-        return Box::pin(remote_control_command(host, frame, restrict_workspace))
-            .await
-            .map_err(|refused| refused.error);
-    }
     if caller_run.is_none()
         && let Err(error) = require_local_thread_for_command(host, &frame)
     {
@@ -7509,25 +7514,11 @@ async fn execute_8(
             )
             .await
         }
-        Command::HandoffWorktree {
-            thread_id,
-            branch,
-            base_ref,
-            start_from_origin,
-            run_setup_script,
-            continuation_prompt,
-            ..
-        } => Box::pin(crate::mcp::part5_ops::person_worktree_handoff(
-            host,
-            &thread_id,
-            branch,
-            base_ref,
-            start_from_origin,
-            run_setup_script,
-            continuation_prompt,
-        ))
-        .await
-        .map_err(Refused::from),
+        frame @ Command::HandoffWorktree { .. } => {
+            crate::mcp::part5_ops::box_person_worktree_handoff(host, frame)
+                .await
+                .map_err(Refused::passing_error)
+        }
         // C5-15 project commands for the UI (lane P5-P), over the projects module on a blocking thread.
         Command::CreateProject { .. }
         | Command::UpdateProject { .. }

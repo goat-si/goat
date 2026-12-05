@@ -4785,6 +4785,8 @@
   "handoff.newBranch": "新しいブランチ",
   "handoff.create": "ワークツリーを作成",
   "handoff.creating": "作成中…",
+  "handoff.setupFailed": "セットアップスクリプトが失敗しました。",
+  "handoff.setupExit": "終了コード: {code}",
   "handoff.worktreeCreated": "ワークツリーを作成しました。",
   "handoff.worktreeFailed": "ワークツリーを作成できませんでした。",
   "details.recoveryCleaned": "復元では、クリーンアップ前に作成されたスナップショットからファイルが戻されるか、新しいワークツリーで開始されます。",
