@@ -10,6 +10,7 @@ pub mod keep_awake;
 pub mod net;
 #[cfg(windows)]
 pub mod owner_acl;
+pub mod power;
 pub mod pressure;
 pub mod settings;
 pub mod staging;
